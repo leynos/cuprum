@@ -257,6 +257,9 @@ and the content boundary.
     - implementation and validation for roadmap item 5.2.2. The per-line
       `inspect.isawaitable` call is removed, with the evidence under
       `profiling/5-2-2-observe-hook-dispatch/`.
+  - [Combinatorial event-parity plan](execplans/5-2-3-combinatorial-event-parity-suite.md)
+    - approval-gated plan for roadmap item 5.2.3: a hook-type and output-mode
+      matrix compared with a record captured before item 5.2.1.
   - [Bounded teardown plan][execplan-832] - implementation and validation for
     issue #832's opt-in, caller-facing bound on a live byte handle's teardown.
   - [Import-time cost plan][execplan-823] - attribution of the beta2-to-beta3
