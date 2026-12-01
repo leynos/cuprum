@@ -1,7 +1,7 @@
 """A stateful model of the GitHub Actions runner's workflow-command parser.
 
 The runner does not scan output for ``::`` as a substring. It parses each
-complete line, recognises a fixed command vocabulary, and while a
+complete line, recognizes a fixed command vocabulary, and while a
 stop-commands lease is active it ignores every line except the lease's own
 token. Assertions that hostile child output stays inert therefore need that
 state machine, not a substring search: a line can contain a workflow command
@@ -175,7 +175,7 @@ class GitHubActionsRunner:
 
 
 def _parse(line: str) -> _Command | None:
-    """Parse a modern workflow command the runner would recognise."""
+    """Parse a modern workflow command the runner would recognize."""
     message = line.lstrip()
     if not message.startswith("::"):
         return None

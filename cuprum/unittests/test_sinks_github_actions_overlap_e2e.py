@@ -11,6 +11,7 @@ lease rather than merely appearing before some marker in the bytes.
 from __future__ import annotations
 
 import asyncio
+import dataclasses as dc
 import typing as typ
 
 from cuprum import ScopeConfig, scoped, sh
@@ -78,19 +79,25 @@ def _options(
     )
 
 
+@dc.dataclass(frozen=True, slots=True)
+class _OverlapConfig:
+    """Configure the sink pair and release order for one overlap scenario."""
+
+    first_sink: GitHubActionsSink | None = None
+    second_sink: GitHubActionsSink | None = None
+    group: bool = False
+    simultaneous: bool = False
+
+
 async def _overlap(
     first: sh.SafeCmd,
     second: sh.SafeCmd,
-    *,
-    first_sink: GitHubActionsSink | None = None,
-    second_sink: GitHubActionsSink | None = None,
-    group: bool = False,
-    simultaneous: bool = False,
+    config: _OverlapConfig,
 ) -> tuple[CommandResult, CommandResult]:
     """Run two gated children, closing the first before releasing the second.
 
-    With ``simultaneous`` both children are released together and only then
-    awaited, which is the shape used for distinct destinations.
+    With ``config.simultaneous`` both children are released together and only
+    then awaited, which is the shape used for distinct destinations.
 
     Returns
     -------
@@ -101,14 +108,14 @@ async def _overlap(
     ready = (asyncio.Event(), asyncio.Event())
     options = (
         _options(
-            sink=first_sink,
-            group=group,
+            sink=config.first_sink,
+            group=config.group,
             ready=ready[0],
             ready_text="ready-a",
         ),
         _options(
-            sink=second_sink,
-            group=group,
+            sink=config.second_sink,
+            group=config.group,
             ready=ready[1],
             ready_text="ready-b",
         ),
@@ -132,7 +139,7 @@ async def _overlap(
             asyncio.gather(*(event.wait() for event in ready)),
             timeout=_READY_TIMEOUT_S,
         )
-        if simultaneous:
+        if config.simultaneous:
             for gate in data_gates:
                 gate.set()
             results = await asyncio.wait_for(
@@ -189,29 +196,14 @@ def _assert_shielded(raw: bytes) -> None:
     )
 
 
-def _run_overlap(
-    *,
-    first_sink: GitHubActionsSink | None = None,
-    second_sink: GitHubActionsSink | None = None,
-    group: bool = False,
-    simultaneous: bool = False,
-) -> tuple[CommandResult, CommandResult]:
+def _run_overlap(config: _OverlapConfig) -> tuple[CommandResult, CommandResult]:
     """Build both children and run the gated overlap scenario."""
     catalogue, program = python_catalogue()
     python = sh.make(program, catalogue=catalogue)
     first = python("-c", _child_source("a", "print('a-output', flush=True)"))
     second = python("-c", _child_source("b", _HOSTILE_BODY))
     with scoped(ScopeConfig(allowlist=frozenset([program]))):
-        return asyncio.run(
-            _overlap(
-                first,
-                second,
-                first_sink=first_sink,
-                second_sink=second_sink,
-                group=group,
-                simultaneous=simultaneous,
-            ),
-        )
+        return asyncio.run(_overlap(first, second, config))
 
 
 def _assert_captures(first: CommandResult, second: CommandResult) -> None:
@@ -231,7 +223,7 @@ def test_one_sink_shared_by_two_overlapping_runs_shields_the_second() -> None:
     log, raw = buffered_log()
     sink = GitHubActionsSink(log, force=True, title="shared")
 
-    results = _run_overlap(first_sink=sink, second_sink=sink)
+    results = _run_overlap(_OverlapConfig(first_sink=sink, second_sink=sink))
 
     _assert_shielded(raw.getvalue())
     _assert_captures(*results)
@@ -243,7 +235,9 @@ def test_two_sinks_on_one_destination_still_share_the_lease() -> None:
     first_sink = GitHubActionsSink(log, force=True, title="first")
     second_sink = GitHubActionsSink(log, force=True, title="second")
 
-    results = _run_overlap(first_sink=first_sink, second_sink=second_sink)
+    results = _run_overlap(
+        _OverlapConfig(first_sink=first_sink, second_sink=second_sink),
+    )
 
     _assert_shielded(raw.getvalue())
     _assert_captures(*results)
@@ -257,7 +251,7 @@ def test_convenience_flags_share_the_lease_on_parent_stderr(
     log, raw = buffered_log()
     monkeypatch.setattr("sys.stderr", log)
 
-    results = _run_overlap(group=True)
+    results = _run_overlap(_OverlapConfig(group=True))
 
     _assert_shielded(raw.getvalue())
     _assert_captures(*results)
@@ -275,9 +269,11 @@ def test_distinct_destinations_keep_independent_frames() -> None:
     second_sink, raw_b = _destination("b")
 
     results = _run_overlap(
-        first_sink=first_sink,
-        second_sink=second_sink,
-        simultaneous=True,
+        _OverlapConfig(
+            first_sink=first_sink,
+            second_sink=second_sink,
+            simultaneous=True,
+        ),
     )
 
     runners = {

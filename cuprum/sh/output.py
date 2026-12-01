@@ -261,7 +261,7 @@ class RunOutputOptions(_ResolvedOptionsMixin):
     group, later sessions join without writing, and child output stays shielded
     until the last session closes; failure annotations raised meanwhile are
     published after the release. The parent's stderr is one destination object.
-    Separate wrappers over the same stream are not recognised as the same
+    Separate wrappers over the same stream are not recognized as the same
     destination, and ungrouped writers are not coordinated with the lease.
 
     Workflow commands are written to the parent's stderr by default. Neither

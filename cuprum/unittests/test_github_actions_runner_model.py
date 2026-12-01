@@ -1,8 +1,8 @@
 """Tests for the GitHub Actions runner-command model used by sink tests.
 
 The model is an oracle for shielding assertions, so its own parsing rules need
-pinning: a model that recognised too much would report a leak that the runner
-would not act on, and one that recognised too little would hide a real one.
+pinning: a model that recognized too much would report a leak that the runner
+would not act on, and one that recognized too little would hide a real one.
 These cases follow ``ActionCommand.TryParseV2`` and ``ActionCommandManager``.
 """
 
@@ -24,7 +24,7 @@ def test_leading_whitespace_is_trimmed_before_the_prefix() -> None:
     runner = _runner("  ::group::title\n")
 
     assert runner.kinds == ["group"], (
-        f"a leading-whitespace command must be recognised; got {runner.kinds!r}"
+        f"a leading-whitespace command must be recognized; got {runner.kinds!r}"
     )
 
 
@@ -42,7 +42,7 @@ def test_long_and_legacy_forms_are_out_of_scope() -> None:
     runner = _runner("::other::value\n##[group]legacy\n")
 
     assert runner.kinds == [], (
-        f"unrecognised command forms must be inert; got {runner.kinds!r}"
+        f"unrecognized command forms must be inert; got {runner.kinds!r}"
     )
 
 
@@ -59,7 +59,7 @@ def test_properties_and_data_are_unescaped() -> None:
     """Property and data positions follow their distinct escape mappings."""
     runner = _runner("::error title=a%3Ab%2Cc::line%0Anext\n")
 
-    assert runner.kinds == ["error"], "the annotation must be recognised"
+    assert runner.kinds == ["error"], "the annotation must be recognized"
     assert runner.annotations[0].properties["title"] == "a:b,c", (
         f"the property must unescape ':' and ','; "
         f"got {runner.annotations[0].properties!r}"

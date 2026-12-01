@@ -282,7 +282,7 @@ class GitHubActionsSink:
     and the lease shields every participant until the last close. Failure
     annotations raised meanwhile are published after the release, in close
     order. Hand concurrent runs the same stream instance; separate wrappers
-    over one underlying stream are not recognised as the same destination.
+    over one underlying stream are not recognized as the same destination.
 
     ``emit_group`` and ``emit_annotation`` independently control whether the
     session writes the collapsible group frame and failure annotation.

@@ -1910,8 +1910,8 @@ command for the first grouped session, admits later sessions without writing,
 and lets only the final close resume interpretation and close the group.
 Failure annotations raised inside the lease are deferred and published after it
 is released. The execution layer remains unaware of the lease, because it still
-opens and closes one opaque session per run. See ADR-013's 2026-12-01
-amendment for the identity limits and the rejected alternatives.
+opens and closes one opaque session per run. See ADR-013's 2026-12-01 amendment
+for the identity limits and the rejected alternatives.
 
 Activation policy is also adapter-local: `GitHubActionsSink` reads
 `GITHUB_ACTIONS` from the parent environment at `open_session` time and

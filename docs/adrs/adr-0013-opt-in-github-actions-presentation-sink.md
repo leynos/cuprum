@@ -351,11 +351,11 @@ a live entry's key cannot be reused. Each entry records the active token, a
 holder count, the deferred annotation blocks, and its own lock. A short
 registry lock covers lookup and insertion only; the destination lock covers
 state transitions and frame publication. The first grouped session opens
-`::group::` and `::stop-commands::<token>` and records the token; later sessions
-on the same destination join the lease, write nothing, and report the active
-token through `GitHubActionsSession.stop_token`. Only the final close writes
-the resume token and `::endgroup::` and removes the entry, so the lease is
-released exactly once.
+`::group::` and `::stop-commands::<token>` and records the token; later
+sessions on the same destination join the lease, write nothing, and report the
+active token through `GitHubActionsSession.stop_token`. Only the final close
+writes the resume token and `::endgroup::` and removes the entry, so the lease
+is released exactly once.
 
 A joining session's group title is not written: the merged group keeps the
 first session's title. A failed session that is not the final holder defers its
@@ -386,7 +386,7 @@ stream. A reference-counted lease needs neither compromise.
 The coordination is by destination object identity, and that limit is
 deliberate. Distinct wrappers over one underlying stream, duplicated
 descriptors, and a stdout/stderr pair that the runner combines into one command
-processor are not recognised as one destination; callers must hand every
+processor are not recognized as one destination; callers must hand every
 overlapping run the same destination object. Ungrouped runs and other writers
 that share the stream without going through the adapter are not coordinated
 either, so their output can still interleave with a framing block. The
@@ -394,7 +394,7 @@ coordinator serializes frame publication between cooperating sessions; it is
 not a lock over the stream.
 
 One pre-existing limit remains out of scope. The runner parses complete lines,
-so a resume marker appended to a partial child line is not recognised as a
+so a resume marker appended to a partial child line is not recognized as a
 command. A child that writes a line without a terminating newline immediately
 before the final close can therefore delay the resume until the next newline.
 This amendment neither introduces nor addresses that behaviour.

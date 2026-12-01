@@ -27,7 +27,6 @@ from tests.helpers.github_actions_frames import stop_tokens
 from tests.helpers.github_actions_runner_model import GitHubActionsRunner
 
 if typ.TYPE_CHECKING:
-    from cuprum.sinks._github_actions_options import _GitHubActionsSinkOptionsKwargs
     from cuprum.sinks.github_actions import GitHubActionsSession
 
 _HOSTILE_B = "::error title=forged::from-b\n::endgroup::\n"
@@ -48,10 +47,17 @@ def distinct_tokens(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
 def _sink(
     log: typ.IO[str],
-    **options: typ.Unpack[_GitHubActionsSinkOptionsKwargs],
+    *,
+    title: str | None = None,
+    emit_group: bool = True,
 ) -> GitHubActionsSink:
-    """Build a forced sink over *log* with optional adapter settings."""
-    return GitHubActionsSink(log, force=True, **options)
+    """Build a forced sink over *log* with the settings these tests vary."""
+    return GitHubActionsSink(
+        log,
+        force=True,
+        title=title,
+        emit_group=emit_group,
+    )
 
 
 def _open(sink: GitHubActionsSink) -> GitHubActionsSession:

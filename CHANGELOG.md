@@ -33,9 +33,9 @@
   second was still echoing child output, letting supported commands such as
   forged annotations through. Sessions on one destination object now share one
   group and lease: the first opens the frame, later sessions join it, and only
-  the last close releases the lease and publishes deferred failure
-  annotations. Capture, sequential runs, and distinct destinations are
-  unchanged ([#536](https://github.com/leynos/cuprum/issues/536)).
+  the last close releases the lease and publishes deferred failure annotations.
+  Capture, sequential runs, and distinct destinations are unchanged
+  ([#536](https://github.com/leynos/cuprum/issues/536)).
 - **A failed stream consumer ends a single command's run instead of waiting on
   a blocked child:** when a stdout or stderr consumer fails — a line or output
   callback that raises, or the incremental decoder that feeds it rejecting a
