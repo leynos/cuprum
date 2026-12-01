@@ -2416,9 +2416,15 @@ argument. When `dataclasses.replace` changes a flag on flag-built options, the
 sink is rebuilt to match, while an explicitly supplied sink is left alone.
 
 The flags carry no `force` and are validated: anything but a `bool` raises
-`ValueError`. The default sink does not serialize overlapping sessions, so run
-grouped commands sequentially when they share the parent's stderr; otherwise
-their workflow frames can interleave.
+`ValueError`. Overlapping grouped runs that write to the same destination
+object share one stop-commands lease: the first session opens a single group
+and later sessions join it without writing, so child output stays shielded
+until the last of them closes. Failure annotations raised while the lease is
+active are published after it is released, in close order. Hand every
+overlapping run the same destination object — the parent's stderr is one
+object — rather than separate wrappers over the same stream, which are not
+recognised as the same destination. Ungrouped runs and other writers on that
+stream are not coordinated with the lease.
 [ADR-013](adrs/adr-0013-opt-in-github-actions-presentation-sink.md) records why
 the flags construct the sink rather than teach the execution layer workflow
 commands.

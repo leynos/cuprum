@@ -256,9 +256,13 @@ class RunOutputOptions(_ResolvedOptionsMixin):
     Replacing either flag on flag-generated options rebuilds their adapter to
     match the new values, while an explicitly supplied sink remains untouched.
 
-    The default GitHub Actions sink does not serialize overlapping sessions.
-    Do not run grouped commands concurrently when they write to the same parent
-    stderr; run them sequentially so their workflow frames cannot interleave.
+    Overlapping grouped runs that write to the same destination object share
+    one stop-commands lease and one group. The first session's title titles the
+    group, later sessions join without writing, and child output stays shielded
+    until the last session closes; failure annotations raised meanwhile are
+    published after the release. The parent's stderr is one destination object.
+    Separate wrappers over the same stream are not recognised as the same
+    destination, and ungrouped writers are not coordinated with the lease.
 
     Workflow commands are written to the parent's stderr by default. Neither
     flag changes capture, exit codes, or the returned result.

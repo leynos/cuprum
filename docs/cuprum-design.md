@@ -1896,10 +1896,22 @@ bounded-delivery mode, the worker and session finalizer share a per-run lock;
 finalization runs off-loop, waits behind an active write, and may leave the
 session open if that write never returns. All presentation knowledge
 (workflow-command syntax, escaping, injection shielding) stays inside the
-adapter: `cuprum/sinks/github_actions.py` owns the framing lifecycle and
-`cuprum/sinks/_github_actions_commands.py` owns the wire vocabulary it writes.
-Runs without a sink are unchanged. The single-command and pipeline runners
-share this contract and shield the bounded finalization against cancellation.
+adapter: `cuprum/sinks/github_actions.py` owns the framing lifecycle,
+`cuprum/sinks/_github_actions_commands.py` owns the wire vocabulary it writes,
+and `cuprum/sinks/_github_actions_lease.py` owns destination-scoped lease
+coordination. Runs without a sink are unchanged. The single-command and
+pipeline runners share this contract and shield the bounded finalization
+against cancellation.
+
+Overlapping grouped sessions that share a destination object also share one
+stop-commands lease. The lease is adapter-owned coordination, not an execution
+concern: it keys one entry per destination identity, opens the group and stop
+command for the first grouped session, admits later sessions without writing,
+and lets only the final close resume interpretation and close the group.
+Failure annotations raised inside the lease are deferred and published after it
+is released. The execution layer remains unaware of the lease, because it still
+opens and closes one opaque session per run. See ADR-013's 2026-12-01
+amendment for the identity limits and the rejected alternatives.
 
 Activation policy is also adapter-local: `GitHubActionsSink` reads
 `GITHUB_ACTIONS` from the parent environment at `open_session` time and
