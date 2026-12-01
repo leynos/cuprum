@@ -1,0 +1,241 @@
+"""One stop-commands lease per runner-visible output destination.
+
+GitHub Actions keeps a single stop-commands state per output stream, not one
+per writer. Overlapping grouped sessions that share a destination must share
+one lease as well: the first session opens the group and the stop command,
+later sessions join without writing, and only the last close releases the
+lease and closes the group. Failure annotations are deferred while the lease
+is active, because the runner ignores workflow commands inside it, and are
+published after the release.
+
+Entries are keyed by destination identity and keep a strong reference to the
+destination, so a live entry's key cannot be reused by another object. A
+module-level lock guards lookup and insertion only; each destination's own
+lock serializes its state transitions and frame writes. Cooperating sessions
+therefore never interleave a framing block, though a writer that bypasses this
+coordinator can still interleave with one.
+
+A grouped session that never closes keeps its entry and the destination's
+lease open. That is deliberate fail-closed behaviour: releasing the lease on
+behalf of a session that might still be writing would let its child output be
+interpreted as workflow commands again.
+"""
+
+from __future__ import annotations
+
+import collections.abc as cabc
+import threading
+import typing as typ
+
+__all__ = [
+    "_acquire_grouped_lease",
+    "_release_grouped_lease",
+    "_submit_annotation",
+]
+
+# The adapter owns the workflow-command syntax and hands complete blocks to
+# this coordinator, which only decides when each block may be published.
+_FrameBlock = tuple[str, ...]
+_WriteFrames = cabc.Callable[[_FrameBlock], None]
+
+
+class _DestinationLease:
+    """The shared lease state for one output destination object."""
+
+    __slots__ = ("deferred", "destination", "holders", "lock", "retired", "token")
+
+    def __init__(self, destination: typ.IO[str]) -> None:
+        self.destination = destination
+        # Serializes state transitions and frame writes for this destination.
+        self.lock = threading.Lock()
+        self.token = ""
+        self.holders = 0
+        self.deferred: list[_FrameBlock] = []
+        self.retired = False
+
+    def names(self, destination: typ.IO[str]) -> bool:
+        """Report whether this entry still names *destination*."""
+        return self.destination is destination
+
+
+class _StopCommandLeases:
+    """Coordinate the single lease each destination can carry.
+
+    The registry's own lock is never held while a destination lock is
+    acquired: lookup and insertion finish before the caller takes the
+    destination lock, and removal takes the registry lock while the
+    destination lock is held. That one-way nesting cannot deadlock.
+    """
+
+    def __init__(self) -> None:
+        self._entries: dict[int, _DestinationLease] = {}
+        self._lock = threading.Lock()
+
+    def acquire(
+        self,
+        destination: typ.IO[str],
+        token: str,
+        *,
+        opening: _FrameBlock,
+        write: _WriteFrames,
+    ) -> str:
+        """Open a grouped lease or join the destination's active one.
+
+        Returns
+        -------
+        str
+            The token shielding the destination: *token* for the first
+            holder, or the active lease's token for a joining holder.
+        """
+        while True:
+            entry = self._entry_for(destination)
+            with entry.lock:
+                if entry.retired:
+                    continue
+                if entry.holders:
+                    entry.holders += 1
+                    return entry.token
+                entry.token = token
+                try:
+                    write(opening)
+                except BaseException:
+                    # A partial opening cannot be closed safely, so retire the
+                    # entry and let the next session start a fresh lease.
+                    entry.retired = True
+                    self._remove(entry)
+                    raise
+                entry.holders = 1
+                return entry.token
+
+    def release(
+        self,
+        destination: typ.IO[str],
+        *,
+        closing: _FrameBlock,
+        annotation: _FrameBlock | None,
+        write: _WriteFrames,
+    ) -> None:
+        """Release one grouped holder, publishing frames on the final close.
+
+        A non-final close writes nothing and defers its failure annotation.
+        The final close publishes the closing block and every deferred
+        annotation in close order.
+
+        Raises
+        ------
+        RuntimeError
+            If no live lease is registered for *destination*, or if this
+            release does not correspond to one of its grouped holders.
+        """
+        entry = self._lookup(destination)
+        if entry is None:
+            msg = "no stop-commands lease is open for this destination"
+            raise RuntimeError(msg)
+        with entry.lock:
+            if entry.retired:
+                msg = "the destination's stop-commands lease is already retired"
+                raise RuntimeError(msg)
+            if entry.holders < 1:
+                msg = "the stop-commands lease has no open grouped session"
+                raise RuntimeError(msg)
+            entry.holders -= 1
+            if annotation is not None:
+                entry.deferred.append(annotation)
+            if entry.holders:
+                return
+            try:
+                write(closing)
+                for block in entry.deferred:
+                    write(block)
+            finally:
+                # Whether the release or a later annotation fails, the lease
+                # is gone from the runner's point of view and must not be
+                # reused; remaining deferred annotations are dropped.
+                entry.retired = True
+                self._remove(entry)
+
+    def annotate(
+        self,
+        destination: typ.IO[str],
+        *,
+        annotation: _FrameBlock,
+        write: _WriteFrames,
+    ) -> None:
+        """Publish an annotation now, or defer it behind an active lease."""
+        while True:
+            entry = self._entry_for(destination)
+            with entry.lock:
+                if entry.retired:
+                    continue
+                if entry.holders:
+                    entry.deferred.append(annotation)
+                    return
+                try:
+                    write(annotation)
+                finally:
+                    entry.retired = True
+                    self._remove(entry)
+                return
+
+    def _entry_for(self, destination: typ.IO[str]) -> _DestinationLease:
+        """Return the destination's entry, inserting a fresh one if needed."""
+        with self._lock:
+            entry = self._entries.get(id(destination))
+            if entry is None or not entry.names(destination):
+                entry = _DestinationLease(destination)
+                self._entries[id(destination)] = entry
+            return entry
+
+    def _lookup(self, destination: typ.IO[str]) -> _DestinationLease | None:
+        """Return the destination's live entry without creating one."""
+        with self._lock:
+            entry = self._entries.get(id(destination))
+            if entry is None or not entry.names(destination):
+                return None
+            return entry
+
+    def _remove(self, entry: _DestinationLease) -> None:
+        """Remove *entry* from the registry if it is still the registered one."""
+        with self._lock:
+            if self._entries.get(id(entry.destination)) is entry:
+                del self._entries[id(entry.destination)]
+
+
+_LEASES = _StopCommandLeases()
+
+
+def _acquire_grouped_lease(
+    destination: typ.IO[str],
+    token: str,
+    *,
+    opening: _FrameBlock,
+    write: _WriteFrames,
+) -> str:
+    """Open a grouped lease or join the destination's active one."""
+    return _LEASES.acquire(destination, token, opening=opening, write=write)
+
+
+def _release_grouped_lease(
+    destination: typ.IO[str],
+    *,
+    closing: _FrameBlock,
+    annotation: _FrameBlock | None,
+    write: _WriteFrames,
+) -> None:
+    """Release a grouped holder, publishing the frame on the final close."""
+    _LEASES.release(
+        destination,
+        closing=closing,
+        annotation=annotation,
+        write=write,
+    )
+
+
+def _submit_annotation(
+    destination: typ.IO[str],
+    *,
+    annotation: _FrameBlock,
+    write: _WriteFrames,
+) -> None:
+    """Publish an annotation now, or defer it behind an active lease."""
+    _LEASES.annotate(destination, annotation=annotation, write=write)
