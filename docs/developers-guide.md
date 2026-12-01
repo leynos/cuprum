@@ -2379,14 +2379,43 @@ close on every terminal path. The shared mechanics live in
 The adapter's wire vocabulary lives apart from its framing lifecycle.
 `cuprum/sinks/_github_actions_commands.py` owns the escaping for
 workflow-command data and property positions — the runner applies different
-replacements to each — and the unpredictable stop-commands token, while
-`cuprum/sinks/github_actions.py` owns the session that writes the frames. The
-session imports the helpers by name, so
+replacements to each — the unpredictable stop-commands token, the frame writer,
+and the failure-annotation builder, while `cuprum/sinks/github_actions.py` owns
+the session that decides when each block may be published. The session imports
+the helpers by name, so
 `cuprum.sinks.github_actions._new_stop_token` stays the patch point its tests
 use; keep that seam by importing the helper rather than reaching into the
 helpers module from a test. The split also keeps the session module inside the
 400-line ceiling: a new workflow command adds its escaping and framing in
 coordination across the two modules, and neither moves back to shorten a file.
+
+Overlapping grouped sessions coordinate through
+`cuprum/sinks/_github_actions_lease.py`. The registry keys one entry by
+`id(destination)` and verifies it with `is`, holding a strong reference so a
+live entry's key cannot be reused. A short registry lock covers lookup and
+insertion only; each destination's lock covers state transitions and the frame
+writes made through the session's `_write_frames`. That preserves the lock
+order `_SinkBracket.writer_lock` → destination lease lock and never reverses
+it. The first grouped session writes the group and stop command; later
+sessions join, write nothing, and adopt its token. The final close writes the
+resume token and `::endgroup::`, publishes deferred annotations in close
+order, and retires and removes the entry. Lookup retries after acquiring a
+destination lock that turns out to belong to a retired entry, so a waiter
+never joins a dead lease. A close on a bounded-delivery daemon serializes
+under the bracket writer lock and then the destination lock, so a concurrent
+open waits for the release and starts a fresh lease rather than sharing the
+retired one. A failed opening, release, or annotation retires the entry and
+drops remaining deferred annotations; an unclosed grouped session keeps its
+lease, which is fail-closed by design.
+
+The runner model in `tests/helpers/github_actions_runner_model.py` parses a log
+stream the way `ActionCommand.TryParseV2` and `ActionCommandManager` do: it
+tracks the active token and reports which lines the runner would interpret,
+including a final unterminated line at EOF. The overlap tests assert through
+that model rather than searching for commands in the text, because a
+command-shaped line inside an open lease must count as inert, not as a leak.
+The `_new_stop_token` import seam described above remains the patch point; the
+lease coordinator receives the drawn token and never draws one itself.
 
 `RunOutputOptions` keeps the identity of an adapter it synthesized in private
 `_synthesized_sink` metadata. The initializer compares identity so
