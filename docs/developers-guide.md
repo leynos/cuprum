@@ -2400,10 +2400,14 @@ first grouped session writes the group and stop command; later sessions join,
 write nothing, and adopt its token. The final close writes the resume token and
 `::endgroup::`, publishes deferred annotations in close order, and retires and
 removes the entry. Lookup retries after acquiring a destination lock that turns
-out to belong to a retired entry, so a waiter never joins a dead lease. A close
-on a bounded-delivery daemon serializes under the bracket writer lock and then
-the destination lock, so a concurrent open waits for the release and starts a
-fresh lease rather than sharing the retired one. A failed opening, release, or
+out to belong to a retired entry, so a waiter never joins a dead lease. A
+synchronous open or close acquires the destination lock with a one-second bound
+and raises `TimeoutError` rather than waiting indefinitely behind a stalled
+frame write; a destination whose synchronous write needs the loop to progress
+already violates the `IO[str]` contract at its first frame. A close on a
+bounded-delivery daemon serializes under the bracket writer lock and then the
+destination lock, so a concurrent open waits for the release and starts a fresh
+lease rather than sharing the retired one. A failed opening, release, or
 annotation retires the entry and drops remaining deferred annotations; an
 unclosed grouped session keeps its lease, which is fail-closed by design. If
 the failed block may have delivered its stop command, the destination can stay

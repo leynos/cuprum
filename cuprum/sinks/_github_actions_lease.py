@@ -40,6 +40,11 @@ __all__ = [
 type _FrameBlock = tuple[str, ...]
 type _WriteFrames = cabc.Callable[[_FrameBlock], None]
 
+# A synchronous open or close must not wait forever behind a frame write that
+# a stalled destination never completes. The bound is generous for two short
+# command lines and a flush, while keeping an event-loop caller responsive.
+_LEASE_ACQUIRE_TIMEOUT_S = 1.0
+
 
 class _DestinationLease:
     """The shared lease state for one output destination object."""
@@ -92,11 +97,14 @@ class _StopCommandLeases:
         """
         while True:
             entry = self._entry_for(destination)
-            with entry.lock:
+            self._acquire_lock(entry)
+            try:
                 if entry.retired:
                     continue
                 yield entry
                 return
+            finally:
+                entry.lock.release()
 
     def acquire(
         self,
@@ -149,9 +157,13 @@ class _StopCommandLeases:
         RuntimeError
             If no live lease is registered for *destination*, or if this
             release does not correspond to one of its grouped holders.
+        TimeoutError
+            If the destination's frame write is still in flight after the
+            bounded lock wait.
         """  # ruff: ignore[docstring-extraneous-exception] - raised by the release helpers.
         entry = self._release_entry(destination)
-        with entry.lock:
+        self._acquire_lock(entry)
+        try:
             self._validate_release(entry)
             entry.holders -= 1
             if annotation is not None:
@@ -159,6 +171,24 @@ class _StopCommandLeases:
             if entry.holders:
                 return
             self._publish_release(entry, closing, write)
+        finally:
+            entry.lock.release()
+
+    @staticmethod
+    def _acquire_lock(entry: _DestinationLease) -> None:
+        """Acquire a destination lock within the bounded wait.
+
+        Raises
+        ------
+        TimeoutError
+            If the lock is still held after ``_LEASE_ACQUIRE_TIMEOUT_S``.
+        """
+        if not entry.lock.acquire(timeout=_LEASE_ACQUIRE_TIMEOUT_S):
+            msg = (
+                "the destination's lease is still publishing a frame; "
+                "refusing to block the caller indefinitely"
+            )
+            raise TimeoutError(msg)
 
     def _release_entry(self, destination: typ.IO[str]) -> _DestinationLease:
         """Return the destination's live lease, or reject the release.

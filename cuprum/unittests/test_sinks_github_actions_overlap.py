@@ -1,7 +1,8 @@
 """Regression tests for overlapping grouped GitHub Actions sessions.
 
-The runner keeps one stop-commands state per output stream, so two sessions
-that frame runs into one destination must share one lease. These tests drive
+The runner keeps one stop-commands state per step command processor, shared
+by its stdout and stderr, so two sessions that frame runs into one destination
+must share one lease. These tests drive
 the adapter over a shared text destination and interpret the resulting stream
 with :class:`tests.helpers.github_actions_runner_model.GitHubActionsRunner`,
 which models the runner's line parser and lease state. Asserting through that
@@ -11,8 +12,10 @@ never be interpreted.
 
 from __future__ import annotations
 
+import asyncio
 import io
 import threading
+import time
 import typing as typ
 
 import pytest
@@ -405,6 +408,81 @@ class _GatedLog:
 
     def flush(self) -> None:
         """Match the writable text-sink contract."""
+
+
+class _LoopDependentLog:
+    """Block one frame until the event loop runs a callback."""
+
+    def __init__(self, loop: asyncio.AbstractEventLoop) -> None:
+        """Record the loop that must progress before the blocked write returns."""
+        self._loop = loop
+        self._block_text: str | None = None
+        self.entered = threading.Event()
+        self._release = threading.Event()
+
+    def block_on(self, text: str) -> None:
+        """Select the frame write that waits for the event loop."""
+        self._block_text = text
+
+    def write(self, text: str, /) -> int:
+        """Block the selected frame until the loop can run its callback."""
+        if text == self._block_text and not self.entered.is_set():
+            self.entered.set()
+            self._loop.call_soon_threadsafe(self._release.set)
+            if not self._release.wait(timeout=10.0):
+                raise TimeoutError
+        return len(text)
+
+    def flush(self) -> None:
+        """Match the writable text-sink contract."""
+
+
+def test_open_times_out_behind_an_event_loop_dependent_close(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A stalled final frame cannot block the event loop indefinitely."""
+    monkeypatch.setattr(
+        "cuprum.sinks._github_actions_lease._LEASE_ACQUIRE_TIMEOUT_S",
+        0.05,
+    )
+
+    async def scenario() -> None:
+        """Close behind a loop-dependent write, then open from the loop."""
+        loop = asyncio.get_running_loop()
+        log = _LoopDependentLog(loop)
+        sink = _sink(typ.cast("typ.IO[str]", log))
+        first = _open(sink)
+        log.block_on(f"::{first.stop_token}::\n")
+        errors: list[BaseException] = []
+
+        def close_first() -> None:
+            try:
+                first.close(_success())
+            except BaseException as error:  # ruff: ignore[blind-except] - surfaced below
+                errors.append(error)
+
+        closer = threading.Thread(target=close_first, name="closer")
+        closer.start()
+        deadline = time.monotonic() + 5.0
+        while not log.entered.is_set():
+            assert time.monotonic() < deadline, (
+                "the final close must reach the blocking frame"
+            )
+            log.entered.wait(0.001)
+
+        with pytest.raises(TimeoutError):
+            _open(sink)
+
+        # The loop is free again, so the close's callback can release its write.
+        await asyncio.sleep(0.01)
+        await asyncio.to_thread(closer.join, 5.0)
+        assert not closer.is_alive(), "the close must finish once the loop runs"
+        assert not errors, f"the close must not fail; got {errors!r}"
+
+        replacement = _open(sink)
+        replacement.close(_success())
+
+    asyncio.run(scenario())
 
 
 def test_cross_thread_close_serializes_with_a_concurrent_open() -> None:

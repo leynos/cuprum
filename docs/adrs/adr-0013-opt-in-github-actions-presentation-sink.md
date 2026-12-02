@@ -351,12 +351,16 @@ verifies identity with `is`, and holds a strong reference to the destination so
 a live entry's key cannot be reused. Each entry records the active token, a
 holder count, the deferred annotation blocks, and its own lock. A short
 registry lock covers lookup and insertion only; the destination lock covers
-state transitions and frame publication. The first grouped session opens
-`::group::` and `::stop-commands::<token>` and records the token; later
-sessions on the same destination join the lease, write nothing, and report the
-active token through `GitHubActionsSession.stop_token`. Only the final close
-writes the resume token and `::endgroup::` and removes the entry, so the lease
-is released exactly once.
+state transitions and frame publication. A synchronous open or close acquires
+that lock with a bounded wait; if a stalled frame write still holds it, the
+caller raises `TimeoutError` rather than blocking the event loop indefinitely.
+A destination whose synchronous write requires the event loop to progress would
+already block on its opening frame, so the bound does not replace that
+pre-existing contract. The first grouped session opens `::group::` and
+`::stop-commands::<token>` and records the token; later sessions on the same
+destination join the lease, write nothing, and report the active token through
+`GitHubActionsSession.stop_token`. Only the final close writes the resume token
+and `::endgroup::` and removes the entry, so the lease is released exactly once.
 
 A joining session's group title is not written: the merged group keeps the
 first session's title. A failed session that is not the final holder defers its
