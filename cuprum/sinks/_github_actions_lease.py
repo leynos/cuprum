@@ -36,8 +36,8 @@ __all__ = [
 
 # The adapter owns the workflow-command syntax and hands complete blocks to
 # this coordinator, which only decides when each block may be published.
-_FrameBlock = tuple[str, ...]
-_WriteFrames = cabc.Callable[[_FrameBlock], None]
+type _FrameBlock = tuple[str, ...]
+type _WriteFrames = cabc.Callable[[_FrameBlock], None]
 
 
 class _DestinationLease:
