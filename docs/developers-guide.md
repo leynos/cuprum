@@ -2405,16 +2405,22 @@ on a bounded-delivery daemon serializes under the bracket writer lock and then
 the destination lock, so a concurrent open waits for the release and starts a
 fresh lease rather than sharing the retired one. A failed opening, release, or
 annotation retires the entry and drops remaining deferred annotations; an
-unclosed grouped session keeps its lease, which is fail-closed by design.
+unclosed grouped session keeps its lease, which is fail-closed by design. If
+the failed block may have delivered its stop command, the destination can stay
+shielded on that lost token, so later sessions' frames are ignored until a
+valid resume arrives; the adapter never publishes a resume it cannot verify.
 
 The runner model in `tests/helpers/github_actions_runner_model.py` parses a log
 stream the way `ActionCommand.TryParseV2` and `ActionCommandManager` do: it
 tracks the active token and reports which lines the runner would interpret,
-including a final unterminated line at EOF. The overlap tests assert through
-that model rather than searching for commands in the text, because a
-command-shaped line inside an open lease must count as inert, not as a leak. The
-`_new_stop_token` import seam described above remains the patch point; the
-lease coordinator receives the drawn token and never draws one itself.
+including CR, LF, and CRLF boundaries and a final unterminated line at EOF.
+Legacy `##[...]` forms are out of scope: Cuprum emits only the modern form, the
+lease suppresses them too while active, and a legacy resume needs the
+unguessable token. The overlap tests assert through that model rather than
+searching for commands in the text, because a command-shaped line inside an
+open lease must count as inert, not as a leak. The `_new_stop_token` import
+seam described above remains the patch point; the lease coordinator receives
+the drawn token and never draws one itself.
 
 `RunOutputOptions` keeps the identity of an adapter it synthesized in private
 `_synthesized_sink` metadata. The initializer compares identity so

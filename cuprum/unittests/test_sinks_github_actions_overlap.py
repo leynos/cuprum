@@ -315,6 +315,16 @@ def test_opening_write_failure_retires_the_lease(
         f"got {stops!r}"
     )
 
+    stream = "".join(text for event, text in log.events if event == "write")
+    runner = _runner(stream)
+    assert runner.stopped, (
+        "if the failed stop command reached the runner, the destination must "
+        "stay shielded rather than resume on a token it cannot verify"
+    )
+    assert runner.stop_token == distinct_tokens[0], (
+        f"the lost token must remain the active lease; got {runner.stop_token!r}"
+    )
+
 
 def test_final_release_failure_retires_the_lease_and_drops_annotations(
     distinct_tokens: list[str],

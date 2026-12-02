@@ -372,7 +372,13 @@ session may still write, and resuming interpretation on its behalf would
 re-enable exactly the injection this amendment closes. A failed opening block,
 a failed final release, or a failed deferred annotation retires and removes the
 entry, drops any remaining deferred annotations, and propagates the failure;
-the session still closes exactly once, so later closes write nothing.
+the session still closes exactly once, so later closes write nothing. If the
+failed block may already have delivered its stop command, the runner can remain
+paused on that lost token: later sessions on the destination still write their
+frames, but the runner ignores them until a valid resume arrives. The adapter
+never publishes a resume token it cannot verify, so the stream stays shielded
+at the cost of suppressed later annotations; the failure itself is reported on
+the session that caused it.
 
 Two alternatives were rejected. Serializing sessions that share a destination
 would change the session lifecycle: the execution layer would have to block a
@@ -395,6 +401,8 @@ not a lock over the stream.
 
 One pre-existing limit remains out of scope. The runner parses complete lines,
 so a resume marker appended to a partial child line is not recognized as a
-command. A child that writes a line without a terminating newline immediately
-before the final close can therefore delay the resume until the next newline.
-This amendment neither introduces nor addresses that behaviour.
+command: `tail::<token>::` is one complete line that starts with neither `::`
+nor `##[`, and the runner rejects it. That marker is lost, not delayed; the
+stream stays stopped until a separate valid resume command arrives, which the
+adapter cannot produce after it has closed the session. This amendment neither
+introduces nor addresses that behaviour.
