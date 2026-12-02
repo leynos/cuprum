@@ -38,6 +38,7 @@ def distinct_tokens(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     issued: list[str] = []
 
     def issue() -> str:
+        """Return the next deterministic token."""
         issued.append(f"{len(issued) + 1:016x}")
         return issued[-1]
 
@@ -268,15 +269,18 @@ class _RecordingLog:
     """Record writes and flushes, optionally failing one flush."""
 
     def __init__(self, *, fail_flush_number: int | None = None) -> None:
+        """Start with no events and the configured failure point."""
         self.events: list[tuple[str, str]] = []
         self._flushes = 0
         self._fail_flush_number = fail_flush_number
 
     def write(self, text: str, /) -> int:
+        """Record one write and report its length."""
         self.events.append(("write", text))
         return len(text)
 
     def flush(self) -> None:
+        """Record one flush, or raise at the configured failure point."""
         self._flushes += 1
         if self._flushes == self._fail_flush_number:
             raise BrokenPipeError
@@ -368,6 +372,7 @@ class _GatedLog:
     """Block the first write of one selected frame until released."""
 
     def __init__(self) -> None:
+        """Start with no events and no blocked frame."""
         self.events: list[str] = []
         self.blocked = threading.Event()
         self.release = threading.Event()
@@ -379,6 +384,7 @@ class _GatedLog:
         self._block_text = text
 
     def write(self, text: str, /) -> int:
+        """Record one write, blocking first on the selected frame."""
         if text == self._block_text and not self.blocked.is_set():
             self.blocked.set()
             if not self.release.wait(timeout=10.0):
@@ -403,6 +409,7 @@ def test_cross_thread_close_serializes_with_a_concurrent_open() -> None:
     errors: list[BaseException] = []
 
     def close_first() -> None:
+        """Close the first session, recording any failure."""
         try:
             first.close(_success())
         except BaseException as error:  # ruff: ignore[blind-except] - surfaced below
@@ -411,6 +418,7 @@ def test_cross_thread_close_serializes_with_a_concurrent_open() -> None:
     opened: list[GitHubActionsSession] = []
 
     def open_third() -> None:
+        """Open a third session, recording any failure."""
         try:
             opened.append(_open(sink))
         except BaseException as error:  # ruff: ignore[blind-except] - surfaced below

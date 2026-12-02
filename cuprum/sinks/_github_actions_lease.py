@@ -46,6 +46,7 @@ class _DestinationLease:
     __slots__ = ("deferred", "destination", "holders", "lock", "retired", "token")
 
     def __init__(self, destination: typ.IO[str]) -> None:
+        """Record the destination and start an unheld lease."""
         self.destination = destination
         # Serializes state transitions and frame writes for this destination.
         self.lock = threading.Lock()
@@ -69,6 +70,7 @@ class _StopCommandLeases:
     """
 
     def __init__(self) -> None:
+        """Start with no registered destinations."""
         self._entries: dict[int, _DestinationLease] = {}
         self._lock = threading.Lock()
 

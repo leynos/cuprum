@@ -50,6 +50,7 @@ def _gate(
     """Return a line hook that sets *event* when *text* arrives."""
 
     def observe(line: LineEvent) -> None:
+        """Set the event when the readiness line arrives."""
         if line.text == text:
             event.set()
 
