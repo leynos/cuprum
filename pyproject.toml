@@ -737,6 +737,13 @@ full_name = [
 ]
 reason = "Called by BoundedCapture.__post_init__ and FileBackedCapture.__post_init__ and by nothing else. The reference graph does not traverse a dataclass __post_init__ body at all, so a helper whose only callers live there reads as unreferenced; a probe against skylos 4.33.2 confirmed it follows a plain __init__ and an explicit dataclass __init__, but not __post_init__, with slots and frozen ruled out as the trigger. Both policies reject a non-positive bound through this helper, covered by test_bounded_capture_rejects_a_non_positive_bound and test_file_backed_capture_rejects_a_non_positive_threshold."
 
+[[tool.skylos.dead_code.entrypoints]]
+type = "method"
+full_name = [
+    "cuprum.sinks._github_actions_lease._DestinationLease.names",
+]
+reason = "Called through an entry taken from the registry's `_entries` dict by `_entry_for` and `_lookup`. The reference graph resolves neither a dict lookup nor the identity check that follows it, so it reads as unreferenced; both call sites run in every acquire, release, and annotate operation."
+
 # The code-duplication gate. `make duplication` and `make lint` run the pinned
 # `nose` binary through the installed `df12-duplication` command with these
 # settings; `version` below is the only detector pin.
