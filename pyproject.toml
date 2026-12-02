@@ -1225,6 +1225,9 @@ reason = "`if <field> is None: return` in six places across five modules: an obs
 [[tool.duplication_gate.allow]]
 members = ["cuprum/_detached_launch.py", "cuprum/sh/line_options.py"]
 reason = "`_enforce_allowlist(cmd)` as the first statement of a function in each module: one launches a detached child, the other rejects line-iteration conflicts. The shared text is the single call to the shared allowlist helper, which is already the extracted implementation, so there is nothing left to factor out; every path carries the same check at the same point so none can skip it. The detector reports the match anonymously, so these paths are the narrowest keys available."
+[[tool.duplication_gate.allow]]
+members = ["cuprum/sinks/_github_actions_commands.py::_error_annotation", "cuprum/sinks/_github_actions_commands.py::_escape_property"]
+reason = "The two functions only share the _escape_data call and an expression shape; _error_annotation builds a complete ::error:: frame for a failed run, while _escape_property escapes one property-position value. Extracting a common helper would either fold frame construction into the escaper or split escaping from the frame that needs it, so the parallel structure is deliberate."
 [build-system]
 requires = ["uv_build>=0.9.18,<0.13.0"]
 build-backend = "uv_build"

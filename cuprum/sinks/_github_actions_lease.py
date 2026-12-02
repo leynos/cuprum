@@ -24,6 +24,7 @@ interpreted as workflow commands again.
 from __future__ import annotations
 
 import collections.abc as cabc
+import contextlib
 import threading
 import typing as typ
 
@@ -71,6 +72,29 @@ class _StopCommandLeases:
         self._entries: dict[int, _DestinationLease] = {}
         self._lock = threading.Lock()
 
+    @contextlib.contextmanager
+    def _locked_entry(
+        self,
+        destination: typ.IO[str],
+    ) -> cabc.Iterator[_DestinationLease]:
+        """Yield a live destination entry with its lock held.
+
+        A waiter can reach an entry that retired before it acquired the lock;
+        that entry is abandoned and the lookup is retried.
+
+        Yields
+        ------
+        _DestinationLease
+            The live entry, with its lock held until the caller's block ends.
+        """
+        while True:
+            entry = self._entry_for(destination)
+            with entry.lock:
+                if entry.retired:
+                    continue
+                yield entry
+                return
+
     def acquire(
         self,
         destination: typ.IO[str],
@@ -87,25 +111,21 @@ class _StopCommandLeases:
             The token shielding the destination: *token* for the first
             holder, or the active lease's token for a joining holder.
         """
-        while True:
-            entry = self._entry_for(destination)
-            with entry.lock:
-                if entry.retired:
-                    continue
-                if entry.holders:
-                    entry.holders += 1
-                    return entry.token
-                entry.token = token
-                try:
-                    write(opening)
-                except BaseException:
-                    # A partial opening cannot be closed safely, so retire the
-                    # entry and let the next session start a fresh lease.
-                    entry.retired = True
-                    self._remove(entry)
-                    raise
-                entry.holders = 1
+        with self._locked_entry(destination) as entry:
+            if entry.holders:
+                entry.holders += 1
                 return entry.token
+            entry.token = token
+            try:
+                write(opening)
+            except BaseException:
+                # A partial opening cannot be closed safely, so retire the
+                # entry and let the next session start a fresh lease.
+                entry.retired = True
+                self._remove(entry)
+                raise
+            entry.holders = 1
+            return entry.token
 
     def release(
         self,
@@ -162,26 +182,21 @@ class _StopCommandLeases:
         write: _WriteFrames,
     ) -> None:
         """Publish an annotation now, or defer it behind an active lease."""
-        while True:
-            entry = self._entry_for(destination)
-            with entry.lock:
-                if entry.retired:
-                    continue
-                if entry.holders:
-                    entry.deferred.append(annotation)
-                    return
-                try:
-                    write(annotation)
-                finally:
-                    entry.retired = True
-                    self._remove(entry)
+        with self._locked_entry(destination) as entry:
+            if entry.holders:
+                entry.deferred.append(annotation)
                 return
+            try:
+                write(annotation)
+            finally:
+                entry.retired = True
+                self._remove(entry)
 
     def _entry_for(self, destination: typ.IO[str]) -> _DestinationLease:
         """Return the destination's entry, inserting a fresh one if needed."""
         with self._lock:
-            entry = self._entries.get(id(destination))
-            if entry is None or not entry.names(destination):
+            entry = self._registered(destination)
+            if entry is None:
                 entry = _DestinationLease(destination)
                 self._entries[id(destination)] = entry
             return entry
@@ -189,10 +204,17 @@ class _StopCommandLeases:
     def _lookup(self, destination: typ.IO[str]) -> _DestinationLease | None:
         """Return the destination's live entry without creating one."""
         with self._lock:
-            entry = self._entries.get(id(destination))
-            if entry is None or not entry.names(destination):
-                return None
-            return entry
+            return self._registered(destination)
+
+    def _registered(
+        self,
+        destination: typ.IO[str],
+    ) -> _DestinationLease | None:
+        """Return the registered entry for *destination*; the lock must be held."""
+        entry = self._entries.get(id(destination))
+        if entry is None or not entry.names(destination):
+            return None
+        return entry
 
     def _remove(self, entry: _DestinationLease) -> None:
         """Remove *entry* from the registry if it is still the registered one."""
