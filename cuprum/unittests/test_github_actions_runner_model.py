@@ -8,6 +8,8 @@ These cases follow ``ActionCommand.TryParseV2`` and ``ActionCommandManager``.
 
 from __future__ import annotations
 
+import pytest
+
 from tests.helpers.github_actions_runner_model import GitHubActionsRunner
 
 
@@ -85,6 +87,45 @@ def test_stop_token_match_is_case_insensitive_and_ignores_other_lines() -> None:
     assert runner.annotations[0].data == "after", (
         f"the annotation before the resume must stay inert; "
         f"got {runner.annotations[0].data!r}"
+    )
+
+
+@pytest.mark.parametrize("boundary", ["\n", "\r", "\r\n"])
+def test_each_runner_line_boundary_terminates_a_command(boundary: str) -> None:
+    """CR, LF, and CRLF all terminate the lines the runner reads."""
+    runner = _runner(f"::group::title{boundary}::error::detail{boundary}")
+
+    assert runner.kinds == ["group", "error"], (
+        f"the {boundary!r} boundaries must terminate both commands; "
+        f"got {runner.kinds!r}"
+    )
+    assert runner.annotations[0].data == "detail", (
+        f"the terminator must not enter the data; got {runner.annotations[0].data!r}"
+    )
+
+
+def test_crlf_split_across_feeds_waits_for_the_lf() -> None:
+    """A CR at the end of one feed is held until the next feed reveals its LF."""
+    runner = GitHubActionsRunner()
+    runner.feed("::group::title\r")
+
+    assert runner.kinds == [], "a trailing CR may still gain an LF"
+
+    runner.feed("\n::error::detail\r\n")
+    runner.finish()
+
+    assert runner.kinds == ["group", "error"], (
+        f"the split CRLF must still terminate the group line; got {runner.kinds!r}"
+    )
+
+
+def test_stop_token_excludes_the_line_terminator() -> None:
+    """A CRLF stop line leaves a token a later clean resume can match."""
+    runner = _runner("::stop-commands::tok\r\n::TOK::\r")
+
+    assert runner.kinds == ["stop", "resume"], (
+        f"the token must not retain CR or LF; got {runner.kinds!r}"
+        f" with token {runner.stop_token!r}"
     )
 
 

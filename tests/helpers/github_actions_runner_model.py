@@ -11,10 +11,14 @@ The model follows ``ActionCommand.TryParseV2`` and ``ActionCommandManager`` in
 ``actions/runner``: leading whitespace is trimmed before the ``::`` prefix is
 required, properties are parsed before the second ``::``, and the active stop
 token is matched case-insensitively as the command name. Legacy ``##[...]``
-commands are out of scope; Cuprum emits only the modern form.
+commands are out of scope: Cuprum emits only the modern form, the lease
+suppresses legacy commands too while it is active, and a legacy resume would
+still require the unguessable token.
 
-The runner receives complete lines and may receive a final unterminated line
-at EOF, so :meth:`GitHubActionsRunner.feed` buffers a partial tail and
+Lines follow ``StreamReader.ReadLine``, so CR, LF, and CRLF all terminate a
+line, and a CR split from its LF across feeds is held until the next feed.
+The runner may also receive a final unterminated line at EOF, so
+:meth:`GitHubActionsRunner.feed` buffers a partial tail and
 :meth:`GitHubActionsRunner.finish` consumes it.
 """
 
@@ -105,16 +109,26 @@ class GitHubActionsRunner:
     def feed(self, text: str) -> None:
         """Process every complete line in *text*, retaining a partial tail."""
         self._pending += text
-        *lines, self._pending = self._pending.split("\n")
-        for line in lines:
-            self._process(line)
+        self._drain_lines(final=False)
 
     def finish(self) -> None:
-        """Process a final unterminated line, as the runner does at EOF."""
+        """Process the final line, terminated or not, as the runner does at EOF."""
+        self._drain_lines(final=True)
         if not self._pending:
             return
         line, self._pending = self._pending, ""
         self._process(line)
+
+    def _drain_lines(self, *, final: bool) -> None:
+        """Process complete lines, treating CR, LF, and CRLF as boundaries."""
+        while True:
+            boundary = _line_boundary(self._pending, final=final)
+            if boundary is None:
+                return
+            index, width = boundary
+            line = self._pending[:index]
+            self._pending = self._pending[index + width :]
+            self._process(line)
 
     @property
     def kinds(self) -> list[str]:
@@ -172,6 +186,32 @@ class GitHubActionsRunner:
             return False
         name = _command_name(line)
         return name is not None and name.casefold() == token.casefold()
+
+
+def _line_boundary(text: str, *, final: bool) -> tuple[int, int] | None:
+    """Return a line terminator's index and width, if one is complete.
+
+    ``StreamReader.ReadLine`` separates on CR, LF, or CRLF. A trailing CR is
+    held until the next feed can reveal whether an LF follows, unless the
+    stream has ended, where the CR terminates the final line by itself.
+
+    Returns
+    -------
+    tuple[int, int] | None
+        The terminator's start index and width, or ``None`` when the text has
+        no complete terminator yet.
+    """
+    for index, char in enumerate(text):
+        if char == "\n":
+            return index, 1
+        if char != "\r":
+            continue
+        if index + 1 < len(text):
+            return index, 2 if text[index + 1] == "\n" else 1
+        if final:
+            return index, 1
+        return None
+    return None
 
 
 def _parse(line: str) -> _Command | None:
