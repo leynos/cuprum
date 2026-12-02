@@ -90,6 +90,22 @@ class _OverlapConfig:
     simultaneous: bool = False
 
 
+def _release_all(gates: tuple[asyncio.Event, ...]) -> None:
+    """Open every stdin gate."""
+    for gate in gates:
+        gate.set()
+
+
+async def _cancel_pending(
+    tasks: tuple[asyncio.Task[CommandResult], ...],
+) -> None:
+    """Cancel unfinished runs and absorb their outcomes."""
+    for task in tasks:
+        if not task.done():
+            task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
+
+
 async def _overlap(
     first: sh.SafeCmd,
     second: sh.SafeCmd,
@@ -141,8 +157,7 @@ async def _overlap(
             timeout=_READY_TIMEOUT_S,
         )
         if config.simultaneous:
-            for gate in data_gates:
-                gate.set()
+            _release_all(data_gates)
             results = await asyncio.wait_for(
                 asyncio.gather(*tasks),
                 timeout=_READY_TIMEOUT_S,
@@ -154,12 +169,8 @@ async def _overlap(
         second_result = await asyncio.wait_for(tasks[1], timeout=_READY_TIMEOUT_S)
         return first_result, second_result
     finally:
-        for gate in data_gates:
-            gate.set()
-        for task in tasks:
-            if not task.done():
-                task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
+        _release_all(data_gates)
+        await _cancel_pending(tasks)
 
 
 def _runner(raw: bytes) -> GitHubActionsRunner:

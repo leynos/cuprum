@@ -149,33 +149,69 @@ class _StopCommandLeases:
         RuntimeError
             If no live lease is registered for *destination*, or if this
             release does not correspond to one of its grouped holders.
-        """
-        entry = self._lookup(destination)
-        if entry is None:
-            msg = "no stop-commands lease is open for this destination"
-            raise RuntimeError(msg)
+        """  # ruff: ignore[docstring-extraneous-exception] - raised by the release helpers.
+        entry = self._release_entry(destination)
         with entry.lock:
-            if entry.retired:
-                msg = "the destination's stop-commands lease is already retired"
-                raise RuntimeError(msg)
-            if entry.holders < 1:
-                msg = "the stop-commands lease has no open grouped session"
-                raise RuntimeError(msg)
+            self._validate_release(entry)
             entry.holders -= 1
             if annotation is not None:
                 entry.deferred.append(annotation)
             if entry.holders:
                 return
-            try:
-                write(closing)
-                for block in entry.deferred:
-                    write(block)
-            finally:
-                # Whether the release or a later annotation fails, the lease
-                # is gone from the runner's point of view and must not be
-                # reused; remaining deferred annotations are dropped.
-                entry.retired = True
-                self._remove(entry)
+            self._publish_release(entry, closing, write)
+
+    def _release_entry(self, destination: typ.IO[str]) -> _DestinationLease:
+        """Return the destination's live lease, or reject the release.
+
+        Returns
+        -------
+        _DestinationLease
+            The registered lease for *destination*.
+
+        Raises
+        ------
+        RuntimeError
+            If no lease is registered for *destination*.
+        """
+        entry = self._lookup(destination)
+        if entry is None:
+            msg = "no stop-commands lease is open for this destination"
+            raise RuntimeError(msg)
+        return entry
+
+    @staticmethod
+    def _validate_release(entry: _DestinationLease) -> None:
+        """Reject a release that no live grouped holder owns.
+
+        Raises
+        ------
+        RuntimeError
+            If the entry is retired or has no grouped holder.
+        """
+        if entry.retired:
+            msg = "the destination's stop-commands lease is already retired"
+            raise RuntimeError(msg)
+        if entry.holders < 1:
+            msg = "the stop-commands lease has no open grouped session"
+            raise RuntimeError(msg)
+
+    def _publish_release(
+        self,
+        entry: _DestinationLease,
+        closing: _FrameBlock,
+        write: _WriteFrames,
+    ) -> None:
+        """Publish the closing block and deferred annotations, then retire."""
+        try:
+            write(closing)
+            for block in entry.deferred:
+                write(block)
+        finally:
+            # Whether the release or a later annotation fails, the lease is
+            # gone from the runner's point of view and must not be reused;
+            # remaining deferred annotations are dropped.
+            entry.retired = True
+            self._remove(entry)
 
     def annotate(
         self,
