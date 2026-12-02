@@ -1,10 +1,11 @@
 """One stop-commands lease per runner-visible output destination.
 
-GitHub Actions keeps a single stop-commands state per output stream, not one
-per writer. Overlapping grouped sessions that share a destination must share
-one lease as well: the first session opens the group and the stop command,
-later sessions join without writing, and only the last close releases the
-lease and closes the group. Failure annotations are deferred while the lease
+GitHub Actions keeps a single stop-commands state per workflow step's command
+processor, shared by that step's stdout and stderr, not one per writer.
+Overlapping grouped sessions that share a destination must share one lease as
+well: the first session opens the group and the stop command, later sessions
+join without writing, and only the last close releases the lease and closes
+the group. Failure annotations are deferred while the lease
 is active, because the runner ignores workflow commands inside it, and are
 published after the release.
 

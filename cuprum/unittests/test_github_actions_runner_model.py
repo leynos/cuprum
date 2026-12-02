@@ -71,6 +71,19 @@ def test_properties_and_data_are_unescaped() -> None:
     )
 
 
+def test_empty_property_values_are_omitted() -> None:
+    """An empty value is dropped, as the runner's RemoveEmptyEntries does."""
+    runner = _runner("::error title=,file=a.py::failure\n")
+
+    properties = runner.annotations[0].properties
+    assert "title" not in properties, (
+        f"an empty property value must be omitted; got {properties!r}"
+    )
+    assert properties.get("file") == "a.py", (
+        f"a non-empty property must survive; got {properties!r}"
+    )
+
+
 def test_stop_token_match_is_case_insensitive_and_ignores_other_lines() -> None:
     """Only the active token resumes parsing, compared case-insensitively."""
     runner = _runner(

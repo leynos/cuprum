@@ -338,11 +338,12 @@ record are unchanged.
 
 Issue #536 (security finding `csf_2bdebe222b4cfe2b8f42bfd1`) showed that two
 grouped sessions writing to one destination kept independent stop-commands
-tokens. The runner holds one stop-commands state per stream, so the second
-`::stop-commands::` was ignored while the first lease was active. When the
-first session closed, its resume token re-enabled interpretation while the
-second session was still mirroring child output, so output the second child
-controlled could forge supported workflow commands such as annotations.
+tokens. The runner holds one stop-commands state for the whole step, shared by
+its stdout and stderr, so the second `::stop-commands::` was ignored while the
+first lease was active. When the first session closed, its resume token
+re-enabled interpretation while the second session was still mirroring child
+output, so output the second child controlled could forge supported workflow
+commands such as annotations.
 
 The adapter now coordinates one lease per destination object. A registry in
 `cuprum/sinks/_github_actions_lease.py` keys entries by `id(destination)`,
@@ -391,8 +392,9 @@ stream. A reference-counted lease needs neither compromise.
 
 The coordination is by destination object identity, and that limit is
 deliberate. Distinct wrappers over one underlying stream, duplicated
-descriptors, and a stdout/stderr pair that the runner combines into one command
-processor are not recognized as one destination; callers must hand every
+descriptors, and a stdout/stderr pair placed on different destination objects
+are not recognized as one destination, even though the runner shares one
+stop-commands state across the step's streams; callers must hand every
 overlapping run the same destination object. Ungrouped runs and other writers
 that share the stream without going through the adapter are not coordinated
 either, so their output can still interleave with a framing block. The

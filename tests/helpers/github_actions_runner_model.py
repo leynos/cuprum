@@ -252,7 +252,9 @@ def _properties(text: str) -> dict[str, str]:
     properties: dict[str, str] = {}
     for item in text.strip().split(","):
         key, separator, value = item.partition("=")
-        if separator:
+        if not separator:
+            continue
+        if key and value:
             properties[key.casefold()] = _unescape(value, _PROPERTY_UNESCAPES)
     return properties
 

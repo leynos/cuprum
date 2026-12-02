@@ -28,10 +28,11 @@ only to shield an open group, so a lease with no group would silence
 workflow-command interpretation for the rest of the step and show nothing for
 it.
 
-The runner holds one stop-commands state per output stream, so overlapping
-grouped sessions on one destination share one lease: the first writes the
-group and stop command, later sessions join without writing, and the last
-close releases the lease and closes the group. Failure annotations raised
+The runner holds one stop-commands state per step command processor, shared by
+that step's stdout and stderr, so overlapping grouped sessions on one
+destination share one lease: the first writes the group and stop command,
+later sessions join without writing, and the last close releases the lease and
+closes the group. Failure annotations raised
 meanwhile are published after the release, in close order. An unclosed
 grouped session deliberately keeps the lease open.
 
