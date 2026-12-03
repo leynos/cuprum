@@ -49,13 +49,18 @@ both fields the roadmap item names.
 After this change:
 
 1. `make test` runs a matrix of 64 cells, one real command or two-stage pipeline
-   per cell: four hook kinds, by eight output modes, by two subjects.
+   per cell: four hook kinds, by eight output modes, by two subjects. Twenty
+   further items cover `SafeCmd.lines()`, byte mode, and overlapping concurrent
+   runs (D12).
 2. Each cell is checked against a specification of the payload — programme,
    argv, cwd, env, pid, line, and timestamp semantics — so a failure names the
    field and the event that broke.
-3. Each cell is also compared with a small committed record captured from the
-   real source tree _before_ item 5.2.1, so "equivalent before and after" is
-   measured rather than argued.
+3. The same matrix and specification are run once, during implementation,
+   against the source trees immediately before and after each optimization: two
+   pairs of trees that differ by exactly one commit each. "Equivalent before
+   and after" is therefore measured for each optimization in isolation rather
+   than argued. Nothing from those runs is committed except the recorded
+   evidence in this plan and the design document.
 4. Deliberate faults prove that each check can fail, including faults that are
    visible only in some combinations. Those are the reason for a matrix.
 
@@ -71,10 +76,12 @@ Violating one of these requires escalation, not a workaround.
   change. If a cell exposes a real defect, stop and follow `Tolerances`.
 - C2. No Rust, dependency, packaging, CI workflow, or benchmark change. Phase 5
   is Rust-free by design (`docs/roadmap.md`, phase 5 "Idea").
-- C3. The committed baseline is historical evidence. It may be captured only
-  from commit `7b86b904b99140c041c28a6258efd4fb4c8d6186` (the parent of
-  `71aaf3ebe`, which landed 5.2.1), never from a tree that contains either
-  optimization, and no `--snapshot-update` run may rewrite it (Decision D2).
+- C3. Historical validation uses exactly four trees, each the result of
+  `git archive` of one commit: `7b86b904b99140c041c28a6258efd4fb4c8d6186`
+  (before 5.2.1) and `71aaf3ebe` (5.2.1);
+  `4419c7c65ca514d52f10a034dd6756173500542a` (before 5.2.2) and `c0e871fc5`
+  (5.2.2). No trace, snapshot, or record of those runs is committed (Decision
+  D2).
 - C4. Existing assertions stay as strong as they are. Existing tests may be
   strengthened (EP-M1), never weakened or deleted.
 - C5. Reuse before adding; `Interfaces and dependencies` says what is reused and
@@ -116,12 +123,10 @@ git diff --numstat "$BASE" -- . ':!docs/execplans' |
 
 Restrict the pathspec for each category. Every changed file belongs to one:
 
-- Code (`'*.py' '*.feature'`): at most 2,450 net lines.
+- Code (`'*.py' '*.feature'`): at most 2,400 net lines.
 - Configuration (`pyproject.toml`, `typos.local.toml`, `typos.toml`, and the
   `Makefile`): at most 20 net lines.
-- Captured data (`tests/fixtures/event_parity` and `'*.ambr'`): at most 350 net
-  lines. This is generated evidence, budgeted apart so it cannot hide code
-  growth.
+- Snapshots (`'*.ambr'`): at most 80 net lines.
 - Documentation (`'*.md'`, excluding `docs/execplans`): at most 220 net lines.
 - Files: at most 26 non-ExecPlan files.
 
@@ -130,11 +135,14 @@ The survey behind these figures is in `Context and orientation`.
 
 Other triggers:
 
-- Divergence: if any cell differs from the baseline or the specification on
-  unmodified production code, stop. Record the cell, the field, both values,
-  and whether `4419c7c6` (after 5.2.1, before 5.2.2) agrees with either side.
-  Do not edit the baseline, narrow the projection, or add an exemption.
-- Baseline reproduction: if two captures of `7b86b904` differ, stop.
+- Divergence: if any cell fails the specification on unmodified production
+  code, at HEAD or on any of the four historical trees, stop. Record the tree,
+  cell, rule, field, and both values. If the two trees of a pair disagree, the
+  optimization in that pair changed observable behaviour: that is a defect
+  report, not a test to adjust. Do not narrow a rule or add an exemption.
+- Isolation: if `git rev-parse 71aaf3ebe^` or `git rev-parse c0e871fc5^` no
+  longer names the recorded parent, or either commit's production diff touches
+  more than its one file, stop: the pairs no longer isolate the optimizations.
 - Flakiness: one failure in the stability runs (`Concrete steps`) on an
   otherwise passing tree stops the work until its cause is known. Do not add a
   retry.
@@ -143,7 +151,7 @@ Other triggers:
   if any single test item exceeds 10 seconds.
 - Vacuity: stop if any seeded fault is accepted, is rejected without naming its
   primary field, or is applied a number of times other than the one predicted.
-- Prediction: the rule sets in Table 2 are predictions. If a fault trips a
+- Prediction: the rule sets in Table 3 are predictions. If a fault trips a
   different set, explain the difference in `Decision log` before changing
   either the table or the rule.
 - Interface or dependency: any need for a new one outside
@@ -153,20 +161,22 @@ Other triggers:
 
 ## Risks
 
-- R1. The baseline tree differs from HEAD by far more than the two
-  optimizations, so an unrelated, deliberate payload change could look like a
-  regression. Severity: medium. Likelihood: low today; the probe found all 64
-  cells equal. Mitigation: the baseline projection holds only the fields the
-  roadmap names (Decision D3). `settled` events, which did not exist then, are
-  outside it and are covered by the specification.
-- R2. The capture could silently import HEAD's `cuprum`, making the baseline a
-  copy of the code under test, or could inject its clock into the wrong module.
-  Severity: high. Likelihood: medium, because `python -m` puts the working
-  directory ahead of `PYTHONPATH`, and the pipeline clock moved module between
-  `7b86b904` and `4419c7c6`. Mitigation: the command uses `python -P`; the tool
-  refuses to write unless `cuprum.__file__` lies under the tree it was given,
-  unless each named clock module owns a `time` attribute, and unless the
-  injected clock was read.
+- R1. A comparison across many commits attributes unrelated changes to the
+  optimizations. Severity: high. Likelihood: certain for the first draft's
+  design, which compared the tree before 5.2.1 with HEAD: 106 commits between
+  the two optimizations changed about 1,450 lines of the emission path, and one
+  more has changed it since. Mitigation: each optimization is judged only
+  within its own pair of trees, which differ by one commit and one production
+  file (D2). HEAD is checked against the specification on its own.
+- R2. A historical run could silently import HEAD's `cuprum`, or inject its
+  clock into the wrong module. Severity: high. Likelihood: medium. Without `-P`,
+  `python` puts the working directory ahead of `PYTHONPATH`; a planning probe
+  run from the repository root loaded the worktree's `cuprum` despite
+  `PYTHONPATH`. The pipeline clock also moved from `_pipeline_internals` to
+  `_pipeline_observation` between the pairs. Mitigation: the driver runs with
+  `python -P` from outside the repository, asserts that `cuprum.__file__` lies
+  under the expected tree, takes the clock modules as arguments, and requires
+  the injected clock to have been read in every cell.
 - R3. Scheduling nondeterminism makes cells flaky. Severity: high. Likelihood:
   low. Mitigation: events are compared per stage and per stream only, each hook
   has its own recorder, clocks are injected, and no cell sleeps. Independent
@@ -202,9 +212,9 @@ Other triggers:
   that shape the no-op drain loses every line record on all three trees
   (`Artefacts`).
 - R9. Child-process cost. One pass over the matrix is 96 children (32 commands
-  and 32 two-stage pipelines). Each cell runs once and both oracles examine
-  that one run. Faults add about 120 children and the feature about 12, about
-  230 in all. Measured cost was 17–30 ms per cell idle and 65–125 ms loaded.
+  and 32 two-stage pipelines), and the D12 items add about 28. Each item runs
+  once. Faults add about 120 children and the feature about 12, about 260 in
+  all. Measured cost was 17–30 ms per cell idle and 65–125 ms loaded.
 - R10. Hosts whose interpreter is a launcher stub report a different pid
   (Windows virtual environments). Likelihood: low; the Python suite runs on
   Linux in CI. Mitigation: the matrix modules skip on Windows with that reason.
@@ -218,10 +228,14 @@ Other triggers:
 - [x] (2026-11-25 16:00Z) Initial draft committed and pushed (`8d042c6b2`).
 - [x] (2026-11-25 16:30Z) Expert review reconciled: structure and contracts,
   failure modes and cost, alternatives and viability, and a separate fact check.
+- [x] (2026-12-03) User decision on D2: validate the specification against the
+  old trees once and commit nothing. Isolation re-verified; a prototype checker
+  run on all four historical trees and on `origin/main` (`b35537bad`).
 - [ ] Plan approved by the user.
 - [ ] `EP-M1` Line-event parity stops comparing `None` with `None`.
 - [ ] `EP-M2` Every cell meets the specification and every fault is rejected.
-- [ ] `EP-M3` Every cell equals the record from before the optimizations.
+- [ ] `EP-M3` Each optimization is shown equivalent within its own pair of
+      trees.
 - [ ] `EP-M4` Generated workloads keep the same payloads.
 - [ ] `EP-M5` The behavioural feature passes through the public API.
 - [ ] `EP-M6` Documentation and roadmap are reconciled; all gates pass.
@@ -239,14 +253,29 @@ Other triggers:
   `resolved_path=None` failed one test each, `capture_mode=None` two, and
   `env_mode=None` four. Impact: EP-M1 exists, and `env=None` is this plan's
   strongest red evidence.
-- Observation: the true "before" code is runnable. Evidence:
-  `git archive 7b86b904 cuprum` runs under the current interpreter with no
-  native extension, and its public API already accepts `capture`, `echo`,
-  `on_line`, `cwd`, `env`, and `tags`. Impact: the baseline is captured, not
-  reconstructed (D2).
-- Observation: `7b86b904`, `4419c7c6`, and HEAD produce identical traces for all
-  64 cells. Evidence: 12 captures with one digest (`Artefacts and notes`).
-  Impact: no production defect is expected.
+- Observation: the true "before" code is runnable. Evidence: `git archive` of
+  each historical commit runs under the current interpreter with no native
+  extension, and every tree's public API accepts `capture`, `echo`, `on_line`,
+  `cwd`, `env`, and `tags`. Impact: historical validation runs the real trees.
+- Observation: the first draft's baseline did not isolate the optimizations.
+  Evidence: `71aaf3ebe^` is `7b86b904` and `c0e871fc5^` is `4419c7c6`; each
+  optimization's production diff touches one file (`cuprum/_line_callbacks.py`,
+  +128/−13; `cuprum/_observability.py`, +34/−16). Between `71aaf3ebe` and
+  `4419c7c6`, 106 commits changed nine files of the emission path by 1,451
+  insertions and 698 deletions, including moving the emitter to its own module
+  and bounding task retention; since `c0e871fc5`, `#753` changed
+  `cuprum/_stream_line_consumer.py`. Impact: D2 now judges each optimization
+  within its own pair.
+- Observation: a prototype of the specification passes on all four historical
+  trees and on `origin/main`, on Python 3.12 and 3.14, three repetitions each.
+  Each run examined 455 line events in 64 cells (490 with a CRLF line added),
+  and the seeded faults were rejected. Impact: no production defect is
+  expected; see `Artefacts and notes`.
+- Observation: `LineEvent.at` is measured from each stage's own start, and a
+  pipeline delivers every stage's stderr to one `on_line` callback. The
+  prototype first required `at` to be non-decreasing per stream and failed on
+  three runs for that reason alone. Impact: `at` is ordered per stage and
+  stream, never per stream.
 - Observation: two hooks sharing one recorder made traces nondeterministic.
   Impact: every hook has its own recorder.
 - Observation: the wall clock is read once per event _plus_ once per spawned
@@ -270,49 +299,51 @@ Other triggers:
 All decisions: 2026-11-25, planning agent, revised after expert review. They
 take effect when the user approves the plan.
 
-- D1. Decision: the matrix is the full Cartesian product of hook kind (`sync`,
-  `async`, `awaitable`, `mixed`), `capture`, `echo`, and `on_line` (each on or
-  off), and subject (`command`, `pipeline`): 4 × 8 × 2 = 64 cells. Rationale:
-  the roadmap says "every combination", and the product is cheap, so no
-  covering-array argument about which combinations matter is needed. The kinds
-  follow the three branches of `_emit_observe_hook`: `sync` returns `None`;
-  `async` is an `async def`, a native coroutine; `awaitable` is a plain
+- D1. Decision: the core matrix is the full Cartesian product of hook kind
+  (`sync`, `async`, `awaitable`, `mixed`), `capture`, `echo`, and `on_line`
+  (each on or off), and subject (`command`, `pipeline`): 4 × 8 × 2 = 64 cells.
+  Rationale: the roadmap says "every combination", and the product is cheap, so
+  no covering-array argument about which combinations matter is needed. The
+  kinds follow the three branches of `_emit_observe_hook`: `sync` returns
+  `None`; `async` is an `async def`, a native coroutine; `awaitable` is a plain
   callable returning an object with `__await__`, which reaches
   `inspect.isawaitable`, and it parks as R8 describes; `mixed` registers `sync`
   and `awaitable` together. `pipeline` is a subject because pipelines build
-  their observations elsewhere. Rejected: pairwise sampling; `run_concurrent`,
-  byte mode, per-stream overrides, and the stream backend as axes.
-  `SafeCmd.lines()` gets one specification-only item per hook kind, outside the
-  product, because it has its own spawn path and many users would call it
-  line-callback mode.
-- D2. Decision: "before" is a small committed JSON record captured from the real
-  pre-5.2.1 tree, compared by plain equality in the same test item as the
-  specification. Rationale: literal before/after equality is the roadmap's
-  criterion, and an equality that shares no rule code with the checker guards
-  against a checker that is too weak. A frozen copy of the old functions would
-  drift; 5.2.2's D4 rejected that shape for the dispatcher. A syrupy snapshot
-  would be rewritten by any `--snapshot-update` run. Alternative considered:
-  run the specification against the old tree once, record the result as
-  evidence, and commit no trace. That is less to maintain, and review rated it
-  stronger on that ground; it was declined because the trace needs no index and
-  only four entries (`command`, `command-silent`, `pipeline`,
-  `pipeline-silent`), so hook kinds and modes can be added without touching it,
-  and because the equality would otherwise never run again. Lifecycle: capture
-  again only from `7b86b904`, and only when the workload itself changes. If a
-  payload field in the projection is _deliberately_ changed, or the capture no
-  longer imports under that tree, delete the record, its comparison, and the
-  capture tool together, and say so in the commit; the specification remains.
-  The failure message states these rules.
-- D3. Decision: the baseline projection holds `phase`, `program`, `argv`, `cwd`,
-  `env`, `pid`, `line`, and a timestamp verdict, for phases `plan`, `start`,
-  `stdout`, `stderr`, and `exit`, grouped by stage. The verdict is `fresh` (a
-  clock reading no other event carries), `reused`, or `foreign` (not a reading
-  of the injected clock). Rationale: these are the roadmap's named fields.
-  `tags` and later fields belong to the specification, so a deliberate new tag
-  does not falsify history.
-- D4. Decision: "line-callback mode" means `RunOutputOptions.on_line`.
-  Rationale: the observe hook is already the first axis, so reading the phrase
-  as "observe hook present" would make the axis redundant.
+  their observations elsewhere. Three specification-only groups sit beside the
+  product (D12). Rejected as axes: per-stream overrides and the stream backend
+  (D11).
+- D2. Decision (user, 2026-12-03): validate the specification against the old
+  trees once and commit nothing. The "before and after" for each optimization
+  is a pair of trees that differ by exactly that optimization's commit:
+  `7b86b904` and `71aaf3ebe` for 5.2.1, `4419c7c6` and `c0e871fc5` for 5.2.2.
+  During EP-M3 the committed checker runs the full matrix against all four
+  trees; the result, commands, and examined counts are recorded in this plan
+  and summarized in `docs/cuprum-design.md` §8.1.3. Equivalence follows because
+  the specification fixes every named field — programme, argv, cwd, env, pid,
+  line, and the timestamp relations — to a literal or a relation the workload
+  determines, so two trees that both satisfy it in a cell emit the same values
+  for those fields there. Rejected: comparing one old tree with HEAD, which
+  attributes 107 unrelated commits to the optimizations (R1); committing a
+  trace, which would need a lifecycle and an old-tree importer kept alive
+  indefinitely; a frozen copy of the old functions, which 5.2.2's D4 rejected.
+  Consequence: after EP-M3 the harness carries no obligation to import under
+  the old trees. If it stops doing so, the recorded evidence stands; it is not
+  re-run.
+- D3. Decision: no projection or trace type. Rationale: D2 removed the only
+  consumer. A prototype digest of projected fields matched within each pair
+  during planning; it is evidence, not a deliverable.
+- D4. Decision: "line-callback mode" means `RunOutputOptions.on_line`, and the
+  plan also covers the two other plausible readings. Rationale: three readings
+  exist. (a) `on_line`, the caller's callback, which is composed into the same
+  per-line closure as observe-hook emission and is the only reading that adds a
+  distinct axis. (b) The profiling baseline's "line-callback" scenario
+  (`--line-callbacks`), which installs an _observe hook_ that counts line
+  events; under that reading the axis is the hook axis already crossed, and
+  "mode" collapses to whether any consumer reads the stream, which capture and
+  echo already vary. (c) `SafeCmd.lines()`, which many users would call
+  line-callback mode: it installs its own awaitable-returning sink as
+  `on_line`. It is covered by four specification-only items (D12), and EP-M4's
+  property draws an awaitable-returning callback, the shape it installs.
 - D5. Decision: the in-run oracle for a line event's invariant fields is its own
   stage's `start` event, plus literals. Rationale: `start` is built by the
   generic `_StageObservation.emit`, which neither optimization changed, so no
@@ -329,25 +360,43 @@ take effect when the user approves the plan.
   Items 5.2.1 and 5.2.2 reached the same conclusion.
 - D7. Decision: syrupy is used once, for the rendered violation report.
   Rationale: it is what a person reads when a cell fails, it has several
-  variants, and its inputs are constructed, so it is deterministic. Payload
-  equality is asserted semantically, not by snapshot (D2).
+  variants, and its inputs are constructed, so it is deterministic. Payloads
+  are asserted semantically, never by snapshot.
 - D8. Decision: no ADR. Rationale: the suite changes no architecture, interface,
-  or policy; D2's lifecycle is recorded in `docs/cuprum-design.md` §8.1.3 and
-  the developers' guide.
+  or policy. The historical evidence of D2 is summarized in
+  `docs/cuprum-design.md` §8.1.3.
 - D9. Decision: the specification and its faults (EP-M2) come before the
-  baseline (EP-M3). Rationale: a baseline comparison whose ability to fail is
-  unproven is not a coherent plateau.
+  historical runs (EP-M3). Rationale: a historical pass by a checker whose
+  ability to fail is unproven would be no evidence.
 - D10. Decision: events are attributed to a stage by what cannot be under test
   at that moment — lifecycle events by argv, line events by line text, which
   the workload makes unique per stage and stream. `exec_id` and the stage tags
   are then checked against that attribution. Rationale: grouping by `exec_id`
   or tags would make those checks circular. An event that cannot be attributed
   is itself a violation.
-- D11. Decision: no backend axis or Rust-backend slice. Cells pin
-  `CUPRUM_STREAM_BACKEND=python`, as the baseline tree had no extension.
-  Rationale: the backend affects only the pump between stages and never a
-  line-observed stream. CI's ordinary jobs skip extension tests, so a slice
-  would report success for not running unless added to `EXTENSION_TEST_TARGETS`.
+- D11. Decision: no per-stream override axis, and no backend axis or
+  Rust-backend slice. Cells pin `CUPRUM_STREAM_BACKEND=python`, as the
+  historical trees run without the extension. Per-stream overrides only decide
+  which streams are consumed, and no field the optimizations bound depends on
+  them: the asymmetric `echo_stdout` and `echo_stderr` tags come from
+  `_base_stage_tags`, which neither optimization touched. The backend affects
+  only the pump between stages and never a line-observed stream, and CI's
+  ordinary jobs skip extension tests, so a backend slice would report success
+  for not running unless added to `EXTENSION_TEST_TARGETS`.
+- D12. Decision (recommended to the user 2026-12-03; drop on request): three
+  specification-only groups beside the product. (1) `SafeCmd.lines()`, one item
+  per hook kind with capture on, on every tree: it is reading (c) of D4. (2)
+  Byte mode, `run_bytes_sync` with each hook kind and `capture`, `echo`, or
+  both (12 cells; `on_line` is refused in byte mode). It is the only path on
+  which every line event carries `capture_mode` `BYTES`, and on which
+  undecodable bytes reach line events as replacement characters. `run_bytes`
+  first appears after 5.2.1, so it is validated on the 5.2.2 pair and HEAD
+  only; a planning probe found its line events equal to its `start` event on
+  all three. (3) `run_concurrent`, one item per hook kind: two commands with
+  distinct scripts under shared hooks, whose children rendezvous through their
+  witness files so the runs provably overlap. The hoist bound per-stream state,
+  and state shared across streams is exactly the defect overlap would expose.
+  In all, 20 items and about 28 children.
 
 ## Outcomes & retrospective
 
@@ -475,13 +524,14 @@ threshold moved twice, and 5.2.2 raised its capture attempts from three to six.
 Both hit the 400-line module cap and split modules late, so this plan starts
 with small modules.
 
-Estimate: shared helpers 960 lines; unit tests and their support 850; behaviour
-test and feature 260; total about 2,070, plus 18% for docstrings and splits.
-Review asked for a smaller suite than the first draft's 2,800; merging the two
-matrix modules, dropping the generation support module, the field lists, and
-the backend slice produced this figure. Data: four traces, about 150 lines, and
-one small snapshot. Documentation: developers' guide 75, design 30, repository
-layout 25, roadmap 12, plus contingency.
+Estimate: shared helpers 800 lines; unit tests and their support 850, including
+the D12 items; behaviour test and feature 260; total about 1,910, plus 25% for
+docstrings, splits, and the D12 workloads. Review asked for a smaller suite
+than the first draft's 2,800; merging the matrix modules, dropping the
+generation module, the field lists, the backend slice, and (D2) the committed
+trace and its capture tool produced this figure. Data: one small snapshot.
+Documentation: developers' guide 75, design 30, repository layout 25, roadmap
+12, plus contingency.
 
 ## Conformance basis
 
@@ -502,7 +552,8 @@ Requirements:
 - `REQ-MATRIX`: sync and async hooks crossed with capture, echo, and
   line-callback modes, every combination.
 - `REQ-EQUIV`: programme, argv, cwd, env, pid, line, and timestamp semantics are
-  equivalent before and after the optimizations in each.
+  equivalent before and after each optimization in each combination, judged for
+  each optimization separately.
 - `REQ-SPEC`: the payload contract in the design document holds in each.
 - `REQ-LIVE`: each check demonstrably fails on a broken implementation.
 
@@ -516,7 +567,7 @@ REQ-LIVE, GAP-NONE            -> EP-M1 -> TestEveryHoistedFieldIsPopulated
 REQ-MATRIX, REQ-SPEC,
 GAP-MODE, GAP-TIME, GAP-WAIT  -> EP-M2 -> test_event_parity_matrix.py
 REQ-LIVE                      -> EP-M2 -> test_event_parity_seeded_faults.py
-REQ-EQUIV, GAP-HIST           -> EP-M3 -> baseline assertion in the same items
+REQ-EQUIV, GAP-HIST           -> EP-M3 -> historical runs, recorded in this plan
 REQ-SPEC                      -> EP-M4 -> test_event_parity_properties.py
 REQ-MATRIX, REQ-SPEC          -> EP-M5 -> tests/features/event_parity.feature
 roadmap closure               -> EP-M6 -> docs/roadmap.md 5.2.3 ticked
@@ -532,9 +583,9 @@ journal of synchronous hook and callback calls; the injected clock's readings;
 the callback deliveries; the result; the text each sink received; and one
 witness file per stage. Let _L(stage, stream)_ be the literal lines the
 workload writes there; every line text occurs in exactly one (stage, stream). A
-cell is _silent_ when capture, echo, and callback are all off. The projection π
-maps one hook's events to a _trace_: the fields in D3, with machine-specific
-values replaced by the relation they satisfy.
+cell is _silent_ when capture, echo, and callback are all off. A _tree_ is one
+source revision of `cuprum`; the specification is a function of the run and of
+the event fields the tree declares, so the same checker judges every tree.
 
 ### Invariants and lemmas
 
@@ -567,19 +618,59 @@ least one item exactly there.
   calls happen in one uninterrupted step, so stream interleaving cannot
   separate them. (REQ-SPEC)
 - `INV-MODE` (all cells): the mode witness of R5. (REQ-MATRIX)
-- `INV-EQUIV`: for every cell and every hook, π at HEAD equals the committed π
-  at `7b86b904`. (REQ-EQUIV)
+- `INV-EQUIV`: for each optimization, both trees of its pair satisfy every rule
+  above in every cell that exists on both. Because those rules fix the named
+  fields to literals or determined relations, the two trees then emit equal
+  values for them. (REQ-EQUIV)
 - `INV-GEN`: for generated lines, chunk boundaries, hook sequences, callback
   shapes, and metadata, the composed callback driven through `_consume_stream`
   yields, per hook, exactly the events a literal constructor builds from the
   drawn inputs. This extends V1, whose event is fixed. (REQ-SPEC)
-- `L-RELATE`: π distinguishes any two runs that differ in a projected field.
+- `L-DETERMINED`: every named field is determined by the cell and the run's
+  witnesses, so "both satisfy the rules" implies "both emit the same value".
+  `program`, `argv`, `cwd`, `env`, and `line` are literals; `pid` is the
+  witness pid; `timestamp` is pinned by `INV-TIME` to the position of its event
+  in the injected clock's sequence of reads.
+
+### Observable semantics under test
+
+Each clause below is checked in every cell where it can apply, through the
+events the hooks receive, the callback's `LineEvent`s, the result, and the
+witness files. The only private seam is the wall clock, replaced through each
+observation module's `time` name so readings are distinct and countable; the
+behavioural feature (EP-M5) observes the same semantics with the real clock.
+
+| Clause | Semantics                                                                                                                             | Rule    |
+| ------ | ------------------------------------------------------------------------------------------------------------------------------------- | ------- |
+| P1     | `plan` carries `pid=None`.                                                                                                            | LITERAL |
+| P2     | `start`, every line event, `exit`, and `settled` carry the stage's own child pid, equal to the pid its witness file records.          | LITERAL |
+| P3     | In a pipeline no event carries another stage's pid or the parent's; silent cells are checked through the witness, not through output. | LITERAL |
+| L1     | Terminators are removed: `\n` and `\r\n` both end a line and neither survives.                                                        | LINES   |
+| L2     | An empty line arrives as `""`.                                                                                                        | LINES   |
+| L3     | A final unterminated line is still emitted.                                                                                           | LINES   |
+| L4     | UTF-8 text is decoded; in byte mode (D12) an undecodable byte arrives as U+FFFD.                                                      | LINES   |
+| L5     | Lines of one (stage, stream) arrive in write order, exactly once; nothing is assumed across streams.                                  | LINES   |
+| L6     | A pipeline's interior stdout produces no line event; a silent cell produces none at all.                                              | LINES   |
+| L7     | With a synchronous hook and a callback, each line reaches the hook, then the callback, with the same text.                            | ORDER   |
+| T1     | Every `timestamp` is a reading of the wall clock, not of the monotonic clock.                                                         | TIME    |
+| T2     | Each emission takes one fresh reading: distinct events carry distinct readings, and every hook of one emission sees the same event.   | TIME    |
+| T3     | Readings are taken at emission, so timestamps strictly increase within each (stage, stream).                                          | TIME    |
+| T4     | The only other wall-clock reads are one per stage, and they equal the result's `started_at` values.                                   | TIME    |
+| T5     | A callback's `LineEvent.at` is non-negative and non-decreasing within each (stage, stream), measured from that stage's own start.     | TIME    |
+
+_Table 2: Observable pid, line, and timestamp semantics, and the rule that
+checks each._
+
+T5 is per stage because a pipeline delivers every stage's stderr to one
+callback, each measured from its own start; ordering it per stream fails
+correct code (`Surprises & discoveries`).
 
 ### Axioms (trusted, not verified here)
 
-- `AXIOM-HISTORY`: `7b86b904` is the tree immediately before 5.2.1 landed
-  (`git rev-parse 71aaf3ebe^`), and `4419c7c6` the tree immediately before 5.2.2
-  (`git rev-parse c0e871fc5^`). Both were checked during planning.
+- `AXIOM-HISTORY`: `71aaf3ebe` is the squash commit of 5.2.1 and its parent is
+  `7b86b904`; `c0e871fc5` is the squash commit of 5.2.2 and its parent is
+  `4419c7c6`. Each commit's production diff touches one file. All four facts
+  were re-checked on 2026-12-03 and are re-checked by EP-M3's first command.
 - `AXIOM-FIFO`: asyncio runs ready callbacks in registration order ("Callbacks
   are called in the order in which they are registered", Python event-loop
   documentation), under the default, non-eager task factory.
@@ -594,18 +685,17 @@ least one item exactly there.
 Finite obligations use exhaustive parametrization; `INV-GEN` uses Hypothesis.
 
 1. Matrix: `cuprum/unittests/test_event_parity_matrix.py`, one item per cell
-   plus four `lines()` items, plus a guard for `INV-COVER`. Each item calls
-   `run_cell` once, asserts that `check(run)` reports no violation, asserts the
-   examined counts, and (from EP-M3) asserts that every hook's trace equals the
-   baseline. Non-vacuity: the examined counts, the mode witness, and the faults
-   below.
+   and per D12 item, plus a guard for `INV-COVER`. Each item calls `run_cell`
+   once, asserts that `check(run)` reports no violation, and asserts the
+   examined counts. Non-vacuity: the examined counts, the mode witness, and the
+   faults below.
 2. Faults: `cuprum/unittests/test_event_parity_seeded_faults.py`. Each row of
-   Table 2 runs on the `pipeline-mixed` cell with capture and echo on and no
+   Table 3 runs on the `pipeline-mixed` cell with capture and echo on and no
    callback, so ORDER does not apply; the last row adds the callback. Each row
    asserts the primary field, the exact rule set, and the number of times the
-   fault was applied. From EP-M3, faults on projected fields must also make the
-   trace differ. The mode-coupled faults run over the 16 `async` cells each,
-   and must be rejected in exactly the affected cells and accepted in the rest.
+   fault was applied. The mode-coupled faults run over the 16 `async` cells
+   each, and must be rejected in exactly the affected cells and accepted in the
+   rest.
 3. Report: one syrupy snapshot of `render` over constructed violations, paired
    with semantic assertions on the `Violation` values.
 4. Property: `cuprum/unittests/test_event_parity_properties.py`, at least 100
@@ -640,8 +730,10 @@ Finite obligations use exhaustive parametrization; `INV-GEN` uses Hypothesis.
 | awaitable result dropped and closed                | `_observability._emit_observe_hook`       | `line`        | LINES, HOOK        |
 | final drain skipped                                | both `_wait_for_exec_hook_tasks` imports  | `line`        | LINES, HOOK        |
 | callback before hook                               | `_line_callbacks._compose_line_callbacks` | `order`       | ORDER              |
+| stage pids swapped in a pipeline                   | emitter field, by stage                   | `pid`         | FIELD, LITERAL     |
+| `\r` kept on a CRLF line                           | `emit_event` wrapper                      | `line`        | LINES              |
 
-_Table 2: Seeded faults, the seam each uses, and the predicted rejection._
+_Table 3: Seeded faults, the seam each uses, and the predicted rejection._
 
 "FIELD count" means the rule reports zero examined items where `applies` says
 it should have some. "Both imports" means the two names production calls:
@@ -653,12 +745,13 @@ no "never awaited" warning masks the result.
 ### Formal verification decision
 
 None; see D6. Residual gaps, stated so they are not rediscovered as omissions:
-`resolved_path` is `None` in the process-level matrix because the baseline tree
-has no executable binding (EP-M1 and EP-M4 populate it in process);
-`run_concurrent`, `run_bytes`, per-stream overrides, the stream backend, and
-the deferred path at 256 tasks keep their existing tests; failing hooks are
-covered by V1 and `test_line_event_emission_hook_contract.py`; early-closing
-and broken-pipe pipelines keep theirs; Windows is skipped.
+`resolved_path` is `None` in the process-level matrix because the historical
+trees have no executable binding (EP-M1 and EP-M4 populate it in process);
+per-stream overrides, the stream backend, and the deferred path at 256 tasks
+keep their existing tests; byte mode has no "before" for 5.2.1; failing hooks
+are covered by V1 and `test_line_event_emission_hook_contract.py`;
+early-closing and broken-pipe pipelines keep theirs; lines longer than
+`max_line_chars` keep theirs; Windows is skipped.
 
 ### Suggested BDD features
 
@@ -738,28 +831,41 @@ after it each fails. Revert with
 Assigned: REQ-MATRIX, REQ-SPEC, REQ-LIVE, GAP-MODE, GAP-TIME, GAP-WAIT. Create
 the package `tests/helpers/event_parity/`:
 
-- `matrix.py` — `HookKind`, `Subject`, `OutputMode`, `Cell`, `MATRIX`.
+- `matrix.py` — `HookKind`, `Subject`, `OutputMode`, `Cell`, `MATRIX`, and the
+  D12 items.
 - `workload.py` — child scripts, literal lines, and builders. Every script
   starts by writing `stage-N.json` (pid, `os.getcwd()`, `PARITY`). The command
-  then writes a word, an empty line, a non-ASCII word, and an unterminated tail
-  to stdout and two words to stderr. The pipeline's first stage writes two
-  words to stderr and one line to stdout; its second reads stdin to the end and
-  then behaves like the command with its own texts. Children run as
-  `sys.executable -I -c SCRIPT` and write bytes.
+  then writes a word, a CRLF-terminated word, an empty line, a non-ASCII word,
+  and an unterminated tail to stdout and two words to stderr. The pipeline's
+  first stage writes two words to stderr and one line to stdout; its second
+  reads stdin to the end and then behaves like the command with its own texts.
+  Children run as `sys.executable -I -c SCRIPT` and write bytes.
 - `runner.py` — `run_cell` and the hook factories. It installs an injected wall
   clock that increases by one per read, gives every hook its own recorder, uses
   `io.StringIO` sinks, and returns a `CellRun`. The awaitable hook returns an
   object with `__await__`; for line events it waits on an `asyncio.Event` set
   when the last stage's `exit` has been delivered, then yields 200 loop turns,
-  then records. The final `settled` cannot be the trigger: the baseline tree
-  has none. The wait is wrapped in a ten-second `asyncio.timeout`, purely so a
-  run that never emits `exit` fails with a message rather than hanging until
+  then records. The final `settled` cannot be the trigger: the 5.2.1 pair has
+  none. The wait is wrapped in a ten-second `asyncio.timeout`, purely so a run
+  that never emits `exit` fails with a message rather than hanging until
   pytest-timeout; no assertion depends on its value.
 - `checks.py` — `check(run)`, `applies`, and `render`, with one small function
-  per rule.
+  per rule. Rules that concern a field or phase consult the declarations of the
+  tree under test — `dataclasses.fields(ExecEvent)` and the `ExecPhase` members
+  — so one checker judges every tree without branching on its revision:
+  `settled` must occur once where the tree declares it, and the literal for
+  `env_mode` or `capture_mode` applies where the tree declares the field.
 
-Add `cuprum/unittests/_event_parity_faults.py`,
-`test_event_parity_seeded_faults.py`, and `test_event_parity_matrix.py`.
+Until EP-M3 has run, `matrix.py`, `workload.py`, `runner.py`, and `checks.py`
+import only names present in all four historical trees. The one difference,
+which module owns the pipeline clock, is the `clock_modules` argument the
+caller passes, not a branch inside the harness. After EP-M3 that restriction
+lapses (D2).
+
+Add `tests/helpers/event_parity/faults.py` (it lives with the harness because
+EP-M3 runs it against old trees, where `cuprum.unittests` resolves to that
+tree's own package), then `cuprum/unittests/test_event_parity_seeded_faults.py`
+and `cuprum/unittests/test_event_parity_matrix.py`.
 
 Red: write the fault tests first against a `check` that reports nothing. Mark
 the rejection rows `xfail(strict=True)`; leave the "accepted in unaffected
@@ -768,33 +874,25 @@ Every marked row fails as expected. Green: implement one rule at a time,
 removing markers as faults are rejected. No marker may remain. Then the matrix
 passes on unmodified production code.
 
-### `EP-M3` Every cell equals the record from before the optimizations
+### `EP-M3` Each optimization is shown equivalent within its own pair of trees
 
-Assigned: REQ-EQUIV, GAP-HIST. Add `tests/helpers/event_parity/trace.py`
-(`project`, `differences`, `trace_name`) and `capture.py`, and unit tests of
-`project` and `differences` over constructed events inside
-`test_event_parity_seeded_faults.py`.
+Assigned: REQ-EQUIV, GAP-HIST. No file is added. Run the committed harness once
+against the four historical trees with the driver in `Concrete steps`, on
+Python 3.12 and 3.14, from a scratch directory outside the repository.
 
-Red: add the baseline assertion to the matrix items and the trace assertions to
-the projected-field faults; both fail because
-`tests/fixtures/event_parity/pre-5-2-1-traces.json` is missing. Capture it as
-shown in `Concrete steps`. Green: 64 cells pass with no production change, and
-every projected-field fault makes a trace differ.
+Each run must report zero violations, the same examined counts for each rule as
+its partner tree (the 5.2.2 pair adds `settled` events, so its counts exceed
+the 5.2.1 pair's), a non-empty set of injected clock readings in every cell, and
+`cuprum.__file__` under the expected tree. Then run the five emitter-field
+faults (`program`, `argv`, `cwd`, `env`, `pid`) against `71aaf3ebe` and
+`c0e871fc5`, the two trees that contain an emitter, and require rejection, so
+the historical passes are known to come from a checker that can fail there.
 
-`capture.py` runs all 64 cells, refuses to write unless every hook of every
-cell with one trace name projects identically, and stores four traces with a
-provenance object (source commit, `git archive` digest, interpreter
-`major.minor`, and a literal command template, not `sys.argv`). In traces each
-script appears as `<script:NAME>`, so reformatting a script's builder does not
-falsify history; changing what a script does is a workload change (D2).
-
-`matrix.py`, `workload.py`, `runner.py`, `trace.py`, and `capture.py` must
-import under `7b86b904`. They use only names present there; `checks.py` need
-not. The one difference, which modules own the clock, is an argument: tests pass
-`cuprum._command_internals` and `cuprum._pipeline_observation`; the capture
-command names `cuprum._pipeline_internals` for `7b86b904` and
-`cuprum._pipeline_observation` for `4419c7c6`. This is a call-site argument,
-not a compatibility layer.
+Red: before the first historical run, the driver is run against an empty
+directory and must refuse with the "not the expected tree" error. Green: the
+four trees pass. Record the commands, interpreter versions, counts, and results
+in `Artefacts and notes`, and summarize them in `docs/cuprum-design.md` §8.1.3
+in EP-M6. If a tree fails, follow the Divergence tolerance.
 
 ### `EP-M4` Generated workloads keep the same payloads
 
@@ -826,10 +924,11 @@ steps; pytest-bdd reports the missing step definitions.
 
 - `docs/developers-guide.md`: "Proving event parity across hooks and output
   modes" after "Verifying dispatch against a specification oracle", about 70
-  lines: what the matrix is, the two oracles, how to read a failure, how to add
-  a hook kind or mode, and the baseline lifecycle (D2).
-- `docs/cuprum-design.md` §8.1.3: one paragraph naming the suite, the baseline
-  commit, the clock invariant with its per-child term, and D2's lifecycle.
+  lines: what the matrix is, the specification and Table 2's clauses, how to
+  read a failure, and how to add a hook kind or mode.
+- `docs/cuprum-design.md` §8.1.3: one paragraph naming the suite, the clock
+  invariant with its per-child term, and the historical result: each
+  optimization judged within its own pair of commits, with the trees named.
 - `docs/repository-layout.md`: a module table beside the dispatch harness.
 - `docs/users-guide.md`: no change. No behaviour or interface changes, and a
   sentence claiming payloads do not depend on mode would be false: `tags`
@@ -851,15 +950,15 @@ everything added is test-only.
 - `EP-M1`: existing parity tests discriminate on every hoisted field.
   Acceptance: five mutants flip from passing to failing. Recovery: revert the
   commit. Remaining: modes, real runs, history.
-- `EP-M2`: 64 cells and four `lines()` items meet the specification; every fault
-  is rejected as predicted. Acceptance: no `xfail` remains, the snapshot is
+- `EP-M2`: 64 cells and the D12 items meet the specification; every fault is
+  rejected as predicted. Acceptance: no `xfail` remains, the snapshot is
   stored, and the stability runs are clean. Recovery: delete the new files; no
   existing file depends on them. Remaining: history, generated inputs.
-- `EP-M3`: 64 cells equal the pre-5.2.1 record. Acceptance: two captures compare
-  equal, `4419c7c6` gives the same traces, and the matrix passes. Extra check:
-  `AXIOM-HISTORY` re-verified. Recovery: delete the fixture, `trace.py`,
-  `capture.py`, and the baseline assertions; EP-M2 stands alone. Remaining:
-  generated inputs.
+- `EP-M3`: both pairs pass; evidence recorded. Acceptance: zero violations on
+  four trees and two interpreters, matching counts within each pair, emitter
+  faults rejected on both post-optimization trees, and `AXIOM-HISTORY`
+  re-verified. Recovery: nothing to revert; a divergence stops the work under
+  `Tolerances`. Remaining: generated inputs.
 - `EP-M4`: the property passes and its control fails as intended. Recovery:
   delete one module. Remaining: the public-boundary feature.
 - `EP-M5`: the feature passes. Recovery: delete two files. Remaining:
@@ -873,32 +972,91 @@ Working directory: the repository root of this branch's worktree. Run
 `make build` once. Log names follow
 `/tmp/$ACTION-cuprum-5-2-3-combinatorial-event-parity-suite.out`.
 
-Capture (EP-M3), using a scratch directory outside the repository:
+Historical validation (EP-M3), from a scratch directory outside the repository.
+The driver is a scratch file, not committed; it is reproduced here so the run
+can be repeated:
+
+```python
+"""Run the committed event-parity specification against one cuprum tree."""
+
+import argparse
+import importlib
+import sys
+from pathlib import Path
+
+parser = argparse.ArgumentParser()
+parser.add_argument("--tree", type=Path, required=True)
+parser.add_argument("--pipeline-clock", required=True)
+parser.add_argument("--fault")
+args = parser.parse_args()
+
+import cuprum  # must resolve to the tree under test
+
+if not Path(cuprum.__file__).is_relative_to(args.tree):
+    sys.exit(f"not the expected tree: {cuprum.__file__}")
+
+from cuprum.sh import SafeCmd
+from tests.helpers.event_parity import faults, matrix, runner
+from tests.helpers.event_parity.checks import check
+
+clocks = tuple(
+    importlib.import_module(name)
+    for name in ("cuprum._command_internals", args.pipeline_clock)
+)
+has_bytes = hasattr(SafeCmd, "run_bytes_sync")
+cells = [c for c in matrix.ALL_ITEMS if has_bytes or not c.is_byte_mode]
+failed = 0
+for cell in cells:
+    with faults.installed(args.fault):
+        run = runner.run_cell(cell, runner.fresh_workdir(), clocks)
+    report = check(run)
+    if not run.clock_readings:
+        sys.exit(f"{cell.cell_id}: injected clock never read")
+    failed += bool(report.violations)
+    print(cell.cell_id, len(report.violations), dict(report.examined))
+print(f"{args.tree.name}: {len(cells)} items, {failed} with violations")
+```
 
 ```bash
 set -o pipefail
 REPO=$PWD
 SCRATCH=$(mktemp -d)
-mkdir "$SCRATCH/pre" "$SCRATCH/mid" "$SCRATCH/out"
 test "$(git rev-parse 71aaf3ebe^)" = 7b86b904b99140c041c28a6258efd4fb4c8d6186
 test "$(git rev-parse c0e871fc5^)" = 4419c7c65ca514d52f10a034dd6756173500542a
-git archive 7b86b904 cuprum | tar -x -C "$SCRATCH/pre"
-git archive 4419c7c6 cuprum | tar -x -C "$SCRATCH/mid"
-capture() {  # tree commit pipeline-clock-module output
-  PYTHONPATH="$1:$REPO" PYTHONDONTWRITEBYTECODE=1 \
-    uv run --no-project --python 3.14 python -P \
-    -m tests.helpers.event_parity.capture --tree "$1" --commit "$2" \
-    --clock-module cuprum._command_internals --clock-module "$3" --output "$4"
+test "$(git diff --name-only 71aaf3ebe^ 71aaf3ebe -- cuprum ':!cuprum/unittests')" \
+  = cuprum/_line_callbacks.py
+test "$(git diff --name-only c0e871fc5^ c0e871fc5 -- cuprum ':!cuprum/unittests')" \
+  = cuprum/_observability.py
+for rev in 7b86b904 71aaf3ebe 4419c7c6 c0e871fc5; do
+  mkdir "$SCRATCH/$rev"
+  git archive "$rev" cuprum | tar -x -C "$SCRATCH/$rev"
+done
+validate() {  # python tree pipeline-clock [fault]
+  (cd "$SCRATCH" && PYTHONPATH="$2:$REPO" PYTHONDONTWRITEBYTECODE=1 \
+    uv run --no-project --python "$1" python -P "$SCRATCH/drive.py" \
+    --tree "$2" --pipeline-clock "$3" ${4:+--fault "$4"})
 }
-capture "$SCRATCH/pre" 7b86b904 cuprum._pipeline_internals "$SCRATCH/out/a.json"
-capture "$SCRATCH/pre" 7b86b904 cuprum._pipeline_internals "$SCRATCH/out/b.json"
-capture "$SCRATCH/mid" 4419c7c6 cuprum._pipeline_observation "$SCRATCH/out/m.json"
-cmp "$SCRATCH/out/a.json" "$SCRATCH/out/b.json"
-diff <(jq -S .traces "$SCRATCH/out/a.json") <(jq -S .traces "$SCRATCH/out/m.json")
+for py in 3.12 3.14; do
+  validate "$py" "$SCRATCH/7b86b904" cuprum._pipeline_internals
+  validate "$py" "$SCRATCH/71aaf3ebe" cuprum._pipeline_internals
+  validate "$py" "$SCRATCH/4419c7c6" cuprum._pipeline_observation
+  validate "$py" "$SCRATCH/c0e871fc5" cuprum._pipeline_observation
+done 2>&1 | tee /tmp/history-cuprum-5-2-3-combinatorial-event-parity-suite.out
+for rev in 71aaf3ebe c0e871fc5; do
+  for fault in program argv cwd env pid; do
+    validate 3.14 "$SCRATCH/$rev" \
+      "$([ "$rev" = 71aaf3ebe ] && echo cuprum._pipeline_internals ||
+         echo cuprum._pipeline_observation)" "$fault"
+  done
+done 2>&1 | tee /tmp/history-faults-cuprum-5-2-3-combinatorial-event-parity-suite.out
 ```
 
-Expected: no output from `cmp` or `diff`. Copy `a.json` to
-`tests/fixtures/event_parity/pre-5-2-1-traces.json`, then remove `$SCRATCH`.
+Expected: every summary line of the first log ends `0 with violations`, with 72
+items on the 5.2.1 pair (64 cells, four `lines()` items, and four concurrent
+items) and 84 on the 5.2.2 pair (adding 12 byte-mode cells); within each pair
+the per-cell examined counts are identical. Every fault run ends with a
+non-zero violation count in each non-silent cell. Copy the summaries into
+`Artefacts and notes`, then remove `$SCRATCH`.
 
 Focused loops:
 
@@ -941,7 +1099,7 @@ make nixie          # when Markdown changed
 Acceptance, as behaviour:
 
 1. `uv run pytest -q cuprum/unittests/test_event_parity_matrix.py` reports 64
-   cell items and four `lines()` items passing, plus its guards.
+   cell items and the 20 D12 items passing, plus its guards.
 2. Editing `_LineEventEmitter.emit_line` to pass `env=None` fails
    `make test-python` with a report naming `env`; before this work nothing
    failed.
@@ -949,7 +1107,9 @@ Acceptance, as behaviour:
    fails exactly the cells whose callback is on.
 4. Replacing the final hook drain with a no-op fails every non-silent cell with
    an `awaitable` or `mixed` hook.
-5. Two captures of `7b86b904` compare equal and equal the committed traces.
+5. The historical driver reports zero violations on all four trees on Python
+   3.12 and 3.14, with matching examined counts within each pair, and rejects
+   the five emitter-field faults on `71aaf3ebe` and `c0e871fc5`.
 6. `make test` passes; the new modules add less than 60 s serially on two
    processors.
 
@@ -959,7 +1119,7 @@ without a stated reason; all gates pass; the stability runs are clean.
 
 ## Idempotence and recovery
 
-Every step can be repeated. The capture writes only to the path it is given.
+Every step can be repeated. The historical driver writes nothing but its log.
 Throwaway mutants are made one at a time and reverted with
 `git checkout -- <file>`; confirm a clean `git status --short` before
 committing. Never use `git stash` in this worktree; the stash is shared. If a
@@ -968,11 +1128,58 @@ stability run fails, keep its log, stop, and record the cell and rule in
 
 ## Artefacts and notes
 
-Planning-time evidence, all from scratch copies outside the repository, at
-`c966dbf14`.
+Planning-time evidence, all from scratch copies outside the repository. The
+2026-11-25 probes ran at `c966dbf14`; the 2026-12-03 probes ran the four
+historical trees and `origin/main` at `b35537bad`.
 
-Historical equivalence probe; each capture covers 64 cells. "Pinned" runs used
-`taskset -c 3`.
+Isolation, re-checked 2026-12-03:
+
+```plaintext
+git rev-parse 71aaf3ebe^   7b86b904b99140c041c28a6258efd4fb4c8d6186
+git rev-parse c0e871fc5^   4419c7c65ca514d52f10a034dd6756173500542a
+71aaf3ebe production diff  cuprum/_line_callbacks.py   +128 -13 (only file)
+c0e871fc5 production diff  cuprum/_observability.py    +34 -16  (only file)
+71aaf3ebe..4419c7c6        106 commits; emission path: 9 files, +1451 -698
+c0e871fc5..b35537bad       emission path: cuprum/_stream_line_consumer.py +20 -2
+```
+
+Specification prototype (`spec.py` in scratch: the D5 literals, Table 2's
+clauses, the hook, order, and mode rules) over 64 cells, three repetitions per
+tree and interpreter:
+
+```plaintext
+tree       role           Python 3.12          Python 3.14          examined lines
+7b86b904   before 5.2.1   0 violations x3      0 violations x3      455
+71aaf3ebe  after 5.2.1    0 violations x3      0 violations x3      455
+4419c7c6   before 5.2.2   0 violations x3      0 violations x3      455
+c0e871fc5  after 5.2.2    0 violations x3      0 violations x3      455
+b35537bad  origin/main    0 violations x3      0 violations x3      455
+with a CRLF line added: 0 violations on all five trees (3.14), 490 lines
+```
+
+Seeded faults against the prototype; each fault rejected in the 56 non-silent
+cells unless stated:
+
+```plaintext
+tree        cwd                 env                 pid                 line            clock
+71aaf3ebe   FIELD, LITERAL      FIELD, LITERAL      FIELD, LITERAL      LINES, ORDER    TIME (60 cells)
+c0e871fc5   FIELD, LITERAL      FIELD, LITERAL      FIELD, LITERAL      LINES, ORDER    TIME (60 cells)
+b35537bad   FIELD, LITERAL      FIELD, LITERAL      FIELD, LITERAL      LINES, ORDER    TIME (60 cells)
+b35537bad   drop: LINES, TIME, ORDER; drain skipped: LINES, HOOK, TIME (28 cells)
+```
+
+ORDER appears because the prototype ran every cell, including those with a
+callback; Table 3's base cell has none.
+
+Byte-mode probe (D12): on `4419c7c6`, `c0e871fc5`, and `b35537bad`,
+`run_bytes_sync` delivered `b-one`, `\ufffd-raw`, `b-err`, and `b-tail` as line
+events with `capture_mode` `bytes`, every line event equal to its `start` event
+outside `phase`, `line`, and `timestamp`, for capture, echo, and both.
+
+Historical equivalence probe of 2026-11-25; each capture covers 64 cells.
+"Pinned" runs used `taskset -c 3`. This compared projected traces of the tree
+before 5.2.1 with HEAD, which does not isolate either optimization (R1); it is
+kept as the first observation of agreement.
 
 ```plaintext
 pre-5.2.1 7b86b904, Python 3.14          1 capture
@@ -1025,7 +1232,7 @@ Fault seam probe: replacing `_line_callbacks._line_event_emitter` with a
 wrapper returning `dataclasses.replace(emitter, cwd=None)` was applied twice
 per command (stdout and stderr) and changed both the projected trace and the
 comparison with `start`. `capture_mode=None` and `env_mode=None` changed only
-the latter, as D3 intends.
+the latter.
 
 Prior art consulted: NIST's combinatorial-testing guidance (covering arrays
 matter when the full product is unaffordable; here it is not); Python's
@@ -1040,8 +1247,11 @@ No new dependency. New test-only interfaces, owned by
 
 ```python
 # matrix.py
-class HookKind(enum.StrEnum): ...      # SYNC, ASYNC, AWAITABLE, MIXED
-class Subject(enum.StrEnum): ...       # COMMAND, PIPELINE, LINES
+class HookKind(enum.StrEnum): ...  # SYNC, ASYNC, AWAITABLE, MIXED
+
+
+class Subject(enum.StrEnum): ...  # COMMAND, PIPELINE, LINES, BYTES, CONCURRENT
+
 
 @dc.dataclass(frozen=True, slots=True)
 class OutputMode:
@@ -1052,6 +1262,7 @@ class OutputMode:
     @property
     def is_silent(self) -> bool: ...
 
+
 @dc.dataclass(frozen=True, slots=True)
 class Cell:
     subject: Subject
@@ -1059,10 +1270,16 @@ class Cell:
     mode: OutputMode
 
     @property
-    def cell_id(self) -> str: ...      # "command-mixed-capture-echo-callback"
+    def cell_id(self) -> str: ...  # "command-mixed-capture-echo-callback"
 
-MATRIX: tuple[Cell, ...]               # 64 cells; COMMAND and PIPELINE only
-LINES_ITEMS: tuple[Cell, ...]          # 4 specification-only items
+    @property
+    def is_byte_mode(self) -> bool: ...
+
+
+MATRIX: tuple[Cell, ...]  # 64 cells; COMMAND and PIPELINE only
+D12_ITEMS: tuple[Cell, ...]  # 4 LINES, 12 BYTES, 4 CONCURRENT
+ALL_ITEMS: tuple[Cell, ...]  # MATRIX + D12_ITEMS
+
 
 # runner.py
 @dc.dataclass(frozen=True, slots=True)
@@ -1071,11 +1288,13 @@ class StageWitness:
     cwd: str
     parity: str | None
 
+
 @dc.dataclass(frozen=True, slots=True)
 class JournalEntry:
     source: typ.Literal["hook", "callback"]
     stream: str
     text: str
+
 
 @dc.dataclass(frozen=True, slots=True)
 class CellRun:
@@ -1086,67 +1305,55 @@ class CellRun:
     clock_readings: tuple[float, ...]
     callback_lines: tuple[LineEvent, ...]
     echoed: tuple[str, str]
-    started_at: tuple[float, ...]      # one per stage, from the result
+    started_at: tuple[float, ...]  # one per stage, from the result
     captured: tuple[str | None, str | None]
     witnesses: tuple[StageWitness, ...]
+
 
 def run_cell(
     cell: Cell, workdir: Path, clock_modules: tuple[types.ModuleType, ...]
 ) -> CellRun: ...
+def fresh_workdir() -> Path: ...
+
 
 # checks.py
-class Rule(enum.StrEnum): ...          # FIELD, LITERAL, LINES, TIME, HOOK, ORDER, MODE
+class Rule(enum.StrEnum): ...  # FIELD, LITERAL, LINES, TIME, HOOK, ORDER, MODE
+
 
 @dc.dataclass(frozen=True, slots=True)
 class Violation:
     rule: Rule
     field: str
-    location: str                      # hook, stage, phase, event index
+    location: str  # hook, stage, phase, event index
     expected: str
     actual: str
+
 
 @dc.dataclass(frozen=True, slots=True)
 class Report:
     violations: tuple[Violation, ...]
     examined: cabc.Mapping[Rule, int]
 
+
 def applies(rule: Rule, cell: Cell) -> bool: ...
 def check(run: CellRun) -> Report: ...
 def render(cell: Cell, found: cabc.Sequence[Violation]) -> str: ...
 
-# trace.py
-class TimestampVerdict(enum.StrEnum): ...   # FRESH, REUSED, FOREIGN
 
-@dc.dataclass(frozen=True, slots=True)
-class TraceEvent:
-    phase: str
-    program: str
-    argv: tuple[str, ...]
-    cwd: str | None
-    env: tuple[tuple[str, str], ...]
-    pid: str | None
-    line: str | None
-    timestamp: TimestampVerdict
+# faults.py
+@contextlib.contextmanager
+def installed(name: str | None) -> cabc.Iterator[FaultCounter]: ...
 
-type Trace = tuple[tuple[TraceEvent, ...], ...]   # one tuple per stage
 
-@dc.dataclass(frozen=True, slots=True)
-class Difference:
-    stage: int
-    index: int
-    field: str
-    expected: str
-    actual: str
-
-def trace_name(cell: Cell) -> str: ...            # subject, plus "-silent"
-def project(run: CellRun) -> cabc.Mapping[str, Trace]: ...   # by hook
-def differences(expected: Trace, actual: Trace) -> tuple[Difference, ...]: ...
+# Installs the named fault from Table 3 at its seam for the duration of the
+# block, restoring the seam on exit; ``None`` installs nothing. The counter
+# reports how many times the fault was applied.
 ```
 
-Within a stage, a trace lists `plan`, `start`, stdout lines, stderr lines, then
-`exit`, so the unordered interleaving of two streams cannot affect it. Where
-Ruff's argument or local limits bind, group values in the dataclasses above
-rather than suppressing the rule.
+`runner.fresh_workdir()` returns a new temporary directory and is the only
+other public helper the historical driver uses. Where Ruff's argument or local
+limits bind, group values in the dataclasses above rather than suppressing the
+rule.
 
 Reused as they are: `tests.helpers.catalogue.python_catalogue`; `_fields` and
 `_make_observation`; `_reader`, `_config`, and the test copy of
@@ -1182,3 +1389,19 @@ specification; tests of retention extend `test_line_observe_support.py`.
   5.2.2 and the design document were corrected; the claim about surviving
   mutants was narrowed to what the wider run supports. Remaining work:
   unchanged in scope; milestone order changed as D9 records.
+- 2026-12-03: user decisions and verification. D2 now follows the user's
+  choice: validate the specification against the old trees once and commit
+  nothing, so the committed trace, its capture tool, and the projection were
+  dropped (D3). Verification found that the first draft's comparison of the
+  tree before 5.2.1 with HEAD did not isolate either optimization: 106 commits
+  changed the emission path between them. Each optimization is now judged
+  within its own pair of single-commit trees (`7b86b904`/`71aaf3ebe`,
+  `4419c7c6`/`c0e871fc5`), and a prototype of the specification passed on all
+  four and on `origin/main`, on Python 3.12 and 3.14, with seeded faults
+  rejected on both post-optimization trees. Pid, line, and timestamp semantics
+  are now listed clause by clause (Table 2); the workload gained a CRLF line;
+  `LineEvent.at` is ordered per stage, as the prototype showed it must be. D4
+  records the three readings of "line-callback mode". D12 adds the recommended
+  `lines()`, byte-mode, and concurrent items, pending the user's confirmation.
+  The fault module moved under `tests/helpers/event_parity/` so EP-M3 can run
+  it against old trees. Milestone order is unchanged; EP-M3 adds no file.
