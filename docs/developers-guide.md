@@ -2429,9 +2429,10 @@ warning. Records carry structured `extra` fields: `event`, `operation`,
 failure adds `error_category`, the exception's type name. They never carry the
 stop token, annotation text, or a frame body, and the exception message is
 withheld because it can embed paths or other variable content. The drain pops
-one block at a time so `dropped_annotations` names exactly the annotations that
-never reached the destination. The library only emits records; it installs no
-handler or subscriber.
+one block at a time so `dropped_annotations` counts the annotations still
+unpublished at the boundary; a failed flush can already have written the bytes
+it reports. The library only emits records; it installs no handler or
+subscriber.
 
 The runner model in `tests/helpers/github_actions_runner_model.py` parses a log
 stream the way `ActionCommand.TryParseV2` and `ActionCommandManager` do: it
