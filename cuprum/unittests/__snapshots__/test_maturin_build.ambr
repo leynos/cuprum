@@ -250,6 +250,7 @@
       'cuprum/sinks/__init__.py',
       'cuprum/sinks/_github_actions_commands.py',
       'cuprum/sinks/_github_actions_lease.py',
+      'cuprum/sinks/_github_actions_lease_log.py',
       'cuprum/sinks/_github_actions_options.py',
       'cuprum/sinks/_github_actions_titles.py',
       'cuprum/sinks/base.py',

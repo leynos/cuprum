@@ -2421,6 +2421,18 @@ the failed block may have delivered its stop command, the destination can stay
 shielded on that lost token, so later sessions' frames are ignored until a
 valid resume arrives; the adapter never publishes a resume it cannot verify.
 
+The lease reports its state through the `cuprum.sinks.github_actions` logger.
+Each transition (open, join, release, retire) is a debug record, and each
+failure boundary (open, release, annotation drain, bounded lock wait) is one
+warning. Records carry structured `extra` fields: `event`, `operation`,
+`holders`, the pending or dropped annotation count, and `destination_type`; a
+failure adds `error_category`, the exception's type name. They never carry the
+stop token, annotation text, or a frame body, and the exception message is
+withheld because it can embed paths or other variable content. The drain pops
+one block at a time so `dropped_annotations` names exactly the annotations that
+never reached the destination. The library only emits records; it installs no
+handler or subscriber.
+
 The runner model in `tests/helpers/github_actions_runner_model.py` parses a log
 stream the way `ActionCommand.TryParseV2` and `ActionCommandManager` do: it
 tracks the active token and reports which lines the runner would interpret,
