@@ -20,6 +20,7 @@ import typing as typ
 
 import pytest
 
+from cuprum._sink_lifecycle import _SinkBracket
 from cuprum.sinks import (
     GitHubActionsSink,
     SessionOutcome,
@@ -390,6 +391,7 @@ class _GatedLog:
         self.events: list[str] = []
         self.blocked = threading.Event()
         self.release = threading.Event()
+        self.completed = threading.Event()
         self._block_text: str | None = None
         self._lock = threading.Lock()
 
@@ -405,10 +407,28 @@ class _GatedLog:
                 raise TimeoutError
         with self._lock:
             self.events.append(text)
+        if text == "::endgroup::\n":
+            self.completed.set()
         return len(text)
 
     def flush(self) -> None:
         """Match the writable text-sink contract."""
+
+
+class _SignalLog(io.StringIO):
+    """Signal when an annotation frame is written."""
+
+    def __init__(self) -> None:
+        """Start with no annotation signal."""
+        super().__init__()
+        self.annotation_written = threading.Event()
+
+    def write(self, text: str, /) -> int:
+        """Record the write and signal an annotation frame."""
+        written = super().write(text)
+        if text.startswith("::error "):
+            self.annotation_written.set()
+        return written
 
 
 class _LoopDependentLog:
@@ -650,3 +670,76 @@ def test_close_waits_for_a_paused_holder_and_publishes_once(
     assert not waiter.is_alive(), "the waiting thread must finish within the join"
 
     _assert_paused_release(log.getvalue(), first.stop_token)
+
+
+def test_annotation_only_close_retries_after_a_lock_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A contended annotation is retried off-thread, not lost."""
+    monkeypatch.setattr(
+        "cuprum.sinks._github_actions_lease._LEASE_ACQUIRE_TIMEOUT_S",
+        0.05,
+    )
+    log = _SignalLog()
+    grouped = _open(_sink(log, title="group"))
+    annotating = _open(_sink(log, emit_group=False, title="annotation"))
+    pause = _PausedRelease(monkeypatch)
+    errors: list[BaseException] = []
+    holder = _close_in_thread(grouped, _success(), errors, "holder")
+    try:
+        holder.start()
+        assert pause.entered.wait(timeout=5.0), (
+            "the grouped close must pause while holding the destination lock"
+        )
+        annotating.close(_failure())
+    finally:
+        pause.release.set()
+        holder.join(timeout=5.0)
+    assert not errors, f"the grouped close must not fail; got {errors!r}"
+    assert not holder.is_alive(), "the grouped close must finish within the join"
+    assert log.annotation_written.wait(timeout=5.0), (
+        "the retried annotation must be published"
+    )
+
+    runner = _runner(log.getvalue())
+    assert runner.kinds == ["group", "stop", "resume", "endgroup", "error"], (
+        f"the retried annotation must follow the release; got {runner.kinds!r}"
+    )
+    assert [event.properties.get("title") for event in runner.annotations] == [
+        "annotation",
+    ], "the retried annotation must keep its title"
+
+
+def test_bounded_delivery_close_finishes_after_its_grace() -> None:
+    """A bounded close returns at the grace and later releases the lease."""
+    log = _GatedLog()
+    session = _open(_sink(typ.cast("typ.IO[str]", log)))
+    log.block_on(f"::{session.stop_token}::\n")
+    bracket = _SinkBracket(
+        session=session,
+        bounded_delivery=True,
+        delivery_grace_s=0.05,
+    )
+
+    started = time.monotonic()
+    bracket.close_bounded(outcome=_success())
+    elapsed = time.monotonic() - started
+
+    assert elapsed < 1.0, (
+        f"the bounded close must return at the grace; waited {elapsed:.3f}s"
+    )
+    assert log.blocked.wait(timeout=1.0), (
+        "the daemon close must reach the blocked terminal frame"
+    )
+    assert not log.completed.is_set(), (
+        "the terminal frame must still be blocked at the grace"
+    )
+    log.release.set()
+    assert log.completed.wait(timeout=5.0), (
+        "the daemon close must finish after the frame is released"
+    )
+    runner = _runner("".join(log.events))
+    assert runner.kinds == ["group", "stop", "resume", "endgroup"], (
+        f"the lease must release exactly once after the grace; got {runner.kinds!r}"
+    )
+    assert bracket.session is None, "the bracket must have taken its session"

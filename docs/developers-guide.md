@@ -2401,21 +2401,22 @@ write nothing, and adopt its token. The final close writes the resume token and
 `::endgroup::`, publishes deferred annotations in close order, and retires and
 removes the entry. Lookup retries after acquiring a destination lock that turns
 out to belong to a retired entry, so a waiter never joins a dead lease. A
-synchronous open or annotation-only close acquires the destination lock with a
-one-second bound and raises `TimeoutError` rather than waiting indefinitely
-behind a stalled frame write; a grouped close waits for the in-flight
-publication instead, because abandoning its holder share would leave the lease
-permanently open. Bounded delivery runs that wait off the loop. A destination
-whose synchronous write needs the loop to progress already violates the
-`IO[str]` contract at its first frame. A close on a bounded-delivery daemon
-serializes under the bracket writer lock and then the destination lock, so a
-concurrent open waits for the release and starts a fresh lease rather than
-sharing the retired one. A failed opening, release, or annotation retires the
-entry and drops remaining deferred annotations; an unclosed grouped session
-keeps its lease, which is fail-closed by design. If the failed block may have
-delivered its stop command, the destination can stay shielded on that lost
-token, so later sessions' frames are ignored until a valid resume arrives; the
-adapter never publishes a resume it cannot verify.
+synchronous open acquires the destination lock with a one-second bound and
+raises `TimeoutError` rather than waiting indefinitely behind a stalled frame
+write. An annotation-only close uses the same bound but hands the annotation to
+a daemon retry when it expires, so contention cannot lose it; a grouped close
+waits for the in-flight publication instead, because abandoning its holder
+share would leave the lease permanently open. Bounded delivery runs those waits
+off the loop. A destination whose synchronous write needs the loop to progress
+already violates the `IO[str]` contract at its first frame. A close on a
+bounded-delivery daemon serializes under the bracket writer lock and then the
+destination lock, so a concurrent open waits for the release and starts a fresh
+lease rather than sharing the retired one. A failed opening, release, or
+annotation retires the entry and drops remaining deferred annotations; an
+unclosed grouped session keeps its lease, which is fail-closed by design. If
+the failed block may have delivered its stop command, the destination can stay
+shielded on that lost token, so later sessions' frames are ignored until a
+valid resume arrives; the adapter never publishes a resume it cannot verify.
 
 The runner model in `tests/helpers/github_actions_runner_model.py` parses a log
 stream the way `ActionCommand.TryParseV2` and `ActionCommandManager` do: it

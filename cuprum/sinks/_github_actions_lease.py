@@ -1,33 +1,32 @@
 """One stop-commands lease per runner-visible output destination.
 
-GitHub Actions keeps a single stop-commands state per workflow step's command
-processor, shared by that step's stdout and stderr, not one per writer.
-Overlapping grouped sessions that share a destination must share one lease as
-well: the first session opens the group and the stop command, later sessions
-join without writing, and only the last close releases the lease and closes
-the group. Failure annotations are deferred while the lease
-is active, because the runner ignores workflow commands inside it, and are
-published after the release.
+GitHub Actions keeps one stop-commands state per workflow step's command
+processor, shared by its stdout and stderr. Overlapping grouped sessions on
+one destination share one lease: the first opens the group and stop command,
+later sessions join without writing, and only the last close releases it.
+Failure annotations are deferred while the lease is active; an annotation-only
+close that cannot acquire the lock within its bound hands the annotation to a
+daemon retry.
 
-Entries are keyed by destination identity and keep a strong reference to the
-destination, so a live entry's key cannot be reused by another object. A
-module-level lock guards lookup and insertion only; each destination's own
-lock serializes its state transitions and frame writes. Cooperating sessions
-therefore never interleave a framing block, though a writer that bypasses this
-coordinator can still interleave with one.
+Entries are keyed by destination identity and hold a strong reference, so a
+live key cannot be reused. A module-level lock guards lookup and insertion;
+each destination's lock serializes state transitions and frame writes.
+Cooperating sessions never interleave a block; a bypassing writer still can.
 
-A grouped session that never closes keeps its entry and the destination's
-lease open. That is deliberate fail-closed behaviour: releasing the lease on
-behalf of a session that might still be writing would let its child output be
-interpreted as workflow commands again.
+A grouped session that never closes keeps its lease open. That is deliberate
+fail-closed behaviour: releasing it on that session's behalf would let child
+output be interpreted as workflow commands again.
 """
 
 from __future__ import annotations
 
 import collections.abc as cabc
 import contextlib
+import logging
 import threading
 import typing as typ
+
+_LOGGER = logging.getLogger(__name__)
 
 __all__ = [
     "_acquire_grouped_lease",
@@ -187,10 +186,7 @@ class _StopCommandLeases:
             If the lock is still held after ``_LEASE_ACQUIRE_TIMEOUT_S``.
         """
         if not entry.lock.acquire(timeout=_LEASE_ACQUIRE_TIMEOUT_S):
-            msg = (
-                "the destination's lease is still publishing a frame; "
-                "refusing to block the caller indefinitely"
-            )
+            msg = "the destination's lease is still publishing a frame"
             raise TimeoutError(msg)
 
     def _release_entry(self, destination: typ.IO[str]) -> _DestinationLease:
@@ -253,16 +249,85 @@ class _StopCommandLeases:
         annotation: _FrameBlock,
         write: _WriteFrames,
     ) -> None:
-        """Publish an annotation now, or defer it behind an active lease."""
-        with self._locked_entry(destination) as entry:
-            if entry.holders:
-                entry.deferred.append(annotation)
-                return
+        """Publish an annotation now, defer it behind a lease, or retry it."""
+        try:
+            with self._locked_entry(destination) as entry:
+                self._annotate_locked(entry, annotation, write)
+        except TimeoutError:
+            # An annotation must not be lost because another close is still
+            # publishing; a daemon waits for the lock and publishes it then.
+            _LOGGER.warning(
+                "github_actions_annotation_retry_scheduled",
+                extra={"cuprum_operation": "retry_annotation"},
+            )
+            self._retry_annotation(destination, annotation=annotation, write=write)
+
+    def _annotate_locked(
+        self,
+        entry: _DestinationLease,
+        annotation: _FrameBlock,
+        write: _WriteFrames,
+    ) -> None:
+        """Publish or defer the annotation while the entry lock is held."""
+        if entry.holders:
+            entry.deferred.append(annotation)
+            return
+        try:
+            write(annotation)
+        finally:
+            entry.retired = True
+            self._remove(entry)
+
+    def _retry_annotation(
+        self,
+        destination: typ.IO[str],
+        *,
+        annotation: _FrameBlock,
+        write: _WriteFrames,
+    ) -> None:
+        """Publish a contended annotation once the destination lock frees."""
+
+        def retry() -> None:
+            """Publish the annotation with a blocking lock acquisition."""
             try:
-                write(annotation)
+                self._annotate_blocking(
+                    destination,
+                    annotation=annotation,
+                    write=write,
+                )
+            except BaseException as error:  # ruff: ignore[blind-except] - daemon boundary
+                _LOGGER.warning(
+                    "github_actions_annotation_retry_failed",
+                    extra={
+                        "cuprum_operation": "retry_annotation",
+                        "cuprum_error_type": type(error).__name__,
+                    },
+                )
+
+        threading.Thread(
+            target=retry,
+            name="cuprum-gha-annotation",
+            daemon=True,
+        ).start()
+
+    def _annotate_blocking(
+        self,
+        destination: typ.IO[str],
+        *,
+        annotation: _FrameBlock,
+        write: _WriteFrames,
+    ) -> None:
+        """Publish or defer an annotation while waiting for the destination lock."""
+        while True:
+            entry = self._entry_for(destination)
+            entry.lock.acquire()
+            try:
+                if entry.retired:
+                    continue
+                self._annotate_locked(entry, annotation, write)
+                return
             finally:
-                entry.retired = True
-                self._remove(entry)
+                entry.lock.release()
 
     def _entry_for(self, destination: typ.IO[str]) -> _DestinationLease:
         """Return the destination's entry, inserting a fresh one if needed."""

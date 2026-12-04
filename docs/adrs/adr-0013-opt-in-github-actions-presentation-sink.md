@@ -351,22 +351,24 @@ verifies identity with `is`, and holds a strong reference to the destination so
 a live entry's key cannot be reused. Each entry records the active token, a
 holder count, the deferred annotation blocks, and its own lock. A short
 registry lock covers lookup and insertion only; the destination lock covers
-state transitions and frame publication. A synchronous open or annotation-only
-close acquires that lock with a bounded wait; if a stalled frame write still
-holds it, the caller raises `TimeoutError` rather than blocking the event loop
-indefinitely. A grouped close instead waits for the publication in flight: it
-must not abandon its holder share, because the remaining holders would then
-never observe the final close and the destination's lease would stay open.
-Bounded delivery already runs that wait off the event loop. A destination whose
-synchronous write requires the event loop to progress would already block on
-its opening frame, so the bound does not replace that pre-existing contract.
-This is the amendment's reading of the plan's "non-blocking joins": thread
-joins are bounded, while a grouped close must still wait for the frame it is
-ordering against. The first grouped session opens `::group::` and
-`::stop-commands::<token>` and records the token; later sessions on the same
-destination join the lease, write nothing, and report the active token through
-`GitHubActionsSession.stop_token`. Only the final close writes the resume token
-and `::endgroup::` and removes the entry, so the lease is released exactly once.
+state transitions and frame publication. A synchronous open acquires that lock
+with a bounded wait and raises `TimeoutError` rather than blocking the event
+loop indefinitely. An annotation-only close uses the same bound but preserves
+its annotation: if the wait expires, a daemon retries the publication once the
+lock frees, and a warning records the contention. A grouped close instead waits
+for the publication in flight: it must not abandon its holder share, because
+the remaining holders would then never observe the final close and the
+destination's lease would stay open. Bounded delivery already runs that wait
+off the event loop. A destination whose synchronous write requires the event
+loop to progress would already block on its opening frame, so the bound does
+not replace that pre-existing contract. This is the amendment's reading of the
+plan's "non-blocking joins": thread joins are bounded, while a grouped close
+must still wait for the frame it is ordering against. The first grouped session
+opens `::group::` and `::stop-commands::<token>` and records the token; later
+sessions on the same destination join the lease, write nothing, and report the
+active token through `GitHubActionsSession.stop_token`. Only the final close
+writes the resume token and `::endgroup::` and removes the entry, so the lease
+is released exactly once.
 
 A joining session's group title is not written: the merged group keeps the
 first session's title. A failed session that is not the final holder defers its
