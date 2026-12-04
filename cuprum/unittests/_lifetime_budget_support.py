@@ -109,24 +109,22 @@ def _remaining_budget(
     return max(0.0, deadline - clock())
 
 
-async def _join_task[T](
+async def _absorb_shielded[T](
     task: asyncio.Task[T],
     cancellation: asyncio.CancelledError | None,
-) -> tuple[asyncio.CancelledError | None, BaseException | None]:
-    """Wait for *task* through cancellation and report its own outcome.
+) -> asyncio.CancelledError | None:
+    """Wait for *task* through cancellation without abandoning it.
 
-    The loop re-enters ``asyncio.shield`` after every cancellation so a second
-    request cannot abandon the join and leave the task unobserved. The first
-    cancellation is returned for the caller to re-raise after the join; a
-    failure the task itself raised is returned rather than raised, because the
-    caller has to weigh it against the block's error.
+    The loop re-enters ``asyncio.shield`` after every cancellation, so a second
+    request cannot leave the task unobserved while it is still unwinding. A
+    failure the task itself raised ends the loop; the caller reads it from the
+    task rather than receiving it here, because the documented precedence has
+    to weigh it against the block's error.
 
     Returns
     -------
-    tuple[asyncio.CancelledError | None, BaseException | None]
-        The first caller cancellation absorbed, and the task's own failure, if
-        it had one. A cancelled task reports a fresh ``CancelledError`` rather
-        than raising from ``exception()``.
+    asyncio.CancelledError | None
+        The first caller cancellation absorbed.
     """
     while not task.done():
         try:
@@ -135,8 +133,28 @@ async def _join_task[T](
             if task.cancelled():
                 break
             cancellation = cancellation or exc
-        except BaseException:  # ruff: ignore[blind-except] - carried out as the task's outcome
+        except BaseException:  # ruff: ignore[blind-except] - the task's own outcome is read by the caller
             break
+    return cancellation
+
+
+async def _join_task[T](
+    task: asyncio.Task[T],
+    cancellation: asyncio.CancelledError | None,
+) -> tuple[asyncio.CancelledError | None, BaseException | None]:
+    """Wait for *task* through cancellation and report its own outcome.
+
+    A failure the task itself raised is returned rather than raised, because
+    the caller has to weigh it against the block's error.
+
+    Returns
+    -------
+    tuple[asyncio.CancelledError | None, BaseException | None]
+        The first caller cancellation absorbed, and the task's own failure, if
+        it had one. A cancelled task reports a fresh ``CancelledError`` rather
+        than raising from ``exception()``.
+    """
+    cancellation = await _absorb_shielded(task, cancellation)
     if task.cancelled():
         return cancellation, asyncio.CancelledError()
     return cancellation, task.exception()
@@ -160,15 +178,7 @@ async def _reap_task[T](
     """
     if not task.done():
         task.cancel()
-    while not task.done():
-        try:
-            await asyncio.shield(task)
-        except asyncio.CancelledError as exc:
-            if task.cancelled():
-                break
-            cancellation = cancellation or exc
-        except BaseException:  # ruff: ignore[blind-except] - the task's failure is retrieved below
-            break
+    cancellation = await _absorb_shielded(task, cancellation)
     if not task.cancelled():
         _ = task.exception()
     return cancellation
