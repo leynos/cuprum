@@ -83,6 +83,14 @@ async def _failing_interaction() -> None:
 class _RunningCommandSettlementMachine(_SettlementHarness, RuleBasedStateMachine):
     """Draw the orderings one handle's settlement has to survive."""
 
+    def _lifetime_watchdog_available(self) -> bool:
+        """Whether a background watchdog can be armed on an unsettled run."""
+        return self._waiter is None and self._recorded is None
+
+    def _watchdog_is_parked(self) -> bool:
+        """Whether a parked watchdog is still waiting on an unsettled child."""
+        return self._waiter is not None and self._recorded is None
+
     @precondition(lambda self: self._waiter is None)
     @rule(timeout=st.sampled_from((None, 0.0, _DEADLINE)))
     def wait_for_the_child(self, timeout: float | None) -> None:
@@ -105,7 +113,7 @@ class _RunningCommandSettlementMachine(_SettlementHarness, RuleBasedStateMachine
         self._record(waiter)
         self._close()
 
-    @precondition(lambda self: self._waiter is None and self._recorded is None)
+    @precondition(lambda self: self._lifetime_watchdog_available())
     @rule(budget=st.sampled_from((None, 0.0, _DEADLINE)))
     def bound_the_lifetime(self, budget: float | None) -> None:
         """Arm the caller-owned watchdog and let it expire or stay parked.
@@ -132,7 +140,7 @@ class _RunningCommandSettlementMachine(_SettlementHarness, RuleBasedStateMachine
         self._record(watchdog)
         self._close()
 
-    @precondition(lambda self: self._waiter is not None and self._recorded is None)
+    @precondition(lambda self: self._watchdog_is_parked())
     @rule()
     def fail_the_interaction_before_the_watchdog(self) -> None:
         """Fail an interaction while the parked watchdog keeps waiting.

@@ -88,7 +88,6 @@ class _TeardownTarget:
         has_exited: bool = True,
         exits_on_sigterm: bool = True,
         goes_dark_on_grace_expiry: bool = False,
-        recycles_after_probe: bool = False,
     ) -> None:
         """Record the group's initial state and start with nothing observed."""
         self.pid: int | None = _LEADER_PID
@@ -96,11 +95,14 @@ class _TeardownTarget:
         self.is_group_live = is_group_live
         self.exits_on_sigterm = exits_on_sigterm
         self.goes_dark_on_grace_expiry = goes_dark_on_grace_expiry
-        #: The smaller reuse window: the group this run created emptied at the
-        #: probe, and the kernel handed the still-answering name to a stranger
-        #: before the signal was sent. The double models the kernel literally —
-        #: it delivers by name — so the signal reaches the stranger.
-        self.recycles_after_probe = recycles_after_probe
+        #: Set by a case to model the smaller reuse window: the group this run
+        #: created emptied at the probe, and the kernel handed the
+        #: still-answering name to a stranger before the signal was sent. The
+        #: double models the kernel literally — it delivers by name — so the
+        #: signal reaches the stranger. It is an attribute rather than a
+        #: constructor argument because only the identity tests vary it, and
+        #: the shared double keeps its four-argument construction contract.
+        self.recycles_after_probe = False
         self.recycled = False
         self.group_signals: list[tuple[int, int]] = []
         # Every signal *attempted* under a group name, recorded before the

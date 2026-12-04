@@ -148,10 +148,8 @@ def test_reuse_between_the_probe_and_the_signal_is_not_detectable(
     The double models the kernel's inability to attribute a name: delivery
     follows liveness alone, so the signalled group is the recycled one.
     """
-    target = _TeardownTarget(
-        is_group_live=True,
-        recycles_after_probe=True,
-    )
+    target = _TeardownTarget(is_group_live=True)
+    target.recycles_after_probe = True
     monkeypatch.setattr(os, "killpg", target.record_killpg)
 
     handled = asyncio.run(_teardown(target, owns_group=True))
@@ -190,10 +188,10 @@ def test_an_inherited_run_never_signals_a_recycled_name(
     """
     target = _TeardownTarget(
         is_group_live=True,
-        recycles_after_probe=True,
         has_exited=False,
         exits_on_sigterm=False,
     )
+    target.recycles_after_probe = True
     monkeypatch.setattr(os, "killpg", target.record_killpg)
 
     handled = asyncio.run(_teardown(target, owns_group=False))

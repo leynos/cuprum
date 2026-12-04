@@ -19,7 +19,7 @@ import typing as typ
 import pytest
 
 from cuprum.sh import TimeoutExpired
-from cuprum.unittests._lifetime_budget_support import _run_bounded
+from cuprum.unittests._lifetime_budget_support import _Budget, _run_bounded
 
 if typ.TYPE_CHECKING:
     import types
@@ -133,9 +133,8 @@ def test_spawn_time_is_charged_to_the_budget() -> None:
         run = await _run_bounded(
             typ.cast("typ.Any", command),
             lambda _handle: _blocked(),
-            budget=0.5,
+            budget=_Budget(0.5, clock),
             context=typ.cast("ExecutionContext", None),
-            clock=clock,
         )
         assert run.expired
         assert run.expiry is not None
@@ -163,9 +162,8 @@ def test_a_start_that_consumes_the_budget_leaves_zero() -> None:
         run = await _run_bounded(
             typ.cast("typ.Any", command),
             lambda _handle: _blocked(),
-            budget=0.5,
+            budget=_Budget(0.5, clock),
             context=typ.cast("ExecutionContext", None),
-            clock=clock,
         )
         assert run.expired
         assert run.expiry is not None

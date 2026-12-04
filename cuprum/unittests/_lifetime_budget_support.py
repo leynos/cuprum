@@ -32,6 +32,7 @@ if typ.TYPE_CHECKING:
     from cuprum.sh.execution import ExecutionContext
 
 __all__ = [
+    "_Budget",
     "_LifetimeRun",
     "_bounded",
     "_join_task",
@@ -65,6 +66,39 @@ class _LifetimeRun[T]:
     def expired(self) -> bool:
         """Whether the lifetime budget, rather than the interaction, ended it."""
         return self.expiry is not None
+
+
+@dc.dataclass(frozen=True, slots=True)
+class _Budget:
+    """A spawn-inclusive budget and the clock it is measured against.
+
+    Sampling the deadline from one object keeps the origin and the remaining
+    arithmetic on the same clock. The clock is injectable so a controlled case
+    can charge spawn time without racing the wall clock.
+    """
+
+    seconds: float
+    clock: cabc.Callable[[], float] = time.monotonic
+
+    def deadline(self) -> float:
+        """Return the absolute deadline sampled at this instant.
+
+        Returns
+        -------
+        float
+            ``clock()`` plus the budget, before ``start()`` is awaited.
+        """
+        return self.clock() + self.seconds
+
+    def remaining(self, deadline: float) -> float:
+        """Return the budget left before *deadline*, floored at zero.
+
+        Returns
+        -------
+        float
+            The non-negative seconds left on this clock.
+        """
+        return _remaining_budget(deadline, self.clock)
 
 
 def _remaining_budget(
@@ -245,22 +279,35 @@ def _raise_for_outcome(
     if cancellation is not None:
         raise cancellation
     if isinstance(watchdog_failure, TimeoutExpired):
-        if block_error is not None:
-            raise watchdog_failure from block_error
-        raise watchdog_failure
+        _raise_expiry(watchdog_failure, block_error)
     if block_error is not None:
         raise block_error
     if watchdog_failure is not None:
         raise watchdog_failure
 
 
+def _raise_expiry(
+    expiry: TimeoutExpired,
+    block_error: BaseException | None,
+) -> typ.NoReturn:
+    """Raise the lifetime expiry, chaining a concurrent block error.
+
+    Raises
+    ------
+    TimeoutExpired
+        Always, with *block_error* as its cause when one exists.
+    """  # ruff: ignore[docstring-extraneous-exception] - the instance is the expiry this helper raises
+    if block_error is not None:
+        raise expiry from block_error
+    raise expiry
+
+
 async def _run_bounded[T](
     command: SafeCmd,
     interact: cabc.Callable[[RunningCommand], cabc.Coroutine[typ.Any, typ.Any, T]],
     *,
-    budget: float,
+    budget: _Budget,
     context: ExecutionContext,
-    clock: cabc.Callable[[], float] = time.monotonic,
 ) -> _LifetimeRun[T]:
     """Sample the deadline before ``start()``, then run ``_bounded``.
 
@@ -276,14 +323,14 @@ async def _run_bounded[T](
         the watchdog ended the run. Block errors and non-expiry watchdog
         failures propagate, because ``_bounded`` has already ranked them.
     """
-    deadline = clock() + budget
+    deadline = budget.deadline()
     handle = await command.start(context=context)
     try:
         value = await _bounded(
             handle,
             deadline,
             lambda: interact(handle),
-            clock=clock,
+            clock=budget.clock,
         )
     except TimeoutExpired as expiry:
         return _LifetimeRun(

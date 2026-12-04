@@ -39,6 +39,7 @@ from cuprum import (
 from cuprum.events import ExecEvent, TerminalOutcome
 from cuprum.unittests._lifetime_budget_support import (
     _bounded,
+    _Budget,
     _remaining_budget,
     _run_bounded,
 )
@@ -158,7 +159,7 @@ def test_expiry_stops_a_child_with_no_foreground_wait(tmp_path: Path) -> None:
                     run = await _run_bounded(
                         _child(_SHORT_CHILD, marker),
                         lambda _handle: _blocked_interaction(marker),
-                        budget=_BUDGET_S,
+                        budget=_Budget(_BUDGET_S),
                         context=_context(),
                     )
                 guard.record(run.result.pid if run.result is not None else None)
@@ -209,7 +210,7 @@ def test_expiry_cancels_a_blocked_handshake_and_stops_the_child(
                 run = await _run_bounded(
                     _child(_SHORT_CHILD, marker),
                     lambda _handle: _blocked_interaction(marker, cancelled),
-                    budget=_BUDGET_S,
+                    budget=_Budget(_BUDGET_S),
                     context=_context(),
                 )
                 guard.record(run.result.pid if run.result is not None else None)
@@ -281,7 +282,7 @@ def test_a_stubborn_child_is_escalated_and_reported_as_killed(
                 run = await _run_bounded(
                     _PYTHON(*stubborn_child_argv(marker)),
                     lambda _handle: _blocked_interaction(marker),
-                    budget=_BUDGET_S,
+                    budget=_Budget(_BUDGET_S),
                     context=_context(),
                 )
                 elapsed = time.monotonic() - started
@@ -318,7 +319,7 @@ def test_inherit_expiry_leaves_a_pipe_holding_descendant(tmp_path: Path) -> None
                 run = await _run_bounded(
                     _PYTHON(*pipe_holding_child_argv(pid_file)),
                     _wait_for_grandchild(pid_file, guard),
-                    budget=_BUDGET_S,
+                    budget=_Budget(_BUDGET_S),
                     context=_context(),
                 )
                 guard.record(run.result.pid if run.result is not None else None)
@@ -359,7 +360,7 @@ def test_own_group_expiry_reclaims_a_pipe_holding_descendant(
                 run = await _run_bounded(
                     _PYTHON(*pipe_holding_child_argv(pid_file)),
                     _wait_for_grandchild(pid_file, guard),
-                    budget=_BUDGET_S,
+                    budget=_Budget(_BUDGET_S),
                     context=context,
                 )
                 guard.record(run.result.pid if run.result is not None else None)
@@ -384,7 +385,7 @@ def test_a_zero_budget_expires_deterministically(tmp_path: Path) -> None:
                 run = await _run_bounded(
                     _child(_SHORT_CHILD, marker),
                     lambda _handle: _blocked_interaction(marker),
-                    budget=0.0,
+                    budget=_Budget(0.0),
                     context=_context(),
                 )
                 guard.record(run.result.pid if run.result is not None else None)
@@ -418,7 +419,7 @@ def test_natural_exit_before_the_budget_reports_the_child_outcome(
                 run = await _run_bounded(
                     _child(_EARLY_EXIT_CHILD, marker),
                     lambda handle: handle.wait(),
-                    budget=5.0,
+                    budget=_Budget(5.0),
                     context=_context(),
                 )
                 guard.record(run.result.pid if run.result is not None else None)
