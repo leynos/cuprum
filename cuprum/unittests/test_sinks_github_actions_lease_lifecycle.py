@@ -327,12 +327,16 @@ class _SignalLock:
         """Wrap *lock* and start with no contention signal."""
         self._lock = lock
         self.contended = threading.Event()
+        self.acquired_after_contention = threading.Event()
 
     def acquire(self, *, blocking: bool = True, timeout: float = -1) -> bool:
         """Signal contention, then acquire the wrapped lock."""
         if not self._lock.acquire(blocking=False):
             self.contended.set()
-            return self._lock.acquire(blocking=blocking, timeout=timeout)
+            acquired = self._lock.acquire(blocking=blocking, timeout=timeout)
+            if acquired:
+                self.acquired_after_contention.set()
+            return acquired
         return True
 
     def release(self) -> None:
@@ -442,14 +446,14 @@ def test_retiring_close_does_not_duplicate_a_queued_annotation(
     grouped = _open(_sink(log, title="group"))
     annotating = _open(_sink(log, emit_group=False, title="annotation"))
     queued = _signal_annotations(log)
+    lock_signal = _signal_lock(log)
     pause = _PausedPublish(monkeypatch)
-    closer_errors: list[BaseException] = []
-    annotator_errors: list[BaseException] = []
-    closer = _close_in_thread(grouped, _success(), closer_errors, "closer")
+    errors: list[BaseException] = []
+    closer = _close_in_thread(grouped, _success(), errors, "closer")
     annotator = _close_in_thread(
         annotating,
         _failure(),
-        annotator_errors,
+        errors,
         "annotator",
     )
     try:
@@ -470,12 +474,12 @@ def test_retiring_close_does_not_duplicate_a_queued_annotation(
             closer.join(timeout=5.0)
         if annotator.ident is not None:
             annotator.join(timeout=5.0)
-    assert not closer_errors, f"the final close must not fail; got {closer_errors!r}"
-    assert not annotator_errors, (
-        f"the annotation submitter must not fail; got {annotator_errors!r}"
-    )
+    assert not errors, f"the coordinated closes must not fail; got {errors!r}"
     assert not closer.is_alive(), "the final close must finish within the join"
     assert not annotator.is_alive(), "the submitter must finish within the join"
+    assert lock_signal.acquired_after_contention.is_set(), (
+        "the submitter must acquire the retired entry rather than time out"
+    )
 
     assert _runner(log.getvalue()).kinds == [
         "group",
