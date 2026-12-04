@@ -95,6 +95,15 @@ class _TeardownTarget:
         self.is_group_live = is_group_live
         self.exits_on_sigterm = exits_on_sigterm
         self.goes_dark_on_grace_expiry = goes_dark_on_grace_expiry
+        #: Set by a case to model the smaller reuse window: the group this run
+        #: created emptied at the probe, and the kernel handed the
+        #: still-answering name to a stranger before the signal was sent. The
+        #: double models the kernel literally — it delivers by name — so the
+        #: signal reaches the stranger. It is an attribute rather than a
+        #: constructor argument because only the identity tests vary it, and
+        #: the shared double keeps its four-argument construction contract.
+        self.recycles_after_probe = False
+        self.recycled = False
         self.group_signals: list[tuple[int, int]] = []
         # Every signal *attempted* under a group name, recorded before the
         # liveness check decides whether it can be delivered. An attempt into a
@@ -143,9 +152,17 @@ class _TeardownTarget:
         self._apply_signal_effect(sig)
 
     def _record_probe(self, pgid: int) -> None:
-        """Record the existence probe, refusing a name that stopped answering."""
+        """Record the existence probe, refusing a name that stopped answering.
+
+        A probe scripted to recycle the name flips the flag *after* it has
+        answered, which is exactly the smaller reuse window: the probe was
+        truthful about the name it asked, and the signal that follows is
+        addressed to a name the kernel may already have handed to a stranger.
+        """
         self.probes.append(pgid)
         self._require_live_group(pgid)
+        if self.recycles_after_probe:
+            self.recycled = True
 
     async def _sleep(self, seconds: float) -> None:
         """Wait one probe interval, going dark if cancellation lands on it.

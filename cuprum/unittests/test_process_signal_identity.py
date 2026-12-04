@@ -124,6 +124,59 @@ def test_reuse_by_an_unrelated_live_group_is_indistinguishable_from_our_own(
     )
 
 
+def test_reuse_between_the_probe_and_the_signal_is_not_detectable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The smaller reuse window, pinned as a witness rather than a claim.
+
+    The sequence is separate from the reuse-before-probe case above:
+
+    1. this run's group is still the one the probe asks about,
+    2. the probe answers live,
+    3. the group empties and the kernel recycles the number onto a stranger,
+    4. the graceful signal is sent under the same number and reaches the
+       stranger.
+
+    The probe and the signal are separate syscalls, so no input available to
+    the implementation separates step 2 from step 3. The witness asserts the
+    delivery, not the reasoning: an implementation that treated the live
+    answer as proof of ownership sends exactly the same signals. The residual
+    is stated in ADR-021 and in ``cuprum/_process_group.py``; what this test
+    adds is coverage of the smaller window, which the earlier reuse case does
+    not reach.
+
+    The double models the kernel's inability to attribute a name: delivery
+    follows liveness alone, so the signalled group is the recycled one.
+    """
+    target = _TeardownTarget(is_group_live=True)
+    target.recycles_after_probe = True
+    monkeypatch.setattr(os, "killpg", target.record_killpg)
+
+    handled = asyncio.run(_teardown(target, owns_group=True))
+
+    assert target.recycled is True, (
+        "the probe must be the instant the name is recycled for this witness"
+    )
+    assert handled.delivered is True, (
+        "the live answer does not veto, so the signal proceeds under the name"
+    )
+    assert target.probes[0] == _LEADER_PID, (
+        f"the probe asks about this run's own name first; got {target.probes!r}"
+    )
+    assert target.group_signals == [
+        (_LEADER_PID, signal.SIGTERM),
+        (_LEADER_PID, signal.SIGKILL),
+    ], (
+        "both phases address the name after the recycle; nothing in the "
+        f"implementation can tell whose group now holds it; got "
+        f"{target.group_signals!r}"
+    )
+    assert not target.direct_signals, (
+        "an owning run never falls back to the direct-child route; got "
+        f"{target.direct_signals!r}"
+    )
+
+
 def test_the_escalation_is_not_attempted_at_a_name_that_emptied_in_the_grace(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -317,8 +370,14 @@ def test_a_live_group_is_probed_before_it_is_signalled(
     assert target.waits >= 1, "the direct child must still be reaped"
 
 
+@pytest.mark.parametrize(
+    "recycles_after_probe",
+    [False, True],
+    ids=["stable-name", "recycled-name"],
+)
 def test_an_inherited_run_never_probes_or_signals_a_group(
     monkeypatch: pytest.MonkeyPatch,
+    recycles_after_probe: bool,
 ) -> None:
     """The default policy keeps the direct-child route, group untouched.
 
@@ -330,17 +389,25 @@ def test_an_inherited_run_never_probes_or_signals_a_group(
     The child is `SIGTERM`-immune so both phases of the direct route run, the
     escalation included. That is what makes "no group was used" a statement
     about both signals rather than only the first.
+
+    The recycled-name variant scripts the name to be handed to a stranger after
+    a probe. Because no probe runs, the flag stays untouched, which is the
+    stronger statement: an inherited run cannot reach the reuse window at all.
     """
     target = _TeardownTarget(
         is_group_live=True,
         has_exited=False,
         exits_on_sigterm=False,
     )
+    target.recycles_after_probe = recycles_after_probe
     monkeypatch.setattr(os, "killpg", target.record_killpg)
 
     handled = asyncio.run(_teardown(target, owns_group=False))
 
     assert handled.delivered is True, "the direct child is still signalled and awaited"
+    assert target.recycled is False, (
+        "no probe ran, so the scripted recycle must not have been reached"
+    )
     assert not target.probes, (
         f"an inherited run has no group identity to ask about; got {target.probes!r}"
     )
