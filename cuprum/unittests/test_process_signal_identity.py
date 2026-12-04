@@ -177,39 +177,6 @@ def test_reuse_between_the_probe_and_the_signal_is_not_detectable(
     )
 
 
-def test_an_inherited_run_never_signals_a_recycled_name(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The control: ``INHERIT`` neither probes nor addresses a group name.
-
-    Scripting the name to recycle is only meaningful if the group route can
-    consult it. An inherited run has no group of its own, so the flag stays
-    untouched and only the direct child is signalled.
-    """
-    target = _TeardownTarget(
-        is_group_live=True,
-        has_exited=False,
-        exits_on_sigterm=False,
-    )
-    target.recycles_after_probe = True
-    monkeypatch.setattr(os, "killpg", target.record_killpg)
-
-    handled = asyncio.run(_teardown(target, owns_group=False))
-
-    assert handled.delivered is True, "the direct child is still signalled"
-    assert target.recycled is False, (
-        "no probe ran, so the scripted recycle must not have been reached"
-    )
-    assert not target.probes, f"an inherited run probes nothing; got {target.probes!r}"
-    assert not target.group_signals, (
-        f"an inherited run signals no group; got {target.group_signals!r}"
-    )
-    assert target.direct_signals == ["terminate", "kill"], (
-        "both direct signals must run for a SIGTERM-immune child; got "
-        f"{target.direct_signals!r}"
-    )
-
-
 def test_the_escalation_is_not_attempted_at_a_name_that_emptied_in_the_grace(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -403,8 +370,14 @@ def test_a_live_group_is_probed_before_it_is_signalled(
     assert target.waits >= 1, "the direct child must still be reaped"
 
 
+@pytest.mark.parametrize(
+    "recycles_after_probe",
+    [False, True],
+    ids=["stable-name", "recycled-name"],
+)
 def test_an_inherited_run_never_probes_or_signals_a_group(
     monkeypatch: pytest.MonkeyPatch,
+    recycles_after_probe: bool,
 ) -> None:
     """The default policy keeps the direct-child route, group untouched.
 
@@ -416,17 +389,25 @@ def test_an_inherited_run_never_probes_or_signals_a_group(
     The child is `SIGTERM`-immune so both phases of the direct route run, the
     escalation included. That is what makes "no group was used" a statement
     about both signals rather than only the first.
+
+    The recycled-name variant scripts the name to be handed to a stranger after
+    a probe. Because no probe runs, the flag stays untouched, which is the
+    stronger statement: an inherited run cannot reach the reuse window at all.
     """
     target = _TeardownTarget(
         is_group_live=True,
         has_exited=False,
         exits_on_sigterm=False,
     )
+    target.recycles_after_probe = recycles_after_probe
     monkeypatch.setattr(os, "killpg", target.record_killpg)
 
     handled = asyncio.run(_teardown(target, owns_group=False))
 
     assert handled.delivered is True, "the direct child is still signalled and awaited"
+    assert target.recycled is False, (
+        "no probe ran, so the scripted recycle must not have been reached"
+    )
     assert not target.probes, (
         f"an inherited run has no group identity to ask about; got {target.probes!r}"
     )

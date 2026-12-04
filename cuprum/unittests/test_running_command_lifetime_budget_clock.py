@@ -19,12 +19,16 @@ import typing as typ
 import pytest
 
 from cuprum.sh import TimeoutExpired
-from cuprum.unittests._lifetime_budget_support import _Budget, _run_bounded
+from cuprum.unittests._lifetime_budget_support import (
+    _Budget,
+    _Launch,
+    _run_bounded,
+)
 
 if typ.TYPE_CHECKING:
     import types
 
-    from cuprum.sh import CommandResult
+    from cuprum.sh import CommandResult, SafeCmd
     from cuprum.sh.execution import ExecutionContext
 
 
@@ -131,10 +135,12 @@ def test_spawn_time_is_charged_to_the_budget() -> None:
     async def run_case() -> None:
         """Prove the start delay is subtracted from the watchdog budget."""
         run = await _run_bounded(
-            typ.cast("typ.Any", command),
+            _Launch(
+                typ.cast("SafeCmd", command),
+                typ.cast("ExecutionContext", None),
+            ),
             lambda _handle: _blocked(),
             budget=_Budget(0.5, clock),
-            context=typ.cast("ExecutionContext", None),
         )
         assert run.expired
         assert run.expiry is not None
@@ -160,10 +166,12 @@ def test_a_start_that_consumes_the_budget_leaves_zero() -> None:
     async def run_case() -> None:
         """Prove a start that overruns the budget leaves a zero remainder."""
         run = await _run_bounded(
-            typ.cast("typ.Any", command),
+            _Launch(
+                typ.cast("SafeCmd", command),
+                typ.cast("ExecutionContext", None),
+            ),
             lambda _handle: _blocked(),
             budget=_Budget(0.5, clock),
-            context=typ.cast("ExecutionContext", None),
         )
         assert run.expired
         assert run.expiry is not None

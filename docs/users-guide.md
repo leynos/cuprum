@@ -1982,7 +1982,7 @@ async def _join(task, cancellation):
 
 
 async def _reap(task, cancellation):
-    """Cancel *task* and wait for it, absorbing further cancellations."""
+    """Cancel *task*, returning its cancellation and any unwinding failure."""
     if not task.done():
         task.cancel()
     while not task.done():
@@ -1993,10 +1993,10 @@ async def _reap(task, cancellation):
                 break
             cancellation = cancellation or exc
         except BaseException:
-            continue
-    if not task.cancelled():
-        task.exception()
-    return cancellation
+            break
+    if task.cancelled():
+        return cancellation, None
+    return cancellation, task.exception()
 
 
 async def _bounded(handle, deadline, interact):
@@ -2019,7 +2019,9 @@ async def _bounded(handle, deadline, interact):
                     interaction.result()
             finally:
                 if interaction is not None:
-                    cancellation = await _reap(interaction, cancellation)
+                    cancellation, reaped = await _reap(interaction, cancellation)
+                    if block_error is None and reaped is not None:
+                        block_error = reaped
     except asyncio.CancelledError as exc:
         cancellation = cancellation or exc
     except BaseException as exc:
@@ -2052,8 +2054,12 @@ async def main() -> None:
             str(marker),
         )
 
+        ready = False
+
         async def interact() -> None:
+            nonlocal ready
             await _wait_for_marker(marker, time.monotonic() + 10.0)
+            ready = True
             await asyncio.Event().wait()  # the next handshake never arrives
 
         events: list[ExecEvent] = []
@@ -2063,7 +2069,10 @@ async def main() -> None:
             try:
                 await _bounded(handle, deadline, interact)
             except TimeoutExpired as expired:
-                assert expired.output == "ready\n", expired.output
+                # A start that consumed the whole budget can stop the child
+                # before its readiness line is written. The capture is empty
+                # then, and the readiness line only when it was written.
+                assert expired.output == ("ready\n" if ready else ""), expired
             else:
                 raise AssertionError("the spawn-inclusive budget must expire")
 
@@ -2088,7 +2097,9 @@ The watchdog is an ordinary `wait(timeout=...)`: its expiry stops the child
 down the same `SIGTERM`, cancel-grace, `SIGKILL` path, drains the streams,
 records the `CommandResult`, and raises `TimeoutExpired` to the watchdog task.
 Capture is forced on for a handle, so that error carries the output the child
-had written; the example asserts the readiness line.
+had written; the example asserts the readiness line when the child reached
+readiness before expiry, and accepts the empty capture when the budget expired
+during start-up.
 
 Expiry is visible in two places, and in neither of the streamed paths' timeout
 diagnostics. The recorded result carries the real exit code (`-15` here) and

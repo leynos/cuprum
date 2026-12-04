@@ -40,8 +40,10 @@ from cuprum.events import ExecEvent, TerminalOutcome
 from cuprum.unittests._lifetime_budget_support import (
     _bounded,
     _Budget,
+    _Launch,
     _remaining_budget,
     _run_bounded,
+    _start_launch,
 )
 from tests.helpers.lifetime_cleanup import (
     ExternalWatchdog,
@@ -141,6 +143,33 @@ def _recorded(run: _LifetimeRun[object], *, code: int) -> CommandResult:
     return run.result
 
 
+async def _arm_after_ready(
+    launch: _Launch,
+    ready: cabc.Callable[[], cabc.Coroutine[typ.Any, typ.Any, None]],
+    interact: cabc.Callable[[], cabc.Coroutine[typ.Any, typ.Any, None]],
+    *,
+    budget: float,
+) -> tuple[RunningCommand, TimeoutExpired | None]:
+    """Start the child, wait for readiness, then arm the lifetime budget.
+
+    Scenarios whose assertions depend on the child having announced itself
+    sample the deadline after readiness. Spawn-inclusive sampling is proved
+    separately with a controlled clock, so this does not weaken that contract.
+
+    Returns
+    -------
+    tuple[RunningCommand, TimeoutExpired | None]
+        The handle, and the watchdog's expiry when the budget ended the run.
+    """
+    handle = await _start_launch(launch)
+    await ready()
+    try:
+        await _bounded(handle, time.monotonic() + budget, interact)
+    except TimeoutExpired as expiry:
+        return handle, expiry
+    return handle, None
+
+
 def test_expiry_stops_a_child_with_no_foreground_wait(tmp_path: Path) -> None:
     """The watchdog alone stops a child the caller never waited on.
 
@@ -156,22 +185,25 @@ def test_expiry_stops_a_child_with_no_foreground_wait(tmp_path: Path) -> None:
             """Exercise the no-foreground-wait expiry on its own loop."""
             with loop_task_exception_recorder() as loop_messages:
                 with observe(events.append):
-                    run = await _run_bounded(
-                        _child(_SHORT_CHILD, marker),
-                        lambda _handle: _blocked_interaction(marker),
-                        budget=_Budget(_BUDGET_S),
-                        context=_context(),
+                    handle, expiry = await _arm_after_ready(
+                        _Launch(
+                            _child(_SHORT_CHILD, marker),
+                            _context(),
+                            lambda handle: guard.record(handle.pid),
+                        ),
+                        lambda: _wait_for_marker(marker),
+                        lambda: _blocked_interaction(marker),
+                        budget=_BUDGET_S,
                     )
-                guard.record(run.result.pid if run.result is not None else None)
-                assert run.expired, "the lifetime budget must expire"
-                assert run.expiry is not None
-                assert run.expiry.output == _READY, (
-                    "the expiry must carry the partial output, got "
-                    f"{run.expiry.output!r}"
+                assert expiry is not None, "the lifetime budget must expire"
+                assert expiry.output == _READY, (
+                    f"the expiry must carry the partial output, got {expiry.output!r}"
                 )
-                recorded = _recorded(run, code=-15)
+                recorded = handle.result
+                assert recorded is not None, "the stopped child must be recorded"
+                assert recorded.exit_code == -15
                 assert recorded.stdout == _READY
-                assert (await run.handle.wait()) is recorded, (
+                assert (await handle.wait()) is recorded, (
                     "a late wait must read the recorded result"
                 )
                 if recorded.pid is not None:
@@ -208,12 +240,14 @@ def test_expiry_cancels_a_blocked_handshake_and_stops_the_child(
             """Drive the blocked-handshake expiry and record its cancellation."""
             with loop_task_exception_recorder() as loop_messages:
                 run = await _run_bounded(
-                    _child(_SHORT_CHILD, marker),
+                    _Launch(
+                        _child(_SHORT_CHILD, marker),
+                        _context(),
+                        lambda handle: guard.record(handle.pid),
+                    ),
                     lambda _handle: _blocked_interaction(marker, cancelled),
                     budget=_Budget(_BUDGET_S),
-                    context=_context(),
                 )
-                guard.record(run.result.pid if run.result is not None else None)
                 assert run.expired
                 assert cancelled == [True], (
                     "the blocked interaction must be cancelled, not abandoned"
@@ -277,18 +311,23 @@ def test_a_stubborn_child_is_escalated_and_reported_as_killed(
 
         async def run_case() -> None:
             """Measure the escalation of a child that ignores SIGTERM."""
-            started = time.monotonic()
             with loop_task_exception_recorder() as loop_messages:
-                run = await _run_bounded(
-                    _PYTHON(*stubborn_child_argv(marker)),
-                    lambda _handle: _blocked_interaction(marker),
-                    budget=_Budget(_BUDGET_S),
-                    context=_context(),
+                started = time.monotonic()
+                handle, expiry = await _arm_after_ready(
+                    _Launch(
+                        _PYTHON(*stubborn_child_argv(marker)),
+                        _context(),
+                        lambda handle: guard.record(handle.pid),
+                    ),
+                    lambda: _wait_for_marker(marker),
+                    lambda: _blocked_interaction(marker),
+                    budget=_BUDGET_S,
                 )
                 elapsed = time.monotonic() - started
-                guard.record(run.result.pid if run.result is not None else None)
-                assert run.expired
-                recorded = _recorded(run, code=-9)
+                assert expiry is not None
+                recorded = handle.result
+                assert recorded is not None, "the stopped child must be recorded"
+                assert recorded.exit_code == -9
                 assert elapsed >= _BUDGET_S + _GRACE_S * 0.75, (
                     "the escalation cannot precede the grace window; elapsed "
                     f"{elapsed:.2f}s"
@@ -316,17 +355,21 @@ def test_inherit_expiry_leaves_a_pipe_holding_descendant(tmp_path: Path) -> None
         async def run_case() -> None:
             """Expire an INHERIT run and inspect the surviving descendant."""
             with loop_task_exception_recorder() as loop_messages:
-                run = await _run_bounded(
-                    _PYTHON(*pipe_holding_child_argv(pid_file)),
-                    _wait_for_grandchild(pid_file, guard),
-                    budget=_Budget(_BUDGET_S),
-                    context=_context(),
+                handle, expiry = await _arm_after_ready(
+                    _Launch(
+                        _PYTHON(*pipe_holding_child_argv(pid_file)),
+                        _context(),
+                        lambda handle: guard.record(handle.pid),
+                    ),
+                    _record_descendant(pid_file, guard, "INHERIT"),
+                    _wait_for_descendant,
+                    budget=_BUDGET_S,
                 )
-                guard.record(run.result.pid if run.result is not None else None)
                 descendant = wait_for_pid_file(pid_file, seconds=5, context="INHERIT")
-                guard.record(descendant)
-                assert run.expired
-                _recorded(run, code=-15)
+                assert expiry is not None
+                recorded = handle.result
+                assert recorded is not None, "the stopped child must be recorded"
+                assert recorded.exit_code == -15
                 assert process_is_running(descendant), (
                     "INHERIT signals no group, so the pipe-holding descendant "
                     "survives; this is the documented limit, not a clean teardown"
@@ -357,17 +400,21 @@ def test_own_group_expiry_reclaims_a_pipe_holding_descendant(
                     cancel_grace=_GRACE_S,
                     process_group=ProcessGroupPolicy.OWN_GROUP,
                 )
-                run = await _run_bounded(
-                    _PYTHON(*pipe_holding_child_argv(pid_file)),
-                    _wait_for_grandchild(pid_file, guard),
-                    budget=_Budget(_BUDGET_S),
-                    context=context,
+                handle, expiry = await _arm_after_ready(
+                    _Launch(
+                        _PYTHON(*pipe_holding_child_argv(pid_file)),
+                        context,
+                        lambda handle: guard.record(handle.pid),
+                    ),
+                    _record_descendant(pid_file, guard, "OWN_GROUP"),
+                    _wait_for_descendant,
+                    budget=_BUDGET_S,
                 )
-                guard.record(run.result.pid if run.result is not None else None)
                 descendant = wait_for_pid_file(pid_file, seconds=5, context="OWN_GROUP")
-                guard.record(descendant)
-                assert run.expired
-                _recorded(run, code=-15)
+                assert expiry is not None
+                recorded = handle.result
+                assert recorded is not None, "the stopped child must be recorded"
+                assert recorded.exit_code == -15
                 wait_for_process_death(descendant, context="owned-group teardown")
                 assert_owned_cleanup(loop_messages)
 
@@ -383,12 +430,14 @@ def test_a_zero_budget_expires_deterministically(tmp_path: Path) -> None:
             """Expire an already-elapsed budget and inspect the recorded stop."""
             with loop_task_exception_recorder() as loop_messages:
                 run = await _run_bounded(
-                    _child(_SHORT_CHILD, marker),
+                    _Launch(
+                        _child(_SHORT_CHILD, marker),
+                        _context(),
+                        lambda handle: guard.record(handle.pid),
+                    ),
                     lambda _handle: _blocked_interaction(marker),
                     budget=_Budget(0.0),
-                    context=_context(),
                 )
-                guard.record(run.result.pid if run.result is not None else None)
                 assert run.expired
                 assert run.expiry is not None
                 assert run.expiry.timeout == pytest.approx(0.0), (
@@ -417,12 +466,14 @@ def test_natural_exit_before_the_budget_reports_the_child_outcome(
             """Resolve the interaction with the child's own early exit."""
             with loop_task_exception_recorder() as loop_messages:
                 run = await _run_bounded(
-                    _child(_EARLY_EXIT_CHILD, marker),
+                    _Launch(
+                        _child(_EARLY_EXIT_CHILD, marker),
+                        _context(),
+                        lambda handle: guard.record(handle.pid),
+                    ),
                     lambda handle: handle.wait(),
                     budget=_Budget(5.0),
-                    context=_context(),
                 )
-                guard.record(run.result.pid if run.result is not None else None)
                 assert not run.expired, "the child exited before its budget"
                 assert run.interaction is not None
                 assert run.interaction.exit_code == 0
@@ -573,24 +624,29 @@ def test_an_explicit_wait_timeout_replaces_a_zero_default(tmp_path: Path) -> Non
         asyncio.run(run_case())
 
 
-def _wait_for_grandchild(
+def _record_descendant(
     pid_file: Path,
     guard: ExternalWatchdog,
-) -> cabc.Callable[[RunningCommand], cabc.Coroutine[typ.Any, typ.Any, None]]:
-    """Return an interaction that records the descendant, then blocks."""
+    context: str,
+) -> cabc.Callable[[], cabc.Coroutine[typ.Any, typ.Any, None]]:
+    """Return a readiness step that records the descendant with the guard."""
 
-    async def interact(_handle: RunningCommand) -> None:
-        """Record the descendant, then block on the absent handshake."""
+    async def ready() -> None:
+        """Wait for the descendant's pid file, then record its PID."""
         descendant = await asyncio.to_thread(
             wait_for_pid_file,
             pid_file,
             seconds=10,
-            context="lifetime-budget descendant",
+            context=f"{context} descendant",
         )
         guard.record(descendant)
-        await asyncio.Event().wait()
 
-    return interact
+    return ready
+
+
+async def _wait_for_descendant() -> None:
+    """Block until the composition cancels this interaction."""
+    await asyncio.Event().wait()
 
 
 def _kill_descendant(pid: int) -> None:

@@ -33,12 +33,14 @@ if typ.TYPE_CHECKING:
 
 __all__ = [
     "_Budget",
+    "_Launch",
     "_LifetimeRun",
     "_bounded",
     "_join_task",
     "_reap_task",
     "_remaining_budget",
     "_run_bounded",
+    "_start_launch",
 ]
 
 #: The name the published recipe gives the watchdog task.
@@ -163,7 +165,7 @@ async def _join_task[T](
 async def _reap_task[T](
     task: asyncio.Task[T],
     cancellation: asyncio.CancelledError | None,
-) -> asyncio.CancelledError | None:
+) -> tuple[asyncio.CancelledError | None, BaseException | None]:
     """Cancel *task* and wait for it, absorbing further cancellations.
 
     Cancellation is the right reclaim for the interaction: it owns no child,
@@ -171,17 +173,23 @@ async def _reap_task[T](
     loop keeps a second cancellation from abandoning the task while it is still
     unwinding.
 
+    A failure raised while the task unwinds is returned rather than discarded.
+    A ``finally`` block that raises during cancellation ends the task with that
+    failure, and the documented precedence has to rank it as the block's error.
+
     Returns
     -------
-    asyncio.CancelledError | None
-        The first caller cancellation absorbed.
+    tuple[asyncio.CancelledError | None, BaseException | None]
+        The first caller cancellation absorbed, and the failure the task raised
+        while unwinding, if any. A task that was merely cancelled reports no
+        failure.
     """
     if not task.done():
         task.cancel()
     cancellation = await _absorb_shielded(task, cancellation)
-    if not task.cancelled():
-        _ = task.exception()
-    return cancellation
+    if task.cancelled():
+        return cancellation, None
+    return cancellation, task.exception()
 
 
 async def _bounded[T](
@@ -245,7 +253,9 @@ async def _bounded[T](
                 if interaction in done:
                     value = interaction.result()
             finally:
-                cancellation = await _reap_task(interaction, cancellation)
+                cancellation, reaped = await _reap_task(interaction, cancellation)
+                if block_error is None and reaped is not None:
+                    block_error = reaped
     except asyncio.CancelledError as exc:
         cancellation = cancellation or exc
     except BaseException as exc:  # ruff: ignore[blind-except] - ranked below, not handled
@@ -302,12 +312,39 @@ def _raise_expiry(
     raise expiry
 
 
+@dc.dataclass(frozen=True, slots=True)
+class _Launch:
+    """What a bounded run needs to start a child and observe its PID.
+
+    ``on_started`` is called as soon as ``start()`` returns, before any wait.
+    An external watchdog can then record the child immediately, so a recipe
+    that wedges before the first wait is still externally bound.
+    """
+
+    command: SafeCmd
+    context: ExecutionContext
+    on_started: cabc.Callable[[RunningCommand], None] | None = None
+
+
+async def _start_launch(launch: _Launch) -> RunningCommand:
+    """Start *launch*'s command and announce the handle to its observer.
+
+    Returns
+    -------
+    RunningCommand
+        The owned handle, before any wait begins.
+    """
+    handle = await launch.command.start(context=launch.context)
+    if launch.on_started is not None:
+        launch.on_started(handle)
+    return handle
+
+
 async def _run_bounded[T](
-    command: SafeCmd,
+    launch: _Launch,
     interact: cabc.Callable[[RunningCommand], cabc.Coroutine[typ.Any, typ.Any, T]],
     *,
     budget: _Budget,
-    context: ExecutionContext,
 ) -> _LifetimeRun[T]:
     """Sample the deadline before ``start()``, then run ``_bounded``.
 
@@ -324,7 +361,7 @@ async def _run_bounded[T](
         failures propagate, because ``_bounded`` has already ranked them.
     """
     deadline = budget.deadline()
-    handle = await command.start(context=context)
+    handle = await _start_launch(launch)
     try:
         value = await _bounded(
             handle,

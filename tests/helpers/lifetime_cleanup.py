@@ -70,11 +70,28 @@ class ExternalWatchdog:
         return self
 
     def record(self, pid: int | None) -> None:
-        """Record a PID that must be gone when owned cleanup finishes."""
+        """Record a PID that must be gone when owned cleanup finishes.
+
+        A non-positive PID is refused: ``os.kill(-1, SIGKILL)`` would signal
+        every process the test user may signal, and PID 0 the caller's own
+        process group. A PID recorded after expiry is killed immediately,
+        because the expiry snapshot has already been taken.
+
+        Raises
+        ------
+        ValueError
+            If *pid* is zero or negative.
+        """
         if pid is None:
             return
+        if pid <= 0:
+            message = f"{self._context}: refusing non-positive PID {pid}"
+            raise ValueError(message)
         with self._lock:
             self._pids.add(pid)
+            expired = self._expired.is_set()
+        if expired:
+            self._kill(pid)
 
     def __exit__(
         self,
@@ -85,6 +102,10 @@ class ExternalWatchdog:
         """Stop the timer, then fail on expiry or a surviving recorded PID."""
         if self._timer is not None:
             self._timer.cancel()
+            # ``cancel`` only stops a callback that has not begun. Joining
+            # settles one already running, so the expiry check below cannot
+            # miss a callback that is about to set the flag.
+            self._timer.join()
         pids = self._snapshot()
         if self._expired.is_set():
             self._kill_all(pids)
