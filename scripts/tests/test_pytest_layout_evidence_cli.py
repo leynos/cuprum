@@ -220,6 +220,7 @@ def test_the_cli_reads_a_plugin_session_document(tmp_path: pth.Path) -> None:
     """
 
     def write(name: str, outcome: str) -> pth.Path:
+        """Write one plugin session document and return its path."""
         path = tmp_path / f"{name}.json"
         path.write_text(
             json.dumps({

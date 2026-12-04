@@ -134,7 +134,8 @@ class _SpawnFn(typ.Protocol):
 
     def __call__(
         self, execution: _SubprocessExecution
-    ) -> cabc.Awaitable[asyncio.subprocess.Process]: ...
+    ) -> cabc.Awaitable[asyncio.subprocess.Process]:
+        """Spawn *execution* and return the owned process handle."""
 
 
 def _identify_output_descriptors(

@@ -55,6 +55,7 @@ sys.stdout.buffer.write(text.encode("utf-8"))
 
 @pytest.fixture(autouse=True)
 def _require_native_extension() -> None:
+    """Skip the module unless the Rust extension is installed."""
     if not _rust_backend.is_available():
         pytest.skip("Rust extension is not installed")
 

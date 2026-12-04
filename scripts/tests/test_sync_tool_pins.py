@@ -314,6 +314,7 @@ def test_a_failed_replace_keeps_the_original_bytes(
     before = _snapshot(repository)
 
     def _fail_replace(_self: Path, _destination: object) -> None:
+        """Refuse the replacement to simulate a disk failure."""
         msg = "simulated disk failure"
         raise OSError(msg)
 
