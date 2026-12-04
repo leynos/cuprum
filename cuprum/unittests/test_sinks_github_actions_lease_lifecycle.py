@@ -489,6 +489,30 @@ def test_bounded_delivery_two_holders_finish_after_grace(
     assert second_bracket.session is None, "the second bracket must take its session"
 
 
+class _TimeoutFlushLog(io.StringIO):
+    """Raise TimeoutError from flush to model a write timeout."""
+
+    def flush(self) -> None:
+        """Fail every flush with a publication timeout."""
+        raise TimeoutError
+
+
+def test_annotation_flush_timeout_propagates_without_duplicate() -> None:
+    """An annotation write timeout propagates and is not retried as contention."""
+    log = _TimeoutFlushLog()
+    annotating = _open(
+        _sink(typ.cast("typ.IO[str]", log), emit_group=False, title="annotation"),
+    )
+
+    with pytest.raises(TimeoutError):
+        annotating.close(_failure())
+
+    assert log.getvalue().count("::error ") == 1, (
+        f"the failed annotation must be written once and not retried; "
+        f"got {log.getvalue()!r}"
+    )
+
+
 def test_bounded_delivery_close_finishes_after_its_grace() -> None:
     """A bounded close returns at the grace and later releases the lease."""
     log = _GatedLog()
