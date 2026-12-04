@@ -46,6 +46,7 @@ if not all(hasattr(signal, name) for name in _REQUIRED_SIGNALS):
     )
 
 from cuprum.sh import (  # ruff: ignore[module-import-not-at-top-of-file] - the guard above must resolve the platform question before these are reached
+    CommandResult,
     SignalAfterExitError,
     TimeoutExpired,
 )
@@ -64,6 +65,19 @@ from cuprum.unittests._running_command_support import (  # ruff: ignore[module-i
 
 _DEADLINE = 0.02  # Long enough to be a real wait, short enough to expire.
 _SIGNAL_NUMBERS = tuple(getattr(signal, name) for name in _SIGNAL_NAMES)
+
+
+async def _failing_interaction() -> None:
+    """Raise the interaction error the watchdog rules expect.
+
+    Raises
+    ------
+    RuntimeError
+        Always, carrying the message the rule asserts reached it.
+    """
+    await asyncio.sleep(0)
+    msg = "the interaction failed"
+    raise RuntimeError(msg)
 
 
 class _RunningCommandSettlementMachine(_SettlementHarness, RuleBasedStateMachine):
@@ -90,6 +104,78 @@ class _RunningCommandSettlementMachine(_SettlementHarness, RuleBasedStateMachine
             return
         self._record(waiter)
         self._close()
+
+    @precondition(lambda self: self._waiter is None and self._recorded is None)
+    @rule(budget=st.sampled_from((None, 0.0, _DEADLINE)))
+    def bound_the_lifetime(self, budget: float | None) -> None:
+        """Arm the caller-owned watchdog and let it expire or stay parked.
+
+        The watchdog is a background ``wait(timeout=...)``, not a foreground
+        caller. A finite budget must settle the run as a timeout; ``None``
+        parks the task so a later step can end the child and hand the watchdog
+        that recorded outcome.
+        """
+        watchdog = asyncio.ensure_future(self._handle.wait(timeout=budget))
+        self._drive(asyncio.sleep(0))
+        if budget is None:
+            assert not watchdog.done(), "an unbounded watchdog must stay parked"
+            self._waiter = watchdog
+            self._close()
+            return
+        expired = self._drive_watchdog(watchdog)
+        if expired is not None:
+            assert expired.timeout == budget, (
+                "the expiry must name the watchdog's own deadline"
+            )
+            self._close(timed_out=True)
+            return
+        self._record(watchdog)
+        self._close()
+
+    @precondition(lambda self: self._waiter is not None and self._recorded is None)
+    @rule()
+    def fail_the_interaction_before_the_watchdog(self) -> None:
+        """Fail an interaction while the parked watchdog keeps waiting.
+
+        An interaction is not the settlement: its failure must not record an
+        outcome or release the watchdog, which is still waiting for the child.
+        """
+        interaction = asyncio.ensure_future(_failing_interaction())
+        failure = self._interaction_failure(interaction)
+        assert failure is not None, (
+            "the interaction must fail for this rule to mean anything"
+        )
+        assert str(failure) == "the interaction failed", (
+            f"the interaction's own error must reach the case, got {failure!r}"
+        )
+        assert self._handle.result is None, "a failing interaction records nothing"
+        assert self._waiter is not None, "this rule requires a parked watchdog"
+        assert not self._waiter.done(), (
+            "the parked watchdog must still be waiting for the child"
+        )
+        self._close()
+
+    def _drive_watchdog(
+        self,
+        watchdog: asyncio.Task[CommandResult],
+    ) -> TimeoutExpired | None:
+        """Drive *watchdog*, returning the expiry it raised if it expired."""
+        try:
+            self._drive(watchdog)
+        except TimeoutExpired as expired:
+            return expired
+        return None
+
+    def _interaction_failure(
+        self,
+        interaction: asyncio.Task[None],
+    ) -> RuntimeError | None:
+        """Drive *interaction*, returning the error it raised if it failed."""
+        try:
+            self._drive(interaction)
+        except RuntimeError as exc:
+            return exc
+        return None
 
     @precondition(lambda self: self._waiter is None and self._recorded is None)
     @rule()
@@ -229,6 +315,14 @@ class _RunningCommandSettlementMachine(_SettlementHarness, RuleBasedStateMachine
         for waiter in waiters:
             self._record(waiter)
         self._close()
+
+    @invariant()
+    def a_settled_run_has_no_live_watchdog(self) -> None:
+        """Check a watchdog never outlives the child it bounds."""
+        if self._recorded is not None and self._waiter is not None:
+            assert self._waiter.done(), (
+                "a watchdog must complete once the child has settled"
+            )
 
     @invariant()
     def a_stop_is_delivered_once_and_settles_the_run(self) -> None:

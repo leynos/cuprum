@@ -5749,7 +5749,11 @@ and writes no `cuprum.timeout` record; those belong to the streamed paths. A
 later `wait()`, `terminate()`, `kill()`, or context exit reads the recorded
 result, and a concurrent unbounded `wait()` receives that same result rather
 than the expiry. A positive deadline that fires after the child exited is not
-recorded as a timeout: the watchdog completes with the child's own outcome.
+recorded as a timeout: the watchdog completes with the child's own outcome. A
+natural exit and an explicit stop likewise settle the child, so the watchdog
+completes with the recorded result instead of raising; if the stop and the
+watchdog wake together, the composition may reap the interaction after the stop
+was delivered, and the recorded result remains authoritative.
 
 The composition's precedence is cancellation, then the lifetime
 `TimeoutExpired` (with a concurrent block error chained as its cause), then the

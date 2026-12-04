@@ -134,6 +134,12 @@ The terminal outcome and the exception are deliberately separate:
   `timeout` there would misdescribe a child that ended on its own. The watchdog
   then completes with the recorded result instead of raising. A non-positive
   deadline is exempt and always expires deterministically.
+- A natural exit and an explicit `terminate()` or `kill()` are not separate
+  outcomes. Each settles the child, and the watchdog then completes with the
+  recorded result rather than raising. When the stop and the watchdog wake from
+  the same settlement, the composition may reap the interaction task after the
+  stop has already been delivered; the recorded result remains authoritative,
+  and a later stop reads it. No expiry is recorded in either race.
 
 ### Precedence
 
