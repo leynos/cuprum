@@ -4489,6 +4489,21 @@ importing the private modules directly.
 
 Benchmarks (`benchmarks/`):
 
+Artefact extraction accepts only STORED and DEFLATE members, rejects ZIP64
+layouts and oversized central directories before constructing `ZipFile`, and
+streams DEFLATE through bounded zlib output chunks. Declared sizes and CRCs are
+validated; understated, truncated, encrypted, and corrupt members are rejected;
+and nothing is published until every member has been staged. Extraction holds
+an exclusive advisory lock on the output directory, so a second fetch
+publishing into the same directory is rejected rather than interleaved.
+Publication prepares a payload and a backup beside each destination,
+hard-linking existing files or copying them with a bounded buffer where hard
+links are unsupported, replaces each destination atomically, and rolls back on
+failure. If a restore fails, the staging directory retains a manifest mapping
+each backup to its destination; the backups remain beside the destinations, and
+the raised error reports the manifest directory. Module ownership for these
+paths is recorded in the [repository layout](repository-layout.md).
+
 - `benchmarks/_github_http.py` — authenticated GitHub request construction,
   bounded response reads, retries, and cross-origin redirect policy for
   benchmark baseline discovery and downloads. `_load_bounded_response_bytes`

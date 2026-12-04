@@ -4,13 +4,12 @@ from __future__ import annotations
 
 import argparse
 import dataclasses as dc
-import io
 import os
 import pathlib as pth
 import typing as typ
 import urllib.parse
-import zipfile
 
+from benchmarks._artefact_archive import extract_artefact_archive
 from benchmarks._github_http import _download_bytes, _load_json_response
 from benchmarks._validation import (
     _require_bool,
@@ -125,52 +124,6 @@ def select_latest_artefact_download_url(
         if url is not None:
             return url
     return None
-
-
-def _artefact_member_path(*, output_dir: pth.Path, archive_name: str) -> pth.Path:
-    """Return the normalized extraction path for an archive member."""
-    destination = (output_dir / archive_name).resolve()
-    output_root = output_dir.resolve()
-    if destination != output_root and output_root not in destination.parents:
-        msg = f"archive member path escapes output directory: {archive_name!r}"
-        raise ValueError(msg)
-    return destination
-
-
-def extract_artefact_archive(
-    *,
-    archive_bytes: bytes,
-    output_dir: pth.Path,
-) -> tuple[pth.Path, ...]:
-    """Extract a downloaded artefact zip into *output_dir* safely.
-
-    Parameters
-    ----------
-    archive_bytes : bytes
-        Raw bytes of the downloaded artefact ZIP archive.
-    output_dir : pathlib.Path
-        Destination directory into which archive members are extracted.
-
-    Returns
-    -------
-    tuple[pathlib.Path, ...]
-        The paths of the files written during extraction.
-    """
-    output_dir.mkdir(parents=True, exist_ok=True)
-    extracted_paths: list[pth.Path] = []
-    with zipfile.ZipFile(io.BytesIO(archive_bytes)) as archive:
-        for member in archive.infolist():
-            if member.is_dir():
-                continue
-            destination = _artefact_member_path(
-                output_dir=output_dir,
-                archive_name=member.filename,
-            )
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            with archive.open(member, mode="r") as source:
-                destination.write_bytes(source.read())
-            extracted_paths.append(destination)
-    return tuple(extracted_paths)
 
 
 def find_latest_artefact_download_url(
