@@ -90,16 +90,6 @@ class _Budget:
         """
         return self.clock() + self.seconds
 
-    def remaining(self, deadline: float) -> float:
-        """Return the budget left before *deadline*, floored at zero.
-
-        Returns
-        -------
-        float
-            The non-negative seconds left on this clock.
-        """
-        return _remaining_budget(deadline, self.clock)
-
 
 def _remaining_budget(
     deadline: float,
