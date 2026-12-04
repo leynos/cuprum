@@ -4,9 +4,9 @@ GitHub Actions keeps one stop-commands state per workflow step's command
 processor, shared by its stdout and stderr. Overlapping grouped sessions on
 one destination share one lease: the first opens the group and stop command,
 later sessions join without writing, and only the last close releases it.
-Failure annotations are deferred while the lease is active; an annotation-only
-close that cannot acquire the lock within its bound hands the annotation to a
-daemon retry.
+Failure annotations are queued while the lease is active and drained in close
+order when it ends; an annotation-only close that cannot acquire the lock
+within its bound leaves its annotation queued for the active close.
 
 Entries are keyed by destination identity and hold a strong reference, so a
 live key cannot be reused. A module-level lock guards lookup and insertion;
@@ -22,11 +22,8 @@ from __future__ import annotations
 
 import collections.abc as cabc
 import contextlib
-import logging
 import threading
 import typing as typ
-
-_LOGGER = logging.getLogger(__name__)
 
 __all__ = [
     "_acquire_grouped_lease",
@@ -50,13 +47,23 @@ _LEASE_ACQUIRE_TIMEOUT_S = 1.0
 class _DestinationLease:
     """The shared lease state for one output destination object."""
 
-    __slots__ = ("deferred", "destination", "holders", "lock", "retired", "token")
+    __slots__ = (
+        "deferred",
+        "destination",
+        "holders",
+        "lock",
+        "retired",
+        "state_lock",
+        "token",
+    )
 
     def __init__(self, destination: typ.IO[str]) -> None:
         """Record the destination and start an unheld lease."""
         self.destination = destination
-        # Serializes state transitions and frame writes for this destination.
+        # Serializes frame publication for this destination.
         self.lock = threading.Lock()
+        # Guards the deferred queue and the retired flag; held only briefly.
+        self.state_lock = threading.Lock()
         self.token = ""
         self.holders = 0
         self.deferred: list[_FrameBlock] = []
@@ -100,7 +107,9 @@ class _StopCommandLeases:
             entry = self._entry_for(destination)
             self._acquire_bounded(entry)
             try:
-                if entry.retired:
+                with entry.state_lock:
+                    retired = entry.retired
+                if retired:
                     continue
                 yield entry
                 return
@@ -133,7 +142,8 @@ class _StopCommandLeases:
             except BaseException:
                 # A partial opening cannot be closed safely, so retire the
                 # entry and let the next session start a fresh lease.
-                entry.retired = True
+                with entry.state_lock:
+                    entry.retired = True
                 self._remove(entry)
                 raise
             entry.holders = 1
@@ -169,7 +179,8 @@ class _StopCommandLeases:
             self._validate_release(entry)
             entry.holders -= 1
             if annotation is not None:
-                entry.deferred.append(annotation)
+                with entry.state_lock:
+                    entry.deferred.append(annotation)
             if entry.holders:
                 return
             self._publish_release(entry, closing, write)
@@ -217,7 +228,9 @@ class _StopCommandLeases:
         RuntimeError
             If the entry is retired or has no grouped holder.
         """
-        if entry.retired:
+        with entry.state_lock:
+            retired = entry.retired
+        if retired:
             msg = "the destination's stop-commands lease is already retired"
             raise RuntimeError(msg)
         if entry.holders < 1:
@@ -230,17 +243,18 @@ class _StopCommandLeases:
         closing: _FrameBlock,
         write: _WriteFrames,
     ) -> None:
-        """Publish the closing block and deferred annotations, then retire."""
+        """Publish the closing block and queued annotations, then retire."""
         try:
             write(closing)
-            for block in entry.deferred:
-                write(block)
-        finally:
+            self._drain_deferred(entry, write)
+        except BaseException:
             # Whether the release or a later annotation fails, the lease is
             # gone from the runner's point of view and must not be reused;
             # remaining deferred annotations are dropped.
-            entry.retired = True
+            with entry.state_lock:
+                entry.retired = True
             self._remove(entry)
+            raise
 
     def annotate(
         self,
@@ -249,85 +263,50 @@ class _StopCommandLeases:
         annotation: _FrameBlock,
         write: _WriteFrames,
     ) -> None:
-        """Publish an annotation now, defer it behind a lease, or retry it."""
-        try:
-            with self._locked_entry(destination) as entry:
-                self._annotate_locked(entry, annotation, write)
-        except TimeoutError:
-            # An annotation must not be lost because another close is still
-            # publishing; a daemon waits for the lock and publishes it then.
-            _LOGGER.warning(
-                "github_actions_annotation_retry_scheduled",
-                extra={"cuprum_operation": "retry_annotation"},
-            )
-            self._retry_annotation(destination, annotation=annotation, write=write)
-
-    def _annotate_locked(
-        self,
-        entry: _DestinationLease,
-        annotation: _FrameBlock,
-        write: _WriteFrames,
-    ) -> None:
-        """Publish or defer the annotation while the entry lock is held."""
-        if entry.holders:
-            entry.deferred.append(annotation)
-            return
-        try:
-            write(annotation)
-        finally:
-            entry.retired = True
-            self._remove(entry)
-
-    def _retry_annotation(
-        self,
-        destination: typ.IO[str],
-        *,
-        annotation: _FrameBlock,
-        write: _WriteFrames,
-    ) -> None:
-        """Publish a contended annotation once the destination lock frees."""
-
-        def retry() -> None:
-            """Publish the annotation with a blocking lock acquisition."""
-            try:
-                self._annotate_blocking(
-                    destination,
-                    annotation=annotation,
-                    write=write,
-                )
-            except BaseException as error:  # ruff: ignore[blind-except] - daemon boundary
-                _LOGGER.warning(
-                    "github_actions_annotation_retry_failed",
-                    extra={
-                        "cuprum_operation": "retry_annotation",
-                        "cuprum_error_type": type(error).__name__,
-                    },
-                )
-
-        threading.Thread(
-            target=retry,
-            name="cuprum-gha-annotation",
-            daemon=True,
-        ).start()
-
-    def _annotate_blocking(
-        self,
-        destination: typ.IO[str],
-        *,
-        annotation: _FrameBlock,
-        write: _WriteFrames,
-    ) -> None:
-        """Publish or defer an annotation while waiting for the destination lock."""
+        """Queue an annotation and drain it when the destination is idle."""
         while True:
             entry = self._entry_for(destination)
-            entry.lock.acquire()
-            try:
+            with entry.state_lock:
                 if entry.retired:
                     continue
-                self._annotate_locked(entry, annotation, write)
+                entry.deferred.append(annotation)
+                if entry.holders:
+                    return
+            if not entry.lock.acquire(timeout=_LEASE_ACQUIRE_TIMEOUT_S):
+                # The queued annotation waits for the holder's final close.
                 return
+            try:
+                with entry.state_lock:
+                    if entry.retired:
+                        continue
+                self._drain_deferred(entry, write)
+            except BaseException:
+                with entry.state_lock:
+                    entry.retired = True
+                self._remove(entry)
+                raise
             finally:
                 entry.lock.release()
+            return
+
+    def _drain_deferred(
+        self,
+        entry: _DestinationLease,
+        write: _WriteFrames,
+    ) -> None:
+        """Publish queued annotations in order, then retire the entry."""
+        while True:
+            with entry.state_lock:
+                if entry.holders:
+                    return
+                blocks = list(entry.deferred)
+                entry.deferred.clear()
+                if not blocks:
+                    entry.retired = True
+                    self._remove(entry)
+                    return
+            for block in blocks:
+                write(block)
 
     def _entry_for(self, destination: typ.IO[str]) -> _DestinationLease:
         """Return the destination's entry, inserting a fresh one if needed."""
