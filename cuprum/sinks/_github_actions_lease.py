@@ -40,9 +40,11 @@ __all__ = [
 type _FrameBlock = tuple[str, ...]
 type _WriteFrames = cabc.Callable[[_FrameBlock], None]
 
-# A synchronous open or close must not wait forever behind a frame write that
-# a stalled destination never completes. The bound is generous for two short
-# command lines and a flush, while keeping an event-loop caller responsive.
+# A synchronous open or annotation-only close must not wait forever behind a
+# frame write that a stalled destination never completes. The bound is generous
+# for two short command lines and a flush, while keeping an event-loop caller
+# responsive. A grouped close instead waits for the publication to finish, so
+# its holder share is never abandoned.
 _LEASE_ACQUIRE_TIMEOUT_S = 1.0
 
 
@@ -97,7 +99,7 @@ class _StopCommandLeases:
         """
         while True:
             entry = self._entry_for(destination)
-            self._acquire_lock(entry)
+            self._acquire_bounded(entry)
             try:
                 if entry.retired:
                     continue
@@ -157,12 +159,13 @@ class _StopCommandLeases:
         RuntimeError
             If no live lease is registered for *destination*, or if this
             release does not correspond to one of its grouped holders.
-        TimeoutError
-            If the destination's frame write is still in flight after the
-            bounded lock wait.
         """  # ruff: ignore[docstring-extraneous-exception] - raised by the release helpers.
         entry = self._release_entry(destination)
-        self._acquire_lock(entry)
+        # A grouped close must not abandon its holder share: decrementing only
+        # after publication keeps a timed-out waiter from becoming a phantom
+        # holder that would keep the destination's lease open forever. Bounded
+        # delivery already runs this wait off the event loop.
+        entry.lock.acquire()
         try:
             self._validate_release(entry)
             entry.holders -= 1
@@ -175,7 +178,7 @@ class _StopCommandLeases:
             entry.lock.release()
 
     @staticmethod
-    def _acquire_lock(entry: _DestinationLease) -> None:
+    def _acquire_bounded(entry: _DestinationLease) -> None:
         """Acquire a destination lock within the bounded wait.
 
         Raises

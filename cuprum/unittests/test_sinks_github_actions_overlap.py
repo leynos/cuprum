@@ -26,6 +26,7 @@ from cuprum.sinks import (
     SessionStart,
     TerminalOutcome,
 )
+from cuprum.sinks import _github_actions_lease as lease_module
 from tests.helpers.github_actions_frames import stop_tokens
 from tests.helpers.github_actions_runner_model import GitHubActionsRunner
 
@@ -545,3 +546,107 @@ def test_cross_thread_close_serializes_with_a_concurrent_open() -> None:
         "resume",
         "endgroup",
     ], f"the two leases must frame completely and in order; got {runner.kinds!r}"
+
+
+class _PausedRelease:
+    """Pause a grouped release while it holds the destination lock."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Install a validate hook that waits for the test's release."""
+        self.entered = threading.Event()
+        self.release = threading.Event()
+        self._original = lease_module._StopCommandLeases._validate_release
+        monkeypatch.setattr(
+            lease_module._StopCommandLeases,
+            "_validate_release",
+            staticmethod(self._validate),
+        )
+
+    def _validate(self, entry: lease_module._DestinationLease) -> None:
+        """Signal entry, wait for the test, then run the real validation.
+
+        Raises
+        ------
+        TimeoutError
+            If the test does not release the paused holder.
+        """
+        self.entered.set()
+        if not self.release.wait(timeout=5.0):
+            msg = "the test did not release the paused holder"
+            raise TimeoutError(msg)
+        self._original(entry)
+
+
+def _close_in_thread(
+    session: GitHubActionsSession,
+    outcome: SessionOutcome,
+    errors: list[BaseException],
+    name: str,
+) -> threading.Thread:
+    """Build a thread that closes *session*, recording any failure."""
+
+    def close() -> None:
+        """Close the session, recording any failure."""
+        try:
+            session.close(outcome)
+        except BaseException as error:  # ruff: ignore[blind-except] - surfaced below
+            errors.append(error)
+
+    return threading.Thread(target=close, name=name)
+
+
+def _assert_paused_release(value: str, token: str) -> None:
+    """Assert one release, one endgroup, and annotations in close order."""
+    assert value.count(f"::{token}::") == 1, (
+        f"the shared lease must be released exactly once; got {value!r}"
+    )
+    assert value.count("::endgroup::") == 1, (
+        f"the group must be closed exactly once; got {value!r}"
+    )
+    runner = _runner(value)
+    expected = ["group", "stop", "resume", "endgroup", "error", "error"]
+    assert runner.kinds == expected, (
+        f"both deferred annotations must publish after the release; "
+        f"got {runner.kinds!r}"
+    )
+    titles = [event.properties.get("title") for event in runner.annotations]
+    assert titles == ["first", "second"], (
+        f"annotations must follow close order; got {titles!r}"
+    )
+    assert not runner.stopped, "the final state must be resumed"
+
+
+def test_close_waits_for_a_paused_holder_and_publishes_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A grouped close keeps its holder share while another close holds the lock."""
+    monkeypatch.setattr(
+        "cuprum.sinks._github_actions_lease._LEASE_ACQUIRE_TIMEOUT_S",
+        0.05,
+    )
+    log = io.StringIO()
+    first = _open(_sink(log, title="first"))
+    second = _open(_sink(log, title="second"))
+    pause = _PausedRelease(monkeypatch)
+    holder_errors: list[BaseException] = []
+    waiter_errors: list[BaseException] = []
+    holder = _close_in_thread(first, _failure(), holder_errors, "holder")
+    waiter = _close_in_thread(second, _failure(), waiter_errors, "waiter")
+    try:
+        holder.start()
+        assert pause.entered.wait(timeout=5.0), (
+            "the first close must pause while holding the destination lock"
+        )
+        waiter.start()
+        waiter.join(timeout=0.2)
+        assert waiter.is_alive(), "the waiting close must not abandon its holder share"
+    finally:
+        pause.release.set()
+        holder.join(timeout=5.0)
+        waiter.join(timeout=5.0)
+    assert not holder_errors, f"the first close must not fail; got {holder_errors!r}"
+    assert not waiter_errors, f"the second close must not fail; got {waiter_errors!r}"
+    assert not holder.is_alive(), "the holding thread must finish within the join"
+    assert not waiter.is_alive(), "the waiting thread must finish within the join"
+
+    _assert_paused_release(log.getvalue(), first.stop_token)
