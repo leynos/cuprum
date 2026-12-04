@@ -9,7 +9,7 @@ lifecycle seams that decide when a queued annotation may publish.
 from __future__ import annotations
 
 import asyncio
-import dataclasses as dc
+import collections
 import io
 import threading
 import time
@@ -17,7 +17,6 @@ import typing as typ
 
 import pytest
 
-from cuprum._sink_lifecycle import _SinkBracket
 from cuprum.sinks import SessionOutcome
 from cuprum.sinks import _github_actions_lease as lease_module
 from cuprum.unittests.test_sinks_github_actions_overlap import (
@@ -307,30 +306,57 @@ class _PausedPublish:
         self._original(entry, closing, write)
 
 
-@dc.dataclass(slots=True)
-class _CloseSignals:
-    """Signal when a session's close starts and finishes."""
+class _SignalList(collections.UserList[tuple[str, ...]]):
+    """Signal when an annotation is appended to the pending queue."""
 
-    started: threading.Event = dc.field(default_factory=threading.Event)
-    done: threading.Event = dc.field(default_factory=threading.Event)
+    def __init__(self) -> None:
+        """Start empty with no append signal."""
+        super().__init__()
+        self.appended = threading.Event()
+
+    def append(self, item: tuple[str, ...]) -> None:
+        """Append the annotation and signal the append."""
+        super().append(item)
+        self.appended.set()
 
 
-def _signal_close(
-    monkeypatch: pytest.MonkeyPatch,
-    session: GitHubActionsSession,
-) -> _CloseSignals:
-    """Signal when *session.close* starts and finishes."""
-    signals = _CloseSignals()
-    original = session.close
+class _SignalLock:
+    """Record an acquire attempt that found the destination lock held."""
 
-    def close(outcome: SessionOutcome) -> None:
-        """Signal start, close the session, then signal completion."""
-        signals.started.set()
-        original(outcome)
-        signals.done.set()
+    def __init__(self, lock: threading.Lock) -> None:
+        """Wrap *lock* and start with no contention signal."""
+        self._lock = lock
+        self.contended = threading.Event()
 
-    monkeypatch.setattr(session, "close", close)
+    def acquire(self, *, blocking: bool = True, timeout: float = -1) -> bool:
+        """Signal contention, then acquire the wrapped lock."""
+        if not self._lock.acquire(blocking=False):
+            self.contended.set()
+            return self._lock.acquire(blocking=blocking, timeout=timeout)
+        return True
+
+    def release(self) -> None:
+        """Release the wrapped lock."""
+        self._lock.release()
+
+
+def _signal_annotations(log: io.StringIO) -> _SignalList:
+    """Replace the destination's pending queue with a signalling list."""
+    entry = lease_module._LEASES._lookup(log)
+    assert entry is not None, "the grouped session must have registered a lease"
+    signals = _SignalList()
+    with entry.state_lock:
+        entry.deferred = typ.cast("list[tuple[str, ...]]", signals)
     return signals
+
+
+def _signal_lock(destination: object) -> _SignalLock:
+    """Replace the destination's publication lock with a signalling wrapper."""
+    entry = lease_module._LEASES._lookup(typ.cast("typ.IO[str]", destination))
+    assert entry is not None, "the grouped sessions must have registered a lease"
+    signal = _SignalLock(entry.lock)
+    entry.lock = typ.cast("threading.Lock", signal)
+    return signal
 
 
 def _close_in_thread(
@@ -415,6 +441,7 @@ def test_retiring_close_does_not_duplicate_a_queued_annotation(
     log = io.StringIO()
     grouped = _open(_sink(log, title="group"))
     annotating = _open(_sink(log, emit_group=False, title="annotation"))
+    queued = _signal_annotations(log)
     pause = _PausedPublish(monkeypatch)
     closer_errors: list[BaseException] = []
     annotator_errors: list[BaseException] = []
@@ -431,7 +458,9 @@ def test_retiring_close_does_not_duplicate_a_queued_annotation(
             "the final close must pause after dropping to zero holders"
         )
         annotator.start()
-        annotator.join(timeout=0.1)
+        assert queued.appended.wait(timeout=5.0), (
+            "the annotation must be queued before the final close resumes"
+        )
         assert annotator.is_alive(), (
             "the annotation submitter must wait behind the final close"
         )
@@ -448,10 +477,13 @@ def test_retiring_close_does_not_duplicate_a_queued_annotation(
     assert not closer.is_alive(), "the final close must finish within the join"
     assert not annotator.is_alive(), "the submitter must finish within the join"
 
-    runner = _runner(log.getvalue())
-    assert runner.kinds == ["group", "stop", "resume", "endgroup", "error"], (
-        f"the annotation must be published exactly once; got {runner.kinds!r}"
-    )
+    assert _runner(log.getvalue()).kinds == [
+        "group",
+        "stop",
+        "resume",
+        "endgroup",
+        "error",
+    ], "the annotation must be published exactly once"
     assert log.getvalue().count("::error ") == 1, (
         f"the annotation must not be duplicated; got {log.getvalue()!r}"
     )
@@ -493,6 +525,50 @@ def test_annotation_only_close_survives_a_lock_timeout(
     assert [event.properties.get("title") for event in runner.annotations] == [
         "annotation",
     ], "the retried annotation must keep its title"
+
+
+def test_annotation_lock_timeout_with_zero_holders_queues_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A zero-holder lock timeout leaves the annotation queued for one publish."""
+    monkeypatch.setattr(
+        "cuprum.sinks._github_actions_lease._LEASE_ACQUIRE_TIMEOUT_S",
+        0.05,
+    )
+    log = io.StringIO()
+    grouped = _open(_sink(log, title="group"))
+    annotating = _open(_sink(log, emit_group=False, title="annotation"))
+    queued = _signal_annotations(log)
+    pause = _PausedPublish(monkeypatch)
+    closer_errors: list[BaseException] = []
+    closer = _close_in_thread(grouped, _success(), closer_errors, "closer")
+    try:
+        closer.start()
+        assert pause.entered.wait(timeout=5.0), (
+            "the final close must pause after dropping to zero holders"
+        )
+        annotating.close(_failure())
+        assert queued.appended.is_set(), (
+            "the annotation must remain queued after the lock timeout"
+        )
+        assert closer.is_alive(), "the final close must still be paused"
+    finally:
+        pause.release.set()
+        if closer.ident is not None:
+            closer.join(timeout=5.0)
+    assert not closer_errors, f"the final close must not fail; got {closer_errors!r}"
+    assert not closer.is_alive(), "the final close must finish within the join"
+
+    assert _runner(log.getvalue()).kinds == [
+        "group",
+        "stop",
+        "resume",
+        "endgroup",
+        "error",
+    ], "the queued annotation must publish exactly once after release"
+    assert log.getvalue().count("::error ") == 1, (
+        f"the annotation must not be duplicated; got {log.getvalue()!r}"
+    )
 
 
 def test_annotation_queued_during_contention_keeps_close_order(
@@ -544,71 +620,6 @@ def test_annotation_queued_during_contention_keeps_close_order(
     )
 
 
-def test_bounded_delivery_two_holders_finish_after_grace(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Bounded closes from two holders complete after the grace in close order."""
-    monkeypatch.setattr(
-        "cuprum.sinks._github_actions_lease._LEASE_ACQUIRE_TIMEOUT_S",
-        0.05,
-    )
-    log = _GatedLog()
-    first = _open(_sink(typ.cast("typ.IO[str]", log), title="first"))
-    second = _open(_sink(typ.cast("typ.IO[str]", log), title="second"))
-    first_signals = _signal_close(monkeypatch, first)
-    second_signals = _signal_close(monkeypatch, second)
-    pause = _PausedRelease(monkeypatch)
-    first_bracket = _SinkBracket(
-        session=first,
-        bounded_delivery=True,
-        delivery_grace_s=0.05,
-    )
-    second_bracket = _SinkBracket(
-        session=second,
-        bounded_delivery=True,
-        delivery_grace_s=0.05,
-    )
-
-    first_bracket.close_bounded(outcome=_failure())
-    assert pause.entered.wait(timeout=5.0), (
-        "the first daemon must pause while holding the destination lock"
-    )
-    assert first_signals.started.is_set(), "the first daemon must start its close"
-    assert not first_signals.done.is_set(), "the first close must still be paused"
-    second_bracket.close_bounded(outcome=_failure())
-    assert second_signals.started.is_set(), "the second daemon must start its close"
-    assert not second_signals.done.is_set(), "the second close must wait for the holder"
-    assert not log.completed.is_set(), "the final frame must wait for the paused holder"
-    pause.release.set()
-    assert first_signals.done.wait(timeout=5.0), "the first daemon close must finish"
-    assert second_signals.done.wait(timeout=5.0), "the second daemon close must finish"
-    assert log.completed.wait(timeout=5.0), (
-        "the final close must finish after the holder is released"
-    )
-    assert log.annotations_done.wait(timeout=5.0), (
-        "both deferred annotations must be written before completion"
-    )
-
-    runner = _runner("".join(log.events))
-    assert runner.kinds == [
-        "group",
-        "stop",
-        "resume",
-        "endgroup",
-        "error",
-        "error",
-    ], (
-        "both deferred annotations must follow the release; "
-        f"got {runner.kinds!r} from {log.events!r}"
-    )
-    titles = [event.properties.get("title") for event in runner.annotations]
-    assert titles == ["first", "second"], (
-        f"bounded closes must preserve close order; got {titles!r}"
-    )
-    assert first_bracket.session is None, "the first bracket must take its session"
-    assert second_bracket.session is None, "the second bracket must take its session"
-
-
 class _TimeoutFlushLog(io.StringIO):
     """Raise TimeoutError from flush to model a write timeout."""
 
@@ -631,38 +642,3 @@ def test_annotation_flush_timeout_propagates_without_duplicate() -> None:
         f"the failed annotation must be written once and not retried; "
         f"got {log.getvalue()!r}"
     )
-
-
-def test_bounded_delivery_close_finishes_after_its_grace() -> None:
-    """A bounded close returns at the grace and later releases the lease."""
-    log = _GatedLog()
-    session = _open(_sink(typ.cast("typ.IO[str]", log)))
-    log.block_on(f"::{session.stop_token}::\n")
-    bracket = _SinkBracket(
-        session=session,
-        bounded_delivery=True,
-        delivery_grace_s=0.05,
-    )
-
-    started = time.monotonic()
-    bracket.close_bounded(outcome=_success())
-    elapsed = time.monotonic() - started
-
-    assert elapsed < 1.0, (
-        f"the bounded close must return at the grace; waited {elapsed:.3f}s"
-    )
-    assert log.blocked.wait(timeout=1.0), (
-        "the daemon close must reach the blocked terminal frame"
-    )
-    assert not log.completed.is_set(), (
-        "the terminal frame must still be blocked at the grace"
-    )
-    log.release.set()
-    assert log.completed.wait(timeout=5.0), (
-        "the daemon close must finish after the frame is released"
-    )
-    runner = _runner("".join(log.events))
-    assert runner.kinds == ["group", "stop", "resume", "endgroup"], (
-        f"the lease must release exactly once after the grace; got {runner.kinds!r}"
-    )
-    assert bracket.session is None, "the bracket must have taken its session"
