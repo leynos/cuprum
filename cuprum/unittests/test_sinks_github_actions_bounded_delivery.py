@@ -92,8 +92,10 @@ def test_bounded_delivery_two_holders_finish_after_grace(
     assert first_signals.started.is_set(), "the first daemon must start its close"
     assert not first_signals.done.is_set(), "the first close must still be paused"
     second_bracket.close_bounded(outcome=_failure())
-    assert second_signals.started.is_set(), "the second daemon must start its close"
-    assert lock_signal.contended.is_set(), (
+    assert second_signals.started.wait(timeout=5.0), (
+        "the second daemon must start its close"
+    )
+    assert lock_signal.contended.wait(timeout=5.0), (
         "the second close must contend for the destination lock"
     )
     assert not second_signals.done.is_set(), "the second close must wait for the holder"
