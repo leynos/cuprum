@@ -10841,7 +10841,34 @@ command: `_build_handle_result` calls `resource_usage_for(run.process, None)`
 with no before-spawn snapshot, which selects the child's own figure and leaves
 the aggregate fallback unreachable rather than measuring it late.
 
-See [Cuprum design](cuprum-design.md) §13.10 for the accepted rationale, and
+**The published lifetime-budget recipe depends on four handle guarantees.** The
+recipe is a caller-owned watchdog that calls `wait(timeout=remaining)` against
+a deadline sampled before `start()`; it is stated in
+[ADR-032](adrs/adr-0032-owned-handle-lifetime-budget.md) and tested in
+`cuprum/unittests/test_running_command_lifetime_budget.py`. Because it adds no
+runtime API, changing any of the four below can break a documented contract
+without changing a public signature:
+
+1. **One settlement serves every waiter.** The watchdog must share the same
+   settlement as a foreground or later `wait()`, so the two observe one
+   `CommandResult` rather than two outcomes.
+2. **A deadline belongs to the caller that named it.** The watchdog's expiry
+   must stop the child and raise only to the watchdog task; a concurrent
+   unbounded `wait()` must receive the recorded result. Moving the deadline
+   into the shared settlement would impose it on every waiter.
+3. **A cancelled waiter must not cancel the settlement.** The recipe joins
+   the watchdog after the ownership context exits, so the settlement has to
+   survive both the watchdog's own cancellation and any cancellation that
+   reaches the joining caller. This is the shield in `_Settlement`, not a
+   property of the watchdog.
+4. **Expiry leaves a readable result and an idempotent teardown.** The
+   recorded `CommandResult` must remain readable after `TimeoutExpired`, and
+   `__aexit__` after expiry must report that result rather than signalling
+   again or raising. The expiry's captured output depends on capture being
+   forced on for every handle.
+
+See [Cuprum design](cuprum-design.md) §13.10, including §13.10.8 for the
+composition, and
 [ADR-007](adrs/adr-0007-subprocess-execution-module-boundaries.md) — including
 its addenda of 2026-10-11 and 2026-10-13 — for the module boundaries and the
 private-import compatibility rules the handle's split preserves.

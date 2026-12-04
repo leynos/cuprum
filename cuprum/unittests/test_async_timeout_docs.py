@@ -17,6 +17,7 @@ from tests.helpers.docs import assert_documents
 
 _DEV_GUIDE = "docs/developers-guide.md"
 _ADR_007 = "docs/adrs/adr-0007-subprocess-execution-module-boundaries.md"
+_ADR_032 = "docs/adrs/adr-0032-owned-handle-lifetime-budget.md"
 
 _ASYNC_POLICY_HEADING = "Ruff `ASYNC` (flake8-async) policy"
 _TIMEOUT_OBSERVABILITY_HEADING = "Subprocess timeout observability"
@@ -24,6 +25,7 @@ _USERS_TIMEOUTS_HEADING = "Timeouts"
 _USERS_EVENTS_HEADING = "Structured execution events"
 _USERS_METRICS_HEADING = "Metrics adapter"
 _USERS_TRACING_HEADING = "Tracing adapter"
+_USERS_LIFETIME_HEADING = "Bound a held handle's lifetime"
 
 
 # -- Fixtures -----------------------------------------------------------------
@@ -92,6 +94,14 @@ def users_tracing_section(users_guide: str) -> str:
     """Extract the users' guide tracing adapter section."""
     return extract_markdown_subsection(
         users_guide, heading=_USERS_TRACING_HEADING, level=3
+    )
+
+
+@pytest.fixture(scope="module")
+def users_lifetime_section(users_guide: str) -> str:
+    """Extract the owned-handle lifetime-budget recipe section."""
+    return extract_markdown_subsection(
+        users_guide, heading=_USERS_LIFETIME_HEADING, level=4
     )
 
 
@@ -267,6 +277,64 @@ def test_users_guide_documents_timeout_metrics(
 ) -> None:
     """The users' guide must list the timeout and teardown counters."""
     assert_documents(users_metrics_section, term)
+
+
+# -- Owned-handle lifetime budget ---------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "term",
+    [
+        "spawn-inclusive",
+        "time.monotonic",
+        "FIRST_COMPLETED",
+        "owned-handle-lifetime-watchdog",
+        "asyncio.shield",
+        "TimeoutExpired",
+        "terminal_outcome",
+        "No ancillary `timeout` event",
+        "cuprum.timeout",
+        "INHERIT",
+        "OWN_GROUP",
+        "cancel_grace",
+        "end-of-file",
+        "wall-clock promise",
+        "asyncio.timeout",
+        "[ADR-032](adrs/adr-0032-owned-handle-lifetime-budget.md)",
+    ],
+)
+def test_users_guide_documents_owned_handle_lifetime_budget(
+    users_lifetime_section: str, term: str
+) -> None:
+    """The recipe must state its deadline origin, observation, and limits.
+
+    The budget is only meaningful if readers learn that it is sampled before
+    ``start()``, that it is enforced by one named watchdog wait, that expiry is
+    observed as ``terminal_outcome`` rather than a ``timeout`` event, and that
+    containment and overshoot qualify the promise.
+    """
+    assert_documents(users_lifetime_section, term)
+
+
+@pytest.mark.parametrize(
+    "term",
+    [
+        "spawn-inclusive",
+        "authoritative expiry signal",
+        "Overshoot and containment",
+        "hard wall-clock bound",
+        "cancel_grace",
+        "EOF",
+        "INHERIT",
+        "OWN_GROUP",
+        "PGID",
+        "Rejected options",
+        "start(lifetime=...)",
+    ],
+)
+def test_adr_032_documents_the_lifetime_budget_contract(term: str) -> None:
+    """ADR-032 must record the deadline, observation, limits, and rejections."""
+    assert_documents(read_doc(_ADR_032), term)
 
 
 @pytest.mark.parametrize(

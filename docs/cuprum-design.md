@@ -5296,8 +5296,11 @@ a deadline on *its own* await of the shared task: `wait(timeout=...)` bounds
 one caller's wait, not the handle's. A caller whose deadline elapses stops the
 child through the same `SIGTERM`, cancel-grace, `SIGKILL` path a cancelled
 `run()` takes, and the shared task — unblocked by that stop — records the
-outcome it produced. No other caller is affected: one that named a longer
-deadline, or none, keeps waiting for the child it was always waiting for.
+outcome it produced. No other caller receives that error: one that named a
+longer deadline, or none, keeps waiting for the child it was always waiting
+for. The stop does end the child for every caller, so a concurrent or later
+wait returns the recorded outcome rather than continuing to wait; what the
+other callers do not see is the expiry itself.
 
 The deadline is recorded on the settlement before the child is stopped, so the
 one settlement can tell that a clock rather than the child ended the run: the
@@ -5314,11 +5317,13 @@ to interrupt.
 Unlike the streamed `run()` path, no deadline is enforced while the handle is
 merely held: the clock a timeout is measured against starts at the `wait` that
 asks for one. `start(timeout=...)` is therefore the default deadline for every
-`wait()` on the handle rather than a limit on how long the child may live.
-Because the deadline is applied by the wait rather than carried into the
-settlement, it is translated on the one path that drains the run: the output
-captured before the deadline is drained exactly once and carried onto the raised
-`TimeoutExpired`, exactly as the streamed path does.
+`wait()` on the handle rather than a limit on how long the child may live. A
+caller that needs a bound while it is not waiting composes one from a
+background wait; §13.10.8 states that composition, its observation rules, and
+its limits. Because the deadline is applied by the wait rather than carried
+into the settlement, it is translated on the one path that drains the run: the
+output captured before the deadline is drained exactly once and carried onto
+the raised `TimeoutExpired`, exactly as the streamed path does.
 
 A positive deadline that fires *after* the child has exited is not recorded and
 does not raise. The settlement can outlive the child, because the drain that
@@ -5707,3 +5712,57 @@ the child's silence. It is not detached from the execution bundle, and that is
 load-bearing in the other direction: the monitor's presence is what decides
 whether the child's streams are piped at all, so detaching it would change how
 the child is wired.
+
+#### 13.10.8 Bounding a held handle's lifetime
+
+The handle enforces no deadline while it is merely held. A caller that needs
+one composes it from the wait the handle already provides, rather than asking
+the library for a second lifetime mechanism. The composition is stated in
+[ADR-032](adrs/adr-0032-owned-handle-lifetime-budget.md) and published as an
+executable recipe in the users' guide.
+
+The caller samples an absolute monotonic deadline *before* awaiting `start()`,
+so the budget includes admission, spawn, the `start` event, and task
+attachment. It then creates one named background task:
+
+```python
+watchdog = asyncio.create_task(
+    handle.wait(timeout=max(0.0, deadline - time.monotonic())),
+    name="owned-handle-lifetime-watchdog",
+)
+```
+
+The watchdog is an ordinary per-caller wait. Its expiry stops the child down
+the existing `SIGTERM`, cancel-grace, `SIGKILL` path, drains the streams once,
+records the `CommandResult`, and raises `TimeoutExpired` to the watchdog task.
+Nothing about the settlement, the stop serialization, the process-group policy,
+or the terminal-outcome reporting changes. The watchdog must not be cancelled:
+cancelling it cancels only that caller's await of the shared settlement, which
+is shielded and keeps the child running.
+
+Expiry is observed twice, and the two observations are deliberately separate.
+The recorded `CommandResult` carries the real exit code the stop produced and
+the drained output. The one `settled` event carries `terminal_outcome` of
+`timeout`, and the `exit` event is retained because the child was reaped
+through the ordinary path. The handle path emits no ancillary `timeout` event
+and writes no `cuprum.timeout` record; those belong to the streamed paths. A
+later `wait()`, `terminate()`, `kill()`, or context exit reads the recorded
+result, and a concurrent unbounded `wait()` receives that same result rather
+than the expiry. A positive deadline that fires after the child exited is not
+recorded as a timeout: the watchdog completes with the child's own outcome.
+
+The composition's precedence is cancellation, then the lifetime
+`TimeoutExpired` (with a concurrent block error chained as its cause), then the
+block error, then any other watchdog failure. The watchdog is joined with a
+shield-retry loop before any of those is raised, so its exception is retrieved
+and no unobserved task failure survives the scope.
+
+The budget is spawn-inclusive but not a hard wall-clock bound. Expiry begins
+cleanup, and the run can overshoot by the cancel grace, the uncapped direct
+reap, the one-second owned-group settlement cap, the 0.25 s capture EOF grace,
+the stdin writer's reclaim budget, and loop scheduling. `INHERIT` never signals
+a group, so a pipe-holding descendant can survive expiry and only the EOF grace
+bounds the wait. `OWN_GROUP` reaches descendants that remained in the group,
+retains both PGID-reuse windows described in
+[ADR-021](adrs/adr-0021-process-group-ownership.md), and remains unavailable on
+Windows.
