@@ -465,6 +465,9 @@ def test_retiring_close_does_not_duplicate_a_queued_annotation(
         assert queued.appended.wait(timeout=5.0), (
             "the annotation must be queued before the final close resumes"
         )
+        assert lock_signal.contended.wait(timeout=5.0), (
+            "the submitter must contend for the lock before the close resumes"
+        )
         assert annotator.is_alive(), (
             "the annotation submitter must wait behind the final close"
         )
