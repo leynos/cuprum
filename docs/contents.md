@@ -70,6 +70,9 @@ and the content boundary.
 
 ## Design and decisions
 
+- [Terms of reference](terms-of-reference.md) - product purpose, users, scope,
+  success criteria, constraints, and open questions, with source evidence and a
+  handoff to design and planning.
 - [Cuprum design](cuprum-design.md) - system architecture, command model,
   pipeline design, Rust extension strategy, and benchmark policy.
 - [ADR-001: Rust extension](adrs/adr-0001-rust-extension.md) - accepted
