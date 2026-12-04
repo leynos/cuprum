@@ -2579,7 +2579,10 @@ When a presentation sink is active, its closing frame is serialized behind the
 delivery worker's last active write and its close runs off the execution loop.
 The run waits only for the configured delivery grace. If a destination write
 never returns, the closing frame may remain unfinished rather than race that
-write; any background finalizer remains a daemon thread.
+write; any background finalizer remains a daemon thread. If that finalizer
+still has queued GitHub Actions failure annotations when the interpreter exits,
+those annotations are lost; the lease release and group close share the same
+bounded-delivery policy.
 
 ## Operational reference
 

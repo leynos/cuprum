@@ -9,6 +9,7 @@ lifecycle seams that decide when a queued annotation may publish.
 from __future__ import annotations
 
 import asyncio
+import dataclasses as dc
 import io
 import threading
 import time
@@ -28,6 +29,8 @@ from cuprum.unittests.test_sinks_github_actions_overlap import (
 )
 
 if typ.TYPE_CHECKING:
+    import collections.abc as cabc
+
     from cuprum.sinks.github_actions import GitHubActionsSession
 
 
@@ -270,6 +273,66 @@ class _PausedRelease:
         self._original(entry)
 
 
+class _PausedPublish:
+    """Pause the final publication after the holder count reaches zero."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Install a publish hook that waits for the test's release."""
+        self.entered = threading.Event()
+        self.release = threading.Event()
+        self._original = lease_module._LEASES._publish_release
+        monkeypatch.setattr(
+            lease_module._LEASES,
+            "_publish_release",
+            self._publish,
+        )
+
+    def _publish(
+        self,
+        entry: lease_module._DestinationLease,
+        closing: tuple[str, ...],
+        write: cabc.Callable[[tuple[str, ...]], None],
+    ) -> None:
+        """Signal entry, wait for the test, then publish for real.
+
+        Raises
+        ------
+        TimeoutError
+            If the test does not release the paused publication.
+        """
+        self.entered.set()
+        if not self.release.wait(timeout=5.0):
+            msg = "the test did not release the paused publication"
+            raise TimeoutError(msg)
+        self._original(entry, closing, write)
+
+
+@dc.dataclass(slots=True)
+class _CloseSignals:
+    """Signal when a session's close starts and finishes."""
+
+    started: threading.Event = dc.field(default_factory=threading.Event)
+    done: threading.Event = dc.field(default_factory=threading.Event)
+
+
+def _signal_close(
+    monkeypatch: pytest.MonkeyPatch,
+    session: GitHubActionsSession,
+) -> _CloseSignals:
+    """Signal when *session.close* starts and finishes."""
+    signals = _CloseSignals()
+    original = session.close
+
+    def close(outcome: SessionOutcome) -> None:
+        """Signal start, close the session, then signal completion."""
+        signals.started.set()
+        original(outcome)
+        signals.done.set()
+
+    monkeypatch.setattr(session, "close", close)
+    return signals
+
+
 def _close_in_thread(
     session: GitHubActionsSession,
     outcome: SessionOutcome,
@@ -343,6 +406,55 @@ def test_close_waits_for_a_paused_holder_and_publishes_once(
     assert not waiter.is_alive(), "the waiting thread must finish within the join"
 
     _assert_paused_release(log.getvalue(), first.stop_token)
+
+
+def test_retiring_close_does_not_duplicate_a_queued_annotation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A submitter that loses the race to a retiring close does not re-enqueue."""
+    log = io.StringIO()
+    grouped = _open(_sink(log, title="group"))
+    annotating = _open(_sink(log, emit_group=False, title="annotation"))
+    pause = _PausedPublish(monkeypatch)
+    closer_errors: list[BaseException] = []
+    annotator_errors: list[BaseException] = []
+    closer = _close_in_thread(grouped, _success(), closer_errors, "closer")
+    annotator = _close_in_thread(
+        annotating,
+        _failure(),
+        annotator_errors,
+        "annotator",
+    )
+    try:
+        closer.start()
+        assert pause.entered.wait(timeout=5.0), (
+            "the final close must pause after dropping to zero holders"
+        )
+        annotator.start()
+        annotator.join(timeout=0.1)
+        assert annotator.is_alive(), (
+            "the annotation submitter must wait behind the final close"
+        )
+    finally:
+        pause.release.set()
+        if closer.ident is not None:
+            closer.join(timeout=5.0)
+        if annotator.ident is not None:
+            annotator.join(timeout=5.0)
+    assert not closer_errors, f"the final close must not fail; got {closer_errors!r}"
+    assert not annotator_errors, (
+        f"the annotation submitter must not fail; got {annotator_errors!r}"
+    )
+    assert not closer.is_alive(), "the final close must finish within the join"
+    assert not annotator.is_alive(), "the submitter must finish within the join"
+
+    runner = _runner(log.getvalue())
+    assert runner.kinds == ["group", "stop", "resume", "endgroup", "error"], (
+        f"the annotation must be published exactly once; got {runner.kinds!r}"
+    )
+    assert log.getvalue().count("::error ") == 1, (
+        f"the annotation must not be duplicated; got {log.getvalue()!r}"
+    )
 
 
 def test_annotation_only_close_survives_a_lock_timeout(
@@ -443,6 +555,8 @@ def test_bounded_delivery_two_holders_finish_after_grace(
     log = _GatedLog()
     first = _open(_sink(typ.cast("typ.IO[str]", log), title="first"))
     second = _open(_sink(typ.cast("typ.IO[str]", log), title="second"))
+    first_signals = _signal_close(monkeypatch, first)
+    second_signals = _signal_close(monkeypatch, second)
     pause = _PausedRelease(monkeypatch)
     first_bracket = _SinkBracket(
         session=first,
@@ -459,9 +573,15 @@ def test_bounded_delivery_two_holders_finish_after_grace(
     assert pause.entered.wait(timeout=5.0), (
         "the first daemon must pause while holding the destination lock"
     )
+    assert first_signals.started.is_set(), "the first daemon must start its close"
+    assert not first_signals.done.is_set(), "the first close must still be paused"
     second_bracket.close_bounded(outcome=_failure())
+    assert second_signals.started.is_set(), "the second daemon must start its close"
+    assert not second_signals.done.is_set(), "the second close must wait for the holder"
     assert not log.completed.is_set(), "the final frame must wait for the paused holder"
     pause.release.set()
+    assert first_signals.done.wait(timeout=5.0), "the first daemon close must finish"
+    assert second_signals.done.wait(timeout=5.0), "the second daemon close must finish"
     assert log.completed.wait(timeout=5.0), (
         "the final close must finish after the holder is released"
     )

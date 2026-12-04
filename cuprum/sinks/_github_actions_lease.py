@@ -278,7 +278,10 @@ class _StopCommandLeases:
             try:
                 with entry.state_lock:
                     if entry.retired:
-                        continue
+                        # The retiring close already owns this annotation: it
+                        # either drained it or failed and dropped it. Do not
+                        # enqueue the same work on a fresh entry.
+                        return
                 self._drain_deferred(entry, write)
             except BaseException:
                 with entry.state_lock:
