@@ -53,17 +53,36 @@ class _GatedLog:
         """Record one write, blocking first on the selected frame."""
         if text == self._block_text and not self.blocked.is_set():
             self.blocked.set()
-            if not self.release.wait(timeout=10.0):
-                raise TimeoutError
+            self._await_release()
+        self._record(text)
+        return len(text)
+
+    def _await_release(self) -> None:
+        """Wait for the test to release the blocked frame.
+
+        Raises
+        ------
+        TimeoutError
+            If the test does not release the blocked frame.
+        """
+        if not self.release.wait(timeout=10.0):
+            raise TimeoutError
+
+    def _record(self, text: str) -> None:
+        """Record the write and signal group completion."""
         with self._lock:
             self.events.append(text)
-            if text.startswith("::error "):
-                self._annotations += 1
-                if self._annotations >= 2:
-                    self.annotations_done.set()
+        if text.startswith("::error "):
+            self._record_annotation()
         if text == "::endgroup::\n":
             self.completed.set()
-        return len(text)
+
+    def _record_annotation(self) -> None:
+        """Count an annotation write and signal when both have landed."""
+        with self._lock:
+            self._annotations += 1
+            if self._annotations >= 2:
+                self.annotations_done.set()
 
     def flush(self) -> None:
         """Match the writable text-sink contract."""
