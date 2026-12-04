@@ -539,18 +539,24 @@ def test_repeated_cancellation_joins_the_watchdog(tmp_path: Path) -> None:
                 handle = await _child(_SHORT_CHILD, marker).start(context=_context())
                 guard.record(handle.pid)
 
-                async def body() -> None:
-                    """Run the bounded composition so the case can cancel it twice."""
-                    await _bounded(
-                        handle,
-                        time.monotonic() + 5.0,
-                        lambda: _blocked_interaction(marker, cancelled),
-                    )
+                interacting = asyncio.Event()
 
-                task = asyncio.create_task(body())
-                await _wait_for_marker(marker)
+                async def interact() -> None:
+                    """Announce that the interaction is live, then block."""
+                    await _wait_for_marker(marker)
+                    interacting.set()
+                    try:
+                        await asyncio.Event().wait()
+                    except asyncio.CancelledError:
+                        cancelled.append(True)
+                        raise
+
+                task = asyncio.create_task(
+                    _bounded(handle, time.monotonic() + 5.0, interact)
+                )
+                await interacting.wait()
                 task.cancel()
-                await asyncio.sleep(0.01)
+                await asyncio.sleep(0.05)
                 task.cancel()
                 with pytest.raises(asyncio.CancelledError):
                     await task

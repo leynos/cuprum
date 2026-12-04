@@ -40,10 +40,17 @@ def test_a_pid_recorded_after_expiry_is_killed(
         staticmethod(killed.append),
     )
 
-    with pytest.raises(AssertionError, match="external watchdog expired"):
-        with ExternalWatchdog(0.1, context="late pid") as guard:
-            while not guard._expired.is_set():
-                time.sleep(0.005)
-            guard.record(4321)
+    with (
+        pytest.raises(AssertionError, match="external watchdog expired"),
+        ExternalWatchdog(0.1, context="late pid") as guard,
+    ):
+        _record_after_expiry(guard)
 
     assert killed.count(4321) >= 1, f"the late PID must be killed, got {killed!r}"
+
+
+def _record_after_expiry(guard: ExternalWatchdog) -> None:
+    """Wait for *guard* to expire, then register a late PID."""
+    while not guard._expired.is_set():
+        time.sleep(0.005)
+    guard.record(4321)
