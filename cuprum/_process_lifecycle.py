@@ -267,7 +267,12 @@ async def _settle_shielded[T](task: asyncio.Task[T]) -> T | None:
     """Wait out a shielded task after cancellation; report what it produced.
 
     Retrieving the outcome here keeps a task failure from surfacing later as an
-    unretrieved task exception.
+    unretrieved task exception. ``asyncio.wait`` is what does that waiting: it
+    returns when the task finishes without raising the task's own exception, so
+    a cleanup that fails while the caller is cancelled cannot replace the
+    cancellation the caller is owed. The outcome is read after the loop and is
+    discarded on that path, exactly as a task failure is discarded for a
+    cancelled caller everywhere else in this module.
 
     Returns
     -------
@@ -276,7 +281,7 @@ async def _settle_shielded[T](task: asyncio.Task[T]) -> T | None:
     """
     while not task.done():
         with contextlib.suppress(asyncio.CancelledError):
-            await asyncio.shield(task)
+            await asyncio.wait((task,))
     if task.cancelled() or task.exception() is not None:
         return None
     return task.result()

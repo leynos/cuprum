@@ -3739,6 +3739,96 @@ A stream that was never attached is the one payload the drain does not render:
 `_empty_capture` reports `b""` or `""` according to the mode, matching
 `_consume_stream_without_lines`.
 
+## Owned live byte-stream internals
+
+`SafeCmd.start_bytes()` is a separate immediate owner, not a flag on
+`run_bytes()` or `start()`. It returns `RunningBytesCommand`, which shares the
+process record, settlement task, stop lock, control operations, and shielded
+`async with` teardown with `RunningCommand` through
+`cuprum/_process_handle/base.py`; only the result type and the reader surface
+differ. `cuprum/_byte_stream/handle.py` owns that handle.
+
+The live surface is two `ByteStreamReader`s fed from the existing single drain.
+`cuprum/_stream_tap.py` carries the per-stream chunk, end-of-stream, failure,
+and completion callbacks; `cuprum/_stream_drain_loop.py` invokes them from the
+one fan-out, after capture and echo and before line decoding. A byte run and a
+text run therefore call the same consume entry point with the same argument
+counts. The tap is a field on `_StreamConfig`, not an extra parameter, and it
+must be invoked by exactly one layer: composing it into the line feeder as well
+delivers every chunk twice.
+
+`cuprum/_byte_stream/byte_queue.py` owns the lossless byte-bounded queue. While
+the reader is live, `put` waits for capacity and never drops a byte; settlement
+sets a provisional release that lets a blocked `put` finish with the part that
+fits and count the rest. The first terminal state published is final — `FAILED`,
+`EOF`, `READER_CLOSED`, or `TRUNCATED_BY_SETTLEMENT` — and a failure recorded
+after another state is retained for settlement without rewriting the reader's
+closure. `cuprum/_byte_stream/reader.py` turns the queue into `ByteChunk`
+values, publishes `capacity_waiting` from the queue's outstanding `put` flag,
+and raises `LiveStreamError` only for a `FAILED` closure;
+`cuprum/_byte_stream/wiring.py` builds the queues, readers, and taps, so a
+reader cannot be wired to the other stream's queue.
+
+`cuprum/_byte_stream/settlement.py` owns the byte-specific settlement half: it
+releases both queues before waiting for the child, races the exit against the
+stdin writer and both consumers, publishes a failed consumer as
+`LiveStreamError`, keeps a producer failure a `StdinSourceError`, and raises a
+recorded stop cause even when the stop made the child exit first. The generic
+coordinator, delivery close, and result assembly belong to the text handle; the
+byte path reuses them through `_SettlementPlan` and `_assemble_handle_result`.
+
+The shared seams the byte path builds on, with their responsibilities, are
+listed in
+[repository layout](repository-layout.md#owned-live-byte-stream-seams).
+
+Re-use policy: a new live-reader behaviour belongs in the queue or the drain
+tap, not in a second pipe reader; a new terminal state belongs in
+`StreamClosure` and must be added to the queue's publish rule and the reader's
+iteration rule together. A new handle-wide lifecycle rule belongs in
+`_OwnedCommandHandle`, and a byte-specific stop or settlement step belongs in
+`cuprum/_byte_stream/settlement.py` or in a reconcile hook, not in a second
+copy of the coordinator. The public vocabulary (`ByteChunk`, `StreamClosure`,
+`ByteStreamReader`, `RunningBytesCommand`, `LiveStreamError`) is re-exported
+from `cuprum` and `cuprum.sh`; see design section 13.11.6 for the module
+boundaries and the users' guide for the caller-visible contract.
+
+### Live-byte test infrastructure
+
+The live-byte suite is split by responsibility: the supervised scenarios in
+`cuprum/unittests/test_live_byte_streams.py`, the public surface in
+`test_live_byte_stream_api.py`, cancellation in
+`test_live_byte_stream_cancellation.py`, capture and parity in
+`test_live_byte_stream_capture.py`, and platform probes in
+`test_live_byte_stream_platform.py`. Their shared child builder, scenario
+tuples, reader helpers, and cleanup probes live in
+`cuprum/unittests/_live_byte_stream_support.py`.
+
+`tests/helpers/supervised_scenario.py` runs each scenario in a separate
+interpreter in a new POSIX session. At a hard deadline it kills the scenario's
+process group, and also reclaims a group the scenario published for an
+`OWN_GROUP` run; a descendant that moved itself into another group of the same
+session is outside that reach. On Windows it kills the process tree with
+`taskkill /T` and falls back to a recursive PowerShell walk plus a direct root
+kill. A rescued timeout is reported as a failure. Collection after the kill is
+bounded: a scenario whose pipes stay open because a descendant left the killed
+group is reported with `collection_abandoned` instead of holding the supervisor
+open, and the abandoned pipes are deliberately not closed on the supervisor's
+thread, because a timed-out `communicate()` can leave a reader thread holding
+the stream's buffered-I/O lock. The scenarios themselves live in
+`tests/helpers/live_byte_scenarios.py` (the dispatcher and portable stories),
+`live_byte_blocking_scenarios.py` (cancellation and stalls),
+`live_byte_failure_scenarios.py` (held-handle failures), and
+`live_byte_descendant_scenarios.py` (POSIX descendant containment), over the
+shared probes in `live_byte_support.py`. Setting
+`CUPRUM_LIVE_SCENARIO_WAIT_ROUTE=fallback` makes the dispatcher select the
+asyncio reaping route instead of `wait4`, which is how the POSIX scenarios are
+run under both routes.
+
+Re-use policy: a new scenario is one function in the module that owns its
+category, registered in the dispatcher and in the portable or POSIX tuple; it
+communicates only through the child's actual bytes and closures, and gets its
+deadline from the supervisor rather than an in-process sleep.
+
 ### Aggregate Python stream-operation observation
 
 The pure-Python stream paths expose opt-in aggregate completion telemetry
@@ -10722,17 +10812,8 @@ imported inside the function rather than at module scope, because
 
 `cuprum/_process_handle/` owns the handle itself, split by question:
 
-Table 1: owned running-command handle modules
-
-| Module                                  | Responsibility                                                                                                                                                 |
-| --------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `cuprum/_process_handle/state.py`       | Holds `RunningCommand`: the owned record and the public operations, each of which delegates the question of how the run ends rather than answering it locally. |
-| `cuprum/_process_handle/settlement.py`  | States the one-settlement rule every operation goes through, the outcome that settlement recorded, and the rule deciding which caller hears about a deadline.  |
-| `cuprum/_process_handle/tasks.py`       | Owns the record a run is held by — `_HandleRun` — and the spawn and task wiring that builds it.                                                                |
-| `cuprum/_process_handle/control.py`     | Delivers signals, escalates from `SIGTERM` to `SIGKILL`, and holds the ordering of the platform and child-state checks.                                        |
-| `cuprum/_process_handle/coordinator.py` | Waits, reconciles the run's tasks, assembles the `CommandResult`, and emits the exit event — the one convergence point every route to the end passes through.  |
-| `cuprum/_process_handle_errors.py`      | Owns the handle's two signal-delivery refusals and the platform predicate, beside the error that reports when it declines.                                     |
-| `cuprum/_process_handle/owned_start.py` | Contributes `SafeCmd.start()` — the run inputs it resolves, capture forced on, and the spawn behind it — through the `_OwnedStart` mixin.                      |
+The handle's modules and their single responsibilities are listed in
+[repository layout](repository-layout.md#owned-running-command-handle-modules).
 
 `_process_handle_errors` is the one module of the handle that lives outside the
 package, because `cuprum.sh` re-exports both refusals: the facade needs them

@@ -53,6 +53,44 @@ _Figure 1: Simplified repository tree for contributor orientation._
 
 _Table 1: Major repository paths and their ownership boundaries._
 
+## Owned running-command handle modules
+
+| Module                                  | Responsibility                                                                                                                                                                                        |
+| --------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `cuprum/_process_handle/state.py`       | Holds `RunningCommand`, the text-result specialization of `_OwnedCommandHandle`: its public `wait` and `result` annotations and the text settlement plan.                                             |
+| `cuprum/_process_handle/base.py`        | Holds `_OwnedCommandHandle`, the lifecycle both public handles share: the process record, the one settlement, the control operations, the optional stop hook, and the shielded `async with` teardown. |
+| `cuprum/_process_handle/settlement.py`  | States the one-settlement rule every operation goes through, the outcome that settlement recorded, and the rule deciding which caller hears about a deadline. It is generic over the result type.     |
+| `cuprum/_process_handle/tasks.py`       | Owns the record a run is held by — `_HandleRun` — and the spawn and task wiring that builds it.                                                                                                       |
+| `cuprum/_process_handle/control.py`     | Delivers signals, escalates from `SIGTERM` to `SIGKILL`, and holds the ordering of the platform and child-state checks.                                                                               |
+| `cuprum/_process_handle/coordinator.py` | Waits, reconciles the run's tasks, runs the reconcile hooks, and emits the exit event — the one convergence point every route to the end passes through.                                              |
+| `cuprum/_process_handle/results.py`     | Assembles a settled handle result, narrowing its payload to `CommandResult` or `BytesCommandResult` through the overloaded `_assemble_handle_result`.                                                 |
+| `cuprum/_process_handle_errors.py`      | Owns the handle's two signal-delivery refusals and the platform predicate, beside the error that reports when it declines.                                                                            |
+| `cuprum/_process_handle/owned_start.py` | Contributes `SafeCmd.start()` — the run inputs it resolves, capture forced on, and the spawn behind it — through the `_OwnedStart` mixin.                                                             |
+
+_Table 2: modules that implement the owned running-command handles._
+
+## Owned live byte-stream seams
+
+The shared seams the byte path builds on are deliberately small:
+
+- `cuprum/_byte_bound.py` owns the one validation of a positive byte bound,
+  used by the queue and by the read-size cap, so a new byte-bounded surface
+  validates identically.
+- `cuprum/_stream_live.py` owns the per-stream callback record
+  (`_LiveStreamSink`), the pair the spawn attaches (`_LiveStreamSinks`), and
+  the serialized `_StopRequest` an eager failure uses. It is the only
+  vocabulary the stream spawn needs to know about live delivery.
+- `cuprum/_live_task_outcomes.py` owns the done-callback rules: a consumer
+  publishes its failure or confirms its noted end, a cancelled consumer
+  publishes neither, and a failed writer requests a stop with its cause
+  retained.
+- `cuprum/_process_handle/results.py` owns result assembly for both handles,
+  and `_OwnedCommandHandle` in `cuprum/_process_handle/base.py` owns the
+  lifecycle they share, including the optional stop hook that releases a live
+  byte run's queues. `_ReconcileHooks` in
+  `cuprum/_process_handle/coordinator.py` carries the byte run's before-drain
+  queue release and after-drain transport release.
+
 ## Dispatch specification harness
 
 Six modules under `cuprum/unittests/` split the observe-hook dispatch harness
@@ -67,7 +105,7 @@ by job:
 | `_observe_hook_dispatch_compare.py` | `mismatch`, which runs one dispatch and returns its first departure                                       |
 | `_observe_hook_dispatch_logs.py`    | the record comparison: each dispatch record's logger, level, message, fields, and `exc_info` type         |
 
-_Table 2: The observe-hook dispatch harness modules and their jobs._
+_Table 3: The observe-hook dispatch harness modules and their jobs._
 
 The specification these modules verify, and the procedure for comparing a
 dispatcher against it, are described under

@@ -124,6 +124,36 @@ class TestShieldedCleanupPrimitive:
 
         asyncio.run(run_case())
 
+    def test_shielded_cleanup_keeps_the_cancellation_when_cleanup_fails(self) -> None:
+        """A cleanup failure must not replace the cancellation it ran under."""
+
+        async def run_case() -> None:
+            """Cancel mid-cleanup, then let the cleanup fail."""
+            entered = asyncio.Event()
+            release = asyncio.Event()
+            completed: list[bool] = []
+
+            async def failing_cleanup() -> None:
+                """Wait for release, record completion, then fail."""
+                entered.set()
+                await release.wait()
+                completed.append(True)
+                message = "cleanup boom"
+                raise RuntimeError(message)
+
+            task = asyncio.create_task(_shielded_cleanup(failing_cleanup()))
+            await entered.wait()
+            task.cancel()
+            await asyncio.sleep(0)
+            release.set()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            assert completed == [True], (
+                "the cleanup must have run to completion before the cancellation"
+            )
+
+        asyncio.run(run_case())
+
     def test_shielded_cleanup_propagates_failure_when_not_cancelled(self) -> None:
         """An uncancelled caller still sees the cleanup's own failure.
 
