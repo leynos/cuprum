@@ -1898,10 +1898,12 @@ session open if that write never returns. All presentation knowledge
 (workflow-command syntax, escaping, injection shielding) stays inside the
 adapter: `cuprum/sinks/github_actions.py` owns the framing lifecycle,
 `cuprum/sinks/_github_actions_commands.py` owns the wire vocabulary it writes,
-and `cuprum/sinks/_github_actions_lease.py` owns destination-scoped lease
-coordination. Runs without a sink are unchanged. The single-command and
-pipeline runners share this contract and shield the bounded finalization
-against cancellation.
+`cuprum/sinks/_github_actions_lease.py` owns destination-scoped lease
+coordination, `cuprum/sinks/_github_actions_lease_log.py` owns the lease's
+structured log records, and `cuprum/_fail_open_logging.py` provides the shared
+fail-open emission boundary those records use. Runs without a sink are
+unchanged. The single-command and pipeline runners share this contract and
+shield the bounded finalization against cancellation.
 
 Overlapping grouped sessions that share a destination object also share one
 stop-commands lease. The lease is adapter-owned coordination, not an execution
