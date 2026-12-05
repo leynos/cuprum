@@ -61,7 +61,7 @@ def test_python_tests_derive_their_worker_counts_from_that_constant() -> None:
         if step.get("name") == "Run tests"
     )
     assert isinstance(script, str), "ci.yml:typecheck-test must run a test script"
-    assert f'CARGO_BUILD_JOBS="${{{VCPU_CONSTANT}}}" make test-python' in script, (
+    assert f'CARGO_BUILD_JOBS="${{{VCPU_CONSTANT}}}"' in script, (
         f"ci.yml:typecheck-test must pass CARGO_BUILD_JOBS from {VCPU_CONSTANT}"
     )
 

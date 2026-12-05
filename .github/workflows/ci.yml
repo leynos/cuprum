@@ -474,21 +474,11 @@ jobs:
     # The check name is the interpreter alone, so each leg's context is stable
     # across events and names no runner.
     name: Typecheck and test (Python ${{ matrix.python-version }})
-    # Only the 3.12 leg, which is a required context, is placed on Ubicloud. The
-    # 3.14 and 3.15 legs are not required and run on the GitHub-hosted pool,
-    # which is free on a public repository, on every event including a push to
-    # `main`, so each hosted leg's cache writer is hosted too. A pull request
-    # from a fork cannot obtain an Ubicloud runner, so the 3.12 leg falls back
-    # to a GitHub-hosted label there. Keep the continuation at this indent: a
-    # more-indented continuation in a folded scalar keeps its line break and
-    # puts a newline inside the expression. GitHub evaluates the broken value
-    # regardless, so a green run is not evidence;
-    # `test_placement_expressions_parse_to_one_line` is.
-    runs-on: >-
-      ${{ (matrix.python-version != '3.12'
-      || github.event.pull_request.head.repo.fork
-      || github.event.pull_request.user.login == 'dependabot[bot]')
-      && 'ubuntu-latest' || 'ubicloud-standard-2' }}
+    # None of these legs is a required context, so none needs Ubicloud: they
+    # run on the GitHub-hosted pool, which is free on a public repository, on
+    # every event including a push to `main`, so each leg's cache writer is
+    # hosted too. The required interpreter, 3.12, runs in the `coverage` job.
+    runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
       MDTABLEFIX_VERSION: '0.6.1'
@@ -497,10 +487,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # No 3.13 leg: the coverage job runs that interpreter's suite, and
-          # `extension-tests` runs its typechecker, so a leg here would only
-          # start a runner to repeat one of them.
-          - python-version: '3.12'
+          # No 3.12 leg: the `coverage` job runs that interpreter's suite and
+          # its typechecker, so a leg here would only start a runner to repeat
+          # them. 3.13 is the stable ABI's middle interpreter, and its
+          # compiler-cache family is this leg's own: `extension-tests` writes
+          # 3.13 objects on the Ubicloud lane, and a hosted archive never
+          # crosses to it.
+          - python-version: '3.13'
           - python-version: '3.14'
           # 3.15 is generally available, so it is an ordinary leg that asks
           # for the minor version and takes whichever stable patch is current.
@@ -627,6 +620,12 @@ jobs:
           use-sccache: 'false'
           install-binstall: 'false'
 
+      # `make develop` builds through dev-fast, which refuses to run without the
+      # pinned `mold` linker. The hosted image ships none (and a newer image drops it),
+      # so install the checksum-verified binary rather than rely on the image.
+      - name: Install Linux dev-fast prerequisites
+        uses: ./.github/actions/setup-dev-fast
+
       # The shared action owns its own cache and re-verifies a restored
       # binary, so the tool cache neither carries nor skips this install. The
       # binary goes outside `~/.local/bin`, which the tool cache archives.
@@ -746,17 +745,25 @@ jobs:
       # has no leg on the interpreter the coverage job already runs, because
       # that would be the same suite on the same interpreter twice.
       #
-      # `make test-python` sets no Cargo job count, so Cargo takes whatever
-      # `CARGO_BUILD_JOBS` says. The job is billed for `LINUX_RUNNER_VCPUS`
-      # vCPUs whether or not it uses them, so name that count explicitly.
-      # pytest itself stays serial: its batches compile and reuse the same
-      # Cargo target directory, so xdist workers would contend on one build
-      # lock rather than overlap.
+      # The extension is built once, by `make develop`, before pytest starts,
+      # so the xdist workers import a finished build rather than each
+      # compiling it against one Cargo target directory. The job is billed for
+      # `LINUX_RUNNER_VCPUS` vCPUs whether or not it uses them, so name that
+      # count explicitly for Cargo.
       - name: Run tests
         env:
           UV_PYTHON: ${{ matrix.python-version }}
         run: |
-          CARGO_BUILD_JOBS="${LINUX_RUNNER_VCPUS}" make test-python
+          export CARGO_BUILD_JOBS="${LINUX_RUNNER_VCPUS}"
+          # `rust/rust-toolchain.toml` names `rust-analyzer`, which the setup
+          # action does not install. Several xdist workers would otherwise
+          # each ask rustup for it at once and corrupt one another's install.
+          (cd rust && rustup toolchain install --profile minimal)
+          make develop
+          # `test_pipeline.py` aborts the interpreter with the extension
+          # installed (issue #124); the coverage job runs it without one.
+          make test-python PYTEST_WORKERS=auto \
+            PYTEST_EXTRA_DESELECT=--deselect=cuprum/unittests/test_pipeline.py
 
       - name: Snapshot the compiler cache after the Python tests
         if: always()
@@ -789,8 +796,9 @@ jobs:
           } >> "${GITHUB_STEP_SUMMARY}"
 
       # One writer per key. This matrix installs the whole tool set (nextest
-      # included) on its interpreters, so it owns their tool archives;
-      # `extension-tests` owns the 3.13 one. Saving only on `main`,
+      # included) on its interpreters, so it owns their hosted-lane tool
+      # archives; `extension-tests` owns the Ubicloud lane's 3.13 one and
+      # `coverage-main.yml` its 3.12 one. Saving only on `main`,
       # and only after a miss, keeps pull requests from racing each other for a
       # key they are not trusted to publish.
       - name: Save the installed tools
@@ -1133,7 +1141,8 @@ jobs:
             printf '%s\n' "${fence}"
           } >> "${GITHUB_STEP_SUMMARY}"
 
-      # The 3.13 tool family's writer, since the matrix has no 3.13 leg. The
+      # The Ubicloud-lane 3.13 tool family's writer; the matrix's 3.13 leg is
+      # on the hosted lane and writes a different archive. The
       # same main-only, miss-only guard as the matrix's own save, so pull
       # requests never race for a key they are not trusted to publish.
       - name: Save the installed tools
@@ -1530,7 +1539,6 @@ jobs:
       contents: read
     needs:
       - lint-test
-      - typecheck-test
     env:
       # The shared coverage action kills `cargo` after this many seconds,
       # defaulting to 1,800 and mentioning it nowhere. Written down and
@@ -1545,6 +1553,9 @@ jobs:
       CARGO_HTTP_MULTIPLEXING: 'false'
       CARGO_NET_RETRY: '5'
       MDTABLEFIX_VERSION: '0.6.1'
+      # The required interpreter. uv resolves every `make` recipe below to it,
+      # whatever other CPython the runner image carries.
+      UV_PYTHON: '3.12'
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -1563,7 +1574,7 @@ jobs:
       - name: Compute cache keys
         uses: ./.github/actions/cache-keys
         with:
-          python-version: '3.13'
+          python-version: '3.12'
           generation: ${{ env.CACHE_GENERATION }}
           ubuntu-release: ${{ env.UBUNTU_RELEASE }}
           compiler-shape: coverage
@@ -1660,7 +1671,7 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
         with:
-          python-version: '3.13'
+          python-version: '3.12'
 
       - name: Install uv
         uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7  # v10.2.0
@@ -1706,6 +1717,12 @@ jobs:
 
       - name: Install code
         run: make build
+
+      # The required typecheck, on the required interpreter. It ran in the
+      # `typecheck-test` 3.12 leg until that leg left Ubicloud; the coverage
+      # job is the one lane that is both required and on Python 3.12.
+      - name: Run typechecker
+        run: make typecheck
 
       # Python-only coverage via the shared action. cuprum's repository
       # root has no Cargo.toml (the Rust workspace lives under rust/), so
@@ -2148,7 +2165,6 @@ jobs:
     timeout-minutes: 60
     needs:
       - lint-test
-      - typecheck-test
       - changes
     # Benchmarks are the estate's dominant paid-runner cost, and most CI
     # runs (Dependabot dev-dependency bumps, docs edits) cannot change

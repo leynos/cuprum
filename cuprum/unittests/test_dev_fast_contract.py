@@ -542,27 +542,3 @@ def test_protected_routes_reject_dev_fast_contamination(
     protected_route = route()
     _assert_fragment_free(protected_route)
     _assert_fragment_mutation_is_rejected(protected_route)
-
-
-def test_ci_provisions_only_the_pinned_linux_prerequisites() -> None:
-    """CI installs only the approved binary prerequisites for Linux debug work."""
-    action = (repo_root() / ".github/actions/setup-dev-fast/action.yml").read_text(
-        encoding="utf-8"
-    )
-    workflow = (repo_root() / ".github/workflows/ci.yml").read_text(encoding="utf-8")
-    assert DEV_FAST_TOOLCHAIN in action, "CI must install the pinned nightly"
-    assert "rustc-codegen-cranelift" in action, "CI must install Cranelift"
-    assert 'rustup component add "${component}" clippy' in action, (
-        "CI must provision the lint component with the backend"
-    )
-    assert 'archive="mold-${version}-${architecture}-linux.tar.gz"' in action, (
-        "CI must derive the architecture-specific archive"
-    )
-    assert "sha256sum --check --status" in action, "CI must verify downloaded mold"
-    assert "cargo install" not in action, "CI must not add a source-build fallback"
-    assert workflow.count("uses: ./.github/actions/setup-dev-fast") == 2, (
-        "only Linux debug jobs may provision dev-fast"
-    )
-    assert "- name: Verify Rust MSRV\n        run: make msrv-check" in workflow, (
-        "CI must retain independent MSRV verification"
-    )

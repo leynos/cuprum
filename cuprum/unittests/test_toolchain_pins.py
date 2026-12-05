@@ -573,7 +573,7 @@ def test_pylint_contract_covers_non_package_test_directories() -> None:
     """
     recipes = _expanded_make_recipes(repo_root(), targets=("pylint-classic",))
     assert "pylint-pypy" not in recipes
-    assert "--jobs=1" in recipes
+    assert "--jobs=0" in recipes
 
     commands = [line for line in recipes.splitlines() if " -m pylint " in line]
     relaxed = [line for line in commands if "--disable=too-many-lines" in line]

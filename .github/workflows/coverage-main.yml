@@ -66,6 +66,8 @@ jobs:
       # rather than inherited: the action's 1,800 s default is mentioned
       # nowhere in this repository, and this lane is the cold writer.
       RUN_RUST_CARGO_WAIT_TIMEOUT: '3300'
+      # The required interpreter, matching ci.yml's coverage job.
+      UV_PYTHON: '3.12'
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -87,7 +89,7 @@ jobs:
       - name: Compute cache keys
         uses: ./.github/actions/cache-keys
         with:
-          python-version: '3.13'
+          python-version: '3.12'
           generation: ${{ env.CACHE_GENERATION }}
           ubuntu-release: ${{ env.UBUNTU_RELEASE }}
           compiler-shape: coverage
@@ -173,7 +175,7 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
         with:
-          python-version: '3.13'
+          python-version: '3.12'
 
       - name: Install uv
         uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7  # v10.2.0
@@ -314,7 +316,7 @@ jobs:
             printf '%s\n' "${fence}"
           } >> "${GITHUB_STEP_SUMMARY}"
 
-      # This job owns the `py3.13-coverage` compiler-cache family, and only
+      # This job owns the `py3.12-coverage` compiler-cache family, and only
       # that family. It runs the whole Rust suite under instrumentation, so on
       # `main` it is by a wide margin the heaviest compiler in the estate.
       #
@@ -355,6 +357,25 @@ jobs:
             echo "No instrumented build tree found to discard"
           fi
           df -h .
+
+      # The 3.12 tool family's writer. The pull-request `coverage` job in
+      # ci.yml restores this archive on the same Ubicloud lane and has no save
+      # step of its own, because only a push to `main` may publish. Saved only
+      # on a miss, so a warm key is never rewritten.
+      - name: Save the installed tools
+        if: >-
+          github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+          steps.tool-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: |
+            ~/.cargo/bin
+            ~/.local/bin
+            ~/.cache/uv
+            ~/.local/share/uv
+            .uv-cache
+            .uv-tools
+          key: ${{ env.TOOL_CACHE_KEY }}
 
       # Last, and unconditional, so a job that failed on disk still reports the
       # high-water mark that explains why.

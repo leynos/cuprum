@@ -89,10 +89,12 @@ _FORKEXPRESSION = re.compile(
     r"\s*&&\s*'(?P<fork_arm>[^']+)'"
     r"\s*\|\|\s*'(?P<owned_arm>[^']+)'\s*\Z"
 )
-#: The estate's hosted-arm expression: the fork test or the Dependabot author
-#: test, read by position like the fork-only form. The author literal is exact.
+#: The estate's hosted-arm expression: the fork or Dependabot author test, with
+#: an optional leading push-to-main term. The author literal is exact.
 _HOSTED_EXPRESSION = re.compile(
-    r"\A\s*\(\s*(?P<fork_ref>" + re.escape(FORK_FIELD) + r")"
+    r"\A\s*\(\s*(?:\(\s*(?P<event_ref>github\.event_name)\s*==\s*'push'"
+    r"\s*&&\s*(?P<ref_ref>github\.ref)\s*==\s*'refs/heads/main'\s*\)"
+    r"\s*\|\|\s*)?(?P<fork_ref>" + re.escape(FORK_FIELD) + r")"
     r"\s*\|\|\s*(?P<author_ref>" + re.escape(AUTHOR_FIELD) + r")"
     r"\s*==\s*'dependabot\[bot\]'\s*\)"
     r"\s*&&\s*'(?P<fork_arm>[^']+)'"
@@ -302,7 +304,7 @@ def _conditional_placement(body: str) -> Placement | None:
             hosted.group("owned_arm"),
             hosted.group("fork_arm"),
             frozenset({hosted.group("owned_arm"), hosted.group("fork_arm")}),
-            frozenset({hosted.group("fork_ref"), hosted.group("author_ref")}),
+            frozenset(filter(None, hosted.groups()[:4])),
         )
     fork = _FORKEXPRESSION.match(body)
     if fork is None:

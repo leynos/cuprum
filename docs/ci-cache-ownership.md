@@ -119,17 +119,18 @@ family is the exception: `loom.yml` saves it only during scheduled runs on
 `refs/heads/main`. Its manual dispatches and pull-request smoke runs restore
 the family without saving it.
 
-| Family                               | Writer                              |
-| ------------------------------------ | ----------------------------------- |
-| Cargo registry, Ubicloud             | `ci.yml` `extension-tests`          |
-| Tools, 3.13                          | `ci.yml` `extension-tests`          |
-| Tools, 3.12/3.14/3.15                | `ci.yml` `typecheck-test`, that leg |
-| Compiler, 3.13 unoptimized           | `ci.yml` `extension-tests`          |
-| Compiler, 3.12/3.14/3.15 unoptimized | `ci.yml` `typecheck-test`, that leg |
-| Compiler, 3.13 release               | `ci.yml` `benchmark-ratchet`        |
-| Compiler, dev-fast lint              | `ci.yml` `lint-test`                |
-| Compiler, 3.13 modern stable 1.99.1  | `ci.yml` `modern-stable`            |
-| Compiler, Loom model                 | `loom.yml` `loom`                   |
+| Family                              | Writer                                |
+| ----------------------------------- | ------------------------------------- |
+| Cargo registry, Ubicloud            | `ci.yml` `extension-tests`            |
+| Tools, 3.13                         | `ci.yml` `extension-tests`            |
+| Tools, 3.12                         | `coverage-main.yml` `coverage-upload` |
+| Tools, 3.13/3.14/3.15 (hosted)      | `ci.yml` `typecheck-test`, that leg   |
+| Compiler, 3.13 unoptimized          | `ci.yml` `extension-tests`            |
+| Compiler, 3.13/3.14/3.15 hosted     | `ci.yml` `typecheck-test`, that leg   |
+| Compiler, 3.13 release              | `ci.yml` `benchmark-ratchet`          |
+| Compiler, dev-fast lint             | `ci.yml` `lint-test`                  |
+| Compiler, 3.13 modern stable 1.99.1 | `ci.yml` `modern-stable`              |
+| Compiler, Loom model                | `loom.yml` `loom`                     |
 
 `lint-test` moved to the Ubicloud lane with the fork fallback, taking its
 dev-fast lint family with it, and stopped saving the Cargo registry: on its
@@ -185,16 +186,19 @@ into a directory nothing saves, as every fork arm already does. Both halves are
 read by position from the same fork-or-Dependabot condition the runner uses,
 and a contract asserts each.
 
-The interpreter matrix has no 3.13 leg. The coverage job runs that
-interpreter's suite and `extension-tests` runs its typechecker, so a leg would
-only start a runner to repeat one of them. `extension-tests` therefore owns
-both 3.13 families: the unoptimized compiler family, which it compiles, and the
-3.13 tool family, which it saves on `main` after a miss. Every remaining matrix
-leg compiles on every event, and compiler-cache publication happens on `main`
-pushes, so none of them can freeze a rolling generation by republishing it
-unchanged.
+The interpreter matrix has no 3.12 leg. The coverage job runs that
+interpreter's suite and typechecker, so a leg would only start a runner to
+repeat them. `coverage-main.yml` therefore owns the 3.12 tool family on the
+Ubicloud lane, which it saves on `main` after a miss, and the coverage lanes
+compile through Ubicloud's cache proxy, so 3.12 has no compiler archive.
+`extension-tests` keeps both Ubicloud 3.13 families, and on a fork or
+Dependabot pull request `coverage` uses the local compiler-cache backend rather
+than the proxy, and the matrix's hosted 3.13 leg writes its own `github-hosted`
+families. Every remaining matrix leg compiles on every event, and
+compiler-cache publication happens on `main` pushes, so none of them can freeze
+a rolling generation by republishing it unchanged.
 
-Only the 3.12 leg runs on Ubicloud. The 3.14 and 3.15 legs run on the
+No matrix leg runs on Ubicloud. The 3.13, 3.14 and 3.15 legs run on the
 GitHub-hosted pool on every event, so their tool and compiler families sit in
 the `github-hosted` lane and are written by the leg that reads them. A leg that
 moved lanes starts cold on the first `main` push that runs it there: no archive
@@ -310,26 +314,27 @@ the cargo-warning fixture probes, which build scratch crates. The effective
 toolchain for that traffic is the dev-fast nightly `nightly-2026-08-23`, not the
 `1.88.0` toolchain the job installs for the repository contract.
 
-| Family                 | Job and leg           | Compile route                            | Producer (default branch) | Pull-request consumer |
-| ---------------------- | --------------------- | ---------------------------------------- | ------------------------- | --------------------- |
-| `py3.12-debug`         | `typecheck-test` 3.12 | Scratch-crate contracts under dev-fast   | Same leg on `main` push   | Same leg              |
-| `py3.14-debug`         | `typecheck-test` 3.14 | Scratch-crate contracts under dev-fast   | Same leg on `main` push   | Same leg              |
-| `py3.15-debug`         | `typecheck-test` 3.15 | Scratch-crate contracts under dev-fast   | Same leg on `main` push   | Same leg              |
-| `py3.13-debug`         | `extension-tests`     | `maturin develop` through dev-fast       | Same job on `main` push   | Same job              |
-| `py3.13-lint`          | `lint-test`           | Rustdoc, Clippy, Whitaker, MSRV, Windows | Same job on `main` push   | Same job              |
-| `py3.13-release`       | `benchmark-ratchet`   | Optimized benchmark build                | Same job on `main` push   | Same job              |
-| `py3.13-modern-stable` | `modern-stable`       | Stable `1.99.1` validation build         | Same job on `main` push   | Same job              |
-| `loom`                 | `loom` (scheduled)    | `--cfg loom` model build                 | Scheduled `main` run      | Smoke run only        |
+| Family                  | Job and leg           | Compile route                                               | Producer (default branch) | Pull-request consumer                               |
+| ----------------------- | --------------------- | ----------------------------------------------------------- | ------------------------- | --------------------------------------------------- |
+| `py3.13-debug` (hosted) | `typecheck-test` 3.13 | `make develop`, then scratch-crate contracts under dev-fast | Same leg on `main` push   | Same leg                                            |
+| `py3.14-debug`          | `typecheck-test` 3.14 | `make develop`, then scratch-crate contracts under dev-fast | Same leg on `main` push   | Same leg                                            |
+| `py3.15-debug`          | `typecheck-test` 3.15 | `make develop`, then scratch-crate contracts under dev-fast | Same leg on `main` push   | Same leg                                            |
+| `py3.13-debug`          | `extension-tests`     | `maturin develop` through dev-fast                          | Same job on `main` push   | Same job; cold on a fork or Dependabot pull request |
+| `py3.13-lint`           | `lint-test`           | Rustdoc, Clippy, Whitaker, MSRV, Windows                    | Same job on `main` push   | Same job                                            |
+| `py3.13-release`        | `benchmark-ratchet`   | Optimized benchmark build                                   | Same job on `main` push   | Same job                                            |
+| `py3.13-modern-stable`  | `modern-stable`       | Stable `1.99.1` validation build                            | Same job on `main` push   | Same job                                            |
+| `loom`                  | `loom` (scheduled)    | `--cfg loom` model build                                    | Scheduled `main` run      | Smoke run only                                      |
 
 _Table 4: The compiler families, where each is produced, and which pull request
 may read it. The first four rows are the experiment's candidates, in the order
 they are considered; `py3.13-release` and the proof families are out of scope._
 
-The runner and lane follow the job. `py3.12-debug` and the other candidates
-that run on `ubicloud-standard-2` render `self-hosted`, or `ubuntu-latest` on a
-fork or Dependabot pull request, where the lane is `github-hosted` and no
-writer exists, so that fork arm compiles cold, as every fork arm always has.
-`py3.14-debug` and `py3.15-debug` are the exception: their legs run on
+The runner and lane follow the job. `py3.13-debug` (the `extension-tests` row),
+`py3.13-lint` and the other candidates that run on `ubicloud-standard-2` render
+`self-hosted`, or `ubuntu-latest` on a fork or Dependabot pull request, where
+the lane is `github-hosted` and no writer exists, so that fork arm compiles
+cold, as every fork arm always has. The three matrix legs, `py3.13-debug`
+(hosted), `py3.14-debug` and `py3.15-debug`, are the exception: they run on
 `ubuntu-latest` on every event, so their lane is `github-hosted`, and the same
 leg writes the family on a push to `main` and reads it on a pull request.
 

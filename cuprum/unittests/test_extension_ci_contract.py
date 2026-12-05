@@ -168,7 +168,11 @@ def test_script_runs_command_ignores_comments_and_non_commands(
 
 
 def test_only_boundary_jobs_build_the_extension(workflow_data: Workflow) -> None:
-    """Only jobs isolated from the full suite may install the extension."""
+    """Only jobs that must run with the extension may install it.
+
+    The coverage job measures the suite without it. The `typecheck-test` legs
+    build it once so the xdist workers import a finished build.
+    """
     builders = {
         job_name
         for job_name, script in run_scripts(workflow_data)
@@ -179,8 +183,9 @@ def test_only_boundary_jobs_build_the_extension(workflow_data: Workflow) -> None
         "benchmark-ratchet",
         "extension-tests",
         "extension-tests-windows",
+        "typecheck-test",
     }, (
-        "only the isolated extension and benchmark jobs may run `make develop`; "
+        "only the extension, benchmark and matrix jobs may run `make develop`; "
         f"found {builders}"
     )
 

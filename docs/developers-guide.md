@@ -138,34 +138,37 @@ gains nothing from a metered build slot.
 
 Table 1: GitHub Actions jobs, workflows, and runners
 
-| Job                       | Workflow                     | Owned arm                             | Fork arm        | Ceiling |
-| ------------------------- | ---------------------------- | ------------------------------------- | --------------- | ------- |
-| `lint-test`               | `ci.yml`                     | `ubicloud-standard-2`                 | `ubuntu-latest` | 45      |
-| `typecheck-test`          | `ci.yml`                     | `ubicloud-standard-2` (3.12 leg only) | `ubuntu-latest` | 45      |
-| `extension-tests`         | `ci.yml`                     | `ubicloud-standard-2`                 | `ubuntu-latest` | 45      |
-| `coverage`                | `ci.yml`                     | `ubicloud-standard-2`                 | `ubuntu-latest` | 65      |
-| `benchmark-ratchet`       | `ci.yml`                     | `ubicloud-standard-2`                 | `ubuntu-latest` | 60      |
-| `verify-wheel-install`    | `build-wheels.yml`           | `ubicloud-standard-2`                 | `ubuntu-latest` | 20      |
-| `changes`                 | `ci.yml`                     | `ubicloud-standard-2`                 | `ubuntu-latest` | 10      |
-| `coverage-upload`         | `coverage-main.yml`          | `ubicloud-standard-2`                 | none            | 65      |
-| `loom-smoke`              | `ci.yml`                     | `ubuntu-latest`                       | none            | 10      |
-| `workflow-harness`        | `benchmark-gate-harness.yml` | `ubuntu-latest`                       | none            | 30      |
-| `loom`                    | `loom.yml`                   | `ubuntu-latest`                       | none            | 30      |
-| `verus`                   | `rust-boundaries.yml`        | `ubuntu-latest`                       | none            | 20      |
-| `extended`                | `rust-boundaries.yml`        | `ubuntu-latest`                       | none            | 45      |
-| `extension-tests-windows` | `ci.yml`                     | `windows-2022`                        | none            | 20      |
-| `check-version`           | `release.yml`                | `ubuntu-latest`                       | none            | 10      |
-| `attest`                  | `release.yml`                | `ubuntu-latest`                       | none            | 10      |
-| `publish-pypi`            | `release.yml`                | `ubuntu-latest`                       | none            | 20      |
-| `draft-release`           | `release.yml`                | `ubuntu-latest`                       | none            | 10      |
-| `publish-release`         | `release.yml`                | `ubuntu-latest`                       | none            | 10      |
-| `build-native-wheels`     | `build-wheels.yml`           | `${{ matrix.os }}`                    | none            | 45      |
-| `native`                  | `rust-boundaries.yml`        | `${{ matrix.os }}`                    | none            | 20      |
-| `lifecycle`               | `macos-lifecycle.yml`        | `macos-latest`                        | none            | 20      |
+| Job                       | Workflow                     | Owned arm                                       | Fork arm        | Ceiling |
+| ------------------------- | ---------------------------- | ----------------------------------------------- | --------------- | ------- |
+| `lint-test`               | `ci.yml`                     | `ubicloud-standard-2`                           | `ubuntu-latest` | 45      |
+| `typecheck-test`          | `ci.yml`                     | `ubuntu-latest`                                 | `ubuntu-latest` | 45      |
+| `extension-tests`         | `ci.yml`                     | `ubicloud-standard-2`                           | `ubuntu-latest` | 45      |
+| `coverage`                | `ci.yml`                     | `ubicloud-standard-2`                           | `ubuntu-latest` | 65      |
+| `benchmark-ratchet`       | `ci.yml`                     | `ubicloud-standard-2`                           | `ubuntu-latest` | 60      |
+| `verify-wheel-install`    | `build-wheels.yml`           | `ubicloud-standard-2` (not on a push to `main`) | `ubuntu-latest` | 20      |
+| `changes`                 | `ci.yml`                     | `ubicloud-standard-2`                           | `ubuntu-latest` | 10      |
+| `coverage-upload`         | `coverage-main.yml`          | `ubicloud-standard-2`                           | none            | 65      |
+| `loom-smoke`              | `ci.yml`                     | `ubuntu-latest`                                 | none            | 10      |
+| `workflow-harness`        | `benchmark-gate-harness.yml` | `ubuntu-latest`                                 | none            | 30      |
+| `loom`                    | `loom.yml`                   | `ubuntu-latest`                                 | none            | 30      |
+| `verus`                   | `rust-boundaries.yml`        | `ubuntu-latest`                                 | none            | 20      |
+| `extended`                | `rust-boundaries.yml`        | `ubuntu-latest`                                 | none            | 45      |
+| `extension-tests-windows` | `ci.yml`                     | `windows-2022`                                  | none            | 20      |
+| `check-version`           | `release.yml`                | `ubuntu-latest`                                 | none            | 10      |
+| `attest`                  | `release.yml`                | `ubuntu-latest`                                 | none            | 10      |
+| `publish-pypi`            | `release.yml`                | `ubuntu-latest`                                 | none            | 20      |
+| `draft-release`           | `release.yml`                | `ubuntu-latest`                                 | none            | 10      |
+| `publish-release`         | `release.yml`                | `ubuntu-latest`                                 | none            | 10      |
+| `build-native-wheels`     | `build-wheels.yml`           | `${{ matrix.os }}`                              | none            | 45      |
+| `native`                  | `rust-boundaries.yml`        | `${{ matrix.os }}`                              | none            | 20      |
+| `lifecycle`               | `macos-lifecycle.yml`        | `macos-latest`                                  | none            | 20      |
 
-`typecheck-test` is the one job split by matrix leg. Only its 3.12 leg, a
-required context, takes the owned arm. The 3.14 and 3.15 legs are not required
-and take `ubuntu-latest` on every event, a push to `main` included.
+`typecheck-test` runs Python 3.13, 3.14 and 3.15, none a required context, and
+every leg takes `ubuntu-latest` on every event, a push to `main` included. The
+required interpreter, 3.12, runs in the `coverage` job, which also runs
+`make typecheck`. `verify-wheel-install` writes no cache, so a push to `main`
+sends it to `ubuntu-latest` too; a release tag push is not a push to `main` and
+keeps the Ubicloud arm.
 
 The hosted rows are hosted for a reason, not by omission. `loom-smoke` is a
 cheap gate job that gates no required check; `workflow-harness`, `loom`, and
@@ -338,13 +341,10 @@ Three layers sit above it, each answering a question the layer below cannot:
   written down, and the properties have since found one more of their own: a
   condition carrying a hyphen, such as `matrix.python-version`, was refused as
   unmodellable.
-- `tests/behaviour/test_ci_runner_selection.py` evaluates the composed
-  workflows against an event, following the call from `ci.yml` into
-  `build-wheels.yml`, and asserts the runner each event actually selects. That
-  is where the property that matters lives: a fork's pull request must never
-  select a runner a fork cannot obtain. `act` cannot stand in for it, because
-  it skips a job whose label it cannot map and exits zero, so the Ubicloud
-  lanes would go unexercised while the run reported success.
+- Runner selection per event is not exercised by a test: the placement
+  reader checks the declared expression's shape, and `act` cannot stand in for
+  an event-level run, because it skips a job whose label it cannot map and
+  exits zero.
 
 ### Cache ownership
 
@@ -872,26 +872,24 @@ extra.
 
 Table 2: CI suite execution by job and interpreter
 
-| Job                               | Python | Rust suite                     | Python suite                            | Extension |
-| --------------------------------- | ------ | ------------------------------ | --------------------------------------- | --------- |
-| `coverage` (pull requests)        | 3.13   | **the only run**, instrumented | full collection                         | absent    |
-| `coverage-upload` (`main`)        | 3.13   | **the only run**, instrumented | full collection                         | absent    |
-| `typecheck-test` 3.12, 3.14, 3.15 | each   | none                           | `make test-python`                      | absent    |
-| `extension-tests`                 | 3.13   | none                           | 16 gated modules, then `make typecheck` | **built** |
-| `extension-tests-windows`         | 3.13   | none                           | 16 gated modules                        | **built** |
+| Job                               | Python | Rust suite                     | Python suite                             | Extension |
+| --------------------------------- | ------ | ------------------------------ | ---------------------------------------- | --------- |
+| `coverage` (pull requests)        | 3.12   | **the only run**, instrumented | full collection                          | absent    |
+| `coverage-upload` (`main`)        | 3.12   | **the only run**, instrumented | full collection                          | absent    |
+| `typecheck-test` 3.13, 3.14, 3.15 | each   | none                           | `make develop`, then xdist `test-python` | **built** |
+| `extension-tests`                 | 3.13   | none                           | 16 gated modules, then `make typecheck`  | **built** |
+| `extension-tests-windows`         | 3.13   | none                           | 16 gated modules                         | **built** |
 
-Only the 3.12 leg runs on Ubicloud, and only its check,
-`Typecheck and test (Python 3.12)`, is a required context. The 3.14 and 3.15
-legs run on `ubuntu-latest`, which is free on a public repository, on every
-event including a push to `main`, so each hosted leg's cache writer is hosted
-too and the lane it reads on a pull request is the lane it writes. They are not
-required contexts. Python 3.15 is generally available, so its leg is an
+No matrix leg runs on Ubicloud, and none is a required context. The 3.13, 3.14
+and 3.15 legs run on `ubuntu-latest`, which is free on a public repository, on
+every event including a push to `main`, so each hosted leg's cache writer is
+hosted too and the lane it reads on a pull request is the lane it writes. They
+are not required contexts. Python 3.15 is generally available, so its leg is an
 ordinary one: it asks for the minor version, enables no prereleases, tolerates
-no failure and does its work on every event. A fork's or Dependabot's pull
-request sends the 3.12 leg to `ubuntu-latest` as well. The placement expression
-reads `matrix.python-version != '3.12'` ahead of the fork and author tests, and
-`tests/helpers/ci_placement.py` reads that shape as a placement pinned to one
-leg.
+no failure and does its work on every event. The matrix builds the extension
+once with `make develop` and then runs pytest under `-n auto`
+(`PYTEST_WORKERS=auto`), so the workers import a finished build instead of
+contending on one Cargo lock; pylint runs with `--jobs=0`.
 
 `Run typechecker`, `Verify project interpreter` and `Run tests` all set
 `UV_PYTHON` to the leg's `python-version`. The interpreter and tool caches are
@@ -931,19 +929,19 @@ Rust half alone. That half prepares Cargo state before it starts; see
 
 Two jobs survive that look like duplicates and are not:
 
-- **`extension-tests`** runs the same interpreter as the coverage job, but with
-  the compiled extension present. Coverage runs without it and the gated
-  modules skip there; run 33752095108 logged its `rust-backend` cases as
+- **`extension-tests`** runs Python 3.13 with the compiled extension present,
+  exercising the native boundary. The coverage job runs 3.12 without it, so the
+  gated modules skip there; run 33752095108 logged its `rust-backend` cases as
   `SKIPPED`. The two runs execute different code. Its Windows counterpart,
   `extension-tests-windows`, runs the same gated modules against the native
   Windows boundary rather than duplicating the Linux run.
-- **The 3.13 typecheck** runs in `extension-tests`, after its gated modules,
-  rather than in a matrix leg of its own. The coverage job already runs the
-  3.13 suite, so a 3.13 leg would only start a runner to typecheck. The move is
-  safe because the typechecker stands alone: `make typecheck` depends on
-  `build`, the dependency sync, and on nothing the test run produces. The
-  `typecheck-test` legs, 3.12, 3.14 and 3.15, keep their Python run because
-  coverage does not run those interpreters.
+- **The 3.12 typecheck** runs in the `coverage` job, after the install, rather
+  than in a matrix leg of its own. The coverage job runs the 3.12 suite, so a
+  3.12 leg would only start a runner to repeat it. The move is safe because the
+  typechecker stands alone: `make typecheck` depends on `build`, the dependency
+  sync, and on nothing the test run produces. The `typecheck-test` legs, 3.13,
+  3.14 and 3.15, keep their Python run because coverage does not run those
+  interpreters.
 
 The nextest installer is gone from this repository. Nothing here runs nextest
 directly any more; the coverage action installs its own.

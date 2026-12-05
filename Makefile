@@ -172,8 +172,10 @@ WINDOWS_TARGET ?= x86_64-pc-windows-msvc
 # .github/workflows/build-wheels.yml builds against.
 WINDOWS_PYTHON_VERSION ?= 3.13
 PYTEST_RUSTFLAGS ?= -C codegen-units=1
-# Keep pytest serial by default: each batch may compile or reuse Rust artefacts,
-# and parallel batches contend on the Cargo build cache with little benefit.
+# Keep pytest serial by default: a session that finds no built extension
+# compiles it, and parallel workers would contend on one Cargo lock to do so.
+# CI runs `make develop` once first and then passes `PYTEST_WORKERS=auto`, and
+# a contributor can do the same after building the extension.
 PYTEST_WORKERS ?= 0
 # The parser half of the workflow integration harness. Deliberately separate
 # from ACT_SCENARIO_TARGETS: this half is pure string handling over recorded
@@ -227,6 +229,11 @@ PYTEST_GROUPED_TARGETS ?= tests/test_native_sdist.py tests/test_py_typed_marker.
 PYTEST_INDIVIDUAL_TARGETS = $(filter-out $(PYTEST_GROUPED_TARGETS),$(PYTEST_TARGETS))
 PYTEST_SELECTED_TARGETS = $(sort $(foreach target,$(PYTEST_TARGETS),$(wildcard $(target))))
 PYTEST_GROUPED_DESELECT = $(foreach target,$(PYTEST_GROUPED_TARGETS),--deselect $(target))
+# Modules a caller keeps out of a session, as `--deselect` arguments. The matrix
+# legs build the extension first and use this to leave out `test_pipeline.py`,
+# which aborts the interpreter with the extension installed (issue #124); the
+# coverage job runs it without the extension.
+PYTEST_EXTRA_DESELECT ?=
 # The modules gated on the compiled extension. Deliberately not the whole
 # suite: with the extension installed, test_pipeline.py trips the descriptor
 # close race in issue #124 and aborts the interpreter. One definition here,
@@ -364,7 +371,7 @@ PYLINT_ENV = PYLINTHOME=$(PYLINT_CACHE)
 DF12_PYLINT_ENV = PYLINTHOME=$(DF12_PYLINT_CACHE)
 PYLINT = $(PYLINT_ENV) $(UV_RUN_ENV) uv tool run --python $(PYLINT_PYTHON) \
   --from 'pylint==$(PYLINT_VERSION)' --with 'astroid==$(ASTROID_VERSION)' \
-  python -m pylint --jobs=1
+  python -m pylint --jobs=0
 TYPOS_CONFIG_BUILDER_VERSION ?= v0.1.3
 TYPOS_CONFIG_BUILDER = $(UV_RUN_ENV) uv tool run --python 3.14 --from \
   "git+https://github.com/leynos/typos-config-builder.git@$(TYPOS_CONFIG_BUILDER_VERSION)" \
@@ -666,7 +673,7 @@ test: test-selection test-python test-rust ## Run the Python and Rust suites seq
 test-python: test-selection build uv $(VENV_TOOLS) makeutil ## Run the Python suite
 	@$(PYTEST_COLOUR_COMMAND); for pattern in $(foreach target,$(PYTEST_INDIVIDUAL_TARGETS),$(call shell_quote,$(target))); do \
 	  set -- $$pattern; [ -e "$$1" ] || continue; \
-	  RUSTFLAGS="$(PYTEST_RUSTFLAGS)" $(PYTEST) -v -n $(PYTEST_WORKERS) $(PYTEST_GROUPED_DESELECT) "$$@" || exit $$?; \
+	  RUSTFLAGS="$(PYTEST_RUSTFLAGS)" $(PYTEST) -v -n $(PYTEST_WORKERS) $(PYTEST_GROUPED_DESELECT) $(PYTEST_EXTRA_DESELECT) "$$@" || exit $$?; \
 	done
 	@$(PYTEST_COLOUR_COMMAND); set -- $(filter $(PYTEST_GROUPED_TARGETS),$(PYTEST_SELECTED_TARGETS)); \
 	if [ "$$#" -gt 0 ]; then \
