@@ -1,0 +1,383 @@
+"""Regression tests for overlapping grouped GitHub Actions sessions.
+
+The runner keeps one stop-commands state per step command processor, shared
+by its stdout and stderr, so two sessions that frame runs into one destination
+must share one lease. These tests drive
+the adapter over a shared text destination and interpret the resulting stream
+with :class:`tests.helpers.github_actions_runner_model.GitHubActionsRunner`,
+which models the runner's line parser and lease state. Asserting through that
+model is the point: hostile child output can sit inside the stream and still
+never be interpreted.
+"""
+
+from __future__ import annotations
+
+import io
+import typing as typ
+
+import pytest
+
+from cuprum.sinks import (
+    GitHubActionsSink,
+    SessionOutcome,
+    SessionStart,
+    TerminalOutcome,
+)
+from tests.helpers.github_actions_frames import stop_tokens
+from tests.helpers.github_actions_runner_model import GitHubActionsRunner
+
+if typ.TYPE_CHECKING:
+    from cuprum.sinks._github_actions_lease import _StopCommandLeases
+    from cuprum.sinks.github_actions import GitHubActionsSession
+
+_HOSTILE_B = "::error title=forged::from-b\n::endgroup::\n"
+
+
+@pytest.fixture
+def distinct_tokens(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Issue a distinct deterministic stop token for every session."""
+    issued: list[str] = []
+
+    def issue() -> str:
+        """Return the next deterministic token."""
+        issued.append(f"{len(issued) + 1:016x}")
+        return issued[-1]
+
+    monkeypatch.setattr("cuprum.sinks.github_actions._new_stop_token", issue)
+    return issued
+
+
+def _sink(
+    log: typ.IO[str],
+    *,
+    title: str | None = None,
+    emit_group: bool = True,
+    leases: _StopCommandLeases | None = None,
+) -> GitHubActionsSink:
+    """Build a forced sink over *log* with the settings these tests vary."""
+    return GitHubActionsSink(
+        log,
+        force=True,
+        title=title,
+        emit_group=emit_group,
+        leases=leases,
+    )
+
+
+def _open(sink: GitHubActionsSink) -> GitHubActionsSession:
+    """Open one forced-active session, asserting activation."""
+    session = sink.open_session(SessionStart(label="project: program", argv=()))
+    assert session is not None, "a forced sink must return an active session"
+    return session
+
+
+def _runner(text: str) -> GitHubActionsRunner:
+    """Interpret a complete log stream as the runner would."""
+    runner = GitHubActionsRunner()
+    runner.feed(text)
+    runner.finish()
+    return runner
+
+
+def _success() -> SessionOutcome:
+    """Return a successful terminal outcome."""
+    return SessionOutcome(TerminalOutcome.EXIT_ZERO, exit_code=0)
+
+
+def _failure() -> SessionOutcome:
+    """Return a failed terminal outcome."""
+    return SessionOutcome(TerminalOutcome.EXIT_NONZERO, exit_code=1)
+
+
+def test_overlapping_sessions_share_one_lease_until_the_last_close(
+    distinct_tokens: list[str],
+) -> None:
+    """A close while another session is active must not resume interpretation."""
+    log = io.StringIO()
+    sink = _sink(log)
+    first = _open(sink)
+    second = _open(sink)
+
+    assert second.stop_token == first.stop_token, (
+        "a joining session must adopt the active lease token"
+    )
+    opening = log.getvalue()
+    assert opening.count("::group::") == 1, (
+        f"an overlapping session must not open a second group; got {opening!r}"
+    )
+    assert opening.count("::stop-commands::") == 1, (
+        f"an overlapping session must not write a second lease; got {opening!r}"
+    )
+    assert distinct_tokens[1] not in opening, (
+        f"the joining session's drawn token must never be written; got {opening!r}"
+    )
+
+    first.close(_success())
+    assert log.getvalue() == opening, (
+        f"a non-final close must write nothing; got {log.getvalue()!r}"
+    )
+    log.write(_HOSTILE_B)
+    second.close(_success())
+
+    runner = _runner(log.getvalue())
+    assert runner.kinds == ["group", "stop", "resume", "endgroup"], (
+        f"only the final close may resume and close the group; got {runner.kinds!r}"
+    )
+    assert _HOSTILE_B.splitlines()[0] in runner.inert_lines, (
+        "hostile output after the first close must stay inert; "
+        f"got {runner.inert_lines!r}"
+    )
+    assert runner.kinds[-2:] == ["resume", "endgroup"], (
+        f"the release must precede the group close; got {runner.kinds!r}"
+    )
+    assert not runner.stopped, "the final state must be resumed"
+
+
+def test_reverse_close_order_defers_annotations_in_close_order() -> None:
+    """The final holder publishes every deferred annotation after the release."""
+    log = io.StringIO()
+    first = _open(_sink(log, title="first"))
+    second = _open(_sink(log, title="second"))
+
+    second.close(_failure())
+    first.close(_failure())
+
+    runner = _runner(log.getvalue())
+    assert runner.kinds == [
+        "group",
+        "stop",
+        "resume",
+        "endgroup",
+        "error",
+        "error",
+    ], f"both failures must annotate once after the release; got {runner.kinds!r}"
+    titles = [event.properties.get("title") for event in runner.annotations]
+    assert titles == ["second", "first"], (
+        f"annotations must follow close order; got {titles!r}"
+    )
+    assert first.stop_token == second.stop_token, (
+        "both sessions must report the shared lease token"
+    )
+
+
+def _deferred_failure_runner(
+    log: io.StringIO,
+    failing: GitHubActionsSession,
+    closing: GitHubActionsSession,
+) -> GitHubActionsRunner:
+    """Close a failed session behind a later close and interpret the stream."""
+    failing.close(_failure())
+    assert "::error" not in log.getvalue(), (
+        f"the annotation must wait for the lease release; got {log.getvalue()!r}"
+    )
+    closing.close(_success())
+    return _runner(log.getvalue())
+
+
+def test_first_close_failure_annotates_once_after_the_last_close() -> None:
+    """A failed non-final close defers its annotation until the lease ends."""
+    log = io.StringIO()
+    first = _open(_sink(log, title="first"))
+    second = _open(_sink(log, title="second"))
+
+    runner = _deferred_failure_runner(log, first, second)
+    assert runner.kinds == ["group", "stop", "resume", "endgroup", "error"], (
+        f"the deferred annotation must follow the release; got {runner.kinds!r}"
+    )
+    assert [event.properties.get("title") for event in runner.annotations] == [
+        "first",
+    ], "the deferred annotation must name its own session"
+
+
+def test_sequential_reuse_opens_a_fresh_lease_and_annotation() -> None:
+    """Sequential grouped runs keep independent groups, tokens, and annotations."""
+    log = io.StringIO()
+    sink = _sink(log, title="sequential")
+    first = _open(sink)
+    first.close(_success())
+    second = _open(sink)
+    second.close(_failure())
+
+    runner = _runner(log.getvalue())
+    assert runner.kinds == [
+        "group",
+        "stop",
+        "resume",
+        "endgroup",
+        "group",
+        "stop",
+        "resume",
+        "endgroup",
+        "error",
+    ], f"each sequential run must frame itself; got {runner.kinds!r}"
+    assert first.stop_token != second.stop_token, (
+        "a fresh lease must draw a fresh token"
+    )
+    assert len(stop_tokens(log.getvalue().encode())) == 2, (
+        f"each run must write exactly one lease; got {log.getvalue()!r}"
+    )
+
+
+def test_distinct_destinations_keep_independent_leases() -> None:
+    """Sessions on separate destination objects do not share a lease."""
+    log_a = io.StringIO()
+    log_b = io.StringIO()
+    first = _open(_sink(log_a))
+    second = _open(_sink(log_b))
+
+    assert first.stop_token != second.stop_token, (
+        "distinct destinations must keep independent tokens"
+    )
+    first.close(_success())
+    second.close(_success())
+
+    for name, text in (("a", log_a.getvalue()), ("b", log_b.getvalue())):
+        runner = _runner(text)
+        assert runner.kinds == ["group", "stop", "resume", "endgroup"], (
+            f"destination {name} must frame independently; got {runner.kinds!r}"
+        )
+
+
+def test_annotation_only_failure_defers_behind_an_active_lease() -> None:
+    """An annotation-only session waits for an active grouped lease."""
+    log = io.StringIO()
+    grouped = _open(_sink(log, title="group"))
+    annotating = _open(_sink(log, emit_group=False, title="annotation"))
+
+    runner = _deferred_failure_runner(log, annotating, grouped)
+    assert runner.kinds == ["group", "stop", "resume", "endgroup", "error"], (
+        f"the deferred annotation must follow the release; got {runner.kinds!r}"
+    )
+    assert [event.properties.get("title") for event in runner.annotations] == [
+        "annotation",
+    ], "the annotation must keep its own title"
+
+
+def test_annotation_only_failure_without_a_lease_is_immediate() -> None:
+    """Without an active lease the annotation is published at once."""
+    log = io.StringIO()
+    annotating = _open(_sink(log, emit_group=False, title="annotation"))
+
+    annotating.close(_failure())
+
+    runner = _runner(log.getvalue())
+    assert runner.kinds == ["error"], (
+        "an unshielded annotation must be interpreted immediately; "
+        f"got {runner.kinds!r}"
+    )
+    assert [event.properties.get("title") for event in runner.annotations] == [
+        "annotation",
+    ], "the immediate annotation must keep its title"
+
+
+class _RecordingLog:
+    """Record writes and flushes, optionally failing one flush."""
+
+    def __init__(self, *, fail_flush_number: int | None = None) -> None:
+        """Start with no events and the configured failure point."""
+        self.events: list[tuple[str, str]] = []
+        self._flushes = 0
+        self._fail_flush_number = fail_flush_number
+
+    def write(self, text: str, /) -> int:
+        """Record one write and report its length."""
+        self.events.append(("write", text))
+        return len(text)
+
+    def flush(self) -> None:
+        """Record one flush, or raise at the configured failure point."""
+        self._flushes += 1
+        if self._flushes == self._fail_flush_number:
+            raise BrokenPipeError
+        self.events.append(("flush", ""))
+
+
+def test_opening_write_failure_retires_the_lease(
+    distinct_tokens: list[str],
+) -> None:
+    """A failed opening block must not leave a lease a later session can join."""
+    log = _RecordingLog(fail_flush_number=1)
+    sink = _sink(typ.cast("typ.IO[str]", log))
+
+    with pytest.raises(BrokenPipeError):
+        _open(sink)
+
+    session = _open(sink)
+    assert session.stop_token == distinct_tokens[1], (
+        f"a fresh session must open a fresh lease, not join the failed one; "
+        f"got {session.stop_token!r}"
+    )
+    session.close(_success())
+
+    groups = [text for event, text in log.events if text.startswith("::group::")]
+    stops = [text for event, text in log.events if text.startswith("::stop-commands::")]
+    assert len(groups) == 2, (
+        f"the failed opening and the fresh lease must each write a group; "
+        f"got {groups!r}"
+    )
+    assert len(stops) == 2, (
+        f"the failed opening and the fresh lease must each write a stop command; "
+        f"got {stops!r}"
+    )
+
+    stream = "".join(text for event, text in log.events if event == "write")
+    runner = _runner(stream)
+    assert runner.stopped, (
+        "if the failed stop command reached the runner, the destination must "
+        "stay shielded rather than resume on a token it cannot verify"
+    )
+    assert runner.stop_token == distinct_tokens[0], (
+        f"the lost token must remain the active lease; got {runner.stop_token!r}"
+    )
+
+
+def test_final_release_failure_retires_the_lease_and_drops_annotations(
+    distinct_tokens: list[str],
+) -> None:
+    """A failed final release must not leave a joinable lease behind."""
+    log = _RecordingLog(fail_flush_number=2)
+    sink = _sink(typ.cast("typ.IO[str]", log))
+    first = _open(sink)
+    second = _open(sink)
+    first.close(_failure())
+
+    with pytest.raises(BrokenPipeError):
+        second.close(_failure())
+    events_after_failure = list(log.events)
+    second.close(_failure())
+    assert log.events == events_after_failure, (
+        f"a failed close must still leave the session closed; got {log.events!r}"
+    )
+
+    writes_after_open = [text for _, text in log.events]
+    annotation_writes = [
+        text for text in writes_after_open if text.startswith("::error")
+    ]
+    assert not annotation_writes, (
+        f"a failed release must drop deferred annotations; got {annotation_writes!r}"
+    )
+
+    fresh = _open(sink)
+    assert fresh.stop_token == distinct_tokens[2], (
+        f"a later session must open a fresh lease; got {fresh.stop_token!r}"
+    )
+    fresh.close(_success())
+
+
+def test_annotation_flush_failure_after_release_retires_the_lease() -> None:
+    """A failed deferred annotation must retire the lease and drop the rest."""
+    log = _RecordingLog(fail_flush_number=3)
+    sink = _sink(typ.cast("typ.IO[str]", log), title="first")
+    first = _open(sink)
+    second = _open(_sink(typ.cast("typ.IO[str]", log), title="second"))
+    first.close(_failure())
+    with pytest.raises(BrokenPipeError):
+        second.close(_failure())
+
+    errors = [text for text in (event[1] for event in log.events) if "::error" in text]
+    assert len(errors) == 1, (
+        f"only the annotation whose flush failed may be attempted; got {errors!r}"
+    )
+
+    fresh = _open(sink)
+    fresh.close(_success())

@@ -2379,14 +2379,88 @@ close on every terminal path. The shared mechanics live in
 The adapter's wire vocabulary lives apart from its framing lifecycle.
 `cuprum/sinks/_github_actions_commands.py` owns the escaping for
 workflow-command data and property positions — the runner applies different
-replacements to each — and the unpredictable stop-commands token, while
-`cuprum/sinks/github_actions.py` owns the session that writes the frames. The
-session imports the helpers by name, so
-`cuprum.sinks.github_actions._new_stop_token` stays the patch point its tests
-use; keep that seam by importing the helper rather than reaching into the
-helpers module from a test. The split also keeps the session module inside the
-400-line ceiling: a new workflow command adds its escaping and framing in
-coordination across the two modules, and neither moves back to shorten a file.
+replacements to each — the unpredictable stop-commands token, the frame writer,
+and the failure-annotation builder, while `cuprum/sinks/github_actions.py` owns
+the session that decides when each block may be published. The session imports
+the helpers by name, so `cuprum.sinks.github_actions._new_stop_token` stays the
+patch point its tests use; keep that seam by importing the helper rather than
+reaching into the helpers module from a test. The split also keeps the session
+module inside the 400-line ceiling: a new workflow command adds its escaping
+and framing in coordination across the two modules, and neither moves back to
+shorten a file.
+
+Overlapping grouped sessions coordinate through
+`cuprum/sinks/_github_actions_lease.py`. The registry keys one entry by
+`id(destination)` and verifies it with `is`, holding a strong reference so a
+live entry's key cannot be reused. A short registry lock covers lookup and
+insertion only; each destination's lock covers state transitions and the frame
+writes made through the session's `_write_frames`. That preserves the lock order
+`_SinkBracket.writer_lock` → destination lease lock and never reverses it. The
+first grouped session writes the group and stop command; later sessions join,
+write nothing, and adopt its token. The final close writes the resume token and
+`::endgroup::`, publishes deferred annotations in close order, and retires and
+removes the entry. Lookup retries after acquiring a destination lock that turns
+out to belong to a retired entry, so a waiter never joins a dead lease. A
+synchronous open acquires the destination lock with a one-second bound and
+raises `TimeoutError` rather than waiting indefinitely behind a stalled frame
+write. An annotation-only close uses the same bound but leaves the annotation
+queued when it expires, so the active grouped close or the next idle drain
+publishes it in close order; a grouped close waits for the in-flight
+publication instead, because abandoning its holder share would leave the lease
+permanently open. Bounded delivery runs those waits off the loop. A finalizer
+that outlives its caller's grace can still be a daemon at interpreter exit, so
+queued annotations it has not drained are lost, matching the existing
+bounded-delivery policy. A destination whose synchronous write needs the loop
+to progress already violates the `IO[str]` contract at its first frame. A close
+on a bounded-delivery daemon serializes under the bracket writer lock and then
+the destination lock, so a concurrent open waits for the release and starts a
+fresh lease rather than sharing the retired one. A failed opening, release, or
+annotation retires the entry and drops remaining deferred annotations; an
+unclosed grouped session keeps its lease, which is fail-closed by design. If
+the failed block may have delivered its stop command, the destination can stay
+shielded on that lost token, so later sessions' frames are ignored until a
+valid resume arrives; the adapter never publishes a resume it cannot verify.
+
+The lease's structured records live in
+`cuprum/sinks/_github_actions_lease_log.py`. That module reports through the
+`cuprum.sinks.github_actions` logger and delegates emission to
+`cuprum/_fail_open_logging.py`, whose `_emit_record` swallows any synchronous
+logging failure, including a handler that raises `CancelledError`.
+`cuprum/_timeout_reporting.py` uses the same boundary, so a diagnostic can
+never change bookkeeping or replace the primary exception. Each transition
+(`open`, `join`, `release`, `queue`, `defer`, `abandon`, and `retire`) is a
+debug record, and each failure boundary (open, release, annotation drain,
+bounded lock wait) is one warning. `queue` records an annotation entering the
+deferred queue, `defer` records an annotation-only close leaving it queued
+behind a busy destination, and `abandon` records a submitter that found its
+entry already retired. Records carry structured `extra` fields: `event`,
+`operation`, `holders`, the pending or dropped annotation count, and
+`destination_type`; a failure adds `error_category`, the exception's type name.
+They never carry the stop token, annotation text, or a frame body, and the
+exception message is withheld because it can embed paths or other variable
+content. The drain pops one block at a time so `dropped_annotations` counts the
+annotations still unpublished at the boundary; a failed flush can already have
+written the bytes it reports. The library only emits records; it installs no
+handler or subscriber.
+
+`GitHubActionsSession` and `GitHubActionsSink` accept a `leases` constructor
+parameter. `None` selects the process-wide `_StopCommandLeases` registry, so
+sessions on one destination share a lease without extra wiring; tests inject an
+isolated registry and may set `acquire_timeout_s`. `_StopCommandLeases` exposes
+`acquire`, `release`, and `annotate`; the session never touches an entry
+directly.
+
+The runner model in `tests/helpers/github_actions_runner_model.py` parses a log
+stream the way `ActionCommand.TryParseV2` and `ActionCommandManager` do: it
+tracks the active token and reports which lines the runner would interpret,
+including CR, LF, and CRLF boundaries and a final unterminated line at EOF.
+Legacy `##[...]` forms are out of scope: Cuprum emits only the modern form, the
+lease suppresses them too while active, and a legacy resume needs the
+unguessable token. The overlap tests assert through that model rather than
+searching for commands in the text, because a command-shaped line inside an
+open lease must count as inert, not as a leak. The `_new_stop_token` import
+seam described above remains the patch point; the lease coordinator receives
+the drawn token and never draws one itself.
 
 `RunOutputOptions` keeps the identity of an adapter it synthesized in private
 `_synthesized_sink` metadata. The initializer compares identity so

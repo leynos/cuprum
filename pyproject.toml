@@ -737,6 +737,19 @@ full_name = [
 ]
 reason = "Called by BoundedCapture.__post_init__ and FileBackedCapture.__post_init__ and by nothing else. The reference graph does not traverse a dataclass __post_init__ body at all, so a helper whose only callers live there reads as unreferenced; a probe against skylos 4.33.2 confirmed it follows a plain __init__ and an explicit dataclass __init__, but not __post_init__, with slots and frozen ruled out as the trigger. Both policies reject a non-positive bound through this helper, covered by test_bounded_capture_rejects_a_non_positive_bound and test_file_backed_capture_rejects_a_non_positive_threshold."
 
+[[tool.skylos.dead_code.entrypoints]]
+type = "method"
+full_name = [
+    "cuprum.sinks._github_actions_lease._StopCommandLeases.release",
+    "cuprum.sinks._github_actions_lease._StopCommandLeases._release_entry",
+    "cuprum.sinks._github_actions_lease._StopCommandLeases._validate_release",
+    "cuprum.sinks._github_actions_lease._StopCommandLeases._publish_release",
+    "cuprum.sinks._github_actions_lease._StopCommandLeases.annotate",
+    "cuprum.sinks._github_actions_lease._StopCommandLeases._drain_deferred",
+    "cuprum.sinks._github_actions_lease._StopCommandLeases._lookup",
+]
+reason = "Called by GitHubActionsSession.close through the `leases` registry it receives from its optional constructor parameter. The session passes that registry to the lease wrappers, so the reference graph does not follow the method call on the parameter and reports the two public methods and their self-dispatched helpers as unreferenced. Every grouped close calls `release` and every annotation-only close calls `annotate`; both run in the overlap, lifecycle, and bounded-delivery tests."
+
 # The code-duplication gate. `make duplication` and `make lint` run the pinned
 # `nose` binary through the installed `df12-duplication` command with these
 # settings; `version` below is the only detector pin.
@@ -1218,6 +1231,9 @@ reason = "`if <field> is None: return` in six places across five modules: an obs
 [[tool.duplication_gate.allow]]
 members = ["cuprum/_detached_launch.py", "cuprum/sh/line_options.py"]
 reason = "`_enforce_allowlist(cmd)` as the first statement of a function in each module: one launches a detached child, the other rejects line-iteration conflicts. The shared text is the single call to the shared allowlist helper, which is already the extracted implementation, so there is nothing left to factor out; every path carries the same check at the same point so none can skip it. The detector reports the match anonymously, so these paths are the narrowest keys available."
+[[tool.duplication_gate.allow]]
+members = ["cuprum/sinks/_github_actions_commands.py::_error_annotation", "cuprum/sinks/_github_actions_commands.py::_escape_property"]
+reason = "The two functions only share the _escape_data call and an expression shape; _error_annotation builds a complete ::error:: frame for a failed run, while _escape_property escapes one property-position value. Extracting a common helper would either fold frame construction into the escaper or split escaping from the frame that needs it, so the parallel structure is deliberate."
 [build-system]
 requires = ["uv_build>=0.9.18,<0.13.0"]
 build-backend = "uv_build"

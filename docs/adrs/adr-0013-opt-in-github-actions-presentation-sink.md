@@ -4,7 +4,10 @@
 
 Accepted on 2026-09-07. Cuprum frames a run's parent-facing output in GitHub
 Actions workflow-command groups and annotates failures through an opt-in
-presentation sink, `cuprum.sinks.GitHubActionsSink`.
+presentation sink, `cuprum.sinks.GitHubActionsSink`. Amended on 2026-12-01 to
+coordinate one stop-commands lease per runner-visible destination, so
+overlapping grouped sessions share a group and remain shielded until the last
+of them closes.
 
 ## Date
 
@@ -181,6 +184,12 @@ not an environment-triggered default.
   serializing sessions over one destination, or declining to open an
   overlapping one, changes the session lifecycle and is tracked separately.
 
+**Superseded (2026-12-01).** The concurrent-destination limitation recorded
+above is superseded by the
+[destination-scoped lease amendment](#amendment-2026-12-01-one-stop-commands-lease-per-destination).
+Overlapping grouped sessions that share a destination object now share one
+lease and one group; the limits that remain are recorded in that amendment.
+
 ## Consequences
 
 ### Positive
@@ -324,3 +333,93 @@ arrives as `GeneratorExit` and is not treated as a failure.
 
 The group, lease, annotation, escaping, and redaction decisions in the accepted
 record are unchanged.
+
+### Amendment (2026-12-01): one stop-commands lease per destination
+
+Issue #536 (security finding `csf_2bdebe222b4cfe2b8f42bfd1`) showed that two
+grouped sessions writing to one destination kept independent stop-commands
+tokens. The runner holds one stop-commands state for the whole step, shared by
+its stdout and stderr, so the second `::stop-commands::` was ignored while the
+first lease was active. When the first session closed, its resume token
+re-enabled interpretation while the second session was still mirroring child
+output, so output the second child controlled could forge supported workflow
+commands such as annotations.
+
+The adapter now coordinates one lease per destination object. A registry in
+`cuprum/sinks/_github_actions_lease.py` keys entries by `id(destination)`,
+verifies identity with `is`, and holds a strong reference to the destination so
+a live entry's key cannot be reused. Each entry records the active token, a
+holder count, the deferred annotation blocks, and its own lock. A short
+registry lock covers lookup and insertion only; the destination lock covers
+state transitions and frame publication. A synchronous open acquires that lock
+with a bounded wait and raises `TimeoutError` rather than blocking the event
+loop indefinitely. An annotation-only close uses the same bound but preserves
+its annotation: if the wait expires, the annotation stays queued and the active
+grouped close or the next idle drain publishes it in close order. A grouped
+close instead waits for the publication in flight: it must not abandon its
+holder share, because the remaining holders would then never observe the final
+close and the destination's lease would stay open. Bounded delivery already
+runs that wait off the event loop. A bounded-delivery finalizer can outlive its
+caller's grace; if the interpreter exits before it drains the queue, queued
+annotations are lost, matching the existing bounded-delivery daemon policy. A
+destination whose synchronous write requires the event loop to progress would
+already block on its opening frame, so the bound does not replace that
+pre-existing contract. This is the amendment's reading of the plan's
+"non-blocking joins": thread joins are bounded, while a grouped close must
+still wait for the frame it is ordering against. The first grouped session opens
+`::group::` and `::stop-commands::<token>` and records the token; later
+sessions on the same destination join the lease, write nothing, and report the
+active token through `GitHubActionsSession.stop_token`. Only the final close
+writes the resume token and `::endgroup::` and removes the entry, so the lease
+is released exactly once.
+
+A joining session's group title is not written: the merged group keeps the
+first session's title. A failed session that is not the final holder defers its
+`::error::` annotation, because the runner ignores workflow commands inside the
+lease; the final close publishes every deferred annotation in close order,
+followed by its own, after the release. An annotation-only session uses the
+same registry: it defers behind an active lease and writes immediately when the
+destination is not shielded. Capture, success semantics, and independent
+destinations are unchanged.
+
+A grouped session that never closes leaves its entry and lease in place. That
+is deliberate fail-closed behaviour: the coordinator cannot know whether the
+session may still write, and resuming interpretation on its behalf would
+re-enable exactly the injection this amendment closes. A failed opening block,
+a failed final release, or a failed deferred annotation retires and removes the
+entry, drops any remaining deferred annotations, and propagates the failure;
+the session still closes exactly once, so later closes write nothing. If the
+failed block may already have delivered its stop command, the runner can remain
+paused on that lost token: later sessions on the destination still write their
+frames, but the runner ignores them until a valid resume arrives. The adapter
+never publishes a resume token it cannot verify, so the stream stays shielded
+at the cost of suppressed later annotations; the failure itself is reported on
+the session that caused it.
+
+Two alternatives were rejected. Serializing sessions that share a destination
+would change the session lifecycle: the execution layer would have to block a
+run's opening or closing on another run's progress, and a long-running session
+would stall unrelated commands on the same job log. Encoding echoed child
+output so it can no longer parse as a workflow command would alter the bytes
+the caller asked to mirror, break capture fidelity between echoed and captured
+text, and still need to distinguish trusted framing from child output on one
+stream. A reference-counted lease needs neither compromise.
+
+The coordination is by destination object identity, and that limit is
+deliberate. Distinct wrappers over one underlying stream, duplicated
+descriptors, and a stdout/stderr pair placed on different destination objects
+are not recognized as one destination, even though the runner shares one
+stop-commands state across the step's streams; callers must hand every
+overlapping run the same destination object. Ungrouped runs and other writers
+that share the stream without going through the adapter are not coordinated
+either, so their output can still interleave with a framing block. The
+coordinator serializes frame publication between cooperating sessions; it is
+not a lock over the stream.
+
+One pre-existing limit remains out of scope. The runner parses complete lines,
+so a resume marker appended to a partial child line is not recognized as a
+command: `tail::<token>::` is one complete line that starts with neither `::`
+nor `##[`, and the runner rejects it. That marker is lost, not delayed; the
+stream stays stopped until a separate valid resume command arrives, which the
+adapter cannot produce after it has closed the session. This amendment neither
+introduces nor addresses that behaviour.

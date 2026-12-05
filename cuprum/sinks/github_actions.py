@@ -28,72 +28,61 @@ only to shield an open group, so a lease with no group would silence
 workflow-command interpretation for the rest of the step and show nothing for
 it.
 
+The runner holds one stop-commands state per step command processor, shared by
+that step's stdout and stderr, so overlapping grouped sessions on one
+destination share one lease: the first writes the group and stop command,
+later sessions join without writing, and the last close releases the lease and
+closes the group. Failure annotations raised
+meanwhile are published after the release, in close order. An unclosed
+grouped session deliberately keeps the lease open.
+
 The sink never changes capture, success semantics, or the returned result: it
 is a presentation adapter over the same destinations a run already uses. A
-caller opts in per invocation with ``RunOutputOptions(sink=GitHubActionsSink())``
-and opt-out is simply omitting the sink. ``RunOutputOptions.group`` and
-``RunOutputOptions.annotate_failure`` are the zero-ceremony spelling of the
-same opt-in: they construct this adapter with the matching toggles and store it
-as the run's sink, so the workflow commands stay here and the execution layer
-learns nothing about them.
+caller opts in with ``RunOutputOptions(sink=GitHubActionsSink())``;
+``RunOutputOptions.group`` and ``RunOutputOptions.annotate_failure`` are the
+zero-ceremony spelling of the same opt-in, so the workflow commands stay here
+and the execution layer learns nothing about them.
 
-Activation is environment-gated to honour that opt-in outside CI: a sink
-passed without ``force`` stays inactive unless the parent process runs on
-GitHub Actions (``GITHUB_ACTIONS=true``, read at :meth:`open_session` time).
-Pass ``force=True`` to frame local or non-standard-runner runs deliberately.
+Activation is environment-gated: a sink passed without ``force`` stays
+inactive unless the parent runs on GitHub Actions (``GITHUB_ACTIONS=true``,
+read at :meth:`open_session` time). Pass ``force=True`` to frame local runs.
 """
 
 from __future__ import annotations
 
-import dataclasses as dc
-import os
 import sys
 import typing as typ
 
 from cuprum.sinks._github_actions_commands import (
     _escape_data,
-    _escape_property,
+    _failure_annotation,
     _new_stop_token,
+    _write_frame_block,
 )
+from cuprum.sinks._github_actions_commands import (
+    _escape_property as _escape_property,  # Explicit re-export for callers.
+)
+from cuprum.sinks._github_actions_lease import _LEASES, _StopCommandLeases
 from cuprum.sinks._github_actions_options import (
+    _Annotation,
     _GitHubActionsSinkOptionsKwargs,
     _normalize_github_actions_sink_options,
+    _sink_is_active,
 )
 from cuprum.sinks._github_actions_titles import (
     _redacted_session_titles,
     _session_titles,
 )
-from cuprum.sinks.base import (
-    SessionOutcome,
-    SessionStart,
-    TerminalOutcome,
-)
+
+if typ.TYPE_CHECKING:
+    from cuprum.sinks.base import SessionOutcome, SessionStart
+
 
 __all__ = ["GitHubActionsSession", "GitHubActionsSink"]
 
 _GROUP_PREFIX = "::group::"
 _ENDGROUP = "::endgroup::"
-_ERROR_PREFIX = "::error "
 _STOP_PREFIX = "::stop-commands::"
-_GITHUB_ACTIONS_ENV = "GITHUB_ACTIONS"
-_GITHUB_ACTIONS_TRUE = "true"
-
-
-@dc.dataclass(frozen=True, slots=True)
-class _Annotation:
-    """Carry an annotation title and its independent framing toggles.
-
-    Keep the error title separate from the group label, which may contain argv.
-    """
-
-    label: str
-    emit_group: bool = True
-    emit_annotation: bool = True
-
-
-def _stderr() -> typ.IO[str]:
-    """Return the parent's stderr as the default workflow-command stream."""
-    return sys.stderr
 
 
 class GitHubActionsSession:
@@ -105,10 +94,16 @@ class GitHubActionsSession:
     lease for the run's entire lifetime and closes the group with an error
     annotation when the run's terminal outcome is a failure.
 
-    Both halves of that frame are separately switchable. A session opened with
-    ``emit_group=False`` writes no group command and takes no lease — it is a
-    plain pass-through destination that may still annotate. A session opened
-    with ``emit_annotation=False`` frames normally but never annotates.
+    Overlapping sessions on one destination share a lease: later sessions join
+    the first group without writing, and only the last close releases it and
+    publishes deferred annotations. The first session's title titles the
+    merged group.
+
+    Both halves of the frame are separately switchable. A session opened with
+    ``emit_group=False`` writes no group and takes no lease, but its failure
+    annotation defers behind an active lease until the runner can interpret
+    it. A session opened with ``emit_annotation=False`` frames normally but
+    never annotates.
     """
 
     def __init__(
@@ -117,6 +112,7 @@ class GitHubActionsSession:
         label: str,
         *,
         annotation_label: str | _Annotation,
+        leases: _StopCommandLeases | None = None,
     ) -> None:
         """Frame the run: the group opening, then the stop-commands lease.
 
@@ -132,12 +128,21 @@ class GitHubActionsSession:
             to include both framing toggles. The annotation title remains
             separate from *label* so a group titled with argv never republishes
             those arguments in an annotation.
+        leases : _StopCommandLeases | None
+            Internal coordination registry. ``None`` uses the process-wide
+            registry, so sessions on one destination share a lease; tests pass
+            an isolated registry.
 
         Raises
         ------
         TypeError
             If *annotation_label* is neither a string nor an annotation bundle.
-        """
+        TimeoutError
+            If the destination's lease is still publishing a frame.
+        Exception
+            A destination write or flush failure from the opening block,
+            propagated after the failed lease retires.
+        """  # ruff: ignore[docstring-extraneous-exception] - raised by the lease.
         match annotation_label:
             case str():
                 annotation = _Annotation(label=annotation_label)
@@ -151,8 +156,10 @@ class GitHubActionsSession:
         self._annotation_label = annotation.label
         self._emit_group = annotation.emit_group
         self._emit_annotation = annotation.emit_annotation
+        self._leases = leases
         self._closed = False
-        self._stop_token = _new_stop_token()
+        token = _new_stop_token()
+        self._stop_token = token
         if not annotation.emit_group:
             return
         # The lease opens *inside* the group, after the ``::group::`` command,
@@ -161,10 +168,17 @@ class GitHubActionsSession:
         # run. Both frames are flushed together before this constructor returns;
         # child echo writes raw bytes through ``log.buffer`` and flushes it
         # immediately, so a buffered text destination would otherwise surface
-        # child output above the protective frame.
-        self._write_frames(
-            f"{_GROUP_PREFIX}{_escape_data(self._label)}\n",
-            f"{_STOP_PREFIX}{self._stop_token}\n",
+        # child output above the protective frame. When another grouped session
+        # already shields this destination, the opening block is not written
+        # and this session adopts that lease's token.
+        self._stop_token = (self._leases or _LEASES).acquire(
+            log,
+            token,
+            opening=(
+                f"{_GROUP_PREFIX}{_escape_data(self._label)}\n",
+                f"{_STOP_PREFIX}{token}\n",
+            ),
+            write=self._write_frames,
         )
 
     @property
@@ -179,95 +193,69 @@ class GitHubActionsSession:
         Returns
         -------
         bool
-            ``True`` routes echoed output through the session log so it appears
-            inside the group. ``False`` keeps echo on its configured
-            destinations while workflow commands continue to use the session
-            log.
+            ``True`` routes echoed output through the session log; ``False``
+            keeps echo on its configured destinations.
         """
         return self._emit_group
 
     @property
     def stop_token(self) -> str:
-        """The unique stop-commands token leased for this run.
+        """The stop-commands token shielding this run's destination.
 
-        Drawn for every session, whether or not a lease was written, so a
-        group-less session's token is simply unused rather than absent: the
-        alternative would make the property's contract depend on the toggle.
+        A grouped session reports the destination lease's active token: its
+        own when it opened the lease, an earlier session's when it joined. A
+        group-less session reports the token drawn for it, which it never
+        writes.
         """
         return self._stop_token
 
     def close(self, outcome: SessionOutcome) -> None:
         """Close the group, release the lease, and annotate failures.
 
-        Idempotent: only the first call writes. After the group closes, the
-        stop-commands lease is released with the session's own token, so the
-        runner resumes workflow-command processing for later output. A
-        non-zero exit (or a timeout/cancellation/error without an exit code)
-        emits a single ``::error::`` annotation after the lease release so the
-        annotation is processed.
+        Idempotent: only the first call writes. A grouped close releases this
+        session's share of the destination lease; the final holder writes the
+        release and ``::endgroup::``, then publishes every deferred failure
+        annotation, including its own. A non-zero exit therefore annotates
+        exactly once, after the release.
         """
         if self._closed:
             return
         self._closed = True
+        annotation = _failure_annotation(
+            self._annotation_label, outcome, emit=self._emit_annotation
+        )
         if self._emit_group:
-            # Release the lease *before* closing the group: the endgroup
-            # command itself must be interpreted by the runner, so it has to
-            # be written after the stop-commands bracket has ended. The runner
-            # resumes on reading the token as a command of its own, so this is
-            # ``::<token>::``, not the stop command repeated. Flushing here
-            # keeps the terminal frame ahead of any raw child bytes that still
-            # reach ``log.buffer`` before the session is collected.
-            self._write_frames(
-                f"::{self._stop_token}::\n",
-                f"{_ENDGROUP}\n",
+            # Release the lease before the endgroup: the runner must interpret
+            # the group close itself, and resumes on reading the token as a
+            # command. A non-final holder writes nothing and defers its
+            # annotation to the final close.
+            (self._leases or _LEASES).release(
+                self._log,
+                closing=(
+                    f"::{self._stop_token}::\n",
+                    f"{_ENDGROUP}\n",
+                ),
+                annotation=annotation,
+                write=self._write_frames,
             )
-        if not self._emit_annotation:
             return
-        if outcome.outcome == TerminalOutcome.EXIT_ZERO:
-            return
-        self._emit_error_annotation(outcome)
+        if annotation is not None:
+            (self._leases or _LEASES).annotate(
+                self._log,
+                annotation=annotation,
+                write=self._write_frames,
+            )
 
-    def _write_frames(self, *frames: str) -> None:
+    def _write_frames(self, frames: tuple[str, ...]) -> None:
         """Write one framing block to the log and flush it.
 
-        Echo writes a binary-capable destination through ``log.buffer`` and
-        flushes that buffer immediately, bypassing the text layer. A buffered
-        text destination therefore has to be flushed when a framing block is
-        complete, or the runner can read child bytes before the workflow
-        command that was meant to precede them. One flush per block publishes
-        the block at the flush that ends it, without changing child echo. That
-        is an ordering guarantee, not an atomicity one: another writer can
-        interleave between a block's writes, and a failed flush leaves the
-        bytes already written in the destination.
-
-        Parameters
-        ----------
-        *frames : str
-            Complete workflow-command lines to append to the log.
-
-        Notes
-        -----
-        Nothing is flushed when *frames* is empty, so an annotation-only
-        session with no framing writes performs no destination I/O at all.
+        Cooperating sessions that share a destination are serialized by that
+        destination's lease while the block is written, so their framing
+        blocks cannot interleave. A writer that bypasses the lease can still
+        interleave between a block's writes. That is an ordering guarantee
+        between cooperating sessions, not atomicity against every writer.
         """
-        if not frames:
-            return
-        for frame in frames:
-            self._log.write(frame)
-        self._log.flush()
-
-    def _emit_error_annotation(self, outcome: SessionOutcome) -> None:
-        """Write one ``::error::`` workflow command for a failed run.
-
-        The title is the explicit non-empty title after configured redaction,
-        or the session's bounded annotation label when no title is set. It is
-        independent of an argv-derived group title. The message contains only
-        categorical detail, never exception text.
-        """
-        title = _escape_property(self._annotation_label)
-        detail = outcome.detail or outcome.outcome.value
-        message = _escape_data(detail)
-        self._write_frames(f"{_ERROR_PREFIX}title={title}::{message}\n")
+        _write_frame_block(self._log, frames)
 
 
 class GitHubActionsSink:
@@ -275,7 +263,13 @@ class GitHubActionsSink:
 
     The sink holds only immutable configuration; every run gets a fresh
     :class:`GitHubActionsSession` from :meth:`open_session`, so one sink
-    instance can serve many sequential or concurrent runs.
+    instance can serve many sequential or concurrent runs. Concurrent runs
+    whose sessions share a destination object share one stop-commands lease:
+    the first opens a single group, later sessions join it without writing,
+    and the lease shields every participant until the last close. Failure
+    annotations raised meanwhile are published after the release, in close
+    order. Hand concurrent runs the same stream instance; separate wrappers
+    over one underlying stream are not recognized as the same destination.
 
     ``emit_group`` and ``emit_annotation`` independently control whether the
     session writes the collapsible group frame and failure annotation.
@@ -321,6 +315,8 @@ class GitHubActionsSink:
         Optional policy for every emitted group and annotation title, including
         the bounded fallback label, applied before workflow-command escaping.
         Defaults to ``None``. Mirrored child output is unchanged.
+    leases:
+        Internal coordination registry; ``None`` uses the process-wide one.
 
     Raises
     ------
@@ -344,6 +340,7 @@ class GitHubActionsSink:
         self.emit_annotation = settings.emit_annotation
         self.argv_title = settings.argv_title
         self.redaction = settings.redaction
+        self.leases = settings.leases
 
     def open_session(self, start: SessionStart) -> GitHubActionsSession | None:
         """Open a framed session for one run.
@@ -363,8 +360,15 @@ class GitHubActionsSink:
             parent process is not GitHub Actions (``GITHUB_ACTIONS`` unset or
             not ``true``) and ``force`` was not requested. An inactive sink
             writes nothing and the run keeps its plain destinations.
-        """
-        if not self._is_active():
+
+        Raises
+        ------
+        TimeoutError
+            If the destination's lease is still publishing a frame.
+        Exception
+            A destination write or flush failure from the opening block.
+        """  # ruff: ignore[docstring-extraneous-exception] - raised by the session.
+        if not _sink_is_active(force=self.force):
             return None
         titles = _redacted_session_titles(
             _session_titles(start, self.title, argv_title=self.argv_title),
@@ -372,7 +376,7 @@ class GitHubActionsSink:
             emit_group=self.emit_group,
             emit_annotation=self.emit_annotation,
         )
-        log = self.destination if self.destination is not None else _stderr()
+        log = self.destination if self.destination is not None else sys.stderr
         return GitHubActionsSession(
             log,
             titles.group,
@@ -381,11 +385,5 @@ class GitHubActionsSink:
                 emit_group=self.emit_group,
                 emit_annotation=self.emit_annotation,
             ),
-        )
-
-    def _is_active(self) -> bool:
-        """Check activation against the current parent environment."""
-        # A reused sink must observe environment changes between runs.
-        return self.force or (
-            os.environ.get(_GITHUB_ACTIONS_ENV) == _GITHUB_ACTIONS_TRUE
+            leases=self.leases,
         )

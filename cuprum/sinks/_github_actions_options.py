@@ -1,12 +1,23 @@
-"""Typed and validated settings for the GitHub Actions sink."""
+"""Typed and validated settings and activation for the Actions sink."""
 
 from __future__ import annotations
 
 import dataclasses as dc
+import os
 import typing as typ
 
 if typ.TYPE_CHECKING:
     from cuprum.redaction import RedactionPolicy
+    from cuprum.sinks._github_actions_lease import _StopCommandLeases
+
+
+@dc.dataclass(frozen=True, slots=True)
+class _Annotation:
+    """Carry the failure annotation title and the independent framing toggles."""
+
+    label: str
+    emit_group: bool = True
+    emit_annotation: bool = True
 
 
 class _GitHubActionsSinkOptionsKwargs(typ.TypedDict, total=False):
@@ -18,6 +29,7 @@ class _GitHubActionsSinkOptionsKwargs(typ.TypedDict, total=False):
     emit_annotation: bool
     argv_title: bool
     redaction: RedactionPolicy | None
+    leases: _StopCommandLeases | None
 
 
 @dc.dataclass(frozen=True, slots=True)
@@ -30,6 +42,7 @@ class _GitHubActionsSinkOptions:
     emit_annotation: bool = True
     argv_title: bool = False
     redaction: RedactionPolicy | None = None
+    leases: _StopCommandLeases | None = None
 
 
 def _normalize_github_actions_sink_options(
@@ -48,3 +61,13 @@ def _reject_non_bool(name: str, value: object) -> None:
     if not isinstance(value, bool):
         msg = f"{name} must be a bool, got {value!r}"
         raise TypeError(msg)
+
+
+_GITHUB_ACTIONS_ENV = "GITHUB_ACTIONS"
+_GITHUB_ACTIONS_TRUE = "true"
+
+
+def _sink_is_active(*, force: bool) -> bool:
+    """Report whether a sink may frame output in the current environment."""
+    # A reused sink must observe environment changes between runs.
+    return force or os.environ.get(_GITHUB_ACTIONS_ENV) == _GITHUB_ACTIONS_TRUE

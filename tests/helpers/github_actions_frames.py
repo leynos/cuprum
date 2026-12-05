@@ -29,12 +29,21 @@ def buffered_log() -> tuple[io.TextIOWrapper, io.BytesIO]:
 
 
 def stop_token(value: bytes) -> bytes:
-    """Return the lease token from a framed run's byte output."""
+    """Return the first lease token from a framed run's byte output."""
     return next(
         line.removeprefix(_LEASE_PREFIX)
         for line in value.split(b"\n")
         if line.startswith(_LEASE_PREFIX)
     )
+
+
+def stop_tokens(value: bytes) -> list[bytes]:
+    """Return every lease token from a framed run's byte output, in order."""
+    return [
+        line.removeprefix(_LEASE_PREFIX)
+        for line in value.split(b"\n")
+        if line.startswith(_LEASE_PREFIX)
+    ]
 
 
 def expected_frame(title: str, token: bytes, payload: bytes) -> bytes:
