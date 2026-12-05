@@ -740,9 +740,15 @@ reason = "Called by BoundedCapture.__post_init__ and FileBackedCapture.__post_in
 [[tool.skylos.dead_code.entrypoints]]
 type = "method"
 full_name = [
-    "cuprum.sinks._github_actions_lease._DestinationLease.names",
+    "cuprum.sinks._github_actions_lease._StopCommandLeases.release",
+    "cuprum.sinks._github_actions_lease._StopCommandLeases._release_entry",
+    "cuprum.sinks._github_actions_lease._StopCommandLeases._validate_release",
+    "cuprum.sinks._github_actions_lease._StopCommandLeases._publish_release",
+    "cuprum.sinks._github_actions_lease._StopCommandLeases.annotate",
+    "cuprum.sinks._github_actions_lease._StopCommandLeases._drain_deferred",
+    "cuprum.sinks._github_actions_lease._StopCommandLeases._lookup",
 ]
-reason = "Called through an entry taken from the registry's `_entries` dict by `_entry_for` and `_lookup`. The reference graph resolves neither a dict lookup nor the identity check that follows it, so it reads as unreferenced; both call sites run in every acquire, release, and annotate operation."
+reason = "Called by GitHubActionsSession.close through the `leases` registry it receives from its optional constructor parameter. The session passes that registry to the lease wrappers, so the reference graph does not follow the method call on the parameter and reports the two public methods and their self-dispatched helpers as unreferenced. Every grouped close calls `release` and every annotation-only close calls `annotate`; both run in the overlap, lifecycle, and bounded-delivery tests."
 
 # The code-duplication gate. `make duplication` and `make lint` run the pinned
 # `nose` binary through the installed `df12-duplication` command with these

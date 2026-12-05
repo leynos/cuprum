@@ -19,6 +19,7 @@ import contextlib
 import logging
 import typing as typ
 
+from cuprum._fail_open_logging import _emit_record
 from cuprum._pipeline_types import _EventDetails
 
 if typ.TYPE_CHECKING:
@@ -59,8 +60,7 @@ def _emit_timeout_log(
     record describes. This body has no ``await``, so task cancellation cannot
     land here on its own — the reachable case is a handler that raises it.
     """
-    with contextlib.suppress(Exception, asyncio.CancelledError):
-        _LOGGER.log(level, msg, *args, extra=extra)
+    _emit_record(_LOGGER, level, msg, *args, extra=extra)
 
 
 def _log_timeout_expiry(

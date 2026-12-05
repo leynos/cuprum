@@ -50,55 +50,39 @@ read at :meth:`open_session` time). Pass ``force=True`` to frame local runs.
 
 from __future__ import annotations
 
-import dataclasses as dc
-import os
 import sys
 import typing as typ
 
 from cuprum.sinks._github_actions_commands import (
-    _error_annotation,
     _escape_data,
+    _failure_annotation,
     _new_stop_token,
     _write_frame_block,
 )
 from cuprum.sinks._github_actions_commands import (
     _escape_property as _escape_property,  # Explicit re-export for callers.
 )
-from cuprum.sinks._github_actions_lease import (
-    _acquire_grouped_lease,
-    _release_grouped_lease,
-    _submit_annotation,
-)
+from cuprum.sinks._github_actions_lease import _LEASES, _StopCommandLeases
 from cuprum.sinks._github_actions_options import (
+    _Annotation,
     _GitHubActionsSinkOptionsKwargs,
     _normalize_github_actions_sink_options,
+    _sink_is_active,
 )
 from cuprum.sinks._github_actions_titles import (
     _redacted_session_titles,
     _session_titles,
 )
-from cuprum.sinks.base import (
-    SessionOutcome,
-    SessionStart,
-    TerminalOutcome,
-)
+
+if typ.TYPE_CHECKING:
+    from cuprum.sinks.base import SessionOutcome, SessionStart
+
 
 __all__ = ["GitHubActionsSession", "GitHubActionsSink"]
 
 _GROUP_PREFIX = "::group::"
 _ENDGROUP = "::endgroup::"
 _STOP_PREFIX = "::stop-commands::"
-_GITHUB_ACTIONS_ENV = "GITHUB_ACTIONS"
-_GITHUB_ACTIONS_TRUE = "true"
-
-
-@dc.dataclass(frozen=True, slots=True)
-class _Annotation:
-    """Carry the failure annotation title and the independent framing toggles."""
-
-    label: str
-    emit_group: bool = True
-    emit_annotation: bool = True
 
 
 class GitHubActionsSession:
@@ -128,6 +112,7 @@ class GitHubActionsSession:
         label: str,
         *,
         annotation_label: str | _Annotation,
+        leases: _StopCommandLeases | None = None,
     ) -> None:
         """Frame the run: the group opening, then the stop-commands lease.
 
@@ -143,12 +128,21 @@ class GitHubActionsSession:
             to include both framing toggles. The annotation title remains
             separate from *label* so a group titled with argv never republishes
             those arguments in an annotation.
+        leases : _StopCommandLeases | None
+            Internal coordination registry. ``None`` uses the process-wide
+            registry, so sessions on one destination share a lease; tests pass
+            an isolated registry.
 
         Raises
         ------
         TypeError
             If *annotation_label* is neither a string nor an annotation bundle.
-        """
+        TimeoutError
+            If the destination's lease is still publishing a frame.
+        Exception
+            A destination write or flush failure from the opening block,
+            propagated after the failed lease retires.
+        """  # ruff: ignore[docstring-extraneous-exception] - raised by the lease.
         match annotation_label:
             case str():
                 annotation = _Annotation(label=annotation_label)
@@ -162,6 +156,7 @@ class GitHubActionsSession:
         self._annotation_label = annotation.label
         self._emit_group = annotation.emit_group
         self._emit_annotation = annotation.emit_annotation
+        self._leases = leases
         self._closed = False
         token = _new_stop_token()
         self._stop_token = token
@@ -176,7 +171,7 @@ class GitHubActionsSession:
         # child output above the protective frame. When another grouped session
         # already shields this destination, the opening block is not written
         # and this session adopts that lease's token.
-        self._stop_token = _acquire_grouped_lease(
+        self._stop_token = (self._leases or _LEASES).acquire(
             log,
             token,
             opening=(
@@ -226,13 +221,15 @@ class GitHubActionsSession:
         if self._closed:
             return
         self._closed = True
-        annotation = self._failure_annotation(outcome)
+        annotation = _failure_annotation(
+            self._annotation_label, outcome, emit=self._emit_annotation
+        )
         if self._emit_group:
             # Release the lease before the endgroup: the runner must interpret
             # the group close itself, and resumes on reading the token as a
             # command. A non-final holder writes nothing and defers its
             # annotation to the final close.
-            _release_grouped_lease(
+            (self._leases or _LEASES).release(
                 self._log,
                 closing=(
                     f"::{self._stop_token}::\n",
@@ -243,7 +240,7 @@ class GitHubActionsSession:
             )
             return
         if annotation is not None:
-            _submit_annotation(
+            (self._leases or _LEASES).annotate(
                 self._log,
                 annotation=annotation,
                 write=self._write_frames,
@@ -259,17 +256,6 @@ class GitHubActionsSession:
         between cooperating sessions, not atomicity against every writer.
         """
         _write_frame_block(self._log, frames)
-
-    def _failure_annotation(
-        self,
-        outcome: SessionOutcome,
-    ) -> tuple[str, ...] | None:
-        """Build the failed run's annotation block, or ``None`` when none is due."""
-        if not self._emit_annotation:
-            return None
-        if outcome.outcome == TerminalOutcome.EXIT_ZERO:
-            return None
-        return (_error_annotation(self._annotation_label, outcome),)
 
 
 class GitHubActionsSink:
@@ -329,6 +315,8 @@ class GitHubActionsSink:
         Optional policy for every emitted group and annotation title, including
         the bounded fallback label, applied before workflow-command escaping.
         Defaults to ``None``. Mirrored child output is unchanged.
+    leases:
+        Internal coordination registry; ``None`` uses the process-wide one.
 
     Raises
     ------
@@ -352,6 +340,7 @@ class GitHubActionsSink:
         self.emit_annotation = settings.emit_annotation
         self.argv_title = settings.argv_title
         self.redaction = settings.redaction
+        self.leases = settings.leases
 
     def open_session(self, start: SessionStart) -> GitHubActionsSession | None:
         """Open a framed session for one run.
@@ -371,8 +360,15 @@ class GitHubActionsSink:
             parent process is not GitHub Actions (``GITHUB_ACTIONS`` unset or
             not ``true``) and ``force`` was not requested. An inactive sink
             writes nothing and the run keeps its plain destinations.
-        """
-        if not self._is_active():
+
+        Raises
+        ------
+        TimeoutError
+            If the destination's lease is still publishing a frame.
+        Exception
+            A destination write or flush failure from the opening block.
+        """  # ruff: ignore[docstring-extraneous-exception] - raised by the session.
+        if not _sink_is_active(force=self.force):
             return None
         titles = _redacted_session_titles(
             _session_titles(start, self.title, argv_title=self.argv_title),
@@ -389,11 +385,5 @@ class GitHubActionsSink:
                 emit_group=self.emit_group,
                 emit_annotation=self.emit_annotation,
             ),
-        )
-
-    def _is_active(self) -> bool:
-        """Check activation against the current parent environment."""
-        # A reused sink must observe environment changes between runs.
-        return self.force or (
-            os.environ.get(_GITHUB_ACTIONS_ENV) == _GITHUB_ACTIONS_TRUE
+            leases=self.leases,
         )

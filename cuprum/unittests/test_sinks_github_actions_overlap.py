@@ -27,6 +27,7 @@ from tests.helpers.github_actions_frames import stop_tokens
 from tests.helpers.github_actions_runner_model import GitHubActionsRunner
 
 if typ.TYPE_CHECKING:
+    from cuprum.sinks._github_actions_lease import _StopCommandLeases
     from cuprum.sinks.github_actions import GitHubActionsSession
 
 _HOSTILE_B = "::error title=forged::from-b\n::endgroup::\n"
@@ -51,6 +52,7 @@ def _sink(
     *,
     title: str | None = None,
     emit_group: bool = True,
+    leases: _StopCommandLeases | None = None,
 ) -> GitHubActionsSink:
     """Build a forced sink over *log* with the settings these tests vary."""
     return GitHubActionsSink(
@@ -58,6 +60,7 @@ def _sink(
         force=True,
         title=title,
         emit_group=emit_group,
+        leases=leases,
     )
 
 

@@ -2,7 +2,8 @@
 
 These tests drive `_SinkBracket.close_bounded` with one and two grouped
 holders, asserting the caller's grace, the daemon close completion, and the
-deferred annotations published in close order.
+deferred annotations published in close order. The destination gates its own
+release write, so the pause belongs to the injected destination.
 """
 
 from __future__ import annotations
@@ -13,11 +14,8 @@ import time
 import typing as typ
 
 from cuprum._sink_lifecycle import _SinkBracket
-from cuprum.unittests.test_sinks_github_actions_lease_lifecycle import (
-    _GatedLog,
-    _PausedRelease,
-    _signal_lock,
-)
+from cuprum.sinks._github_actions_lease import _StopCommandLeases
+from cuprum.unittests.test_sinks_github_actions_lease_lifecycle import _GatedLog
 from cuprum.unittests.test_sinks_github_actions_overlap import (
     _failure,
     _open,
@@ -63,17 +61,13 @@ def test_bounded_delivery_two_holders_finish_after_grace(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Bounded closes from two holders complete after the grace in close order."""
-    monkeypatch.setattr(
-        "cuprum.sinks._github_actions_lease._LEASE_ACQUIRE_TIMEOUT_S",
-        0.05,
-    )
+    registry = _StopCommandLeases(acquire_timeout_s=0.05)
     log = _GatedLog()
-    first = _open(_sink(typ.cast("typ.IO[str]", log), title="first"))
-    second = _open(_sink(typ.cast("typ.IO[str]", log), title="second"))
+    destination = typ.cast("typ.IO[str]", log)
+    first = _open(_sink(destination, title="first", leases=registry))
+    second = _open(_sink(destination, title="second", leases=registry))
     first_signals = _signal_close(monkeypatch, first)
     second_signals = _signal_close(monkeypatch, second)
-    lock_signal = _signal_lock(log)
-    pause = _PausedRelease(monkeypatch)
     first_bracket = _SinkBracket(
         session=first,
         bounded_delivery=True,
@@ -84,27 +78,29 @@ def test_bounded_delivery_two_holders_finish_after_grace(
         bounded_delivery=True,
         delivery_grace_s=0.05,
     )
+    log.block_on(f"::{first.stop_token}::\n")
 
     first_bracket.close_bounded(outcome=_failure())
-    assert pause.entered.wait(timeout=5.0), (
-        "the first daemon must pause while holding the destination lock"
+    assert first_signals.done.wait(timeout=5.0), (
+        "the first holder must drop its share before the final close publishes"
     )
-    assert first_signals.started.is_set(), "the first daemon must start its close"
-    assert not first_signals.done.is_set(), "the first close must still be paused"
     second_bracket.close_bounded(outcome=_failure())
     assert second_signals.started.wait(timeout=5.0), (
         "the second daemon must start its close"
     )
-    assert lock_signal.contended.wait(timeout=5.0), (
-        "the second close must contend for the destination lock"
+    assert log.blocked.wait(timeout=5.0), (
+        "the final close must block inside its release write"
     )
-    assert not second_signals.done.is_set(), "the second close must wait for the holder"
-    assert not log.completed.is_set(), "the final frame must wait for the paused holder"
-    pause.release.set()
-    assert first_signals.done.wait(timeout=5.0), "the first daemon close must finish"
+    assert not second_signals.done.is_set(), (
+        "the second close must wait for the destination write"
+    )
+    assert not log.completed.is_set(), (
+        "the final frame must still be blocked at the grace"
+    )
+    log.release.set()
     assert second_signals.done.wait(timeout=5.0), "the second daemon close must finish"
     assert log.completed.wait(timeout=5.0), (
-        "the final close must finish after the holder is released"
+        "the final close must finish after the frame is released"
     )
     assert log.annotations_done.wait(timeout=5.0), (
         "both deferred annotations must be written before completion"
@@ -132,8 +128,9 @@ def test_bounded_delivery_two_holders_finish_after_grace(
 
 def test_bounded_delivery_close_finishes_after_its_grace() -> None:
     """A bounded close returns at the grace and later releases the lease."""
+    registry = _StopCommandLeases(acquire_timeout_s=0.05)
     log = _GatedLog()
-    session = _open(_sink(typ.cast("typ.IO[str]", log)))
+    session = _open(_sink(typ.cast("typ.IO[str]", log), leases=registry))
     log.block_on(f"::{session.stop_token}::\n")
     bracket = _SinkBracket(
         session=session,

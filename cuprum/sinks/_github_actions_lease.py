@@ -31,12 +31,6 @@ import typing as typ
 
 from cuprum.sinks import _github_actions_lease_log as _lease_log
 
-__all__ = [
-    "_acquire_grouped_lease",
-    "_release_grouped_lease",
-    "_submit_annotation",
-]
-
 # The adapter owns the workflow-command syntax and hands complete blocks to
 # this coordinator, which only decides when each block may be published.
 type _FrameBlock = tuple[str, ...]
@@ -75,10 +69,6 @@ class _DestinationLease:
         self.deferred: list[_FrameBlock] = []
         self.retired = False
 
-    def names(self, destination: typ.IO[str]) -> bool:
-        """Report whether this entry still names *destination*."""
-        return self.destination is destination
-
 
 class _StopCommandLeases:
     """Coordinate the single lease each destination can carry.
@@ -89,8 +79,13 @@ class _StopCommandLeases:
     destination lock is held. That one-way nesting cannot deadlock.
     """
 
-    def __init__(self) -> None:
-        """Start with no registered destinations."""
+    def __init__(
+        self,
+        *,
+        acquire_timeout_s: float = _LEASE_ACQUIRE_TIMEOUT_S,
+    ) -> None:
+        """Start with no registered destinations and the bounded wait."""
+        self.acquire_timeout_s = acquire_timeout_s
         self._entries: dict[int, _DestinationLease] = {}
         self._lock = threading.Lock()
 
@@ -149,10 +144,7 @@ class _StopCommandLeases:
             except BaseException as error:
                 # A partial opening cannot be closed safely, so retire the
                 # entry and let the next session start a fresh lease.
-                with entry.state_lock:
-                    entry.retired = True
-                self._remove(entry)
-                _lease_log.failed("open", error, entry)
+                self._retire_failed(entry, "open", error)
                 raise
             entry.holders = 1
             _lease_log.transition("open", entry)
@@ -190,25 +182,36 @@ class _StopCommandLeases:
             if annotation is not None:
                 with entry.state_lock:
                     entry.deferred.append(annotation)
+            _lease_log.transition("release", entry)
             if entry.holders:
                 return
-            _lease_log.transition("release", entry)
             self._publish_release(entry, closing, write)
         finally:
             entry.lock.release()
 
-    @staticmethod
-    def _acquire_bounded(entry: _DestinationLease) -> None:
+    def _retire_failed(
+        self,
+        entry: _DestinationLease,
+        operation: str,
+        error: BaseException,
+    ) -> None:
+        """Retire a failed lease, drop its queue, and record the boundary."""
+        with entry.state_lock:
+            entry.retired = True
+        self._remove(entry)
+        _lease_log.failed(operation, error, entry, dropped=len(entry.deferred))
+
+    def _acquire_bounded(self, entry: _DestinationLease) -> None:
         """Acquire a destination lock within the bounded wait.
 
         Raises
         ------
         TimeoutError
-            If the lock is still held after ``_LEASE_ACQUIRE_TIMEOUT_S``.
+            If the lock is still held after ``acquire_timeout_s``.
         """  # ruff: ignore[docstring-extraneous-exception] - raised through a local for the record.
-        if not entry.lock.acquire(timeout=_LEASE_ACQUIRE_TIMEOUT_S):
+        if not entry.lock.acquire(timeout=self.acquire_timeout_s):
             error = TimeoutError("the destination's lease is still publishing a frame")
-            _lease_log.failed("acquire_lock", error, entry)
+            _lease_log.failed("acquire_lock", error, entry, dropped=0)
             raise error
 
     def _release_entry(self, destination: typ.IO[str]) -> _DestinationLease:
@@ -264,10 +267,7 @@ class _StopCommandLeases:
             # Whether the release or a later annotation fails, the lease is
             # gone from the runner's point of view and must not be reused;
             # remaining deferred annotations are dropped.
-            with entry.state_lock:
-                entry.retired = True
-            self._remove(entry)
-            _lease_log.failed(operation, error, entry)
+            self._retire_failed(entry, operation, error)
             raise
 
     def annotate(
@@ -284,10 +284,12 @@ class _StopCommandLeases:
                 if entry.retired:
                     continue
                 entry.deferred.append(annotation)
+                _lease_log.transition("queue", entry)
                 if entry.holders:
                     return
-            if not entry.lock.acquire(timeout=_LEASE_ACQUIRE_TIMEOUT_S):
+            if not entry.lock.acquire(timeout=self.acquire_timeout_s):
                 # The queued annotation waits for the holder's final close.
+                _lease_log.transition("defer", entry)
                 return
             try:
                 with entry.state_lock:
@@ -295,13 +297,11 @@ class _StopCommandLeases:
                         # The retiring close already owns this annotation: it
                         # either drained it or failed and dropped it. Do not
                         # enqueue the same work on a fresh entry.
+                        _lease_log.transition("abandon", entry)
                         return
                 self._drain_deferred(entry, write)
             except BaseException as error:
-                with entry.state_lock:
-                    entry.retired = True
-                self._remove(entry)
-                _lease_log.failed("annotate", error, entry)
+                self._retire_failed(entry, "annotate", error)
                 raise
             finally:
                 entry.lock.release()
@@ -344,7 +344,7 @@ class _StopCommandLeases:
     ) -> _DestinationLease | None:
         """Return the registered entry for *destination*; the lock must be held."""
         entry = self._entries.get(id(destination))
-        if entry is None or not entry.names(destination):
+        if entry is None or entry.destination is not destination:
             return None
         return entry
 
@@ -357,40 +357,3 @@ class _StopCommandLeases:
 
 
 _LEASES = _StopCommandLeases()
-
-
-def _acquire_grouped_lease(
-    destination: typ.IO[str],
-    token: str,
-    *,
-    opening: _FrameBlock,
-    write: _WriteFrames,
-) -> str:
-    """Open a grouped lease or join the destination's active one."""
-    return _LEASES.acquire(destination, token, opening=opening, write=write)
-
-
-def _release_grouped_lease(
-    destination: typ.IO[str],
-    *,
-    closing: _FrameBlock,
-    annotation: _FrameBlock | None,
-    write: _WriteFrames,
-) -> None:
-    """Release a grouped holder, publishing the frame on the final close."""
-    _LEASES.release(
-        destination,
-        closing=closing,
-        annotation=annotation,
-        write=write,
-    )
-
-
-def _submit_annotation(
-    destination: typ.IO[str],
-    *,
-    annotation: _FrameBlock,
-    write: _WriteFrames,
-) -> None:
-    """Publish an annotation now, or defer it behind an active lease."""
-    _LEASES.annotate(destination, annotation=annotation, write=write)

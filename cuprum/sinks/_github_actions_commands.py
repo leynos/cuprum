@@ -13,6 +13,8 @@ from __future__ import annotations
 import secrets
 import typing as typ
 
+from cuprum.sinks.base import TerminalOutcome
+
 if typ.TYPE_CHECKING:
     from cuprum.sinks.base import SessionOutcome
 
@@ -99,10 +101,23 @@ def _error_annotation(label: str, outcome: SessionOutcome) -> str:
     return f"{_ERROR_PREFIX}title={title}::{_escape_data(detail)}\n"
 
 
+def _failure_annotation(
+    label: str,
+    outcome: SessionOutcome,
+    *,
+    emit: bool,
+) -> tuple[str, ...] | None:
+    """Build the failed run's annotation block, or ``None`` when none is due."""
+    if not emit or outcome.outcome == TerminalOutcome.EXIT_ZERO:
+        return None
+    return (_error_annotation(label, outcome),)
+
+
 __all__ = [
     "_error_annotation",
     "_escape_data",
     "_escape_property",
+    "_failure_annotation",
     "_new_stop_token",
     "_write_frame_block",
 ]

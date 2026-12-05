@@ -2587,21 +2587,24 @@ bounded-delivery policy.
 #### Diagnose a shielded destination
 
 Lease records use the `cuprum.sinks.github_actions` logger. Debug records name
-each transition (`open`, `join`, `release`, `retire`) with the holder count,
-the pending annotation count, and the destination's type. A failure logs one
-warning naming the boundary (`open`, `release`, `annotate`, or `acquire_lock`),
-the exception type, the holder count, the queued annotations dropped, and the
-destination type. The records exclude the stop token, annotation titles, and
-frame bodies.
+each transition (`open`, `join`, `release`, `queue`, `defer`, `abandon`, and
+`retire`) with the holder count, the pending annotation count, and the
+destination's type. A failure logs one warning naming the boundary (`open`,
+`release`, `annotate`, or `acquire_lock`), the exception type, the holder
+count, the queued annotations dropped, and the destination type. The records
+exclude the stop token, annotation titles, and frame bodies.
 
 A failed opening or release can leave the step shielded. If an opening failed
 after its stop command reached the runner, or a release failed before its
 resume line did, later Cuprum frames are not interpreted, and the adapter does
-not retry on the same lease. Detect it by comparing the last
-`::stop-commands::<token>` in the raw job log with the later `::<token>::`
-line; if the resume line is absent, the rest of the step's workflow commands
-are inert. Start a new step or job to regain workflow-command processing,
-because the runner's stop state lasts for the step.
+not retry on the same lease. Scan the raw job log from its start: the first
+`::stop-commands::<token>` is interpreted and activates that token, and every
+command line after it is inert until a line matching that token exactly resumes
+interpretation. If the scan reaches the end while stopped, the step is
+shielded. Later stop commands are inert while stopped, so the last stop command
+in the log is not evidence that the step resumed. Start a new step or job to
+regain workflow-command processing, because the runner's stop state lasts for
+the step.
 
 ## Operational reference
 

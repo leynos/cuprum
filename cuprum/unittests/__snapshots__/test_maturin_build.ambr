@@ -35,6 +35,7 @@
       'cuprum/_enum_parse.py',
       'cuprum/_event_taxonomy.py',
       'cuprum/_execution_tracking.py',
+      'cuprum/_fail_open_logging.py',
       'cuprum/_group_teardown.py',
       'cuprum/_hook_disposal.py',
       'cuprum/_idle_diagnostic.py',

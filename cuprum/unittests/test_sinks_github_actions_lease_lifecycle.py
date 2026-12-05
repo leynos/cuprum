@@ -1,24 +1,25 @@
 """Lifecycle and contention tests for the shared GitHub Actions lease.
 
-These tests exercise bounded-delivery finalization, cross-thread close
-contention, paused holders, and the deferred annotation queue. The overlap
-module keeps the framing and runner-model contracts; this module drives the
-lifecycle seams that decide when a queued annotation may publish.
+These tests drive the sink and session API with an injected lease registry.
+Where a test needs to pause a holder, the destination gates its own frame
+write, so the pause belongs to the injected destination rather than to a
+private coordinator hook. The overlap module keeps the framing and runner
+contracts; this module covers bounded delivery, contention, deferred
+annotations, and failure propagation.
 """
 
 from __future__ import annotations
 
 import asyncio
-import collections
 import io
+import logging
 import threading
 import time
 import typing as typ
 
 import pytest
 
-from cuprum.sinks import SessionOutcome
-from cuprum.sinks import _github_actions_lease as lease_module
+from cuprum.sinks._github_actions_lease import _StopCommandLeases
 from cuprum.unittests.test_sinks_github_actions_overlap import (
     _failure,
     _open,
@@ -27,9 +28,10 @@ from cuprum.unittests.test_sinks_github_actions_overlap import (
     _success,
 )
 
-if typ.TYPE_CHECKING:
-    import collections.abc as cabc
+_LOGGER = "cuprum.sinks.github_actions"
 
+if typ.TYPE_CHECKING:
+    from cuprum.sinks import SessionOutcome
     from cuprum.sinks.github_actions import GitHubActionsSession
 
 
@@ -90,22 +92,6 @@ class _GatedLog:
         """Match the writable text-sink contract."""
 
 
-class _SignalLog(io.StringIO):
-    """Signal when an annotation frame is written."""
-
-    def __init__(self) -> None:
-        """Start with no annotation signal."""
-        super().__init__()
-        self.annotation_written = threading.Event()
-
-    def write(self, text: str, /) -> int:
-        """Record the write and signal an annotation frame."""
-        written = super().write(text)
-        if text.startswith("::error "):
-            self.annotation_written.set()
-        return written
-
-
 class _LoopDependentLog:
     """Block one frame until the event loop runs a callback."""
 
@@ -133,31 +119,85 @@ class _LoopDependentLog:
         """Match the writable text-sink contract."""
 
 
-def test_open_times_out_behind_an_event_loop_dependent_close(
-    monkeypatch: pytest.MonkeyPatch,
+class _TimeoutFlushLog(io.StringIO):
+    """Raise TimeoutError from flush to model a write timeout."""
+
+    def flush(self) -> None:
+        """Fail every flush with a publication timeout."""
+        raise TimeoutError
+
+
+def _close_in_thread(
+    session: GitHubActionsSession,
+    outcome: SessionOutcome,
+    errors: list[BaseException],
+    name: str,
+) -> threading.Thread:
+    """Build a thread that closes *session*, recording any failure."""
+
+    def close() -> None:
+        """Close the session, recording any failure."""
+        try:
+            session.close(outcome)
+        except BaseException as error:  # ruff: ignore[blind-except] - surfaced below
+            errors.append(error)
+
+    return threading.Thread(target=close, name=name)
+
+
+def _wait_for_operation(
+    caplog: pytest.LogCaptureFixture,
+    operation: str,
+    *,
+    timeout: float = 5.0,
 ) -> None:
-    """A stalled final frame cannot block the event loop indefinitely."""
-    monkeypatch.setattr(
-        "cuprum.sinks._github_actions_lease._LEASE_ACQUIRE_TIMEOUT_S",
-        0.05,
+    """Wait until the lease logs *operation* in this test."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if any(
+            record.name == _LOGGER and record.__dict__.get("operation") == operation
+            for record in caplog.records
+        ):
+            return
+        time.sleep(0.01)
+    msg = f"the lease did not record the {operation} transition"
+    raise AssertionError(msg)
+
+
+def _assert_paused_release(value: str, token: str) -> None:
+    """Assert one release, one endgroup, and annotations in close order."""
+    assert value.count(f"::{token}::") == 1, (
+        f"the shared lease must be released exactly once; got {value!r}"
     )
+    assert value.count("::endgroup::") == 1, (
+        f"the group must be closed exactly once; got {value!r}"
+    )
+    runner = _runner(value)
+    expected = ["group", "stop", "resume", "endgroup", "error", "error"]
+    assert runner.kinds == expected, (
+        f"both deferred annotations must publish after the release; "
+        f"got {runner.kinds!r}"
+    )
+    titles = [event.properties.get("title") for event in runner.annotations]
+    assert titles == ["first", "second"], (
+        f"annotations must follow close order; got {titles!r}"
+    )
+    assert not runner.stopped, "the final state must be resumed"
+
+
+def test_open_times_out_behind_an_event_loop_dependent_close() -> None:
+    """A stalled final frame cannot block the event loop indefinitely."""
+    registry = _StopCommandLeases(acquire_timeout_s=0.05)
 
     async def scenario() -> None:
         """Close behind a loop-dependent write, then open from the loop."""
         loop = asyncio.get_running_loop()
         log = _LoopDependentLog(loop)
-        sink = _sink(typ.cast("typ.IO[str]", log))
+        sink = _sink(typ.cast("typ.IO[str]", log), leases=registry)
         first = _open(sink)
         log.block_on(f"::{first.stop_token}::\n")
         errors: list[BaseException] = []
-
-        def close_first() -> None:
-            try:
-                first.close(_success())
-            except BaseException as error:  # ruff: ignore[blind-except] - surfaced below
-                errors.append(error)
-
-        closer = threading.Thread(target=close_first, name="closer")
+        closer = _close_in_thread(first, _success(), errors, "closer")
         closer.start()
         deadline = time.monotonic() + 5.0
         while not log.entered.is_set():
@@ -167,7 +207,7 @@ def test_open_times_out_behind_an_event_loop_dependent_close(
             log.entered.wait(0.001)
 
         with pytest.raises(TimeoutError):
-            _open(sink)
+            _open(_sink(typ.cast("typ.IO[str]", log), leases=registry))
 
         # The loop is free again, so the close's callback can release its write.
         await asyncio.sleep(0.01)
@@ -175,7 +215,7 @@ def test_open_times_out_behind_an_event_loop_dependent_close(
         assert not closer.is_alive(), "the close must finish once the loop runs"
         assert not errors, f"the close must not fail; got {errors!r}"
 
-        replacement = _open(sink)
+        replacement = _open(_sink(typ.cast("typ.IO[str]", log), leases=registry))
         replacement.close(_success())
 
     asyncio.run(scenario())
@@ -183,10 +223,10 @@ def test_open_times_out_behind_an_event_loop_dependent_close(
 
 def test_cross_thread_close_serializes_with_a_concurrent_open() -> None:
     """A close holding the destination lease delays a concurrent new lease."""
+    registry = _StopCommandLeases()
     log = _GatedLog()
-    sink = _sink(typ.cast("typ.IO[str]", log))
-    first = _open(sink)
-    second = _open(sink)
+    first = _open(_sink(typ.cast("typ.IO[str]", log), leases=registry))
+    second = _open(_sink(typ.cast("typ.IO[str]", log), leases=registry))
     second.close(_success())
     log.block_on(f"::{first.stop_token}::\n")
 
@@ -204,7 +244,7 @@ def test_cross_thread_close_serializes_with_a_concurrent_open() -> None:
     def open_third() -> None:
         """Open a third session, recording any failure."""
         try:
-            opened.append(_open(sink))
+            opened.append(_open(_sink(typ.cast("typ.IO[str]", log), leases=registry)))
         except BaseException as error:  # ruff: ignore[blind-except] - surfaced below
             errors.append(error)
 
@@ -243,236 +283,153 @@ def test_cross_thread_close_serializes_with_a_concurrent_open() -> None:
     ], f"the two leases must frame completely and in order; got {runner.kinds!r}"
 
 
-class _PausedRelease:
-    """Pause a grouped release while it holds the destination lock."""
+def test_grouped_release_waits_for_a_blocked_opening() -> None:
+    """A grouped release ignores the bounded wait and publishes after the opening."""
+    registry = _StopCommandLeases(acquire_timeout_s=0.05)
+    destination = io.StringIO()
+    events: list[str] = []
+    events_lock = threading.Lock()
+    opening = threading.Event()
+    release_opening = threading.Event()
+    tokens: list[str] = []
+    errors: list[BaseException] = []
 
-    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Install a validate hook that waits for the test's release."""
-        self.entered = threading.Event()
-        self.release = threading.Event()
-        self._original = lease_module._StopCommandLeases._validate_release
-        monkeypatch.setattr(
-            lease_module._StopCommandLeases,
-            "_validate_release",
-            staticmethod(self._validate),
-        )
+    def write(frames: tuple[str, ...]) -> None:
+        """Record one complete frame block."""
+        with events_lock:
+            events.append("".join(frames))
 
-    def _validate(self, entry: lease_module._DestinationLease) -> None:
-        """Signal entry, wait for the test, then run the real validation.
+    def opening_write(frames: tuple[str, ...]) -> None:
+        """Block the opening block until the test releases it."""
+        opening.set()
+        if not release_opening.wait(timeout=5.0):
+            raise TimeoutError
+        write(frames)
 
-        Raises
-        ------
-        TimeoutError
-            If the test does not release the paused holder.
-        """
-        self.entered.set()
-        if not self.release.wait(timeout=5.0):
-            msg = "the test did not release the paused holder"
-            raise TimeoutError(msg)
-        self._original(entry)
-
-
-class _PausedPublish:
-    """Pause the final publication after the holder count reaches zero."""
-
-    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Install a publish hook that waits for the test's release."""
-        self.entered = threading.Event()
-        self.release = threading.Event()
-        self._original = lease_module._LEASES._publish_release
-        monkeypatch.setattr(
-            lease_module._LEASES,
-            "_publish_release",
-            self._publish,
-        )
-
-    def _publish(
-        self,
-        entry: lease_module._DestinationLease,
-        closing: tuple[str, ...],
-        write: cabc.Callable[[tuple[str, ...]], None],
-    ) -> None:
-        """Signal entry, wait for the test, then publish for real.
-
-        Raises
-        ------
-        TimeoutError
-            If the test does not release the paused publication.
-        """
-        self.entered.set()
-        if not self.release.wait(timeout=5.0):
-            msg = "the test did not release the paused publication"
-            raise TimeoutError(msg)
-        self._original(entry, closing, write)
-
-
-class _SignalList(collections.UserList[tuple[str, ...]]):
-    """Signal when an annotation is appended to the pending queue."""
-
-    def __init__(self) -> None:
-        """Start empty with no append signal."""
-        super().__init__()
-        self.appended = threading.Event()
-
-    def append(self, item: tuple[str, ...]) -> None:
-        """Append the annotation and signal the append."""
-        super().append(item)
-        self.appended.set()
-
-
-class _SignalLock:
-    """Record an acquire attempt that found the destination lock held."""
-
-    def __init__(self, lock: threading.Lock) -> None:
-        """Wrap *lock* and start with no contention signal."""
-        self._lock = lock
-        self.contended = threading.Event()
-        self.acquired_after_contention = threading.Event()
-
-    def acquire(self, *, blocking: bool = True, timeout: float = -1) -> bool:
-        """Signal contention, then acquire the wrapped lock."""
-        if not self._lock.acquire(blocking=False):
-            self.contended.set()
-            acquired = self._lock.acquire(blocking=blocking, timeout=timeout)
-            if acquired:
-                self.acquired_after_contention.set()
-            return acquired
-        return True
-
-    def release(self) -> None:
-        """Release the wrapped lock."""
-        self._lock.release()
-
-
-def _signal_annotations(log: io.StringIO) -> _SignalList:
-    """Replace the destination's pending queue with a signalling list."""
-    entry = lease_module._LEASES._lookup(log)
-    assert entry is not None, "the grouped session must have registered a lease"
-    signals = _SignalList()
-    with entry.state_lock:
-        entry.deferred = typ.cast("list[tuple[str, ...]]", signals)
-    return signals
-
-
-def _signal_lock(destination: object) -> _SignalLock:
-    """Replace the destination's publication lock with a signalling wrapper."""
-    entry = lease_module._LEASES._lookup(typ.cast("typ.IO[str]", destination))
-    assert entry is not None, "the grouped sessions must have registered a lease"
-    signal = _SignalLock(entry.lock)
-    entry.lock = typ.cast("threading.Lock", signal)
-    return signal
-
-
-def _close_in_thread(
-    session: GitHubActionsSession,
-    outcome: SessionOutcome,
-    errors: list[BaseException],
-    name: str,
-) -> threading.Thread:
-    """Build a thread that closes *session*, recording any failure."""
-
-    def close() -> None:
-        """Close the session, recording any failure."""
+    def acquire() -> None:
+        """Open the lease, recording any failure."""
         try:
-            session.close(outcome)
+            tokens.append(
+                registry.acquire(
+                    destination,
+                    "token",
+                    opening=("::group::group\n", "::stop-commands::token\n"),
+                    write=opening_write,
+                )
+            )
         except BaseException as error:  # ruff: ignore[blind-except] - surfaced below
             errors.append(error)
 
-    return threading.Thread(target=close, name=name)
+    def release() -> None:
+        """Release the lease, recording any failure."""
+        try:
+            registry.release(
+                destination,
+                closing=("::token::\n", "::endgroup::\n"),
+                annotation=None,
+                write=write,
+            )
+        except BaseException as error:  # ruff: ignore[blind-except] - surfaced below
+            errors.append(error)
 
-
-def _assert_paused_release(value: str, token: str) -> None:
-    """Assert one release, one endgroup, and annotations in close order."""
-    assert value.count(f"::{token}::") == 1, (
-        f"the shared lease must be released exactly once; got {value!r}"
-    )
-    assert value.count("::endgroup::") == 1, (
-        f"the group must be closed exactly once; got {value!r}"
-    )
-    runner = _runner(value)
-    expected = ["group", "stop", "resume", "endgroup", "error", "error"]
-    assert runner.kinds == expected, (
-        f"both deferred annotations must publish after the release; "
-        f"got {runner.kinds!r}"
-    )
-    titles = [event.properties.get("title") for event in runner.annotations]
-    assert titles == ["first", "second"], (
-        f"annotations must follow close order; got {titles!r}"
-    )
-    assert not runner.stopped, "the final state must be resumed"
-
-
-def test_close_waits_for_a_paused_holder_and_publishes_once(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A grouped close keeps its holder share while another close holds the lock."""
-    monkeypatch.setattr(
-        "cuprum.sinks._github_actions_lease._LEASE_ACQUIRE_TIMEOUT_S",
-        0.05,
-    )
-    log = io.StringIO()
-    first = _open(_sink(log, title="first"))
-    second = _open(_sink(log, title="second"))
-    pause = _PausedRelease(monkeypatch)
-    holder_errors: list[BaseException] = []
-    waiter_errors: list[BaseException] = []
-    holder = _close_in_thread(first, _failure(), holder_errors, "holder")
-    waiter = _close_in_thread(second, _failure(), waiter_errors, "waiter")
+    acquirer = threading.Thread(target=acquire, name="acquirer")
+    releaser = threading.Thread(target=release, name="releaser")
     try:
-        holder.start()
-        assert pause.entered.wait(timeout=5.0), (
-            "the first close must pause while holding the destination lock"
+        acquirer.start()
+        assert opening.wait(timeout=5.0), "the opening write must block"
+        releaser.start()
+        releaser.join(timeout=0.2)
+        assert releaser.is_alive(), (
+            "a grouped release must not abandon its holder share after the bound"
         )
-        waiter.start()
-        waiter.join(timeout=0.2)
-        assert waiter.is_alive(), "the waiting close must not abandon its holder share"
     finally:
-        pause.release.set()
-        holder.join(timeout=5.0)
-        waiter.join(timeout=5.0)
-    assert not holder_errors, f"the first close must not fail; got {holder_errors!r}"
-    assert not waiter_errors, f"the second close must not fail; got {waiter_errors!r}"
-    assert not holder.is_alive(), "the holding thread must finish within the join"
-    assert not waiter.is_alive(), "the waiting thread must finish within the join"
+        release_opening.set()
+        acquirer.join(timeout=5.0)
+        releaser.join(timeout=5.0)
+    assert not errors, f"the coordinated threads must not fail; got {errors!r}"
+    assert not acquirer.is_alive(), "the acquirer must finish within the join"
+    assert not releaser.is_alive(), "the releaser must finish within the join"
+    assert tokens == ["token"], f"the lease must open once; got {tokens!r}"
+    assert events == [
+        "::group::group\n::stop-commands::token\n",
+        "::token::\n::endgroup::\n",
+    ], f"the release must publish after the opening; got {events!r}"
 
-    _assert_paused_release(log.getvalue(), first.stop_token)
+
+def test_annotation_only_close_defers_behind_a_blocked_close(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A contended annotation is queued behind the final close, not lost."""
+    caplog.set_level(logging.DEBUG, logger=_LOGGER)
+    registry = _StopCommandLeases(acquire_timeout_s=0.05)
+    log = _GatedLog()
+    grouped = _open(_sink(typ.cast("typ.IO[str]", log), title="group", leases=registry))
+    annotating = _open(
+        _sink(
+            typ.cast("typ.IO[str]", log),
+            emit_group=False,
+            title="annotation",
+            leases=registry,
+        )
+    )
+    log.block_on(f"::{grouped.stop_token}::\n")
+    errors: list[BaseException] = []
+    closer = _close_in_thread(grouped, _success(), errors, "closer")
+    try:
+        closer.start()
+        assert log.blocked.wait(timeout=5.0), (
+            "the final close must block inside its release write"
+        )
+        annotating.close(_failure())
+    finally:
+        log.release.set()
+        if closer.ident is not None:
+            closer.join(timeout=5.0)
+    assert not errors, f"the grouped close must not fail; got {errors!r}"
+    assert not closer.is_alive(), "the grouped close must finish within the join"
+
+    _wait_for_operation(caplog, "defer")
+    runner = _runner("".join(log.events))
+    assert runner.kinds == ["group", "stop", "resume", "endgroup", "error"], (
+        f"the deferred annotation must follow the release; got {runner.kinds!r}"
+    )
+    assert [event.properties.get("title") for event in runner.annotations] == [
+        "annotation",
+    ], "the deferred annotation must keep its title"
 
 
 def test_retiring_close_does_not_duplicate_a_queued_annotation(
-    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     """A submitter that loses the race to a retiring close does not re-enqueue."""
-    log = io.StringIO()
-    grouped = _open(_sink(log, title="group"))
-    annotating = _open(_sink(log, emit_group=False, title="annotation"))
-    queued = _signal_annotations(log)
-    lock_signal = _signal_lock(log)
-    pause = _PausedPublish(monkeypatch)
+    caplog.set_level(logging.DEBUG, logger=_LOGGER)
+    registry = _StopCommandLeases()
+    log = _GatedLog()
+    grouped = _open(_sink(typ.cast("typ.IO[str]", log), title="group", leases=registry))
+    annotating = _open(
+        _sink(
+            typ.cast("typ.IO[str]", log),
+            emit_group=False,
+            title="annotation",
+            leases=registry,
+        )
+    )
+    log.block_on(f"::{grouped.stop_token}::\n")
     errors: list[BaseException] = []
     closer = _close_in_thread(grouped, _success(), errors, "closer")
-    annotator = _close_in_thread(
-        annotating,
-        _failure(),
-        errors,
-        "annotator",
-    )
+    annotator = _close_in_thread(annotating, _failure(), errors, "annotator")
     try:
         closer.start()
-        assert pause.entered.wait(timeout=5.0), (
-            "the final close must pause after dropping to zero holders"
+        assert log.blocked.wait(timeout=5.0), (
+            "the final close must block inside its release write"
         )
         annotator.start()
-        assert queued.appended.wait(timeout=5.0), (
-            "the annotation must be queued before the final close resumes"
-        )
-        assert lock_signal.contended.wait(timeout=5.0), (
-            "the submitter must contend for the lock before the close resumes"
-        )
+        _wait_for_operation(caplog, "queue")
         assert annotator.is_alive(), (
-            "the annotation submitter must wait behind the final close"
+            "the submitter must wait behind the final close's publication"
         )
     finally:
-        pause.release.set()
+        log.release.set()
         if closer.ident is not None:
             closer.join(timeout=5.0)
         if annotator.ident is not None:
@@ -480,138 +437,48 @@ def test_retiring_close_does_not_duplicate_a_queued_annotation(
     assert not errors, f"the coordinated closes must not fail; got {errors!r}"
     assert not closer.is_alive(), "the final close must finish within the join"
     assert not annotator.is_alive(), "the submitter must finish within the join"
-    assert lock_signal.acquired_after_contention.is_set(), (
-        "the submitter must acquire the retired entry rather than time out"
-    )
+    _wait_for_operation(caplog, "abandon")
 
-    assert _runner(log.getvalue()).kinds == [
+    assert _runner("".join(log.events)).kinds == [
         "group",
         "stop",
         "resume",
         "endgroup",
         "error",
     ], "the annotation must be published exactly once"
-    assert log.getvalue().count("::error ") == 1, (
-        f"the annotation must not be duplicated; got {log.getvalue()!r}"
+    assert "".join(log.events).count("::error ") == 1, (
+        f"the annotation must not be duplicated; got {log.events!r}"
     )
 
 
-def test_annotation_only_close_survives_a_lock_timeout(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A contended annotation is queued, not lost."""
-    monkeypatch.setattr(
-        "cuprum.sinks._github_actions_lease._LEASE_ACQUIRE_TIMEOUT_S",
-        0.05,
+def test_annotation_queued_during_contention_keeps_close_order() -> None:
+    """Annotations queue in close order while a blocked close holds the lease."""
+    registry = _StopCommandLeases(acquire_timeout_s=0.05)
+    log = _GatedLog()
+    destination = typ.cast("typ.IO[str]", log)
+    first = _open(_sink(destination, title="first", leases=registry))
+    second = _open(_sink(destination, title="second", leases=registry))
+    annotating = _open(
+        _sink(destination, emit_group=False, title="annotation", leases=registry)
     )
-    log = _SignalLog()
-    grouped = _open(_sink(log, title="group"))
-    annotating = _open(_sink(log, emit_group=False, title="annotation"))
-    pause = _PausedRelease(monkeypatch)
+    first.close(_failure())
+    log.block_on(f"::{first.stop_token}::\n")
     errors: list[BaseException] = []
-    holder = _close_in_thread(grouped, _success(), errors, "holder")
-    try:
-        holder.start()
-        assert pause.entered.wait(timeout=5.0), (
-            "the grouped close must pause while holding the destination lock"
-        )
-        annotating.close(_failure())
-    finally:
-        pause.release.set()
-        holder.join(timeout=5.0)
-    assert not errors, f"the grouped close must not fail; got {errors!r}"
-    assert not holder.is_alive(), "the grouped close must finish within the join"
-    assert log.annotation_written.wait(timeout=5.0), (
-        "the retried annotation must be published"
-    )
-
-    runner = _runner(log.getvalue())
-    assert runner.kinds == ["group", "stop", "resume", "endgroup", "error"], (
-        f"the retried annotation must follow the release; got {runner.kinds!r}"
-    )
-    assert [event.properties.get("title") for event in runner.annotations] == [
-        "annotation",
-    ], "the retried annotation must keep its title"
-
-
-def test_annotation_lock_timeout_with_zero_holders_queues_once(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A zero-holder lock timeout leaves the annotation queued for one publish."""
-    monkeypatch.setattr(
-        "cuprum.sinks._github_actions_lease._LEASE_ACQUIRE_TIMEOUT_S",
-        0.05,
-    )
-    log = io.StringIO()
-    grouped = _open(_sink(log, title="group"))
-    annotating = _open(_sink(log, emit_group=False, title="annotation"))
-    queued = _signal_annotations(log)
-    pause = _PausedPublish(monkeypatch)
-    closer_errors: list[BaseException] = []
-    closer = _close_in_thread(grouped, _success(), closer_errors, "closer")
+    closer = _close_in_thread(second, _failure(), errors, "closer")
     try:
         closer.start()
-        assert pause.entered.wait(timeout=5.0), (
-            "the final close must pause after dropping to zero holders"
+        assert log.blocked.wait(timeout=5.0), (
+            "the final close must block inside its release write"
         )
         annotating.close(_failure())
-        assert queued.appended.is_set(), (
-            "the annotation must remain queued after the lock timeout"
-        )
-        assert closer.is_alive(), "the final close must still be paused"
     finally:
-        pause.release.set()
+        log.release.set()
         if closer.ident is not None:
             closer.join(timeout=5.0)
-    assert not closer_errors, f"the final close must not fail; got {closer_errors!r}"
+    assert not errors, f"the coordinated closes must not fail; got {errors!r}"
     assert not closer.is_alive(), "the final close must finish within the join"
 
-    assert _runner(log.getvalue()).kinds == [
-        "group",
-        "stop",
-        "resume",
-        "endgroup",
-        "error",
-    ], "the queued annotation must publish exactly once after release"
-    assert log.getvalue().count("::error ") == 1, (
-        f"the annotation must not be duplicated; got {log.getvalue()!r}"
-    )
-
-
-def test_annotation_queued_during_contention_keeps_close_order(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """An annotation queued before a later close publishes before its annotation."""
-    monkeypatch.setattr(
-        "cuprum.sinks._github_actions_lease._LEASE_ACQUIRE_TIMEOUT_S",
-        0.05,
-    )
-    log = io.StringIO()
-    first = _open(_sink(log, title="first"))
-    second = _open(_sink(log, title="second"))
-    annotating = _open(_sink(log, emit_group=False, title="annotation"))
-    pause = _PausedRelease(monkeypatch)
-    errors: list[BaseException] = []
-    holder = _close_in_thread(first, _failure(), errors, "holder")
-    waiter = _close_in_thread(second, _failure(), errors, "waiter")
-    try:
-        holder.start()
-        assert pause.entered.wait(timeout=5.0), (
-            "the first close must pause while holding the destination lock"
-        )
-        annotating.close(_failure())
-        waiter.start()
-        waiter.join(timeout=0.2)
-        assert waiter.is_alive(), "the later close must wait for the paused holder"
-    finally:
-        pause.release.set()
-        holder.join(timeout=5.0)
-        waiter.join(timeout=5.0)
-    assert not errors, f"the coordinated closes must not fail; got {errors!r}"
-    assert not holder.is_alive(), "the holding thread must finish within the join"
-    assert not waiter.is_alive(), "the waiting thread must finish within the join"
-
-    runner = _runner(log.getvalue())
+    runner = _runner("".join(log.events))
     assert runner.kinds == [
         "group",
         "stop",
@@ -622,24 +489,22 @@ def test_annotation_queued_during_contention_keeps_close_order(
         "error",
     ], f"all queued annotations must follow the release; got {runner.kinds!r}"
     titles = [event.properties.get("title") for event in runner.annotations]
-    assert titles == ["annotation", "first", "second"], (
+    assert titles == ["first", "second", "annotation"], (
         f"annotations must follow close order; got {titles!r}"
     )
 
 
-class _TimeoutFlushLog(io.StringIO):
-    """Raise TimeoutError from flush to model a write timeout."""
-
-    def flush(self) -> None:
-        """Fail every flush with a publication timeout."""
-        raise TimeoutError
-
-
 def test_annotation_flush_timeout_propagates_without_duplicate() -> None:
     """An annotation write timeout propagates and is not retried as contention."""
+    registry = _StopCommandLeases(acquire_timeout_s=0.05)
     log = _TimeoutFlushLog()
     annotating = _open(
-        _sink(typ.cast("typ.IO[str]", log), emit_group=False, title="annotation"),
+        _sink(
+            typ.cast("typ.IO[str]", log),
+            emit_group=False,
+            title="annotation",
+            leases=registry,
+        ),
     )
 
     with pytest.raises(TimeoutError):
