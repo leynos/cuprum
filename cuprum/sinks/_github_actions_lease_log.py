@@ -48,8 +48,7 @@ def transition(operation: str, entry: _LeaseView) -> None:
     _emit_record(
         _LOGGER,
         logging.DEBUG,
-        "github actions lease %s",
-        operation,
+        f"github actions lease {operation}",
         extra={
             "event": "cuprum.github_actions_lease_transition",
             "operation": operation,
@@ -85,8 +84,7 @@ def failed(
     _emit_record(
         _LOGGER,
         logging.WARNING,
-        "github actions lease %s failed",
-        operation,
+        f"github actions lease {operation} failed",
         extra={
             "event": "cuprum.github_actions_lease_failed",
             "operation": operation,

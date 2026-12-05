@@ -21,10 +21,10 @@ if typ.TYPE_CHECKING:
 def _emit_record(
     logger: logging.Logger,
     level: int,
-    msg: str,
-    *args: object,
+    message: str,
+    *,
     extra: dict[str, object],
 ) -> None:
     """Emit one record without letting a handler change the outcome."""
     with contextlib.suppress(Exception, asyncio.CancelledError):
-        logger.log(level, msg, *args, extra=extra)
+        logger.log(level, message, extra=extra)
