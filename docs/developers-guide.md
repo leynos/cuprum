@@ -8663,8 +8663,8 @@ The root `Makefile` exposes the following lint-related variables:
 
 Table: Lint-related Makefile variables and their defaults.
 
-| Variable                | Default                                                                     | Purpose                                                                                                                     |
-| ----------------------- | --------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| Variable | Default | Purpose |
+| -------- | ------- | ------- |
 | `VENV_TOOLS`            | `pytest ruff`                                                               | Tools checked in the project virtualenv; Ruff uses its pinned command.                                                      |
 | `RUFF_VERSION`          | `0.16.4`                                                                    | Ruff release supplied to `uv tool run --from`.                                                                              |
 | `RUFF_ENV`              | `RAYON_NUM_THREADS=1`                                                       | Keeps Ruff parallelism deterministic for the lint and format gates.                                                         |
@@ -8695,14 +8695,14 @@ Table: Lint-related Makefile variables and their defaults.
 | `SKYLOS`                | Derived command                                                             | `df12-skylos` under Python 3.14; the package's `skylos` extra carries the one Skylos pin.                                   |
 | `DUPLICATION`           | Derived command                                                             | `df12-duplication`; `[tool.nose] version` is the only detector pin.                                                         |
 | `LOCAL_TOOL_ENV`        | POSIX: derived `PATH`; Windows: empty                                       | On POSIX, adds local binary directories before invoking tools; on `Windows_NT`, preserves the PATH `setup-uv` configured.   |
-| `UV_ENV`                | `UV_CACHE_DIR=.uv-cache UV_TOOL_DIR=.uv-tools`                              | Keeps `uv` cache and tool installs local to the worktree.                                                                   |
-| `UV_RUN_ENV`            | `$(LOCAL_TOOL_ENV) $(UV_ENV)`                                               | Shared environment prefix for locked `uv run` commands and the pinned `uv tool run` commands used by `$(RUFF)` and `$(TY)`. |
-| `UV`                    | `uv`                                                                        | Executable the environment guard wraps; remains overridable for diagnosis.                                                  |
-| `UV_GUARD_PYTHON`       | POSIX: `python3`; Windows: `python`                                         | Host interpreter that runs the guard before the project environment is acquired.                                            |
-| `UV_GUARD_SCRIPT`       | `$(CURDIR)/scripts/environment_lock.py`                                     | Launcher path used by every guarded operation.                                                                              |
-| `UV_GUARD_TIMEOUT`      | `3600`                                                                      | Seconds a contender waits for the lock before exiting with status 75.                                                       |
-| `UV_GUARD`              | Derived                                                                     | Launcher prefix carrying the worktree and bounded wait.                                                                     |
-| `GUARDED_UV`            | `$(UV_GUARD) $(UV)`                                                         | The guarded uv command every Make recipe uses.                                                                              |
+| `UV_ENV`                | `UV_CACHE_DIR=.uv-cache UV_TOOL_DIR=.uv-tools`                              | Keeps `uv` cache and tool installs local to the worktree.                                                                                                 |
+| `UV_RUN_ENV`            | `$(LOCAL_TOOL_ENV) $(UV_ENV)`                                               | Shared environment prefix for locked `uv run` commands and the pinned `uv tool run` commands used by `$(RUFF)` and `$(TY)`.                               |
+| `UV`                    | `uv`                                                                        | Executable the environment guard wraps; remains overridable for diagnosis.                                                                                |
+| `UV_GUARD_PYTHON`       | Resolved absolute `python3` (POSIX) or `python` (Windows)                   | Host interpreter that runs the guard before the project environment is acquired. It is resolved at parse time so a restricted recipe PATH cannot hide it. |
+| `UV_GUARD_SCRIPT`       | `$(CURDIR)/scripts/environment_lock.py`                                     | Launcher path used by every guarded operation.                                                                                                            |
+| `UV_GUARD_TIMEOUT`      | `3600`                                                                      | Seconds a contender waits for the lock before exiting with status 75.                                                                                     |
+| `UV_GUARD`              | Derived                                                                     | Launcher prefix carrying the worktree and bounded wait.                                                                                                   |
+| `GUARDED_UV`            | `$(UV_GUARD) $(UV)`                                                         | The guarded uv command every Make recipe uses.                                                                                                            |
 
 <!-- markdownlint-enable MD013 -->
 

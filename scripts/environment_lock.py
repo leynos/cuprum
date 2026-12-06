@@ -126,16 +126,16 @@ def _supervise(command: cabc.Sequence[str], environ: cabc.Mapping[str, str]) -> 
 
 def _spawn_and_wait(argv: cabc.Sequence[str], environ: cabc.Mapping[str, str]) -> int:
     """Run a child on platforms where the lock cannot cross ``exec``."""
-    process = subprocess.Popen(  # ruff: ignore[subprocess-without-shell-equals-true] - fixed argv.
+    with subprocess.Popen(  # ruff: ignore[subprocess-without-shell-equals-true] - fixed argv.
         list(argv),
         env=dict(environ),
-    )
-    try:
-        return process.wait()
-    except KeyboardInterrupt:
-        process.terminate()
-        process.wait()
-        return 130
+    ) as process:
+        try:
+            return process.wait()
+        except KeyboardInterrupt:
+            process.terminate()
+            process.wait()
+            return 130
 
 
 def _split_command(argv: cabc.Sequence[str]) -> tuple[list[str], list[str]]:

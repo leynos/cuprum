@@ -312,6 +312,10 @@ the worktree `.venv`. "Unguarded helper" is a documented limitation.
   section, the repository-layout entry, and the documentation index entry.
   `make markdownlint` (including the spelling gate) passes.
 - [ ] Run the full sequential gates (`make lint`, `make test`).
+- [x] (2026-12-06T02:30:00Z) Applied the first full-gate corrections: the
+  Windows spawn path is a context manager, and the guard interpreter is
+  resolved absolutely at Make parse time. The focused nextest route and
+  launcher Pylint checks pass.
 - [ ] Run overlapping `make lint` and `make test-python` on CPython 3.13 and
   record the evidence.
 - [ ] Run the maturin and generated-worker probes and the affected contracts.
@@ -344,6 +348,17 @@ the worktree `.venv`. "Unguarded helper" is a documented limitation.
 - (2026-12-06T00:30:25Z) Ruff's `hardcoded-password-string` heuristic flags a
   local variable named `token` and a constant named `GUARD_TOKEN`, even though
   both hold ordinary text; both were renamed rather than suppressed.
+- (2026-12-06T02:30:00Z) The first full lint run found Pylint R1732 in the
+  Windows spawn path; the child is now opened as a context manager.
+- (2026-12-06T02:30:00Z) The first full test run found that the nextest
+  fallback contract deliberately restricts the recipe PATH. Resolving
+  `UV_GUARD_PYTHON` at Make parse time with `command -v` keeps the guard
+  invocable when `python3` is absent from that restricted PATH; the focused
+  route test now passes.
+- (2026-12-06T02:30:00Z) The first full gate run under a heavily loaded host
+  stopped at the Rust debug-worker build while it was queued for compiler
+  admission. The interrupted run is not counted as evidence; the gates are
+  rerun from the corrected commit.
 
 ## Decision log
 

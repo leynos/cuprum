@@ -288,10 +288,13 @@ UV ?= uv
 # gates cannot replace .venv while another gate is using it. The lock is
 # reentrant for descendants, which is what lets a nested Make invocation driven
 # by a test run without deadlocking.
+# Resolve the host interpreter at parse time. A recipe may deliberately run
+# with a restricted PATH (the nextest fallback contract does), and the guard
+# must still start without depending on that recipe's PATH.
 ifeq ($(OS),Windows_NT)
-UV_GUARD_PYTHON ?= python
+UV_GUARD_PYTHON ?= $(shell command -v python 2>/dev/null || command -v python3 2>/dev/null || printf '%s' python)
 else
-UV_GUARD_PYTHON ?= python3
+UV_GUARD_PYTHON ?= $(shell command -v python3 2>/dev/null || command -v python 2>/dev/null || printf '%s' python3)
 endif
 UV_GUARD_SCRIPT ?= $(CURDIR)/scripts/environment_lock.py
 UV_GUARD_TIMEOUT ?= 3600
