@@ -163,25 +163,30 @@ _BOOTSTRAP_MODULES = {
     "policy": GUARD_POLICY,
 }
 
-_SIBLING_IMPORTS = frozenset({"environment_lock_backend", "environment_lock_policy"})
+_SIBLING_IMPORTS = frozenset({
+    "scripts",
+    "scripts.environment_lock_backend",
+    "scripts.environment_lock_policy",
+})
 
 
 def _import_facts(tree: ast.Module) -> tuple[set[str], set[str]]:
-    """Return the module roots and the names imported from ``scripts``."""
+    """Return the module roots and the ``scripts`` module paths imported."""
     roots: set[str] = set()
     siblings: set[str] = set()
     for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            roots.update(alias.name.split(".", 1)[0] for alias in node.names)
-        elif isinstance(node, ast.ImportFrom):
-            if node.level:
-                message = "bootstrap modules must not use relative imports"
-                raise AssertionError(message)
-            if node.module:
-                root = node.module.split(".", 1)[0]
-                roots.add(root)
-                if root == "scripts":
-                    siblings.update(alias.name for alias in node.names)
+        match node:
+            case ast.Import():
+                roots.update(alias.name.split(".", 1)[0] for alias in node.names)
+            case ast.ImportFrom():
+                if node.level:
+                    message = "bootstrap modules must not use relative imports"
+                    raise AssertionError(message)
+                if node.module:
+                    root = node.module.split(".", 1)[0]
+                    roots.add(root)
+                    if root == "scripts":
+                        siblings.add(node.module)
     return roots, siblings
 
 

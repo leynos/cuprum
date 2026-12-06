@@ -58,9 +58,18 @@ if str(_REPOSITORY_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPOSITORY_ROOT))
 
 # The imports follow the bootstrap path insertion by design.
-from scripts import (  # ruff: ignore[module-import-not-at-top-of-file] - bootstrap path.
-    environment_lock_backend,
-    environment_lock_policy,
+from scripts.environment_lock_backend import (  # ruff: ignore[module-import-not-at-top-of-file] - bootstrap path.
+    LockTimeoutError,
+    WaitHooks,
+    acquire_lock,
+    open_lock_file,
+)
+from scripts.environment_lock_policy import (  # ruff: ignore[module-import-not-at-top-of-file] - bootstrap path.
+    ConfigurationError,
+    LockRequest,
+    canonical_worktree,
+    lock_path_for,
+    require_shared_environment,
 )
 
 __all__ = (
@@ -80,16 +89,8 @@ __all__ = (
     "run",
 )
 
-# Re-exported so a caller and the deterministic tests reach one launcher module
-# rather than tracking which bootstrap half owns each name.
-ConfigurationError = environment_lock_policy.ConfigurationError
-LockRequest = environment_lock_policy.LockRequest
-LockTimeoutError = environment_lock_backend.LockTimeoutError
-WaitHooks = environment_lock_backend.WaitHooks
-acquire_lock = environment_lock_backend.acquire_lock
-canonical_worktree = environment_lock_policy.canonical_worktree
-lock_path_for = environment_lock_policy.lock_path_for
-require_shared_environment = environment_lock_policy.require_shared_environment
+# The names above are imported rather than assigned so the bootstrap modules
+# remain the single definition and the DF12 re-export contract is satisfied.
 
 #: Names the worktree environment lock in the guarded child environment.
 MARKER_ENV = "CUPRUM_ENVIRONMENT_LOCK_HELD"
@@ -192,7 +193,7 @@ def _run_guarded(
     timeout: float,
 ) -> int:
     """Acquire the worktree lock and run the command beneath it."""
-    fd = environment_lock_backend.open_lock_file(request.lock_path)
+    fd = open_lock_file(request.lock_path)
     try:
         acquire_lock(fd, lock_path=request.lock_path, timeout=timeout)
     except LockTimeoutError:

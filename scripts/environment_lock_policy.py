@@ -49,7 +49,7 @@ class ConfigurationError(RuntimeError):
     """The guarded command would escape the locked project environment."""
 
 
-@dc.dataclass(frozen=True)
+@dc.dataclass(frozen=True, slots=True)
 class LockRequest:
     """The canonical worktree and the lock that protects its environment.
 

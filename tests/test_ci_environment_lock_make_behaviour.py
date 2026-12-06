@@ -87,7 +87,9 @@ def test_make_writer_blocks_a_clean_until_release(tmp_path: pth.Path) -> None:
             ["clean"],
             options=MakeOptions(fake_uv=fake, env=environment),
         )
-        assert contender.stderr is not None
+        assert contender.stderr is not None, (
+            "the contender must expose its contention diagnostic"
+        )
         read_until(contender.stderr.fileno(), "waiting up to")
         assert sentinel.exists(), (
             "the contender's clean must not remove .venv while build owns it"
@@ -123,7 +125,9 @@ def test_make_writer_blocks_a_consumer_until_release(tmp_path: pth.Path) -> None
             ["clean"],
             options=MakeOptions(fake_uv=fake, env=environment),
         )
-        assert contender.stderr is not None
+        assert contender.stderr is not None, (
+            "the contender must expose its contention diagnostic"
+        )
         read_until(contender.stderr.fileno(), "waiting up to")
         assert sentinel.exists(), "the consumer must keep the environment intact"
 

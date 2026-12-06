@@ -183,7 +183,7 @@ raise SystemExit(status)
 '''
 
 
-@dc.dataclass
+@dc.dataclass(slots=True)
 class FakeUv:
     """A fake ``uv`` program and the files it uses to coordinate a fixture."""
 

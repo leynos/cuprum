@@ -35,7 +35,7 @@ posix_only = pytest.mark.skipif(
 )
 
 
-@dc.dataclass
+@dc.dataclass(slots=True)
 class _WaitState:
     """Clock, attempts, and reports for one injected acquisition."""
 
@@ -228,7 +228,9 @@ def test_a_contender_waits_and_does_not_start_its_consumer(
             ["sh", "-c", f"printf ran > {marker}"],
             options=GuardOptions(timeout=20),
         )
-        assert contender.stderr is not None
+        assert contender.stderr is not None, (
+            "the contender must expose its contention diagnostic"
+        )
         read_until(contender.stderr.fileno(), "waiting up to")
         assert not marker.exists(), (
             "the contender's command must not run while the holder is active"

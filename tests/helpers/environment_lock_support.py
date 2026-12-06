@@ -47,7 +47,7 @@ __all__ = (
 )
 
 
-@dc.dataclass(frozen=True)
+@dc.dataclass(frozen=True, slots=True)
 class GuardOptions:
     """Environment and launcher options for one guarded fixture invocation.
 
@@ -72,7 +72,7 @@ class GuardOptions:
     start_new_session: bool = False
 
 
-@dc.dataclass(frozen=True)
+@dc.dataclass(frozen=True, slots=True)
 class MakeOptions:
     """The fake uv and environment one direct Make invocation uses.
 

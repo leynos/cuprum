@@ -82,7 +82,7 @@ def _try_lock(fd: int) -> bool:
     return _try_lock_posix(fd)
 
 
-@dc.dataclass(frozen=True)
+@dc.dataclass(frozen=True, slots=True)
 class WaitHooks:
     """The clock, sleep, and diagnostics an acquisition uses.
 
