@@ -110,8 +110,12 @@ def test_execution_step_runs_the_driver_and_driver_executes_loom() -> None:
         if step.get("name") == "Run full Loom models" and isinstance(step["run"], str)
     ]
     assert len(execution) == 1, "the workflow must retain one full Loom step"
-    assert script_runs_command(
-        execution[0], "uv run scripts/run_loom.py --mode full --summary loom-summary.md"
+    assert "environment_lock.py" in execution[0], (
+        "the scheduled lane must take the worktree environment lock"
+    )
+    assert (
+        "uv run scripts/run_loom.py --mode full --summary loom-summary.md"
+        in execution[0]
     ), "the scheduled lane must execute the full driver, not compile only"
     driver = DRIVER_PATH.read_text(encoding="utf-8")
     required_fragments = (
@@ -132,8 +136,8 @@ def test_make_loom_runs_the_full_driver() -> None:
     assert "loom: build ## Run the full bounded Loom model suite" in makefile, (
         "make loom must remain a documented full-model target"
     )
-    assert "uv run scripts/run_loom.py --mode full" in makefile, (
-        "make loom must execute the full driver"
+    assert "$(GUARDED_UV) run scripts/run_loom.py --mode full" in makefile, (
+        "make loom must execute the full driver through the environment guard"
     )
 
 
@@ -171,7 +175,10 @@ def test_smoke_job_uses_the_same_loom_shape_and_driver() -> None:
     assert run_step is not None, "the smoke job must execute Loom models"
     smoke_command = run_step["run"]
     assert isinstance(smoke_command, str), "the smoke run step must be a script"
-    assert script_runs_command(
-        smoke_command,
-        "uv run scripts/run_loom.py --mode smoke --summary loom-summary.md",
+    assert "environment_lock.py" in smoke_command, (
+        "smoke must take the worktree environment lock"
+    )
+    assert (
+        "uv run scripts/run_loom.py --mode smoke --summary loom-summary.md"
+        in smoke_command
     ), "smoke must execute the bounded Loom driver"

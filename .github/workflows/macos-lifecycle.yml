@@ -117,11 +117,17 @@ jobs:
           enable-cache: false
 
       - name: Install the locked development environment
-        run: uv sync --locked --group dev
+        run: >-
+          python3 scripts/environment_lock.py
+          --worktree "${GITHUB_WORKSPACE}" --
+          uv sync --locked --group dev
 
       - name: Run the guarded macOS lifecycle subset
         id: lifecycle
-        run: uv run python -m tests.helpers.macos_lifecycle
+        run: >-
+          python3 scripts/environment_lock.py
+          --worktree "${GITHUB_WORKSPACE}" --
+          uv run python -m tests.helpers.macos_lifecycle
 
       - name: Record the lifecycle result
         if: always()

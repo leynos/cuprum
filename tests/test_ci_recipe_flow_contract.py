@@ -379,9 +379,7 @@ def test_clean_removes_retained_boundary_run_roots() -> None:
     its step completes.
     """
     commands = command_segments(recipe_tokens(recipe_of("clean")))
-    removals = tuple(
-        words for _start, words in commands if command_program(words) == "rm"
-    )
+    removals = tuple(words for _start, words in commands if "rm" in words)
 
     for runs in (".cache/boundary-contract/runs", ".cache/boundary-faults/runs"):
         assert any(runs in word for words in removals for word in words), (

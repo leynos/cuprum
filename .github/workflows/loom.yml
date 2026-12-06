@@ -111,7 +111,10 @@ jobs:
         uses: ./.github/actions/setup-sccache
 
       - name: Run full Loom models
-        run: uv run scripts/run_loom.py --mode full --summary loom-summary.md
+        run: >-
+          python3 scripts/environment_lock.py
+          --worktree "${GITHUB_WORKSPACE}" --
+          uv run scripts/run_loom.py --mode full --summary loom-summary.md
 
       - name: Record Loom model summary
         if: always()

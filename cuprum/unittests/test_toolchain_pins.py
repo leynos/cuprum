@@ -615,4 +615,6 @@ def test_df12_retains_its_separate_package_root_target_scope() -> None:
 def test_ambrleaks_runs_in_an_isolated_cpython_environment() -> None:
     """Snapshot scanning must not recreate the project virtual environment."""
     makefile = (repo_root() / "Makefile").read_text(encoding="utf-8")
-    assert "uv run --isolated --python $(DF12_PYTHON) ambrleaks" in makefile
+    assert (
+        "$(GUARDED_UV) run --isolated --python $(DF12_PYTHON) ambrleaks" in makefile
+    ), "ambrleaks must keep its isolated environment under the worktree guard"

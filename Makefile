@@ -155,7 +155,7 @@ override WHITAKER_CARGO_FLAGS := $(WHITAKER_PACKAGE_FLAGS) \
 # here rather than restating the three-step build sequence inline.
 MATURIN_DEVELOP_FLAGS ?=
 # Modern-stable development calls Maturin directly through the project venv.
-MATURIN ?= $(UV_RUN_ENV) uv run $(UV_RUN_FLAGS) maturin
+MATURIN ?= $(UV_RUN_ENV) $(GUARDED_UV) run $(UV_RUN_FLAGS) maturin
 # Extra flags for the dependency sync performed by the `build` target. The
 # benchmark uses this to omit lint-only tooling from its paid runner.
 UV_SYNC_FLAGS ?=
@@ -282,12 +282,28 @@ empty :=
 space := $(empty) $(empty)
 UV_ENV = UV_CACHE_DIR=.uv-cache UV_TOOL_DIR=.uv-tools
 UV ?= uv
+# Every uv command runs through the worktree environment guard. The guard is a
+# standard-library launcher (see scripts/environment_lock.py) that takes one
+# exclusive lock per worktree before it starts the command, so concurrent Make
+# gates cannot replace .venv while another gate is using it. The lock is
+# reentrant for descendants, which is what lets a nested Make invocation driven
+# by a test run without deadlocking.
+ifeq ($(OS),Windows_NT)
+UV_GUARD_PYTHON ?= python
+else
+UV_GUARD_PYTHON ?= python3
+endif
+UV_GUARD_SCRIPT ?= $(CURDIR)/scripts/environment_lock.py
+UV_GUARD_TIMEOUT ?= 3600
+UV_GUARD = $(UV_GUARD_PYTHON) $(call shell_quote,$(UV_GUARD_SCRIPT)) \
+	--worktree $(call shell_quote,$(CURDIR)) --timeout $(UV_GUARD_TIMEOUT) --
+GUARDED_UV = $(UV_GUARD) $(UV)
 
 # The CV-005 CodeScene contracts live in shared-actions and run from a full
 # commit, so a fix is a pin bump. `.github/cv005.toml` holds this repository's
 # only parameters.
 CV005_CONTRACTS_REF ?= 3754876bc4e94dc65c83af3def37828934f8f65e
-CV005_CONTRACTS = $(UV_ENV) $(UV) tool run --python 3.13 \
+CV005_CONTRACTS = $(UV_ENV) $(GUARDED_UV) tool run --python 3.13 \
 	--from 'git+https://github.com/leynos/shared-actions@$(CV005_CONTRACTS_REF)\#subdirectory=packages/cv005-contracts' \
 	cv005-contracts
 
@@ -307,7 +323,7 @@ RUFF_ENV = RAYON_NUM_THREADS=1
 # failures because rule sets differ between Ruff releases. The pin-parity
 # contract test in cuprum/unittests/test_toolchain_pins.py enforces this.
 RUFF_VERSION ?= 0.16.4
-RUFF = $(RUFF_ENV) $(UV_RUN_ENV) uv tool run --from $(call shell_quote,ruff==$(RUFF_VERSION)) ruff
+RUFF = $(RUFF_ENV) $(UV_RUN_ENV) $(GUARDED_UV) tool run --from $(call shell_quote,ruff==$(RUFF_VERSION)) ruff
 # Pin ty so `make` and CI invoke the same typechecker release. ty is pre-1.0
 # and diagnostics shift between releases, so an unpinned install breaks the
 # typecheck gate without any code change. Bump deliberately and fix new
@@ -315,8 +331,8 @@ RUFF = $(RUFF_ENV) $(UV_RUN_ENV) uv tool run --from $(call shell_quote,ruff==$(R
 # in pyproject.toml and the TY_VERSION env in .github/workflows/ci.yml by the
 # same contract test as the Ruff pin.
 TY_VERSION ?= 0.0.74
-TY = $(UV_RUN_ENV) uv tool run --from $(call shell_quote,ty==$(TY_VERSION)) ty
-PYTEST = $(UV_RUN_ENV) uv run pytest
+TY = $(UV_RUN_ENV) $(GUARDED_UV) tool run --from $(call shell_quote,ty==$(TY_VERSION)) ty
+PYTEST = $(UV_RUN_ENV) $(GUARDED_UV) run pytest
 # Pin the colour environment for every pytest session `make test` runs. CPython
 # 3.14 and later colour `argparse` help whenever the environment asks for it, so
 # a test that compares captured help text with plain prose fails on the escape
@@ -344,7 +360,7 @@ PYTEST_COLOUR_COMMAND = $(if $(strip $(PYTEST_COLOUR_ENV)),$(PYTEST_COLOUR_ENV),
 # The [tool.interrogate] section in pyproject.toml excludes overload signatures,
 # whose shared implementation carries the required docstring.
 INTERROGATE_TARGETS ?= benchmarks conftest.py cuprum scripts tests
-INTERROGATE = $(UV_RUN_ENV) uv run interrogate --fail-under 100 $(INTERROGATE_TARGETS)
+INTERROGATE = $(UV_RUN_ENV) $(GUARDED_UV) run interrogate --fail-under 100 $(INTERROGATE_TARGETS)
 # PyPy 8.0.0's Python 3.12 build is beta quality. uv's catalogue does not yet
 # expose it, so obtain the official Linux x86_64 binary and verify its checksum
 # before using its explicit executable path. The lint pass itself validates the
@@ -383,11 +399,11 @@ PYLINT_CACHE ?= .cache/pylint/pypy312
 DF12_PYLINT_CACHE ?= .cache/pylint/cpython314
 PYLINT_ENV = PYLINTHOME=$(PYLINT_CACHE)
 DF12_PYLINT_ENV = PYLINTHOME=$(DF12_PYLINT_CACHE)
-PYLINT = $(PYLINT_ENV) $(UV_RUN_ENV) uv tool run --python $(PYLINT_PYTHON) \
+PYLINT = $(PYLINT_ENV) $(UV_RUN_ENV) $(GUARDED_UV) tool run --python $(PYLINT_PYTHON) \
   --from 'pylint==$(PYLINT_VERSION)' --with 'astroid==$(ASTROID_VERSION)' \
   python -m pylint --jobs=0
 TYPOS_CONFIG_BUILDER_VERSION ?= v0.1.3
-TYPOS_CONFIG_BUILDER = $(UV_RUN_ENV) uv tool run --python 3.14 --from \
+TYPOS_CONFIG_BUILDER = $(UV_RUN_ENV) $(GUARDED_UV) tool run --python 3.14 --from \
   "git+https://github.com/leynos/typos-config-builder.git@$(TYPOS_CONFIG_BUILDER_VERSION)" \
   typos-config-builder
 # Pin the commit that fixes duplicated messages under `--jobs` (no release tag
@@ -397,7 +413,7 @@ DF12_PYTHON_LINTS_REF ?= 390ab091270cc3f70ac013deee8ed16f5180d802
 DF12_PYTHON_LINTS = git+https://github.com/leynos/df12-python-lints.git@$(DF12_PYTHON_LINTS_REF)
 DF12_PYTHON ?= 3.14
 DF12_PYLINT_MESSAGES = R9101,C9102,R9103,R9104,C9105,C9106,C9107,R9108,R9109,R9110,R9111,C9112,R9112
-DF12_PYLINT = $(DF12_PYLINT_ENV) $(UV_RUN_ENV) uv tool run \
+DF12_PYLINT = $(DF12_PYLINT_ENV) $(UV_RUN_ENV) $(GUARDED_UV) tool run \
   --python $(DF12_PYTHON) --from 'pylint==$(PYLINT_VERSION)' \
   --with 'astroid==$(ASTROID_VERSION)' --with '$(DF12_PYTHON_LINTS)' \
   python -m pylint --jobs=0 \
@@ -405,7 +421,7 @@ DF12_PYLINT = $(DF12_PYLINT_ENV) $(UV_RUN_ENV) uv tool run \
   --enable=syntax-error,$(DF12_PYLINT_MESSAGES)
 # Snapshot leak scanning is a CPython 3.14 tool pass. Keep it out of the
 # project virtual environment so linting never changes the application venv.
-AMBRLEAKS = $(UV_RUN_ENV) uv run --isolated --python $(DF12_PYTHON) ambrleaks
+AMBRLEAKS = $(UV_RUN_ENV) $(GUARDED_UV) run --isolated --python $(DF12_PYTHON) ambrleaks
 # The gates are the installed df12-skylos and df12-duplication commands. The
 # package pin is separate from the DF12 Pylint tag above, so adopting the gates
 # does not move the Pylint plugin. The `skylos` extra carries the one Skylos
@@ -413,9 +429,9 @@ AMBRLEAKS = $(UV_RUN_ENV) uv run --isolated --python $(DF12_PYTHON) ambrleaks
 # runs Python 3.14. `[tool.nose] version` is the only detector pin.
 DF12_GATES_SHA = 56ad71721c3f1f2164ec84b69150582488f1a927
 DF12_GATES = git+https://github.com/leynos/df12-python-lints.git@$(DF12_GATES_SHA)
-SKYLOS = $(UV_RUN_ENV) uv tool run --python 3.14 --from \
+SKYLOS = $(UV_RUN_ENV) $(GUARDED_UV) tool run --python 3.14 --from \
   'df12-python-lints[skylos] @ $(DF12_GATES)' df12-skylos
-DUPLICATION = $(UV_RUN_ENV) uv tool run --from \
+DUPLICATION = $(UV_RUN_ENV) $(GUARDED_UV) tool run --from \
   'df12-python-lints[duplication] @ $(DF12_GATES)' df12-duplication
 # `git ls-files` covers tracked files and nonignored untracked files without
 # traversing ignored paths. The shell filter keeps only regular non-symlink
@@ -464,16 +480,16 @@ test-workflow-contracts: ## Check the CV-005 CodeScene workflow contracts
 all: build check-fmt lint typecheck test test-workflow-contracts
 
 .venv: pyproject.toml
-	$(UV_RUN_ENV) uv venv --clear
+	$(UV_RUN_ENV) $(GUARDED_UV) venv --clear
 
 build: uv .venv ## Build virtual-env and install deps
-	$(UV_RUN_ENV) uv sync --group dev $(UV_SYNC_FLAGS)
+	$(UV_RUN_ENV) $(GUARDED_UV) sync --group dev $(UV_SYNC_FLAGS)
 
 # Why this exists and why `ensurepip` comes first: see "Building the
 # extension for tests" in docs/developers-guide.md.
 develop: build $(DEVELOP_DEV_FAST_PREREQUISITE) ## Build the native extension into the dev virtual-env
-	$(UV_RUN_ENV) uv run $(UV_RUN_FLAGS) python -m ensurepip --upgrade
-	$(DEVELOP_DEV_FAST_ENV) $(UV_RUN_ENV) uv run $(UV_RUN_FLAGS) maturin develop $(MATURIN_DEVELOP_FLAGS) --manifest-path $(RUST_DIR)/cuprum-rust/Cargo.toml
+	$(UV_RUN_ENV) $(GUARDED_UV) run $(UV_RUN_FLAGS) python -m ensurepip --upgrade
+	$(DEVELOP_DEV_FAST_ENV) $(UV_RUN_ENV) $(GUARDED_UV) run $(UV_RUN_FLAGS) maturin develop $(MATURIN_DEVELOP_FLAGS) --manifest-path $(RUST_DIR)/cuprum-rust/Cargo.toml
 
 build-release: ## Build artefacts (sdist & wheel)
 	python -m build --sdist --wheel
@@ -485,7 +501,7 @@ build-release: ## Build artefacts (sdist & wheel)
 # be active, and the workflow archives the whole runs directory after its step
 # completes.
 clean: ## Remove build artefacts
-	rm -rf build dist *.egg-info \
+	$(UV_GUARD) rm -rf build dist *.egg-info \
 	  .mypy_cache .pytest_cache .coverage coverage.* \
 	  lcov.info htmlcov .venv \
 	  .cache/boundary-contract/runs .cache/boundary-faults/runs
@@ -501,7 +517,7 @@ define ensure_tool
 endef
 
 define ensure_tool_venv
-	@$(LOCAL_TOOL_ENV) $(UV_ENV) uv run which $(1) >/dev/null 2>&1 || { \
+	@$(LOCAL_TOOL_ENV) $(UV_ENV) $(GUARDED_UV) run which $(1) >/dev/null 2>&1 || { \
 	  printf "Error: '%s' is required in the virtualenv, but is not installed\n" "$(1)" >&2; \
 	  exit 1; \
 	}
@@ -548,15 +564,15 @@ check-fmt: ruff ## Verify formatting
 # dependency update cannot leave one behind. uv.lock stays uv-owned: `check`
 # reports the `uv lock` it needs rather than rewriting the lockfile.
 check-tool-pins: ## Verify derived tool pins match pyproject.toml
-	$(UV_ENV) uv run --no-project --python 3.13 --with cyclopts \
+	$(UV_ENV) $(GUARDED_UV) run --no-project --python 3.13 --with cyclopts \
 		python -m scripts.sync_tool_pins check
 
 sync-tool-pins: ## Rewrite derived tool pin literals from pyproject.toml
-	$(UV_ENV) uv run --no-project --python 3.13 --with cyclopts \
+	$(UV_ENV) $(GUARDED_UV) run --no-project --python 3.13 --with cyclopts \
 		python -m scripts.sync_tool_pins sync
 
 test-markdown-format: ## Validate the Markdown formatting Makefile contract
-	@PYTHONPATH=scripts $(UV_RUN_ENV) uv run --no-project --python 3.13 \
+	@PYTHONPATH=scripts $(UV_RUN_ENV) $(GUARDED_UV) run --no-project --python 3.13 \
 		--with pytest==9.0.2 --with hypothesis==6.151.9 --with syrupy==6.0.0 \
 		python -m pytest scripts/tests/test_markdown_format_makefile.py -c /dev/null \
 		--rootdir=. -p no:cacheprovider
@@ -567,18 +583,18 @@ $(PYPY312_PYTHON):
 	PYPY312_URL="$(PYPY312_URL)" PYPY312_SHA256="$(PYPY312_SHA256)" \
 		PYPY312_ARCHIVE_PATH="$(PYPY312_ARCHIVE_PATH)" PYPY312_ROOT="$(PYPY312_ROOT)" \
 		PYPY312_PYTHON="$(PYPY312_PYTHON)" $(UV_RUN_ENV) \
-		uv run --no-project --python 3.13 -m scripts.install_pypy312
+		$(GUARDED_UV) run --no-project --python 3.13 -m scripts.install_pypy312
 
 pypy312: $(PYPY312_PYTHON) ## Install the checksum-verified PyPy 8.0.0 Python 3.12 linter
 
 verify-classic-pylint: ## Verify the exact PyPy and Pylint environment before linting
 	@if test "$(PYLINT_PYTHON)" = "$(PYPY312_PYTHON)"; then $(MAKE) --no-print-directory pypy312; fi
-	$(PYLINT_ENV) $(UV_RUN_ENV) uv tool run --python $(PYLINT_PYTHON) \
+	$(PYLINT_ENV) $(UV_RUN_ENV) $(GUARDED_UV) tool run --python $(PYLINT_PYTHON) \
 		--from 'pylint==$(PYLINT_VERSION)' --with 'astroid==$(ASTROID_VERSION)' \
 		python -c 'import astroid, pylint, sys; expected = ("pypy", (3, 12), (8, 0, 0)); actual = (sys.implementation.name, sys.version_info[:2], sys.pypy_version_info[:3]); assert actual == expected, f"classic pylint requires {expected}, got {actual}"; print(f"classic pylint: {sys.version}; pylint {pylint.__version__}; astroid {astroid.__version__}")'
 
 verify-df12-pylint: ## Verify the CPython 3.14 DF12 environment before linting
-	$(DF12_PYLINT_ENV) $(UV_RUN_ENV) uv tool run --python $(DF12_PYTHON) \
+	$(DF12_PYLINT_ENV) $(UV_RUN_ENV) $(GUARDED_UV) tool run --python $(DF12_PYTHON) \
 		--from 'pylint==$(PYLINT_VERSION)' --with 'astroid==$(ASTROID_VERSION)' \
 		--with '$(DF12_PYTHON_LINTS)' python -c 'import astroid, pylint, sys; expected = ("cpython", (3, 14)); actual = (sys.implementation.name, sys.version_info[:2]); assert actual == expected, f"DF12 pylint requires {expected}, got {actual}"; print(f"DF12 pylint: {sys.version}; pylint {pylint.__version__}; astroid {astroid.__version__}")'
 
@@ -661,7 +677,7 @@ lint-windows: ## Lint the Rust extension's Windows cfg branches (cross-target)
 	  $(CARGO) clippy --target $(WINDOWS_TARGET) $(CLIPPY_FLAGS)
 
 typecheck: build ## Run typechecking
-	$(UV_RUN_ENV) uv sync --group dev
+	$(UV_RUN_ENV) $(GUARDED_UV) sync --group dev
 	$(TY) --version
 	$(TY) check --python .venv
 
@@ -717,7 +733,7 @@ PYTEST_PARALLEL_WORKERS ?= 2
 test-python-layout: test-selection build uv $(VENV_TOOLS) makeutil ## Run the Python suite in $(PYTEST_LAYOUT)
 	CUPRUM_PYTEST_LAYOUT_BASELINE="$(PYTEST_LAYOUT_BASELINE)" \
 	 CUPRUM_PYTEST_LAYOUT_GROUPS="$(PYTEST_LAYOUT_GROUPS)" \
-	 RUSTFLAGS="$(PYTEST_RUSTFLAGS)" $(UV_RUN_ENV) uv run python $(PYTEST_LAYOUT_RUNNER) run \
+	 RUSTFLAGS="$(PYTEST_RUSTFLAGS)" $(UV_RUN_ENV) $(GUARDED_UV) run python $(PYTEST_LAYOUT_RUNNER) run \
 	  --layout $(call shell_quote,$(PYTEST_LAYOUT)) \
 	  --workers $(PYTEST_WORKERS) \
 	  $(if $(strip $(PYTEST_PARALLEL_TARGETS)),--parallel $(call shell_quote,$(PYTEST_PARALLEL_TARGETS)))
@@ -766,14 +782,14 @@ test-rust: $(RUST_DEBUG_PREREQUISITE) ## Run the Rust suite
 	trap cleanup EXIT; \
 	trap 'handle_signal 130' INT; \
 	trap 'handle_signal 143' TERM; \
-	$(UV_RUN_ENV) $(UV) run --frozen python -m scripts.prepare_cargo_state "$$run_root" > "$$run_root/preparation.json"; \
+	$(UV_RUN_ENV) $(GUARDED_UV) run --frozen python -m scripts.prepare_cargo_state "$$run_root" > "$$run_root/preparation.json"; \
 	export CARGO_HOME="$$run_root/cargo-home"; \
 	target_route="$(if $(DEV_FAST_HOST_IS_LINUX),dev-fast-$(DEV_FAST_TOOLCHAIN),stable-$(MSRV_TOOLCHAIN))"; \
-	target_key=$$($(UV_RUN_ENV) $(UV) run --frozen python -c 'import hashlib, sys; print(hashlib.sha256("\0".join(sys.argv[1:]).encode()).hexdigest()[:16])' "$$target_route" "$(DEV_FAST_RUST_CONFIG)" "$(DEV_FAST_TEST_RUSTFLAGS)" "$(DOCTEST_RUSTDOC_FLAGS)"); \
+	target_key=$$($(UV_RUN_ENV) $(GUARDED_UV) run --frozen python -c 'import hashlib, sys; print(hashlib.sha256("\0".join(sys.argv[1:]).encode()).hexdigest()[:16])' "$$target_route" "$(DEV_FAST_RUST_CONFIG)" "$(DEV_FAST_TEST_RUSTFLAGS)" "$(DOCTEST_RUSTDOC_FLAGS)"); \
 	export CARGO_TARGET_DIR="$$target_root/test-rust-$$target_route-$$target_key"; \
 	mkdir -p "$$CARGO_TARGET_DIR"; \
 	export CARGO_NET_OFFLINE=true; \
-	run_started=$$($(UV_RUN_ENV) $(UV) run --frozen python -c 'import time; print(time.monotonic())'); \
+	run_started=$$($(UV_RUN_ENV) $(GUARDED_UV) run --frozen python -c 'import time; print(time.monotonic())'); \
 	suite_status=0; \
 	if $(LOCAL_TOOL_ENV) command -v cargo-nextest >/dev/null 2>&1; then \
 	  if $(LOCAL_TOOL_ENV) cargo-nextest --version | head -1 | $(NEXTEST_VERSION_OK); then \
@@ -789,8 +805,8 @@ test-rust: $(RUST_DEBUG_PREREQUISITE) ## Run the Rust suite
 	if [ "$$suite_status" -eq 0 ]; then \
 	  (cd $(RUST_DIR) && RUSTDOCFLAGS="$(DOCTEST_RUSTDOC_FLAGS)" RUSTFLAGS="$(DEV_FAST_TEST_RUSTFLAGS)" $(RUST_DEBUG_CARGO) test $(DOCTEST_FLAGS) --frozen) || suite_status=$$?; \
 	fi; \
-	$(UV_RUN_ENV) $(UV) run --frozen python -c 'import sys, time; from pathlib import Path; from scripts.cargo_state import record_phase; record_phase(Path(sys.argv[1]), "rust_test_workload", time.monotonic() - float(sys.argv[2]))' "$$run_root/timings.jsonl" "$$run_started" || printf '%s\n' 'warning: failed to record Rust workload timing' >&2; \
-	$(UV_RUN_ENV) $(UV) run --frozen python -c 'import json, sys; rows=[json.loads(line) for line in open(sys.argv[1], encoding="utf-8")]; [print("{}: {:.1f}s".format(row["phase"], row["seconds"])) for row in rows]' "$$run_root/timings.jsonl" || printf '%s\n' 'warning: failed to report Rust workload timing' >&2; \
+	$(UV_RUN_ENV) $(GUARDED_UV) run --frozen python -c 'import sys, time; from pathlib import Path; from scripts.cargo_state import record_phase; record_phase(Path(sys.argv[1]), "rust_test_workload", time.monotonic() - float(sys.argv[2]))' "$$run_root/timings.jsonl" "$$run_started" || printf '%s\n' 'warning: failed to record Rust workload timing' >&2; \
+	$(UV_RUN_ENV) $(GUARDED_UV) run --frozen python -c 'import json, sys; rows=[json.loads(line) for line in open(sys.argv[1], encoding="utf-8")]; [print("{}: {:.1f}s".format(row["phase"], row["seconds"])) for row in rows]' "$$run_root/timings.jsonl" || printf '%s\n' 'warning: failed to report Rust workload timing' >&2; \
 	exit "$$suite_status"
 
 msrv-check: ## Verify every Rust target compiles on the published MSRV
@@ -835,7 +851,7 @@ modern-stable-check: modern-stable-toolchain-check ## Run modern stable check, l
 	$(MAKE) modern-stable-doctest
 
 modern-stable-develop: build uv $(VENV_TOOLS) modern-stable-toolchain-check ## Build the native extension with explicitly selected modern stable Rust
-	$(UV_RUN_ENV) uv run $(UV_RUN_FLAGS) python -m ensurepip --upgrade
+	$(UV_RUN_ENV) $(GUARDED_UV) run $(UV_RUN_FLAGS) python -m ensurepip --upgrade
 	$(MODERN_STABLE_CARGO_ENV) $(MATURIN) develop --verbose --manifest-path $(RUST_DIR)/cuprum-rust/Cargo.toml --locked
 
 modern-stable-extension: ## Rebuild and exercise the native extension on modern stable Rust
@@ -848,7 +864,7 @@ modern-stable: ## Run modern stable Rust validation and native extension tests
 	$(MAKE) modern-stable-extension
 
 modern-stable-warning-controls: build uv $(VENV_TOOLS) ## Exercise cold and warm modern stable warning controls in a temporary worktree
-	$(UV_RUN_ENV) uv run $(UV_RUN_FLAGS) python scripts/modern_stable_warning_controls.py
+	$(UV_RUN_ENV) $(GUARDED_UV) run $(UV_RUN_FLAGS) python scripts/modern_stable_warning_controls.py
 
 test-modern-stable-contract: build uv $(VENV_TOOLS) ## Validate modern stable routing and Cargo warning-policy contracts
 	$(PYTEST) -v \
@@ -868,7 +884,7 @@ dev-test: dev-fast-check ## Test Rust through the accelerated route
 	@$(DEV_FAST_TEST_COMMAND)
 
 loom: build ## Run the full bounded Loom model suite
-	$(UV_RUN_ENV) uv run scripts/run_loom.py --mode full
+	$(UV_RUN_ENV) $(GUARDED_UV) run scripts/run_loom.py --mode full
 
 # Run `make develop` first. Without the extension the guard fails the run with
 # a message naming that command, which is the intended diagnostic.
@@ -904,7 +920,7 @@ test-extension: build uv $(VENV_TOOLS) ## Run the extension-gated tests, requiri
 # stored proptest failure is only written when a case fails.
 PARITY_CARGO =
 test-boundary-parity: ## Check consume parity through the compiled Python extension
-	python_path="$$($(UV_RUN_ENV) uv run --no-sync python -c 'import sys; print(sys.executable)')" || exit $$?; \
+	python_path="$$($(UV_RUN_ENV) $(GUARDED_UV) run --no-sync python -c 'import sys; print(sys.executable)')" || exit $$?; \
 	if [ -z "$$python_path" ]; then printf '%s\n' 'could not resolve the project Python interpreter' >&2; exit 1; fi; \
 	log_file="$$(mktemp)"; \
 	trap 'rm -f "$$log_file"' EXIT; \
@@ -921,13 +937,13 @@ test-dev-fast-contract: build uv $(VENV_TOOLS) ## Validate dev-fast routing and 
 
 benchmark-micro: build uv ## Run pytest-benchmark microbenchmarks
 	mkdir -p dist/benchmarks
-	$(UV_RUN_ENV) CUPRUM_RUN_BENCHMARKS=1 uv run pytest -q \
+	$(UV_RUN_ENV) CUPRUM_RUN_BENCHMARKS=1 $(GUARDED_UV) run pytest -q \
 	  benchmarks/test_stream_microbenchmarks.py \
 	  --benchmark-json=dist/benchmarks/microbenchmarks.json
 
 benchmark-e2e: build uv ## Run hyperfine end-to-end throughput benchmark
 	mkdir -p dist/benchmarks
-	$(UV_RUN_ENV) uv run python benchmarks/pipeline_throughput.py \
+	$(UV_RUN_ENV) $(GUARDED_UV) run python benchmarks/pipeline_throughput.py \
 	  --output dist/benchmarks/pipeline-throughput.json
 
 help: ## Show available targets
@@ -947,7 +963,7 @@ PROVER_TOOLS_REV = $(or $(strip $(file < tools/rust-prover-tools/REF)),$(error \
 PROVER_TOOLS_SOURCE ?= git+https://github.com/leynos/rust-prover-tools@$(PROVER_TOOLS_REV)
 # The CLI invocation on its own, without an environment prefix: a target that
 # must put a cached binary ahead of `~/.local/bin` supplies its own PATH.
-PROVER_TOOLS_RUN = uv tool run --python 3.14 \
+PROVER_TOOLS_RUN = $(GUARDED_UV) tool run --python 3.14 \
 	--from $(or $(strip $(PROVER_TOOLS_SOURCE)),$(error PROVER_TOOLS_SOURCE is empty; \
 	run make from the repository root)) prover-tools
 VERUS_INSTALL_DIR ?= $(HOME)/.local/share/cuprum-verus-0.2026.09.06.8dea4a2
@@ -982,7 +998,7 @@ KANI_EXPECTED_HARNESSES = $(CURDIR)/tools/kani/HARNESSES
 	boundary-download-integration
 
 boundary-verus: ## Verify actual production length/accounting kernels
-	$(UV_RUN_ENV) uv run python scripts/render_boundary_proofs.py
+	$(UV_RUN_ENV) $(GUARDED_UV) run python scripts/render_boundary_proofs.py
 	VERUS_Z3_PATH=$(CURDIR)/.cache/boundary-z3/z3 RUSTUP_TOOLCHAIN=1.98.0 $(VERUS_INSTALL_DIR)/verus/verus rust/target/boundary-verification/progress.rs --crate-type=lib
 
 # `cargo kani` resolves `cargo-kani` on PATH. The install target places the
@@ -1005,7 +1021,7 @@ boundary-kani: ## Check bounded native ownership and existing policy proofs
 	  --package cuprum-native-io \
 	  --package cuprum-streams \
 	  --output "$(KANI_HARNESS_INVENTORY)"
-	$(UV_RUN_ENV) uv run python "scripts/check_kani_inventory.py" \
+	$(UV_RUN_ENV) $(GUARDED_UV) run python "scripts/check_kani_inventory.py" \
 	  --inventory "$(KANI_HARNESS_INVENTORY)" \
 	  --expected "$(KANI_EXPECTED_HARNESSES)"
 	$(PROVER_TOOLS_CACHED_FIRST) kani harnesses run \
@@ -1028,7 +1044,7 @@ boundary-miri: ## Interpret native resource and Miri-compatible stream paths
 
 boundary-test: ## Run isolated native integration and verification-tool contracts
 	cd $(RUST_DIR) && $(CARGO) test --package cuprum-native-io --lib
-	$(UV_RUN_ENV) uv run pytest scripts/tests/test_boundary_*.py
+	$(UV_RUN_ENV) $(GUARDED_UV) run pytest scripts/tests/test_boundary_*.py
 
 # The bounded-download contracts drive the pinned downloader and the PyPy
 # installer's transfer against a controlled loopback HTTPS server. They are
@@ -1041,8 +1057,8 @@ boundary-download-integration: ## Exercise bounded downloads over controlled HTT
 
 .PHONY: boundary-contract
 boundary-contract: ## Confirm actual safe targets reject all forms of unsafe Rust
-	$(UV_RUN_ENV) uv run python scripts/check_boundary_contract.py
+	$(UV_RUN_ENV) $(GUARDED_UV) run python scripts/check_boundary_contract.py
 
 .PHONY: boundary-faults
 boundary-faults: ## Require proof and real-unwind regressions to detect deliberate faults
-	$(UV_RUN_ENV) uv run python -m scripts.check_boundary_faults
+	$(UV_RUN_ENV) $(GUARDED_UV) run python -m scripts.check_boundary_faults

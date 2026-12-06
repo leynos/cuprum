@@ -219,13 +219,14 @@ def test_the_steps_use_the_pinned_tools_and_the_locked_environment() -> None:
 
     scripts = _run_scripts()
     assert any(
-        script_runs_command(script, "uv sync --locked --group dev")
+        "environment_lock.py" in script and "uv sync --locked --group dev" in script
         for script in scripts
-    ), "the leg must install the locked development environment"
+    ), "the leg must install the locked development environment under the guard"
     assert any(
-        script_runs_command(script, "uv run python -m tests.helpers.macos_lifecycle")
+        "environment_lock.py" in script
+        and "uv run python -m tests.helpers.macos_lifecycle" in script
         for script in scripts
-    ), "the leg must execute the guarded manifest"
+    ), "the leg must execute the guarded manifest under the environment guard"
 
 
 def test_the_leg_builds_no_rust_extension_and_runs_no_make_target() -> None:

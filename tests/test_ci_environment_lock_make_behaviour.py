@@ -1,0 +1,176 @@
+"""Prove direct Make invocations acquire the worktree environment lock.
+
+A disposable worktree contains the real Makefile and guard plus a fake ``uv``
+that blocks after announcing its start. ``make build`` therefore holds the lock
+inside a real environment operation, and a second direct Make invocation must
+reach acquisition without running its own consumer. The fixture uses the
+disposable worktree so the checkout's real lock is never part of the test.
+"""
+
+from __future__ import annotations
+
+import os
+import signal
+import typing as typ
+
+import pytest
+
+from tests.helpers.environment_lock_support import (
+    FakeUv,
+    GuardOptions,
+    MakeOptions,
+    base_environment,
+    make_worktree,
+    read_until,
+    run_guard,
+    spawn_guard,
+    start_make,
+    wait_process,
+)
+
+if typ.TYPE_CHECKING:
+    import pathlib as pth
+    import subprocess
+
+posix_only = pytest.mark.skipif(
+    os.name == "nt",
+    reason="the fixture uses POSIX FIFOs, process groups, and a bash-style shell",
+)
+
+
+def _environment(fake: FakeUv, *, block_first: bool, status: int = 0) -> dict[str, str]:
+    """Return a fixture environment carrying the fake uv's coordination."""
+    return base_environment(
+        extra=fake.environment(block_first=block_first, status=status)
+    )
+
+
+def _sentinel_environment(root: pth.Path) -> pth.Path:
+    """Create the project environment the contender must leave untouched."""
+    environment = root / ".venv"
+    environment.mkdir()
+    marker = environment / "keep"
+    marker.write_text("present", encoding="utf-8")
+    # Make compares mtimes; the project file must be newer than the environment
+    # so the .venv recipe is selected without relying on -B.
+    os.utime(root / "pyproject.toml", None)
+    return marker
+
+
+def _require_success(
+    process: subprocess.Popen[bytes],
+    label: str,
+) -> tuple[str, str]:
+    """Wait for a fixture process and require a zero exit status."""
+    status, out, err = wait_process(process)
+    assert status == 0, f"{label} must finish after release: {err}"
+    return out, err
+
+
+@posix_only
+def test_make_writer_blocks_a_clean_until_release(tmp_path: pth.Path) -> None:
+    """A second direct Make invocation waits and leaves .venv untouched."""
+    root = make_worktree(tmp_path)
+    sentinel = _sentinel_environment(root)
+    fake = FakeUv.create(tmp_path)
+    with fake.event, fake.release:
+        environment = _environment(fake, block_first=True)
+        holder = start_make(
+            root,
+            ["build"],
+            options=MakeOptions(fake_uv=fake, env=environment),
+        )
+        fake.event.read_until("started")
+
+        contender = start_make(
+            root,
+            ["clean"],
+            options=MakeOptions(fake_uv=fake, env=environment),
+        )
+        assert contender.stderr is not None
+        read_until(contender.stderr.fileno(), "waiting up to")
+        assert sentinel.exists(), (
+            "the contender's clean must not remove .venv while build owns it"
+        )
+        assert len(fake.invocations()) == 1, (
+            f"the contender must not invoke uv: {fake.invocations()}"
+        )
+
+        fake.release.write("x")
+
+    _require_success(holder, "make build")
+    _require_success(contender, "make clean")
+    assert not (root / ".venv").exists(), "clean must remove .venv once it owns it"
+
+
+@posix_only
+def test_make_writer_blocks_a_consumer_until_release(tmp_path: pth.Path) -> None:
+    """A writer cannot enter while a guarded consumer is active."""
+    root = make_worktree(tmp_path)
+    sentinel = _sentinel_environment(root)
+    fake = FakeUv.create(tmp_path)
+    with fake.event, fake.release:
+        environment = _environment(fake, block_first=True)
+        consumer = spawn_guard(
+            root,
+            [str(fake.executable), "run", "pytest"],
+            options=GuardOptions(env=environment),
+        )
+        fake.event.read_until("started")
+
+        contender = start_make(
+            root,
+            ["clean"],
+            options=MakeOptions(fake_uv=fake, env=environment),
+        )
+        assert contender.stderr is not None
+        read_until(contender.stderr.fileno(), "waiting up to")
+        assert sentinel.exists(), "the consumer must keep the environment intact"
+
+        fake.release.write("x")
+
+    _require_success(consumer, "the consumer")
+    _require_success(contender, "make clean")
+    assert not (root / ".venv").exists(), "clean must remove .venv after the consumer"
+
+
+@posix_only
+def test_make_failure_status_propagates(tmp_path: pth.Path) -> None:
+    """A failing guarded uv invocation fails the direct Make invocation."""
+    root = make_worktree(tmp_path)
+    _sentinel_environment(root)
+    fake = FakeUv.create(tmp_path)
+    with fake.event, fake.release:
+        environment = _environment(fake, block_first=False, status=7)
+        holder = start_make(
+            root,
+            ["build"],
+            options=MakeOptions(fake_uv=fake, env=environment),
+        )
+    status, _out, err = wait_process(holder)
+    assert status != 0, "a failed environment operation must fail make"
+    assert "Error 7" in err, f"the fake uv's status must reach make's diagnostic: {err}"
+
+
+@posix_only
+def test_an_interrupted_holder_releases_the_lock(tmp_path: pth.Path) -> None:
+    """A terminated writer does not leave the worktree permanently owned."""
+    root = make_worktree(tmp_path)
+    _sentinel_environment(root)
+    fake = FakeUv.create(tmp_path)
+    with fake.event, fake.release:
+        environment = _environment(fake, block_first=True)
+        holder = start_make(
+            root,
+            ["build"],
+            options=MakeOptions(fake_uv=fake, env=environment),
+        )
+        fake.event.read_until("started")
+        os.killpg(os.getpgid(holder.pid), signal.SIGTERM)
+        wait_process(holder)
+
+        probe = run_guard(root, ["true"], options=GuardOptions(timeout=10))
+        assert probe.returncode == 0, (
+            "a later gate must acquire the lock after the holder is terminated: "
+            f"{probe.stderr}"
+        )

@@ -1,0 +1,503 @@
+# Isolate shared virtual environments across concurrent gates
+
+This ExecPlan (execution plan) is a living document. The sections `Constraints`,
+`Tolerances`, `Risks`, `Progress`, `Surprises & Discoveries`, `Decision log`,
+`Outcomes & retrospective`, `Conformance basis`, and `Verification plan` must
+be kept up to date as work proceeds.
+
+Status: IN PROGRESS
+
+Issue: <https://github.com/leynos/cuprum/issues/417>
+
+Base revision: `0e144309248461a93840e59a27e74693c582f288`.
+
+## Purpose / big picture
+
+Cuprum keeps one persistent project virtual environment at `.venv` in each
+worktree. Independent Make gates currently reach that environment without
+coordination. A `uv venv --clear`, `uv sync`, or `uv run` that decides to
+re-synchronise may delete and recreate parts of `.venv` while another gate is
+running pytest, resolving the maturin module, or spawning a generated worker
+from the same interpreter. During the gate run for pull request
+[#407](https://github.com/leynos/cuprum/pull/407) that race left a process
+observing a Python 3.14 virtualenv bootstrap path whose `_virtualenv` support
+was unavailable. Maturin discovery then reported a false negative and a
+generated worker failed while looking up a fixture. Both gates passed when
+rerun sequentially on Python 3.13, so the defect is cross-process environment
+ownership, not a source regression in #407.
+
+After this change:
+
+1. Every supported Make leaf that creates, replaces, installs into, or consumes
+   the project environment runs through one standard-library launcher,
+   `scripts/environment_lock.py`, before it touches `.venv`.
+2. The launcher takes one advisory exclusive lock per canonicalised worktree at
+   `.cache/cuprum-environment.lock`, keeps the file in place, and holds the
+   lock until the guarded command and its environment-using descendants have
+   stopped.
+3. A second gate that reaches the same worktree waits with a bounded, visible
+   contention diagnostic, or fails before starting its command if the bound
+   expires. It never observes a half-replaced environment.
+4. A guarded command that tries to redirect uv to a different project
+   environment, project root, working directory, or active virtual environment
+   is rejected before the lock is acquired, because the lock would otherwise
+   protect a path uv does not use.
+5. Hosted entrypoints either use the same Make routes or wrap their direct
+   project-uv steps with the launcher. Wheel verification uses a unique
+   temporary environment instead of the checkout's `.venv`.
+6. A deterministic cross-process contract holds a writer after acquisition,
+   proves that a second Make invocation has reached acquisition, proves that
+   its consumer has not started, and then requires both to complete once the
+   writer is released. The reverse roles prove that a writer cannot enter while
+   a consumer or its child is active.
+
+The observable success condition is an overlapping `make lint` and
+`make test-python` run on CPython 3.13 in one checkout that both finish with
+their own exit status recorded, while the launcher reports no concurrent
+environment entry and the maturin and generated-worker probes succeed. A
+reviewer can reproduce it from the commands recorded under `Verification plan`.
+
+## Context and orientation
+
+Cuprum is a Python package with an optional PyO3 extension built by maturin.
+The repository root contains `Makefile`, `pyproject.toml`, `uv.lock`, the
+`scripts/` namespace package, the `tests/` suite, and the `rust/` workspace.
+`AGENTS.md` requires repository gates to be run through Make targets and treats
+the root `Makefile` as the source of truth.
+
+The project environment is uv's default `.venv` at the worktree root. The
+`Makefile` reaches it through two kinds of command:
+
+- **Writers:** `.venv` (`uv venv --clear`), `build` and `typecheck`
+  (`uv sync --group dev`), `develop` and `modern-stable-develop`
+  (`uv run python -m ensurepip --upgrade`, then `uv run maturin develop`), and
+  `clean` (`rm -rf ... .venv`).
+- **Consumers:** `uv run pytest` (test selection, Python suite, layout suite,
+  act suite, extension suite, pylint integration, benchmarks, boundary helpers),
+  `uv run --no-sync python` (boundary parity), `uv run which` (the
+  `VENV_TOOLS` probes), `uv tool run ... ty check --python .venv` (typecheck),
+  and `uv run python ...` probes in `test-rust`.
+
+`uv run` synchronises the environment by default, so it is a writer as well as
+a consumer unless it receives `--no-sync`. `uv tool run` uses `UV_TOOL_DIR` and
+`UV_CACHE_DIR`, not `.venv`, but `ty` reads `.venv` when it is told to.
+`uv run --no-project`, `uv run --isolated`, and `uv run --script` use
+environments other than the project `.venv`.
+
+The remaining entrypoints are:
+
+- Twelve executable helpers in `scripts/` whose shebang is
+  `#!/usr/bin/env -S uv run ...`. CI usually invokes them through `python3` or
+  a guarded `uv run`, but a maintainer can execute one directly.
+- Hosted workflow steps in `.github/workflows/ci.yml`,
+  `.github/workflows/macos-lifecycle.yml`,
+  `.github/workflows/rust-boundaries.yml`, and `.github/workflows/loom.yml`
+  that invoke `uv run` or `uv sync` directly.
+- `.github/workflows/build-wheels.yml`, which creates `.venv` and
+  `.venv-newest` in the checkout to verify wheels.
+- Shared workflows and actions pinned from `leynos/shared-actions`:
+  `generate-coverage` at `a576501` runs project `uv` commands in the caller's
+  checkout, and `mutation-mutmut.yml` at `2e3272c` sets
+  `UV_PROJECT_ENVIRONMENT=/tmp/uv-project` and uses `uv run --script` in its
+  own checkout. They are independent owners by checkout and environment.
+
+The Python selection is not pinned in `[tool.uv]`; uv chooses an interpreter
+unless `UV_PYTHON` is set. The hosted `typecheck-test` matrix binds `UV_PYTHON`
+to 3.12, 3.14, or 3.15, the coverage job runs 3.13, and local runs default to
+the newest installed compatible interpreter (currently 3.14.7 on this host).
+The ticket's reproducer is the 3.13 selection.
+
+The repository already uses `.cache/` for Pylint caches and boundary-harness
+evidence and ignores it in Git. `make clean` removes
+`.cache/boundary-contract/runs` and `.cache/boundary-faults/runs` but not
+`.cache` itself, so `.cache/cuprum-environment.lock` survives a clean.
+
+The relevant repository conventions are `AGENTS.md`, the scripting standards in
+`docs/scripting-standards.md`, the developers' guide section "Makefile tooling
+changes", and ADR-029 on shared build resources. The launcher is a
+process-boundary adapter: it must not import the project package or any
+third-party module, because it runs before the environment it protects is
+acquired.
+
+## Constraints
+
+Hard invariants that must hold throughout implementation. A violation requires
+escalation, not a workaround.
+
+- **Keep one persistent project environment.** Do not replace `.venv` with a
+  per-gate ephemeral environment. The `make develop` to `make test-extension`
+  handoff and warm dependency state must keep working.
+- **One exclusive owner per worktree while an environment operation is active.**
+  The lock is held from before the first environment access until the guarded
+  command and its environment-using children have stopped. It is reentrant for
+  descendants of the owner and is not shared across worktrees.
+- **The launcher is bootstrap-safe.** It uses only the Python standard library
+  and a host interpreter (`python3` on POSIX, `python` on Windows). It must not
+  import `cuprum`, `scripts`, `tests`, or any third-party package.
+- **Lock file placement is stable and clean-safe.**
+  `.cache/cuprum-environment.lock` is Git-ignored, outside `.venv`, and not
+  removed by `make clean`. The file is not unlinked on release.
+- **No environment redirection in guarded shared mode.** A guarded `uv`
+  command must use the worktree project and its `.venv`. Reject
+  `UV_PROJECT_ENVIRONMENT`, `UV_PROJECT`, `UV_WORKING_DIR`, `--project`,
+  `--directory`, and `--active` with a foreign `VIRTUAL_ENV` before starting
+  the command. `UV_PYTHON`, build flags, `--frozen`, `--locked`, `--no-sync`,
+  `--no-project`, `--isolated`, and `--script` remain supported.
+- **Preserve gate semantics and failure propagation.** The launcher forwards
+  standard input, output, and error; returns the command's exit status; does
+  not mask a failure with a logging pipeline; and does not repair the
+  environment best-effort. Lock timeout and configuration errors use distinct
+  exit codes and a diagnostic.
+- **Preserve interpreter and tool pins.** Do not change `UV_PYTHON` policy,
+  Ruff, ty, Pylint, Astroid, Skylos, duplication, nextest, Rust, or shared
+  action pins. Do not change PR #407's spelling or source remediation.
+- **Apply the model to hosted and local entrypoints.** Direct project-uv steps
+  in repository-owned workflows use the launcher. Wheel verification uses a
+  unique temporary environment with cleanup. Shared-action environments that
+  are already independently owned are recorded, not modified.
+- **Deterministic verification.** The concurrency contract uses pipe or socket
+  acknowledgements and explicit process coordination. Deadlines may bound a
+  hung test but must not decide its success. The fixture must not depend on the
+  production lock being free.
+- **File-size and documentation gates.** Production and test modules stay
+  within the repository's 400-line limit where it applies. Every new module has
+  a module docstring; public functions have NumPy-style docstrings with
+  examples where useful; private helpers use concise docstrings.
+
+## Tolerances (exception triggers)
+
+Stop and escalate if any of these thresholds is reached. ExecPlan files are
+excluded from all budgets.
+
+- **Code budget:** 1,400 net lines across production, test, Makefile recipe,
+  and workflow script changes. `scripts/environment_lock.py`, its tests, and
+  the test support module are the largest items.
+- **Configuration budget:** 150 net lines across declarative workflow YAML and
+  any configuration files.
+- **Documentation budget:** 500 net lines excluding this ExecPlan, across the
+  ADR, developers' guide, repository layout, and documentation contents.
+- **File count:** 12 changed files excluding this ExecPlan.
+- **Gate time:** A single local gate may take up to two hours under host
+  compiler admission. A gate exceeding two hours, or a lock wait exceeding the
+  documented bound, is an escalation trigger, not a reason to disable the lock.
+- **Repeated failures:** The same deterministic gate failing twice after an
+  evidence-backed fix attempt escalates to the user with the captured log.
+- **Unsupported platform:** If the Windows locking path cannot be implemented
+  or tested without a Windows host, record it as an explicit limitation and
+  keep the POSIX path complete; do not ship a Windows path that silently
+  degrades to no locking.
+
+## Risks
+
+- **Deadlock from nested Make or nested uv.** A test or helper that runs
+  `make` under a gate inherits the lock marker. The launcher must recognise the
+  marker for the same canonical lock path and run the command without
+  reacquiring. The deterministic tests cover a nested guarded process and a
+  nested Make invocation.
+- **Lock lifetime shorter than the consumer.** A child that detaches from the
+  guarded command could outlive the inherited descriptor. The launcher holds
+  the descriptor through `exec` on POSIX; the Windows parent holds it until the
+  foreground command exits. The limitation for hard kills and detached
+  descendants is documented.
+- **Stale lock after a crash.** Advisory locks are released by the kernel when
+  the owning process tree closes the descriptor; the file remains but carries
+  no lock. A timeout diagnostic explains the wait. A user who deletes the lock
+  file while a gate holds it can split the lock domain; document not to.
+- **Filesystems without advisory locks.** Network or emulated filesystems may
+  not serialise `flock`. The guarantee is scoped to supported local
+  filesystems; CI checkouts are local.
+- **Over-serialisation.** Routing tool-only uv commands through the lock may
+  make independent gates wait. The alternative is a more complex classification
+  with a risk of missing a consumer. The decision log records the conservative
+  choice.
+- **CI text contracts.** Many tests read Makefile recipe text and workflow
+  scripts. Replacing `uv` with `$(GUARDED_UV)` and wrapping direct workflow
+  steps will break those exact-text assertions; update each contract to the new
+  invariant rather than weakening it.
+- **Self-contention in the suite.** The pytest colour fixture drives a nested
+  Make from the checkout. It must inherit the lock marker and must not try to
+  acquire the production lock from a separate process tree without the marker.
+  The fixture already scrubs caller-owned Make variables; extend that if needed.
+- **Wheel verification.** Moving `.venv` to a temporary directory must preserve
+  the pip install, import, metadata, and native-pump checks and clean up on
+  failure.
+
+## Ownership inventory
+
+The table records every supported entrypoint that can create, replace, remove,
+install into, discover, or run from a project environment, the interpreter
+selector, the uv mode, and the owner. "Guard" means the operation runs through
+`scripts/environment_lock.py` and waits on the worktree lock. "Independent"
+means the operation uses a different environment or checkout and does not touch
+the worktree `.venv`. "Unguarded helper" is a documented limitation.
+
+| Entrypoint                                                                                      | Interpreter selector                                                                                     | uv mode                                                                          | Protected path or owner                                                                                              |
+| ----------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `make .venv`                                                                                    | uv default or `UV_PYTHON`                                                                                | `uv venv --clear`                                                                | Worktree `.venv`; guard (writer)                                                                                     |
+| `make build`                                                                                    | uv default or `UV_PYTHON`                                                                                | `uv sync --group dev`                                                            | Worktree `.venv`; guard (writer)                                                                                     |
+| `make develop`                                                                                  | uv default or `UV_PYTHON`                                                                                | `uv run python -m ensurepip`, `uv run maturin develop`                           | Worktree `.venv` and installed extension; guard (writer)                                                             |
+| `make typecheck`                                                                                | uv default or `UV_PYTHON`; ty tool env                                                                   | `uv sync --group dev`; `uv tool run ty --python .venv`                           | Worktree `.venv`; guard (writer and consumer)                                                                        |
+| `make test-selection`                                                                           | project environment                                                                                      | `uv run pytest`                                                                  | Worktree `.venv`; guard (consumer)                                                                                   |
+| `make test-python`                                                                              | project environment                                                                                      | `uv run pytest` batches                                                          | Worktree `.venv`; guard (consumer)                                                                                   |
+| `make test-python-layout`                                                                       | project environment                                                                                      | `uv run python scripts/pytest_batches.py`                                        | Worktree `.venv`; guard (consumer)                                                                                   |
+| `make test-act`                                                                                 | project environment                                                                                      | `uv run pytest`                                                                  | Worktree `.venv`; guard (consumer)                                                                                   |
+| `make test-extension`                                                                           | project environment                                                                                      | `uv run pytest`; `make test-boundary-parity`                                     | Worktree `.venv` and installed extension; guard (consumer)                                                           |
+| `make test-boundary-parity`                                                                     | project environment                                                                                      | `uv run --no-sync python`                                                        | Worktree `.venv`; guard (consumer)                                                                                   |
+| `make test-rust`                                                                                | project environment for preparation and timing probes                                                    | `uv run --frozen python`                                                         | Worktree `.venv`; guard (consumer)                                                                                   |
+| `make test-dev-fast-contract`, `make test-modern-stable-contract`                               | project environment                                                                                      | `uv run pytest`                                                                  | Worktree `.venv`; guard (consumer)                                                                                   |
+| `make benchmark-micro`, `make benchmark-e2e`                                                    | project environment                                                                                      | `uv run pytest`, `uv run python`                                                 | Worktree `.venv`; guard (consumer)                                                                                   |
+| `make loom`                                                                                     | project environment                                                                                      | `uv run scripts/run_loom.py`                                                     | Worktree `.venv`; guard (consumer)                                                                                   |
+| `make boundary-verus`, `boundary-kani`, `boundary-test`, `boundary-contract`, `boundary-faults` | project environment                                                                                      | `uv run python` / `uv run pytest`                                                | Worktree `.venv`; guard (consumer)                                                                                   |
+| `make pylint-integration`                                                                       | project environment                                                                                      | `uv run pytest`                                                                  | Worktree `.venv`; guard (consumer)                                                                                   |
+| `make python-lint`                                                                              | project environment for interrogate; isolated tool envs for Pylint, DF12, Ambrleaks, Skylos, duplication | `uv run interrogate`, `uv run --isolated`, `uv tool run`                         | Worktree `.venv` for interrogate; guard (consumer). Tool-only calls are also routed through the guard for uniformity |
+| `make lint`, `make rust-lint`                                                                   | mixed                                                                                                    | project and tool uv                                                              | Inherits leaf guards                                                                                                 |
+| `make fmt`, `make check-fmt`                                                                    | Ruff tool environment                                                                                    | `uv tool run`                                                                    | Tool-only; routed through the guard for uniformity                                                                   |
+| `make markdownlint`, `make spelling`, `make nixie`, `make github-actions-lint`                  | tool-only                                                                                                | `uv tool run` for spelling; other tools direct                                   | Tool-only; spelling guarded, others independent                                                                      |
+| `make clean`                                                                                    | none                                                                                                     | `rm -rf ... .venv`                                                               | Worktree `.venv`; guard (writer)                                                                                     |
+| `make check-tool-pins`, `make sync-tool-pins`, `make test-markdown-format`                      | `--no-project` 3.13                                                                                      | `uv run --no-project`                                                            | Independent environment; routed through the guard for uniformity                                                     |
+| `make pypy312`, `$(PYPY312_PYTHON)`                                                             | `--no-project` 3.13                                                                                      | `uv run --no-project`                                                            | Independent tool install; routed through the guard for uniformity                                                    |
+| `make modern-stable-develop`, `make modern-stable-warning-controls`                             | project environment; modern stable Cargo                                                                 | `uv run`                                                                         | Worktree `.venv`; guard (writer/consumer)                                                                            |
+| `make dev-build`, `make dev-test`, `make msrv-check`, `make modern-stable-check`                | Cargo only                                                                                               | none                                                                             | No project environment; independent                                                                                  |
+| `make lint-clippy`, `make lint-whitaker`, `make lint-windows`                                   | Cargo/Rust toolchains                                                                                    | none                                                                             | No project environment; independent                                                                                  |
+| `make test-workflow-contracts`                                                                  | CV-005 tool environment                                                                                  | `uv tool run`                                                                    | Tool-only; routed through the guard for uniformity                                                                   |
+| `scripts/*.py` uv shebangs                                                                      | project environment when run directly                                                                    | `uv run python` or `uv run --script`                                             | Unguarded helper limitation; guarded when invoked through Make or by a guarded parent                                |
+| `ci.yml` make steps                                                                             | as the Make leaf                                                                                         | as the Make leaf                                                                 | Guard through Make; exclusive job checkout                                                                           |
+| `ci.yml` project-interpreter verification                                                       | `UV_PYTHON` leg, default 3.13                                                                            | `uv run python -` with heredoc                                                   | Guard; direct launcher                                                                                               |
+| `ci.yml` coverage job                                                                           | 3.13                                                                                                     | shared `generate-coverage` action                                                | Independent action-owned checkout environment                                                                        |
+| `ci.yml` benchmark-ratchet                                                                      | project environment                                                                                      | Make targets                                                                     | Guard through Make                                                                                                   |
+| `ci.yml` modern-stable job                                                                      | project environment                                                                                      | Make targets                                                                     | Guard through Make                                                                                                   |
+| `macos-lifecycle.yml`                                                                           | 3.13                                                                                                     | `uv sync --locked --group dev`, `uv run python -m tests.helpers.macos_lifecycle` | Guard; direct launcher                                                                                               |
+| `rust-boundaries.yml` proof-contract step                                                       | 3.13                                                                                                     | `uv run pytest scripts/tests/test_boundary_*.py`                                 | Guard; direct launcher                                                                                               |
+| `loom.yml` full model                                                                           | 3.13                                                                                                     | `uv run scripts/run_loom.py`                                                     | Guard; direct launcher                                                                                               |
+| `ci.yml` Loom smoke                                                                             | 3.13                                                                                                     | `uv run scripts/run_loom.py`                                                     | Guard; direct launcher                                                                                               |
+| `build-wheels.yml` wheel verification                                                           | explicit 3.13 and 3.14 interpreters                                                                      | `python -m venv` then pip                                                        | Unique temporary environment; no checkout `.venv`                                                                    |
+| `.github/actions/pure-python-wheel`                                                             | setup-python                                                                                             | `uv build`                                                                       | Isolated build environment owned by the action                                                                       |
+| `mutation-testing.yml` shared workflow                                                          | 3.13/3.14                                                                                                | `uv run --script` with `UV_PROJECT_ENVIRONMENT=/tmp/uv-project`                  | Independent shared-workflow environment; upstream pin unchanged                                                      |
+| `release.yml`                                                                                   | system `python3`                                                                                         | plain `python3`, no project uv                                                   | No project environment; independent                                                                                  |
+
+## Progress
+
+- [x] (2026-12-05T23:14:48Z) Renamed the branch, set the Lody session title, and
+  posted the session link to issue #417.
+- [x] (2026-12-05T23:23:34Z) Surveyed the Makefile, workflows, helpers, shared
+  coverage and mutation implementations, and recorded the ownership inventory.
+- [x] (2026-12-05T23:23:34Z) Wrote this ExecPlan and chose the operation-level
+  exclusive-lock model.
+- [x] (2026-12-06T00:30:25Z) Added the deterministic guard, Makefile, workflow,
+  and bootstrap contracts. The focused set reports 35 passing tests.
+- [x] (2026-12-06T00:30:25Z) Implemented `scripts/environment_lock.py` with
+  POSIX `flock`, a Windows `msvcrt` path, bounded wait, reentrancy, redirection
+  rejection, and exec-based failure propagation.
+- [x] (2026-12-06T00:30:25Z) Routed every Make uv operation through
+  `$(GUARDED_UV)` and guarded `clean`.
+- [x] (2026-12-06T00:30:25Z) Wrapped direct project-uv workflow steps and moved
+  wheel verification to disposable environments.
+- [x] (2026-12-06T00:30:25Z) Updated the affected Makefile, workflow, clean,
+  extension, tool-pin, benchmark-gate, loom, macOS, and wheel contracts.
+- [x] (2026-12-06T00:30:25Z) `make check-fmt` and
+      `UV_PYTHON=3.13 make typecheck` pass; focused Ruff and pytest checks pass.
+- [ ] Update the developers' guide, repository layout, documentation contents,
+  and ADR.
+- [ ] Run the full sequential gates (`make lint`, `make test`).
+- [ ] Run overlapping `make lint` and `make test-python` on CPython 3.13 and
+  record the evidence.
+- [ ] Run the maturin and generated-worker probes and the affected contracts.
+- [ ] Demonstrate that removing one guard makes the contract fail.
+- [ ] Push, open the draft PR, clear CodeRabbit findings, and merge at
+  equilibrium.
+
+## Surprises & discoveries
+
+- (2026-12-05T23:23:34Z) The mutation workflow pins its own
+  `UV_PROJECT_ENVIRONMENT=/tmp/uv-project`, so it is not a consumer of the
+  worktree `.venv`. The guard's redirection rejection must not be applied to it.
+- (2026-12-05T23:23:34Z) `[tool.uv]` has no `python` pin; the `python = "3.14"`
+  entry belongs to `[tool.df12_skylos]`. The ticket's 3.13 reproducer must set
+  `UV_PYTHON=3.13` explicitly.
+- (2026-12-05T23:23:34Z) Every command-position `uv` in the current Makefile is
+  already prefixed by `$(UV_ENV)` or `$(UV_RUN_ENV)`, which makes a single
+  `$(GUARDED_UV)` variable the least invasive route.
+- (2026-12-05T23:23:34Z) A scratch probe confirmed that an `flock` descriptor
+  marked inheritable survives `exec` and keeps the lock held by the exec'd
+  process and its children.
+- (2026-12-06T00:30:25Z) The benchmark-ratchet job contained nine more direct
+  `uv run python` steps than the initial inventory found. They are all project
+  consumers (baseline fetch, throughput plans, ratchet comparisons, report
+  generators), so all are wrapped; the shared `uv tool install` and `uv build`
+  routes remain independent.
+- (2026-12-06T00:30:25Z) The guard's reentrancy is what keeps the existing
+  pytest colour and nested-Make contracts working: the nested Make inherits the
+  marker for the same canonical lock path and does not deadlock.
+- (2026-12-06T00:30:25Z) Ruff's `hardcoded-password-string` heuristic flags a
+  local variable named `token` and a constant named `GUARD_TOKEN`, even though
+  both hold ordinary text; both were renamed rather than suppressed.
+
+## Decision log
+
+- **2026-12-05T23:23:34Z: Operation-level exclusive lock, not per-gate
+  isolation.** A persistent `.venv` preserves the develop-to-extension handoff
+  and warm state. Per-gate ephemeral environments would require handing the
+  installed extension and benchmark state between processes and would change
+  supported toolchain behaviour. A lock protects each active environment
+  operation and its children; a gap between separate operations is not
+  reserved, which matches the CodeRabbit design choice and the fact that hosted
+  jobs already have checkout boundaries.
+- **2026-12-05T23:23:34Z: Guard every uv invocation, including tool-only
+  calls.** Classifying `uv tool run` as independent is possible, but `ty` reads
+  `.venv` through a tool route, and a future tool route could too. Routing all
+  uv calls through the launcher keeps one invariant and one contract; the cost
+  is additional serialisation, which the gates already assume when run
+  sequentially.
+- **2026-12-05T23:23:34Z: The launcher acquires, then `exec`s on POSIX.**
+  Executing rather than supervising means signals, standard streams, and exit
+  status are the command's own, and the inherited lock descriptor keeps the
+  lock held for the command's process tree. Windows spawns and waits because
+  descriptor inheritance differs.
+- **2026-12-05T23:23:34Z: Reject redirection before acquisition.** A lock on
+  the worktree `.venv` says nothing about `UV_PROJECT_ENVIRONMENT` or
+  `--project`; silently guarding the wrong path would be worse than failing.
+- **2026-12-05T23:23:34Z: Keep the lock file.** Unlinking a lock file lets a
+  later process create a different inode and enter the same domain. `.cache` is
+  ignored and survives `make clean`.
+- **2026-12-05T23:23:34Z: Wheel verification uses temporary environments.**
+  The build-wheels job does not need the checkout `.venv`; a `mktemp`-based
+  environment with a cleanup trap preserves every wheel check and removes a
+  writer that is not a gate.
+
+## Conformance basis
+
+- Issue #417 acceptance criteria: inventory, one documented ownership model,
+  deterministic contract, overlapping lint/test evidence, preserved failure
+  propagation and diagnostics, and maintainer documentation with limitations.
+- The CodeRabbit coding plan posted on issue #417 (design choices 1 and 2, and
+  phases 1 to 3).
+- `AGENTS.md`: Makefile gates, sequential gate runs, commit gates, file-size
+  and documentation rules, testing and error-handling policy.
+- `docs/scripting-standards.md` and the Python context-manager and exception
+  rules in `.rules/`.
+- ADR-018 (typed environment policies), ADR-029 (shared build resources and
+  prepared Cargo state), and ADR-031 (default nextest scheduling, which this
+  change does not alter).
+- The repository's existing Makefile, workflow, and helper contract tests,
+  which are updated to the new invariant rather than bypassed.
+
+## Verification plan
+
+The plan introduces one concurrency invariant and several supporting
+obligations. Each is paired with a method that can fail when the implementation
+is wrong.
+
+### Invariants and lemmas
+
+- **INV-1 (mutual exclusion):** For one canonical worktree, no two guarded
+  environment operations execute concurrently. Lemma: a process that acquired
+  the lock holds it until its command and inherited descendants close the
+  descriptor, and a process that did not acquire cannot exec its command.
+- **INV-2 (reentrancy):** A descendant of the lock owner that targets the same
+  canonical lock path runs without deadlocking. Lemma: the marker is set only
+  after acquisition and names the canonical lock path; a matching marker skips
+  acquisition.
+- **INV-3 (independence):** Two different worktrees do not block each other.
+  Lemma: the lock path is derived from the canonical worktree root and no
+  global lock is used.
+- **INV-4 (routing):** Every Make operation that can touch `.venv` runs through
+  `$(GUARDED_UV)` or `$(UV_GUARD)`, and every direct project-uv workflow step
+  is wrapped. Lemma: the parsed Makefile contains no command-position bare `uv`
+  and no command variable with a bare `uv` other than `UV` and `TOOLS`.
+- **INV-5 (redirection safety):** A guarded uv command cannot be redirected to
+  an environment outside the locked worktree. Lemma: every supported
+  redirection input is checked before acquisition.
+- **INV-6 (failure propagation):** A guarded command's non-zero exit status,
+  standard streams, and signals reach the caller unchanged.
+- **INV-7 (bounded wait):** A contender that cannot acquire within the bound
+  exits before starting its command with a distinct status and diagnostic.
+
+### Methods and artefacts
+
+| Obligation                     | Method                                                                | Artefact and command                                                         | Non-vacuity evidence                                                                                                                                                                                |
+| ------------------------------ | --------------------------------------------------------------------- | ---------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| INV-1, INV-2, INV-3            | Real cross-process test with FIFO handshakes                          | `tests/test_ci_environment_lock_behaviour.py`, run by `uv run pytest -q ...` | A holder writes an event after acquisition; the contender's waiting diagnostic is read; the contender's consumer event is absent until release; two worktrees both produce events concurrently      |
+| INV-1 reverse roles            | Real Make invocation in a disposable checkout with a blocking fake uv | The same module, `make build` and `make clean` in `tmp_path`                 | The writer's consumer event exists, the contender has reached acquisition, and `.venv` is unchanged until release                                                                                   |
+| INV-2                          | Nested guarded process and nested Make                                | The same module                                                              | The nested command completes before the outer deadline; removing the marker path makes it block and time out                                                                                        |
+| INV-3                          | Two disposable worktrees with separate locks                          | The same module                                                              | Both consumers start without a waiting diagnostic                                                                                                                                                   |
+| INV-4                          | Parsed Makefile and workflow contracts                                | `tests/test_ci_environment_ownership_contract.py`                            | A deliberately introduced bare `uv` in a copied Makefile fails the scanner                                                                                                                          |
+| INV-5                          | Unit tests with injected environments and argv                        | The behaviour module                                                         | A foreign `UV_PROJECT_ENVIRONMENT`, `UV_PROJECT`, `UV_WORKING_DIR`, `--project`, `--directory`, and active foreign `VIRTUAL_ENV` are each rejected; the protected path and `UV_PYTHON` are accepted |
+| INV-6                          | Real subprocess exit and stream checks                                | The behaviour module                                                         | A guarded command exits 7 with its marker file written and its output intact                                                                                                                        |
+| INV-7                          | Injected clock and lock attempter plus a real short timeout           | The behaviour module                                                         | The contender exits 75, writes no consumer marker, and the diagnostic names the lock path                                                                                                           |
+| Bootstrap safety               | AST import scan                                                       | Ownership contract module                                                    | The guard's import roots are a stdlib subset and contain no project package                                                                                                                         |
+| Lock lifetime through children | Real POSIX process tree                                               | The behaviour module                                                         | A child holding the inherited descriptor keeps the lock busy after its parent's foreground command exits                                                                                            |
+| Linux and Windows paths        | Real POSIX lock; injected Windows module                              | The behaviour module                                                         | The POSIX path is exercised for real; the Windows path's retry and timeout algorithm is exercised with a fake `msvcrt` module; a real Windows-only test is skipped elsewhere with a named reason    |
+| Overlapping gates              | Real disposable or candidate checkout                                 | Commands in this plan                                                        | Both exit statuses captured; launcher contention diagnostics and maturin/worker probes recorded                                                                                                     |
+| Gate routing regression        | Remove one guard and rerun the contract                               | The ownership contract                                                       | The contract fails for the removed guard, then passes when restored                                                                                                                                 |
+
+### Axioms
+
+- The host filesystem honours advisory `flock` on a regular file for local
+  checkouts. Network or emulated filesystems are out of scope and documented.
+- uv serialises its own cache and tool-directory internals; the repository lock
+  protects the project environment, not uv's private caches.
+- `uv run` keeps its child in the same process tree and waits for it, so an
+  inherited descriptor covers the child's lifetime.
+- Python's `os.execvpe` preserves an inheritable descriptor. This was confirmed
+  with a scratch probe on this host.
+- On Windows, `msvcrt.locking` provides byte-range advisory locking for the
+  lifetime of the open handle. The guard's parent holds the handle while the
+  foreground command runs.
+
+### Red-Green-Refactor sequence
+
+1. **Red:** Add the cross-process lock contract and the Makefile routing
+   contract. Run them against the current tree. The lock module is absent and
+   the routing contract reports bare `uv`, so both fail for the intended
+   reasons.
+2. **Green:** Add `scripts/environment_lock.py`, route the Makefile, and wrap
+   the workflow steps until the focused contracts pass.
+3. **Refactor:** Extract the test orchestration into
+   `tests/helpers/environment_lock_support.py` if a module approaches the
+   400-line limit, then rerun the focused contracts and the affected existing
+   contracts.
+
+### Commands and expected evidence
+
+The exact commands and captured outcomes are recorded in `Progress` and
+`Outcomes & retrospective` as they run. The minimum sequence is:
+
+```bash
+uv run pytest -q tests/test_ci_environment_ownership_contract.py \
+  tests/test_ci_environment_lock_behaviour.py
+make check-fmt
+make lint
+make test
+```
+
+The overlapping-gate evidence uses separate logs and records both exit codes:
+
+```bash
+UV_PYTHON=3.13 make lint > /tmp/lint-issue-417.out 2>&1 &
+lint_pid=$!
+UV_PYTHON=3.13 make test-python > /tmp/test-issue-417.out 2>&1 &
+test_pid=$!
+wait "$lint_pid"; lint_status=$?
+wait "$test_pid"; test_status=$?
+```
+
+The maturin and generated-worker probes run under the protected interpreter
+after the overlap:
+
+```bash
+uv run --no-sync python -c 'import maturin; print(maturin.__file__)'
+uv run --no-sync python -m maturin --version
+uv run --no-sync pytest -q cuprum/unittests/test_tee_profile_worker_concurrency.py
+```
+
+## Outcomes & retrospective
+
+Pending implementation. On completion this section records the exact gate
+commands, statuses, contention order, interpreter and maturin paths, worker
+result, any skips, and the remaining limitations.
+
+## Revision note
+
+- 2026-12-05T23:23:34Z: Initial plan. It records the ownership inventory, the
+  operation-level lock decision, the workflow and wheel-verification scope, and
+  the deterministic verification obligations.

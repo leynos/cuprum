@@ -311,7 +311,8 @@ def test_local_tool_environment_preserves_the_windows_action_path() -> None:
     makefile = (repo_root() / "Makefile").read_text(encoding="utf-8")
     match = re.search(
         r"^ifeq \(\$\(OS\),Windows_NT\)\n"
-        r"(?P<windows>.*?)^else\n(?P<posix>.*?)^endif$",
+        r"(?P<windows>LOCAL_TOOL_ENV[^\n]*\n)"
+        r"else\n(?P<posix>.*?)^endif$",
         makefile,
         flags=re.MULTILINE | re.DOTALL,
     )

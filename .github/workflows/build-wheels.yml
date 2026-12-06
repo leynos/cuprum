@@ -278,8 +278,10 @@ jobs:
           NATIVE_WHEEL_DIR_PATTERN: dist/wheels-native-*
         run: |
           set -euo pipefail
-          python -m venv .venv
-          source .venv/bin/activate
+          VERIFY_ROOT=$(mktemp -d)
+          trap 'rm -rf "${VERIFY_ROOT}"' EXIT
+          python -m venv "${VERIFY_ROOT}/venv"
+          source "${VERIFY_ROOT}/venv/bin/activate"
           python -m pip install --upgrade pip
 
           # Expand pure wheel glob and verify exactly one match
@@ -402,8 +404,10 @@ jobs:
           NATIVE_WHEEL_DIR_PATTERN: dist/wheels-native-*
         run: |
           set -euo pipefail
-          python3.14 -m venv .venv-newest
-          source .venv-newest/bin/activate
+          VERIFY_ROOT=$(mktemp -d)
+          trap 'rm -rf "${VERIFY_ROOT}"' EXIT
+          python3.14 -m venv "${VERIFY_ROOT}/venv-newest"
+          source "${VERIFY_ROOT}/venv-newest/bin/activate"
           ARCH=$(uname -m)
           # shellcheck disable=SC2206 # the previous step validated this glob
           NATIVE_WHEEL_GLOB=(
