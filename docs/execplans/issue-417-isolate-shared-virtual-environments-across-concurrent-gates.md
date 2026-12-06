@@ -333,9 +333,10 @@ the worktree `.venv`. "Unguarded helper" is a documented limitation.
   Makefile was restored exactly.
 - [x] (2026-12-06T08:48:18Z) Verified the local CodeRabbit review's 13 findings
   and fixed all of them. Re-ran the refreshed fast gates, `python-lint`,
-  `rust-lint`, `test-markdown-format`, the full `make test` at `80b6be584`, the
-  overlapping lint/test exercise at `f5c8f9bbb` (two waits each, no refusals),
-  the probes, and the mutation control.
+  `rust-lint`, `test-markdown-format`, the full `make test`, the overlapping
+  lint/test exercise, the probes, and the mutation control. The final sweep at
+  `84a30e4e5` reruns every leaf and the full suite after both CodeRabbit
+  reviews and the CodeScene refactor.
 - [ ] Push, open the draft PR, clear CodeRabbit findings, and merge at
   equilibrium.
 
@@ -436,7 +437,7 @@ the worktree `.venv`. "Unguarded helper" is a documented limitation.
   separately, so the overlap still exercises the paths whose shared state the
   guard protects.
 - **2026-12-06T07:11:37Z: The final ExecPlan update is documentation-only.**
-  The code gates cite HEAD `f5c8f9bbb`; the subsequent documentation commit
+  The code gates cite HEAD `84a30e4e5`; the subsequent documentation commit
   changes no code and is covered by `make check-fmt` and `make markdownlint`.
 - **2026-12-06T08:48:18Z: The hosted Markdown fixture needed the new builder
   override.** It drives the real Makefile from a temporary repository without
@@ -578,10 +579,7 @@ maturin and worker probes all exercise the chosen ownership model.
 
 ### Gate evidence
 
-The refreshed leaves ran at HEAD `f5c8f9bbb`. The full `make test` row ran at
-`80b6be584`; the only later code change is
-`scripts/markdown_format_test_support.py`, which `make test` does not select,
-and it is covered by `make test-markdown-format` at `f5c8f9bbb`.
+Every leaf and the full `make test` run at HEAD `84a30e4e5`.
 
 | Gate                  | Command                                       | Result                                                                  | Log                                                   |
 | --------------------- | --------------------------------------------- | ----------------------------------------------------------------------- | ----------------------------------------------------- |
@@ -594,10 +592,10 @@ and it is covered by `make test-markdown-format` at `f5c8f9bbb`.
 | Rust lint leaves      | `UV_PYTHON=3.13 make rust-lint`               | 0                                                                       | `/tmp/rust-lint-final-issue-417.out`                  |
 | GitHub Actions YAML   | `yamllint --strict` and bounded `actionlint`  | yamllint 0; `actionlint -shellcheck=` 0; full actionlint bounded at 124 | the earlier lint log plus the bounded diagnosis above |
 | Typecheck             | `UV_PYTHON=3.13 make typecheck`               | 0                                                                       | `/tmp/typecheck-final-issue-417.out`                  |
-| Tests                 | `UV_PYTHON=3.13 make test`                    | 0 at `80b6be584`                                                        | `/tmp/test-final-issue-417.out`                       |
+| Tests                 | `UV_PYTHON=3.13 make test`                    | 0                                                                       | `/tmp/test-final-issue-417.out`                       |
 | Diagrams              | `UV_PYTHON=3.13 make nixie`                   | 0                                                                       | `/tmp/nixie-final-issue-417.out`                      |
 
-The full test run reports `rust_test_workload: 70.5s` on the warm cache and
+The full test run reports `rust_test_workload: 77.4s` on the warm cache and
 includes the six `test_maturin_build` cases and
 `test_debug_rust_pump_does_not_abort_on_early_exit_or_timeout` as passed. The
 suite-wide 30-second pytest timeout produced two load-sensitive timeouts in
@@ -650,16 +648,49 @@ fixture drives the real Makefile from a temporary repository without the guard
 modules. The fixture now overrides the actual spelling builder with the shell
 no-op, and `make test-markdown-format` passes.
 
+### Second local CodeRabbit review
+
+A second local pass reported seven findings, one major. All were verified and
+fixed:
+
+1. **POSIX process replacement.** The `run` docstring now states that a
+   successful POSIX command replaces the calling process and does not return a
+   status to Python, while Windows supervision and launcher refusals do.
+2. **Windows lock lifetime.** The developers' guide now restricts the
+   descendant guarantee to POSIX and states the Windows foreground-only
+   limitation.
+3. **Group cleanup after the leader exits.** `terminate_process` kills the
+   owned group even when the group leader has already exited.
+4. **Direct `$(UV)` in a command variable.** The ownership contract now
+   reports a variable such as `PYTEST = $(UV) run pytest`, with a regression
+   case and its consuming recipe.
+5. **Fixture ownership.** Every Make-level holder and contender is wrapped in
+   shared `owned_process` cleanup before its handshake, and the consumer uses
+   its own session.
+6. **`uv venv` parsing.** The policy finds `venv` after leading global options
+   and validates the positional path, including a path after `--`.
+7. **Descriptor lifetime.** The launcher owns the descriptor through a context
+   manager that covers acquisition and supervision.
+
+### CodeScene delta
+
+The hosted CodeScene check failed at `52d7bcc31`. Local `cs delta` identified
+introduced complexity, bumpy-road, and duplication findings in the ownership
+contract, the policy and backend helpers, and the Make-level tests. The helpers
+were split into single-purpose functions and the two Make-level tests share one
+holder flow. `cs delta main HEAD` at `84a30e4e5` reports no findings.
+
 ### Overlapping gate evidence
 
 `make python-lint` and `make test-python` were launched at
-`2026-12-06T08:12:17Z` at HEAD `f5c8f9bbb` and both finished at
-`2026-12-06T08:29:40Z`.
+`2026-12-06T09:27:09Z` at HEAD `84a30e4e5` and both finished at
+`2026-12-06T09:43:44Z`, and both Make processes exited 0. The test log's pytest
+summary line reads `5227 passed, 298 skipped, 3 deselected`.
 
 | Process            | Status | Lock waits | Busy refusals | Log                                                                                           |
 | ------------------ | ------ | ---------- | ------------- | --------------------------------------------------------------------------------------------- |
-| `make python-lint` | 0      | 2          | 0             | `/tmp/overlap-lint-issue-417-isolate-shared-virtual-environments-across-concurrent-gates.out` |
-| `make test-python` | 0      | 2          | 0             | `/tmp/overlap-test-issue-417-isolate-shared-virtual-environments-across-concurrent-gates.out` |
+| `make python-lint` | 0      | 3          | 0             | `/tmp/overlap-lint-issue-417-isolate-shared-virtual-environments-across-concurrent-gates.out` |
+| `make test-python` | 0      | 4          | 0             | `/tmp/overlap-test-issue-417-isolate-shared-virtual-environments-across-concurrent-gates.out` |
 
 The summary is
 `/tmp/overlap-summary-issue-417-isolate-shared-virtual-environments-across-concurrent-gates.out`.
@@ -673,8 +704,8 @@ recorded above and is blocked only by the local actionlint deadlock.
 - `python -c 'import maturin'`:
   `.venv/lib/python3.13/site-packages/maturin/__init__.py`.
 - `python -m maturin --version`: `maturin 1.15.0`.
-- `test_generated_concurrent_workers_complete`: 1 passed in 1.89s.
-- Log: `/tmp/maturin-worker-probe-final-issue-417.out`.
+- `test_generated_concurrent_workers_complete`: 1 passed in 1.69s.
+- Log: `/tmp/maturin-worker-probe-final2-issue-417.out`.
 
 ### Mutation control
 
@@ -682,7 +713,7 @@ Removing `$(GUARDED_UV)` from the `.venv` recipe made
 `test_every_recipe_uv_command_uses_the_guard` fail with
 `('.venv',): $(UV_RUN_ENV) uv venv --clear`. The Makefile was restored and
 `git diff --exit-code -- Makefile` passed. Log:
-`/tmp/mutation-guard-contract-final-issue-417.out`.
+`/tmp/mutation-guard-contract-final2-issue-417.out`.
 
 ### Retrospective
 
