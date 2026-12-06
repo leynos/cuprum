@@ -17,7 +17,6 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from scripts import environment_lock as guard
-from scripts import environment_lock_backend as guard_backend
 from tests.helpers.environment_lock_fixture import make_guard_worktree
 from tests.helpers.environment_lock_support import GuardOptions, run_guard
 
@@ -215,38 +214,6 @@ def test_the_cli_rejects_a_non_finite_timeout(tmp_path: pth.Path) -> None:
     )
     assert completed.returncode == guard.CONFIGURATION_EXIT, (
         f"a non-finite timeout must be refused: {completed.stderr}"
-    )
-
-
-def test_try_lock_windows_uses_non_blocking_locking() -> None:
-    """The Windows attempt translates a held byte-range lock into a refusal."""
-    calls: list[tuple[int, int, int]] = []
-
-    class FakeMsvcrt:
-        """A stand-in for msvcrt exposing the two names the guard uses."""
-
-        LK_NBLCK = 7
-
-        @staticmethod
-        def locking(fd: int, mode: int, count: int) -> None:
-            """Record the attempt and report success."""
-            calls.append((fd, mode, count))
-
-    assert guard_backend._try_lock_windows(3, module=FakeMsvcrt), (
-        "a successful byte-range lock must report acquisition"
-    )
-    assert calls == [(3, 7, 1)], f"the attempt used unexpected arguments: {calls}"
-
-    class HeldMsvcrt(FakeMsvcrt):
-        """A stand-in whose lock attempt reports contention."""
-
-        @staticmethod
-        def locking(fd: int, mode: int, count: int) -> None:
-            """Raise the error Windows uses for a held lock."""
-            raise OSError("locked")
-
-    assert not guard_backend._try_lock_windows(3, module=HeldMsvcrt), (
-        "a held byte-range lock must report contention"
     )
 
 

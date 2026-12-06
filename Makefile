@@ -288,13 +288,16 @@ UV ?= uv
 # gates cannot replace .venv while another gate is using it. The lock is
 # reentrant for descendants, which is what lets a nested Make invocation driven
 # by a test run without deadlocking.
-# Resolve the host interpreter at parse time. A recipe may deliberately run
-# with a restricted PATH (the nextest fallback contract does), and the guard
-# must still start without depending on that recipe's PATH.
+# Resolve the host interpreter at parse time, excluding any activated project
+# environment. A guard interpreter inside .venv would be a running executable
+# when clean removes the directory, which Windows cannot do. A recipe may also
+# run with a restricted PATH (the nextest fallback contract does), so the
+# resolution must not depend on that recipe's PATH.
+UV_GUARD_PATH = $$(printf '%s' "$$PATH" | tr ':' '\n' | grep -v -F "$(CURDIR)/.venv" | paste -sd:)
 ifeq ($(OS),Windows_NT)
-UV_GUARD_PYTHON ?= $(shell command -v python 2>/dev/null || command -v python3 2>/dev/null || printf '%s' python)
+UV_GUARD_PYTHON ?= $(shell PATH="$(UV_GUARD_PATH)" command -v python 2>/dev/null || PATH="$(UV_GUARD_PATH)" command -v python3 2>/dev/null || printf '%s' python)
 else
-UV_GUARD_PYTHON ?= $(shell command -v python3 2>/dev/null || command -v python 2>/dev/null || printf '%s' python3)
+UV_GUARD_PYTHON ?= $(shell PATH="$(UV_GUARD_PATH)" command -v python3 2>/dev/null || PATH="$(UV_GUARD_PATH)" command -v python 2>/dev/null || printf '%s' python3)
 endif
 UV_GUARD_SCRIPT ?= $(CURDIR)/scripts/environment_lock.py
 UV_GUARD_TIMEOUT ?= 3600
@@ -520,10 +523,12 @@ define ensure_tool
 endef
 
 define ensure_tool_venv
-	@$(LOCAL_TOOL_ENV) $(UV_ENV) $(GUARDED_UV) run which $(1) >/dev/null 2>&1 || { \
-	  printf "Error: '%s' is required in the virtualenv, but is not installed\n" "$(1)" >&2; \
-	  exit 1; \
-	}
+	@$(LOCAL_TOOL_ENV) $(UV_ENV) $(GUARDED_UV) run which $(1) >/dev/null; \
+	status=$$?; \
+	if [ "$$status" -eq 0 ]; then exit 0; fi; \
+	if [ "$$status" -eq 75 ] || [ "$$status" -eq 78 ]; then exit "$$status"; fi; \
+	printf "Error: '%s' is required in the virtualenv, but is not installed\n" "$(1)" >&2; \
+	exit 1
 endef
 
 define run_markdownlint_files

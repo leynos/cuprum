@@ -1468,6 +1468,17 @@ jobs:
         shell: bash
         run: make develop
 
+      - name: Run the environment-lock Windows contract
+        shell: bash
+        env:
+          UV_PYTHON: '3.13'
+        run: >-
+          python scripts/environment_lock.py
+          --worktree "${GITHUB_WORKSPACE}" --
+          uv run --no-sync pytest -q
+          tests/test_ci_environment_lock_policy_contract.py
+          tests/test_ci_environment_lock_windows_contract.py
+
       - name: Run extension-gated tests
         shell: bash
         run: make test-extension

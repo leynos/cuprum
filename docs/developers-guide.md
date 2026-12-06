@@ -6577,7 +6577,7 @@ directly while a gate is running; those operations are outside the guarantee.
 If a helper must run directly, invoke it as:
 
 ```sh
-python3 scripts/environment_lock.py --worktree "$PWD" -- uv run python <script>
+python3 scripts/environment_lock.py --worktree "$PWD" -- uv run --script <script>
 ```
 
 `make clean` takes the lock before removing `.venv`, so it cannot delete the
@@ -8633,8 +8633,9 @@ reports each of those decisions through structured logging.
 
 Ruff and ty are invoked through pinned `uv tool run` commands rather than
 floating host tools. `RUFF` expands to
-`$(RUFF_ENV) $(UV_RUN_ENV) uv tool run --from 'ruff==$(RUFF_VERSION)' ruff`, and
-`TY` expands to `$(UV_RUN_ENV) uv tool run --from 'ty==$(TY_VERSION)' ty`. The
+`$(RUFF_ENV) $(UV_RUN_ENV) $(GUARDED_UV) tool run`, followed by
+`--from 'ruff==$(RUFF_VERSION)' ruff`; `TY` expands to
+`$(UV_RUN_ENV) $(GUARDED_UV) tool run --from 'ty==$(TY_VERSION)' ty`. The
 Makefile defaults are `RUFF_VERSION ?= 0.16.4` and `TY_VERSION ?= 0.0.74`; the
 workflow-level `RUFF_VERSION: '0.16.4'` and `TY_VERSION: '0.0.74'` environment
 values in `.github/workflows/ci.yml` override those defaults, and the
@@ -8672,9 +8673,9 @@ Table: Lint-related Makefile variables and their defaults.
 | `VENV_TOOLS`            | `pytest ruff`                                                               | Tools checked in the project virtualenv; Ruff uses its pinned command.                                                      |
 | `RUFF_VERSION`          | `0.16.4`                                                                    | Ruff release supplied to `uv tool run --from`.                                                                              |
 | `RUFF_ENV`              | `RAYON_NUM_THREADS=1`                                                       | Keeps Ruff parallelism deterministic for the lint and format gates.                                                         |
-| `RUFF`                  | `$(RUFF_ENV) $(UV_RUN_ENV) uv tool run --from 'ruff==$(RUFF_VERSION)' ruff` | Pinned Ruff command used by `fmt`, `check-fmt`, and `lint`.                                                                 |
+| `RUFF`                  | `$(RUFF_ENV) $(UV_RUN_ENV) $(GUARDED_UV) tool run --from 'ruff==$(RUFF_VERSION)' ruff` | Pinned Ruff command used by `fmt`, `check-fmt`, and `lint`.                                                                                               |
 | `TY_VERSION`            | `0.0.74`                                                                    | ty release supplied to `uv tool run --from`.                                                                                |
-| `TY`                    | `$(UV_RUN_ENV) uv tool run --from 'ty==$(TY_VERSION)' ty`                   | Pinned ty command used by `typecheck`.                                                                                      |
+| `TY`                    | `$(UV_RUN_ENV) $(GUARDED_UV) tool run --from 'ty==$(TY_VERSION)' ty`                   | Pinned ty command used by `typecheck`.                                                                                                                    |
 | `INTERROGATE_TARGETS`   | `benchmarks conftest.py cuprum scripts tests`                               | Directories and files interrogated for docstring coverage.                                                                  |
 | `INTERROGATE`           | Derived command                                                             | Docstring-coverage command used by `make lint` at `--fail-under 100`.                                                       |
 | `PYPY312_VERSION`       | `8.0.0`                                                                     | PyPy release whose Linux x86_64 archive seeds the classic Pylint tier.                                                      |
@@ -8699,14 +8700,14 @@ Table: Lint-related Makefile variables and their defaults.
 | `SKYLOS`                | Derived command                                                             | `df12-skylos` under Python 3.14; the package's `skylos` extra carries the one Skylos pin.                                   |
 | `DUPLICATION`           | Derived command                                                             | `df12-duplication`; `[tool.nose] version` is the only detector pin.                                                         |
 | `LOCAL_TOOL_ENV`        | POSIX: derived `PATH`; Windows: empty                                       | On POSIX, adds local binary directories before invoking tools; on `Windows_NT`, preserves the PATH `setup-uv` configured.   |
-| `UV_ENV`                | `UV_CACHE_DIR=.uv-cache UV_TOOL_DIR=.uv-tools`                              | Keeps `uv` cache and tool installs local to the worktree.                                                                                                 |
-| `UV_RUN_ENV`            | `$(LOCAL_TOOL_ENV) $(UV_ENV)`                                               | Shared environment prefix for locked `uv run` commands and the pinned `uv tool run` commands used by `$(RUFF)` and `$(TY)`.                               |
-| `UV`                    | `uv`                                                                        | Executable the environment guard wraps; remains overridable for diagnosis.                                                                                |
-| `UV_GUARD_PYTHON`       | Resolved absolute `python3` (POSIX) or `python` (Windows)                   | Host interpreter that runs the guard before the project environment is acquired. It is resolved at parse time so a restricted recipe PATH cannot hide it. |
-| `UV_GUARD_SCRIPT`       | `$(CURDIR)/scripts/environment_lock.py`                                     | Launcher path used by every guarded operation.                                                                                                            |
-| `UV_GUARD_TIMEOUT`      | `3600`                                                                      | Seconds a contender waits for the lock before exiting with status 75.                                                                                     |
-| `UV_GUARD`              | Derived                                                                     | Launcher prefix carrying the worktree and bounded wait.                                                                                                   |
-| `GUARDED_UV`            | `$(UV_GUARD) $(UV)`                                                         | The guarded uv command every Make recipe uses.                                                                                                            |
+| `UV_ENV`                | `UV_CACHE_DIR=.uv-cache UV_TOOL_DIR=.uv-tools`                                         | Keeps `uv` cache and tool installs local to the worktree.                                                                                                 |
+| `UV_RUN_ENV`            | `$(LOCAL_TOOL_ENV) $(UV_ENV)`                                                          | Shared environment prefix for locked `uv run` commands and the pinned `uv tool run` commands used by `$(RUFF)` and `$(TY)`.                               |
+| `UV`                    | `uv`                                                                                   | Executable the environment guard wraps; remains overridable for diagnosis.                                                                                |
+| `UV_GUARD_PYTHON`       | Resolved absolute `python3` (POSIX) or `python` (Windows)                              | Host interpreter that runs the guard before the project environment is acquired. It is resolved at parse time so a restricted recipe PATH cannot hide it. |
+| `UV_GUARD_SCRIPT`       | `$(CURDIR)/scripts/environment_lock.py`                                                | Launcher path used by every guarded operation.                                                                                                            |
+| `UV_GUARD_TIMEOUT`      | `3600`                                                                                 | Seconds a contender waits for the lock before exiting with status 75.                                                                                     |
+| `UV_GUARD`              | Derived                                                                                | Launcher prefix carrying the worktree and bounded wait.                                                                                                   |
+| `GUARDED_UV`            | `$(UV_GUARD) $(UV)`                                                                    | The guarded uv command every Make recipe uses.                                                                                                            |
 
 <!-- markdownlint-enable MD013 -->
 

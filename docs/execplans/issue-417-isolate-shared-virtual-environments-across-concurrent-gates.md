@@ -133,7 +133,9 @@ escalation, not a workaround.
   descendants of the owner and is not shared across worktrees.
 - **The launcher is bootstrap-safe.** It uses only the Python standard library
   and a host interpreter (`python3` on POSIX, `python` on Windows). It must not
-  import `cuprum`, `scripts`, `tests`, or any third-party package.
+  import `cuprum`, `tests`, or any third-party package. The standard-library
+  sibling modules under the `scripts` namespace are the narrow bootstrap
+  exception recorded in the decision log.
 - **Lock file placement is stable and clean-safe.**
   `.cache/cuprum-environment.lock` is Git-ignored, outside `.venv`, and not
   removed by `make clean`. The file is not unlinked on release.
@@ -470,8 +472,9 @@ is wrong.
 
 ### Invariants and lemmas
 
-- **INV-1 (mutual exclusion):** For one canonical worktree, no two guarded
-  environment operations execute concurrently. Lemma: a process that acquired
+- **INV-1 (mutual exclusion):** For one canonical worktree, independent owners
+  must not run guarded environment operations concurrently. A descendant of an
+  owner may start a guarded command under INV-2. Lemma: a process that acquired
   the lock holds it until its command and inherited descendants close the
   descriptor, and a process that did not acquire cannot exec its command.
 - **INV-2 (reentrancy):** A descendant of the lock owner that targets the same
@@ -544,17 +547,18 @@ The exact commands and captured outcomes are recorded in `Progress` and
 `Outcomes & retrospective` as they run. The minimum sequence is:
 
 ```bash
-uv run pytest -q tests/test_ci_environment_ownership_contract.py \
+UV_PYTHON=3.13 python3 scripts/environment_lock.py --worktree "$PWD" -- \
+  uv run pytest -q tests/test_ci_environment_ownership_contract.py \
   tests/test_ci_environment_lock_behaviour.py
 make check-fmt
-make lint
+make python-lint
 make test
 ```
 
 The overlapping-gate evidence uses separate logs and records both exit codes:
 
 ```bash
-UV_PYTHON=3.13 make lint > /tmp/lint-issue-417.out 2>&1 &
+UV_PYTHON=3.13 make python-lint > /tmp/lint-issue-417.out 2>&1 &
 lint_pid=$!
 UV_PYTHON=3.13 make test-python > /tmp/test-issue-417.out 2>&1 &
 test_pid=$!
@@ -563,12 +567,16 @@ wait "$test_pid"; test_status=$?
 ```
 
 The maturin and generated-worker probes run under the protected interpreter
-after the overlap:
+through the same guard after the overlap:
 
 ```bash
-uv run --no-sync python -c 'import maturin; print(maturin.__file__)'
-uv run --no-sync python -m maturin --version
-uv run --no-sync pytest -q cuprum/unittests/test_tee_profile_worker_concurrency.py
+UV_PYTHON=3.13 python3 scripts/environment_lock.py --worktree "$PWD" -- \
+  uv run --no-sync python -c 'import maturin; print(maturin.__file__)'
+UV_PYTHON=3.13 python3 scripts/environment_lock.py --worktree "$PWD" -- \
+  uv run --no-sync python -m maturin --version
+UV_PYTHON=3.13 python3 scripts/environment_lock.py --worktree "$PWD" -- \
+  uv run --no-sync pytest -q \
+  cuprum/unittests/test_tee_profile_worker_concurrency.py
 ```
 
 ## Outcomes & retrospective

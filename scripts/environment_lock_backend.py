@@ -9,6 +9,7 @@ so it is safe to load before the protected environment is acquired.
 from __future__ import annotations
 
 import dataclasses as dc
+import errno
 import importlib
 import math
 import os
@@ -29,6 +30,9 @@ __all__ = (
 
 #: Interval between lock attempts, in seconds.
 _POLL_SECONDS = 0.1
+
+#: Windows errors that mean the lock is held, rather than a real I/O failure.
+_LOCK_CONTENTION_ERRNOS = frozenset({errno.EACCES, errno.EDEADLK, errno.EAGAIN})
 
 
 class LockTimeoutError(RuntimeError):
@@ -71,7 +75,9 @@ def _try_lock_windows(fd: int, *, module: object | None = None) -> bool:
     locking = typ.cast("typ.Any", msvcrt).locking
     try:
         locking(fd, typ.cast("typ.Any", msvcrt).LK_NBLCK, 1)
-    except OSError:
+    except OSError as error:
+        if error.errno not in _LOCK_CONTENTION_ERRNOS:
+            raise
         return False
     return True
 

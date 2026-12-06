@@ -44,18 +44,32 @@ _ENVIRONMENT_REDIRECT = "UV_PROJECT_ENVIRONMENT"
 #: Values that do not enable a presence-based uv switch.
 _INACTIVE_VALUES = frozenset({"", "0", "false", "no", "off"})
 
-#: ``uv venv`` options that consume the following argument. The positional
-#: environment path is the first bare argument after these are skipped.
-_VENV_VALUE_OPTIONS = frozenset({
+#: uv options that consume the following argument. Global options are included
+#: so the subcommand can be found after them, and ``uv venv``'s local options
+#: are included so their values are not mistaken for the environment path.
+_VALUE_OPTIONS = frozenset({
+    "-f",
+    "-i",
+    "-p",
+    "--allow-insecure-host",
     "--cache-dir",
     "--color",
     "--config-file",
+    "--default-index",
+    "--directory",
+    "--exclude-newer",
+    "--exclude-newer-package",
     "--extra-index-url",
     "--find-links",
+    "--index",
+    "--index-strategy",
     "--index-url",
+    "--keyring-provider",
     "--link-mode",
     "--prompt",
+    "--project",
     "--python",
+    "--refresh-package",
 })
 
 
@@ -213,6 +227,20 @@ def _option_value(
     return None
 
 
+def _uv_subcommand(command: cabc.Sequence[str]) -> str | None:
+    """Return uv's subcommand, after any leading global options."""
+    index = 1
+    while index < len(command):
+        argument = command[index]
+        if argument == "--":
+            return None
+        if argument.startswith("-"):
+            index += 2 if argument in _VALUE_OPTIONS else 1
+            continue
+        return argument
+    return None
+
+
 def _check_working_directory(
     worktree: pth.Path,
     *,
@@ -226,11 +254,23 @@ def _check_working_directory(
     )
 
 
+def _check_protected_environment(worktree: pth.Path) -> None:
+    """Reject a worktree ``.venv`` that resolves outside the worktree."""
+    protected = _protected_environment(worktree)
+    if not protected.is_relative_to(worktree.resolve()):
+        message = (
+            f"the worktree .venv resolves outside the guarded worktree: {protected}"
+        )
+        raise ConfigurationError(message)
+
+
 def _check_venv_path(
     command: cabc.Sequence[str],
     worktree: pth.Path,
 ) -> None:
     """Reject ``uv venv`` with a positional environment outside the worktree."""
+    if _uv_subcommand(command) != "venv":
+        return
     try:
         index = list(command).index("venv") + 1
     except ValueError:
@@ -238,7 +278,7 @@ def _check_venv_path(
     while index < len(command):
         argument = command[index]
         if argument.startswith("-"):
-            index += 2 if argument in _VENV_VALUE_OPTIONS else 1
+            index += 2 if argument in _VALUE_OPTIONS else 1
             continue
         _require_same(
             label="uv venv path",
@@ -288,7 +328,9 @@ def _check_active_environment(
     worktree: pth.Path,
 ) -> None:
     """Reject ``--active``/``UV_ACTIVE`` with a foreign ``VIRTUAL_ENV``."""
-    active = "--active" in command or _is_active(environ.get("UV_ACTIVE"))
+    arguments = list(command)
+    boundary = arguments.index("--") if "--" in arguments else len(arguments)
+    active = "--active" in arguments[:boundary] or _is_active(environ.get("UV_ACTIVE"))
     if not active:
         return
     virtual_environment = environ.get("VIRTUAL_ENV")
@@ -331,6 +373,7 @@ def require_shared_environment(
     if not _uv_program(command):
         return
     _check_working_directory(worktree, cwd=cwd)
+    _check_protected_environment(worktree)
     _check_environment_redirection(environ, worktree)
     _check_argument_redirection(command, worktree)
     _check_active_environment(environ, command, worktree)

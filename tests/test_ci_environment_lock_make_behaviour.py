@@ -171,12 +171,13 @@ def test_an_interrupted_holder_releases_the_lock(tmp_path: pth.Path) -> None:
             ["build"],
             options=MakeOptions(fake_uv=fake, env=environment),
         )
-        fake.event.read_until("started")
-        os.killpg(os.getpgid(holder.pid), signal.SIGTERM)
-        wait_process(holder, kill_group=True)
+        with owned_process(holder, kill_group=True):
+            fake.event.read_until("started")
+            os.killpg(os.getpgid(holder.pid), signal.SIGTERM)
+            wait_process(holder, kill_group=True)
 
-        probe = run_guard(root, ["true"], options=GuardOptions(timeout=10))
-        assert probe.returncode == 0, (
-            "a later gate must acquire the lock after the holder is terminated: "
-            f"{probe.stderr}"
-        )
+            probe = run_guard(root, ["true"], options=GuardOptions(timeout=10))
+            assert probe.returncode == 0, (
+                "a later gate must acquire the lock after the holder is terminated: "
+                f"{probe.stderr}"
+            )

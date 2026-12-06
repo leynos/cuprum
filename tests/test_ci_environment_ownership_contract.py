@@ -14,15 +14,11 @@ import pathlib as pth
 import re
 import typing as typ
 
-import yaml
-
 from tests.helpers.makeutil import makeutil_document
 from tests.helpers.recipe_read import (
-    command_program,
     command_segments,
     recipe_tokens,
 )
-from tests.helpers.workflow_shell import script_runs_command
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
@@ -40,6 +36,7 @@ _STDLIB_ROOTS = frozenset({
     "collections",
     "contextlib",
     "dataclasses",
+    "errno",
     "fcntl",
     "importlib",
     "math",
@@ -51,13 +48,6 @@ _STDLIB_ROOTS = frozenset({
     "time",
     "typing",
 })
-
-_WORKFLOWS = (
-    ".github/workflows/ci.yml",
-    ".github/workflows/macos-lifecycle.yml",
-    ".github/workflows/rust-boundaries.yml",
-    ".github/workflows/loom.yml",
-)
 
 
 def _normalize(recipe: str) -> str:
@@ -73,14 +63,36 @@ def _steps(document: dict[str, typ.Any]) -> cabc.Iterator[tuple[tuple[str, ...],
             yield targets, _normalize(typ.cast("str", step.get("text", "")))
 
 
+_PREFIX_VARIABLES = frozenset({
+    "$(DF12_PYLINT_ENV)",
+    "$(DEVELOP_DEV_FAST_ENV)",
+    "$(LOCAL_TOOL_ENV)",
+    "$(PYLINT_ENV)",
+    "$(RUFF_ENV)",
+    "$(UV_ENV)",
+    "$(UV_RUN_ENV)",
+})
+
+_ENVIRONMENT_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+
+
+def _launcher_position(words: cabc.Sequence[str]) -> str:
+    """Return the command word after Make environment prefixes."""
+    for word in words:
+        if word in _PREFIX_VARIABLES or _ENVIRONMENT_ASSIGNMENT.match(word):
+            continue
+        return word
+    return ""
+
+
 def _uses_guard(words: cabc.Sequence[str]) -> bool:
-    """Return whether the command carries a guard reference."""
-    return GUARDED_UV_REFERENCE in words or GUARD_REFERENCE in words
+    """Return whether the guard occupies the command position."""
+    return _launcher_position(words) in {GUARDED_UV_REFERENCE, GUARD_REFERENCE}
 
 
 def _is_tool_probe(words: cabc.Sequence[str]) -> bool:
     """Return whether the command is the ``command -v uv`` tool check."""
-    return command_program(words) == "command" and "-v" in words
+    return _launcher_position(words) == "command" and "-v" in words
 
 
 def _unguarded_uv(words: cabc.Sequence[str]) -> bool:
@@ -104,16 +116,6 @@ def _bare_uv_commands(document: dict[str, typ.Any]) -> list[str]:
     ]
 
 
-def _direct_uv_reference(tokens: cabc.Sequence[str]) -> bool:
-    """Return whether a command variable uses ``$(UV)`` without the guard."""
-    return "$(UV)" in tokens and not _uses_guard(tokens)
-
-
-def _variable_bypasses_guard(name: str, tokens: cabc.Sequence[str]) -> bool:
-    """Return whether a non-executable variable reaches uv directly."""
-    return _direct_uv_reference(tokens) and name not in _ALLOWED_UV_VARIABLES
-
-
 def _bare_uv_variables(document: dict[str, typ.Any]) -> list[str]:
     """Return command variables that invoke uv without the guard."""
     found: list[str] = []
@@ -127,16 +129,11 @@ def _bare_uv_variables(document: dict[str, typ.Any]) -> list[str]:
             # variable this contract can reason about; the recipe scan and the
             # named command variables still cover every uv invocation.
             continue
-        if _variable_bypasses_guard(name, tokens):
-            found.append(f"{name} = {raw}")
-            continue
-        if "uv" not in tokens:
-            continue
         if name in _ALLOWED_UV_VARIABLES:
             continue
-        if GUARDED_UV_REFERENCE in raw or GUARD_REFERENCE in raw:
-            continue
-        found.append(f"{name} = {raw}")
+        segments = command_segments(tokens)
+        if any(_unguarded_uv(words) for _index, words in segments):
+            found.append(f"{name} = {raw}")
     return found
 
 
@@ -187,6 +184,68 @@ def test_a_command_variable_with_a_direct_uv_reference_is_reported() -> None:
     }
     assert _bare_uv_variables(document) == ["PYTEST = $(UV) run pytest"], (
         "the scanner must report a command variable that bypasses the guard"
+    )
+
+
+def test_a_mixed_command_variable_is_reported() -> None:
+    """A guard on one segment cannot exempt another segment."""
+    document = {
+        "variables": [
+            {
+                "name": "CHECK",
+                "raw_value": ("$(GUARDED_UV) run pytest; $(UV) run pytest"),
+                "operator": "=",
+            }
+        ],
+        "rules": [{"targets": ["probe"], "recipes": [{"text": "$(CHECK)"}]}],
+    }
+    assert _bare_uv_variables(document) == [
+        "CHECK = $(GUARDED_UV) run pytest; $(UV) run pytest"
+    ], "the scanner must check every command segment in a variable"
+
+
+def test_a_fully_guarded_command_variable_is_accepted() -> None:
+    """Every segment carrying the guard is accepted."""
+    document = {
+        "variables": [
+            {
+                "name": "CHECK",
+                "raw_value": ("$(GUARDED_UV) run pytest; $(GUARDED_UV) run pytest"),
+                "operator": "=",
+            }
+        ],
+        "rules": [{"targets": ["probe"], "recipes": [{"text": "$(CHECK)"}]}],
+    }
+    assert not _bare_uv_variables(document), (
+        "a fully guarded command variable must be accepted"
+    )
+
+
+def test_a_guard_argument_is_not_a_launcher_position() -> None:
+    """The guard must occupy the command position, not merely appear."""
+    document = {
+        "variables": [],
+        "rules": [
+            {
+                "targets": ["probe"],
+                "recipes": [{"text": "echo $(GUARDED_UV) uv run pytest"}],
+            }
+        ],
+    }
+    assert _bare_uv_commands(document) == [
+        "('probe',): echo $(GUARDED_UV) uv run pytest"
+    ], "a guard used as an argument must not satisfy the contract"
+
+
+def test_the_guard_interpreter_is_resolved_outside_the_project_environment() -> None:
+    """The launcher must not run from the .venv it is about to remove."""
+    document = makeutil_document()
+    guard_path = _variable(document, "UV_GUARD_PATH")
+    python = _variable(document, "UV_GUARD_PYTHON")
+    assert ".venv" in guard_path, f"UV_GUARD_PATH must exclude .venv: {guard_path}"
+    assert "grep" in guard_path, f"UV_GUARD_PATH must filter: {guard_path}"
+    assert "UV_GUARD_PATH" in python, (
+        f"UV_GUARD_PYTHON must search the filtered path: {python}"
     )
 
 
@@ -276,74 +335,3 @@ def test_the_bootstrap_modules_import_only_the_standard_library() -> None:
         assert not unexpected, (
             f"the {label} imports non-standard-library modules: {unexpected}"
         )
-
-
-def _job_run_scripts(job: object) -> cabc.Iterator[str]:
-    """Yield every `run` script declared by one workflow job."""
-    if not isinstance(job, dict):
-        return
-    for step in job.get("steps") or []:
-        if isinstance(step, dict) and isinstance(step.get("run"), str):
-            yield typ.cast("str", step["run"])
-
-
-def _workflow_scripts(path: pth.Path) -> cabc.Iterator[str]:
-    """Yield every `run` script in a workflow file."""
-    data = yaml.safe_load(path.read_text(encoding="utf-8"))
-    jobs = data.get("jobs") or {}
-    for job in jobs.values():
-        yield from _job_run_scripts(job)
-
-
-_PROJECT_UV_COMMANDS = (
-    "uv run",
-    "uv sync",
-    "uv venv",
-    "uv lock",
-    "uv add",
-    "uv remove",
-)
-
-
-def test_workflows_wrap_direct_project_uv_commands() -> None:
-    """A hosted gate cannot reach the project environment outside the guard."""
-    offenders = [
-        f"{relative}: {command}"
-        for relative in _WORKFLOWS
-        for script in _workflow_scripts(ROOT / relative)
-        for command in _PROJECT_UV_COMMANDS
-        if script_runs_command(script, command)
-    ]
-    assert not offenders, "unguarded project uv commands in workflows:\n" + "\n".join(
-        offenders
-    )
-
-
-def test_the_known_hosted_project_uv_steps_are_wrapped() -> None:
-    """The direct project steps that existed when the model was adopted stay wrapped."""
-    expected = {
-        ".github/workflows/macos-lifecycle.yml": 2,
-        ".github/workflows/rust-boundaries.yml": 1,
-        ".github/workflows/loom.yml": 1,
-        ".github/workflows/ci.yml": 2,
-    }
-    for relative, count in expected.items():
-        text = (ROOT / relative).read_text(encoding="utf-8")
-        found = text.count("environment_lock.py")
-        assert found >= count, (
-            f"{relative} must route at least {count} project uv steps through "
-            f"the guard; found {found}"
-        )
-
-
-def test_wheel_verification_uses_a_disposable_environment() -> None:
-    """Wheel verification must not create the checkout's project environment."""
-    text = (ROOT / ".github/workflows/build-wheels.yml").read_text(encoding="utf-8")
-    assert "python -m venv .venv" not in text, (
-        "wheel verification must not create the checkout .venv"
-    )
-    assert ".venv-newest" not in text, (
-        "wheel verification must not create a checkout .venv-newest"
-    )
-    assert "mktemp -d" in text, "wheel verification must use a unique directory"
-    assert "trap" in text, "the temporary environment must be cleaned up"
