@@ -21,7 +21,6 @@ from tests.helpers.ci_workflows import (
     workflow_document,
 )
 from tests.helpers.macos_lifecycle import TARGETS
-from tests.helpers.workflow_shell import script_runs_command
 
 WORKFLOW = "macos-lifecycle.yml"
 LIFECYCLE_JOB = "lifecycle"

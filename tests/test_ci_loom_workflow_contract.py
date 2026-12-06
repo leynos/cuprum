@@ -9,7 +9,6 @@ from __future__ import annotations
 from pathlib import Path
 
 from tests.helpers.strict_yaml import load
-from tests.helpers.workflow_shell import script_runs_command
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW_PATH = ROOT / ".github" / "workflows" / "loom.yml"
