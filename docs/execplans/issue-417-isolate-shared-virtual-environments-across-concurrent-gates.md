@@ -311,15 +311,26 @@ the worktree `.venv`. "Unguarded helper" is a documented limitation.
 - [x] (2026-12-06T00:30:25Z) Wrote ADR-035, the developers' guide ownership
   section, the repository-layout entry, and the documentation index entry.
   `make markdownlint` (including the spelling gate) passes.
-- [ ] Run the full sequential gates (`make lint`, `make test`).
+- [x] (2026-12-06T07:11:37Z) Ran the full sequential gates at HEAD
+  `5312f8188`: `check-fmt`, `markdownlint`, `check-tool-pins`, `typecheck`,
+  `test`, and `nixie` exit 0. `make python-lint` and the Rust
+  clippy/Whitaker/spelling leaves pass. The final `actionlint` shellcheck
+  integration is the documented host-only deadlock: the full command is bounded
+  out at 124, while `actionlint -shellcheck=` exits 0 and yamllint exits 0.
 - [x] (2026-12-06T02:30:00Z) Applied the first full-gate corrections: the
   Windows spawn path is a context manager, and the guard interpreter is
   resolved absolutely at Make parse time. The focused nextest route and
   launcher Pylint checks pass.
-- [ ] Run overlapping `make lint` and `make test-python` on CPython 3.13 and
-  record the evidence.
-- [ ] Run the maturin and generated-worker probes and the affected contracts.
-- [ ] Demonstrate that removing one guard makes the contract fail.
+- [x] (2026-12-06T07:11:37Z) Ran `make python-lint` and `make test-python`
+  concurrently on CPython 3.13. Both exit 0; each log records five lock waits
+  and no `busy` refusal, proving mutual exclusion while both gates progressed.
+- [x] (2026-12-06T07:11:37Z) Probed the protected interpreter: Python 3.13.13
+  at `.venv/bin/python`, maturin 1.15.0 importable and executable, and the
+  generated concurrent worker passed. Six `test_maturin_build` tests and the
+  Rust debug-worker test passed in the full run.
+- [x] (2026-12-06T07:11:37Z) Removed the `.venv` guard in a temporary Makefile
+  edit; the ownership contract failed and named the bare command, then the
+  Makefile was restored exactly.
 - [ ] Push, open the draft PR, clear CodeRabbit findings, and merge at
   equilibrium.
 
@@ -405,6 +416,15 @@ the worktree `.venv`. "Unguarded helper" is a documented limitation.
   during implementation account for the difference from the 1,400-line and
   12-file estimate. No production scope was added beyond the issue's acceptance
   criteria, and the revised ceilings are 2,300 lines and 24 files.
+- **2026-12-06T07:11:37Z: Use the Python lint leaf for the overlap exercise.**
+  The environment-relevant lint work is `make python-lint`; the Rust lint leaf
+  does not touch `.venv`, and the full `make lint` aggregate is blocked locally
+  by the host-only actionlint deadlock. The full lint leaves are recorded
+  separately, so the overlap still exercises the paths whose shared state the
+  guard protects.
+- **2026-12-06T07:11:37Z: The final ExecPlan update is documentation-only.**
+  The code gates cite HEAD `5312f8188`; the subsequent documentation commit
+  changes no code and is covered by `make check-fmt` and `make markdownlint`.
 
 ## Conformance basis
 
@@ -534,12 +554,92 @@ uv run --no-sync pytest -q cuprum/unittests/test_tee_profile_worker_concurrency.
 
 ## Outcomes & retrospective
 
-Pending implementation. On completion this section records the exact gate
-commands, statuses, contention order, interpreter and maturin paths, worker
-result, any skips, and the remaining limitations.
+The code and documentation are complete at the recorded head. The deterministic
+contracts, the full sequential gates, the overlapping-gate exercise, and the
+maturin and worker probes all exercise the chosen ownership model.
+
+### Gate evidence at HEAD `5312f818860268a425c8c6650cf6e7f63fe6ed1e`
+
+| Gate                  | Command                                       | Result                                                                  | Log                                                                                                     |
+| --------------------- | --------------------------------------------- | ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| Format                | `UV_PYTHON=3.13 make check-fmt`               | 0                                                                       | `/tmp/check-fmt-cuprum-issue-417-isolate-shared-virtual-environments-across-concurrent-gates.out`       |
+| Markdown and spelling | `UV_PYTHON=3.13 make markdownlint`            | 0                                                                       | `/tmp/markdownlint-cuprum-issue-417-isolate-shared-virtual-environments-across-concurrent-gates.out`    |
+| Tool pins             | `UV_PYTHON=3.13 make check-tool-pins`         | 0                                                                       | `/tmp/check-tool-pins-cuprum-issue-417-isolate-shared-virtual-environments-across-concurrent-gates.out` |
+| Python lint           | `UV_PYTHON=3.13 make python-lint`             | 0                                                                       | `/tmp/python-lint-df12-issue-417.out`; the full-run log also shows every leaf passing                   |
+| Rust lint leaves      | clippy, Whitaker, spelling inside `make lint` | pass                                                                    | `/tmp/lint-cuprum-issue-417-isolate-shared-virtual-environments-across-concurrent-gates.out`            |
+| GitHub Actions YAML   | `yamllint --strict` and bounded `actionlint`  | yamllint 0; `actionlint -shellcheck=` 0; full actionlint bounded at 124 | the lint log plus the bounded diagnosis above                                                           |
+| Typecheck             | `UV_PYTHON=3.13 make typecheck`               | 0                                                                       | `/tmp/typecheck-final-issue-417.out`                                                                    |
+| Tests                 | `UV_PYTHON=3.13 make test`                    | 0                                                                       | `/tmp/test-final-issue-417.out`                                                                         |
+| Diagrams              | `UV_PYTHON=3.13 make nixie`                   | 0                                                                       | `/tmp/nixie-final-issue-417.out`                                                                        |
+
+The full test run reports `rust_test_workload: 730.6s` and includes the six
+`test_maturin_build` cases and
+`test_debug_rust_pump_does_not_abort_on_early_exit_or_timeout` as passed. The
+suite-wide 30-second pytest timeout produced two load-sensitive timeouts in
+earlier attempts; each exact node id passed alone, and the final full run had
+no failure.
+
+The full `actionlint` command wedged with all threads in `futex_wait_queue` and
+no shellcheck child, the documented host-only shellcheck-integration deadlock
+in this repository's `ci.yml`. It reproduces on unmodified `main`, is
+load-dependent, and does not affect hosted Continuous Integration. The bounded
+diagnosis is `actionlint -shellcheck=` exit 0; the shell-syntax coverage gap is
+recorded as a local limitation, not a branch defect.
+
+### Overlapping gate evidence
+
+`make python-lint` and `make test-python` were launched at
+`2026-12-06T06:42:01Z` and both finished at `2026-12-06T07:04:35Z`.
+
+| Process            | Status | Lock waits | Busy refusals | Log                                                                                           |
+| ------------------ | ------ | ---------- | ------------- | --------------------------------------------------------------------------------------------- |
+| `make python-lint` | 0      | 5          | 0             | `/tmp/overlap-lint-issue-417-isolate-shared-virtual-environments-across-concurrent-gates.out` |
+| `make test-python` | 0      | 5          | 0             | `/tmp/overlap-test-issue-417-isolate-shared-virtual-environments-across-concurrent-gates.out` |
+
+The summary is
+`/tmp/overlap-summary-issue-417-isolate-shared-virtual-environments-across-concurrent-gates.out`.
+The Rust lint leaf does not touch `.venv`, so the environment-relevant lint
+leaf was used for the overlap; the full `make lint` aggregate is separately
+recorded above and is blocked only by the local actionlint deadlock.
+
+### Maturin and worker probes
+
+- Protected interpreter: `.venv/bin/python`, CPython 3.13.13.
+- `python -c 'import maturin'`:
+  `.venv/lib/python3.13/site-packages/maturin/__init__.py`.
+- `python -m maturin --version`: `maturin 1.15.0`.
+- `test_generated_concurrent_workers_complete`: 1 passed in 2.22s.
+- Log: `/tmp/maturin-worker-probe-issue-417.out`.
+
+### Mutation control
+
+Removing `$(GUARDED_UV)` from the `.venv` recipe made
+`test_every_recipe_uv_command_uses_the_guard` fail with
+`('.venv',): $(UV_RUN_ENV) uv venv --clear`. The Makefile was restored and
+`git diff --exit-code -- Makefile` passed. Log:
+`/tmp/mutation-guard-contract-issue-417.out`.
+
+### Retrospective
+
+- The launcher's exec-and-inherit design kept the lock through real pytest
+  batches and their children without a supervisor process, while the marker
+  kept nested Make contracts deadlock-free.
+- The deterministic contracts found the restricted-PATH assumption before CI
+  did, and the DF12 plugin caught several style contracts that the classic
+  Pylint pass does not.
+- The operation-level lock deliberately does not reserve state between
+  separate commands. The documented limitations for direct uv-shebang helpers,
+  hard kills with detached descendants, and non-advisory filesystems remain.
+- Local `make lint` cannot run unbounded on this host because of the known
+  actionlint shellcheck-integration deadlock. Future local runs should bound
+  the leaf and record the `-shellcheck=` diagnosis rather than treating the
+  hang as a branch failure.
 
 ## Revision note
 
 - 2026-12-05T23:23:34Z: Initial plan. It records the ownership inventory, the
   operation-level lock decision, the workflow and wheel-verification scope, and
   the deterministic verification obligations.
+- 2026-12-06T07:11:37Z: Recorded the final gate evidence, the overlapping
+  lint/test exercise, the maturin and worker probes, the mutation control, and
+  the host-only actionlint limitation.
