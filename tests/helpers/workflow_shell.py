@@ -180,12 +180,68 @@ def _segment_starts_command(segment: list[str], expected: tuple[str, ...]) -> bo
     return tuple(segment[: len(expected)]) == expected
 
 
-def _skip_env_wrapper(words: list[str], index: int) -> int:
-    """Skip ``env`` and the assignments it applies to its command."""
-    while index < len(words) and words[index] == "env":
+_ENV_VALUE_OPTIONS = frozenset({
+    "-u",
+    "--unset",
+    "-C",
+    "--chdir",
+    "-S",
+    "--split-string",
+})
+_ENV_BOOLEAN_OPTIONS = frozenset({
+    "-0",
+    "--debug",
+    "--ignore-environment",
+    "--null",
+    "-i",
+    "-v",
+})
+
+
+def _is_env_word(word: str) -> bool:
+    """Return whether the word names the ``env`` wrapper."""
+    return word.rsplit("/", 1)[-1] == "env"
+
+
+def env_program_index(words: cabc.Sequence[str], index: int) -> int:
+    """Return the index of the program an ``env`` wrapper executes.
+
+    Parameters
+    ----------
+    words : collections.abc.Sequence of str
+        Shell words beginning at the possible wrapper.
+    index : int
+        Position to inspect.
+
+    Returns
+    -------
+    int
+        The index of the wrapped program, or ``index`` unchanged when no
+        wrapper is present.
+
+    Raises
+    ------
+    ValueError
+        If an ``env`` option is not recognized. Guessing could report the
+        option itself as the program and hide the command actually run.
+    """
+    while index < len(words) and _is_env_word(words[index]):
         index += 1
-        while index < len(words) and _is_environment_assignment(words[index]):
-            index += 1
+        while index < len(words):
+            word = words[index]
+            if word == "--":
+                index += 1
+                break
+            if _is_environment_assignment(word) or word in _ENV_BOOLEAN_OPTIONS:
+                index += 1
+                continue
+            if word in _ENV_VALUE_OPTIONS:
+                index += 2
+                continue
+            if word.startswith("-"):
+                message = f"unsupported env option: {word}"
+                raise ValueError(message)
+            break
     return index
 
 
@@ -211,7 +267,7 @@ def script_commands(script: str) -> cabc.Iterator[tuple[str, tuple[str, ...]]]:
         index = 0
         while index < len(segment) and _is_environment_assignment(segment[index]):
             index += 1
-        index = _skip_env_wrapper(segment, index)
+        index = env_program_index(segment, index)
         if index < len(segment):
             yield segment[index], tuple(segment[index + 1 :])
 

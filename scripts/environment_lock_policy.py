@@ -69,6 +69,7 @@ _VALUE_OPTIONS = frozenset({
     "--prompt",
     "--project",
     "--python",
+    "--python-preference",
     "--refresh-package",
 })
 

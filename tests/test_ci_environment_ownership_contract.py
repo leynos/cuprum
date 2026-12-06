@@ -3,50 +3,29 @@
 The Makefile contract is read from the parsed document rather than by a
 substring search, so a command hidden inside a variable, a commented-out line,
 or a continuation cannot satisfy it. The workflow contract reads the `run`
-scripts that actually execute. The bootstrap contract refuses any import that
-would make the launcher depend on the environment it protects.
+scripts that actually execute. The bootstrap import contract lives in
+`tests/test_ci_environment_bootstrap_contract.py`.
 """
 
 from __future__ import annotations
 
-import ast
-import pathlib as pth
 import re
 import typing as typ
+
+import pytest
 
 from tests.helpers.makeutil import makeutil_document
 from tests.helpers.recipe_read import (
     command_segments,
     recipe_tokens,
 )
+from tests.helpers.workflow_shell import env_program_index
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
-ROOT = pth.Path(__file__).resolve().parents[1]
-GUARD = ROOT / "scripts" / "environment_lock.py"
-GUARD_BACKEND = ROOT / "scripts" / "environment_lock_backend.py"
-GUARD_POLICY = ROOT / "scripts" / "environment_lock_policy.py"
 GUARD_REFERENCE = "$(UV_GUARD)"
 _ALLOWED_UV_VARIABLES = frozenset({"TOOLS", "UV"})
-_STDLIB_ROOTS = frozenset({
-    "__future__",
-    "argparse",
-    "collections",
-    "contextlib",
-    "dataclasses",
-    "errno",
-    "fcntl",
-    "importlib",
-    "math",
-    "msvcrt",
-    "os",
-    "pathlib",
-    "subprocess",
-    "sys",
-    "time",
-    "typing",
-})
 
 
 def _normalize(recipe: str) -> str:
@@ -77,11 +56,13 @@ _ENVIRONMENT_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 
 def _launcher_position(words: cabc.Sequence[str]) -> str:
     """Return the command word after Make environment prefixes."""
-    for word in words:
-        if word in _PREFIX_VARIABLES or _ENVIRONMENT_ASSIGNMENT.match(word):
-            continue
-        return word
-    return ""
+    index = 0
+    while index < len(words) and (
+        words[index] in _PREFIX_VARIABLES or _ENVIRONMENT_ASSIGNMENT.match(words[index])
+    ):
+        index += 1
+    index = env_program_index(words, index)
+    return words[index] if index < len(words) else ""
 
 
 def _unguarded_uv(words: cabc.Sequence[str]) -> bool:
@@ -232,6 +213,34 @@ def test_a_uv_argument_to_another_command_is_not_a_launch() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    "recipe",
+    [
+        "env UV_PYTHON=3.13 $(UV) sync",
+        "env -u RUSTC $(UV) sync",
+    ],
+)
+def test_an_env_wrapped_uv_command_is_reported(recipe: str) -> None:
+    """An env wrapper must not hide an unguarded uv launch."""
+    document = {
+        "variables": [],
+        "rules": [{"targets": ["probe"], "recipes": [{"text": recipe}]}],
+    }
+    assert _bare_uv_commands(document) == [f"('probe',): {recipe}"], (
+        f"the unguarded uv command behind env must be reported: {recipe}"
+    )
+
+
+def test_an_unknown_env_option_is_refused() -> None:
+    """An env option the scan cannot parse must not hide the launcher."""
+    document = {
+        "variables": [],
+        "rules": [{"targets": ["probe"], "recipes": [{"text": "env -Q $(UV) sync"}]}],
+    }
+    with pytest.raises(ValueError, match=r"unsupported env option"):
+        _bare_uv_commands(document)
+
+
 def test_a_guard_argument_is_not_a_launcher_position() -> None:
     """The guard must occupy the command position, not merely appear."""
     document = {
@@ -298,100 +307,3 @@ def test_clean_removes_the_environment_under_the_guard() -> None:
         return
     message = "the Makefile must declare a clean target"
     raise AssertionError(message)
-
-
-_BOOTSTRAP_MODULES = {
-    "launcher": GUARD,
-    "backend": GUARD_BACKEND,
-    "policy": GUARD_POLICY,
-}
-
-_SIBLING_IMPORTS = frozenset({
-    "scripts",
-    "scripts.environment_lock_backend",
-    "scripts.environment_lock_policy",
-})
-
-
-def _import_from_facts(node: ast.ImportFrom) -> tuple[set[str], set[str]]:
-    """Return the roots and sibling module paths of one ``from`` import."""
-    if node.level:
-        message = "bootstrap modules must not use relative imports"
-        raise AssertionError(message)
-    if node.module is None:
-        return set(), set()
-    root = node.module.split(".", 1)[0]
-    if root != "scripts":
-        return {root}, set()
-    if node.module != "scripts":
-        return {root}, {node.module}
-    return {root}, {f"scripts.{alias.name}" for alias in node.names}
-
-
-def _import_facts(tree: ast.Module) -> tuple[set[str], set[str]]:
-    """Return the module roots and the full ``scripts`` module paths imported."""
-    roots: set[str] = set()
-    siblings: set[str] = set()
-    for node in ast.walk(tree):
-        match node:
-            case ast.Import():
-                for alias in node.names:
-                    root = alias.name.split(".", 1)[0]
-                    roots.add(root)
-                    if root == "scripts":
-                        siblings.add(alias.name)
-            case ast.ImportFrom():
-                node_roots, node_siblings = _import_from_facts(node)
-                roots.update(node_roots)
-                siblings.update(node_siblings)
-    return roots, siblings
-
-
-def test_the_bootstrap_modules_import_only_the_standard_library() -> None:
-    """The launcher and its two helpers cannot depend on the protected environment."""
-    for label, path in _BOOTSTRAP_MODULES.items():
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        assert ast.get_docstring(tree), f"the {label} must document its bootstrap role"
-        roots, siblings = _import_facts(tree)
-        if label == "launcher":
-            unexpected = roots - (_STDLIB_ROOTS | {"scripts"})
-            assert not unexpected, (
-                f"the launcher imports non-bootstrap modules: {unexpected}"
-            )
-            assert siblings <= _SIBLING_IMPORTS, (
-                f"the launcher imports non-bootstrap scripts: {siblings}"
-            )
-            continue
-        unexpected = roots - _STDLIB_ROOTS
-        assert not unexpected, (
-            f"the {label} imports non-standard-library modules: {unexpected}"
-        )
-
-
-def test_the_bootstrap_contract_accepts_the_policy_import() -> None:
-    """A permitted sibling imported from the namespace is accepted."""
-    tree = ast.parse("from scripts import environment_lock_backend\n")
-    _roots, siblings = _import_facts(tree)
-    assert siblings <= _SIBLING_IMPORTS, (
-        f"a permitted sibling must be accepted: {siblings}"
-    )
-
-
-def test_the_bootstrap_contract_rejects_an_unlisted_from_import() -> None:
-    """A sibling named in a from-import must resolve to its full path."""
-    tree = ast.parse("from scripts import unrelated\n")
-    _roots, siblings = _import_facts(tree)
-    assert siblings == {"scripts.unrelated"}, (
-        f"the full imported path must be recorded, got {siblings}"
-    )
-    assert not siblings <= _SIBLING_IMPORTS, "an unlisted sibling must be refused"
-
-
-def test_the_bootstrap_contract_rejects_an_unlisted_module_import() -> None:
-    """A dotted import must record the complete sibling module path."""
-    tree = ast.parse("import scripts.unrelated\n")
-    _roots, siblings = _import_facts(tree)
-    assert siblings == {"scripts.unrelated"}, (
-        f"the dotted module path must be recorded, got {siblings}"
-    )
-    assert not siblings <= _SIBLING_IMPORTS, "an unlisted module must be refused"

@@ -552,6 +552,7 @@ The exact commands and captured outcomes are recorded in `Progress` and
 ```bash
 UV_PYTHON=3.13 python3 scripts/environment_lock.py --worktree "$PWD" -- \
   uv run pytest -q tests/test_ci_environment_ownership_contract.py \
+  tests/test_ci_environment_bootstrap_contract.py \
   tests/test_ci_environment_lock_behaviour.py
 make check-fmt
 make python-lint
@@ -759,11 +760,11 @@ trivial finding. All were verified and fixed:
    behind a deterministic ready/release file handshake, requires a `--try`
    contender to exit 75 while it is held, releases it, and then reacquires.
 
-### Local incremental CodeRabbit review
+### Local CodeRabbit reviews
 
-The local `coderabbit review --agent` pass over the branch reported six minor
-findings. The gate passed with no blocking findings, and all six were still
-valid against the code and were fixed:
+The first local `coderabbit review --agent` pass over the branch reported six
+minor findings. The gate passed with no blocking findings, and all six were
+still valid against the code and were fixed:
 
 1. **Boundary-parity Cargo run.** The target guarded the interpreter lookup
    but released the lock before Cargo started, so a concurrent clean could
@@ -787,7 +788,35 @@ valid against the code and were fixed:
 6. **Bootstrap import paths.** The AST contract recorded only `scripts` for
    `from scripts import x` and no path for `import scripts.x`. It now records
    the complete sibling path in both forms and has acceptance and rejection
-   cases.
+   cases. The bootstrap checks moved to
+   `tests/test_ci_environment_bootstrap_contract.py` to keep both modules
+   inside the file-size limit.
+
+The second local pass reported seven findings, one major. All were verified;
+six were fixed and one is a deliberate, documented refusal:
+
+1. **`--python-preference` hid `uv venv` (major).** A value-taking global
+   option was mistaken for the subcommand, so the venv path check returned
+   early. The option is now in `_VALUE_OPTIONS`, with a regression case.
+2. **Ignored `taskkill` status.** A non-zero tree kill was treated as complete.
+   It now terminates the direct child, prints an explicit warning, and is
+   tested.
+3. **`env` options.** `env -u VIRTUAL_ENV uv sync` reported `-u` as the
+   program. The helper now parses the supported options, assignments, and `--`,
+   and rejects unknown options rather than guessing.
+4. **Make `env` wrappers.** The Make contract likewise now unwraps `env`,
+   including `-u NAME`, with failing cases for both forms.
+5. **Clean-removal indexing.** Leading environment assignments shifted the
+   guard's position in the command, so a valid guarded `rm` could be missed.
+   The check now indexes the command after its assignments.
+6. **ADR lifetime qualification.** The decision summary now separates the
+   POSIX descendant guarantee from the Windows foreground/interruption
+   guarantee.
+7. **Child arguments before `--`.** The policy deliberately scans child
+   arguments for `--project`/`--directory`, because it cannot distinguish them
+   from uv's own options without reimplementing uv's parser. The guide and ADR
+   document the `--` workaround, and a policy case proves a child's
+   `--directory` after `--` is accepted.
 
 ### CodeScene delta
 
@@ -862,3 +891,7 @@ Removing `$(GUARDED_UV)` from the `.venv` recipe made
   and their fixes: the boundary-parity guard, the post-sleep deadline check,
   Windows tree termination, the `uv venv --` operand, the `env` wrapper, and
   complete bootstrap sibling import paths.
+- 2026-12-06T19:30:00Z: Recorded the second local review's seven findings:
+  `--python-preference`, the taskkill status, `env` options in both contracts,
+  clean-removal indexing, the ADR lifetime qualification, the bootstrap module
+  split, and the deliberate child-argument scan with its `--` workaround.

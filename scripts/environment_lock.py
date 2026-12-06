@@ -135,7 +135,7 @@ def _terminate_tree(process: subprocess.Popen[bytes]) -> None:
     still uses ``.venv``, so the interruption path ends the whole tree first.
     """
     try:
-        subprocess.run(  # ruff: ignore[subprocess-without-shell-equals-true] - fixed argv.
+        completed = subprocess.run(  # ruff: ignore[subprocess-without-shell-equals-true] - fixed argv.
             [  # ruff: ignore[start-process-with-partial-path] - taskkill is on PATH.
                 "taskkill",
                 "/PID",
@@ -149,6 +149,15 @@ def _terminate_tree(process: subprocess.Popen[bytes]) -> None:
     except OSError:
         # A host without taskkill still gets the direct child terminated.
         process.terminate()
+        return
+    if completed.returncode != 0:
+        process.terminate()
+        print(
+            "[cuprum env-lock] warning: the interrupted command tree could not "
+            "be confirmed stopped",
+            file=sys.stderr,
+            flush=True,
+        )
 
 
 def _spawn_and_wait(argv: cabc.Sequence[str], environ: cabc.Mapping[str, str]) -> int:

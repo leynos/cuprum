@@ -4,9 +4,11 @@
 
 Accepted on 2026-12-06. Every supported operation that creates, replaces,
 installs into, or consumes the worktree `.venv` takes one exclusive advisory
-lock per canonical worktree before it starts. The lock is held for the guarded
-command and its environment-using descendants. Direct Make gates and the
-repository's direct project-uv workflow steps use the same launcher.
+lock per canonical worktree before it starts. On POSIX the lock is held for the
+guarded command and every descendant that inherited it; on Windows it is held
+until the foreground command exits and, on interruption, until the command tree
+has been ended. Direct Make gates and the repository's direct project-uv
+workflow steps use the same launcher.
 
 ## Date
 
@@ -141,7 +143,10 @@ workflow points `UV_PROJECT_ENVIRONMENT` at `/tmp/uv-project` only under local
 `--isolated`, and `--script` remain supported. A guarded uv command is refused
 if it selects another project or working directory through
 `UV_PROJECT_ENVIRONMENT`, `UV_PROJECT`, `UV_WORKING_DIR`, `--project`, or
-`--directory`, or if `--active`/`UV_ACTIVE` names a foreign `VIRTUAL_ENV`.
+`--directory`, or if `--active`/`UV_ACTIVE` names a foreign `VIRTUAL_ENV`. The
+scan deliberately covers uv's child arguments too, because the guard cannot
+distinguish a child's option from uv's without reimplementing uv's parser; pass
+a child's own `--project` or `--directory` after the `--` separator.
 
 ## Consequences
 

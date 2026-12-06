@@ -32,6 +32,7 @@ from tests.helpers.recipe_flow import (
     require_selector_is_consumed,
 )
 from tests.helpers.recipe_read import (
+    command_arguments,
     command_program,
     command_segments,
     recipe_tokens,
@@ -371,10 +372,10 @@ def test_a_single_step_removed_from_the_real_recipe_is_refused(
 
 def _is_removal(words: tuple[str, ...]) -> bool:
     """Return whether the command runs rm directly or through the guard."""
-    program = command_program(words)
-    if program == "rm":
-        return True
-    return program == "$(UV_GUARD)" and len(words) > 1 and words[1] == "rm"
+    command = command_arguments(words)
+    if not command:
+        return False
+    return command[0] == "rm" or command[:2] == ("$(UV_GUARD)", "rm")
 
 
 def test_clean_removes_retained_boundary_run_roots() -> None:

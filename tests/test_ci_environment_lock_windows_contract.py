@@ -68,6 +68,14 @@ def test_supervise_uses_windows_supervision(
     assert status == 9, "the Windows branch must return the child's status"
 
 
+class _Completed:
+    """A completed process result with a chosen status."""
+
+    def __init__(self, returncode: int) -> None:
+        """Store the result status."""
+        self.returncode = returncode
+
+
 class _InterruptedProcess:
     """A child whose first wait is interrupted."""
 
@@ -105,9 +113,10 @@ def test_spawn_and_wait_terminates_the_tree_on_interrupt(
     calls: list[list[str]] = []
     process = _InterruptedProcess()
 
-    def fake_run(argv: list[str], **_kwargs: object) -> None:
+    def fake_run(argv: list[str], **_kwargs: object) -> _Completed:
         """Record the tree-termination command instead of running it."""
         calls.append(argv)
+        return _Completed(0)
 
     monkeypatch.setattr(guard.subprocess, "run", fake_run)
     monkeypatch.setattr(
@@ -132,7 +141,7 @@ def test_spawn_and_wait_falls_back_without_a_tree_kill(
     """A host without taskkill still terminates the direct child."""
     process = _InterruptedProcess()
 
-    def fake_run(_argv: list[str], **_kwargs: object) -> None:
+    def fake_run(_argv: list[str], **_kwargs: object) -> _Completed:
         """Report that the tree-termination tool is unavailable."""
         message = "taskkill is unavailable"
         raise OSError(message)
@@ -147,6 +156,32 @@ def test_spawn_and_wait_falls_back_without_a_tree_kill(
         "an interrupted wait must report status 130"
     )
     assert process.terminated, "the direct child must be terminated as a fallback"
+
+
+def test_spawn_and_wait_reports_an_unconfirmed_tree_kill(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A failed tree kill is reported rather than treated as completed."""
+    process = _InterruptedProcess()
+
+    def fake_run(_argv: list[str], **_kwargs: object) -> _Completed:
+        """Report that taskkill could not stop the tree."""
+        return _Completed(1)
+
+    monkeypatch.setattr(guard.subprocess, "run", fake_run)
+    monkeypatch.setattr(
+        guard.subprocess,
+        "Popen",
+        lambda *_args, **_kwargs: process,
+    )
+    assert guard._spawn_and_wait(["fake"], {}) == 130, (
+        "an interrupted wait must report status 130"
+    )
+    assert process.terminated, "the direct child must still be terminated"
+    assert "could not be confirmed stopped" in capsys.readouterr().err, (
+        "an unconfirmed tree kill must be reported"
+    )
 
 
 def _wait_until_ready(

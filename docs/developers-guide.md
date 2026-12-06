@@ -6552,7 +6552,10 @@ The ownership model is:
   `--project`, `--directory`, or `--active` with a foreign `VIRTUAL_ENV`. The
   refusal happens before acquisition and exits with status
   78. `UV_PYTHON`, `--python`, `--frozen`, `--locked`, `--no-sync`,
-  `--no-project`, `--isolated`, and `--script` are supported.
+  `--no-project`, `--isolated`, and `--script` are supported. The scan covers
+  uv's child arguments too, because the guard cannot tell a child's option from
+  uv's without reimplementing uv's parser; pass a child's own `--project` or
+  `--directory` after `--`.
 - **Bounded wait.** A contender waits 3,600 seconds by default, printing one
   contention diagnostic. An exhausted bound exits with status 75 before the
   guarded command starts. `--try` attempts once and exits 75 when the lock is

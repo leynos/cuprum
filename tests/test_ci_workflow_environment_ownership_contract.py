@@ -11,6 +11,7 @@ from __future__ import annotations
 import pathlib as pth
 import typing as typ
 
+import pytest
 import yaml
 
 from tests.helpers.workflow_shell import script_commands
@@ -93,11 +94,25 @@ def test_a_project_uv_command_behind_global_options_is_reported() -> None:
     ], "a project uv command with global options must be reported"
 
 
-def test_an_env_wrapped_project_uv_command_is_reported() -> None:
-    """An env wrapper must not hide a project uv command."""
-    assert list(_unguarded_project_uv_commands("env UV_PYTHON=3.13 uv sync")) == [
-        "uv sync"
-    ], "a project uv command behind env must be reported"
+@pytest.mark.parametrize(
+    "script",
+    [
+        "env UV_PYTHON=3.13 uv sync",
+        "env -u VIRTUAL_ENV uv sync",
+        "env -i -- uv sync",
+    ],
+)
+def test_an_env_wrapped_project_uv_command_is_reported(script: str) -> None:
+    """An env wrapper must not hide the command it runs."""
+    assert list(_unguarded_project_uv_commands(script)) == ["uv sync"], (
+        f"a project uv command behind env must be reported: {script}"
+    )
+
+
+def test_an_unknown_env_option_is_refused() -> None:
+    """An env option the helper cannot parse must not become the program."""
+    with pytest.raises(ValueError, match=r"unsupported env option"):
+        list(_unguarded_project_uv_commands("env -Q uv sync"))
 
 
 def test_a_guarded_project_uv_command_is_accepted() -> None:

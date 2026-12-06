@@ -173,6 +173,33 @@ def test_a_dash_prefixed_venv_operand_after_the_separator_is_rejected(
         guard.require_shared_environment(command, {}, root, cwd=root)
 
 
+def test_a_global_option_value_does_not_hide_the_venv_subcommand(
+    tmp_path: pth.Path,
+) -> None:
+    """A value-taking global option must not be read as the subcommand."""
+    root = make_guard_worktree(tmp_path)
+    other = tmp_path / "other" / ".venv"
+    command = [
+        "uv",
+        "--python-preference",
+        "only-system",
+        "venv",
+        "--clear",
+        str(other),
+    ]
+    with pytest.raises(guard.ConfigurationError, match=r"uv venv path"):
+        guard.require_shared_environment(command, {}, root, cwd=root)
+
+
+def test_a_child_directory_option_is_accepted_after_the_separator(
+    tmp_path: pth.Path,
+) -> None:
+    """A child's own option is outside uv's parse once ``--`` separates it."""
+    root = make_guard_worktree(tmp_path)
+    command = ["uv", "run", "--", "python", "--directory", str(tmp_path / "work")]
+    guard.require_shared_environment(command, {}, root, cwd=root)
+
+
 @pytest.mark.parametrize("value", [float("inf"), float("nan"), -1.0])
 def test_non_finite_timeouts_are_rejected(value: float) -> None:
     """A non-finite or negative bound would wait forever or mean nothing."""
