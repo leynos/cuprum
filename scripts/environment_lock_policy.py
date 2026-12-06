@@ -253,6 +253,26 @@ def _check_venv_path(
         return
 
 
+def _redirecting_option(
+    command: cabc.Sequence[str],
+    index: int,
+    worktree: pth.Path,
+) -> int | None:
+    """Return the next index after a rejected option, or ``None``."""
+    for option in _REDIRECTING_OPTIONS:
+        found = _option_value(command, option, index)
+        if found is None:
+            continue
+        value, next_index = found
+        _require_same(
+            label=option,
+            actual=_resolve_within(value, worktree),
+            expected=worktree,
+        )
+        return next_index
+    return None
+
+
 def _check_argument_redirection(
     command: cabc.Sequence[str],
     worktree: pth.Path,
@@ -261,22 +281,10 @@ def _check_argument_redirection(
     _check_venv_path(command, worktree)
     index = 1
     while index < len(command):
-        argument = command[index]
-        if argument == "--":
+        if command[index] == "--":
             return
-        for option in _REDIRECTING_OPTIONS:
-            found = _option_value(command, option, index)
-            if found is None:
-                continue
-            value, index = found
-            _require_same(
-                label=option,
-                actual=_resolve_within(value, worktree),
-                expected=worktree,
-            )
-            break
-        else:
-            index += 1
+        next_index = _redirecting_option(command, index, worktree)
+        index = index + 1 if next_index is None else next_index
 
 
 def _check_active_environment(

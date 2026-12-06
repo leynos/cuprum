@@ -72,22 +72,35 @@ def _steps(document: dict[str, typ.Any]) -> cabc.Iterator[tuple[tuple[str, ...],
             yield targets, _normalize(typ.cast("str", step.get("text", "")))
 
 
+def _uses_guard(words: cabc.Sequence[str]) -> bool:
+    """Return whether the command carries a guard reference."""
+    return GUARDED_UV_REFERENCE in words or GUARD_REFERENCE in words
+
+
+def _is_tool_probe(words: cabc.Sequence[str]) -> bool:
+    """Return whether the command is the ``command -v uv`` tool check."""
+    return command_program(words) == "command" and "-v" in words
+
+
+def _unguarded_uv(words: cabc.Sequence[str]) -> bool:
+    """Return whether one command segment reaches uv without the guard."""
+    if "$(UV)" in words:
+        return not _uses_guard(words)
+    if "uv" not in words:
+        return False
+    return not _uses_guard(words) and not _is_tool_probe(words)
+
+
 def _bare_uv_commands(document: dict[str, typ.Any]) -> list[str]:
     """Return recipe commands that invoke uv without the guard."""
-    found: list[str] = []
-    for targets, recipe in _steps(document):
-        for _index, words in command_segments(recipe_tokens(recipe)):
-            if "$(UV)" in words and GUARDED_UV_REFERENCE not in words:
-                found.append(f"{targets}: {recipe}")
-                continue
-            if "uv" not in words:
-                continue
-            if GUARDED_UV_REFERENCE in words or GUARD_REFERENCE in words:
-                continue
-            if command_program(words) == "command" and "-v" in words:
-                continue
-            found.append(f"{targets}: {recipe}")
-    return found
+    return [
+        f"{targets}: {recipe}"
+        for targets, recipe in _steps(document)
+        if any(
+            _unguarded_uv(words)
+            for _index, words in command_segments(recipe_tokens(recipe))
+        )
+    ]
 
 
 def _bare_uv_variables(document: dict[str, typ.Any]) -> list[str]:
@@ -190,6 +203,18 @@ _SIBLING_IMPORTS = frozenset({
 })
 
 
+def _import_from_facts(node: ast.ImportFrom) -> tuple[set[str], set[str]]:
+    """Return the roots and sibling module paths of one ``from`` import."""
+    if node.level:
+        message = "bootstrap modules must not use relative imports"
+        raise AssertionError(message)
+    if node.module is None:
+        return set(), set()
+    root = node.module.split(".", 1)[0]
+    siblings = {node.module} if root == "scripts" else set()
+    return {root}, siblings
+
+
 def _import_facts(tree: ast.Module) -> tuple[set[str], set[str]]:
     """Return the module roots and the ``scripts`` module paths imported."""
     roots: set[str] = set()
@@ -199,14 +224,9 @@ def _import_facts(tree: ast.Module) -> tuple[set[str], set[str]]:
             case ast.Import():
                 roots.update(alias.name.split(".", 1)[0] for alias in node.names)
             case ast.ImportFrom():
-                if node.level:
-                    message = "bootstrap modules must not use relative imports"
-                    raise AssertionError(message)
-                if node.module:
-                    root = node.module.split(".", 1)[0]
-                    roots.add(root)
-                    if root == "scripts":
-                        siblings.add(node.module)
+                node_roots, node_siblings = _import_from_facts(node)
+                roots.update(node_roots)
+                siblings.update(node_siblings)
     return roots, siblings
 
 
@@ -231,16 +251,21 @@ def test_the_bootstrap_modules_import_only_the_standard_library() -> None:
         )
 
 
+def _job_run_scripts(job: object) -> cabc.Iterator[str]:
+    """Yield every `run` script declared by one workflow job."""
+    if not isinstance(job, dict):
+        return
+    for step in job.get("steps") or []:
+        if isinstance(step, dict) and isinstance(step.get("run"), str):
+            yield typ.cast("str", step["run"])
+
+
 def _workflow_scripts(path: pth.Path) -> cabc.Iterator[str]:
     """Yield every `run` script in a workflow file."""
     data = yaml.safe_load(path.read_text(encoding="utf-8"))
     jobs = data.get("jobs") or {}
     for job in jobs.values():
-        if not isinstance(job, dict):
-            continue
-        for step in job.get("steps") or []:
-            if isinstance(step, dict) and isinstance(step.get("run"), str):
-                yield typ.cast("str", step["run"])
+        yield from _job_run_scripts(job)
 
 
 _PROJECT_UV_COMMANDS = (

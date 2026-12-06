@@ -29,8 +29,14 @@ from tests.helpers.environment_lock_support import (
 )
 
 if typ.TYPE_CHECKING:
+    import collections.abc as cabc
     import pathlib as pth
     import subprocess
+
+    HolderFactory = cabc.Callable[
+        [pth.Path, FakeUv, dict[str, str]],
+        subprocess.Popen[bytes],
+    ]
 
 posix_only = pytest.mark.skipif(
     os.name == "nt",
@@ -67,19 +73,19 @@ def _require_success(
     return out, err
 
 
-@posix_only
-def test_make_writer_blocks_a_clean_until_release(tmp_path: pth.Path) -> None:
-    """A second direct Make invocation waits and leaves .venv untouched."""
+def _assert_clean_waits_for_holder(
+    tmp_path: pth.Path,
+    *,
+    holder: HolderFactory,
+    label: str,
+) -> None:
+    """Require clean to wait for the supplied environment owner."""
     root = make_worktree(tmp_path)
     sentinel = _sentinel_environment(root)
     fake = FakeUv.create(tmp_path)
     with fake.event, fake.release:
         environment = _environment(fake, block_first=True)
-        holder = start_make(
-            root,
-            ["build"],
-            options=MakeOptions(fake_uv=fake, env=environment),
-        )
+        process = holder(root, fake, environment)
         fake.event.read_until("started")
 
         contender = start_make(
@@ -91,51 +97,44 @@ def test_make_writer_blocks_a_clean_until_release(tmp_path: pth.Path) -> None:
             "the contender must expose its contention diagnostic"
         )
         read_until(contender.stderr.fileno(), "waiting up to")
-        assert sentinel.exists(), (
-            "the contender's clean must not remove .venv while build owns it"
-        )
+        assert sentinel.exists(), "the holder must keep the environment intact"
         assert len(fake.invocations()) == 1, (
             f"the contender must not invoke uv: {fake.invocations()}"
         )
 
         fake.release.write("x")
-        _require_success(holder, "make build")
+        _require_success(process, label)
         _require_success(contender, "make clean")
 
     assert not (root / ".venv").exists(), "clean must remove .venv once it owns it"
 
 
 @posix_only
+def test_make_writer_blocks_a_clean_until_release(tmp_path: pth.Path) -> None:
+    """A second direct Make invocation waits and leaves .venv untouched."""
+    _assert_clean_waits_for_holder(
+        tmp_path,
+        holder=lambda root, fake, environment: start_make(
+            root,
+            ["build"],
+            options=MakeOptions(fake_uv=fake, env=environment),
+        ),
+        label="make build",
+    )
+
+
+@posix_only
 def test_make_writer_blocks_a_consumer_until_release(tmp_path: pth.Path) -> None:
     """A writer cannot enter while a guarded consumer is active."""
-    root = make_worktree(tmp_path)
-    sentinel = _sentinel_environment(root)
-    fake = FakeUv.create(tmp_path)
-    with fake.event, fake.release:
-        environment = _environment(fake, block_first=True)
-        consumer = spawn_guard(
+    _assert_clean_waits_for_holder(
+        tmp_path,
+        holder=lambda root, fake, environment: spawn_guard(
             root,
             [str(fake.executable), "run", "pytest"],
             options=GuardOptions(env=environment),
-        )
-        fake.event.read_until("started")
-
-        contender = start_make(
-            root,
-            ["clean"],
-            options=MakeOptions(fake_uv=fake, env=environment),
-        )
-        assert contender.stderr is not None, (
-            "the contender must expose its contention diagnostic"
-        )
-        read_until(contender.stderr.fileno(), "waiting up to")
-        assert sentinel.exists(), "the consumer must keep the environment intact"
-
-        fake.release.write("x")
-        _require_success(consumer, "the consumer")
-        _require_success(contender, "make clean")
-
-    assert not (root / ".venv").exists(), "clean must remove .venv after the consumer"
+        ),
+        label="the consumer",
+    )
 
 
 @posix_only

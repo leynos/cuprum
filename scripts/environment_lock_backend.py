@@ -113,6 +113,29 @@ class WaitHooks:
 _DEFAULT_WAIT_HOOKS = WaitHooks()
 
 
+def _validate_timeout(timeout: float) -> None:
+    """Refuse a bound that is not finite and non-negative."""
+    if not math.isfinite(timeout) or timeout < 0:
+        message = "the lock timeout must be finite and non-negative"
+        raise ValueError(message)
+
+
+def _wait_for_lock(
+    fd: int,
+    hooks: WaitHooks,
+    *,
+    deadline: float,
+) -> None:
+    """Retry until the lock is acquired or the deadline expires."""
+    while True:
+        remaining = deadline - hooks.clock()
+        if remaining <= 0:
+            raise LockTimeoutError
+        hooks.sleep(min(_POLL_SECONDS, remaining))
+        if hooks.try_lock(fd):
+            return
+
+
 def acquire_lock(
     fd: int,
     *,
@@ -141,24 +164,15 @@ def acquire_lock(
         would make the deadline comparison permanently false and wait forever.
     LockTimeoutError
         If the lock is still held when the bound expires.
-    """
-    if not math.isfinite(timeout) or timeout < 0:
-        message = "the lock timeout must be finite and non-negative"
-        raise ValueError(message)
+    """  # ruff: ignore[docstring-extraneous-exception] - _validate_timeout raises it.
+    _validate_timeout(timeout)
     if hooks.try_lock(fd):
         return
     if timeout <= 0:
         _report_busy(lock_path)
         raise LockTimeoutError
     hooks.report(lock_path, timeout)
-    deadline = hooks.clock() + timeout
-    while True:
-        remaining = deadline - hooks.clock()
-        if remaining <= 0:
-            raise LockTimeoutError
-        hooks.sleep(min(_POLL_SECONDS, remaining))
-        if hooks.try_lock(fd):
-            return
+    _wait_for_lock(fd, hooks, deadline=hooks.clock() + timeout)
 
 
 def open_lock_file(lock_path: pth.Path) -> int:
