@@ -62,7 +62,7 @@ def _require_success(
     label: str,
 ) -> tuple[str, str]:
     """Wait for a fixture process and require a zero exit status."""
-    status, out, err = wait_process(process)
+    status, out, err = wait_process(process, kill_group=True)
     assert status == 0, f"{label} must finish after release: {err}"
     return out, err
 
@@ -99,9 +99,9 @@ def test_make_writer_blocks_a_clean_until_release(tmp_path: pth.Path) -> None:
         )
 
         fake.release.write("x")
+        _require_success(holder, "make build")
+        _require_success(contender, "make clean")
 
-    _require_success(holder, "make build")
-    _require_success(contender, "make clean")
     assert not (root / ".venv").exists(), "clean must remove .venv once it owns it"
 
 
@@ -132,9 +132,9 @@ def test_make_writer_blocks_a_consumer_until_release(tmp_path: pth.Path) -> None
         assert sentinel.exists(), "the consumer must keep the environment intact"
 
         fake.release.write("x")
+        _require_success(consumer, "the consumer")
+        _require_success(contender, "make clean")
 
-    _require_success(consumer, "the consumer")
-    _require_success(contender, "make clean")
     assert not (root / ".venv").exists(), "clean must remove .venv after the consumer"
 
 
@@ -151,7 +151,7 @@ def test_make_failure_status_propagates(tmp_path: pth.Path) -> None:
             ["build"],
             options=MakeOptions(fake_uv=fake, env=environment),
         )
-    status, _out, err = wait_process(holder)
+    status, _out, err = wait_process(holder, kill_group=True)
     assert status != 0, "a failed environment operation must fail make"
     assert "Error 7" in err, f"the fake uv's status must reach make's diagnostic: {err}"
 
@@ -171,7 +171,7 @@ def test_an_interrupted_holder_releases_the_lock(tmp_path: pth.Path) -> None:
         )
         fake.event.read_until("started")
         os.killpg(os.getpgid(holder.pid), signal.SIGTERM)
-        wait_process(holder)
+        wait_process(holder, kill_group=True)
 
         probe = run_guard(root, ["true"], options=GuardOptions(timeout=10))
         assert probe.returncode == 0, (

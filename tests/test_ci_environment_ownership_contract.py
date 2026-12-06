@@ -41,6 +41,7 @@ _STDLIB_ROOTS = frozenset({
     "dataclasses",
     "fcntl",
     "importlib",
+    "math",
     "msvcrt",
     "os",
     "pathlib",
@@ -76,6 +77,9 @@ def _bare_uv_commands(document: dict[str, typ.Any]) -> list[str]:
     found: list[str] = []
     for targets, recipe in _steps(document):
         for _index, words in command_segments(recipe_tokens(recipe)):
+            if "$(UV)" in words and GUARDED_UV_REFERENCE not in words:
+                found.append(f"{targets}: {recipe}")
+                continue
             if "uv" not in words:
                 continue
             if GUARDED_UV_REFERENCE in words or GUARD_REFERENCE in words:
@@ -128,6 +132,22 @@ def test_every_command_variable_uses_the_guard() -> None:
     """A variable expansion cannot hide a bare uv command from the contract."""
     bare = _bare_uv_variables(makeutil_document())
     assert not bare, "unguarded uv command variables:\n" + "\n".join(bare)
+
+
+def test_a_direct_uv_variable_reference_is_reported() -> None:
+    """A recipe that names $(UV) directly bypasses the guard and is refused."""
+    document = {
+        "variables": [],
+        "rules": [
+            {
+                "targets": ["probe"],
+                "recipes": [{"text": "$(UV) run pytest"}],
+            }
+        ],
+    }
+    assert _bare_uv_commands(document) == ["('probe',): $(UV) run pytest"], (
+        "the scanner must report a direct $(UV) command"
+    )
 
 
 def test_the_guard_variable_names_the_launcher_and_worktree() -> None:

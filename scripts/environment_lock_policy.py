@@ -44,6 +44,24 @@ _ENVIRONMENT_REDIRECT = "UV_PROJECT_ENVIRONMENT"
 #: Values that do not enable a presence-based uv switch.
 _INACTIVE_VALUES = frozenset({"", "0", "false", "no", "off"})
 
+#: Index of uv's subcommand and of the first argument after ``venv``.
+_SUBCOMMAND_INDEX = 1
+_VENV_FIRST_ARGUMENT_INDEX = 2
+
+#: ``uv venv`` options that consume the following argument. The positional
+#: environment path is the first bare argument after these are skipped.
+_VENV_VALUE_OPTIONS = frozenset({
+    "--cache-dir",
+    "--color",
+    "--config-file",
+    "--extra-index-url",
+    "--find-links",
+    "--index-url",
+    "--link-mode",
+    "--prompt",
+    "--python",
+})
+
 
 class ConfigurationError(RuntimeError):
     """The guarded command would escape the locked project environment."""
@@ -199,11 +217,48 @@ def _option_value(
     return None
 
 
+def _check_working_directory(
+    worktree: pth.Path,
+    *,
+    cwd: pth.Path | None,
+) -> None:
+    """Reject a guarded uv command whose cwd would select another project."""
+    _require_same(
+        label="current working directory",
+        actual=(cwd or pth.Path.cwd()).resolve(),
+        expected=worktree,
+    )
+
+
+def _check_venv_path(
+    command: cabc.Sequence[str],
+    worktree: pth.Path,
+) -> None:
+    """Reject ``uv venv`` with a positional environment outside the worktree."""
+    if len(command) <= _SUBCOMMAND_INDEX or command[_SUBCOMMAND_INDEX] != "venv":
+        return
+    index = _VENV_FIRST_ARGUMENT_INDEX
+    while index < len(command):
+        argument = command[index]
+        if argument == "--":
+            return
+        if argument.startswith("-"):
+            index += 2 if argument in _VENV_VALUE_OPTIONS else 1
+            continue
+        _require_same(
+            label="uv venv path",
+            actual=_resolve_within(argument, worktree),
+            expected=_protected_environment(worktree),
+        )
+        return
+
+
 def _check_argument_redirection(
     command: cabc.Sequence[str],
     worktree: pth.Path,
 ) -> None:
     """Reject uv argv that selects another project or working directory."""
+    _check_venv_path(command, worktree)
     index = 1
     while index < len(command):
         argument = command[index]
@@ -247,6 +302,8 @@ def require_shared_environment(
     command: cabc.Sequence[str],
     environ: cabc.Mapping[str, str],
     worktree: pth.Path,
+    *,
+    cwd: pth.Path | None = None,
 ) -> None:
     """Reject any redirection that would escape the locked worktree.
 
@@ -258,6 +315,9 @@ def require_shared_environment(
         The environment the guarded command would inherit.
     worktree : pathlib.Path
         The canonical worktree root the lock protects.
+    cwd : pathlib.Path, optional
+        Working directory uv would discover the project from. Defaults to the
+        process's current directory; tests inject it.
 
     Raises
     ------
@@ -267,6 +327,7 @@ def require_shared_environment(
     """  # ruff: ignore[docstring-extraneous-exception] - the refusal propagates from helpers.
     if not _uv_program(command):
         return
+    _check_working_directory(worktree, cwd=cwd)
     _check_environment_redirection(environ, worktree)
     _check_argument_redirection(command, worktree)
     _check_active_environment(environ, command, worktree)

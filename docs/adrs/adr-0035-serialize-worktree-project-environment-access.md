@@ -141,9 +141,10 @@ if it selects another project or working directory through
 ## Consequences
 
 - Independent Make gates can still interleave between environment operations,
-  but no two operations mutate or consume the same `.venv` concurrently. A
-  multi-step sequence that depends on retained state between separate commands
-  still needs one Make invocation or an exclusive checkout.
+  but no two operations mutate or consume the same `.venv` concurrently. The
+  guard wraps each operation, not the whole Make process, so a gap between
+  recipe lines is not reserved. A multi-step sequence that depends on retained
+  state between commands therefore needs an exclusive checkout.
 - Routing tool-only uv commands through the same lock serializes more work than
   strictly necessary. The conservative choice gives one invariant and one
   contract; a finer classification can be measured later.

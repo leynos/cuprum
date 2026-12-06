@@ -40,6 +40,7 @@ command starts. A rejected environment redirection exits with
 from __future__ import annotations
 
 import argparse
+import math
 import os
 import pathlib as pth
 import subprocess  # ruff: ignore[suspicious-subprocess-import] - fixed argv.
@@ -185,6 +186,13 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _validate_timeout(bound: float) -> None:
+    """Refuse a bound that could wait forever or mean nothing."""
+    if not math.isfinite(bound) or bound < 0:
+        message = "--timeout must be a finite, non-negative number of seconds"
+        raise ConfigurationError(message)
+
+
 def _run_guarded(
     request: LockRequest,
     command: cabc.Sequence[str],
@@ -259,6 +267,7 @@ def run(
         bound = parsed.timeout if timeout is None else timeout
         if parsed.nonblocking:
             bound = 0.0
+        _validate_timeout(bound)
         return _run_guarded(request, command, child_environment, timeout=bound)
     except ConfigurationError as error:
         print(f"[cuprum env-lock] {error}", file=sys.stderr, flush=True)

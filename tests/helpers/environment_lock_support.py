@@ -9,9 +9,11 @@ inside the line budget the lint gate enforces.
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses as dc
 import os
 import shutil
+import signal
 import subprocess  # ruff: ignore[suspicious-subprocess-import] - fixed argv.
 import sys
 import typing as typ
@@ -22,6 +24,7 @@ from tests.helpers.environment_lock_fixture import (
     FakeUv,
     Fifo,
     base_environment,
+    make_guard_worktree,
     make_worktree,
     read_until,
 )
@@ -38,11 +41,13 @@ __all__ = (
     "GuardOptions",
     "MakeOptions",
     "base_environment",
+    "make_guard_worktree",
     "make_worktree",
     "read_until",
     "run_guard",
     "spawn_guard",
     "start_make",
+    "terminate_process",
     "wait_process",
 )
 
@@ -123,6 +128,7 @@ def run_guard(
         _guard_argv(root, command, options),
         capture_output=True,
         check=False,
+        cwd=root,
         env=dict(base_environment() if options.env is None else options.env),
         text=True,
         timeout=60,
@@ -138,6 +144,7 @@ def spawn_guard(
     """Start one guarded command with pipes for both streams."""
     return subprocess.Popen(  # ruff: ignore[subprocess-without-shell-equals-true] - fixed argv.
         _guard_argv(root, command, options),
+        cwd=root,
         env=dict(base_environment() if options.env is None else options.env),
         stderr=subprocess.PIPE,
         stdin=subprocess.PIPE,
@@ -186,10 +193,57 @@ def start_make(
     )
 
 
+def _close_pipes(process: subprocess.Popen[bytes]) -> None:
+    """Close a fixture process's pipes after a bounded cleanup."""
+    for stream in (process.stdin, process.stdout, process.stderr):
+        if stream is not None:
+            try:
+                stream.close()
+            except OSError:
+                continue
+
+
+def _terminate(process: subprocess.Popen[bytes], *, kill_group: bool) -> None:
+    """Kill the process, or its owned group, without unbounded waiting."""
+    try:
+        if kill_group:
+            os.killpg(process.pid, signal.SIGKILL)
+        else:
+            process.kill()
+    except (ProcessLookupError, PermissionError):
+        with contextlib.suppress(ProcessLookupError):
+            process.kill()
+
+
+def terminate_process(
+    process: subprocess.Popen[bytes],
+    *,
+    kill_group: bool = False,
+) -> None:
+    """Terminate an owned fixture process tree and reap it within a bound.
+
+    Parameters
+    ----------
+    process : subprocess.Popen
+        A process started by this module.
+    kill_group : bool, optional
+        Kill the process group instead of only the direct child. Use this when
+        the process was started with ``start_new_session=True``.
+    """
+    if process.poll() is not None:
+        return
+    _terminate(process, kill_group=kill_group)
+    try:
+        process.communicate(timeout=5)
+    except subprocess.TimeoutExpired:
+        _close_pipes(process)
+
+
 def wait_process(
     process: subprocess.Popen[bytes],
     *,
     timeout: float = 30.0,
+    kill_group: bool = False,
 ) -> tuple[int, str, str]:
     """Wait for a fixture process, returning its status and both streams.
 
@@ -199,6 +253,8 @@ def wait_process(
         A process started by this module.
     timeout : float, optional
         Upper bound used only to turn a hang into a named failure.
+    kill_group : bool, optional
+        Kill the owned process group during timeout cleanup.
 
     Returns
     -------
@@ -213,9 +269,10 @@ def wait_process(
     """
     try:
         stdout, stderr = process.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        process.kill()
-        stdout, stderr = process.communicate()
+    except subprocess.TimeoutExpired as expired:
+        terminate_process(process, kill_group=kill_group)
+        stdout = typ.cast("bytes", expired.output or b"")
+        stderr = typ.cast("bytes", expired.stderr or b"")
         message = (
             f"fixture process did not finish within {timeout:g}s; "
             f"stdout={stdout.decode(errors='replace')!r} "

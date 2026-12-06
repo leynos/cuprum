@@ -9,6 +9,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from tests.helpers.strict_yaml import load
+from tests.helpers.workflow_shell import script_runs_command
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW_PATH = ROOT / ".github" / "workflows" / "loom.yml"
@@ -109,13 +110,18 @@ def test_execution_step_runs_the_driver_and_driver_executes_loom() -> None:
         if step.get("name") == "Run full Loom models" and isinstance(step["run"], str)
     ]
     assert len(execution) == 1, "the workflow must retain one full Loom step"
-    assert "environment_lock.py" in execution[0], (
-        "the scheduled lane must take the worktree environment lock"
-    )
-    assert (
+    guarded = (
+        "python3 scripts/environment_lock.py "
+        '--worktree "${GITHUB_WORKSPACE}" -- '
         "uv run scripts/run_loom.py --mode full --summary loom-summary.md"
-        in execution[0]
-    ), "the scheduled lane must execute the full driver, not compile only"
+    )
+    assert script_runs_command(execution[0], guarded), (
+        "the scheduled lane must execute the full driver under the guard, "
+        "not compile only"
+    )
+    assert not script_runs_command(f"# {guarded}\ntrue", guarded), (
+        "a comment-only command must not satisfy the Loom execution contract"
+    )
     driver = DRIVER_PATH.read_text(encoding="utf-8")
     required_fragments = (
         '"RUSTFLAGS": "--cfg loom -D warnings"',
@@ -174,10 +180,14 @@ def test_smoke_job_uses_the_same_loom_shape_and_driver() -> None:
     assert run_step is not None, "the smoke job must execute Loom models"
     smoke_command = run_step["run"]
     assert isinstance(smoke_command, str), "the smoke run step must be a script"
-    assert "environment_lock.py" in smoke_command, (
-        "smoke must take the worktree environment lock"
-    )
-    assert (
+    guarded = (
+        'python3 "${GITHUB_WORKSPACE}/scripts/environment_lock.py" '
+        '--worktree "${GITHUB_WORKSPACE}" -- '
         "uv run scripts/run_loom.py --mode smoke --summary loom-summary.md"
-        in smoke_command
-    ), "smoke must execute the bounded Loom driver"
+    )
+    assert script_runs_command(smoke_command, guarded), (
+        "smoke must execute the bounded Loom driver under the guard"
+    )
+    assert not script_runs_command(f"# {guarded}\ntrue", guarded), (
+        "a comment-only command must not satisfy the Loom smoke contract"
+    )

@@ -379,8 +379,10 @@ the worktree `.venv`. "Unguarded helper" is a documented limitation.
   installed extension and benchmark state between processes and would change
   supported toolchain behaviour. A lock protects each active environment
   operation and its children; a gap between separate operations is not
-  reserved, which matches the CodeRabbit design choice and the fact that hosted
-  jobs already have checkout boundaries.
+  reserved, including between the recipe lines of one Make invocation. A
+  multi-step sequence that depends on retained state between commands needs an
+  exclusive checkout. This matches the CodeRabbit design choice and the fact
+  that hosted jobs already have checkout boundaries.
 - **2026-12-05T23:23:34Z: Guard every uv invocation, including tool-only
   calls.** Classifying `uv tool run` as independent is possible, but `ty` reads
   `.venv` through a tool route, and a future tool route could too. Routing all

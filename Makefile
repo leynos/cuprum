@@ -298,7 +298,7 @@ UV_GUARD_PYTHON ?= $(shell command -v python3 2>/dev/null || command -v python 2
 endif
 UV_GUARD_SCRIPT ?= $(CURDIR)/scripts/environment_lock.py
 UV_GUARD_TIMEOUT ?= 3600
-UV_GUARD = $(UV_GUARD_PYTHON) $(call shell_quote,$(UV_GUARD_SCRIPT)) \
+UV_GUARD = $(call shell_quote,$(UV_GUARD_PYTHON)) $(call shell_quote,$(UV_GUARD_SCRIPT)) \
 	--worktree $(call shell_quote,$(CURDIR)) --timeout $(UV_GUARD_TIMEOUT) --
 GUARDED_UV = $(UV_GUARD) $(UV)
 

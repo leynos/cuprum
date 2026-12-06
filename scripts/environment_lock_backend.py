@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import dataclasses as dc
 import importlib
+import math
 import os
 import sys
 import time
@@ -135,9 +136,15 @@ def acquire_lock(
 
     Raises
     ------
+    ValueError
+        If ``timeout`` is not finite and non-negative. A non-finite bound
+        would make the deadline comparison permanently false and wait forever.
     LockTimeoutError
         If the lock is still held when the bound expires.
     """
+    if not math.isfinite(timeout) or timeout < 0:
+        message = "the lock timeout must be finite and non-negative"
+        raise ValueError(message)
     if hooks.try_lock(fd):
         return
     if timeout <= 0:

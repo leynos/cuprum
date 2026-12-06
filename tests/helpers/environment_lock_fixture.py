@@ -31,6 +31,7 @@ __all__ = (
     "FakeUv",
     "Fifo",
     "base_environment",
+    "make_guard_worktree",
     "make_worktree",
     "read_until",
 )
@@ -230,6 +231,25 @@ class FakeUv:
             typ.cast("list[str]", json.loads(line))
             for line in self.log.read_text(encoding="utf-8").splitlines()
         ]
+
+
+def make_guard_worktree(directory: pth.Path) -> pth.Path:
+    """Create a minimal worktree the launcher accepts.
+
+    Parameters
+    ----------
+    directory : pathlib.Path
+        Directory that will contain the worktree.
+
+    Returns
+    -------
+    pathlib.Path
+        A directory containing an empty ``pyproject.toml``.
+    """
+    root = directory / "worktree"
+    root.mkdir(parents=True)
+    (root / "pyproject.toml").write_text("", encoding="utf-8")
+    return root
 
 
 def make_worktree(directory: pth.Path) -> pth.Path:
