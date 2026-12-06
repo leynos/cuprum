@@ -13,6 +13,8 @@ import dataclasses as dc
 import pathlib as pth
 
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 
 from scripts import environment_lock as guard
 from scripts import environment_lock_backend as guard_backend
@@ -167,6 +169,40 @@ def test_non_finite_timeouts_are_rejected(value: float) -> None:
     """A non-finite or negative bound would wait forever or mean nothing."""
     with pytest.raises(ValueError, match=r"finite"):
         guard.acquire_lock(-1, lock_path=pth.Path("lock"), timeout=value)
+
+
+@given(
+    timeout=st.floats(
+        min_value=0.0,
+        max_value=1000.0,
+        allow_nan=False,
+        allow_infinity=False,
+    )
+)
+def test_a_finite_timeout_always_bounds_the_wait(timeout: float) -> None:
+    """Every finite non-negative bound ends in LockTimeoutError at the deadline."""
+    state = _WaitState()
+
+    def sleep(seconds: float) -> None:
+        """Advance the injected clock."""
+        state.now += seconds
+
+    hooks = guard.WaitHooks(
+        try_lock=lambda _fd: False,
+        clock=lambda: state.now,
+        sleep=sleep,
+        report=lambda _path, _timeout: None,
+    )
+    with pytest.raises(guard.LockTimeoutError):
+        guard.acquire_lock(
+            -1,
+            lock_path=pth.Path("lock"),
+            timeout=timeout,
+            hooks=hooks,
+        )
+    assert state.now <= timeout + 1e-9, (
+        f"the wait exceeded its bound: {state.now} > {timeout}"
+    )
 
 
 def test_the_cli_rejects_a_non_finite_timeout(tmp_path: pth.Path) -> None:

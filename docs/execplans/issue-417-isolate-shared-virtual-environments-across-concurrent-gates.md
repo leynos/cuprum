@@ -672,6 +672,10 @@ fixed:
 7. **Descriptor lifetime.** The launcher owns the descriptor through a context
    manager that covers acquisition and supervision.
 
+CodeRabbit's pre-merge `Testing (Property / Proof)` warning was addressed with
+a Hypothesis property over every finite non-negative timeout: the injected
+clock must terminate in `LockTimeoutError` without exceeding the bound.
+
 ### CodeScene delta
 
 The hosted CodeScene check failed at `52d7bcc31`. Local `cs delta` identified
