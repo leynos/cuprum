@@ -684,6 +684,50 @@ CodeRabbit's pre-merge `Testing (Property / Proof)` warning was addressed with
 a Hypothesis property over every finite non-negative timeout: the injected
 clock must terminate in `LockTimeoutError` without exceeding the bound.
 
+### Formal hosted CodeRabbit review
+
+The hosted review at `2906f5963` reported 15 minor findings and one trivial
+finding, and failed `Testing (Overall)` for the missing Windows supervision
+tests. All were verified and fixed:
+
+1. **Fixture ownership.** The interruption test owns its Make child through
+   the shared `owned_process` context before the handshake.
+2. **Windows lock errors.** Only `EACCES`, `EDEADLK`, and `EAGAIN` mean
+   contention; other I/O errors propagate.
+3. **Child-command boundary.** `--active` is recognized only before `--`.
+4. **`uv run` child arguments.** `venv` is treated as the subcommand only when
+   uv's actual subcommand is `venv`; child arguments are not parsed as uv
+   options.
+5. **Tool probe diagnostics.** `ensure_tool_venv` keeps the guard's stderr and
+   propagates statuses 75 and 78 instead of reporting a missing tool.
+6. **Clean interpreter.** `UV_GUARD_PATH` filters `.venv` from the search path,
+   so the guard never runs from the environment that `clean` removes.
+7. **Segment-aware variable scan.** Each command segment in a command variable
+   is checked independently.
+8. **Bootstrap constraint.** The plan permits the standard-library `scripts`
+   sibling import as the accepted exception.
+9. **Overlap command.** The plan's overlap command uses `make python-lint`.
+10. **Tool defaults.** The guide's `RUFF` and `TY` rows include `GUARDED_UV`.
+11. **INV-1.** The invariant distinguishes independent owners from reentrant
+    descendants.
+12. **`uv venv` short options.** `-p` and the other value-taking options are
+    parsed, so their values are not mistaken for the environment path.
+13. **Protected environment location.** A `.venv` that resolves outside the
+    worktree is refused.
+14. **Verification commands.** The plan routes them through the launcher and
+    sets `UV_PYTHON=3.13`.
+15. **Direct helper example.** The guide uses `uv run --script` so PEP 723
+    metadata applies.
+16. **Launcher position.** The ownership scan requires the guard at the command
+    position, not merely anywhere in the words.
+
+The `Testing (Overall)` gap is covered by
+`tests/test_ci_environment_lock_windows_contract.py`: the Windows supervision
+path, stream and marker propagation, `KeyboardInterrupt` status 130, the
+`msvcrt` contention/error translation, and a real Windows lock acquisition all
+run on any host, with the real byte-range lock exercised on Windows. The module
+runs in the Windows extension job through the launcher.
+
 ### CodeScene delta
 
 The hosted CodeScene check failed at `52d7bcc31`. Local `cs delta` identified

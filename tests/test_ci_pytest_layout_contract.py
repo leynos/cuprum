@@ -334,7 +334,11 @@ def _opt_in_makefile(stub: str) -> pth.Path:
     assert lines, f"the rendered recipe must not be empty, got: {completed.stdout}"
     directory = pth.Path(_stub_directory())
     makefile = directory / "Makefile"
-    recipe = "".join(f"\t{line}\n" for line in lines)
+    # `make -n` has already expanded Make references; this text is about to be
+    # read by a second Make. Escape every shell `$` so the generated file
+    # reproduces the rendered command instead of expanding `$status` and
+    # `$(...)` a second time.
+    recipe = "".join(f"\t{line.replace('$', '$$')}\n" for line in lines)
     makefile.write_text(f"{OPT_IN_TARGET}:\n{recipe}", encoding="utf-8")
     assert "stub_runner.py" in makefile.read_text(encoding="utf-8"), (
         "the generated Makefile must invoke the stub runner"
