@@ -29,6 +29,8 @@ if typ.TYPE_CHECKING:
 
 ROOT = pth.Path(__file__).resolve().parents[1]
 GUARD = ROOT / "scripts" / "environment_lock.py"
+GUARD_BACKEND = ROOT / "scripts" / "environment_lock_backend.py"
+GUARD_POLICY = ROOT / "scripts" / "environment_lock_policy.py"
 GUARDED_UV_REFERENCE = "$(GUARDED_UV)"
 GUARD_REFERENCE = "$(UV_GUARD)"
 _ALLOWED_UV_VARIABLES = frozenset({"TOOLS", "UV"})
@@ -155,22 +157,53 @@ def test_clean_removes_the_environment_under_the_guard() -> None:
     raise AssertionError(message)
 
 
-def test_the_launcher_imports_only_the_standard_library() -> None:
-    """The launcher cannot depend on the environment it protects."""
-    tree = ast.parse(GUARD.read_text(encoding="utf-8"))
-    assert ast.get_docstring(tree), "the launcher must document its bootstrap role"
+_BOOTSTRAP_MODULES = {
+    "launcher": GUARD,
+    "backend": GUARD_BACKEND,
+    "policy": GUARD_POLICY,
+}
+
+_SIBLING_IMPORTS = frozenset({"environment_lock_backend", "environment_lock_policy"})
+
+
+def _import_facts(tree: ast.Module) -> tuple[set[str], set[str]]:
+    """Return the module roots and the names imported from ``scripts``."""
     roots: set[str] = set()
+    siblings: set[str] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             roots.update(alias.name.split(".", 1)[0] for alias in node.names)
         elif isinstance(node, ast.ImportFrom):
             if node.level:
-                message = "the launcher must not use relative imports"
+                message = "bootstrap modules must not use relative imports"
                 raise AssertionError(message)
             if node.module:
-                roots.add(node.module.split(".", 1)[0])
-    unexpected = roots - _STDLIB_ROOTS
-    assert not unexpected, f"the launcher imports non-bootstrap modules: {unexpected}"
+                root = node.module.split(".", 1)[0]
+                roots.add(root)
+                if root == "scripts":
+                    siblings.update(alias.name for alias in node.names)
+    return roots, siblings
+
+
+def test_the_bootstrap_modules_import_only_the_standard_library() -> None:
+    """The launcher and its two helpers cannot depend on the protected environment."""
+    for label, path in _BOOTSTRAP_MODULES.items():
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        assert ast.get_docstring(tree), f"the {label} must document its bootstrap role"
+        roots, siblings = _import_facts(tree)
+        if label == "launcher":
+            unexpected = roots - (_STDLIB_ROOTS | {"scripts"})
+            assert not unexpected, (
+                f"the launcher imports non-bootstrap modules: {unexpected}"
+            )
+            assert siblings <= _SIBLING_IMPORTS, (
+                f"the launcher imports non-bootstrap scripts: {siblings}"
+            )
+            continue
+        unexpected = roots - _STDLIB_ROOTS
+        assert not unexpected, (
+            f"the {label} imports non-standard-library modules: {unexpected}"
+        )
 
 
 def _workflow_scripts(path: pth.Path) -> cabc.Iterator[str]:

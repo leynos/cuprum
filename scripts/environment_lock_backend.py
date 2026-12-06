@@ -1,0 +1,160 @@
+"""Acquire one advisory lock for a worktree project environment.
+
+The launcher uses this module for the platform-specific exclusion mechanism:
+``flock`` on POSIX and ``msvcrt.locking`` on Windows. It also owns the bounded
+wait and the one contention diagnostic. Only the standard library is imported,
+so it is safe to load before the protected environment is acquired.
+"""
+
+from __future__ import annotations
+
+import dataclasses as dc
+import importlib
+import os
+import sys
+import time
+import typing as typ
+
+if typ.TYPE_CHECKING:
+    import collections.abc as cabc
+    import pathlib as pth
+
+__all__ = (
+    "LockTimeoutError",
+    "WaitHooks",
+    "acquire_lock",
+    "open_lock_file",
+)
+
+#: Interval between lock attempts, in seconds.
+_POLL_SECONDS = 0.1
+
+
+class LockTimeoutError(RuntimeError):
+    """The worktree environment lock was not acquired within the bound."""
+
+
+def _report_wait(lock_path: pth.Path, timeout: float) -> None:
+    """Report one contention diagnostic, naming the waited-for lock."""
+    print(
+        f"[cuprum env-lock] waiting up to {timeout:g}s for {lock_path}; "
+        "another gate owns this worktree's project environment",
+        file=sys.stderr,
+        flush=True,
+    )
+
+
+def _report_busy(lock_path: pth.Path) -> None:
+    """Report a non-blocking acquisition that found the lock held."""
+    print(
+        f"[cuprum env-lock] busy: {lock_path} is owned by another gate",
+        file=sys.stderr,
+        flush=True,
+    )
+
+
+def _try_lock_posix(fd: int) -> bool:
+    """Attempt an exclusive POSIX lock without blocking."""
+    import fcntl  # POSIX-only; the Windows path never imports this.
+
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return False
+    return True
+
+
+def _try_lock_windows(fd: int, *, module: object | None = None) -> bool:
+    """Attempt an exclusive Windows lock without blocking."""
+    msvcrt = module if module is not None else importlib.import_module("msvcrt")
+    locking = typ.cast("typ.Any", msvcrt).locking
+    try:
+        locking(fd, typ.cast("typ.Any", msvcrt).LK_NBLCK, 1)
+    except OSError:
+        return False
+    return True
+
+
+def _try_lock(fd: int) -> bool:
+    """Attempt the platform's exclusive lock without blocking."""
+    if os.name == "nt":
+        return _try_lock_windows(fd)
+    return _try_lock_posix(fd)
+
+
+@dc.dataclass(frozen=True)
+class WaitHooks:
+    """The clock, sleep, and diagnostics an acquisition uses.
+
+    Grouping them lets a test drive time and contention without sleeping or
+    racing a real lock, while production supplies the defaults.
+
+    Attributes
+    ----------
+    try_lock : collections.abc.Callable
+        One non-blocking lock attempt.
+    clock : collections.abc.Callable
+        Monotonic clock.
+    sleep : collections.abc.Callable
+        Wait function.
+    report : collections.abc.Callable
+        One contention diagnostic.
+    """
+
+    try_lock: cabc.Callable[[int], bool] = _try_lock
+    clock: cabc.Callable[[], float] = time.monotonic
+    sleep: cabc.Callable[[float], None] = time.sleep
+    report: cabc.Callable[[pth.Path, float], None] = _report_wait
+
+
+#: The production seams, kept as one module-level value so the default argument
+#: is not a function call evaluated at definition time.
+_DEFAULT_WAIT_HOOKS = WaitHooks()
+
+
+def acquire_lock(
+    fd: int,
+    *,
+    lock_path: pth.Path,
+    timeout: float,
+    hooks: WaitHooks = _DEFAULT_WAIT_HOOKS,
+) -> None:
+    """Acquire the lock within ``timeout`` seconds, reporting one wait.
+
+    Parameters
+    ----------
+    fd : int
+        An open descriptor for the lock file.
+    lock_path : pathlib.Path
+        The lock file, used only for diagnostics.
+    timeout : float
+        Seconds to wait. Zero attempts once and then reports contention.
+    hooks : WaitHooks, optional
+        Clock, sleep, lock attempt, and diagnostic seams; production uses the
+        defaults and tests inject fakes.
+
+    Raises
+    ------
+    LockTimeoutError
+        If the lock is still held when the bound expires.
+    """
+    if hooks.try_lock(fd):
+        return
+    if timeout <= 0:
+        _report_busy(lock_path)
+        raise LockTimeoutError
+    hooks.report(lock_path, timeout)
+    deadline = hooks.clock() + timeout
+    while True:
+        remaining = deadline - hooks.clock()
+        if remaining <= 0:
+            raise LockTimeoutError
+        hooks.sleep(min(_POLL_SECONDS, remaining))
+        if hooks.try_lock(fd):
+            return
+
+
+def open_lock_file(lock_path: pth.Path) -> int:
+    """Create the lock file and return a read-write descriptor."""
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    return os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o644)

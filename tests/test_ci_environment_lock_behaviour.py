@@ -17,6 +17,7 @@ import sys
 import pytest
 
 from scripts import environment_lock as guard
+from scripts import environment_lock_backend as guard_backend
 from tests.helpers.environment_lock_support import (
     FakeUv,
     Fifo,
@@ -140,7 +141,7 @@ def test_try_lock_windows_uses_non_blocking_locking() -> None:
             """Record the attempt and report success."""
             calls.append((fd, mode, count))
 
-    assert guard._try_lock_windows(3, module=FakeMsvcrt), (
+    assert guard_backend._try_lock_windows(3, module=FakeMsvcrt), (
         "a successful byte-range lock must report acquisition"
     )
     assert calls == [(3, 7, 1)], f"the attempt used unexpected arguments: {calls}"
@@ -153,7 +154,7 @@ def test_try_lock_windows_uses_non_blocking_locking() -> None:
             """Raise the error Windows uses for a held lock."""
             raise OSError("locked")
 
-    assert not guard._try_lock_windows(3, module=HeldMsvcrt), (
+    assert not guard_backend._try_lock_windows(3, module=HeldMsvcrt), (
         "a held byte-range lock must report contention"
     )
 
