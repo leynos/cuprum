@@ -8,7 +8,7 @@ independent gate processes that reach the same worktree at once can therefore
 delete or replace the environment under a running consumer.
 
 This launcher is the single supported entrypoint for such operations. It takes
-one advisory exclusive lock per canonicalised worktree at
+one advisory exclusive lock per canonicalized worktree at
 ``.cache/cuprum-environment.lock``, validates that the command has not been
 redirected to another environment, and then runs the command with the lock held
 for the command and every descendant that inherits the descriptor. A

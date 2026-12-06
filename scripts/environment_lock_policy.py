@@ -1,7 +1,7 @@
 """Decide whether a guarded command stays inside its locked worktree.
 
 The launcher must not acquire a worktree lock and then run uv against a
-different project environment. This module owns that policy: it canonicalises
+different project environment. This module owns that policy: it canonicalizes
 the worktree, derives the lock path, and rejects every supported uv input that
 would redirect the command to another project, working directory, active
 environment, or project environment. It imports only the standard library so
@@ -56,9 +56,9 @@ class LockRequest:
     Attributes
     ----------
     worktree : pathlib.Path
-        Canonicalised worktree root containing ``pyproject.toml``.
+        Canonicalized worktree root containing ``pyproject.toml``.
     lock_path : pathlib.Path
-        Canonicalised lock file path for that worktree.
+        Canonicalized lock file path for that worktree.
     """
 
     worktree: pth.Path

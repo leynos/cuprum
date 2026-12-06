@@ -1,4 +1,4 @@
-"""Prove the worktree environment guard serialises real processes.
+"""Prove the worktree environment guard serializes real processes.
 
 The contract is about lock lifetime, so every concurrency test uses a FIFO or
 pipe handshake. A holder announces that it has acquired, a contender proves it

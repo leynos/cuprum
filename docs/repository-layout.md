@@ -29,6 +29,7 @@ _Figure 1: Simplified repository tree for contributor orientation._
 | Path                                  | Responsibility                                                                                                                                |
 | ------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
 | `.github/`                            | GitHub Actions workflows, Dependabot configuration, and reusable workflow actions.                                                            |
+| `.cache/`                            | Gitignored worktree-local state: Pylint caches, boundary-harness evidence, and the `cuprum-environment.lock` ownership file.                                              |
 | `.rules/`                             | Python coding rules referenced by `AGENTS.md` and maintainer guidance.                                                                        |
 | `benchmarks/`                         | Benchmark drivers, profiling helpers, deterministic fixtures, and benchmark validation code.                                                  |
 | `benchmarks/_archive_limits.py`       | Expanded-size and member-count ceilings shared by the streaming reader and the extraction preflight.                                          |
@@ -45,7 +46,7 @@ _Figure 1: Simplified repository tree for contributor orientation._
 | `cuprum/`                             | Python package source for the command catalogue, safe command builders, execution runtime, streams, and Rust backend adapter.                 |
 | `docs/`                               | User, maintainer, design, decision, roadmap, and reference documentation.                                                                     |
 | `docs/execplans/`                     | Durable execution plans for non-trivial implementation work.                                                                                  |
-| `scripts/`                            | Isolated maintenance tooling (`scripts.` namespace package) and its tests under `scripts/tests/`.                                             |
+| `scripts/`                           | Isolated maintenance tooling (`scripts.` namespace package), including the worktree environment guard and its policy and lock backend, with tests under `scripts/tests/`. |
 | `.tools/`                             | Gitignored install root for pinned external tools; `.tools/nose` holds the duplication detector provisioned by `make duplication`.            |
 | `rust/`                               | Cargo workspace for Rust extension code and Rust-specific build/test targets.                                                                 |
 | `rust/.config/`                       | nextest repository configuration, resolved from the Cargo workspace root.                                                                     |

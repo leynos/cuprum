@@ -58,7 +58,7 @@ _WORKFLOWS = (
 )
 
 
-def _normalise(recipe: str) -> str:
+def _normalize(recipe: str) -> str:
     """Collapse recipe continuations and Make's leading control characters."""
     return re.sub(r"\\\n[ \t]*", " ", recipe).lstrip("@+-")
 
@@ -68,7 +68,7 @@ def _steps(document: dict[str, typ.Any]) -> cabc.Iterator[tuple[tuple[str, ...],
     for rule in typ.cast("list[dict[str, typ.Any]]", document["rules"]):
         targets = tuple(typ.cast("list[str]", rule.get("targets") or []))
         for step in typ.cast("list[dict[str, typ.Any]]", rule.get("recipes") or []):
-            yield targets, _normalise(typ.cast("str", step.get("text", "")))
+            yield targets, _normalize(typ.cast("str", step.get("text", "")))
 
 
 def _bare_uv_commands(document: dict[str, typ.Any]) -> list[str]:
@@ -93,7 +93,7 @@ def _bare_uv_variables(document: dict[str, typ.Any]) -> list[str]:
         name = typ.cast("str", record.get("name", ""))
         raw = typ.cast("str", record.get("raw_value", ""))
         try:
-            tokens = recipe_tokens(_normalise(raw))
+            tokens = recipe_tokens(_normalize(raw))
         except ValueError:
             # A value the shell itself cannot tokenize is not a command
             # variable this contract can reason about; the recipe scan and the

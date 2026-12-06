@@ -6513,6 +6513,104 @@ prefix would hide `uv`. Leaving the environment untouched preserves the path
 that `setup-uv` supplied. `UV_RUN_ENV` still adds the repository-local `uv`
 cache and tool directories on both platforms.
 
+### Worktree environment ownership
+
+Cuprum keeps one persistent uv project environment at `.venv` in each worktree.
+Independent Make gates can otherwise run at the same time: one gate may run
+`uv venv --clear`, `uv sync`, or `uv run`, which can replace the environment,
+while another runs pytest, resolves the maturin module, or imports the native
+extension.
+[ADR-035](adrs/adr-0035-serialize-worktree-project-environment-access.md)
+records why the repository keeps the persistent environment and serializes
+access instead of giving each gate an ephemeral one.
+
+The ownership model is:
+
+- **One lock per canonical worktree.** The launcher takes an exclusive
+  advisory lock on `.cache/cuprum-environment.lock`, which is Git-ignored,
+  outside `.venv`, and not removed by `make clean`. The lock file stays in
+  place after release; deleting it while a gate owns it splits the lock domain.
+- **One active environment operation.** The lock is held from before the first
+  access until the guarded command and its environment-using descendants have
+  stopped. A gap between separate commands is not reserved, so a multi-step
+  sequence that depends on retained state between commands needs one Make
+  invocation or an exclusive checkout.
+- **Independent worktrees.** The lock path is derived from the worktree root,
+  so two checkouts do not block each other.
+- **Reentrancy.** The launcher exports `CUPRUM_ENVIRONMENT_LOCK_HELD` with the
+  canonical lock identity. A nested Make or uv call in the same process tree
+  runs without reacquiring, which keeps the existing nested-Make contract tests
+  deadlock-free.
+- **Fail-closed redirection.** A guarded uv command may not select another
+  project environment, project, working directory, or active virtual
+  environment through `UV_PROJECT_ENVIRONMENT`, `UV_PROJECT`, `UV_WORKING_DIR`,
+  `--project`, `--directory`, or `--active` with a foreign `VIRTUAL_ENV`. The
+  refusal happens before acquisition and exits with status
+  78. `UV_PYTHON`, `--python`, `--frozen`, `--locked`, `--no-sync`,
+  `--no-project`, `--isolated`, and `--script` are supported.
+- **Bounded wait.** A contender waits 3,600 seconds by default, printing one
+  contention diagnostic. An exhausted bound exits with status 75 before the
+  guarded command starts. `--try` attempts once and exits 75 when the lock is
+  held.
+
+The implementation is three standard-library modules: the launcher
+`scripts/environment_lock.py`, the redirection policy in
+`scripts/environment_lock_policy.py`, and the lock backend in
+`scripts/environment_lock_backend.py`. The launcher resolves the siblings
+through the `scripts` namespace and re-exports the names the contracts use. All
+three run under a host interpreter (`python3` on POSIX, `python` on Windows)
+and must not import `cuprum`, `tests`, or a third-party package, because they
+load before the protected environment is available.
+
+#### Local invocation rules
+
+Run repository gates through Make. `GUARDED_UV` expands to the launcher plus
+`$(UV)`, and every command-position uv operation in the `Makefile` uses it,
+including `.venv`, `build`, `develop`, `typecheck`, the test and benchmark
+routes, the tool routes, and `clean`'s removal of `.venv`. Do not bypass
+`$(GUARDED_UV)` by invoking `uv`, `.venv/bin/python`, or a uv-shebang helper
+directly while a gate is running; those operations are outside the guarantee.
+If a helper must run directly, invoke it as:
+
+```sh
+python3 scripts/environment_lock.py --worktree "$PWD" -- uv run python <script>
+```
+
+`make clean` takes the lock before removing `.venv`, so it cannot delete the
+environment under a running gate. A clean that waits is queued, not hung.
+
+#### Hosted invocation rules
+
+Each hosted job normally owns an exclusive checkout, so contention usually does
+not arise there. The model still applies: repository-owned direct project uv
+steps call the launcher explicitly. `ci.yml` wraps the project-interpreter
+verification and the Loom smoke steps and the benchmark-ratchet script
+invocations; `macos-lifecycle.yml`, `rust-boundaries.yml`, and `loom.yml` wrap
+their direct `uv sync`, `uv run`, and `uv run pytest` steps. The shared
+coverage and mutation workflows own their checkouts and environments; the
+mutation workflow sets `UV_PROJECT_ENVIRONMENT=/tmp/uv-project`, so it is not a
+consumer of the worktree `.venv`.
+
+Wheel verification in `build-wheels.yml` uses a `mktemp` directory with a
+cleanup trap instead of creating `.venv` or `.venv-newest` in the checkout.
+`uv tool install`, `uv build`, and `uv run --script` routes that use an
+environment of their own remain independent.
+
+#### Remaining limitations
+
+- A hard kill releases the advisory lock when the owning descriptor closes. A
+  descendant that closes every inherited descriptor and outlives the owner is
+  outside the guarantee.
+- Network or emulated filesystems that do not implement advisory locks are
+  outside the guarantee. Local CI checkouts are in scope.
+- Invoking a uv-shebang helper in `scripts/` directly, outside Make or the
+  launcher, bypasses the lock.
+- Routing tool-only uv commands through the same lock serializes more work than
+  strictly necessary. The conservative choice keeps one invariant and one
+  contract.
+- The lock does not protect unrelated shared outputs such as the repository's
+  Cargo caches or lint caches; those keep their own ownership rules.
+
 ## Rust error taxonomy (`PumpError`)
 
 The `cuprum-streams` crate reports stream pump and consume failures through one
@@ -8599,6 +8697,12 @@ Table: Lint-related Makefile variables and their defaults.
 | `LOCAL_TOOL_ENV`        | POSIX: derived `PATH`; Windows: empty                                       | On POSIX, adds local binary directories before invoking tools; on `Windows_NT`, preserves the PATH `setup-uv` configured.   |
 | `UV_ENV`                | `UV_CACHE_DIR=.uv-cache UV_TOOL_DIR=.uv-tools`                              | Keeps `uv` cache and tool installs local to the worktree.                                                                   |
 | `UV_RUN_ENV`            | `$(LOCAL_TOOL_ENV) $(UV_ENV)`                                               | Shared environment prefix for locked `uv run` commands and the pinned `uv tool run` commands used by `$(RUFF)` and `$(TY)`. |
+| `UV`                    | `uv`                                                                        | Executable the environment guard wraps; remains overridable for diagnosis.                                                  |
+| `UV_GUARD_PYTHON`       | POSIX: `python3`; Windows: `python`                                         | Host interpreter that runs the guard before the project environment is acquired.                                            |
+| `UV_GUARD_SCRIPT`       | `$(CURDIR)/scripts/environment_lock.py`                                     | Launcher path used by every guarded operation.                                                                              |
+| `UV_GUARD_TIMEOUT`      | `3600`                                                                      | Seconds a contender waits for the lock before exiting with status 75.                                                       |
+| `UV_GUARD`              | Derived                                                                     | Launcher prefix carrying the worktree and bounded wait.                                                                     |
+| `GUARDED_UV`            | `$(UV_GUARD) $(UV)`                                                         | The guarded uv command every Make recipe uses.                                                                              |
 
 <!-- markdownlint-enable MD013 -->
 
