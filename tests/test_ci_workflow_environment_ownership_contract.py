@@ -34,6 +34,12 @@ def _is_project_uv(program: str, arguments: cabc.Sequence[str]) -> bool:
     A leading global option can hide the subcommand, so such a form is refused
     rather than guessed at. The contract then fails closed instead of accepting
     a step it cannot classify.
+
+    Returns
+    -------
+    bool
+        Whether the command is a project uv operation, or a uv invocation the
+        contract cannot classify.
     """
     if pth.PurePath(program).name.lower().removesuffix(".exe") != "uv":
         return False

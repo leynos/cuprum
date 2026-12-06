@@ -90,6 +90,11 @@ def _unguarded_uv(words: cabc.Sequence[str]) -> bool:
     Only the command position counts. A ``uv`` or ``$(UV)`` argument to
     another program is data for that program, so treating it as a launch would
     report ``echo uv`` and miss the fact that nothing runs uv at all.
+
+    Returns
+    -------
+    bool
+        Whether the segment's command position is uv or ``$(UV)``.
     """
     return _launcher_position(words) in {"$(UV)", "uv"}
 
