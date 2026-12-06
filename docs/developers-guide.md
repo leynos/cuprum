@@ -6535,7 +6535,10 @@ The ownership model is:
   stopped. A gap between separate commands is not reserved, including between
   the recipe lines of one Make invocation: the guard wraps each environment
   operation, not the whole Make process. A multi-step sequence that depends on
-  retained state between commands therefore needs an exclusive checkout.
+  retained state between commands therefore needs an exclusive checkout. On
+  POSIX the launcher execs and the inherited descriptor covers the command's
+  process tree; on Windows the parent holds the descriptor only while the
+  foreground command runs, so a detached descendant is outside the guarantee.
 - **Independent worktrees.** The lock path is derived from the worktree root,
   so two checkouts do not block each other.
 - **Reentrancy.** The launcher exports `CUPRUM_ENVIRONMENT_LOCK_HELD` with the

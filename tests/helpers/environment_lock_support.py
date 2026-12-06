@@ -43,6 +43,7 @@ __all__ = (
     "base_environment",
     "make_guard_worktree",
     "make_worktree",
+    "owned_process",
     "read_until",
     "run_guard",
     "spawn_guard",
@@ -230,13 +231,26 @@ def terminate_process(
         Kill the process group instead of only the direct child. Use this when
         the process was started with ``start_new_session=True``.
     """
-    if process.poll() is not None:
+    if process.poll() is not None and not kill_group:
         return
     _terminate(process, kill_group=kill_group)
     try:
         process.communicate(timeout=5)
     except subprocess.TimeoutExpired:
         _close_pipes(process)
+
+
+@contextlib.contextmanager
+def owned_process(
+    process: subprocess.Popen[bytes],
+    *,
+    kill_group: bool,
+) -> cabc.Iterator[subprocess.Popen[bytes]]:
+    """Own a fixture process and terminate it if the test fails early."""
+    try:
+        yield process
+    finally:
+        terminate_process(process, kill_group=kill_group)
 
 
 def wait_process(

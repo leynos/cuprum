@@ -40,6 +40,7 @@ command starts. A rejected environment redirection exits with
 from __future__ import annotations
 
 import argparse
+import contextlib
 import math
 import os
 import pathlib as pth
@@ -193,6 +194,16 @@ def _validate_timeout(bound: float) -> None:
         raise ConfigurationError(message)
 
 
+@contextlib.contextmanager
+def _lock_descriptor(lock_path: pth.Path) -> cabc.Iterator[int]:
+    """Own the lock descriptor for acquisition and supervision."""
+    fd = open_lock_file(lock_path)
+    try:
+        yield fd
+    finally:
+        os.close(fd)
+
+
 def _run_guarded(
     request: LockRequest,
     command: cabc.Sequence[str],
@@ -201,19 +212,17 @@ def _run_guarded(
     timeout: float,
 ) -> int:
     """Acquire the worktree lock and run the command beneath it."""
-    fd = open_lock_file(request.lock_path)
-    try:
-        acquire_lock(fd, lock_path=request.lock_path, timeout=timeout)
-    except LockTimeoutError:
-        os.close(fd)
-        print(
-            f"[cuprum env-lock] gave up waiting for {request.lock_path}; "
-            "the guarded command did not start",
-            file=sys.stderr,
-            flush=True,
-        )
-        return LOCK_TIMEOUT_EXIT
-    try:
+    with _lock_descriptor(request.lock_path) as fd:
+        try:
+            acquire_lock(fd, lock_path=request.lock_path, timeout=timeout)
+        except LockTimeoutError:
+            print(
+                f"[cuprum env-lock] gave up waiting for {request.lock_path}; "
+                "the guarded command did not start",
+                file=sys.stderr,
+                flush=True,
+            )
+            return LOCK_TIMEOUT_EXIT
         child_environment = dict(environ)
         child_environment[MARKER_ENV] = os.path.normcase(str(request.lock_path))
         os.set_inheritable(
@@ -221,8 +230,6 @@ def _run_guarded(
             True,  # ruff: ignore[boolean-positional-value-in-call] - C API flag.
         )
         return _supervise(command, child_environment)
-    finally:
-        os.close(fd)
 
 
 def run(
@@ -246,6 +253,13 @@ def run(
     -------
     int
         The guarded command's status, or a launcher status for a refusal.
+
+    Notes
+    -----
+    On POSIX a successful command is executed with ``os.execvpe`` and replaces
+    the calling process, so it does not return a status to Python. The Windows
+    path supervises the child and returns its status. Launcher refusals return
+    the launcher's own status on both platforms.
 
     Examples
     --------

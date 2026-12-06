@@ -38,6 +38,7 @@ _STDLIB_ROOTS = frozenset({
     "__future__",
     "argparse",
     "collections",
+    "contextlib",
     "dataclasses",
     "fcntl",
     "importlib",
@@ -103,6 +104,16 @@ def _bare_uv_commands(document: dict[str, typ.Any]) -> list[str]:
     ]
 
 
+def _direct_uv_reference(tokens: cabc.Sequence[str]) -> bool:
+    """Return whether a command variable uses ``$(UV)`` without the guard."""
+    return "$(UV)" in tokens and not _uses_guard(tokens)
+
+
+def _variable_bypasses_guard(name: str, tokens: cabc.Sequence[str]) -> bool:
+    """Return whether a non-executable variable reaches uv directly."""
+    return _direct_uv_reference(tokens) and name not in _ALLOWED_UV_VARIABLES
+
+
 def _bare_uv_variables(document: dict[str, typ.Any]) -> list[str]:
     """Return command variables that invoke uv without the guard."""
     found: list[str] = []
@@ -115,6 +126,9 @@ def _bare_uv_variables(document: dict[str, typ.Any]) -> list[str]:
             # A value the shell itself cannot tokenize is not a command
             # variable this contract can reason about; the recipe scan and the
             # named command variables still cover every uv invocation.
+            continue
+        if _variable_bypasses_guard(name, tokens):
+            found.append(f"{name} = {raw}")
             continue
         if "uv" not in tokens:
             continue
@@ -160,6 +174,19 @@ def test_a_direct_uv_variable_reference_is_reported() -> None:
     }
     assert _bare_uv_commands(document) == ["('probe',): $(UV) run pytest"], (
         "the scanner must report a direct $(UV) command"
+    )
+
+
+def test_a_command_variable_with_a_direct_uv_reference_is_reported() -> None:
+    """A guarded-looking recipe cannot hide a bare $(UV) in its variable."""
+    document = {
+        "variables": [
+            {"name": "PYTEST", "raw_value": "$(UV) run pytest", "operator": "="}
+        ],
+        "rules": [{"targets": ["probe"], "recipes": [{"text": "$(PYTEST)"}]}],
+    }
+    assert _bare_uv_variables(document) == ["PYTEST = $(UV) run pytest"], (
+        "the scanner must report a command variable that bypasses the guard"
     )
 
 

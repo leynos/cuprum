@@ -44,10 +44,6 @@ _ENVIRONMENT_REDIRECT = "UV_PROJECT_ENVIRONMENT"
 #: Values that do not enable a presence-based uv switch.
 _INACTIVE_VALUES = frozenset({"", "0", "false", "no", "off"})
 
-#: Index of uv's subcommand and of the first argument after ``venv``.
-_SUBCOMMAND_INDEX = 1
-_VENV_FIRST_ARGUMENT_INDEX = 2
-
 #: ``uv venv`` options that consume the following argument. The positional
 #: environment path is the first bare argument after these are skipped.
 _VENV_VALUE_OPTIONS = frozenset({
@@ -235,13 +231,12 @@ def _check_venv_path(
     worktree: pth.Path,
 ) -> None:
     """Reject ``uv venv`` with a positional environment outside the worktree."""
-    if len(command) <= _SUBCOMMAND_INDEX or command[_SUBCOMMAND_INDEX] != "venv":
+    try:
+        index = list(command).index("venv") + 1
+    except ValueError:
         return
-    index = _VENV_FIRST_ARGUMENT_INDEX
     while index < len(command):
         argument = command[index]
-        if argument == "--":
-            return
         if argument.startswith("-"):
             index += 2 if argument in _VENV_VALUE_OPTIONS else 1
             continue

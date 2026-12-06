@@ -21,6 +21,7 @@ from tests.helpers.environment_lock_support import (
     MakeOptions,
     base_environment,
     make_worktree,
+    owned_process,
     read_until,
     run_guard,
     spawn_guard,
@@ -33,7 +34,7 @@ if typ.TYPE_CHECKING:
     import pathlib as pth
     import subprocess
 
-    HolderFactory = cabc.Callable[
+    type HolderFactory = cabc.Callable[
         [pth.Path, FakeUv, dict[str, str]],
         subprocess.Popen[bytes],
     ]
@@ -86,25 +87,27 @@ def _assert_clean_waits_for_holder(
     with fake.event, fake.release:
         environment = _environment(fake, block_first=True)
         process = holder(root, fake, environment)
-        fake.event.read_until("started")
+        with owned_process(process, kill_group=True):
+            fake.event.read_until("started")
 
-        contender = start_make(
-            root,
-            ["clean"],
-            options=MakeOptions(fake_uv=fake, env=environment),
-        )
-        assert contender.stderr is not None, (
-            "the contender must expose its contention diagnostic"
-        )
-        read_until(contender.stderr.fileno(), "waiting up to")
-        assert sentinel.exists(), "the holder must keep the environment intact"
-        assert len(fake.invocations()) == 1, (
-            f"the contender must not invoke uv: {fake.invocations()}"
-        )
+            contender = start_make(
+                root,
+                ["clean"],
+                options=MakeOptions(fake_uv=fake, env=environment),
+            )
+            with owned_process(contender, kill_group=True):
+                assert contender.stderr is not None, (
+                    "the contender must expose its contention diagnostic"
+                )
+                read_until(contender.stderr.fileno(), "waiting up to")
+                assert sentinel.exists(), "the holder must keep the environment intact"
+                assert len(fake.invocations()) == 1, (
+                    f"the contender must not invoke uv: {fake.invocations()}"
+                )
 
-        fake.release.write("x")
-        _require_success(process, label)
-        _require_success(contender, "make clean")
+                fake.release.write("x")
+                _require_success(process, label)
+                _require_success(contender, "make clean")
 
     assert not (root / ".venv").exists(), "clean must remove .venv once it owns it"
 
@@ -131,7 +134,7 @@ def test_make_writer_blocks_a_consumer_until_release(tmp_path: pth.Path) -> None
         holder=lambda root, fake, environment: spawn_guard(
             root,
             [str(fake.executable), "run", "pytest"],
-            options=GuardOptions(env=environment),
+            options=GuardOptions(env=environment, start_new_session=True),
         ),
         label="the consumer",
     )

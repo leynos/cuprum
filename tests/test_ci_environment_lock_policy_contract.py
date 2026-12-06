@@ -133,8 +133,12 @@ def test_a_foreign_working_directory_is_rejected(tmp_path: pth.Path) -> None:
         (("--clear", "{root}/.venv"), True),
         (("--clear",), True),
         (("--python", "3.13", "--clear", "{root}/.venv"), True),
+        (("--quiet", "--clear", "{root}/.venv"), True),
+        (("--clear", "--", "{root}/.venv"), True),
         (("--clear", "{other}/.venv"), False),
         (("--python", "3.13", "--clear", "{other}/.venv"), False),
+        (("--quiet", "--clear", "{other}/.venv"), False),
+        (("--clear", "--", "{other}/.venv"), False),
     ],
 )
 def test_venv_positional_path_must_be_the_protected_environment(

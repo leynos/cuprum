@@ -9,12 +9,10 @@ because a sleep happened to be long enough.
 
 from __future__ import annotations
 
-import contextlib
 import os
 import pathlib as pth
 import shlex
 import sys
-import typing as typ
 
 import pytest
 
@@ -25,34 +23,17 @@ from tests.helpers.environment_lock_support import (
     GuardOptions,
     base_environment,
     make_guard_worktree,
+    owned_process,
     read_until,
     run_guard,
     spawn_guard,
-    terminate_process,
     wait_process,
 )
-
-if typ.TYPE_CHECKING:
-    import collections.abc as cabc
-    import subprocess
 
 posix_only = pytest.mark.skipif(
     os.name == "nt",
     reason="the process-lifetime fixture uses POSIX FIFOs and process groups",
 )
-
-
-@contextlib.contextmanager
-def _owned(
-    process: subprocess.Popen[bytes],
-    *,
-    kill_group: bool,
-) -> cabc.Iterator[subprocess.Popen[bytes]]:
-    """Own a fixture process and terminate it if the test fails early."""
-    try:
-        yield process
-    finally:
-        terminate_process(process, kill_group=kill_group)
 
 
 @posix_only
@@ -78,7 +59,7 @@ def test_a_contender_waits_and_does_not_start_its_consumer(
             ],
             options=GuardOptions(start_new_session=True),
         )
-        with _owned(holder, kill_group=True):
+        with owned_process(holder, kill_group=True):
             event.read_until("ready")
 
             busy = run_guard(root, ["true"], options=GuardOptions(nonblocking=True))
@@ -91,7 +72,7 @@ def test_a_contender_waits_and_does_not_start_its_consumer(
                 ["sh", "-c", f"printf ran > {shlex.quote(str(marker))}"],
                 options=GuardOptions(timeout=20, start_new_session=True),
             )
-            with _owned(contender, kill_group=True):
+            with owned_process(contender, kill_group=True):
                 assert contender.stderr is not None, (
                     "the contender must expose its contention diagnostic"
                 )
@@ -127,7 +108,7 @@ def test_a_child_can_outlive_the_foreground_holder(tmp_path: pth.Path) -> None:
             ["sh", "-c", holder_command],
             options=GuardOptions(start_new_session=True),
         )
-        with _owned(holder, kill_group=True):
+        with owned_process(holder, kill_group=True):
             event.read_until("ready")
             status, _out, _err = wait_process(holder, kill_group=True)
             assert status == 0, "the foreground holder must exit normally"
@@ -197,7 +178,7 @@ def test_independent_worktrees_do_not_block_each_other(
             ],
             options=GuardOptions(start_new_session=True),
         )
-        with _owned(holder_one, kill_group=True):
+        with owned_process(holder_one, kill_group=True):
             holder_two = spawn_guard(
                 second,
                 [
@@ -210,7 +191,7 @@ def test_independent_worktrees_do_not_block_each_other(
                 ],
                 options=GuardOptions(start_new_session=True),
             )
-            with _owned(holder_two, kill_group=True):
+            with owned_process(holder_two, kill_group=True):
                 first_event.read_until("ready")
                 second_event.read_until("ready")
                 first_release.write("x")
