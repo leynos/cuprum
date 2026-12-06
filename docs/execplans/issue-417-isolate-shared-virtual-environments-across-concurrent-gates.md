@@ -331,6 +331,11 @@ the worktree `.venv`. "Unguarded helper" is a documented limitation.
 - [x] (2026-12-06T07:11:37Z) Removed the `.venv` guard in a temporary Makefile
   edit; the ownership contract failed and named the bare command, then the
   Makefile was restored exactly.
+- [x] (2026-12-06T08:48:18Z) Verified the local CodeRabbit review's 13 findings
+  and fixed all of them. Re-ran the refreshed fast gates, `python-lint`,
+  `rust-lint`, `test-markdown-format`, the full `make test` at `80b6be584`, the
+  overlapping lint/test exercise at `f5c8f9bbb` (two waits each, no refusals),
+  the probes, and the mutation control.
 - [ ] Push, open the draft PR, clear CodeRabbit findings, and merge at
   equilibrium.
 
@@ -370,6 +375,12 @@ the worktree `.venv`. "Unguarded helper" is a documented limitation.
   stopped at the Rust debug-worker build while it was queued for compiler
   admission. The interrupted run is not counted as evidence; the gates are
   rerun from the corrected commit.
+- (2026-12-06T08:48:18Z) The hosted `lint-test` Markdown formatter checker
+  drives the real Makefile from a temporary repository that has neither a
+  project environment nor the new guard modules. Its stale spelling overrides
+  did not touch the Makefile's actual `TYPOS_CONFIG_BUILDER` command; replacing
+  that command with the shell no-op restores the fixture's file-selection
+  subject and removes the accidental dependency on the guard.
 
 ## Decision log
 
@@ -425,8 +436,13 @@ the worktree `.venv`. "Unguarded helper" is a documented limitation.
   separately, so the overlap still exercises the paths whose shared state the
   guard protects.
 - **2026-12-06T07:11:37Z: The final ExecPlan update is documentation-only.**
-  The code gates cite HEAD `5312f8188`; the subsequent documentation commit
+  The code gates cite HEAD `f5c8f9bbb`; the subsequent documentation commit
   changes no code and is covered by `make check-fmt` and `make markdownlint`.
+- **2026-12-06T08:48:18Z: The hosted Markdown fixture needed the new builder
+  override.** It drives the real Makefile from a temporary repository without
+  the guard modules, so the stale spelling variables were replaced with
+  `TYPOS_CONFIG_BUILDER=:`. The fixture's subject is Markdown file selection,
+  not the spelling tool chain.
 
 ## Conformance basis
 
@@ -560,22 +576,29 @@ The code and documentation are complete at the recorded head. The deterministic
 contracts, the full sequential gates, the overlapping-gate exercise, and the
 maturin and worker probes all exercise the chosen ownership model.
 
-### Gate evidence at HEAD `5312f818860268a425c8c6650cf6e7f63fe6ed1e`
+### Gate evidence
 
-| Gate                  | Command                                       | Result                                                                  | Log                                                                                                     |
-| --------------------- | --------------------------------------------- | ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
-| Format                | `UV_PYTHON=3.13 make check-fmt`               | 0                                                                       | `/tmp/check-fmt-cuprum-issue-417-isolate-shared-virtual-environments-across-concurrent-gates.out`       |
-| Markdown and spelling | `UV_PYTHON=3.13 make markdownlint`            | 0                                                                       | `/tmp/markdownlint-cuprum-issue-417-isolate-shared-virtual-environments-across-concurrent-gates.out`    |
-| Tool pins             | `UV_PYTHON=3.13 make check-tool-pins`         | 0                                                                       | `/tmp/check-tool-pins-cuprum-issue-417-isolate-shared-virtual-environments-across-concurrent-gates.out` |
-| Python lint           | `UV_PYTHON=3.13 make python-lint`             | 0                                                                       | `/tmp/python-lint-df12-issue-417.out`; the full-run log also shows every leaf passing                   |
-| Rust lint leaves      | clippy, Whitaker, spelling inside `make lint` | pass                                                                    | `/tmp/lint-cuprum-issue-417-isolate-shared-virtual-environments-across-concurrent-gates.out`            |
-| GitHub Actions YAML   | `yamllint --strict` and bounded `actionlint`  | yamllint 0; `actionlint -shellcheck=` 0; full actionlint bounded at 124 | the lint log plus the bounded diagnosis above                                                           |
-| Typecheck             | `UV_PYTHON=3.13 make typecheck`               | 0                                                                       | `/tmp/typecheck-final-issue-417.out`                                                                    |
-| Tests                 | `UV_PYTHON=3.13 make test`                    | 0                                                                       | `/tmp/test-final-issue-417.out`                                                                         |
-| Diagrams              | `UV_PYTHON=3.13 make nixie`                   | 0                                                                       | `/tmp/nixie-final-issue-417.out`                                                                        |
+The refreshed leaves ran at HEAD `f5c8f9bbb`. The full `make test` row ran at
+`80b6be584`; the only later code change is
+`scripts/markdown_format_test_support.py`, which `make test` does not select,
+and it is covered by `make test-markdown-format` at `f5c8f9bbb`.
 
-The full test run reports `rust_test_workload: 730.6s` and includes the six
-`test_maturin_build` cases and
+| Gate                  | Command                                       | Result                                                                  | Log                                                   |
+| --------------------- | --------------------------------------------- | ----------------------------------------------------------------------- | ----------------------------------------------------- |
+| Format                | `UV_PYTHON=3.13 make check-fmt`               | 0                                                                       | `/tmp/check-fmt-final-issue-417.out`                  |
+| Markdown and spelling | `UV_PYTHON=3.13 make markdownlint`            | 0                                                                       | `/tmp/markdownlint-final-issue-417.out`               |
+| Tool pins             | `UV_PYTHON=3.13 make check-tool-pins`         | 0                                                                       | `/tmp/check-tool-pins-final-issue-417.out`            |
+| Markdown fixture      | `UV_PYTHON=3.13 make test-markdown-format`    | 0                                                                       | `/tmp/test-markdown-format-final-issue-417.out`       |
+| Workflow contracts    | `UV_PYTHON=3.13 make test-workflow-contracts` | 0                                                                       | `/tmp/test-workflow-contracts-final-issue-417.out`    |
+| Python lint           | `UV_PYTHON=3.13 make python-lint`             | 0                                                                       | `/tmp/python-lint-final-issue-417.out`                |
+| Rust lint leaves      | `UV_PYTHON=3.13 make rust-lint`               | 0                                                                       | `/tmp/rust-lint-final-issue-417.out`                  |
+| GitHub Actions YAML   | `yamllint --strict` and bounded `actionlint`  | yamllint 0; `actionlint -shellcheck=` 0; full actionlint bounded at 124 | the earlier lint log plus the bounded diagnosis above |
+| Typecheck             | `UV_PYTHON=3.13 make typecheck`               | 0                                                                       | `/tmp/typecheck-final-issue-417.out`                  |
+| Tests                 | `UV_PYTHON=3.13 make test`                    | 0 at `80b6be584`                                                        | `/tmp/test-final-issue-417.out`                       |
+| Diagrams              | `UV_PYTHON=3.13 make nixie`                   | 0                                                                       | `/tmp/nixie-final-issue-417.out`                      |
+
+The full test run reports `rust_test_workload: 70.5s` on the warm cache and
+includes the six `test_maturin_build` cases and
 `test_debug_rust_pump_does_not_abort_on_early_exit_or_timeout` as passed. The
 suite-wide 30-second pytest timeout produced two load-sensitive timeouts in
 earlier attempts; each exact node id passed alone, and the final full run had
@@ -588,15 +611,55 @@ load-dependent, and does not affect hosted Continuous Integration. The bounded
 diagnosis is `actionlint -shellcheck=` exit 0; the shell-syntax coverage gap is
 recorded as a local limitation, not a branch defect.
 
+### Local CodeRabbit review and dispositions
+
+The local `coderabbit review --agent --base main --committed --gate major`
+review at `52d7bcc31` reported 13 findings, three of them major. All were
+verified against the code and fixed rather than suppressed:
+
+1. **Makefile interpreter quoting.** `UV_GUARD_PYTHON` is passed through
+   `shell_quote`, so an interpreter path containing spaces cannot split.
+2. **Non-finite timeout.** The launcher rejects a non-finite or negative bound
+   with status 78, and the backend raises `ValueError` for direct API misuse.
+3. **Retained-state claim.** The guide and ADR now state that one Make
+   invocation does not reserve `.venv` between its recipe lines; a sequence
+   that depends on retained state needs an exclusive checkout.
+4. **Working-directory escape.** A guarded uv command is refused when its
+   working directory is not the locked worktree; the fixtures run the launcher
+   from a minimal worktree.
+5. **Loom text-only check.** The workflow contract now requires the full
+   guarded command in executable position and rejects a comment-only control.
+6. **Unbounded fixture cleanup.** `wait_process` terminates the owned process
+   group and bounds the final reap.
+7. **Holder leakage on assertion failure.** The behaviour tests own each holder
+   through a context manager that terminates its process group.
+8. **macOS text-only check.** The lifecycle contract now uses the shell-aware
+   guarded-command match and a comment-only negative control.
+9. **FIFO lifetime.** The Make-level waits now run inside the FIFO contexts.
+10. **Direct `$(UV)` references.** The ownership scanner reports a recipe that
+    bypasses `$(GUARDED_UV)` with `$(UV)`, with a synthetic negative case.
+11. **Space-unsafe temporary paths.** Shell-interpolated FIFO and marker paths
+    are quoted with `shlex.quote`.
+12. **`uv venv` positional path.** The policy refuses a positional environment
+    outside the protected `.venv`, skipping option values such as `--python`.
+13. **`echo rm` false positive.** Cleanup matching now requires `rm` as the
+    executable or the guard's explicit child command.
+
+The first hosted `lint-test` run also failed because the Markdown formatter
+fixture drives the real Makefile from a temporary repository without the guard
+modules. The fixture now overrides the actual spelling builder with the shell
+no-op, and `make test-markdown-format` passes.
+
 ### Overlapping gate evidence
 
 `make python-lint` and `make test-python` were launched at
-`2026-12-06T06:42:01Z` and both finished at `2026-12-06T07:04:35Z`.
+`2026-12-06T08:12:17Z` at HEAD `f5c8f9bbb` and both finished at
+`2026-12-06T08:29:40Z`.
 
 | Process            | Status | Lock waits | Busy refusals | Log                                                                                           |
 | ------------------ | ------ | ---------- | ------------- | --------------------------------------------------------------------------------------------- |
-| `make python-lint` | 0      | 5          | 0             | `/tmp/overlap-lint-issue-417-isolate-shared-virtual-environments-across-concurrent-gates.out` |
-| `make test-python` | 0      | 5          | 0             | `/tmp/overlap-test-issue-417-isolate-shared-virtual-environments-across-concurrent-gates.out` |
+| `make python-lint` | 0      | 2          | 0             | `/tmp/overlap-lint-issue-417-isolate-shared-virtual-environments-across-concurrent-gates.out` |
+| `make test-python` | 0      | 2          | 0             | `/tmp/overlap-test-issue-417-isolate-shared-virtual-environments-across-concurrent-gates.out` |
 
 The summary is
 `/tmp/overlap-summary-issue-417-isolate-shared-virtual-environments-across-concurrent-gates.out`.
@@ -610,8 +673,8 @@ recorded above and is blocked only by the local actionlint deadlock.
 - `python -c 'import maturin'`:
   `.venv/lib/python3.13/site-packages/maturin/__init__.py`.
 - `python -m maturin --version`: `maturin 1.15.0`.
-- `test_generated_concurrent_workers_complete`: 1 passed in 2.22s.
-- Log: `/tmp/maturin-worker-probe-issue-417.out`.
+- `test_generated_concurrent_workers_complete`: 1 passed in 1.89s.
+- Log: `/tmp/maturin-worker-probe-final-issue-417.out`.
 
 ### Mutation control
 
@@ -619,7 +682,7 @@ Removing `$(GUARDED_UV)` from the `.venv` recipe made
 `test_every_recipe_uv_command_uses_the_guard` fail with
 `('.venv',): $(UV_RUN_ENV) uv venv --clear`. The Makefile was restored and
 `git diff --exit-code -- Makefile` passed. Log:
-`/tmp/mutation-guard-contract-issue-417.out`.
+`/tmp/mutation-guard-contract-final-issue-417.out`.
 
 ### Retrospective
 
