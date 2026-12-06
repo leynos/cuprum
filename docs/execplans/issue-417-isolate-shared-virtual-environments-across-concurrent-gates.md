@@ -749,7 +749,9 @@ trivial finding. All were verified and fixed:
 4. **Windows coverage claim.** The plan now says the real byte-range lock test
    is skipped on non-Windows hosts and runs only on Windows.
 5. **Direct helper example.** The developers' guide puts the worktree root on
-   `PYTHONPATH` so a helper that imports `scripts.*` resolves it.
+   `PYTHONPATH` so a helper that imports `scripts.*` resolves it. Verified with
+   uv 0.13.2: a PEP 723 script runs from a cached environment, and importing
+   `scripts.environment_lock_policy` fails without `PYTHONPATH`.
 6. **Mutation isolation.** The guide and ADR now state that
    `UV_PROJECT_ENVIRONMENT=/tmp/uv-project` applies only under local `act`
    emulation and that a hosted run isolates by checkout.
