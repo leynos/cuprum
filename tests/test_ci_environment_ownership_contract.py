@@ -27,7 +27,6 @@ ROOT = pth.Path(__file__).resolve().parents[1]
 GUARD = ROOT / "scripts" / "environment_lock.py"
 GUARD_BACKEND = ROOT / "scripts" / "environment_lock_backend.py"
 GUARD_POLICY = ROOT / "scripts" / "environment_lock_policy.py"
-GUARDED_UV_REFERENCE = "$(GUARDED_UV)"
 GUARD_REFERENCE = "$(UV_GUARD)"
 _ALLOWED_UV_VARIABLES = frozenset({"TOOLS", "UV"})
 _STDLIB_ROOTS = frozenset({
@@ -85,23 +84,14 @@ def _launcher_position(words: cabc.Sequence[str]) -> str:
     return ""
 
 
-def _uses_guard(words: cabc.Sequence[str]) -> bool:
-    """Return whether the guard occupies the command position."""
-    return _launcher_position(words) in {GUARDED_UV_REFERENCE, GUARD_REFERENCE}
-
-
-def _is_tool_probe(words: cabc.Sequence[str]) -> bool:
-    """Return whether the command is the ``command -v uv`` tool check."""
-    return _launcher_position(words) == "command" and "-v" in words
-
-
 def _unguarded_uv(words: cabc.Sequence[str]) -> bool:
-    """Return whether one command segment reaches uv without the guard."""
-    if "$(UV)" in words:
-        return not _uses_guard(words)
-    if "uv" not in words:
-        return False
-    return not _uses_guard(words) and not _is_tool_probe(words)
+    """Return whether one command segment launches uv without the guard.
+
+    Only the command position counts. A ``uv`` or ``$(UV)`` argument to
+    another program is data for that program, so treating it as a launch would
+    report ``echo uv`` and miss the fact that nothing runs uv at all.
+    """
+    return _launcher_position(words) in {"$(UV)", "uv"}
 
 
 def _bare_uv_commands(document: dict[str, typ.Any]) -> list[str]:
@@ -221,6 +211,22 @@ def test_a_fully_guarded_command_variable_is_accepted() -> None:
     )
 
 
+def test_a_uv_argument_to_another_command_is_not_a_launch() -> None:
+    """An argument that happens to name uv does not run it."""
+    document = {
+        "variables": [],
+        "rules": [
+            {
+                "targets": ["probe"],
+                "recipes": [{"text": "echo uv run pytest"}],
+            }
+        ],
+    }
+    assert not _bare_uv_commands(document), (
+        "a uv argument to echo must not be reported as a launch"
+    )
+
+
 def test_a_guard_argument_is_not_a_launcher_position() -> None:
     """The guard must occupy the command position, not merely appear."""
     document = {
@@ -228,13 +234,13 @@ def test_a_guard_argument_is_not_a_launcher_position() -> None:
         "rules": [
             {
                 "targets": ["probe"],
-                "recipes": [{"text": "echo $(GUARDED_UV) uv run pytest"}],
+                "recipes": [{"text": "echo $(GUARDED_UV); $(UV) run pytest"}],
             }
         ],
     }
     assert _bare_uv_commands(document) == [
-        "('probe',): echo $(GUARDED_UV) uv run pytest"
-    ], "a guard used as an argument must not satisfy the contract"
+        "('probe',): echo $(GUARDED_UV); $(UV) run pytest"
+    ], "only the unguarded uv launch, not the guard argument, must be reported"
 
 
 def test_the_guard_interpreter_is_resolved_outside_the_project_environment() -> None:

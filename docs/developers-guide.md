@@ -6574,11 +6574,16 @@ including `.venv`, `build`, `develop`, `typecheck`, the test and benchmark
 routes, the tool routes, and `clean`'s removal of `.venv`. Do not bypass
 `$(GUARDED_UV)` by invoking `uv`, `.venv/bin/python`, or a uv-shebang helper
 directly while a gate is running; those operations are outside the guarantee.
-If a helper must run directly, invoke it as:
+If a helper must run directly, make the worktree importable and run it under
+the launcher:
 
 ```sh
-python3 scripts/environment_lock.py --worktree "$PWD" -- uv run --script <script>
+PYTHONPATH="$PWD" python3 scripts/environment_lock.py --worktree "$PWD" -- \
+    uv run --script <script>
 ```
+
+`PYTHONPATH` reaches the helper, so a helper that imports `scripts.*` resolves
+the package even when its script environment is fresh.
 
 `make clean` takes the lock before removing `.venv`, so it cannot delete the
 environment under a running gate. A clean that waits is queued, not hung.
@@ -6591,9 +6596,11 @@ steps call the launcher explicitly. `ci.yml` wraps the project-interpreter
 verification and the Loom smoke steps and the benchmark-ratchet script
 invocations; `macos-lifecycle.yml`, `rust-boundaries.yml`, and `loom.yml` wrap
 their direct `uv sync`, `uv run`, and `uv run pytest` steps. The shared
-coverage and mutation workflows own their checkouts and environments; the
-mutation workflow sets `UV_PROJECT_ENVIRONMENT=/tmp/uv-project`, so it is not a
-consumer of the worktree `.venv`.
+coverage and mutation workflows own their checkouts and environments. The
+mutation workflow runs its helper scripts through `uv run --script`; under local
+`act` emulation it points `UV_PROJECT_ENVIRONMENT` at `/tmp/uv-project`, while
+a hosted run relies on its own checkout as the isolation boundary rather than
+on that variable.
 
 Wheel verification in `build-wheels.yml` uses a `mktemp` directory with a
 cleanup trap instead of creating `.venv` or `.venv-newest` in the checkout.

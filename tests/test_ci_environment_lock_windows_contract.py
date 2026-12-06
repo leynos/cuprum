@@ -11,6 +11,7 @@ from __future__ import annotations
 import errno
 import os
 import sys
+import time
 import typing as typ
 
 import pytest
@@ -18,10 +19,17 @@ import pytest
 from scripts import environment_lock as guard
 from scripts import environment_lock_backend as guard_backend
 from tests.helpers.environment_lock_fixture import make_guard_worktree
-from tests.helpers.environment_lock_support import GuardOptions, run_guard
+from tests.helpers.environment_lock_support import (
+    GuardOptions,
+    run_guard,
+    spawn_guard,
+    terminate_process,
+    wait_process,
+)
 
 if typ.TYPE_CHECKING:
     import pathlib as pth
+    import subprocess
 
 
 def test_spawn_and_wait_propagates_status_streams_and_marker(
@@ -104,18 +112,74 @@ def test_spawn_and_wait_returns_130_on_interrupt(
     assert process.terminated, "the child must be terminated"
 
 
+def _wait_until_ready(
+    process: subprocess.Popen[bytes],
+    ready: pth.Path,
+) -> None:
+    """Wait for the holder child to signal that the lock is held."""
+    deadline = time.monotonic() + 60.0
+    while not ready.exists():
+        status = process.poll()
+        if status is not None:
+            _status, _stdout, stderr = wait_process(process)
+            message = (
+                f"the lock holder exited with {status} before signalling "
+                f"readiness: {stderr}"
+            )
+            raise AssertionError(message)
+        if time.monotonic() >= deadline:
+            message = "the lock holder did not signal readiness within 60s"
+            raise AssertionError(message)
+        time.sleep(0.02)
+
+
 @pytest.mark.skipif(os.name != "nt", reason="the real Windows lock path")
-def test_the_windows_lock_path_acquires_and_releases(
+def test_the_windows_lock_path_reports_contention_then_reacquires(
     tmp_path: pth.Path,
 ) -> None:
-    """The real byte-range lock is acquired, released, and reacquired."""
+    """A held byte-range lock refuses a contender and frees on release."""
     root = make_guard_worktree(tmp_path)
-    command = [sys.executable, "-c", "pass"]
-    first = run_guard(root, command, options=GuardOptions(timeout=10))
-    assert first.returncode == 0, f"the first acquisition failed: {first.stderr}"
-    second = run_guard(root, command, options=GuardOptions(nonblocking=True))
-    assert second.returncode == 0, (
-        f"the lock was not released for a second acquisition: {second.stderr}"
+    ready = tmp_path / "holder-ready"
+    release = tmp_path / "holder-release"
+    holder_code = (
+        "import pathlib, sys, time\n"
+        "ready, release = map(pathlib.Path, sys.argv[1:3])\n"
+        "ready.write_text('ready', encoding='utf-8')\n"
+        "deadline = time.monotonic() + 60\n"
+        "while not release.exists():\n"
+        "    if time.monotonic() > deadline:\n"
+        "        raise SystemExit(9)\n"
+        "    time.sleep(0.02)\n"
+    )
+    holder = spawn_guard(
+        root,
+        [sys.executable, "-c", holder_code, str(ready), str(release)],
+        options=GuardOptions(timeout=30),
+    )
+    try:
+        _wait_until_ready(holder, ready)
+        contender = run_guard(
+            root,
+            [sys.executable, "-c", "pass"],
+            options=GuardOptions(nonblocking=True),
+        )
+        assert contender.returncode == 75, (
+            "a held lock must refuse the contender with status 75, got "
+            f"{contender.returncode}: {contender.stderr}"
+        )
+        release.write_text("release", encoding="utf-8")
+        status, _stdout, stderr = wait_process(holder)
+        assert status == 0, f"the holder must exit 0 after release: {stderr}"
+    finally:
+        release.write_text("release", encoding="utf-8")
+        terminate_process(holder)
+    reacquired = run_guard(
+        root,
+        [sys.executable, "-c", "pass"],
+        options=GuardOptions(timeout=10),
+    )
+    assert reacquired.returncode == 0, (
+        f"the released lock must be reacquired: {reacquired.stderr}"
     )
 
 

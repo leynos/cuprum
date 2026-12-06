@@ -97,9 +97,10 @@ The remaining entrypoints are:
   `.venv-newest` in the checkout to verify wheels.
 - Shared workflows and actions pinned from `leynos/shared-actions`:
   `generate-coverage` at `a576501` runs project `uv` commands in the caller's
-  checkout, and `mutation-mutmut.yml` at `2e3272c` sets
-  `UV_PROJECT_ENVIRONMENT=/tmp/uv-project` and uses `uv run --script` in its
-  own checkout. They are independent owners by checkout and environment.
+  checkout, and `mutation-mutmut.yml` at `2e3272c` runs `uv run --script`
+  helpers in its own checkout and sets `UV_PROJECT_ENVIRONMENT=/tmp/uv-project`
+  only under local `act` emulation. They are independent owners by checkout and
+  environment.
 
 The Python selection is not pinned in `[tool.uv]`; uv chooses an interpreter
 unless `UV_PYTHON` is set. The hosted `typecheck-test` matrix binds `UV_PYTHON`
@@ -283,7 +284,7 @@ the worktree `.venv`. "Unguarded helper" is a documented limitation.
 | `ci.yml` Loom smoke                                                                             | 3.13                                                                                                     | `uv run scripts/run_loom.py`                                                     | Guard; direct launcher                                                                                               |
 | `build-wheels.yml` wheel verification                                                           | explicit 3.13 and 3.14 interpreters                                                                      | `python -m venv` then pip                                                        | Unique temporary environment; no checkout `.venv`                                                                    |
 | `.github/actions/pure-python-wheel`                                                             | setup-python                                                                                             | `uv build`                                                                       | Isolated build environment owned by the action                                                                       |
-| `mutation-testing.yml` shared workflow                                                          | 3.13/3.14                                                                                                | `uv run --script` with `UV_PROJECT_ENVIRONMENT=/tmp/uv-project`                  | Independent shared-workflow environment; upstream pin unchanged                                                      |
+| `mutation-testing.yml` shared workflow                                                          | 3.13/3.14                                                                                                | `uv run --script`; `UV_PROJECT_ENVIRONMENT=/tmp/uv-project` under `act` only     | Independent shared-workflow checkout; upstream pin unchanged                                                         |
 | `release.yml`                                                                                   | system `python3`                                                                                         | plain `python3`, no project uv                                                   | No project environment; independent                                                                                  |
 
 ## Progress
@@ -345,9 +346,10 @@ the worktree `.venv`. "Unguarded helper" is a documented limitation.
 
 ## Surprises & discoveries
 
-- (2026-12-05T23:23:34Z) The mutation workflow pins its own
-  `UV_PROJECT_ENVIRONMENT=/tmp/uv-project`, so it is not a consumer of the
-  worktree `.venv`. The guard's redirection rejection must not be applied to it.
+- (2026-12-05T23:23:34Z) The mutation workflow points
+  `UV_PROJECT_ENVIRONMENT=/tmp/uv-project` at a shared temporary environment
+  only under local `act` emulation; a hosted run relies on its own checkout.
+  The guard's redirection rejection must not be applied to it.
 - (2026-12-05T23:23:34Z) `[tool.uv]` has no `python` pin; the `python = "3.14"`
   entry belongs to `[tool.df12_skylos]`. The ticket's 3.13 reproducer must set
   `UV_PYTHON=3.13` explicitly.
@@ -697,8 +699,9 @@ tests. All were verified and fixed:
    contention; other I/O errors propagate.
 3. **Child-command boundary.** `--active` is recognized only before `--`.
 4. **`uv run` child arguments.** `venv` is treated as the subcommand only when
-   uv's actual subcommand is `venv`; child arguments are not parsed as uv
-   options.
+   uv's actual subcommand is `venv`, so a child argument named `venv` is not
+   mistaken for it. The redirection scan still checks child arguments for
+   `--project` and `--directory`, and `--active` is recognized only before `--`.
 5. **Tool probe diagnostics.** `ensure_tool_venv` keeps the guard's stderr and
    propagates statuses 75 and 78 instead of reporting a missing tool.
 6. **Clean interpreter.** `UV_GUARD_PATH` filters `.venv` from the search path,
@@ -724,10 +727,35 @@ tests. All were verified and fixed:
 
 The `Testing (Overall)` gap is covered by
 `tests/test_ci_environment_lock_windows_contract.py`: the Windows supervision
-path, stream and marker propagation, `KeyboardInterrupt` status 130, the
-`msvcrt` contention/error translation, and a real Windows lock acquisition all
-run on any host, with the real byte-range lock exercised on Windows. The module
-runs in the Windows extension job through the launcher.
+path, stream and marker propagation, `KeyboardInterrupt` status 130, and the
+`msvcrt` contention/error translation run on any host. The real byte-range lock
+test is skipped on non-Windows hosts and runs only in the Windows job, where
+the module executes through the launcher.
+
+### Incremental hosted CodeRabbit review
+
+The incremental review at `61daf106e` reported six minor findings and one
+trivial finding. All were verified and fixed:
+
+1. **`echo` was treated as launching uv.** The ownership contract now reads
+   only the command position, so `echo uv` is accepted, while a direct `$(UV)`
+   launch remains the negative control.
+2. **Hosted global options.** The workflow contract reads command segments and
+   refuses a uv invocation whose leading global option could hide a project
+   subcommand; `uv --project . sync` has a regression case.
+3. **Child-argument claim.** The plan now states that `--project` and
+   `--directory` are still scanned after `run`, and that `--active` is bounded
+   by `--`.
+4. **Windows coverage claim.** The plan now says the real byte-range lock test
+   is skipped on non-Windows hosts and runs only on Windows.
+5. **Direct helper example.** The developers' guide puts the worktree root on
+   `PYTHONPATH` so a helper that imports `scripts.*` resolves it.
+6. **Mutation isolation.** The guide and ADR now state that
+   `UV_PROJECT_ENVIRONMENT=/tmp/uv-project` applies only under local `act`
+   emulation and that a hosted run isolates by checkout.
+7. **Windows contention.** The Windows-only test now holds the first child
+   behind a deterministic ready/release file handshake, requires a `--try`
+   contender to exit 75 while it is held, releases it, and then reacquires.
 
 ### CodeScene delta
 
@@ -795,3 +823,6 @@ Removing `$(GUARDED_UV)` from the `.venv` recipe made
 - 2026-12-06T07:11:37Z: Recorded the final gate evidence, the overlapping
   lint/test exercise, the maturin and worker probes, the mutation control, and
   the host-only actionlint limitation.
+- 2026-12-06T18:09:57Z: Recorded the incremental hosted review's seven findings
+  and their fixes, including the deterministic Windows contention handshake and
+  the corrected mutation-workflow isolation description.

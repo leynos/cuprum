@@ -180,6 +180,31 @@ def _segment_starts_command(segment: list[str], expected: tuple[str, ...]) -> bo
     return tuple(segment[: len(expected)]) == expected
 
 
+def script_commands(script: str) -> cabc.Iterator[tuple[str, tuple[str, ...]]]:
+    """Yield the program and arguments of every command ``script`` executes.
+
+    Leading environment assignments are stripped, so ``FOO=1 uv run`` reports
+    ``("uv", ("run",))``. Here-document bodies, comments, and empty segments
+    contribute no command, matching :func:`script_runs_command`.
+
+    Parameters
+    ----------
+    script : str
+        Shell script to inspect.
+
+    Yields
+    ------
+    tuple of (str, tuple of str)
+        One pair per command: its program and its remaining words.
+    """
+    for segment in _command_segments(script):
+        index = 0
+        while index < len(segment) and _is_environment_assignment(segment[index]):
+            index += 1
+        if index < len(segment):
+            yield segment[index], tuple(segment[index + 1 :])
+
+
 def script_runs_command(script: str, command: str) -> bool:
     """Return whether ``script`` executes ``command`` as leading shell tokens.
 

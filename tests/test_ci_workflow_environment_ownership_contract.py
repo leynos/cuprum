@@ -13,7 +13,7 @@ import typing as typ
 
 import yaml
 
-from tests.helpers.workflow_shell import script_runs_command
+from tests.helpers.workflow_shell import script_commands
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
@@ -25,14 +25,29 @@ _WORKFLOWS = (
     ".github/workflows/rust-boundaries.yml",
     ".github/workflows/loom.yml",
 )
-_PROJECT_UV_COMMANDS = (
-    "uv run",
-    "uv sync",
-    "uv venv",
-    "uv lock",
-    "uv add",
-    "uv remove",
-)
+_PROJECT_UV_SUBCOMMANDS = frozenset({"add", "lock", "remove", "run", "sync", "venv"})
+
+
+def _is_project_uv(program: str, arguments: cabc.Sequence[str]) -> bool:
+    """Return whether one shell command invokes uv against the project.
+
+    A leading global option can hide the subcommand, so such a form is refused
+    rather than guessed at. The contract then fails closed instead of accepting
+    a step it cannot classify.
+    """
+    if pth.PurePath(program).name.lower().removesuffix(".exe") != "uv":
+        return False
+    if not arguments:
+        return False
+    subcommand = arguments[0]
+    return subcommand in _PROJECT_UV_SUBCOMMANDS or subcommand.startswith("-")
+
+
+def _unguarded_project_uv_commands(script: str) -> cabc.Iterator[str]:
+    """Yield the project uv commands a workflow script runs without the guard."""
+    for program, arguments in script_commands(script):
+        if _is_project_uv(program, arguments):
+            yield " ".join((program, *arguments))
 
 
 def _job_run_scripts(job: object) -> cabc.Iterator[str]:
@@ -58,11 +73,35 @@ def test_workflows_wrap_direct_project_uv_commands() -> None:
         f"{relative}: {command}"
         for relative in _WORKFLOWS
         for script in _workflow_scripts(ROOT / relative)
-        for command in _PROJECT_UV_COMMANDS
-        if script_runs_command(script, command)
+        for command in _unguarded_project_uv_commands(script)
     ]
     assert not offenders, "unguarded project uv commands in workflows:\n" + "\n".join(
         offenders
+    )
+
+
+def test_a_project_uv_command_behind_global_options_is_reported() -> None:
+    """A global option must not hide a project subcommand from the contract."""
+    assert list(_unguarded_project_uv_commands("uv --project . sync")) == [
+        "uv --project . sync"
+    ], "a project uv command with global options must be reported"
+
+
+def test_a_guarded_project_uv_command_is_accepted() -> None:
+    """The launcher owns every uv command after its ``--`` separator."""
+    script = (
+        'python3 "${GITHUB_WORKSPACE}/scripts/environment_lock.py" '
+        '--worktree "${GITHUB_WORKSPACE}" -- uv --project . sync'
+    )
+    assert not list(_unguarded_project_uv_commands(script)), (
+        "a guarded uv command must not be reported"
+    )
+
+
+def test_a_uv_tool_command_is_not_a_project_operation() -> None:
+    """Tool and build routes use their own environments and are allowed."""
+    assert not list(_unguarded_project_uv_commands('uv tool install "mbake==1.9.1"')), (
+        "a uv tool command must not be treated as a project operation"
     )
 
 
