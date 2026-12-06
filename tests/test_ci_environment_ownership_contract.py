@@ -261,9 +261,14 @@ def test_the_guard_interpreter_is_resolved_outside_the_project_environment() -> 
     """The launcher must not run from the .venv it is about to remove."""
     document = makeutil_document()
     guard_path = _variable(document, "UV_GUARD_PATH")
+    excludes = _variable(document, "UV_GUARD_EXCLUDES")
+    win_curdir = _variable(document, "UV_GUARD_WIN_CURDIR")
     python = _variable(document, "UV_GUARD_PYTHON")
-    assert ".venv" in guard_path, f"UV_GUARD_PATH must exclude .venv: {guard_path}"
+    assert ".venv" in excludes, f"UV_GUARD_EXCLUDES must name .venv: {excludes}"
     assert "grep" in guard_path, f"UV_GUARD_PATH must filter: {guard_path}"
+    assert "cygpath" in win_curdir, (
+        f"UV_GUARD_WIN_CURDIR must resolve the Git Bash path: {win_curdir}"
+    )
     assert "UV_GUARD_PATH" in python, (
         f"UV_GUARD_PYTHON must search the filtered path: {python}"
     )

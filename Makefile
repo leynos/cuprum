@@ -293,7 +293,11 @@ UV ?= uv
 # when clean removes the directory, which Windows cannot do. A recipe may also
 # run with a restricted PATH (the nextest fallback contract does), so the
 # resolution must not depend on that recipe's PATH.
-UV_GUARD_PATH = $$(printf '%s' "$$PATH" | tr ':' '\n' | grep -v -F "$(CURDIR)/.venv" | paste -sd:)
+# Git Bash on Windows may spell the activated environment as a POSIX path
+# (/d/.../.venv/Scripts) while CURDIR is a drive path. Exclude both spellings.
+UV_GUARD_WIN_CURDIR := $(shell command -v cygpath >/dev/null 2>&1 && cygpath -u "$(CURDIR)" 2>/dev/null)
+UV_GUARD_EXCLUDES = -e "$(CURDIR)/.venv" $(if $(UV_GUARD_WIN_CURDIR),-e "$(UV_GUARD_WIN_CURDIR)/.venv")
+UV_GUARD_PATH = $$(printf '%s' "$$PATH" | tr ':' '\n' | grep -v -F $(UV_GUARD_EXCLUDES) | paste -sd:)
 ifeq ($(OS),Windows_NT)
 UV_GUARD_PYTHON ?= $(shell PATH="$(UV_GUARD_PATH)" command -v python 2>/dev/null || PATH="$(UV_GUARD_PATH)" command -v python3 2>/dev/null || printf '%s' python)
 else

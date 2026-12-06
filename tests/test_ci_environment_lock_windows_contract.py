@@ -184,6 +184,45 @@ def test_spawn_and_wait_reports_an_unconfirmed_tree_kill(
     )
 
 
+def test_spawn_and_wait_uses_the_job_before_the_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The Windows path terminates the job instead of the direct-child fallback."""
+    events: list[str] = []
+    process = _InterruptedProcess()
+
+    class FakeJob:
+        """A job that records termination and release."""
+
+        def terminate(self) -> bool:
+            """Record the job termination."""
+            events.append("terminate")
+            return True
+
+        def close(self) -> None:
+            """Record the job release."""
+            events.append("close")
+
+    monkeypatch.setattr(os, "name", "nt")
+    monkeypatch.setattr(
+        guard.WindowsJob,
+        "attach",
+        lambda _process: FakeJob(),
+    )
+    monkeypatch.setattr(guard.subprocess, "Popen", lambda *_args, **_kwargs: process)
+    monkeypatch.setattr(
+        guard,
+        "_terminate_tree",
+        lambda _process: events.append("fallback"),
+    )
+    assert guard._spawn_and_wait(["fake"], {}) == 130, (
+        "an interrupted wait must report status 130"
+    )
+    assert events == ["terminate", "close"], (
+        f"the job, not the fallback, must clean up: {events}"
+    )
+
+
 def _wait_until_ready(
     process: subprocess.Popen[bytes],
     ready: pth.Path,

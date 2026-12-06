@@ -10,7 +10,9 @@ retry algorithm with injected clocks.
 from __future__ import annotations
 
 import dataclasses as dc
+import os
 import pathlib as pth
+import signal
 
 import pytest
 from hypothesis import given
@@ -173,6 +175,18 @@ def test_a_dash_prefixed_venv_operand_after_the_separator_is_rejected(
         guard.require_shared_environment(command, {}, root, cwd=root)
 
 
+def test_a_cache_dir_value_does_not_hide_the_venv_subcommand(
+    tmp_path: pth.Path,
+) -> None:
+    """The subcommand position, not a value that spells ``venv``, is read."""
+    root = make_guard_worktree(tmp_path)
+    command = ["uv", "--cache-dir", "venv", "venv", str(root / ".venv")]
+    guard.require_shared_environment(command, {}, root, cwd=root)
+    command[4] = str(tmp_path / "other" / ".venv")
+    with pytest.raises(guard.ConfigurationError, match=r"uv venv path"):
+        guard.require_shared_environment(command, {}, root, cwd=root)
+
+
 def test_a_global_option_value_does_not_hide_the_venv_subcommand(
     tmp_path: pth.Path,
 ) -> None:
@@ -294,6 +308,25 @@ def test_acquire_lock_fails_before_the_command_can_start() -> None:
     )
     with pytest.raises(guard.LockTimeoutError):
         guard.acquire_lock(-1, lock_path=pth.Path("lock"), timeout=0.2, hooks=hooks)
+
+
+def test_restore_signal_dispositions_resets_sigpipe(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Python's ignored SIGPIPE must not leak into the guarded command."""
+    if os.name != "posix":
+        pytest.skip("SIGPIPE is a POSIX signal")
+
+    calls: list[tuple[int, object]] = []
+    monkeypatch.setattr(
+        guard.signal,
+        "signal",
+        lambda signum, handler: calls.append((signum, handler)),
+    )
+    guard._restore_signal_dispositions()
+    assert calls == [(signal.SIGPIPE, signal.SIG_DFL)], (
+        f"the guard must restore SIGPIPE, got: {calls}"
+    )
 
 
 def test_acquire_lock_rechecks_the_deadline_after_sleeping() -> None:

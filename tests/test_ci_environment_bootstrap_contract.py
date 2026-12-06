@@ -1,11 +1,11 @@
 """Keep the environment guard's bootstrap imports standard-library only.
 
-The launcher, its policy, and its lock backend load before the project
-environment they protect exists. This module parses their import statements and
-refuses any project or third-party dependency, while allowing the narrow
-repository-owned ``scripts`` namespace. It also proves that a from-import and a
-dotted import record the complete sibling path, so an unlisted module cannot
-hide behind the namespace.
+The launcher, its policy, its lock backend, and its Windows job helper load
+before the project environment they protect exists. This module parses their
+import statements and refuses any project or third-party dependency, while
+allowing the narrow repository-owned ``scripts`` namespace. It also proves that
+a from-import and a dotted import record the complete sibling path, so an
+unlisted module cannot hide behind the namespace.
 """
 
 from __future__ import annotations
@@ -17,12 +17,14 @@ ROOT = pth.Path(__file__).resolve().parents[1]
 GUARD = ROOT / "scripts" / "environment_lock.py"
 GUARD_BACKEND = ROOT / "scripts" / "environment_lock_backend.py"
 GUARD_POLICY = ROOT / "scripts" / "environment_lock_policy.py"
+GUARD_WINDOWS = ROOT / "scripts" / "environment_lock_windows.py"
 
 _STDLIB_ROOTS = frozenset({
     "__future__",
     "argparse",
     "collections",
     "contextlib",
+    "ctypes",
     "dataclasses",
     "errno",
     "fcntl",
@@ -31,6 +33,7 @@ _STDLIB_ROOTS = frozenset({
     "msvcrt",
     "os",
     "pathlib",
+    "signal",
     "subprocess",
     "sys",
     "time",
@@ -41,12 +44,14 @@ _BOOTSTRAP_MODULES = {
     "launcher": GUARD,
     "backend": GUARD_BACKEND,
     "policy": GUARD_POLICY,
+    "windows": GUARD_WINDOWS,
 }
 
 _SIBLING_IMPORTS = frozenset({
     "scripts",
     "scripts.environment_lock_backend",
     "scripts.environment_lock_policy",
+    "scripts.environment_lock_windows",
 })
 
 

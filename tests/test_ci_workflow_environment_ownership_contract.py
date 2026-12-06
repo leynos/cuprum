@@ -109,10 +109,11 @@ def test_an_env_wrapped_project_uv_command_is_reported(script: str) -> None:
     )
 
 
-def test_an_unknown_env_option_is_refused() -> None:
-    """An env option the helper cannot parse must not become the program."""
+@pytest.mark.parametrize("option", ["-Q", "-S"])
+def test_an_unknown_env_option_is_refused(option: str) -> None:
+    """An env option the helper cannot parse must not hide the program."""
     with pytest.raises(ValueError, match=r"unsupported env option"):
-        list(_unguarded_project_uv_commands("env -Q uv sync"))
+        list(_unguarded_project_uv_commands(f"env {option} 'uv sync'"))
 
 
 def test_a_guarded_project_uv_command_is_accepted() -> None:

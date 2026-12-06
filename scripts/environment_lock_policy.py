@@ -228,18 +228,25 @@ def _option_value(
     return None
 
 
-def _uv_subcommand(command: cabc.Sequence[str]) -> str | None:
-    """Return uv's subcommand, after any leading global options."""
+def _uv_subcommand_position(
+    command: cabc.Sequence[str],
+) -> tuple[str | None, int | None]:
+    """Return uv's subcommand and its index, after leading global options."""
     index = 1
     while index < len(command):
         argument = command[index]
         if argument == "--":
-            return None
+            return None, None
         if argument.startswith("-"):
             index += 2 if argument in _VALUE_OPTIONS else 1
             continue
-        return argument
-    return None
+        return argument, index
+    return None, None
+
+
+def _uv_subcommand(command: cabc.Sequence[str]) -> str | None:
+    """Return uv's subcommand, after any leading global options."""
+    return _uv_subcommand_position(command)[0]
 
 
 def _check_working_directory(
@@ -270,12 +277,10 @@ def _check_venv_path(
     worktree: pth.Path,
 ) -> None:
     """Reject ``uv venv`` with a positional environment outside the worktree."""
-    if _uv_subcommand(command) != "venv":
+    subcommand, position = _uv_subcommand_position(command)
+    if subcommand != "venv" or position is None:
         return
-    try:
-        index = list(command).index("venv") + 1
-    except ValueError:
-        return
+    index = position + 1
     while index < len(command):
         argument = command[index]
         if argument == "--":

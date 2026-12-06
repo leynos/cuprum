@@ -6561,14 +6561,15 @@ The ownership model is:
   guarded command starts. `--try` attempts once and exits 75 when the lock is
   held.
 
-The implementation is three standard-library modules: the launcher
+The implementation is four standard-library modules: the launcher
 `scripts/environment_lock.py`, the redirection policy in
-`scripts/environment_lock_policy.py`, and the lock backend in
-`scripts/environment_lock_backend.py`. The launcher resolves the siblings
+`scripts/environment_lock_policy.py`, the lock backend in
+`scripts/environment_lock_backend.py`, and the Windows job helper in
+`scripts/environment_lock_windows.py`. The launcher resolves the siblings
 through the `scripts` namespace and re-exports the names the contracts use. All
-three run under a host interpreter (`python3` on POSIX, `python` on Windows)
-and must not import `cuprum`, `tests`, or a third-party package, because they
-load before the protected environment is available.
+four run under a host interpreter (`python3` on POSIX, `python` on Windows) and
+must not import `cuprum`, `tests`, or a third-party package, because they load
+before the protected environment is available.
 
 #### Local invocation rules
 

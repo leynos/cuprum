@@ -185,8 +185,6 @@ _ENV_VALUE_OPTIONS = frozenset({
     "--unset",
     "-C",
     "--chdir",
-    "-S",
-    "--split-string",
 })
 _ENV_BOOLEAN_OPTIONS = frozenset({
     "-0",
@@ -223,7 +221,8 @@ def env_program_index(words: cabc.Sequence[str], index: int) -> int:
     ------
     ValueError
         If an ``env`` option is not recognized. Guessing could report the
-        option itself as the program and hide the command actually run.
+        option itself as the program, and an option such as ``-S`` can hide a
+        whole command inside its value.
     """
     while index < len(words) and _is_env_word(words[index]):
         index += 1

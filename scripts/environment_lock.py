@@ -44,6 +44,7 @@ import contextlib
 import math
 import os
 import pathlib as pth
+import signal
 import subprocess  # ruff: ignore[suspicious-subprocess-import] - fixed argv.
 import sys
 import typing as typ
@@ -72,6 +73,9 @@ from scripts.environment_lock_policy import (  # ruff: ignore[module-import-not-
     canonical_worktree,
     lock_path_for,
     require_shared_environment,
+)
+from scripts.environment_lock_windows import (  # ruff: ignore[module-import-not-at-top-of-file] - bootstrap path.
+    WindowsJob,
 )
 
 __all__ = (
@@ -113,11 +117,19 @@ def _marker_matches(environ: cabc.Mapping[str, str], request: LockRequest) -> bo
     return environ.get(MARKER_ENV) == identity
 
 
+def _restore_signal_dispositions() -> None:
+    """Undo Python's ignored SIGPIPE before process replacement."""
+    if os.name == "nt":
+        return
+    signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+
+
 def _supervise(command: cabc.Sequence[str], environ: cabc.Mapping[str, str]) -> int:
     """Run the command with the caller's standard streams and status."""
     argv = list(command)
     if os.name == "nt":
         return _spawn_and_wait(argv, environ)
+    _restore_signal_dispositions()
     os.execvpe(  # ruff: ignore[start-process-with-no-shell] - fixed argv, no shell.
         argv[0],
         argv,
@@ -166,12 +178,17 @@ def _spawn_and_wait(argv: cabc.Sequence[str], environ: cabc.Mapping[str, str]) -
         list(argv),
         env=dict(environ),
     ) as process:
+        job = WindowsJob.attach(process) if os.name == "nt" else None
         try:
             return process.wait()
         except KeyboardInterrupt:
-            _terminate_tree(process)
+            if job is None or not job.terminate():
+                _terminate_tree(process)
             process.wait()
             return 130
+        finally:
+            if job is not None:
+                job.close()
 
 
 def _split_command(argv: cabc.Sequence[str]) -> tuple[list[str], list[str]]:

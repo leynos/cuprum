@@ -83,14 +83,15 @@ _Table 1: The rejected and chosen ownership models._
 
 ### One launcher and one lock file
 
-`scripts/environment_lock.py` is the single supported launcher. Its policy and
-lock backend are the standard-library sibling modules
-`scripts/environment_lock_policy.py` and `scripts/environment_lock_backend.py`,
-so the launcher can load before the environment it protects is acquired. The
-lock lives at `.cache/cuprum-environment.lock`, which is Git-ignored, outside
-`.venv`, and untouched by `make clean`. The file is created if absent and never
-unlinked: unlinking a lock file lets a later process create a different inode
-and enter the same domain.
+`scripts/environment_lock.py` is the single supported launcher. Its policy,
+lock backend, and Windows job helper are the standard-library sibling modules
+`scripts/environment_lock_policy.py`, `scripts/environment_lock_backend.py`, and
+`scripts/environment_lock_windows.py`, so the launcher can load before the
+environment it protects is acquired. The lock lives at
+`.cache/cuprum-environment.lock`, which is Git-ignored, outside `.venv`, and
+untouched by `make clean`. The file is created if absent and never unlinked:
+unlinking a lock file lets a later process create a different inode and enter
+the same domain.
 
 The launcher canonicalizes the worktree, refuses one without `pyproject.toml`,
 and accepts an explicit lock file only for tests and diagnosis. On POSIX it

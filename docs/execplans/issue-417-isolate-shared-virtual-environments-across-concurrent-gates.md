@@ -186,9 +186,9 @@ excluded from all budgets.
 - **Documentation budget:** 500 net lines excluding this ExecPlan, across the
   ADR, developers' guide, repository layout, and documentation contents.
   Measured: 110 net lines.
-- **File count:** 12 changed files excluding this ExecPlan. Measured: 23
-  including the three split bootstrap modules and their fixture support.
-  Revised ceiling: 24 files.
+- **File count:** 12 changed files excluding this ExecPlan. Measured: 24
+  including the four split bootstrap modules, the bootstrap contract, and their
+  fixture support. Revised ceiling: 26 files.
 - **Gate time:** A single local gate may take up to two hours under host
   compiler admission. A gate exceeding two hours, or a lock wait exceeding the
   documented bound, is an escalation trigger, not a reason to disable the lock.
@@ -818,6 +818,28 @@ six were fixed and one is a deliberate, documented refusal:
    document the `--` workaround, and a policy case proves a child's
    `--directory` after `--` is accepted.
 
+The third local pass reported six findings, one major. Five were fixed and the
+child-argument refusal remains the documented deliberate choice:
+
+1. **Windows `.venv` exclusion (minor).** Git Bash can list the activated
+   environment as `/d/.../.venv/Scripts` while `CURDIR` is `D:/...`. The guard
+   path now excludes the `cygpath -u` spelling as well as the literal one.
+2. **Lost SIGPIPE disposition (minor).** Python ignores SIGPIPE, and `exec`
+   preserves ignored dispositions. The POSIX path restores `SIG_DFL` before
+   replacement, with a unit test.
+3. **Interrupted descendants (major).** If `taskkill` was missing or failed,
+   the fallback terminated only the foreground child. The Windows launcher now
+   assigns the child to a job object; interruption terminates the job and waits
+   for it to empty before the lock descriptor closes. `taskkill` remains the
+   fallback when the job cannot own the process.
+4. **`env -S` split strings (minor).** `-S` hides a whole command inside its
+   value, so the helper no longer treats it as an ordinary value option; it is
+   refused with the other unsupported options.
+5. **Subcommand position (minor).** `uv --cache-dir venv venv ...` made the
+   path check search for the value `venv` instead of the subcommand. The parser
+   now returns the subcommand's index, with accepted and rejected cases.
+6. **Child boundary (minor).** Retained as documented in the previous pass.
+
 ### CodeScene delta
 
 The hosted CodeScene check failed at `52d7bcc31`. Local `cs delta` identified
@@ -895,3 +917,6 @@ Removing `$(GUARDED_UV)` from the `.venv` recipe made
   `--python-preference`, the taskkill status, `env` options in both contracts,
   clean-removal indexing, the ADR lifetime qualification, the bootstrap module
   split, and the deliberate child-argument scan with its `--` workaround.
+- 2026-12-06T20:05:00Z: Recorded the third local review's six findings: the
+  Git Bash `.venv` path spelling, SIGPIPE restoration, the Windows job object
+  for interrupted descendants, `env -S` refusal, and the subcommand index.
