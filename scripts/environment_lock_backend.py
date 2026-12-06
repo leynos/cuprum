@@ -132,12 +132,24 @@ def _wait_for_lock(
     *,
     deadline: float,
 ) -> None:
-    """Retry until the lock is acquired or the deadline expires."""
+    """Retry until the lock is acquired or the deadline expires.
+
+    A sleep may run longer than requested, so the deadline is checked again
+    before the attempt that follows it. A contender that resumes after its
+    bound has expired must not start the guarded command.
+
+    Raises
+    ------
+    LockTimeoutError
+        If the lock is still held when the deadline expires.
+    """
     while True:
         remaining = deadline - hooks.clock()
         if remaining <= 0:
             raise LockTimeoutError
         hooks.sleep(min(_POLL_SECONDS, remaining))
+        if hooks.clock() >= deadline:
+            raise LockTimeoutError
         if hooks.try_lock(fd):
             return
 

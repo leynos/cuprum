@@ -163,6 +163,16 @@ def test_venv_positional_path_must_be_the_protected_environment(
         guard.require_shared_environment(command, {}, root, cwd=root)
 
 
+def test_a_dash_prefixed_venv_operand_after_the_separator_is_rejected(
+    tmp_path: pth.Path,
+) -> None:
+    """A path after ``--`` is an operand even when it starts with a dash."""
+    root = make_guard_worktree(tmp_path)
+    command = ["uv", "venv", "--clear", "--", "-/../../other/.venv"]
+    with pytest.raises(guard.ConfigurationError, match=r"uv venv path"):
+        guard.require_shared_environment(command, {}, root, cwd=root)
+
+
 @pytest.mark.parametrize("value", [float("inf"), float("nan"), -1.0])
 def test_non_finite_timeouts_are_rejected(value: float) -> None:
     """A non-finite or negative bound would wait forever or mean nothing."""
@@ -257,3 +267,29 @@ def test_acquire_lock_fails_before_the_command_can_start() -> None:
     )
     with pytest.raises(guard.LockTimeoutError):
         guard.acquire_lock(-1, lock_path=pth.Path("lock"), timeout=0.2, hooks=hooks)
+
+
+def test_acquire_lock_rechecks_the_deadline_after_sleeping() -> None:
+    """A sleep that overshoots the bound must not start the command."""
+    state = _WaitState()
+
+    def try_lock(_fd: int) -> bool:
+        """Fail the first attempt, then report a free lock."""
+        state.tries += 1
+        return state.tries > 1
+
+    def sleep(_seconds: float) -> None:
+        """Overshoot the bound, as a descheduled process can."""
+        state.now += 10.0
+
+    hooks = guard.WaitHooks(
+        try_lock=try_lock,
+        clock=lambda: state.now,
+        sleep=sleep,
+        report=lambda _path, _timeout: None,
+    )
+    with pytest.raises(guard.LockTimeoutError):
+        guard.acquire_lock(-1, lock_path=pth.Path("lock"), timeout=1.0, hooks=hooks)
+    assert state.tries == 1, (
+        f"a lock freed after the deadline must not be taken: {state}"
+    )

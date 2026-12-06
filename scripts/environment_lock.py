@@ -127,6 +127,30 @@ def _supervise(command: cabc.Sequence[str], environ: cabc.Mapping[str, str]) -> 
     raise AssertionError(message)
 
 
+def _terminate_tree(process: subprocess.Popen[bytes]) -> None:
+    """End a child and its descendants before the lock is released.
+
+    On Windows uv can exit before the Python process it launched. Terminating
+    only the direct child would close the lock descriptor while that descendant
+    still uses ``.venv``, so the interruption path ends the whole tree first.
+    """
+    try:
+        subprocess.run(  # ruff: ignore[subprocess-without-shell-equals-true] - fixed argv.
+            [  # ruff: ignore[start-process-with-partial-path] - taskkill is on PATH.
+                "taskkill",
+                "/PID",
+                str(process.pid),
+                "/T",
+                "/F",
+            ],
+            check=False,
+            capture_output=True,
+        )
+    except OSError:
+        # A host without taskkill still gets the direct child terminated.
+        process.terminate()
+
+
 def _spawn_and_wait(argv: cabc.Sequence[str], environ: cabc.Mapping[str, str]) -> int:
     """Run a child on platforms where the lock cannot cross ``exec``."""
     with subprocess.Popen(  # ruff: ignore[subprocess-without-shell-equals-true] - fixed argv.
@@ -136,7 +160,7 @@ def _spawn_and_wait(argv: cabc.Sequence[str], environ: cabc.Mapping[str, str]) -
         try:
             return process.wait()
         except KeyboardInterrupt:
-            process.terminate()
+            _terminate_tree(process)
             process.wait()
             return 130
 

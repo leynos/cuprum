@@ -68,39 +68,48 @@ def test_supervise_uses_windows_supervision(
     assert status == 9, "the Windows branch must return the child's status"
 
 
-def test_spawn_and_wait_returns_130_on_interrupt(
+class _InterruptedProcess:
+    """A child whose first wait is interrupted."""
+
+    pid = 4321
+
+    def __init__(self) -> None:
+        """Record that the child has not been terminated yet."""
+        self.terminated = False
+        self.calls = 0
+
+    def __enter__(self) -> _InterruptedProcess:
+        """Return the child as its own context."""
+        return self
+
+    def __exit__(self, *_exc: object) -> bool:
+        """Leave the exception to the caller."""
+        return False
+
+    def wait(self) -> int:
+        """Interrupt the first wait, then report termination."""
+        self.calls += 1
+        if self.calls == 1:
+            raise KeyboardInterrupt
+        return -15
+
+    def terminate(self) -> None:
+        """Record the termination request."""
+        self.terminated = True
+
+
+def test_spawn_and_wait_terminates_the_tree_on_interrupt(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """An interrupted wait terminates the child and reports 130."""
+    """An interrupted wait ends the command tree, not only its direct child."""
+    calls: list[list[str]] = []
+    process = _InterruptedProcess()
 
-    class FakeProcess:
-        """A child whose first wait is interrupted."""
+    def fake_run(argv: list[str], **_kwargs: object) -> None:
+        """Record the tree-termination command instead of running it."""
+        calls.append(argv)
 
-        def __init__(self) -> None:
-            """Record that the child has not been terminated yet."""
-            self.terminated = False
-            self.calls = 0
-
-        def __enter__(self) -> FakeProcess:
-            """Return the child as its own context."""
-            return self
-
-        def __exit__(self, *_exc: object) -> bool:
-            """Leave the exception to the caller."""
-            return False
-
-        def wait(self) -> int:
-            """Interrupt the first wait, then report termination."""
-            self.calls += 1
-            if self.calls == 1:
-                raise KeyboardInterrupt
-            return -15
-
-        def terminate(self) -> None:
-            """Record the termination request."""
-            self.terminated = True
-
-    process = FakeProcess()
+    monkeypatch.setattr(guard.subprocess, "run", fake_run)
     monkeypatch.setattr(
         guard.subprocess,
         "Popen",
@@ -109,7 +118,35 @@ def test_spawn_and_wait_returns_130_on_interrupt(
     assert guard._spawn_and_wait(["fake"], {}) == 130, (
         "an interrupted wait must report status 130"
     )
-    assert process.terminated, "the child must be terminated"
+    assert calls == [["taskkill", "/PID", "4321", "/T", "/F"]], (
+        f"the whole tree must be terminated, got: {calls}"
+    )
+    assert not process.terminated, (
+        "the tree kill must replace the direct-child termination"
+    )
+
+
+def test_spawn_and_wait_falls_back_without_a_tree_kill(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A host without taskkill still terminates the direct child."""
+    process = _InterruptedProcess()
+
+    def fake_run(_argv: list[str], **_kwargs: object) -> None:
+        """Report that the tree-termination tool is unavailable."""
+        message = "taskkill is unavailable"
+        raise OSError(message)
+
+    monkeypatch.setattr(guard.subprocess, "run", fake_run)
+    monkeypatch.setattr(
+        guard.subprocess,
+        "Popen",
+        lambda *_args, **_kwargs: process,
+    )
+    assert guard._spawn_and_wait(["fake"], {}) == 130, (
+        "an interrupted wait must report status 130"
+    )
+    assert process.terminated, "the direct child must be terminated as a fallback"
 
 
 def _wait_until_ready(

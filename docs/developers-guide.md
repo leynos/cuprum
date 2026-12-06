@@ -6537,8 +6537,9 @@ The ownership model is:
   operation, not the whole Make process. A multi-step sequence that depends on
   retained state between commands therefore needs an exclusive checkout. On
   POSIX the launcher execs and the inherited descriptor covers the command's
-  process tree; on Windows the parent holds the descriptor only while the
-  foreground command runs, so a detached descendant is outside the guarantee.
+  process tree; on Windows the parent holds the descriptor while the foreground
+  command runs and ends the command tree on interruption. A descendant that
+  detaches itself before the interrupt is outside the guarantee.
 - **Independent worktrees.** The lock path is derived from the worktree root,
   so two checkouts do not block each other.
 - **Reentrancy.** The launcher exports `CUPRUM_ENVIRONMENT_LOCK_HELD` with the
@@ -6584,6 +6585,10 @@ PYTHONPATH="$PWD" python3 scripts/environment_lock.py --worktree "$PWD" -- \
 
 `PYTHONPATH` reaches the helper, so a helper that imports `scripts.*` resolves
 the package even when its script environment is fresh.
+
+`test-boundary-parity` wraps its Cargo run in `$(UV_GUARD)` because the parity
+tests launch the project interpreter; the lock covers the whole run, not just
+the interpreter lookup.
 
 `make clean` takes the lock before removing `.venv`, so it cannot delete the
 environment under a running gate. A clean that waits is queued, not hung.

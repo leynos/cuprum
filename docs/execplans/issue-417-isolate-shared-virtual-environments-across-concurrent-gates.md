@@ -209,8 +209,8 @@ excluded from all budgets.
 - **Lock lifetime shorter than the consumer.** A child that detaches from the
   guarded command could outlive the inherited descriptor. The launcher holds
   the descriptor through `exec` on POSIX; the Windows parent holds it until the
-  foreground command exits. The limitation for hard kills and detached
-  descendants is documented.
+  foreground command exits and ends the command tree on interruption. The
+  limitation for hard kills and detached descendants is documented.
 - **Stale lock after a crash.** Advisory locks are released by the kernel when
   the owning process tree closes the descriptor; the file remains but carries
   no lock. A timeout diagnostic explains the wait. A user who deletes the lock
@@ -529,7 +529,7 @@ is wrong.
   with a scratch probe on this host.
 - On Windows, `msvcrt.locking` provides byte-range advisory locking for the
   lifetime of the open handle. The guard's parent holds the handle while the
-  foreground command runs.
+  foreground command runs and ends the command tree on interruption.
 
 ### Red-Green-Refactor sequence
 
@@ -759,6 +759,36 @@ trivial finding. All were verified and fixed:
    behind a deterministic ready/release file handshake, requires a `--try`
    contender to exit 75 while it is held, releases it, and then reacquires.
 
+### Local incremental CodeRabbit review
+
+The local `coderabbit review --agent` pass over the branch reported six minor
+findings. The gate passed with no blocking findings, and all six were still
+valid against the code and were fixed:
+
+1. **Boundary-parity Cargo run.** The target guarded the interpreter lookup
+   but released the lock before Cargo started, so a concurrent clean could
+   remove the `.venv` the parity tests launch. The Cargo run now takes
+   `$(UV_GUARD)`, and the ownership contract asserts it.
+2. **Deadline after sleep.** `time.sleep` can overshoot, and the retry loop
+   attempted the lock after the bound had expired. The loop now rechecks the
+   clock after sleeping; an injected-clock case proves a lock freed after the
+   deadline is not taken.
+3. **Windows interruption.** Interrupting the launcher terminated only the
+   direct child, so a uv child still using `.venv` could outlive the lock. The
+   interruption path now ends the command tree with `taskkill /T /F` before the
+   descriptor closes, with a fallback to direct termination when the tool is
+   unavailable; both paths are unit-tested.
+4. **Dash-prefixed `uv venv` operand after `--`.** Option parsing hid the
+   operand, so a path after `--` was never validated. The parser now stops at
+   `--` and validates the next operand.
+5. **`env` wrapper.** `env UV_PYTHON=3.13 uv sync` reported `env` as the
+   program, hiding the project command. The scan now unwraps `env` and its
+   assignments, with a regression case.
+6. **Bootstrap import paths.** The AST contract recorded only `scripts` for
+   `from scripts import x` and no path for `import scripts.x`. It now records
+   the complete sibling path in both forms and has acceptance and rejection
+   cases.
+
 ### CodeScene delta
 
 The hosted CodeScene check failed at `52d7bcc31`. Local `cs delta` identified
@@ -828,3 +858,7 @@ Removing `$(GUARDED_UV)` from the `.venv` recipe made
 - 2026-12-06T18:09:57Z: Recorded the incremental hosted review's seven findings
   and their fixes, including the deterministic Windows contention handshake and
   the corrected mutation-workflow isolation description.
+- 2026-12-06T19:00:00Z: Recorded the local incremental review's six findings
+  and their fixes: the boundary-parity guard, the post-sleep deadline check,
+  Windows tree termination, the `uv venv --` operand, the `env` wrapper, and
+  complete bootstrap sibling import paths.

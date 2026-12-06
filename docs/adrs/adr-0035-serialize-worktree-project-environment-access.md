@@ -95,17 +95,19 @@ and accepts an explicit lock file only for tests and diagnosis. On POSIX it
 acquires the lock and then `exec`s the command, marking the descriptor
 inheritable so the lock lives until the command and every descendant that
 inherited it have stopped. On Windows it holds the lock in the parent while the
-foreground command runs. Standard input, output, error, and exit status are the
+foreground command runs; an interruption ends the command tree before the
+descriptor closes. Standard input, output, error, and exit status are the
 command's own.
 
 ### Bounded wait and diagnostics
 
 The default wait is 3,600 seconds. Contention prints one diagnostic naming the
 lock and keeps waiting; an exhausted bound exits with status 75 before the
-guarded command starts. `--try` performs one attempt and exits 75 rather than
-waiting. A configuration refusal exits with status 78. A guard that would
-redirect uv to another project environment fails closed rather than locking the
-wrong path.
+guarded command starts. The deadline is rechecked after each sleep, so a
+descheduled contender that resumes late does not start the command. `--try`
+performs one attempt and exits 75 rather than waiting. A configuration refusal
+exits with status 78. A guard that would redirect uv to another project
+environment fails closed rather than locking the wrong path.
 
 ### Reentrancy
 
@@ -121,7 +123,9 @@ Every command-position `uv` in the `Makefile` now expands through
 `GUARDED_UV = $(UV_GUARD) $(UV)`. That includes the `.venv` creation, `build`,
 `typecheck`, `develop`, the Python and Rust test routes, every tool route,
 `clean`'s environment removal, and the `VENV_TOOLS` probes. The `uv` tool check
-remains unguarded because it does not touch `.venv`.
+remains unguarded because it does not touch `.venv`. The boundary-parity Cargo
+run consumes the project interpreter, so it takes `UV_GUARD` directly rather
+than through `GUARDED_UV`.
 
 Repository-owned direct project-uv steps in `ci.yml`, `macos-lifecycle.yml`,
 `rust-boundaries.yml`, and `loom.yml` call the launcher explicitly.

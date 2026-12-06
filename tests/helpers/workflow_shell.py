@@ -180,10 +180,20 @@ def _segment_starts_command(segment: list[str], expected: tuple[str, ...]) -> bo
     return tuple(segment[: len(expected)]) == expected
 
 
+def _skip_env_wrapper(words: list[str], index: int) -> int:
+    """Skip ``env`` and the assignments it applies to its command."""
+    while index < len(words) and words[index] == "env":
+        index += 1
+        while index < len(words) and _is_environment_assignment(words[index]):
+            index += 1
+    return index
+
+
 def script_commands(script: str) -> cabc.Iterator[tuple[str, tuple[str, ...]]]:
     """Yield the program and arguments of every command ``script`` executes.
 
-    Leading environment assignments are stripped, so ``FOO=1 uv run`` reports
+    Leading environment assignments and an ``env`` wrapper are stripped, so
+    ``FOO=1 uv run`` and ``env FOO=1 uv run`` both report
     ``("uv", ("run",))``. Here-document bodies, comments, and empty segments
     contribute no command, matching :func:`script_runs_command`.
 
@@ -201,6 +211,7 @@ def script_commands(script: str) -> cabc.Iterator[tuple[str, tuple[str, ...]]]:
         index = 0
         while index < len(segment) and _is_environment_assignment(segment[index]):
             index += 1
+        index = _skip_env_wrapper(segment, index)
         if index < len(segment):
             yield segment[index], tuple(segment[index + 1 :])
 

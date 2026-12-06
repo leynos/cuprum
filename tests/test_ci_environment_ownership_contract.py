@@ -275,6 +275,19 @@ def test_the_guard_variable_names_the_launcher_and_worktree() -> None:
     assert "$(UV)" in guarded, f"GUARDED_UV must still name uv: {guarded}"
 
 
+def test_boundary_parity_runs_cargo_under_the_environment_guard() -> None:
+    """The parity tests launch the project interpreter, so the run is guarded."""
+    for targets, recipe in _steps(makeutil_document()):
+        if "test-boundary-parity" not in targets:
+            continue
+        assert "$(UV_GUARD) $(CARGO) test" in recipe, (
+            f"the parity Cargo run must take the lock: {recipe}"
+        )
+        return
+    message = "the Makefile must declare a test-boundary-parity target"
+    raise AssertionError(message)
+
+
 def test_clean_removes_the_environment_under_the_guard() -> None:
     """Removing .venv is itself an environment operation."""
     for targets, recipe in _steps(makeutil_document()):
@@ -308,18 +321,25 @@ def _import_from_facts(node: ast.ImportFrom) -> tuple[set[str], set[str]]:
     if node.module is None:
         return set(), set()
     root = node.module.split(".", 1)[0]
-    siblings = {node.module} if root == "scripts" else set()
-    return {root}, siblings
+    if root != "scripts":
+        return {root}, set()
+    if node.module != "scripts":
+        return {root}, {node.module}
+    return {root}, {f"scripts.{alias.name}" for alias in node.names}
 
 
 def _import_facts(tree: ast.Module) -> tuple[set[str], set[str]]:
-    """Return the module roots and the ``scripts`` module paths imported."""
+    """Return the module roots and the full ``scripts`` module paths imported."""
     roots: set[str] = set()
     siblings: set[str] = set()
     for node in ast.walk(tree):
         match node:
             case ast.Import():
-                roots.update(alias.name.split(".", 1)[0] for alias in node.names)
+                for alias in node.names:
+                    root = alias.name.split(".", 1)[0]
+                    roots.add(root)
+                    if root == "scripts":
+                        siblings.add(alias.name)
             case ast.ImportFrom():
                 node_roots, node_siblings = _import_from_facts(node)
                 roots.update(node_roots)
@@ -346,3 +366,32 @@ def test_the_bootstrap_modules_import_only_the_standard_library() -> None:
         assert not unexpected, (
             f"the {label} imports non-standard-library modules: {unexpected}"
         )
+
+
+def test_the_bootstrap_contract_accepts_the_policy_import() -> None:
+    """A permitted sibling imported from the namespace is accepted."""
+    tree = ast.parse("from scripts import environment_lock_backend\n")
+    _roots, siblings = _import_facts(tree)
+    assert siblings <= _SIBLING_IMPORTS, (
+        f"a permitted sibling must be accepted: {siblings}"
+    )
+
+
+def test_the_bootstrap_contract_rejects_an_unlisted_from_import() -> None:
+    """A sibling named in a from-import must resolve to its full path."""
+    tree = ast.parse("from scripts import unrelated\n")
+    _roots, siblings = _import_facts(tree)
+    assert siblings == {"scripts.unrelated"}, (
+        f"the full imported path must be recorded, got {siblings}"
+    )
+    assert not siblings <= _SIBLING_IMPORTS, "an unlisted sibling must be refused"
+
+
+def test_the_bootstrap_contract_rejects_an_unlisted_module_import() -> None:
+    """A dotted import must record the complete sibling module path."""
+    tree = ast.parse("import scripts.unrelated\n")
+    _roots, siblings = _import_facts(tree)
+    assert siblings == {"scripts.unrelated"}, (
+        f"the dotted module path must be recorded, got {siblings}"
+    )
+    assert not siblings <= _SIBLING_IMPORTS, "an unlisted module must be refused"

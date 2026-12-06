@@ -93,6 +93,13 @@ def test_a_project_uv_command_behind_global_options_is_reported() -> None:
     ], "a project uv command with global options must be reported"
 
 
+def test_an_env_wrapped_project_uv_command_is_reported() -> None:
+    """An env wrapper must not hide a project uv command."""
+    assert list(_unguarded_project_uv_commands("env UV_PYTHON=3.13 uv sync")) == [
+        "uv sync"
+    ], "a project uv command behind env must be reported"
+
+
 def test_a_guarded_project_uv_command_is_accepted() -> None:
     """The launcher owns every uv command after its ``--`` separator."""
     script = (

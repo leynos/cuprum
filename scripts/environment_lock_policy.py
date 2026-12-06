@@ -277,6 +277,15 @@ def _check_venv_path(
         return
     while index < len(command):
         argument = command[index]
+        if argument == "--":
+            index += 1
+            if index < len(command):
+                _require_same(
+                    label="uv venv path",
+                    actual=_resolve_within(command[index], worktree),
+                    expected=_protected_environment(worktree),
+                )
+            return
         if argument.startswith("-"):
             index += 2 if argument in _VALUE_OPTIONS else 1
             continue
