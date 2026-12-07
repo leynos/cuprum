@@ -1,0 +1,249 @@
+"""Stop and reap a supervised run's whole descendant subtree.
+
+Every signal here targets an unreaped direct child. A process identifier cannot
+be recycled while its process is waitable, and the supervisor is the only reaper
+of its own children, so a ``/proc`` scan for them cannot name a stranger.
+Killing a child makes its children the supervisor's children, and the next scan
+finds them. Process groups are never signalled, so the reuse window ADR-021
+records for a group name does not apply.
+
+The scan and the signalling are injectable so the identity and failure rules can
+be tested deterministically without racing a real process tree.
+"""
+
+from __future__ import annotations
+
+import dataclasses as dc
+import os
+import signal
+import time
+import typing as typ
+from pathlib import Path
+
+from cuprum._supervisor_protocol import _Final, _Usage
+
+if typ.TYPE_CHECKING:
+    import collections.abc as cabc
+
+# Bounds the wait after every remaining child has been compelled with SIGKILL.
+# SIGKILL cannot be ignored, so this covers scheduler latency and an
+# unreapable (D-state) child only.
+_FORCED_SETTLEMENT_S = 1.0
+_POLL_INTERVAL_S = 0.01
+# ``state`` and ``ppid`` follow the parenthesized command name in stat.
+_STATE_AND_PPID = 2
+
+
+@dc.dataclass(slots=True)
+class _Ledger:
+    """The command's own status and usage, recorded once by ``wait4``."""
+
+    command_pid: int
+    status: int | None = None
+    usage: _Usage | None = None
+
+
+def _reap(
+    ledger: _Ledger,
+    *,
+    wait4: cabc.Callable[[int, int], tuple[int, int, object]] = os.wait4,
+) -> bool:
+    """Reap every exited child without blocking; report whether any remain.
+
+    Returns
+    -------
+    bool
+        ``True`` when at least one child still exists.
+    """
+    while True:
+        try:
+            pid, status, usage = wait4(-1, os.WNOHANG)
+        except ChildProcessError:
+            return False
+        if pid == 0:
+            return True
+        if pid == ledger.command_pid and ledger.status is None:
+            ledger.status = status
+            ledger.usage = _usage_from_wait4(usage)
+
+
+def _usage_from_wait4(usage: object) -> _Usage:
+    """Normalize a ``wait4`` record for the Linux protocol.
+
+    Returns
+    -------
+    _Usage
+        The normalized usage.
+    """
+    return _Usage(
+        max_rss_bytes=max(0, int(getattr(usage, "ru_maxrss", 0)) * 1024),
+        user_cpu_seconds=max(0.0, float(getattr(usage, "ru_utime", 0.0))),
+        system_cpu_seconds=max(0.0, float(getattr(usage, "ru_stime", 0.0))),
+    )
+
+
+def _scan_children(proc_root: str = "/proc") -> tuple[int, ...]:
+    """Return this process's live direct children.
+
+    A child that has exited but not been reaped is skipped: there is nothing
+    left to signal, and the next reap collects it. A thread's parent is its
+    thread-group leader, so the leader is the child that appears here.
+
+    Returns
+    -------
+    tuple[int, ...]
+        The child identifiers, in arbitrary order.
+    """
+    parent = os.getpid()
+    children: list[int] = []
+    for entry in Path(proc_root).iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            raw = (entry / "stat").read_bytes()
+        except OSError:
+            continue
+        close = raw.rfind(b")")
+        if close < 0:
+            continue
+        fields = raw[close + 2 :].split()
+        if len(fields) < _STATE_AND_PPID:
+            continue
+        if fields[0] == b"Z":
+            continue
+        if int(fields[1]) == parent:
+            children.append(int(entry.name))
+    return tuple(children)
+
+
+def _signal(
+    children: cabc.Iterable[int],
+    number: int,
+    *,
+    kill: cabc.Callable[[int, int], None] = os.kill,
+) -> tuple[int, ...]:
+    """Signal direct children, returning those the kernel refused.
+
+    Returns
+    -------
+    tuple[int, ...]
+        The identifiers the kernel refused to signal.
+    """
+    failed: list[int] = []
+    for pid in children:
+        try:
+            kill(pid, number)
+        except ProcessLookupError:
+            continue
+        except OSError:
+            failed.append(pid)
+    return tuple(failed)
+
+
+@dc.dataclass(frozen=True, slots=True)
+class _CleanupHooks:
+    """The kernel and clock operations cleanup uses, replaceable in tests."""
+
+    wait4: cabc.Callable[[int, int], tuple[int, int, object]] = os.wait4
+    scan: cabc.Callable[[], tuple[int, ...]] = _scan_children
+    kill: cabc.Callable[[int, int], None] = os.kill
+    clock: cabc.Callable[[], float] = time.monotonic
+    sleep: cabc.Callable[[float], None] = time.sleep
+
+
+_DEFAULT_HOOKS = _CleanupHooks()
+
+
+@dc.dataclass(frozen=True, slots=True)
+class _Cleanup:
+    """What one cleanup attempt achieved and what it left behind."""
+
+    survivors: tuple[int, ...]
+    signals_failed: tuple[int, ...]
+    reap_failures: tuple[int, ...]
+    budget_expired: bool
+    elapsed_s: float
+
+
+@dc.dataclass(slots=True)
+class _CleanupState:
+    """The accumulators one cleanup attempt fills."""
+
+    signals_failed: list[int] = dc.field(default_factory=list)
+    reap_failures: list[int] = dc.field(default_factory=list)
+    survivors: tuple[int, ...] = ()
+    budget_expired: bool = False
+
+
+def _cleanup(
+    ledger: _Ledger,
+    *,
+    grace: float,
+    force: bool,
+    hooks: _CleanupHooks = _DEFAULT_HOOKS,
+) -> _Cleanup:
+    """Stop and reap the supervisor's whole descendant subtree.
+
+    Children are signalled directly, never as a group. Killing a child makes
+    its children this process's children, so every round rescans: a worker that
+    started its own session is reached one level after the parent that orphaned
+    it. The graceful window is shared across the whole tree.
+
+    Returns
+    -------
+    _Cleanup
+        The children still present, the signals refused, and whether either
+        window expired.
+    """
+    started = hooks.clock()
+    graceful_until = started if force else started + grace
+    forced_until = graceful_until + _FORCED_SETTLEMENT_S
+    state = _CleanupState()
+    while True:
+        try:
+            has_children = _reap(ledger, wait4=hooks.wait4)
+        except OSError:
+            state.reap_failures.append(-1)
+            has_children = True
+        if not has_children:
+            break
+        children = hooks.scan()
+        now = hooks.clock()
+        if now >= forced_until:
+            state.survivors = children
+            state.budget_expired = True
+            break
+        number = signal.SIGKILL if now >= graceful_until else signal.SIGTERM
+        state.signals_failed.extend(_signal(children, number, kill=hooks.kill))
+        hooks.sleep(min(_POLL_INTERVAL_S, max(0.0, forced_until - now)))
+    return _Cleanup(
+        survivors=state.survivors,
+        signals_failed=tuple(dict.fromkeys(state.signals_failed)),
+        reap_failures=tuple(state.reap_failures),
+        budget_expired=state.budget_expired,
+        elapsed_s=max(0.0, hooks.clock() - started),
+    )
+
+
+def _final(ledger: _Ledger, cleanup: _Cleanup) -> _Final:
+    """Build the final record for the host.
+
+    Returns
+    -------
+    _Final
+        The record describing the command and the cleanup.
+    """
+    status = ledger.status
+    return _Final(
+        status=status,
+        exit_code=None if status is None else os.waitstatus_to_exitcode(status),
+        usage=ledger.usage,
+        survivors=cleanup.survivors,
+        signals_failed=cleanup.signals_failed,
+        reap_failures=cleanup.reap_failures,
+        budget_expired=cleanup.budget_expired,
+        elapsed_s=cleanup.elapsed_s,
+    )
+
+
+__all__ = ["_Cleanup", "_CleanupHooks", "_Ledger", "_cleanup", "_final"]

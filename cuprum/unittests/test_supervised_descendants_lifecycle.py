@@ -1,0 +1,213 @@
+"""Real-process checks for the supervised-descendant policy.
+
+Each test starts a command that forks a worker into its own session and arms
+that worker against ``SIGTERM``. The worker records its pid only after
+``setsid()`` and the handler are in place, so the assertions can distinguish a
+teardown that reached it from one that merely outlived it.
+
+The cases cover the three ways a supervised run ends — a configured timeout, an
+async cancellation, and an ordinary command exit — plus the isolation promises:
+an unrelated child of the host is neither signalled nor have its wait status
+consumed, and a missing executable still reports ``FileNotFoundError`` from the
+supervisor before any command exists.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import sys
+import typing as typ
+
+import pytest
+
+from cuprum import (
+    Program,
+    ProgramCatalogue,
+    RunOutputOptions,
+    TimeoutExpired,
+    sh,
+)
+from cuprum.unittests._supervised_descendants_support import (
+    _linux_only,
+    assert_running,
+    python_command,
+    start_tree,
+    supervised_context,
+    wait_dead,
+)
+
+if typ.TYPE_CHECKING:
+    from pathlib import Path
+
+pytestmark = _linux_only
+
+
+def _captured(exc: TimeoutExpired) -> str:
+    """Return a timeout's captured stdout as text for assertions."""
+    if isinstance(exc.output, bytes):
+        return exc.output.decode("utf-8", "replace")
+    return exc.output or ""
+
+
+def test_timeout_stops_and_reaps_a_sessioned_sigterm_immune_worker(
+    tmp_path: Path,
+) -> None:
+    """The coverage-watchdog contract: timeout, capture, and cleanup together.
+
+    The worker prints a coverage-shaped line before blocking, inherits the
+    run's stdout, and ignores ``SIGTERM``. A timeout must still stop and reap
+    it, and the output already written must survive on ``TimeoutExpired``. The
+    caller does no sweeping of its own: the run is the only thing that ends the
+    worker.
+    """
+
+    async def run_case() -> None:
+        """Expire the run's deadline while both processes are armed."""
+        pid_file = tmp_path / "tree.pid"
+        run = await start_tree(pid_file, run_timeout=0.5)
+        assert_running(run.leader_pid, context="supervised leader")
+        assert_running(run.worker_pid, context="sessioned worker")
+        with pytest.raises(TimeoutExpired) as excinfo:
+            await run.task
+        assert "worker-ready" in _captured(excinfo.value), (
+            "the worker's inherited output must survive the timeout; got "
+            f"{excinfo.value.output!r}"
+        )
+        await wait_dead(run.worker_pid, context="sessioned worker cleanup")
+        await wait_dead(run.leader_pid, context="supervised leader cleanup")
+
+    asyncio.run(run_case())
+
+
+def test_async_cancellation_stops_and_reaps_the_worker(tmp_path: Path) -> None:
+    """A caller cancellation takes the same descendant cleanup as a timeout."""
+    pid_file = tmp_path / "cancel.pid"
+
+    async def run_case() -> None:
+        """Cancel the run while both processes are armed."""
+        run = await start_tree(pid_file)
+        assert_running(run.worker_pid, context="sessioned worker")
+        run.task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await run.task
+        await wait_dead(run.worker_pid, context="cancelled sessioned worker")
+        await wait_dead(run.leader_pid, context="cancelled supervised leader")
+
+    asyncio.run(run_case())
+
+
+def test_ordinary_exit_stops_a_worker_left_behind(tmp_path: Path) -> None:
+    """A successful command still ends the descendants it leaves running.
+
+    The leader exits at once, so the worker is adopted by the supervisor and
+    outlives the process that started it. Ordinary exit must stop and reap it
+    rather than leave it holding the run's stdout for its full sleep.
+    """
+    pid_file = tmp_path / "exit.pid"
+
+    async def run_case() -> None:
+        """Let the leader exit and require the adopted worker to be reaped."""
+        run = await start_tree(pid_file, leader_mode="exit")
+        result = await run.task
+        assert result.exit_code == 0, (
+            f"the command's own success must be preserved; got {result.exit_code}"
+        )
+        await wait_dead(run.worker_pid, context="worker left by an exited leader")
+
+    asyncio.run(run_case())
+
+
+def test_an_unrelated_child_survives_and_keeps_its_wait_status(
+    tmp_path: Path,
+) -> None:
+    """Cleanup is scoped to the supervised subtree.
+
+    The sibling is a separate direct child of the host. The supervisor never
+    sees it, so it must remain running and its status must remain uncollected
+    for the host's own waiter.
+    """
+    pid_file = tmp_path / "unrelated.pid"
+
+    async def run_case() -> None:
+        """Time out one supervised run beside a sibling child."""
+        sibling = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-c",
+            "import time; time.sleep(60)",
+        )
+        try:
+            run = await start_tree(pid_file, run_timeout=0.4)
+            with pytest.raises(TimeoutExpired):
+                await run.task
+            assert sibling.returncode is None, (
+                "a supervised cleanup consumed an unrelated child's wait status"
+            )
+            assert_running(sibling.pid, context="unrelated sibling")
+            await wait_dead(run.worker_pid, context="supervised worker")
+        finally:
+            if sibling.returncode is None:
+                sibling.kill()
+                await sibling.wait()
+
+    asyncio.run(run_case())
+
+
+def test_the_result_reports_the_command_identity_and_usage() -> None:
+    """The public identity and measurements describe the command, not the supervisor."""
+
+    async def run_case() -> None:
+        """Run one short command and compare its reported identity."""
+        source = "import os; print(os.getpid())"
+        result = await python_command("-c", source).run(
+            context=supervised_context(),
+            output=RunOutputOptions(capture=True),
+        )
+        printed_pid = int(typ.cast("str", result.stdout))
+        assert result.pid == printed_pid, (
+            "the result must name the command the caller asked for, not the "
+            f"supervisor; result pid {result.pid}, command pid {printed_pid}"
+        )
+        assert result.exit_code == 0, "the command's success must be preserved"
+        assert result.max_rss_bytes is not None, (
+            "the command's own wait4 usage must be reported, got None"
+        )
+        assert result.max_rss_bytes > 0, (
+            f"the reported RSS must be positive; got {result.max_rss_bytes!r}"
+        )
+
+    asyncio.run(run_case())
+
+
+def test_a_missing_executable_raises_file_not_found() -> None:
+    """The supervisor reports a spawn failure before any command exists.
+
+    The error keeps the kernel errno, so callers see the same exception a
+    direct spawn would raise rather than a generic supervision failure.
+    """
+    missing = "/definitely/not/here/cuprum-issue-779"
+    catalogue = ProgramCatalogue.from_programs(missing, name="missing")
+
+    async def run_case() -> None:
+        """Run a command whose executable does not exist."""
+        command = sh.make(Program(missing), catalogue=catalogue)()
+        with pytest.raises(FileNotFoundError) as excinfo:
+            await command.run(context=supervised_context())
+        assert missing in str(excinfo.value), (
+            f"the error must name the missing executable; got {excinfo.value}"
+        )
+
+    asyncio.run(run_case())
+
+
+def test_the_policy_is_refused_off_linux(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The request fails before any supervisor is spawned on another platform."""
+    monkeypatch.setattr(sys, "platform", "darwin")
+
+    async def run_case() -> None:
+        """Ask for supervision where child subreaping does not exist."""
+        with pytest.raises(ValueError, match="requires Linux"):
+            await python_command("-c", "pass").run(context=supervised_context())
+
+    asyncio.run(run_case())

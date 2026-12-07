@@ -1,0 +1,269 @@
+"""Host-side process handle for the supervised-descendant policy.
+
+The wrapper exposes the *command's* identifier, exit status, and resource
+usage, which the supervisor reports on its control channel. Every event, log
+record, and result field that reports a pid then reports the process the caller
+asked for, without a second identity threaded through the execution layer.
+
+Signals a teardown sends are requests on the control channel, not signals to
+the supervisor, until the cleanup allowance expires. Only then does the last
+resort ``SIGKILL`` target the supervisor process itself. The supervisor remains
+the host's direct child and is reaped by the ordinary ``wait4`` owner.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+import signal as signal_module
+import typing as typ
+
+from cuprum._rusage import ChildResourceUsage
+from cuprum._supervisor_protocol import (
+    _Final,
+    _ProtocolError,
+    decode_record,
+    encode_frame,
+)
+
+if typ.TYPE_CHECKING:
+    import socket
+
+    from cuprum._supervisor_channel import _AsyncFrameReader
+
+_LOGGER = logging.getLogger(__name__)
+
+# What the host allows a supervisor to spend cleaning up beyond the run's own
+# graceful window. It covers the supervisor's shared SIGTERM grace plus its
+# one-second forced-settlement bound and scheduling overhead.
+_SUPERVISED_CLEANUP_ALLOWANCE_S = 2.0
+# The last-resort wait after SIGKILLing the supervisor itself.
+_FORCED_EXIT_WAIT_S = 2.0
+_REQUEST_SEND_TIMEOUT_S = 0.5
+_NON_BLOCKING = False
+
+
+class _SupervisedProcess(asyncio.subprocess.Process):
+    """A command handle whose direct child is a supervising process.
+
+    ``pid``, ``returncode``, and ``resource_usage`` describe the command, not
+    the supervisor. The delegated process remains the host's direct child and
+    supplies the stdio pipes and the reap.
+    """
+
+    def __init__(
+        self,
+        delegate: asyncio.subprocess.Process,
+        control: socket.socket,
+        reader: _AsyncFrameReader,
+        command_pid: int,
+    ) -> None:
+        """Wrap a started supervisor and the command it reported."""
+        self._delegate = delegate
+        self._transport = delegate
+        self._control = control
+        self._reader = reader
+        self._wait_task: asyncio.Task[int] | None = None
+        self._returncode: int | None = None
+        self._usage: ChildResourceUsage | None = None
+        self.pid = command_pid
+        self.stdin = delegate.stdin
+        self.stdout = delegate.stdout
+        self.stderr = delegate.stderr
+
+    @property
+    @typ.override
+    def returncode(self) -> int | None:
+        """The command's exit code once its final record has arrived."""
+        return self._returncode
+
+    @property
+    def resource_usage(self) -> ChildResourceUsage | None:
+        """The command's own ``wait4`` usage, when reported.
+
+        Returns
+        -------
+        ChildResourceUsage | None
+            The command's usage, or ``None`` until the final record arrives.
+        """
+        return self._usage
+
+    def close_output_transports(self) -> None:
+        """Release this run's parent-side output descriptors."""
+        close = getattr(self._delegate, "close_output_transports", None)
+        if callable(close):
+            close()
+
+    @typ.override
+    async def wait(self) -> int:
+        """Await the command's result and the supervisor's exit."""
+        if self._wait_task is None:
+            self._wait_task = asyncio.create_task(self._settle())
+        return await asyncio.shield(self._wait_task)
+
+    async def _settle(self) -> int:
+        """Read the final record, reap the supervisor, and publish the result."""
+        final = await self._await_final()
+        supervisor_status = await self._delegate.wait()
+        code = (
+            final.exit_code
+            if final is not None and final.exit_code is not None
+            else supervisor_status
+        )
+        self._returncode = code
+        if final is not None and final.usage is not None:
+            self._usage = ChildResourceUsage(
+                max_rss_bytes=final.usage.max_rss_bytes,
+                user_cpu_seconds=final.usage.user_cpu_seconds,
+                system_cpu_seconds=final.usage.system_cpu_seconds,
+            )
+        _log_final(self.pid, final, supervisor_status)
+        self._control.close()
+        return code
+
+    async def _await_final(self) -> _Final | None:
+        """Read the terminal record, converting a broken channel to ``None``.
+
+        Returns
+        -------
+        _Final | None
+            The final record, or ``None`` when the supervisor did not send one.
+        """
+        try:
+            message = await self._reader.next_message()
+        except (_ProtocolError, OSError):
+            return None
+        if message is None:
+            return None
+        try:
+            record = decode_record(message)
+        except _ProtocolError:
+            return None
+        return record if isinstance(record, _Final) else None
+
+    @typ.override
+    def send_signal(self, signal: int) -> None:
+        """Ask the supervisor to clean up, or to escalate immediately.
+
+        ``SIGKILL`` asks for the forced phase; every other signal asks for the
+        graceful phase. If the request cannot be written, the supervisor
+        process itself is signalled so the run still ends.
+        """
+        force = signal == signal_module.SIGKILL
+        frame = encode_frame({"type": "terminate", "force": force})
+        try:
+            self._control.settimeout(_REQUEST_SEND_TIMEOUT_S)
+            try:
+                self._control.sendall(frame)
+            finally:
+                self._control.setblocking(_NON_BLOCKING)
+        except OSError:
+            if force:
+                self._delegate.kill()
+            else:
+                self._delegate.terminate()
+
+    @typ.override
+    def terminate(self) -> None:
+        """Ask the supervisor for its graceful descendant cleanup."""
+        self.send_signal(signal_module.SIGTERM)
+
+    @typ.override
+    def kill(self) -> None:
+        """Ask the supervisor for immediate forced descendant cleanup."""
+        self.send_signal(signal_module.SIGKILL)
+
+    def hard_kill(self) -> None:
+        """SIGKILL the supervisor itself when it cannot be made to respond."""
+        with contextlib.suppress(OSError):
+            self._delegate.kill()
+
+
+def _log_final(
+    command_pid: int,
+    final: _Final | None,
+    supervisor_status: int | None,
+) -> None:
+    """Report a cleanup that left descendants or lost its record."""
+    if final is None:
+        _LOGGER.warning(
+            "cuprum.supervised_record_missing pid=%s supervisor_status=%r; the "
+            "supervisor ended without a final record, so descendant cleanup "
+            "and the command's reported usage are unproven",
+            command_pid,
+            supervisor_status,
+        )
+        return
+    if not (
+        final.survivors
+        or final.signals_failed
+        or final.reap_failures
+        or final.budget_expired
+    ):
+        return
+    _LOGGER.warning(
+        "cuprum.supervised_cleanup_incomplete pid=%s survivors=%s "
+        "signals_failed=%s reap_failures=%s budget_expired=%s elapsed_s=%.3f; "
+        "descendants of the supervised command outlived its cleanup",
+        command_pid,
+        final.survivors,
+        final.signals_failed,
+        final.reap_failures,
+        final.budget_expired,
+        final.elapsed_s,
+    )
+
+
+async def terminate_supervised_process(
+    process: asyncio.subprocess.Process,
+    grace_period: float,
+) -> bool:
+    """Clean up a supervised run within its documented allowance.
+
+    Parameters
+    ----------
+    process:
+        The supervised process handle.
+    grace_period:
+        The run's ``cancel_grace``, which the supervisor applies to its own
+        graceful phase.
+
+    Returns
+    -------
+    bool
+        ``True`` when the supervisor settled within the allowance, ``False``
+        when the host had to escalate beyond it.
+    """
+    if process.returncode is not None:
+        return True
+    process.terminate()
+    allowance = max(0.0, grace_period) + _SUPERVISED_CLEANUP_ALLOWANCE_S
+    try:
+        await asyncio.wait_for(process.wait(), allowance)
+    except TimeoutError:
+        process.kill()
+        try:
+            await asyncio.wait_for(process.wait(), _FORCED_EXIT_WAIT_S)
+        except TimeoutError:
+            hard_kill = getattr(process, "hard_kill", None)
+            if callable(hard_kill):
+                hard_kill()
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(process.wait(), _FORCED_EXIT_WAIT_S)
+            _LOGGER.warning(
+                "cuprum.supervised_cleanup_allowance_expired pid=%s "
+                "allowance_s=%.3f; the supervisor did not settle and was "
+                "force-killed, so its subtree may have outlived the run",
+                process.pid,
+                allowance,
+            )
+            return False
+        return False
+    return True
+
+
+__all__ = [
+    "_SupervisedProcess",
+    "terminate_supervised_process",
+]

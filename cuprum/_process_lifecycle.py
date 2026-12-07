@@ -1,38 +1,13 @@
 """Process termination and the shared cancellation-safe cleanup primitive.
 
-Termination sends SIGTERM, waits out a grace period, then escalates to
-SIGKILL and reaps the exit, whether for one process
-(``_terminate_process``, ``_terminate_process_with_wait``) or a whole
-pipeline (``_cleanup_pipeline_on_error``, ``_terminate_timed_out_stages``,
-``_terminate_pipeline_remaining_stages``). ``_shielded_cleanup`` underlies all
-of that: it is the cancellation-safe primitive shared by the pipeline paths
-(``_pipeline_internals``, ``_pipeline_collect``) and the single-command
-subprocess paths (``_subprocess_execution``, ``_subprocess_wait``,
-``_command_internals._execute_with_hooks``). A bare ``asyncio.shield`` is not
-enough on its own: it stops cancellation reaching the inner coroutine, but
-the awaiting coroutine resumes immediately, so a caller's ``CancelledError``
-propagates while cleanup is still running. ``_shielded_cleanup`` instead
-retries the wait under a shield until the owned task is done, absorbing
-however many cancellations arrive before re-raising. ``_run_shielded_step``
-refines that primitive for callers that must run *two* cleanups and decide
-afterwards which failure the caller is owed: it reports how the step ended,
-distinguishing a cancellation from an ordinary failure, so the deciding stays
-with the caller rather than being duplicated into every cleanup.
+Termination sends SIGTERM, waits out a grace period, then escalates to SIGKILL
+and reaps the exit, for one process or a pipeline. ``_shielded_cleanup``
+underlies all of it: it retries a shielded wait until the owned task finishes,
+so a cancellation cannot abandon cleanup.
 
-The pipeline waiter decides when fail-fast teardown is necessary; this module
-owns the subprocess handles and executes that decision alongside timeout and
-error cleanup. Starting that pipeline — and cleaning up the resources left by
-a partial spawn — belongs to ``cuprum._pipeline_spawn``. What a teardown
-signal is delivered to, and what a completed teardown waits for, belongs to
-``cuprum._process_signal``: this module decides *when* to signal, that one
-decides *what* the signal reaches.
-
-``_terminate_process_with_wait`` sequences the two. It reports a
-:class:`_TerminationOutcome` rather than a bare flag, because the stops a
-process handle performs — ``cuprum._process_handle``, which compels a child
-with no group question to ask — read three of its four facts independently.
-Only the pipeline's own selection needs ``waiter_completed`` alone, which is
-the single ``bool`` the earlier signature returned.
+What a signal reaches belongs to ``cuprum._process_signal``; this module
+decides *when*. A supervised run is the one route that does not signal its
+direct child: the supervisor is asked to clean up instead.
 """
 
 from __future__ import annotations
@@ -53,6 +28,7 @@ from cuprum._process_signal import (
     _settlement,
     _SettlementTarget,
 )
+from cuprum._supervisor_process import terminate_supervised_process
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
@@ -191,6 +167,8 @@ async def _terminate_process_with_wait(
         leaves a refusal to report. Both are ``delivered=False`` without being
         a ``refused=True``, which only a raising delivery sets.
     """
+    if policy.supervised:
+        return await _terminate_supervised(process, policy)
     grace_period = max(0.0, policy.grace_period)
     owns_group = policy.owns_group_for(0)
     if not _members_remain_to_signal(
@@ -227,6 +205,27 @@ async def _terminate_process_with_wait(
             owns_group=owns_group,
         )
     return _TERMINATED_IN_GRACE
+
+
+async def _terminate_supervised(
+    process: asyncio.subprocess.Process,
+    policy: _TeardownPolicy,
+) -> _TerminationOutcome:
+    """Ask a supervised run to clean up its subtree, bounded by the allowance.
+
+    Returns
+    -------
+    _TerminationOutcome
+        What the request achieved; ``escalated`` when it had to be compelled.
+    """
+    if process.returncode is not None:
+        return _NO_STOP
+    settled = await terminate_supervised_process(process, policy.grace_period)
+    return _TerminationOutcome(
+        delivered=True,
+        escalated=not settled,
+        waiter_completed=process.returncode is not None,
+    )
 
 
 async def _escalate_after_grace_outcome(

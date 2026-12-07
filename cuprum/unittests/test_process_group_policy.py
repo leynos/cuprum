@@ -251,6 +251,28 @@ def test_owned_policy_spawns_the_child_as_a_session_leader(
     )
 
 
+def test_the_lines_path_rejects_the_supervised_policy() -> None:
+    """A line stream refuses supervision before spawning, not silently.
+
+    The policy is implemented for the collected ``run()`` paths only. Accepting
+    it on a line stream would run the command without the guarantee the caller
+    asked for, so the refusal is raised where the line stream would spawn.
+    """
+
+    async def run_case() -> None:
+        """Iterate a line stream built under the supervised policy."""
+        stream = sh.make(ECHO)("-n", "owned").lines(
+            context=ExecutionContext(
+                process_group=ProcessGroupPolicy.SUPERVISE_DESCENDANTS
+            )
+        )
+        async for _event in stream:
+            pass
+
+    with pytest.raises(ValueError, match="SafeCmd.lines"):
+        asyncio.run(run_case())
+
+
 def test_the_lines_path_spawns_its_child_as_a_session_leader(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
