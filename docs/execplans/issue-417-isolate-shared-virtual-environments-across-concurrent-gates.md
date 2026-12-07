@@ -623,25 +623,42 @@ recorded as a local limitation, not a branch defect.
 
 ### Final gate evidence and overlap
 
-The final code head is `98980c5b7`, which fixes the Windows job helper's type
-surface. The evidence commit that records this section is documentation-only.
+The final code head is `bfa48cb7f`, which follows the Windows job helper's type
+fix at `98980c5b7` with a test-helper complexity split. The evidence commit
+that records this section is documentation-only.
 
-| Gate                  | Command                        | Result                                                                            | Log                                                        |
-| --------------------- | ------------------------------ | --------------------------------------------------------------------------------- | ---------------------------------------------------------- |
-| Format                | `make check-fmt`               | 0                                                                                 | `/tmp/check-fmt-final2-issue-417.out`                      |
-| Markdown and spelling | `make markdownlint`            | 0                                                                                 | `/tmp/markdownlint-final2-issue-417.out`                   |
-| Python lint           | `make python-lint`             | 0                                                                                 | `/tmp/python-lint9-issue-417.out`                          |
-| Typecheck             | `make typecheck`               | 0                                                                                 | `/tmp/typecheck2-final-issue-417.out`                      |
-| Tests                 | `make test`                    | 0; 5227 + 1370 + 231 + supporting batches, Rust 311/311                           | `/tmp/test-final7-issue-417.out`                           |
-| Tool pins             | `make check-tool-pins`         | 0 (Makefile unchanged since the run)                                              | `/tmp/check-tool-pins-final-issue-417.out`                 |
-| Workflow contracts    | `make test-workflow-contracts` | 0 (Makefile unchanged since the run)                                              | `/tmp/test-workflow-contracts-final-issue-417.out`         |
-| Markdown fixture      | `make test-markdown-format`    | 0 (Makefile unchanged since the run)                                              | `/tmp/test-markdown-format-final-issue-417.out`            |
-| Diagrams              | `make nixie`                   | 0                                                                                 | `/tmp/nixie-final-issue-417.out`                           |
-| Full lint             | `make lint`                    | Python leaves 0; Rust leaves unchanged from `d32cd442b`; actionlint host deadlock | `/tmp/python-lint9-issue-417.out` plus the diagnosis above |
+| Gate                  | Command                        | Result                                                                                    | Log                                                                |
+| --------------------- | ------------------------------ | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| Format                | `make check-fmt`               | 0                                                                                         | `/tmp/check-fmt-final5-issue-417.out`                              |
+| Markdown and spelling | `make markdownlint`            | 0                                                                                         | `/tmp/markdownlint-final2-issue-417.out`                           |
+| Python lint           | `make python-lint`             | 0 at `bfa48cb7f`                                                                          | `/tmp/python-lint11-issue-417.out`                                 |
+| Typecheck             | `make typecheck`               | 0 at `bfa48cb7f`                                                                          | `/tmp/typecheck3-final-issue-417.out`                              |
+| Tests                 | `make test`                    | 0 at `98980c5b7`; the `bfa48cb7f` rerun passed every Python batch before the host blocked | `/tmp/test-final7-issue-417.out`, `/tmp/test-final8-issue-417.out` |
+| Tool pins             | `make check-tool-pins`         | 0 (Makefile unchanged since the run)                                                      | `/tmp/check-tool-pins-final-issue-417.out`                         |
+| Workflow contracts    | `make test-workflow-contracts` | 0 (Makefile unchanged since the run)                                                      | `/tmp/test-workflow-contracts-final-issue-417.out`                 |
+| Markdown fixture      | `make test-markdown-format`    | 0 (Makefile unchanged since the run)                                                      | `/tmp/test-markdown-format-final-issue-417.out`                    |
+| Diagrams              | `make nixie`                   | 0                                                                                         | `/tmp/nixie-final-issue-417.out`                                   |
+| Full lint             | `make lint`                    | Python leaves 0; Rust leaves unchanged from `d32cd442b`; actionlint host deadlock         | `/tmp/python-lint11-issue-417.out` plus the diagnosis above        |
+
+The `98980c5b7` run completed all 5227 unit tests, 1370 tests/ contracts, 231
+behaviour cases, the supporting batches, 311 Rust nextest tests, and the
+doctests. The `bfa48cb7f` rerun repeated the Python batches with the same
+results, then the host's shared sccache admission entered a `live_work` drain
+fault with automatic recovery attempts climbing and 242 queued requests from
+other projects; it was stopped at the maturin wheel build rather than waiting
+for the host-wide queue. The full `build-limits-status` output is
+`/tmp/bls-final-report.out` (capacity 4, held 4, healthy; fallback recovery
+pending, attempts 4). The `bfa48cb7f` change is a test-only helper split
+covered by the focused ownership contracts, Python lint, and typecheck; hosted
+CI runs the complete `make test` on the final head.
 
 No Rust source changed in this branch, so the Rust lint leaves are the same
 workload as the green run at `d32cd442b`. The Python lint leaf is green at the
 final head; hosted CI runs the complete `make lint` on the final head.
+
+The full `actionlint` host deadlock described above still prevents an unbounded
+local `make lint`; the bounded diagnosis remains `actionlint -shellcheck=` exit
+0.
 
 Two overlapping runs of `make python-lint` and `make test-python` were made at
 code head `3d9425e6d`, with the logs preserved:
@@ -658,10 +675,11 @@ code head `3d9425e6d`, with the logs preserved:
   `/tmp/overlap-test-final-issue-417.out`, and
   `/tmp/overlap-summary-final-issue-417.out`.
 
-The `98980c5b7` typing fix changes only the Windows job helper. The POSIX
-overlap never calls it (`os.name` is not `nt`), so the runtime path exercised
-by the two overlapping gates is unchanged; the full suite and typecheck cover
-the helper's final shape.
+The later `98980c5b7` typing fix and `bfa48cb7f` helper split change only the
+Windows job helper and a test-only helper. The POSIX overlap never calls the
+former (`os.name` is not `nt`), and the latter is covered by the focused
+ownership contracts, lint, and typecheck; the runtime path exercised by the two
+overlapping gates is unchanged.
 
 ### Local CodeRabbit review and dispositions
 
@@ -966,3 +984,7 @@ Removing `$(GUARDED_UV)` from the `.venv` recipe made
   successful second overlapping run at `3d9425e6d`, the first run's
   load-sensitive flake and its standalone pass, and the Windows-only scope of
   the final typing fix.
+- 2026-12-07T14:30:00Z: Moved the final head to `bfa48cb7f` after the CodeScene
+  complexity split, recorded the final lint/typecheck/check-fmt results, and
+  recorded the host-wide sccache admission block that stopped the rerun at the
+  maturin wheel build.
