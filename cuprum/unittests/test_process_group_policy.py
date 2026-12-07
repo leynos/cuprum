@@ -122,7 +122,7 @@ def test_unsupported_entry_points_reject_the_supervised_policy() -> None:
     guarantee it does not implement, so the rejection names the entry point and
     the supported route.
     """
-    with pytest.raises(ValueError, match="SafeCmd.lines"):
+    with pytest.raises(ValueError, match=r"SafeCmd\.lines"):
         _subprocess_context.reject_unsupported_supervision(
             ProcessGroupPolicy.SUPERVISE_DESCENDANTS,
             entry_point="SafeCmd.lines()",
@@ -269,7 +269,7 @@ def test_the_lines_path_rejects_the_supervised_policy() -> None:
         async for _event in stream:
             pass
 
-    with pytest.raises(ValueError, match="SafeCmd.lines"):
+    with pytest.raises(ValueError, match=r"SafeCmd\.lines"):
         asyncio.run(run_case())
 
 

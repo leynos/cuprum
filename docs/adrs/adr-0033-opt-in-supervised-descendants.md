@@ -124,9 +124,12 @@ the wait is bounded by a fixed one-second settlement window. The final record
 names any survivors, refused signals, failed reaps, and whether the forced
 window expired.
 
-The host allows the supervisor `cancel_grace` plus a further two seconds. If
-that expires, the host force-kills the supervisor and records
-`cuprum.supervised_cleanup_allowance_expired`.
+The host allows the supervisor `cancel_grace` plus a further two seconds for
+its own cleanup. If that expires, it sends a forced request and waits one
+second more; if the supervisor still does not settle, it force-kills the
+supervisor and waits a final second, then records
+`cuprum.supervised_cleanup_allowance_expired`. The worst-case overshoot is
+`cancel_grace` plus four seconds.
 
 ### Ordinary exit and detachment
 

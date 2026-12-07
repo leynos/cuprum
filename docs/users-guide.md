@@ -4593,9 +4593,10 @@ kills the group because a descendant adopted by an init process can take that
 long to disappear. A run with `ProcessGroupPolicy.SUPERVISE_DESCENDANTS` adds a
 supervisor allowance instead: the supervisor applies the run's `cancel_grace`,
 compels remaining descendants, and is given a fixed one-second window for them
-to disappear; the host allows two seconds beyond `cancel_grace` before it
-force-kills the supervisor and records
-`cuprum.supervised_cleanup_allowance_expired`. Without a timeout configured
+to disappear; the host allows two seconds beyond `cancel_grace`, then up to two
+further one-second waits before it force-kills the supervisor and records
+`cuprum.supervised_cleanup_allowance_expired`. The worst-case overshoot is
+`cancel_grace` plus four seconds. Without a timeout configured
 (`timeout=None`), there is no run deadline for any of these bounds to be
 measured against and no expiry to report. A direct run's post-exit wait for its
 stdin writer is still bounded, by the shared settle window rather than by a
@@ -4958,9 +4959,12 @@ The supervisor performs three phases of cleanup: the run's `cancel_grace` is
 shared by the whole tree, remaining descendants are then compelled with
 `SIGKILL`, and the wait for them is bounded by a fixed one-second settlement
 window. The host allows the supervisor `cancel_grace` plus a further two
-seconds; if that expires, it force-kills the supervisor and records
-`cuprum.supervised_cleanup_allowance_expired`. A supervised run can therefore
-exceed its deadline by up to `cancel_grace` plus two seconds, and no more.
+seconds for that work. If that expires, it sends a forced request and waits one
+second more; if the supervisor still does not settle, it force-kills the
+supervisor, waits a final second, and records
+`cuprum.supervised_cleanup_allowance_expired`. The worst-case overshoot is
+therefore `cancel_grace` plus four seconds; a cooperative run settles within
+`cancel_grace` plus a little over one second.
 
 Cleanup on ordinary exit is part of the contract. A descendant still running
 when the command exits is stopped and reaped before `run()` returns, because a
