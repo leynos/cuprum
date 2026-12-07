@@ -172,6 +172,7 @@ def _execution() -> _SubprocessExecution:
             on_line=None,
             started_at=0.0,
             owns_process_group=False,
+            supervises_descendants=False,
         ),
     )
 

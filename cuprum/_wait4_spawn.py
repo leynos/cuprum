@@ -69,6 +69,12 @@ class DirectProcessConfig:
     attaches a reader only to the ``PIPE`` sentinel, and a raw descriptor
     reaches the child with ``Process.stdout`` left ``None``, so the computed
     stdio values already say everything it needs.
+
+    *pass_fds* names descriptors the child must inherit beyond the three
+    standard streams. The supervised spawn uses it to hand its supervisor the
+    memfd holding the spawn request and the control socket; every other spawn
+    leaves it empty. Both spawn routes accept it, and neither inherits it
+    accidentally because ``close_fds`` is the default.
     """
 
     argv: tuple[str, ...]
@@ -83,6 +89,7 @@ class DirectProcessConfig:
         STDOUT_STREAM,
         STDERR_STREAM,
     })
+    pass_fds: tuple[int, ...] = ()
 
 
 def _spawn_popen(config: DirectProcessConfig) -> subprocess.Popen[bytes]:
@@ -96,6 +103,7 @@ def _spawn_popen(config: DirectProcessConfig) -> subprocess.Popen[bytes]:
         env=config.env,
         cwd=config.cwd,
         start_new_session=config.start_new_session,
+        pass_fds=config.pass_fds,
         shell=False,
     )
 
@@ -193,6 +201,7 @@ async def spawn_direct_process(
         env=config.env,
         cwd=config.cwd,
         start_new_session=config.start_new_session,
+        pass_fds=config.pass_fds,
     )
 
 
@@ -206,8 +215,13 @@ def resource_usage_for(
     before: _ChildRusageSnapshot | None,
 ) -> ChildResourceUsage | None:
     """Return owned ``wait4`` usage or the aggregate CPU-only fallback delta."""
-    direct_usage = (
-        process.resource_usage if isinstance(process, _Wait4Process) else None
+    # Asked by attribute rather than by type: the direct ``wait4`` owner and the
+    # supervised wrapper both attribute usage to the command, while asyncio's
+    # own transport exposes none. A type test would silently discard the
+    # supervised measurement and fall back to the aggregate delta.
+    direct_usage = typ.cast(
+        "ChildResourceUsage | None",
+        getattr(process, "resource_usage", None),
     )
     return direct_usage or child_rusage_delta(before, capture_child_rusage())
 

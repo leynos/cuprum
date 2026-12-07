@@ -42,6 +42,11 @@ class _TeardownPolicy:
     # grace period at a call site, and so the flag's meaning is stated where it
     # is set.
     owns_group: cabc.Sequence[bool] | bool = dc.field(default=False, kw_only=True)
+    # Whether the process handle is a supervisor whose cleanup is requested
+    # rather than signalled. Scalars rather than a sequence because the
+    # supervised policy is refused on pipelines, which are the only multi-target
+    # teardown route.
+    supervised: bool = dc.field(default=False, kw_only=True)
 
     def owns_group_for(self, index: int) -> bool:
         """Return the ownership flag recorded for the process at ``index``."""
@@ -70,4 +75,5 @@ class _TeardownPolicy:
         return _TeardownPolicy(
             self.grace_period,
             owns_group=self.owns_group_for(index),
+            supervised=self.supervised,
         )
