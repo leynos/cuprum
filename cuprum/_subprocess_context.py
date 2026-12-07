@@ -66,6 +66,66 @@ def _supervises_descendants(policy: ProcessGroupPolicy) -> bool:
     return policy is ProcessGroupPolicy.SUPERVISE_DESCENDANTS
 
 
+def _require_posix_process_groups(policy: ProcessGroupPolicy) -> None:
+    """Refuse ``OWN_GROUP`` where POSIX process groups do not exist.
+
+    Raises
+    ------
+    ValueError
+        If an owning policy is requested on a platform without POSIX groups.
+    """
+    if policy is not ProcessGroupPolicy.OWN_GROUP or os.name == "posix":
+        return
+    msg = (
+        "ProcessGroupPolicy.OWN_GROUP requires POSIX process groups, "
+        f"which are unavailable on this platform (os.name={os.name!r})"
+    )
+    raise ValueError(msg)
+
+
+def _require_linux(policy: ProcessGroupPolicy) -> None:
+    """Refuse the supervised policy off Linux.
+
+    Raises
+    ------
+    ValueError
+        If the supervised policy is requested on another platform.
+    """
+    if sys.platform.startswith("linux"):
+        return
+    msg = (
+        "ProcessGroupPolicy.SUPERVISE_DESCENDANTS requires Linux child "
+        "subreaper support, which is unavailable on this platform "
+        f"(sys.platform={sys.platform!r})"
+    )
+    raise ValueError(msg)
+
+
+def _require_memfd(policy: ProcessGroupPolicy) -> None:
+    """Refuse the supervised policy where its spawn descriptor cannot exist.
+
+    Raises
+    ------
+    ValueError
+        If the platform lacks ``os.memfd_create``.
+    """
+    if hasattr(os, "memfd_create"):
+        return
+    msg = (
+        "ProcessGroupPolicy.SUPERVISE_DESCENDANTS requires "
+        "os.memfd_create to pass the spawn descriptor to its supervisor"
+    )
+    raise ValueError(msg)
+
+
+def _require_linux_supervision(policy: ProcessGroupPolicy) -> None:
+    """Refuse the supervised policy where its Linux facilities are absent."""
+    if policy is not ProcessGroupPolicy.SUPERVISE_DESCENDANTS:
+        return
+    _require_linux(policy)
+    _require_memfd(policy)
+
+
 def _validate_process_group_platform(policy: ProcessGroupPolicy) -> None:
     """Refuse a policy the current platform cannot honour.
 
@@ -79,27 +139,9 @@ def _validate_process_group_platform(policy: ProcessGroupPolicy) -> None:
     ------
     ValueError
         If the platform cannot provide the guarantee the policy names.
-    """
-    if policy is ProcessGroupPolicy.OWN_GROUP and os.name != "posix":
-        msg = (
-            "ProcessGroupPolicy.OWN_GROUP requires POSIX process groups, "
-            f"which are unavailable on this platform (os.name={os.name!r})"
-        )
-        raise ValueError(msg)
-    if policy is ProcessGroupPolicy.SUPERVISE_DESCENDANTS:
-        if not sys.platform.startswith("linux"):
-            msg = (
-                "ProcessGroupPolicy.SUPERVISE_DESCENDANTS requires Linux child "
-                "subreaper support, which is unavailable on this platform "
-                f"(sys.platform={sys.platform!r})"
-            )
-            raise ValueError(msg)
-        if not hasattr(os, "memfd_create"):
-            msg = (
-                "ProcessGroupPolicy.SUPERVISE_DESCENDANTS requires "
-                "os.memfd_create to pass the spawn descriptor to its supervisor"
-            )
-            raise ValueError(msg)
+    """  # ruff: ignore[docstring-extraneous-exception] - ValueError propagates from the requirement helpers.
+    _require_posix_process_groups(policy)
+    _require_linux_supervision(policy)
 
 
 def reject_unsupported_supervision(

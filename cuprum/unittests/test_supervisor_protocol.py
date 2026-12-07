@@ -28,8 +28,8 @@ from cuprum._supervisor_protocol import (
     decode_record,
     decode_spawn_request,
     encode_frame,
-    final_message,
 )
+from cuprum._supervisor_runtime import final_message
 from cuprum._supervisor_spawn import (
     _spawn_request_payload,
     _SupervisedSpawnConfig,

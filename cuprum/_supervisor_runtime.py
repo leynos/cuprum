@@ -32,7 +32,6 @@ from cuprum._supervisor_protocol import (
     _SpawnRequest,
     decode_spawn_request,
     encode_frame,
-    final_message,
 )
 
 if typ.TYPE_CHECKING:
@@ -210,6 +209,65 @@ class _Awaiting:
     flags: dict[str, bool]
 
 
+@dc.dataclass(slots=True)
+class _Received:
+    """The requests decoded so far and the decoder that produced them."""
+
+    decoder: _FrameDecoder = dc.field(default_factory=_FrameDecoder)
+    messages: list[dict[str, object]] = dc.field(default_factory=list)
+
+
+def _read_control(awaiting: _Awaiting, received: _Received) -> None:
+    """Read one available control batch and record its requests.
+
+    End of stream and a ``terminate`` request both set the termination flag;
+    the requests themselves are retained so the forced phase can be chosen.
+    """
+    try:
+        data = awaiting.control.recv(65536)
+    except OSError:
+        data = b""
+    if not data:
+        awaiting.flags["terminate"] = True
+        return
+    messages = received.decoder.feed(data)
+    received.messages.extend(messages)
+    if any(message.get("type") == "terminate" for message in messages):
+        awaiting.flags["terminate"] = True
+
+
+def _await_command(
+    awaiting: _Awaiting,
+    ledger: _Ledger,
+    received: _Received,
+) -> None:
+    """Observe control traffic and child exits until the command ends."""
+    while ledger.status is None and not awaiting.flags["terminate"]:
+        readable, _, _ = select.select(
+            [awaiting.control, awaiting.wake_fd],
+            [],
+            [],
+            _DRAIN_INTERVAL_S,
+        )
+        if awaiting.control in readable:
+            _read_control(awaiting, received)
+        if awaiting.wake_fd in readable:
+            with contextlib.suppress(OSError):
+                os.read(awaiting.wake_fd, 4096)
+        with contextlib.suppress(OSError):
+            _reap(ledger)
+
+
+def _is_forced_terminate(message: cabc.Mapping[str, object]) -> bool:
+    """Report whether one request asks for an immediate forced cleanup."""
+    return message.get("type") == "terminate" and bool(message.get("force", False))
+
+
+def _force_requested(messages: cabc.Iterable[cabc.Mapping[str, object]]) -> bool:
+    """Report whether any received request asks for immediate cleanup."""
+    return any(_is_forced_terminate(message) for message in messages)
+
+
 def _supervise(
     awaiting: _Awaiting,
     request: _SpawnRequest,
@@ -223,38 +281,36 @@ def _supervise(
         The record describing the command and the cleanup.
     """
     ledger = _Ledger(command_pid=command.pid)
-    decoder = _FrameDecoder()
-    received: list[dict[str, object]] = []
-    while ledger.status is None and not awaiting.flags["terminate"]:
-        readable, _, _ = select.select(
-            [awaiting.control, awaiting.wake_fd],
-            [],
-            [],
-            _DRAIN_INTERVAL_S,
-        )
-        if awaiting.control in readable:
-            try:
-                data = awaiting.control.recv(65536)
-            except OSError:
-                data = b""
-            if not data:
-                awaiting.flags["terminate"] = True
-            else:
-                messages = decoder.feed(data)
-                received.extend(messages)
-                if any(message.get("type") == "terminate" for message in messages):
-                    awaiting.flags["terminate"] = True
-        if awaiting.wake_fd in readable:
-            with contextlib.suppress(OSError):
-                os.read(awaiting.wake_fd, 4096)
-        with contextlib.suppress(OSError):
-            _reap(ledger)
-    force = any(
-        message.get("type") == "terminate" and bool(message.get("force", False))
-        for message in received
+    received = _Received()
+    _await_command(awaiting, ledger, received)
+    cleanup = _cleanup(
+        ledger,
+        grace=request.grace,
+        force=_force_requested(received.messages),
     )
-    cleanup = _cleanup(ledger, grace=request.grace, force=force)
     return _final(ledger, cleanup)
+
+
+def final_message(record: _Final) -> dict[str, object]:
+    """Render a final record as its wire message.
+
+    Returns
+    -------
+    dict[str, object]
+        The wire message the host decodes.
+    """
+    usage = record.usage
+    return {
+        "type": "final",
+        "status": record.status,
+        "exit_code": record.exit_code,
+        "usage": None if usage is None else dc.asdict(usage),
+        "survivors": list(record.survivors),
+        "signals_failed": list(record.signals_failed),
+        "reap_failures": list(record.reap_failures),
+        "budget_expired": record.budget_expired,
+        "elapsed_s": record.elapsed_s,
+    }
 
 
 def _send(control: socket.socket, message: cabc.Mapping[str, object]) -> None:
