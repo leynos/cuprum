@@ -1,0 +1,211 @@
+"""The supervisor's wire protocol, exercised on both sides of the channel.
+
+The host and the supervisor are separate processes, so a field that one writes
+and the other cannot read is a runtime failure no type checker can see. These
+tests encode with the writer and decode with the reader, including a frame split
+across reads, two frames in one read, and the refusal of a declared length that
+would make the host allocate without bound.
+
+The spawn request is tested through the same payload writer the production
+spawn uses, so the memfd contents and the supervisor's parser cannot drift.
+"""
+
+from __future__ import annotations
+
+import struct
+
+import pytest
+
+from cuprum._supervisor_protocol import (
+    _MAX_FRAME_BYTES,
+    _Failure,
+    _Final,
+    _FrameDecoder,
+    _ProtocolError,
+    _SpawnRequest,
+    _Started,
+    _Usage,
+    decode_record,
+    decode_spawn_request,
+    encode_frame,
+    final_message,
+)
+from cuprum._supervisor_spawn import (
+    _spawn_request_payload,
+    _SupervisedSpawnConfig,
+)
+
+
+def _config() -> _SupervisedSpawnConfig:
+    """Return a spawn config with an environment and working directory."""
+    return _SupervisedSpawnConfig(
+        argv=("/bin/echo", "hello"),
+        stdin=None,
+        stdout=None,
+        stderr=None,
+        pipes=frozenset(),
+        env={"CUPRUM_PROBE": "yes"},
+        cwd="/tmp",
+        grace=0.25,
+    )
+
+
+def test_a_frame_round_trips_through_the_decoder() -> None:
+    """One encoded record decodes to the same object."""
+    decoder = _FrameDecoder()
+    messages = decoder.feed(encode_frame({"type": "started", "pid": 41}))
+
+    assert messages == [{"type": "started", "pid": 41}], (
+        f"a complete frame must decode to its record; got {messages!r}"
+    )
+
+
+def test_a_frame_split_across_reads_decodes_once_complete() -> None:
+    """A partial frame produces nothing until the missing bytes arrive."""
+    frame = encode_frame({"type": "started", "pid": 41})
+    decoder = _FrameDecoder()
+
+    assert decoder.feed(frame[:3]) == [], (
+        "a frame shorter than its header must not decode"
+    )
+    assert decoder.feed(frame[3:-1]) == [], (
+        "a frame missing its last byte must not decode"
+    )
+    assert decoder.feed(frame[-1:]) == [{"type": "started", "pid": 41}], (
+        "the completed frame must decode on the read that completes it"
+    )
+
+
+def test_two_frames_in_one_read_decode_in_order() -> None:
+    """Coalesced records keep their arrival order."""
+    decoder = _FrameDecoder()
+    data = encode_frame({"type": "started", "pid": 1}) + encode_frame({
+        "type": "terminate",
+        "force": True,
+    })
+
+    messages = decoder.feed(data)
+
+    assert [message["type"] for message in messages] == ["started", "terminate"], (
+        f"both coalesced frames must decode in order; got {messages!r}"
+    )
+
+
+def test_an_oversized_frame_is_refused() -> None:
+    """A declared length beyond the protocol limit is rejected before reading it."""
+    decoder = _FrameDecoder()
+    header = struct.pack("!I", _MAX_FRAME_BYTES + 1)
+
+    with pytest.raises(_ProtocolError, match="exceeds the limit"):
+        decoder.feed(header)
+
+
+def test_the_spawn_request_round_trips() -> None:
+    """The memfd payload decodes to the config the host wrote."""
+    request = decode_spawn_request(_spawn_request_payload(_config()))
+
+    assert request == _SpawnRequest(
+        argv=("/bin/echo", "hello"),
+        env=(("CUPRUM_PROBE", "yes"),),
+        cwd="/tmp",
+        grace=0.25,
+    ), f"the spawn request must round-trip; got {request!r}"
+
+
+def test_the_spawn_request_preserves_an_inherited_environment() -> None:
+    """A missing environment stays distinguishable from an empty one."""
+    config = _SupervisedSpawnConfig(
+        argv=("/bin/true",),
+        stdin=None,
+        stdout=None,
+        stderr=None,
+        pipes=frozenset(),
+        env=None,
+        cwd=None,
+        grace=0.0,
+    )
+
+    request = decode_spawn_request(_spawn_request_payload(config))
+
+    assert request.env is None, "an inherited environment must decode as None"
+    assert request.cwd is None, "an inherited working directory must decode as None"
+
+
+def test_a_spawn_request_from_another_version_is_refused() -> None:
+    """A payload without this protocol's version is not guessed at."""
+    with pytest.raises(_ProtocolError, match="version mismatch"):
+        decode_spawn_request(b'{"version": 999, "argv": ["/bin/true"]}')
+
+
+def test_a_spawn_request_without_argv_is_refused() -> None:
+    """An empty argv cannot name a command."""
+    with pytest.raises(_ProtocolError, match="non-empty argv"):
+        decode_spawn_request(b'{"version": 1, "argv": []}')
+
+
+def test_the_records_decode_to_their_types() -> None:
+    """Each record shape decodes to the type its consumer expects."""
+    started = decode_record({"type": "started", "pid": 7})
+    failure = decode_record(
+        {"type": "error", "stage": "spawn", "errno": 2, "message": "missing"},
+    )
+    final = decode_record({
+        "type": "final",
+        "status": 7 << 8,
+        "exit_code": 7,
+        "usage": {
+            "max_rss_bytes": 4096,
+            "user_cpu_seconds": 0.5,
+            "system_cpu_seconds": 0.25,
+        },
+        "survivors": [11],
+        "signals_failed": [],
+        "reap_failures": [12],
+        "budget_expired": True,
+        "elapsed_s": 0.75,
+    })
+
+    assert isinstance(started, _Started), f"started decoded as {type(started)}"
+    assert started.pid == 7, "the started record must carry the command pid"
+    assert isinstance(failure, _Failure), f"error decoded as {type(failure)}"
+    assert failure.stage == "spawn", "the failure must name its stage"
+    assert isinstance(final, _Final), f"final decoded as {type(final)}"
+    assert final.exit_code == 7, "the final record must carry the exit code"
+    assert final.usage == _Usage(
+        max_rss_bytes=4096,
+        user_cpu_seconds=0.5,
+        system_cpu_seconds=0.25,
+    ), f"the usage must round-trip; got {final.usage!r}"
+    assert final.survivors == (11,), "survivors must decode as a tuple"
+    assert final.reap_failures == (12,), "reap failures must decode as a tuple"
+    assert final.budget_expired, "the expired budget flag must survive"
+
+
+def test_the_final_record_renders_back_to_the_same_message() -> None:
+    """The supervisor's renderer and the host's decoder agree."""
+    record = _Final(
+        status=7 << 8,
+        exit_code=7,
+        usage=_Usage(
+            max_rss_bytes=4096,
+            user_cpu_seconds=0.5,
+            system_cpu_seconds=0.25,
+        ),
+        survivors=(11,),
+        signals_failed=(13,),
+        reap_failures=(12,),
+        budget_expired=False,
+        elapsed_s=0.75,
+    )
+
+    message = final_message(record)
+
+    assert decode_record(message) == record, (
+        "a rendered final record must decode to the record it came from"
+    )
+
+
+def test_an_unknown_record_type_is_refused() -> None:
+    """A record this protocol does not define is an error, not a default."""
+    with pytest.raises(_ProtocolError, match="unknown control record"):
+        decode_record({"type": "surprise"})

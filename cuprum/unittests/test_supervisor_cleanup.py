@@ -1,0 +1,287 @@
+"""Deterministic checks of the supervisor's identity and cleanup rules.
+
+These cases replace the kernel with a table the test fully controls, so the
+properties that matter can be asserted without racing a real process tree:
+
+- the only identifiers ever signalled are those a fresh ``/proc`` scan reports
+  as this supervisor's live direct children;
+- a process that is not such a child, however plausible its pid, is untouched;
+- a child that ignores ``SIGTERM`` is compelled after the shared grace;
+- an expired forced window reports survivors instead of looping for ever; and
+- a refused signal and a failed reap are reported, not swallowed.
+
+The real-process counterpart lives in
+``test_supervised_descendants_lifecycle.py``.
+"""
+
+from __future__ import annotations
+
+import dataclasses as dc
+import errno
+import os
+import signal
+import types
+import typing as typ
+
+import pytest
+
+if typ.TYPE_CHECKING:
+    from pathlib import Path
+
+from cuprum._supervisor_cleanup import (
+    _cleanup,
+    _CleanupHooks,
+    _Ledger,
+    _reap,
+    _scan_children,
+    _signal,
+)
+from cuprum._supervisor_protocol import _Failure
+from cuprum._supervisor_spawn import _raise_failure
+
+_COMMAND_STATUS = 7 << 8
+_TERMINATED_STATUS = signal.SIGKILL
+_COMMAND_PID = 4_000_001
+_WORKER_PID = 4_000_002
+_STRANGER_PID = 4_000_003
+
+
+@dc.dataclass(slots=True)
+class _FakeTree:
+    """A child table whose exits, refusals, and clock the test controls."""
+
+    live: set[int]
+    statuses: dict[int, int]
+    graceful: dict[int, bool]
+    kills: list[tuple[int, int]] = dc.field(default_factory=list)
+    refusals: dict[int, OSError] = dc.field(default_factory=dict)
+
+    def wait4(self, _pid: int, _options: int) -> tuple[int, int, object]:
+        """Return one exited child, then zero, then ``ECHILD``."""
+        if self.statuses:
+            child = next(iter(self.statuses))
+            return child, self.statuses.pop(child), self._usage()
+        if self.live:
+            return 0, 0, self._usage()
+        raise ChildProcessError
+
+    def scan(self) -> tuple[int, ...]:
+        """Return the live direct children."""
+        return tuple(self.live)
+
+    def kill(self, pid: int, number: int) -> None:
+        """Record a signal and apply it unless the test made it unkillable."""
+        self.kills.append((pid, number))
+        refusal = self.refusals.get(pid)
+        if refusal is not None:
+            raise refusal
+        if number == signal.SIGKILL or self.graceful.get(pid, True):
+            self.live.discard(pid)
+            self.statuses[pid] = _TERMINATED_STATUS
+
+    @staticmethod
+    def _usage() -> object:
+        """Return a ``wait4`` usage record."""
+        return types.SimpleNamespace(ru_maxrss=10, ru_utime=0.1, ru_stime=0.2)
+
+
+class _Clock:
+    """A monotonic substitute advanced only when cleanup sleeps."""
+
+    def __init__(self) -> None:
+        """Start at zero."""
+        self.now = 0.0
+
+    def __call__(self) -> float:
+        """Return the current reading."""
+        return self.now
+
+    def sleep(self, _seconds: float) -> None:
+        """Advance by a fixed step so the grace window is reached quickly."""
+        self.now += 0.3
+
+
+def _hooks(tree: _FakeTree, clock: _Clock) -> _CleanupHooks:
+    """Build cleanup hooks over *tree* and *clock*."""
+    return _CleanupHooks(
+        wait4=tree.wait4,
+        scan=tree.scan,
+        kill=tree.kill,
+        clock=clock,
+        sleep=clock.sleep,
+    )
+
+
+def test_cleanup_signals_only_live_direct_children() -> None:
+    """Every signal names a child the scan reported; a stranger is untouched.
+
+    The worker ignores ``SIGTERM``, so the escalation to ``SIGKILL`` is
+    exercised. The stranger is a plausible identifier that is never in the
+    child set: if cleanup ever signalled it, the recorded kill list would show
+    it, and the test asserts both the list and the live set at each delivery.
+    """
+    tree = _FakeTree(
+        live={_WORKER_PID},
+        statuses={_COMMAND_PID: _COMMAND_STATUS},
+        graceful={_WORKER_PID: False},
+    )
+    ledger = _Ledger(command_pid=_COMMAND_PID)
+
+    outcome = _cleanup(
+        ledger,
+        grace=0.5,
+        force=False,
+        hooks=_hooks(tree, _Clock()),
+    )
+
+    assert tree.kills, "cleanup must have signalled the scanned child"
+    assert tree.kills[0] == (_WORKER_PID, signal.SIGTERM), (
+        f"the first delivery must be graceful; got {tree.kills!r}"
+    )
+    assert tree.kills[-1] == (_WORKER_PID, signal.SIGKILL), (
+        f"the escalation must end with SIGKILL; got {tree.kills!r}"
+    )
+    assert {pid for pid, _ in tree.kills} == {_WORKER_PID}, (
+        "a process that was never a scanned child must never be signalled; "
+        f"got {tree.kills!r}"
+    )
+    assert ledger.status == _COMMAND_STATUS, (
+        "the command's own status must be recorded from wait4"
+    )
+    assert ledger.usage is not None, "the command's usage must be recorded"
+    assert outcome.survivors == (), "a settled tree must report no survivors"
+    assert not outcome.budget_expired, "a settled tree must not report expiry"
+
+
+def test_cleanup_reports_survivors_when_the_forced_window_expires() -> None:
+    """A child the forced phase cannot end is reported, not waited on for ever."""
+    tree = _FakeTree(
+        live={_WORKER_PID},
+        statuses={},
+        graceful={_WORKER_PID: False},
+        refusals={_WORKER_PID: PermissionError(errno.EPERM, "refused")},
+    )
+    ledger = _Ledger(command_pid=_COMMAND_PID)
+
+    outcome = _cleanup(
+        ledger,
+        grace=0.0,
+        force=True,
+        hooks=_hooks(tree, _Clock()),
+    )
+
+    assert outcome.budget_expired, (
+        "an unreachable child must end the cleanup at the forced deadline"
+    )
+    assert outcome.survivors == (_WORKER_PID,), (
+        f"the survivor must be named; got {outcome.survivors!r}"
+    )
+    assert outcome.signals_failed == (_WORKER_PID,), (
+        f"the refused signal must be reported; got {outcome.signals_failed!r}"
+    )
+
+
+def test_signal_separates_a_gone_child_from_a_refused_one() -> None:
+    """``ProcessLookupError`` is the tolerated race; wider errors are reported."""
+    gone = _WORKER_PID
+    refused = _STRANGER_PID
+
+    def kill(pid: int, _number: int) -> None:
+        if pid == gone:
+            raise ProcessLookupError
+        raise PermissionError(errno.EPERM, "refused")
+
+    failures = _signal((gone, refused), signal.SIGTERM, kill=kill)
+
+    assert failures == (refused,), (
+        f"only the refused delivery is a failure; got {failures!r}"
+    )
+
+
+def test_scan_reports_running_children_and_skips_zombies_and_strangers(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The scan's answer is exactly the set cleanup is allowed to signal."""
+    monkeypatch.setattr(os, "getpid", lambda: 500)
+    _write_stat(tmp_path, 1001, state="R", ppid=500)
+    _write_stat(tmp_path, 1002, state="Z", ppid=500)
+    _write_stat(tmp_path, 1003, state="R", ppid=501)
+
+    children = _scan_children(str(tmp_path))
+
+    assert children == (1001,), (
+        "only a running direct child is signalable; a zombie has nothing to "
+        f"signal and a stranger is not a child; got {children!r}"
+    )
+
+
+def _write_stat(root: Path, pid: int, *, state: str, ppid: int) -> None:
+    """Write a minimal ``/proc/<pid>/stat`` for the scan test."""
+    entry = root / str(pid)
+    entry.mkdir()
+    (entry / "stat").write_text(f"{pid} (python) {state} {ppid} 0 0 0")
+
+
+def test_reap_records_the_command_once_and_reports_no_children() -> None:
+    """The command's status and usage are taken once; an empty table ends the reap."""
+    tree = _FakeTree(
+        live={_WORKER_PID},
+        statuses={_COMMAND_PID: _COMMAND_STATUS},
+        graceful={},
+    )
+    ledger = _Ledger(command_pid=_COMMAND_PID)
+
+    assert _reap(ledger, wait4=tree.wait4), (
+        "a wait4 that ends with pid 0 must report that a live child remains"
+    )
+    tree.live.clear()
+    assert not _reap(ledger, wait4=tree.wait4), (
+        "ChildProcessError must report that no child remains"
+    )
+    assert ledger.status == _COMMAND_STATUS, "the command status must be recorded"
+    assert ledger.usage is not None, "the command usage must be recorded"
+    assert ledger.usage.max_rss_bytes == 10 * 1024, (
+        "Linux ru_maxrss is KiB and the protocol normalizes it to bytes; got "
+        f"{ledger.usage.max_rss_bytes!r}"
+    )
+
+
+def test_a_spawn_failure_keeps_the_kernel_error() -> None:
+    """A missing command is still ``FileNotFoundError`` to the caller."""
+    failure = _Failure(
+        stage="spawn",
+        errno=errno.ENOENT,
+        message="missing",
+    )
+
+    with pytest.raises(FileNotFoundError) as excinfo:
+        _raise_failure(failure, ("/no/such/command",))
+
+    assert excinfo.value.filename == "/no/such/command", (
+        "the error must name the command that could not be created"
+    )
+
+
+def test_a_permission_failure_keeps_its_error_class() -> None:
+    """An executable the kernel refuses is still ``PermissionError``."""
+    failure = _Failure(
+        stage="spawn",
+        errno=errno.EACCES,
+        message="refused",
+    )
+
+    with pytest.raises(PermissionError):
+        _raise_failure(failure, ("/no/such/command",))
+
+
+def test_a_supervisor_setup_failure_names_the_stage() -> None:
+    """A subreaper or protocol failure is a supervision failure, not an errno."""
+    failure = _Failure(
+        stage="subreaper",
+        errno=None,
+        message="operation not permitted",
+    )
+
+    with pytest.raises(RuntimeError, match="subreaper"):
+        _raise_failure(failure, ("/bin/true",))

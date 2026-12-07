@@ -39,6 +39,7 @@ def _fake_execution() -> _SubprocessExecution:
         SimpleNamespace(
             ctx=SimpleNamespace(cancel_grace=1.0),
             owns_process_group=False,
+            supervises_descendants=False,
             observation=SimpleNamespace(
                 exec_id="test-exec",
                 emit=lambda _name, _details: None,

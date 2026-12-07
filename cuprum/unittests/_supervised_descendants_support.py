@@ -1,0 +1,195 @@
+"""Shared scaffolding for the supervised-descendant lifecycle tests.
+
+The suite is split between the supervisor's deterministic mechanics and real
+process-tree behaviour. Both need the same Linux gate, the same child script
+that forks a worker into its own session while ignoring ``SIGTERM``, and the
+same readiness and death assertions. They live here so the modules do not
+drift apart in how they prove a process was really alive before an event and
+really gone afterwards.
+
+Readiness comes from the worker writing its own pid only after installing its
+handler and calling ``setsid()``. A test that instead sampled the process table
+could assert against a worker that was not yet armed, and a teardown that
+happened to kill an unarmed child would pass for the wrong reason.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import dataclasses as dc
+import sys
+import typing as typ
+
+import pytest
+
+from cuprum import (
+    ExecutionContext,
+    ProcessGroupPolicy,
+    Program,
+    ProgramCatalogue,
+    RunOutputOptions,
+    sh,
+)
+from tests.helpers.timeouts import (
+    process_is_running,
+    wait_for_pid_file,
+    wait_for_process_death,
+)
+
+if typ.TYPE_CHECKING:
+    from pathlib import Path
+
+    from cuprum.sh import CommandResult, SafeCmd
+
+# Child subreaping is a Linux facility, and the policy is refused elsewhere.
+_linux_only = pytest.mark.skipif(
+    not sys.platform.startswith("linux"),
+    reason="child subreaping is available only on Linux",
+)
+
+_CATALOGUE = ProgramCatalogue.from_programs(sys.executable, name="supervised")
+_PYTHON = sh.make(Program(sys.executable), catalogue=_CATALOGUE)
+
+# The leader forks one worker into its own session, and both ignore SIGTERM.
+# The worker records its pid only after ``setsid()`` and the handler, so the
+# file's arrival proves the conditions the test needs. The leader records
+# ``<pidfile>.leader`` and either exits at once or keeps running.
+_TREE_SOURCE = """
+import os, signal, sys, time
+
+pidfile, leader_mode = sys.argv[1], sys.argv[2]
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+pid = os.fork()
+if pid == 0:
+    os.setsid()
+    open(pidfile, "w").write(str(os.getpid()))
+    print("worker-ready", flush=True)
+    while True:
+        time.sleep(60)
+open(pidfile + ".leader", "w").write(str(os.getpid()))
+print("leader-ready", flush=True)
+if leader_mode == "exit":
+    os._exit(0)
+while True:
+    time.sleep(60)
+"""
+
+
+@dc.dataclass(frozen=True, slots=True)
+class _TreeRun:
+    """The leader and independently sessioned worker of one started run."""
+
+    task: asyncio.Task[CommandResult]
+    leader_pid: int
+    worker_pid: int
+
+
+def supervised_context(
+    *,
+    cancel_grace: float = 0.2,
+    timeout: float | None = None,
+) -> ExecutionContext:
+    """Return a context using the supervised policy with test-fast graces.
+
+    Returns
+    -------
+    ExecutionContext
+        The context every lifecycle test runs under.
+    """
+    return ExecutionContext(
+        process_group=ProcessGroupPolicy.SUPERVISE_DESCENDANTS,
+        cancel_grace=cancel_grace,
+        timeout=timeout,
+    )
+
+
+def python_command(*args: str) -> SafeCmd:
+    """Return a catalogued command running the current interpreter.
+
+    Returns
+    -------
+    SafeCmd
+        The command built from *args*.
+    """
+    return _PYTHON(*args)
+
+
+def tree_command(pid_file: Path, leader_mode: str) -> SafeCmd:
+    """Return a command that starts a sessioned ``SIGTERM``-immune worker.
+
+    Parameters
+    ----------
+    pid_file:
+        Where the worker and leader record their pids.
+    leader_mode:
+        ``"sleep"`` keeps the leader alive; ``"exit"`` has it exit at once.
+
+    Returns
+    -------
+    SafeCmd
+        The command, catalogued against the running interpreter.
+    """
+    return _PYTHON("-c", _TREE_SOURCE, str(pid_file), leader_mode)
+
+
+async def start_tree(
+    pid_file: Path,
+    leader_mode: str = "sleep",
+    *,
+    run_timeout: float | None = None,
+) -> _TreeRun:
+    """Start a supervised tree run and wait until both processes are armed.
+
+    Returns
+    -------
+    _TreeRun
+        The run's task and the recorded leader and worker identifiers. The
+        caller owns how the task ends.
+    """
+    command = tree_command(pid_file, leader_mode)
+    task = asyncio.create_task(
+        command.run(
+            context=supervised_context(timeout=run_timeout),
+            output=RunOutputOptions(capture=True),
+        )
+    )
+    worker_pid = await asyncio.to_thread(
+        wait_for_pid_file,
+        pid_file,
+        context="supervised worker readiness",
+    )
+    leader_pid = await asyncio.to_thread(
+        wait_for_pid_file,
+        pid_file.with_name(pid_file.name + ".leader"),
+        context="supervised leader readiness",
+    )
+    return _TreeRun(task=task, leader_pid=leader_pid, worker_pid=worker_pid)
+
+
+def assert_running(pid: int, *, context: str) -> None:
+    """Fail unless *pid* is a live process."""
+    assert process_is_running(pid), (
+        f"{context}: process {pid} must be running before the event under "
+        "test, or the assertion afterwards cannot prove cleanup"
+    )
+
+
+async def wait_dead(pid: int, *, context: str) -> None:
+    """Fail unless *pid* has gone within the helper's window."""
+    await asyncio.to_thread(
+        wait_for_process_death,
+        pid,
+        context=context,
+    )
+
+
+__all__ = [
+    "_TreeRun",
+    "_linux_only",
+    "assert_running",
+    "python_command",
+    "start_tree",
+    "supervised_context",
+    "tree_command",
+    "wait_dead",
+]

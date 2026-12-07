@@ -150,6 +150,7 @@ async def _stop_child(
             _TeardownPolicy(
                 execution.ctx.cancel_grace,
                 owns_group=execution.owns_process_group,
+                supervised=execution.supervises_descendants,
             ),
             observations=(execution.observation,),
         )
