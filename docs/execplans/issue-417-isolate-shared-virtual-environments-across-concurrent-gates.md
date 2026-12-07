@@ -623,34 +623,42 @@ recorded as a local limitation, not a branch defect.
 
 ### Final gate evidence and overlap
 
-The final code head is `bfa48cb7f`, which follows the Windows job helper's type
-fix at `98980c5b7` with a test-helper complexity split. The evidence commit
-that records this section is documentation-only.
+The branch was rebased onto `origin/main` at `c53d17031` after main advanced by
+six commits. The rebased final code head is `d331fdce3` (pre-rebase
+`bfa48cb7f`), following the Windows job helper's type fix `06f63a035`
+(pre-rebase `98980c5b7`) with a test-helper complexity split. The branch head
+before this evidence commit is `7caefe754`; the evidence commit is
+documentation-only. The rebase found that main had already taken ADR-032
+(`owned-live-byte-streams`), so this branch's ADR and every reference to it
+were renumbered to ADR-033; the range diff shows only that renaming in the
+affected docs commits.
 
-| Gate                  | Command                        | Result                                                                                    | Log                                                                |
-| --------------------- | ------------------------------ | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
-| Format                | `make check-fmt`               | 0                                                                                         | `/tmp/check-fmt-final5-issue-417.out`                              |
-| Markdown and spelling | `make markdownlint`            | 0                                                                                         | `/tmp/markdownlint-final2-issue-417.out`                           |
-| Python lint           | `make python-lint`             | 0 at `bfa48cb7f`                                                                          | `/tmp/python-lint11-issue-417.out`                                 |
-| Typecheck             | `make typecheck`               | 0 at `bfa48cb7f`                                                                          | `/tmp/typecheck3-final-issue-417.out`                              |
-| Tests                 | `make test`                    | 0 at `98980c5b7`; the `bfa48cb7f` rerun passed every Python batch before the host blocked | `/tmp/test-final7-issue-417.out`, `/tmp/test-final8-issue-417.out` |
-| Tool pins             | `make check-tool-pins`         | 0 (Makefile unchanged since the run)                                                      | `/tmp/check-tool-pins-final-issue-417.out`                         |
-| Workflow contracts    | `make test-workflow-contracts` | 0 (Makefile unchanged since the run)                                                      | `/tmp/test-workflow-contracts-final-issue-417.out`                 |
-| Markdown fixture      | `make test-markdown-format`    | 0 (Makefile unchanged since the run)                                                      | `/tmp/test-markdown-format-final-issue-417.out`                    |
-| Diagrams              | `make nixie`                   | 0                                                                                         | `/tmp/nixie-final-issue-417.out`                                   |
-| Full lint             | `make lint`                    | Python leaves 0; Rust leaves unchanged from `d32cd442b`; actionlint host deadlock         | `/tmp/python-lint11-issue-417.out` plus the diagnosis above        |
+| Gate                  | Command                        | Result                                                                            | Log                                                                 |
+| --------------------- | ------------------------------ | --------------------------------------------------------------------------------- | ------------------------------------------------------------------- |
+| Format                | `make check-fmt`               | 0 at the rebased head                                                             | `/tmp/check-fmt-rebased-issue-417.out`                              |
+| Markdown and spelling | `make markdownlint`            | 0 at the rebased head                                                             | `/tmp/markdownlint-rebased-issue-417.out`                           |
+| Python lint           | `make python-lint`             | 0 at `d331fdce3`                                                                  | `/tmp/python-lint-rebased-issue-417.out`                            |
+| Typecheck             | `make typecheck`               | 0 at `d331fdce3`                                                                  | `/tmp/typecheck-rebased-issue-417.out`                              |
+| Tests                 | `make test`                    | 0 pre-rebase at `06f63a035`; the rebased rerun hit the known load-sensitive flake | `/tmp/test-final7-issue-417.out`, `/tmp/test-rebased-issue-417.out` |
+| Tool pins             | `make check-tool-pins`         | 0 (Makefile unchanged since the run)                                              | `/tmp/check-tool-pins-final-issue-417.out`                          |
+| Workflow contracts    | `make test-workflow-contracts` | 0 (Makefile unchanged since the run)                                              | `/tmp/test-workflow-contracts-final-issue-417.out`                  |
+| Markdown fixture      | `make test-markdown-format`    | 0 (Makefile unchanged since the run)                                              | `/tmp/test-markdown-format-final-issue-417.out`                     |
+| Diagrams              | `make nixie`                   | 0                                                                                 | `/tmp/nixie-final-issue-417.out`                                    |
+| Full lint             | `make lint`                    | Python leaves 0; Rust leaves unchanged from `d32cd442b`; actionlint host deadlock | `/tmp/python-lint-rebased-issue-417.out` plus the diagnosis above   |
 
-The `98980c5b7` run completed all 5227 unit tests, 1370 tests/ contracts, 231
-behaviour cases, the supporting batches, 311 Rust nextest tests, and the
-doctests. The `bfa48cb7f` rerun repeated the Python batches with the same
-results, then the host's shared sccache admission entered a `live_work` drain
-fault with automatic recovery attempts climbing and 242 queued requests from
-other projects; it was stopped at the maturin wheel build rather than waiting
-for the host-wide queue. The full `build-limits-status` output is
+The pre-rebase `06f63a035` run completed all 5227 unit tests, 1370 tests/
+contracts, 231 behaviour cases, the supporting batches, 311 Rust nextest tests,
+and the doctests. The rebased rerun repeated the first batch and hit
+`test_public_run_releases_the_fallback_pipes_a_descendant_holds`, the same
+load-sensitive race recorded in the first overlap run; the exact node passed
+alone at the rebased head (1 passed in 0.47s). The rerun was then stopped at
+the maturin wheel build because the host's shared sccache admission entered a
+`live_work` drain with automatic recovery attempts climbing and hundreds of
+queued requests from other projects. The full `build-limits-status` output is
 `/tmp/bls-final-report.out` (capacity 4, held 4, healthy; fallback recovery
-pending, attempts 4). The `bfa48cb7f` change is a test-only helper split
-covered by the focused ownership contracts, Python lint, and typecheck; hosted
-CI runs the complete `make test` on the final head.
+pending). The rebased changes are the ADR renumbering and main's inherited
+commits; the focused ownership contracts, Python lint, typecheck, and format
+gates pass. Hosted CI runs the complete `make test` on the final head.
 
 No Rust source changed in this branch, so the Rust lint leaves are the same
 workload as the green run at `d32cd442b`. The Python lint leaf is green at the
@@ -661,7 +669,7 @@ local `make lint`; the bounded diagnosis remains `actionlint -shellcheck=` exit
 0.
 
 Two overlapping runs of `make python-lint` and `make test-python` were made at
-code head `3d9425e6d`, with the logs preserved:
+pre-rebase code head `3d9425e6d` (now `bd1fe0042`), with the logs preserved:
 
 - Run 1: `lint_status=0`, `test_status=2`; 3 lint waits and 2 test waits, no
   busy refusals. One unrelated test,
@@ -675,7 +683,7 @@ code head `3d9425e6d`, with the logs preserved:
   `/tmp/overlap-test-final-issue-417.out`, and
   `/tmp/overlap-summary-final-issue-417.out`.
 
-The later `98980c5b7` typing fix and `bfa48cb7f` helper split change only the
+The later `06f63a035` typing fix and `d331fdce3` helper split change only the
 Windows job helper and a test-only helper. The POSIX overlap never calls the
 former (`os.name` is not `nt`), and the latter is covered by the focused
 ownership contracts, lint, and typecheck; the runtime path exercised by the two
@@ -988,3 +996,7 @@ Removing `$(GUARDED_UV)` from the `.venv` recipe made
   complexity split, recorded the final lint/typecheck/check-fmt results, and
   recorded the host-wide sccache admission block that stopped the rerun at the
   maturin wheel build.
+- 2026-12-07T15:45:00Z: Rebased onto `origin/main` at `c53d17031`, renumbered
+  this branch's ADR to ADR-033 because main took ADR-032, and recorded the
+  rebased gate results, the known load-sensitive flake, and the host admission
+  block.
