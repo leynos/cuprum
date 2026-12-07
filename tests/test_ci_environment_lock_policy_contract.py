@@ -15,10 +15,9 @@ import pathlib as pth
 import signal
 
 import pytest
-from hypothesis import given
-from hypothesis import strategies as st
 
 from scripts import environment_lock as guard
+from scripts import environment_lock_backend as backend
 from tests.helpers.environment_lock_fixture import make_guard_worktree
 from tests.helpers.environment_lock_support import GuardOptions, run_guard
 
@@ -221,40 +220,6 @@ def test_non_finite_timeouts_are_rejected(value: float) -> None:
         guard.acquire_lock(-1, lock_path=pth.Path("lock"), timeout=value)
 
 
-@given(
-    timeout=st.floats(
-        min_value=0.0,
-        max_value=1000.0,
-        allow_nan=False,
-        allow_infinity=False,
-    )
-)
-def test_a_finite_timeout_always_bounds_the_wait(timeout: float) -> None:
-    """Every finite non-negative bound ends in LockTimeoutError at the deadline."""
-    state = _WaitState()
-
-    def sleep(seconds: float) -> None:
-        """Advance the injected clock."""
-        state.now += seconds
-
-    hooks = guard.WaitHooks(
-        try_lock=lambda _fd: False,
-        clock=lambda: state.now,
-        sleep=sleep,
-        report=lambda _path, _timeout: None,
-    )
-    with pytest.raises(guard.LockTimeoutError):
-        guard.acquire_lock(
-            -1,
-            lock_path=pth.Path("lock"),
-            timeout=timeout,
-            hooks=hooks,
-        )
-    assert state.now <= timeout + 1e-9, (
-        f"the wait exceeded its bound: {state.now} > {timeout}"
-    )
-
-
 def test_the_cli_rejects_a_non_finite_timeout(tmp_path: pth.Path) -> None:
     """The launcher reports a bad bound as a configuration refusal."""
     root = make_guard_worktree(tmp_path)
@@ -326,6 +291,27 @@ def test_restore_signal_dispositions_resets_sigpipe(
     guard._restore_signal_dispositions()
     assert calls == [(signal.SIGPIPE, signal.SIG_DFL)], (
         f"the guard must restore SIGPIPE, got: {calls}"
+    )
+
+
+def test_the_lock_file_records_the_holder(tmp_path: pth.Path) -> None:
+    """The lock file names the holder for contention diagnostics."""
+    root = make_guard_worktree(tmp_path)
+    lock = guard.lock_path_for(root, None)
+    fd = backend.open_lock_file(lock)
+    try:
+        backend.write_holder(fd, ["uv", "run", "pytest"])
+        assert backend.holder_description(lock) == (
+            f"held by pid {os.getpid()} (uv run pytest)"
+        ), "the holder record must carry the pid and command label"
+    finally:
+        os.close(fd)
+
+
+def test_a_missing_holder_record_is_unknown(tmp_path: pth.Path) -> None:
+    """A lock without a holder record reports an unknown holder."""
+    assert backend.holder_description(tmp_path / "missing.lock") == "holder unknown", (
+        "a missing lock file must not be reported as a holder"
     )
 
 

@@ -47,6 +47,7 @@ import pathlib as pth
 import signal
 import subprocess  # ruff: ignore[suspicious-subprocess-import] - fixed argv.
 import sys
+import time
 import typing as typ
 
 if typ.TYPE_CHECKING:
@@ -65,7 +66,9 @@ from scripts.environment_lock_backend import (  # ruff: ignore[module-import-not
     LockTimeoutError,
     WaitHooks,
     acquire_lock,
+    holder_description,
     open_lock_file,
+    write_holder,
 )
 from scripts.environment_lock_policy import (  # ruff: ignore[module-import-not-at-top-of-file] - bootstrap path.
     ConfigurationError,
@@ -263,16 +266,21 @@ def _run_guarded(
 ) -> int:
     """Acquire the worktree lock and run the command beneath it."""
     with _lock_descriptor(request.lock_path) as fd:
+        started = time.monotonic()
         try:
             acquire_lock(fd, lock_path=request.lock_path, timeout=timeout)
         except LockTimeoutError:
+            elapsed = time.monotonic() - started
             print(
-                f"[cuprum env-lock] gave up waiting for {request.lock_path}; "
-                "the guarded command did not start",
+                f"[cuprum env-lock] gave up after {elapsed:.1f}s "
+                f"(bound {timeout:g}s) waiting for {request.lock_path}; "
+                f"{holder_description(request.lock_path)}; the guarded command "
+                "did not start",
                 file=sys.stderr,
                 flush=True,
             )
             return LOCK_TIMEOUT_EXIT
+        write_holder(fd, command)
         child_environment = dict(environ)
         child_environment[MARKER_ENV] = os.path.normcase(str(request.lock_path))
         os.set_inheritable(

@@ -45,6 +45,7 @@ _PREFIX_VARIABLES = frozenset({
     "$(DF12_PYLINT_ENV)",
     "$(DEVELOP_DEV_FAST_ENV)",
     "$(LOCAL_TOOL_ENV)",
+    "$(MODERN_STABLE_CARGO_ENV)",
     "$(PYLINT_ENV)",
     "$(RUFF_ENV)",
     "$(UV_ENV)",
@@ -218,6 +219,8 @@ def test_a_uv_argument_to_another_command_is_not_a_launch() -> None:
     [
         "env UV_PYTHON=3.13 $(UV) sync",
         "env -u RUSTC $(UV) sync",
+        "env -- UV_PYTHON=3.13 $(UV) sync",
+        "$(MODERN_STABLE_CARGO_ENV) $(UV) sync",
     ],
 )
 def test_an_env_wrapped_uv_command_is_reported(recipe: str) -> None:
@@ -239,6 +242,23 @@ def test_an_unknown_env_option_is_refused() -> None:
     }
     with pytest.raises(ValueError, match=r"unsupported env option"):
         _bare_uv_commands(document)
+
+
+def test_a_modern_stable_command_variable_is_reported() -> None:
+    """A command variable behind the modern-stable prefix still runs uv."""
+    document = {
+        "variables": [
+            {
+                "name": "CHECK",
+                "raw_value": "$(MODERN_STABLE_CARGO_ENV) $(UV) sync",
+                "operator": "=",
+            }
+        ],
+        "rules": [{"targets": ["probe"], "recipes": [{"text": "$(CHECK)"}]}],
+    }
+    assert _bare_uv_variables(document) == [
+        "CHECK = $(MODERN_STABLE_CARGO_ENV) $(UV) sync"
+    ], "the scanner must look past the modern-stable prefix"
 
 
 def test_a_guard_argument_is_not_a_launcher_position() -> None:

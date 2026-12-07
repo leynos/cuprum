@@ -98,19 +98,33 @@ and accepts an explicit lock file only for tests and diagnosis. On POSIX it
 acquires the lock and then `exec`s the command, marking the descriptor
 inheritable so the lock lives until the command and every descendant that
 inherited it have stopped. On Windows it holds the lock in the parent while the
-foreground command runs; an interruption ends the command tree before the
-descriptor closes. Standard input, output, error, and exit status are the
-command's own.
+foreground command runs; an interruption terminates the job object and waits up
+to 30 seconds for it to empty, falling back to tree or direct termination and
+reporting an unconfirmed cleanup if the bound expires. If the job object cannot
+be created or the process cannot be assigned to it, the same fallback runs: a
+`taskkill /T` tree termination, then termination of the direct child if
+`taskkill` is unavailable or fails. A host where both the job object and
+`taskkill` are unavailable can therefore leave a descendant running after the
+lock is released; that case is reported, and it is outside the interruption
+guarantee. Standard input, output, error, and exit status are the command's own.
 
 ### Bounded wait and diagnostics
 
-The default wait is 3,600 seconds. Contention prints one diagnostic naming the
-lock and keeps waiting; an exhausted bound exits with status 75 before the
-guarded command starts. The deadline is rechecked after each sleep, so a
-descheduled contender that resumes late does not start the command. `--try`
-performs one attempt and exits 75 rather than waiting. A configuration refusal
-exits with status 78. A guard that would redirect uv to another project
-environment fails closed rather than locking the wrong path.
+The default wait is 3,600 seconds. The holder records its process identifier
+and a bounded command label in the lock file after acquisition, so a
+contender's diagnostic can name the holder. Contention prints one diagnostic
+naming the lock, the holder, and the bound, and keeps waiting; an exhausted
+bound reports the elapsed wait and exits with status 75 before the guarded
+command starts. The deadline is rechecked after each sleep, so a descheduled
+contender that resumes late does not start the command. `--try` performs one
+attempt and exits 75 rather than waiting. A configuration refusal exits with
+status 78. A guard that would redirect uv to another project environment fails
+closed rather than locking the wrong path.
+
+Metrics and tracing are out of scope for this launcher: it loads before the
+protected environment and must not install a global metrics recorder or tracing
+subscriber. Its observation channel is plain stderr plus the lock-file holder
+record.
 
 ### Reentrancy
 

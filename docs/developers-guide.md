@@ -6538,8 +6538,13 @@ The ownership model is:
   retained state between commands therefore needs an exclusive checkout. On
   POSIX the launcher execs and the inherited descriptor covers the command's
   process tree; on Windows the parent holds the descriptor while the foreground
-  command runs and ends the command tree on interruption. A descendant that
-  detaches itself before the interrupt is outside the guarantee.
+  command runs. An interruption terminates the job object and waits up to 30
+  seconds for it to empty; if the bound expires, or the job object cannot be
+  created or assigned, the launcher falls back to `taskkill /T` and then to
+  terminating the direct child, reporting that cleanup was not confirmed. A
+  descendant that detaches itself before the interrupt, or survives a host
+  where both the job object and `taskkill` are unavailable, is outside the
+  guarantee.
 - **Independent worktrees.** The lock path is derived from the worktree root,
   so two checkouts do not block each other.
 - **Reentrancy.** The launcher exports `CUPRUM_ENVIRONMENT_LOCK_HELD` with the
@@ -6615,6 +6620,19 @@ Wheel verification in `build-wheels.yml` uses a `mktemp` directory with a
 cleanup trap instead of creating `.venv` or `.venv-newest` in the checkout.
 `uv tool install`, `uv build`, and `uv run --script` routes that use an
 environment of their own remain independent.
+
+#### Property and state-machine evidence
+
+`tests/test_ci_environment_lock_property_contract.py` generates uv argv and
+environment forms against the redirection policy, and
+`tests/test_ci_environment_lock_state_machine_contract.py` runs a Hypothesis
+state machine over real advisory locks held on separate descriptors. Both use
+Hypothesis's default profile and seed policy; no custom profile or example
+database is committed. A failure prints a `Falsifying example` and, when the
+database is enabled, a `@reproduce_failure` blob; replay it by rerunning the
+test, or pass `--hypothesis-seed=<seed>` (or set `HYPOTHESIS_PROFILE`) to
+reproduce the reported run. The fixed tables in the policy and behaviour
+modules remain the readable regression cases.
 
 #### Remaining limitations
 

@@ -51,11 +51,14 @@ After this change:
    writer is released. The reverse roles prove that a writer cannot enter while
    a consumer or its child is active.
 
-The observable success condition is an overlapping `make lint` and
+The observable success condition is an overlapping `make python-lint` and
 `make test-python` run on CPython 3.13 in one checkout that both finish with
 their own exit status recorded, while the launcher reports no concurrent
-environment entry and the maturin and generated-worker probes succeed. A
-reviewer can reproduce it from the commands recorded under `Verification plan`.
+environment entry and the maturin and generated-worker probes succeed. The
+environment-relevant lint leaf is `make python-lint`; the Rust lint leaves do
+not touch `.venv`, and the full `make lint` aggregate is blocked locally by the
+host actionlint deadlock described in the decision log. A reviewer can
+reproduce the overlap from the commands recorded under `Verification plan`.
 
 ## Context and orientation
 
@@ -341,8 +344,9 @@ the worktree `.venv`. "Unguarded helper" is a documented limitation.
   `d32cd442b` reruns every leaf and the full suite after both local CodeRabbit
   reviews, the hosted formal review's 16 findings, the Windows supervision
   tests, and the CodeScene refactor.
-- [ ] Push, open the draft PR, clear CodeRabbit findings, and merge at
-  equilibrium.
+- [x] (2026-12-07T17:00:00Z) Pushed the branch, opened PR #780, and cleared
+  the hosted and local CodeRabbit findings through the rebased head.
+- [ ] Merge PR #780 at equilibrium.
 
 ## Surprises & discoveries
 
@@ -501,21 +505,21 @@ is wrong.
 
 ### Methods and artefacts
 
-| Obligation                     | Method                                                                | Artefact and command                                                         | Non-vacuity evidence                                                                                                                                                                                |
-| ------------------------------ | --------------------------------------------------------------------- | ---------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| INV-1, INV-2, INV-3            | Real cross-process test with FIFO handshakes                          | `tests/test_ci_environment_lock_behaviour.py`, run by `uv run pytest -q ...` | A holder writes an event after acquisition; the contender's waiting diagnostic is read; the contender's consumer event is absent until release; two worktrees both produce events concurrently      |
-| INV-1 reverse roles            | Real Make invocation in a disposable checkout with a blocking fake uv | The same module, `make build` and `make clean` in `tmp_path`                 | The writer's consumer event exists, the contender has reached acquisition, and `.venv` is unchanged until release                                                                                   |
-| INV-2                          | Nested guarded process and nested Make                                | The same module                                                              | The nested command completes before the outer deadline; removing the marker path makes it block and time out                                                                                        |
-| INV-3                          | Two disposable worktrees with separate locks                          | The same module                                                              | Both consumers start without a waiting diagnostic                                                                                                                                                   |
-| INV-4                          | Parsed Makefile and workflow contracts                                | `tests/test_ci_environment_ownership_contract.py`                            | A deliberately introduced bare `uv` in a copied Makefile fails the scanner                                                                                                                          |
-| INV-5                          | Unit tests with injected environments and argv                        | The behaviour module                                                         | A foreign `UV_PROJECT_ENVIRONMENT`, `UV_PROJECT`, `UV_WORKING_DIR`, `--project`, `--directory`, and active foreign `VIRTUAL_ENV` are each rejected; the protected path and `UV_PYTHON` are accepted |
-| INV-6                          | Real subprocess exit and stream checks                                | The behaviour module                                                         | A guarded command exits 7 with its marker file written and its output intact                                                                                                                        |
-| INV-7                          | Injected clock and lock attempter plus a real short timeout           | The behaviour module                                                         | The contender exits 75, writes no consumer marker, and the diagnostic names the lock path                                                                                                           |
-| Bootstrap safety               | AST import scan                                                       | Ownership contract module                                                    | The guard's import roots are a stdlib subset and contain no project package                                                                                                                         |
-| Lock lifetime through children | Real POSIX process tree                                               | The behaviour module                                                         | A child holding the inherited descriptor keeps the lock busy after its parent's foreground command exits                                                                                            |
-| Linux and Windows paths        | Real POSIX lock; injected Windows module                              | The behaviour module                                                         | The POSIX path is exercised for real; the Windows path's retry and timeout algorithm is exercised with a fake `msvcrt` module; a real Windows-only test is skipped elsewhere with a named reason    |
-| Overlapping gates              | Real disposable or candidate checkout                                 | Commands in this plan                                                        | Both exit statuses captured; launcher contention diagnostics and maturin/worker probes recorded                                                                                                     |
-| Gate routing regression        | Remove one guard and rerun the contract                               | The ownership contract                                                       | The contract fails for the removed guard, then passes when restored                                                                                                                                 |
+| Obligation                     | Method                                                                | Artefact and command                                                                            | Non-vacuity evidence                                                                                                                                                                                |
+| ------------------------------ | --------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| INV-1, INV-2, INV-3            | Real cross-process test with FIFO handshakes                          | `tests/test_ci_environment_lock_behaviour.py`, run by `uv run pytest -q ...`                    | A holder writes an event after acquisition; the contender's waiting diagnostic is read; the contender's consumer event is absent until release; two worktrees both produce events concurrently      |
+| INV-1 reverse roles            | Real Make invocation in a disposable checkout with a blocking fake uv | `tests/test_ci_environment_lock_make_behaviour.py`, `make build` and `make clean` in `tmp_path` | The writer's consumer event exists, the contender has reached acquisition, and `.venv` is unchanged until release                                                                                   |
+| INV-2                          | Nested guarded process and nested Make                                | `tests/test_ci_environment_lock_behaviour.py`                                                   | The nested command completes before the outer deadline; removing the marker path makes it block and time out                                                                                        |
+| INV-3                          | Two disposable worktrees with separate locks                          | The same module                                                                                 | Both consumers start without a waiting diagnostic                                                                                                                                                   |
+| INV-4                          | Parsed Makefile and workflow contracts                                | `tests/test_ci_environment_ownership_contract.py`                                               | A deliberately introduced bare `uv` in a copied Makefile fails the scanner                                                                                                                          |
+| INV-5                          | Unit tests with injected environments and argv                        | The behaviour module                                                                            | A foreign `UV_PROJECT_ENVIRONMENT`, `UV_PROJECT`, `UV_WORKING_DIR`, `--project`, `--directory`, and active foreign `VIRTUAL_ENV` are each rejected; the protected path and `UV_PYTHON` are accepted |
+| INV-6                          | Real subprocess exit and stream checks                                | The behaviour module                                                                            | A guarded command exits 7 with its marker file written and its output intact                                                                                                                        |
+| INV-7                          | Injected clock and lock attempter plus a real short timeout           | The behaviour module                                                                            | The contender exits 75, writes no consumer marker, and the diagnostic names the lock path                                                                                                           |
+| Bootstrap safety               | AST import scan                                                       | Ownership contract module                                                                       | The guard's import roots are a stdlib subset and contain no project package                                                                                                                         |
+| Lock lifetime through children | Real POSIX process tree                                               | The behaviour module                                                                            | A child holding the inherited descriptor keeps the lock busy after its parent's foreground command exits                                                                                            |
+| Linux and Windows paths        | Real POSIX lock; injected Windows module                              | The behaviour module                                                                            | The POSIX path is exercised for real; the Windows path's retry and timeout algorithm is exercised with a fake `msvcrt` module; a real Windows-only test is skipped elsewhere with a named reason    |
+| Overlapping gates              | Real disposable or candidate checkout                                 | Commands in this plan                                                                           | Both exit statuses captured; launcher contention diagnostics and maturin/worker probes recorded                                                                                                     |
+| Gate routing regression        | Remove one guard and rerun the contract                               | The ownership contract                                                                          | The contract fails for the removed guard, then passes when restored                                                                                                                                 |
 
 ### Axioms
 
@@ -553,7 +557,8 @@ The exact commands and captured outcomes are recorded in `Progress` and
 UV_PYTHON=3.13 python3 scripts/environment_lock.py --worktree "$PWD" -- \
   uv run pytest -q tests/test_ci_environment_ownership_contract.py \
   tests/test_ci_environment_bootstrap_contract.py \
-  tests/test_ci_environment_lock_behaviour.py
+  tests/test_ci_environment_lock_behaviour.py \
+  tests/test_ci_environment_lock_make_behaviour.py
 make check-fmt
 make python-lint
 make test
@@ -1000,3 +1005,7 @@ Removing `$(GUARDED_UV)` from the `.venv` recipe made
   this branch's ADR to ADR-033 because main took ADR-032, and recorded the
   rebased gate results, the known load-sensitive flake, and the host admission
   block.
+- 2026-12-07T17:00:00Z: Aligned the success condition with the overlap command
+  actually run, cited the Make contention module in INV-1 reverse roles and the
+  focused test command, and split the Progress item so the remaining merge is
+  separate from the completed review remediation.

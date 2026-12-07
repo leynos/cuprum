@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import os
 import pathlib as pth
+import re
 import shlex
 import sys
 
@@ -66,6 +67,9 @@ def test_a_contender_waits_and_does_not_start_its_consumer(
             assert busy.returncode == guard.LOCK_TIMEOUT_EXIT, (
                 f"a held lock must refuse a non-blocking contender: {busy.stderr}"
             )
+            assert "held by pid" in busy.stderr, (
+                f"the refusal must name the holder: {busy.stderr}"
+            )
 
             contender = spawn_guard(
                 root,
@@ -88,6 +92,48 @@ def test_a_contender_waits_and_does_not_start_its_consumer(
                 status, _out, err = wait_process(contender, kill_group=True)
                 assert status == 0, f"the contender must complete after release: {err}"
             assert marker.exists(), "the contender's command must run after release"
+
+
+@posix_only
+def test_an_exhausted_wait_reports_bound_elapsed_and_holder(
+    tmp_path: pth.Path,
+) -> None:
+    """A timed-out contender names the bound, elapsed wait, and holder."""
+    root = make_guard_worktree(tmp_path)
+    with (
+        Fifo(tmp_path / "timeout-event.fifo") as event,
+        Fifo(tmp_path / "timeout-release.fifo") as release,
+    ):
+        holder = spawn_guard(
+            root,
+            [
+                "sh",
+                "-c",
+                (
+                    f"printf ready > {shlex.quote(str(event.path))}; "
+                    f"read held < {shlex.quote(str(release.path))}"
+                ),
+            ],
+            options=GuardOptions(start_new_session=True),
+        )
+        with owned_process(holder, kill_group=True):
+            event.read_until("ready")
+            expired = run_guard(root, ["true"], options=GuardOptions(timeout=0.2))
+            assert expired.returncode == guard.LOCK_TIMEOUT_EXIT, (
+                f"an exhausted bound must exit 75: {expired.stderr}"
+            )
+            assert re.fullmatch(
+                r"\[cuprum env-lock\] waiting up to 0\.2s for "
+                r".*cuprum-environment\.lock; held by pid \d+ \(.*\); "
+                r"another gate owns this worktree's project environment\n"
+                r"\[cuprum env-lock\] gave up after \d+\.\d+s \(bound 0\.2s\) "
+                r"waiting for .*cuprum-environment\.lock; held by pid \d+ "
+                r"\(.*\); the guarded command did not start\n",
+                expired.stderr,
+            ), f"the timeout diagnostic is unexpected: {expired.stderr}"
+            release.write("x")
+            status, _out, err = wait_process(holder, kill_group=True)
+            assert status == 0, f"the holder must complete normally: {err}"
 
 
 @posix_only

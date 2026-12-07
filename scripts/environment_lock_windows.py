@@ -15,6 +15,7 @@ the launcher takes the Windows supervision path.
 from __future__ import annotations
 
 import ctypes
+import sys
 import typing as typ
 
 
@@ -24,8 +25,11 @@ class _ProcessIdentity(typ.Protocol):
     pid: int
 
 
-#: Passed to ``WaitForSingleObject`` to wait until the job has no processes.
-_INFINITE = 0xFFFFFFFF
+#: Upper bound for the job to empty after termination, in milliseconds.
+_TERMINATION_TIMEOUT_MS = 30_000
+
+#: ``WaitForSingleObject`` result for a timed-out wait.
+_WAIT_TIMEOUT = 0x102
 
 #: The exit code recorded for the terminated job.
 _INTERRUPTED = 130
@@ -116,18 +120,27 @@ class WindowsJob:
         return cls(api, typ.cast("int", handle))
 
     def terminate(self) -> bool:
-        """Terminate every job process and wait for the job to empty.
+        """Terminate every job process and wait boundedly for it to empty.
 
         Returns
         -------
         bool
-            Whether the job API reported that the tree was terminated. A
-            caller that receives ``False`` must use its fallback cleanup.
+            Whether the job API reported that the tree was terminated and the
+            job emptied within the bound. A caller that receives ``False`` must
+            use its fallback cleanup; the timeout is also reported on stderr.
         """
         api = typ.cast("typ.Any", self._kernel32)
         if not api.TerminateJobObject(self._handle, _INTERRUPTED):
             return False
-        api.WaitForSingleObject(self._handle, _INFINITE)
+        result = api.WaitForSingleObject(self._handle, _TERMINATION_TIMEOUT_MS)
+        if result == _WAIT_TIMEOUT:
+            print(
+                "[cuprum env-lock] warning: the interrupted job did not empty "
+                f"within {_TERMINATION_TIMEOUT_MS // 1000}s",
+                file=sys.stderr,
+                flush=True,
+            )
+            return False
         return True
 
     def close(self) -> None:

@@ -25,7 +25,9 @@ __all__ = (
     "LockTimeoutError",
     "WaitHooks",
     "acquire_lock",
+    "holder_description",
     "open_lock_file",
+    "write_holder",
 )
 
 #: Interval between lock attempts, in seconds.
@@ -34,16 +36,68 @@ _POLL_SECONDS = 0.1
 #: Windows errors that mean the lock is held, rather than a real I/O failure.
 _LOCK_CONTENTION_ERRNOS = frozenset({errno.EACCES, errno.EDEADLK, errno.EAGAIN})
 
+#: Upper bound for the holder record read from the lock file.
+_HOLDER_LIMIT = 4096
+
+#: Longest command label written to the lock file.
+_HOLDER_LABEL_LIMIT = 200
+
 
 class LockTimeoutError(RuntimeError):
     """The worktree environment lock was not acquired within the bound."""
+
+
+def _holder_label(command: cabc.Sequence[str]) -> str:
+    """Return a bounded, single-line label for the guarded command."""
+    label = " ".join(command).replace("\n", " ").strip()
+    return label[:_HOLDER_LABEL_LIMIT]
+
+
+def write_holder(fd: int, command: cabc.Sequence[str]) -> None:
+    """Record the holder's process identifier and command label.
+
+    The lock file is diagnostic metadata; the advisory lock itself remains the
+    exclusion mechanism. A failed write warns rather than failing the command.
+    """
+    record = f"{os.getpid()} {_holder_label(command)}\n".encode()
+    try:
+        os.ftruncate(fd, 0)
+        os.lseek(fd, 0, os.SEEK_SET)
+        os.write(fd, record)
+    except OSError as error:
+        print(
+            f"[cuprum env-lock] warning: could not record the lock holder: {error}",
+            file=sys.stderr,
+            flush=True,
+        )
+
+
+def holder_description(lock_path: pth.Path) -> str:
+    """Return a bounded description of the lock file's recorded holder."""
+    try:
+        fd = os.open(lock_path, os.O_RDONLY)
+    except OSError:
+        return "holder unknown"
+    try:
+        data = os.read(fd, _HOLDER_LIMIT)
+    except OSError:
+        return "holder unknown"
+    finally:
+        os.close(fd)
+    line = data.decode("utf-8", "replace").strip()
+    pid, _, label = line.partition(" ")
+    if not pid.isdigit():
+        return "holder unknown"
+    suffix = f" ({label})" if label else ""
+    return f"held by pid {pid}{suffix}"
 
 
 def _report_wait(lock_path: pth.Path, timeout: float) -> None:
     """Report one contention diagnostic, naming the waited-for lock."""
     print(
         f"[cuprum env-lock] waiting up to {timeout:g}s for {lock_path}; "
-        "another gate owns this worktree's project environment",
+        f"{holder_description(lock_path)}; another gate owns this worktree's "
+        "project environment",
         file=sys.stderr,
         flush=True,
     )
@@ -52,7 +106,7 @@ def _report_wait(lock_path: pth.Path, timeout: float) -> None:
 def _report_busy(lock_path: pth.Path) -> None:
     """Report a non-blocking acquisition that found the lock held."""
     print(
-        f"[cuprum env-lock] busy: {lock_path} is owned by another gate",
+        f"[cuprum env-lock] busy: {lock_path} is {holder_description(lock_path)}",
         file=sys.stderr,
         flush=True,
     )

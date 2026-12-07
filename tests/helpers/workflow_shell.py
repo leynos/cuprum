@@ -201,8 +201,28 @@ def _is_env_word(word: str) -> bool:
     return word.rsplit("/", 1)[-1] == "env"
 
 
+def _skip_env_assignments(words: cabc.Sequence[str], index: int) -> int:
+    """Return the index after any environment assignments."""
+    while index < len(words) and _is_environment_assignment(words[index]):
+        index += 1
+    return index
+
+
+def _env_option_end(words: cabc.Sequence[str], index: int) -> int | None:
+    """Return the index after a recognized env option, or ``None``."""
+    word = words[index]
+    if _is_environment_assignment(word) or word in _ENV_BOOLEAN_OPTIONS:
+        return index + 1
+    if word in _ENV_VALUE_OPTIONS:
+        return index + 2
+    return None
+
+
 def _skip_env_options(words: cabc.Sequence[str], index: int) -> int:
     """Return the index after one ``env`` wrapper's options and assignments.
+
+    ``--`` ends option parsing, but GNU ``env`` still treats assignments after
+    it as environment assignments, so they are skipped before the program.
 
     Returns
     -------
@@ -219,12 +239,10 @@ def _skip_env_options(words: cabc.Sequence[str], index: int) -> int:
     while index < len(words):
         word = words[index]
         if word == "--":
-            return index + 1
-        if _is_environment_assignment(word) or word in _ENV_BOOLEAN_OPTIONS:
-            index += 1
-            continue
-        if word in _ENV_VALUE_OPTIONS:
-            index += 2
+            return _skip_env_assignments(words, index + 1)
+        next_index = _env_option_end(words, index)
+        if next_index is not None:
+            index = next_index
             continue
         if word.startswith("-"):
             message = f"unsupported env option: {word}"

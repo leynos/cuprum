@@ -13,8 +13,10 @@ import typing as typ
 
 import pytest
 import yaml
+from hypothesis import given
+from hypothesis import strategies as st
 
-from tests.helpers.workflow_shell import script_commands
+from tests.helpers.workflow_shell import env_program_index, script_commands
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
@@ -100,6 +102,7 @@ def test_a_project_uv_command_behind_global_options_is_reported() -> None:
         "env UV_PYTHON=3.13 uv sync",
         "env -u VIRTUAL_ENV uv sync",
         "env -i -- uv sync",
+        "env -- UV_PYTHON=3.13 uv sync",
     ],
 )
 def test_an_env_wrapped_project_uv_command_is_reported(script: str) -> None:
@@ -114,6 +117,91 @@ def test_an_unknown_env_option_is_refused(option: str) -> None:
     """An env option the helper cannot parse must not hide the program."""
     with pytest.raises(ValueError, match=r"unsupported env option"):
         list(_unguarded_project_uv_commands(f"env {option} 'uv sync'"))
+
+
+_ASSIGNMENT = st.from_regex(r"[A-Z_][A-Z0-9_]*=[a-z0-9]*", fullmatch=True)
+
+
+@given(
+    assignments=st.lists(_ASSIGNMENT, max_size=3),
+    boundary=st.booleans(),
+)
+def test_env_program_index_finds_the_program_after_assignments(
+    assignments: list[str],
+    boundary: bool,
+) -> None:
+    """Assignments before or after ``--`` cannot become the program."""
+    prefix = [*assignments, *(["--"] if boundary else [])]
+    words = ["env", *prefix, "uv", "sync"]
+    index = env_program_index(words, 0)
+    assert words[index] == "uv", f"the parser stopped at {words[index]!r}"
+    assert index == len(words) - 2, f"the program index is wrong: {index}"
+
+
+@given(option=st.sampled_from(["-Q", "-S", "--unknown"]))
+def test_unsupported_env_options_are_refused(option: str) -> None:
+    """An unknown env option raises rather than becoming the program."""
+    with pytest.raises(ValueError, match=r"unsupported env option"):
+        env_program_index(["env", option, "uv", "sync"], 0)
+
+
+@given(value=st.sampled_from(["VAR", "PATH", "elsewhere"]))
+def test_env_value_options_consume_their_value(value: str) -> None:
+    """A value-taking env option skips its operand."""
+    words = ["env", "-u", value, "uv", "sync"]
+    assert env_program_index(words, 0) == 3, "the option value must be skipped"
+
+
+_ENV_FORM = st.one_of(
+    st.sampled_from([
+        ("-0",),
+        ("--debug",),
+        ("--ignore-environment",),
+        ("--null",),
+        ("-i",),
+        ("-v",),
+    ]),
+    st.tuples(
+        st.sampled_from(["-u", "--unset"]),
+        st.sampled_from(["VIRTUAL_ENV", "UV_PYTHON"]),
+    ),
+    st.tuples(
+        st.sampled_from(["-C", "--chdir"]),
+        st.sampled_from(["worktree", "sub"]),
+    ),
+    st.tuples(_ASSIGNMENT),
+)
+
+
+@given(
+    forms=st.lists(_ENV_FORM, max_size=4),
+    boundary=st.booleans(),
+    trailing=st.lists(_ASSIGNMENT, max_size=2),
+    nested=st.booleans(),
+)
+def test_generated_env_wrapper_forms_name_the_first_program(
+    forms: list[tuple[str, ...]],
+    boundary: bool,
+    trailing: list[str],
+    nested: bool,
+) -> None:
+    """Every generated wrapper form resolves to the first non-option program."""
+    options = [word for form in forms for word in form]
+    words = [
+        "env",
+        *(["env"] if nested else []),
+        *options,
+        *(["--"] if boundary else []),
+        *trailing,
+        "uv",
+        "sync",
+    ]
+    index = env_program_index(words, 0)
+    assert words[index] == "uv", f"the wrapper stopped at {words[index]!r}: {words}"
+    assert index == len(words) - 2, f"the program index is wrong: {index} in {words}"
+    assert list(script_commands(" ".join(words))) == [("uv", ("sync",))], (
+        f"the script scanner misread the wrapper: {words}"
+    )
 
 
 def test_a_guarded_project_uv_command_is_accepted() -> None:
