@@ -21,6 +21,7 @@ import typing as typ
 
 from cuprum._rusage import ChildResourceUsage
 from cuprum._supervisor_protocol import (
+    _Failure,
     _Final,
     _ProtocolError,
     decode_record,
@@ -140,6 +141,16 @@ class _SupervisedProcess(asyncio.subprocess.Process):
             record = decode_record(message)
         except _ProtocolError:
             return None
+        if isinstance(record, _Failure):
+            _LOGGER.warning(
+                "cuprum.supervised_supervisor_failed pid=%s stage=%s errno=%r "
+                "message=%s; the supervisor ended without a final record",
+                self.pid,
+                record.stage,
+                record.errno,
+                record.message,
+            )
+            return None
         return record if isinstance(record, _Final) else None
 
     @typ.override
@@ -159,10 +170,11 @@ class _SupervisedProcess(asyncio.subprocess.Process):
             finally:
                 self._control.setblocking(_NON_BLOCKING)
         except OSError:
-            if force:
-                self._delegate.kill()
-            else:
-                self._delegate.terminate()
+            with contextlib.suppress(OSError):
+                if force:
+                    self._delegate.kill()
+                else:
+                    self._delegate.terminate()
 
     @typ.override
     def terminate(self) -> None:

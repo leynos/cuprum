@@ -242,7 +242,10 @@ async def spawn_supervised_process(
     # its spawn site, can name this module's return type without a cycle.
     from cuprum._supervisor_process import _SupervisedProcess
 
-    descriptor_fd = os.memfd_create("cuprum-supervise")
+    descriptor_fd = os.memfd_create(
+        "cuprum-supervise",
+        flags=os.MFD_CLOEXEC,
+    )
     parent_sock, child_sock = socket.socketpair(
         socket.AF_UNIX,
         socket.SOCK_STREAM,

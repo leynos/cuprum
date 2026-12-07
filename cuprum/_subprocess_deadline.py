@@ -52,7 +52,7 @@ import typing as typ
 from cuprum._process_exit import _await_process_exit
 from cuprum._process_lifecycle import _terminate_all_shielded
 from cuprum._subprocess_timeout import _require_timeout
-from cuprum._teardown_policy import _TeardownPolicy
+from cuprum._teardown_policy import _OwnershipFacts, teardown_policy_for
 from cuprum._timeout_reporting import _report_timeout_expiry
 
 if typ.TYPE_CHECKING:
@@ -72,8 +72,7 @@ async def _wait_for_exit_code(
     process: asyncio.subprocess.Process,
     ctx: ExecutionContext,
     *,
-    owns_group: bool,
-    supervised: bool = False,
+    ownership: _OwnershipFacts,
     observation: _StageObservation | None = None,
 ) -> tuple[int, float]:
     """Wait for a subprocess exit code, terminating it on expiry or cancel.
@@ -126,11 +125,7 @@ async def _wait_for_exit_code(
         # unwinding from.
         await _terminate_all_shielded(
             (process,),
-            _TeardownPolicy(
-                ctx.cancel_grace,
-                owns_group=owns_group,
-                supervised=supervised,
-            ),
+            teardown_policy_for(ctx, ownership=ownership),
             observations=(observation,) if observation is not None else (),
         )
         raise
@@ -226,14 +221,17 @@ async def _wait_for_exit_code_within_timeout(
         :func:`_budget_for_exit_wait` finds it already spent; the process is
         terminated first.
     """
+    ownership = _OwnershipFacts(
+        owns_group=execution.owns_process_group,
+        supervised=execution.supervises_descendants,
+    )
     remaining = await _budget_for_exit_wait(process, execution)
     try:
         async with asyncio.timeout(remaining):
             return await _wait_for_exit_code(
                 process,
                 execution.ctx,
-                owns_group=execution.owns_process_group,
-                supervised=execution.supervises_descendants,
+                ownership=ownership,
                 observation=execution.observation,
             )
     except TimeoutError as exc:

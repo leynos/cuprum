@@ -183,43 +183,23 @@ def _optional_int(message: cabc.Mapping[str, object], key: str) -> int | None:
     return value
 
 
-def _int_tuple(message: cabc.Mapping[str, object], key: str) -> tuple[int, ...]:
-    """Return an integer-list field as a tuple.
+def _typed_list[T](value: object, key: str, kind: type[T]) -> tuple[T, ...]:
+    """Return a field that must be a list of *kind*.
 
     Returns
     -------
-    tuple[int, ...]
-        The field's values.
-
-    Raises
-    ------
-    _ProtocolError
-        If the field is not a list of integers.
-    """
-    value = message.get(key, [])
-    if not isinstance(value, list) or not all(isinstance(item, int) for item in value):
-        msg = f"control field {key!r} must be a list of integers"
-        raise _ProtocolError(msg)
-    return tuple(typ.cast("list[int]", value))
-
-
-def _string_tuple(value: object, key: str) -> tuple[str, ...]:
-    """Return a required list of strings as a tuple.
-
-    Returns
-    -------
-    tuple[str, ...]
+    tuple[T, ...]
         The list's values.
 
     Raises
     ------
     _ProtocolError
-        If the value is not a list of strings.
+        If the value is not a list of the expected kind.
     """
-    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
-        msg = f"control field {key!r} must be a list of strings"
+    if not isinstance(value, list) or not all(isinstance(item, kind) for item in value):
+        msg = f"control field {key!r} must be a list of {kind.__name__} values"
         raise _ProtocolError(msg)
-    return tuple(typ.cast("list[str]", value))
+    return tuple(typ.cast("list[T]", value))
 
 
 def _env_tuple(value: object) -> tuple[tuple[str, str], ...] | None:
@@ -315,9 +295,17 @@ def decode_record(
                 status=status,
                 exit_code=_optional_int(message, "exit_code"),
                 usage=_usage(message.get("usage")),
-                survivors=_int_tuple(message, "survivors"),
-                signals_failed=_int_tuple(message, "signals_failed"),
-                reap_failures=_int_tuple(message, "reap_failures"),
+                survivors=_typed_list(message.get("survivors", []), "survivors", int),
+                signals_failed=_typed_list(
+                    message.get("signals_failed", []),
+                    "signals_failed",
+                    int,
+                ),
+                reap_failures=_typed_list(
+                    message.get("reap_failures", []),
+                    "reap_failures",
+                    int,
+                ),
                 budget_expired=bool(message.get("budget_expired", False)),
                 elapsed_s=float(typ.cast("float", message.get("elapsed_s", 0.0))),
             )
@@ -343,7 +331,7 @@ def decode_spawn_request(payload: bytes) -> _SpawnRequest:
     if message.get("version") != _PROTOCOL_VERSION:
         msg = "spawn request protocol version mismatch"
         raise _ProtocolError(msg)
-    argv = _string_tuple(message.get("argv"), "argv")
+    argv = _typed_list(message.get("argv"), "argv", str)
     if not argv:
         msg = "spawn request must name a non-empty argv"
         raise _ProtocolError(msg)

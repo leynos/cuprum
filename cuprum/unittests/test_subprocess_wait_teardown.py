@@ -21,6 +21,7 @@ from cuprum._subprocess_wait import (
     _wait_for_exit_code,
     _wait_for_exit_code_within_timeout,
 )
+from cuprum._teardown_policy import _OwnershipFacts
 from cuprum.sh import ExecutionContext
 from cuprum.unittests._timeout_test_helpers import (
     _ClockObservation,
@@ -54,7 +55,7 @@ def test_wait_for_exit_code_terminates_process_on_timeout() -> None:
                 await _wait_for_exit_code(
                     typ.cast("asyncio.subprocess.Process", process),
                     ctx,
-                    owns_group=False,
+                    ownership=_OwnershipFacts(owns_group=False),
                 )
 
         assert process.returncode == -15, (
@@ -83,7 +84,7 @@ def test_wait_for_exit_code_terminates_process_on_cancellation() -> None:
             _wait_for_exit_code(
                 typ.cast("asyncio.subprocess.Process", process),
                 ctx,
-                owns_group=False,
+                ownership=_OwnershipFacts(owns_group=False),
             )
         )
         # Wait until the task has actually entered process.wait() before
@@ -207,7 +208,7 @@ def test_cancellation_during_grace_still_escalates_to_kill() -> None:
                     await _wait_for_exit_code(
                         typ.cast("asyncio.subprocess.Process", process),
                         ctx,
-                        owns_group=False,
+                        ownership=_OwnershipFacts(owns_group=False),
                     )
 
         task = asyncio.create_task(waiter())

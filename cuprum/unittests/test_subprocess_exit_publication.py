@@ -8,6 +8,7 @@ import typing as typ
 import pytest
 
 from cuprum._subprocess_wait import _wait_for_exit_code
+from cuprum._teardown_policy import _OwnershipFacts
 from cuprum.sh import ExecutionContext
 
 if typ.TYPE_CHECKING:
@@ -38,7 +39,11 @@ def test_wait_for_exit_code_accepts_published_returncode() -> None:
         process = typ.cast("asyncio.subprocess.Process", _PublishedExitProcess())
 
         exit_code, _ = await asyncio.wait_for(
-            _wait_for_exit_code(process, ExecutionContext(), owns_group=False),
+            _wait_for_exit_code(
+                process,
+                ExecutionContext(),
+                ownership=_OwnershipFacts(owns_group=False),
+            ),
             timeout=0.5,
         )
 
@@ -48,7 +53,7 @@ def test_wait_for_exit_code_accepts_published_returncode() -> None:
 
 
 def test_wait_for_exit_code_requires_ownership_to_be_stated() -> None:
-    """Omitting ``owns_group`` is a call-site error, not a silent downgrade."""
+    """Omitting the ownership facts is a call-site error, not a silent downgrade."""
 
     async def run_case() -> None:
         """Call the helper through a signature that does not state ownership."""
@@ -61,7 +66,7 @@ def test_wait_for_exit_code_requires_ownership_to_be_stated() -> None:
             _wait_for_exit_code,
         )
 
-        with pytest.raises(TypeError, match=r"owns_group"):
+        with pytest.raises(TypeError, match=r"ownership"):
             await omitting(process, ExecutionContext())
 
     asyncio.run(run_case())
