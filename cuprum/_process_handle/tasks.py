@@ -36,6 +36,7 @@ import typing as typ
 from cuprum._pipeline_types import _EventDetails
 from cuprum._process_handle.reclaim import _reclaim_failed_start
 from cuprum._stream_spawn_types import _StreamSpawnOptions
+from cuprum._subprocess_context import reject_unsupported_supervision
 from cuprum._subprocess_spawn import (
     _spawn_subprocess,
     _SubprocessExecution,
@@ -260,6 +261,12 @@ async def _start_handle_run(
         Whatever the ``start`` emission or the task attachment raised, once the
         child has been terminated and reaped.
     """  # ruff: ignore[docstring-extraneous-exception] - the guard re-raises whatever the emission or the attachment raised
+    reject_unsupported_supervision(
+        execution.process_group,
+        entry_point=(
+            "SafeCmd.start_bytes()" if live is not None else "SafeCmd.start()"
+        ),
+    )
     start = _sample_handle_start(execution)
     process = await _spawn_subprocess(start.execution)
     ownership = await _announce_and_attach(process, start.execution, live)
