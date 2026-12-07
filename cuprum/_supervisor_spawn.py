@@ -160,27 +160,23 @@ def _raise_failure(failure: _Failure, argv: tuple[str, ...]) -> typ.NoReturn:
     raise RuntimeError(msg)
 
 
-async def _read_started(
+async def _read_first_message(
     reader: _AsyncFrameReader,
-    argv: tuple[str, ...],
-) -> _Started:
-    """Read the supervisor's first record and require a started command.
+) -> dict[str, object] | None:
+    """Read the supervisor's first framed record.
 
     Returns
     -------
-    _Started
-        The started record naming the command.
+    dict[str, object] | None
+        The record, or ``None`` at end of stream.
 
     Raises
     ------
-    OSError
-        If the supervisor could not create the command.
     RuntimeError
-        If the channel failed, the supervisor exited early, or the record is
-        not a started announcement.
-    """  # ruff: ignore[docstring-extraneous-exception] - OSError is raised by _raise_failure.
+        If the handshake times out or the control channel fails.
+    """
     try:
-        message = await asyncio.wait_for(reader.next_message(), _START_TIMEOUT_S)
+        return await asyncio.wait_for(reader.next_message(), _START_TIMEOUT_S)
     except TimeoutError as error:
         msg = (
             "ProcessGroupPolicy.SUPERVISE_DESCENDANTS supervisor did not "
@@ -193,6 +189,27 @@ async def _read_started(
             f"channel failed: {error}"
         )
         raise RuntimeError(msg) from error
+
+
+def _require_started(
+    message: dict[str, object] | None,
+    argv: tuple[str, ...],
+) -> _Started:
+    """Decode the first record and require a started announcement.
+
+    Returns
+    -------
+    _Started
+        The started record naming the command.
+
+    Raises
+    ------
+    OSError
+        If the supervisor could not create the command.
+    RuntimeError
+        If the supervisor exited early or the record is not a started
+        announcement.
+    """  # ruff: ignore[docstring-extraneous-exception] - OSError is raised by _raise_failure.
     if message is None:
         msg = (
             "ProcessGroupPolicy.SUPERVISE_DESCENDANTS supervisor exited "
@@ -213,6 +230,29 @@ async def _read_started(
         "terminal record before starting a command"
     )
     raise RuntimeError(msg)
+
+
+async def _read_started(
+    reader: _AsyncFrameReader,
+    argv: tuple[str, ...],
+) -> _Started:
+    """Read the supervisor's first record and require a started command.
+
+    Returns
+    -------
+    _Started
+        The started record naming the command.
+
+    Raises
+    ------
+    OSError
+        If the supervisor could not create the command.
+    RuntimeError
+        If the channel failed, the supervisor exited early, or the record is
+        not a started announcement.
+    """  # ruff: ignore[docstring-extraneous-exception] - OSError and RuntimeError propagate from the readers.
+    message = await _read_first_message(reader)
+    return _require_started(message, argv)
 
 
 async def spawn_supervised_process(

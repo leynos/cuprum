@@ -1,0 +1,115 @@
+"""Build the spawn configuration for one resolved run.
+
+The direct and supervised routes share the same argv and stdio resolution; only
+the ownership keyword and the supervisor's grace differ. Keeping both builders
+here leaves ``_spawn_subprocess`` a short orchestration frame and gives the
+resolution rules one definition. The builders read the resolved execution
+bundle rather than picking fields at the call site, so a stream binding or an
+owned target cannot be interpreted differently on the two routes.
+"""
+
+from __future__ import annotations
+
+import typing as typ
+
+from cuprum._context_policy import _merge_env
+from cuprum._stdio_ownership import _output_stdio, _stdin_stdio
+from cuprum._subprocess_context import _cwd_arg, _ownership_spawn_kwargs
+from cuprum._supervisor_spawn import _SupervisedSpawnConfig
+from cuprum._wait4_spawn import DirectProcessConfig
+
+if typ.TYPE_CHECKING:
+    import collections.abc as cabc
+
+    from cuprum._subprocess_spawn import _SubprocessExecution
+
+type _SpawnIo = tuple[tuple[str, ...], int | None, int | None, int | None]
+
+
+def spawn_io(
+    execution: _SubprocessExecution,
+    opened: cabc.Mapping[str, int],
+) -> _SpawnIo:
+    """Return the command's argv and three resolved stdio descriptors.
+
+    Returns
+    -------
+    _SpawnIo
+        The argv, then the stdin, stdout, and stderr values the spawn accepts.
+    """
+    argv = (execution.observation.argv0, *execution.cmd.argv)
+    stdin = _stdin_stdio(execution.stdio.stdin)
+    stdout = _output_stdio(
+        execution.stdio.stdout,
+        opened.get(execution.stdio.stdout.stream),
+        consumes=execution.consumes_stdout,
+    )
+    stderr = _output_stdio(
+        execution.stdio.stderr,
+        opened.get(execution.stdio.stderr.stream),
+        consumes=execution.consumes_stderr,
+    )
+    return argv, stdin, stdout, stderr
+
+
+def direct_spawn_config(
+    execution: _SubprocessExecution,
+    opened: cabc.Mapping[str, int],
+) -> DirectProcessConfig:
+    """Return the ordinary direct-child spawn configuration.
+
+    Returns
+    -------
+    DirectProcessConfig
+        The config the direct spawn route consumes.
+    """
+    argv, stdin, stdout, stderr = spawn_io(execution, opened)
+    return DirectProcessConfig(
+        argv=argv,
+        stdin=stdin,
+        stdout=stdout,
+        stderr=stderr,
+        pipes=execution.pipes,
+        env=_merge_env(execution.ctx.env, execution.ctx.env_mode),
+        cwd=_cwd_arg(execution.ctx.cwd),
+        # Raises before spawning when the platform cannot honour the policy, so
+        # the failure names the option rather than arriving as a run that
+        # quietly contained nothing.
+        **_ownership_spawn_kwargs(execution.process_group),
+    )
+
+
+def supervised_spawn_config(
+    execution: _SubprocessExecution,
+    opened: cabc.Mapping[str, int],
+) -> _SupervisedSpawnConfig:
+    """Return the supervised-route spawn configuration.
+
+    The supervisor is spawned in the caller's session and needs the command's
+    resolved environment, directory, stdio, and grace rather than its own.
+
+    Returns
+    -------
+    _SupervisedSpawnConfig
+        The config the supervisor spawn consumes.
+
+    Raises
+    ------
+    ValueError
+        If the platform cannot honour the supervised policy.
+    """  # ruff: ignore[docstring-extraneous-exception] - ValueError propagates from _ownership_spawn_kwargs.
+    argv, stdin, stdout, stderr = spawn_io(execution, opened)
+    _ownership_spawn_kwargs(execution.process_group)
+    return _SupervisedSpawnConfig(
+        argv=argv,
+        stdin=stdin,
+        stdout=stdout,
+        stderr=stderr,
+        pipes=execution.pipes,
+        env=_merge_env(execution.ctx.env, execution.ctx.env_mode),
+        cwd=_cwd_arg(execution.ctx.cwd),
+        grace=execution.ctx.cancel_grace,
+    )
+
+
+__all__ = ["direct_spawn_config", "spawn_io", "supervised_spawn_config"]
