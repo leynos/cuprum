@@ -1,0 +1,267 @@
+# ExecPlan: Opt-in Linux supervised-descendant cleanup
+
+## Status
+
+ACTIVE. Implementation in progress on branch
+`issue-779-add-opt-in-linux-subreaper-cleanup-alongside-own-group`.
+
+## Conformance basis
+
+- Issue [#779](https://github.com/leynos/cuprum/issues/779): add an opt-in
+  Linux supervised-descendant policy at the `ExecutionContext` boundary.
+- [ADR-021](../adrs/adr-0021-process-group-ownership.md): opt-in process-group
+  ownership, its two-phase teardown, and its documented limits.
+- [ADR-007](../adrs/adr-0007-subprocess-execution-module-boundaries.md):
+  subprocess execution is split by lifecycle concern.
+- [ADR-009](../adrs/adr-0009-enforce-oxford-spelling-in-source.md): en-GB
+  oxendict spelling in source and documentation.
+- `AGENTS.md` and the
+  [documentation style guide](../documentation-style-guide.md).
+- The documented limit in the [users' guide](../users-guide.md) that a
+  descendant which calls `setsid()` escapes `OWN_GROUP`.
+
+## Purpose and observable outcome
+
+Cuprum's `ProcessGroupPolicy.OWN_GROUP` gives a run bounded termination and
+reaping of the process group its child leads. A worker that starts a separate
+POSIX session leaves that group, so it outlives the group leader and is outside
+the guarantee. The concrete adopter is Shared Actions' coverage command, whose
+Linux watchdog subreaps orphaned workers so a timed-out command cannot leave
+work running.
+
+After this change a caller can write:
+
+```python
+ExecutionContext(process_group=ProcessGroupPolicy.SUPERVISE_DESCENDANTS)
+```
+
+and observe, on Linux:
+
+- command output, exit status, and resource usage are unchanged;
+- on timeout, async cancellation, and ordinary command exit, every descendant
+  of the command (including a worker in its own session) is stopped and reaped
+  within a documented cleanup allowance;
+- an unrelated process, and the wait status of any other child of Cuprum's
+  host process, are untouched;
+- clean-up signals are delivered only to processes that are provably still
+  this run's unreaped children, so a recycled process identifier cannot be
+  signalled;
+- a platform or setup failure is reported before the command is created;
+- `INHERIT`, `OWN_GROUP`, and detached-launch semantics are byte-for-byte
+  unchanged.
+
+`lines()`, `Pipeline`, `start()`, `start_bytes()`, and `launch_detached()`
+reject the new policy with a clear `ValueError`; the issue scopes the policy to
+`run()` / `run_sync()` and their byte counterparts.
+
+## Context and orientation
+
+The policy rides on `cuprum/sh/execution.py::ProcessGroupPolicy` and
+`ExecutionContext.process_group`. Spawn decisions live in
+`cuprum/_subprocess_context.py` (`_ownership_spawn_kwargs`) and the spawn seam
+in `cuprum/_subprocess_spawn.py` / `cuprum/_wait4_spawn.py`. Teardown decisions
+live in `cuprum/_process_lifecycle.py`, `cuprum/_process_signal.py`,
+`cuprum/_teardown_policy.py`, and `cuprum/_group_teardown.py`. Direct runs are
+orchestrated by `cuprum/_subprocess_execution.py`,
+`cuprum/_subprocess_direct_run.py`, and `cuprum/_subprocess_stream_run.py`;
+results and events read `process.pid`.
+
+The clean-up guarantee requires a process that is an ancestor of the command
+and is a child subreaper, because only a subreaper adopts orphaned descendants
+that have left the command's session or group. Cuprum's host process must not
+change its own process-wide `PR_SET_CHILD_SUBREAPER` state, so each supervised
+run gets a dedicated supervisor process.
+
+The supervisor is a stdlib-only Python script at `cuprum/_supervise.py`,
+launched as `sys.executable -P <path> --descriptor-fd N --control-fd M`. It sets
+`PR_SET_CHILD_SUBREAPER` through `ctypes` (the only standard-library route to
+`prctl`), spawns the real command as its child in the caller's session, and
+supervises the subtree. The command inherits the run's standard streams, so
+capture, echo, inherited output, and result assembly are unchanged.
+
+## Design
+
+### Public surface
+
+Add one member, `SUPERVISE_DESCENDANTS = "supervise_descendants"`, to
+`ProcessGroupPolicy`. Its docstring states the Linux-only boundary, the
+ordinary-exit behaviour, the identity guarantee, and what remains out of reach.
+`INHERIT` and `OWN_GROUP` keep their current meaning.
+
+### Supervisor lifecycle
+
+1. The library creates a memfd containing a JSON `_SpawnRequest` (argv, resolved
+   environment or `null`, cwd or `null`, grace) and an `AF_UNIX`/`SOCK_STREAM`
+   socket pair.
+2. It spawns the supervisor with the run's stdin/stdout/stderr, no environment
+   overlay, and the host working directory, passing both descriptors.
+3. The supervisor sets the subreaper attribute, reads the request, spawns the
+   command with the request's argv, environment, and cwd (default
+   `Popen`/`posix_spawn`; no shell, no `preexec_fn`), sends
+   `{"type": "started", "pid": <command pid>}`, and closes its own copies of
+   file descriptors 0, 1, and 2 so inherited pipes reach EOF with the command
+   subtree.
+4. The library reads the started record, builds a process wrapper whose public
+   `pid`, `returncode`, and resource usage are the command's, and returns it.
+   The supervisor process itself remains the library's direct child and is
+   reaped by the existing `_Wait4Process`.
+5. The supervisor reaps its children with `wait4(-1, WNOHANG)` while the
+   command runs, remembering the command's status and resource usage. Control
+   EOF (the host went away) or a `terminate` request starts cleanup.
+6. On command exit or a terminate request, cleanup repeatedly:
+   - scans `/proc` for processes whose parent is the supervisor;
+   - signals only those direct children, which are unreaped children and whose
+     identifiers therefore cannot be recycled;
+   - reaps them, which makes their children the supervisor's children;
+   - repeats until no children remain;
+   with a single graceful `SIGTERM` window (`cancel_grace`) followed by a
+   bounded forced window (`SIGKILL`). The supervisor then sends a `final`
+   record with the command's raw wait status, exit code, resource usage, and
+   bounded cleanup diagnostics, and exits.
+
+The supervisor never signals a process group, never signals a non-child, and
+never reaps anything but its own children.
+
+### Library integration
+
+- `_SubprocessExecution` gains `supervises_descendants`.
+- `_TeardownPolicy` gains a keyword-only `supervised` flag (scalar; pipelines
+  reject the policy), copied by `for_index`.
+- `_terminate_process_with_wait` gains one narrow supervised branch: send the
+  terminate request through `process.terminate()` (the wrapper), wait for the
+  supervisor's final record and exit within `cancel_grace` plus a fixed
+  allowance, and on expiry send a real `SIGKILL` to the supervisor and report
+  incomplete cleanup. The existing shielded cleanup and timeout translation are
+  reused unchanged.
+- `_spawn_subprocess` routes the policy to
+  `cuprum/_supervisor_process.py::spawn_supervised_process`.
+- `_wait4_spawn.resource_usage_for` reads a `resource_usage` attribute from the
+  wrapper, preserving command-attributed usage.
+- Unsupported entry points reject the policy before any spawn:
+  `_pipeline_spawn`, `_line_stream/spawn`, `_process_handle/tasks`, and
+  `_detached_launch`.
+
+### Diagnostics
+
+A new logger channel records:
+
+- `cuprum.supervisor_unavailable` when the policy is requested where the
+  platform or setup cannot honour it (raised as a clear error before the
+  command exists);
+- `cuprum.supervised_cleanup_incomplete` when the supervisor's own budget
+  expires, a signal is refused, or a child cannot be reaped, naming bounded
+  counts and the survivor identifiers;
+- `cuprum.supervised_cleanup_allowance_expired` when the library's wait for the
+  supervisor expires and the supervisor is force-killed.
+
+## Milestones
+
+Each milestone ends in a committed, testable repository state.
+
+1. M1: policy member, parsing, Linux-only validation, and rejection on
+   unsupported entry points. Acceptance: policy tests pass.
+2. M2: `cuprum/_supervise.py` protocol and supervisor, with unit tests for
+   descriptors, child scanning, identity-safe signalling, reaping, and error
+   records.
+3. M3: `cuprum/_supervisor_process.py` spawn handshake and process wrapper;
+   `run()` reports the command's pid, status, and resource usage.
+4. M4: teardown integration and diagnostics, including timeout and async
+   cancellation paths.
+5. M5: real lifecycle tests: sessioned worker outliving its parent; a
+   `SIGTERM`-immune worker; a leader that exits before its workers; ordinary
+   exit cleanup; unrelated child and concurrent supervised run untouched;
+   unsupported platform/setup failure; Shared Actions-like coverage contract.
+6. M6: documentation, ADR, changelog, and the design document.
+7. M7: full gates, CodeRabbit review, draft pull request, merge once
+   equilibrium is reached.
+
+## Verification plan
+
+Invariants:
+
+- I1: A `SUPERVISE_DESCENDANTS` run reports the command's own pid, exit status,
+  and `wait4` resource usage, not the supervisor's.
+- I2: Every signal cleanup sends targets an unreaped direct child of the
+  supervisor, so identity reuse cannot redirect it.
+- I3: The supervisor reaps every child it kills and never reaps a non-child.
+- I4: An ordinary command exit stops surviving descendants before the run
+  returns; inherited pipes reach EOF.
+- I5: Timeout and cancellation still raise `TimeoutExpired` / `CancelledError`
+  after shielded cleanup completes.
+- I6: `INHERIT`, `OWN_GROUP`, and detached launch are unchanged.
+- I7: Platform and setup failures are raised before the command exists.
+
+Obligations and methods:
+
+- I1 and I4: real subprocess lifecycle tests with pid files and readiness
+  signals, asserting from outside the run.
+- I2 and I3: deterministic tests of `_supervise` helpers with injected
+  children-probe, kill, and reap doubles, including a recycled-identifier
+  negative control; plus a real test proving an unrelated sibling survives and
+  its status is not consumed.
+- I5: timeout and `asyncio.wait_for` cancellation tests, with captured output
+  and elapsed bounds.
+- I6: the existing ownership and detached-launch suites, unchanged.
+- I7: monkeypatched platform tests and a supervisor setup-failure record.
+
+Non-vacuity: every lifecycle test asserts a descendant was alive before the
+event; negative controls assert the `INHERIT`/`OWN_GROUP` behaviour still
+differs; injected-double tests assert the double was actually called.
+
+## Tolerances (exception triggers)
+
+- Code change budget: 1,200 net lines across production and tests. If exceeded
+  by more than 20%, stop and record a decision.
+- Documentation budget: 500 net lines, including the ADR and changelog.
+- If the supervisor approach cannot keep the command's exit status and resource
+  usage attributable, stop before M4 and record alternatives.
+- If a platform other than Linux is required, stop: the issue scopes Linux.
+
+## Risks
+
+- A dedicated Python supervisor adds interpreter startup to every supervised
+  spawn. Mitigation: a stdlib-only script invoked by path, no package import.
+- Scanning `/proc` is Linux-specific; that matches the policy's scope.
+- A descendant that is ptraced by an external tracer can be reparented outside
+  the supervisor. Documented as out of reach.
+- Deeply nested detached chains need several kill/reap rounds. The forced
+  budget bounds them and reports survivors.
+
+## Progress
+
+- [x] Reconnaissance: policy, spawn, teardown, result, and test seams.
+- [x] Prototype: subreaper adoption, detached session worker killed and reaped.
+- [ ] M1 policy and validation.
+- [ ] M2 supervisor and protocol.
+- [ ] M3 spawn and wrapper.
+- [ ] M4 teardown and diagnostics.
+- [ ] M5 lifecycle tests.
+- [ ] M6 documentation.
+- [ ] M7 gates, review, PR, merge.
+
+## Surprises & discoveries
+
+- The supervisor must close its own stdin/stdout/stderr after spawning the
+  command, or inherited pipes never reach EOF.
+- Reaping is what makes the next level of descendants adoptable: `do_exit`
+  reparents children before the process becomes a waitable zombie, so a
+  kill-then-reap-then-rescan loop converges.
+- Direct-child-only signalling removes the process-group identifier reuse
+  window that ADR-021 documents, at the cost of level-by-level cleanup.
+
+## Decision log
+
+- 2026-12-07: Use `SUPERVISE_DESCENDANTS` as the public member name. It names
+  the guarantee (a supervised descendant subtree), not a sandbox.
+- 2026-12-07: Use a dedicated supervisor process rather than changing the
+  host's process-wide subreaper state.
+- 2026-12-07: Signal direct children only, not the command's process group.
+  This is what makes "cannot signal a recycled identity" demonstrable.
+- 2026-12-07: Stop surviving descendants on ordinary exit. Detached work must
+  use `launch_detached()` instead; this is documented.
+- 2026-12-07: Reject the policy on pipelines, line streams, owned handles, and
+  detached launch. `run()`/`run_sync()` are the scoped surface.
+
+## Outcomes & retrospective
+
+To be completed when the work lands.
