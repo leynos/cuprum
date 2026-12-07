@@ -21,35 +21,51 @@ from cuprum._wait4_spawn import DirectProcessConfig
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
+    from cuprum._constants import PipeStream
     from cuprum._subprocess_spawn import _SubprocessExecution
 
-type _SpawnIo = tuple[tuple[str, ...], int | None, int | None, int | None]
+
+class _SpawnCommonFields(typ.TypedDict):
+    """The argv, stdio, pipes, environment, and directory both routes share."""
+
+    argv: tuple[str, ...]
+    stdin: int | None
+    stdout: int | None
+    stderr: int | None
+    pipes: frozenset[PipeStream]
+    env: cabc.Mapping[str, str] | None
+    cwd: str | None
 
 
-def spawn_io(
+def _common_fields(
     execution: _SubprocessExecution,
     opened: cabc.Mapping[str, int],
-) -> _SpawnIo:
-    """Return the command's argv and three resolved stdio descriptors.
+) -> _SpawnCommonFields:
+    """Resolve the spawn inputs the direct and supervised routes share.
 
     Returns
     -------
-    _SpawnIo
-        The argv, then the stdin, stdout, and stderr values the spawn accepts.
+    _SpawnCommonFields
+        The argv, stdio, pipes, environment, and directory for the spawn.
     """
     argv = (execution.observation.argv0, *execution.cmd.argv)
-    stdin = _stdin_stdio(execution.stdio.stdin)
-    stdout = _output_stdio(
-        execution.stdio.stdout,
-        opened.get(execution.stdio.stdout.stream),
-        consumes=execution.consumes_stdout,
+    return _SpawnCommonFields(
+        argv=argv,
+        stdin=_stdin_stdio(execution.stdio.stdin),
+        stdout=_output_stdio(
+            execution.stdio.stdout,
+            opened.get(execution.stdio.stdout.stream),
+            consumes=execution.consumes_stdout,
+        ),
+        stderr=_output_stdio(
+            execution.stdio.stderr,
+            opened.get(execution.stdio.stderr.stream),
+            consumes=execution.consumes_stderr,
+        ),
+        pipes=execution.pipes,
+        env=_merge_env(execution.ctx.env, execution.ctx.env_mode),
+        cwd=_cwd_arg(execution.ctx.cwd),
     )
-    stderr = _output_stdio(
-        execution.stdio.stderr,
-        opened.get(execution.stdio.stderr.stream),
-        consumes=execution.consumes_stderr,
-    )
-    return argv, stdin, stdout, stderr
 
 
 def direct_spawn_config(
@@ -63,18 +79,12 @@ def direct_spawn_config(
     DirectProcessConfig
         The config the direct spawn route consumes.
     """
-    argv, stdin, stdout, stderr = spawn_io(execution, opened)
+    fields = _common_fields(execution, opened)
+    # Raises before spawning when the platform cannot honour the policy, so
+    # the failure names the option rather than arriving as a run that quietly
+    # contained nothing.
     return DirectProcessConfig(
-        argv=argv,
-        stdin=stdin,
-        stdout=stdout,
-        stderr=stderr,
-        pipes=execution.pipes,
-        env=_merge_env(execution.ctx.env, execution.ctx.env_mode),
-        cwd=_cwd_arg(execution.ctx.cwd),
-        # Raises before spawning when the platform cannot honour the policy, so
-        # the failure names the option rather than arriving as a run that
-        # quietly contained nothing.
+        **fields,
         **_ownership_spawn_kwargs(execution.process_group),
     )
 
@@ -98,18 +108,9 @@ def supervised_spawn_config(
     ValueError
         If the platform cannot honour the supervised policy.
     """  # ruff: ignore[docstring-extraneous-exception] - ValueError propagates from _ownership_spawn_kwargs.
-    argv, stdin, stdout, stderr = spawn_io(execution, opened)
+    fields = _common_fields(execution, opened)
     _ownership_spawn_kwargs(execution.process_group)
-    return _SupervisedSpawnConfig(
-        argv=argv,
-        stdin=stdin,
-        stdout=stdout,
-        stderr=stderr,
-        pipes=execution.pipes,
-        env=_merge_env(execution.ctx.env, execution.ctx.env_mode),
-        cwd=_cwd_arg(execution.ctx.cwd),
-        grace=execution.ctx.cancel_grace,
-    )
+    return _SupervisedSpawnConfig(**fields, grace=execution.ctx.cancel_grace)
 
 
-__all__ = ["direct_spawn_config", "spawn_io", "supervised_spawn_config"]
+__all__ = ["direct_spawn_config", "supervised_spawn_config"]

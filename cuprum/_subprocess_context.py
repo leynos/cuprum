@@ -83,7 +83,7 @@ def _require_posix_process_groups(policy: ProcessGroupPolicy) -> None:
     raise ValueError(msg)
 
 
-def _require_linux(policy: ProcessGroupPolicy) -> None:
+def _require_linux() -> None:
     """Refuse the supervised policy off Linux.
 
     Raises
@@ -101,7 +101,7 @@ def _require_linux(policy: ProcessGroupPolicy) -> None:
     raise ValueError(msg)
 
 
-def _require_memfd(policy: ProcessGroupPolicy) -> None:
+def _require_memfd() -> None:
     """Refuse the supervised policy where its spawn descriptor cannot exist.
 
     Raises
@@ -122,8 +122,8 @@ def _require_linux_supervision(policy: ProcessGroupPolicy) -> None:
     """Refuse the supervised policy where its Linux facilities are absent."""
     if policy is not ProcessGroupPolicy.SUPERVISE_DESCENDANTS:
         return
-    _require_linux(policy)
-    _require_memfd(policy)
+    _require_linux()
+    _require_memfd()
 
 
 def _validate_process_group_platform(policy: ProcessGroupPolicy) -> None:
