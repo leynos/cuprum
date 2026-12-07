@@ -7,7 +7,7 @@ command. Before starting that command it makes itself a child subreaper with
 The descendant cleanup itself lives in ``cuprum._supervisor_cleanup``.
 
 Only the standard library is imported: ``cuprum._supervise`` loads this module
-in a fresh interpreter that has not run Cuprum's package initialiser.
+in a fresh interpreter that has not run Cuprum's package initializer.
 """
 
 from __future__ import annotations

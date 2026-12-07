@@ -62,9 +62,7 @@ class ProcessGroupPolicy(enum.StrEnum):
     Ownership is bounded. A descendant that leaves the group deliberately —
     with ``setsid()`` or ``setpgid()`` — is outside it and outside the
     guarantee, as are the run's ancestors, its siblings, and any process that
-    predates the spawn. Callers needing containment for a descendant that
-    detaches its own session require a supervisor, a control group, or a
-    container.
+    predates the spawn.
 
     ``SUPERVISE_DESCENDANTS`` gives the run a dedicated Linux supervisor that
     is the child subreaper of the command it starts. The supervisor adopts a
@@ -75,11 +73,10 @@ class ProcessGroupPolicy(enum.StrEnum):
     returns, so a process that must outlive its launcher belongs on
     ``launch_detached()`` rather than under this policy.
     The supervisor signals only its own unreaped children, so a recycled
-    process identifier cannot be signalled. It is not a sandbox: a descendant
-    that is reparented outside the supervisor's subtree by an external tracer,
-    and any process that is not a descendant, is out of reach. The policy is
-    available only on Linux and only through ``run()`` / ``run_sync()`` and
-    their byte counterparts; the other entry points reject it.
+    process identifier cannot be signalled. It is not a sandbox: a process
+    outside the descendant subtree is out of reach. The policy is available
+    only on Linux and only through ``run()`` / ``run_sync()`` and their byte
+    counterparts; the other entry points reject it.
 
     ``OWN_GROUP`` is rejected with a :class:`ValueError` at spawn on Windows,
     which has no POSIX process group and no way to assign a Job Object
