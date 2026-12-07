@@ -178,6 +178,7 @@ def _install_signal_handlers(flags: dict[str, bool]) -> int:
     os.set_blocking(write_fd, False)
 
     def _terminate(_number: int, _frame: object) -> None:
+        """Record that a termination signal asked for cleanup."""
         flags["terminate"] = True
 
     for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):

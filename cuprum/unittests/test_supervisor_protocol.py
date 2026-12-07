@@ -45,7 +45,7 @@ def _config() -> _SupervisedSpawnConfig:
         stderr=None,
         pipes=frozenset(),
         env={"CUPRUM_PROBE": "yes"},
-        cwd="/tmp",
+        cwd="/cuprum/probe",
         grace=0.25,
     )
 
@@ -107,7 +107,7 @@ def test_the_spawn_request_round_trips() -> None:
     assert request == _SpawnRequest(
         argv=("/bin/echo", "hello"),
         env=(("CUPRUM_PROBE", "yes"),),
-        cwd="/tmp",
+        cwd="/cuprum/probe",
         grace=0.25,
     ), f"the spawn request must round-trip; got {request!r}"
 
