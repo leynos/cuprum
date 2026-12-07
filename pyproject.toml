@@ -974,6 +974,13 @@ reason = "Four distinct event schemas. Widened from three after the live drain s
 
 [[tool.duplication_gate.allow]]
 members = [
+    "cuprum/_result_assembly.py::_RunMeasurementsKwargs",
+    "cuprum/_supervisor_records.py::_Final",
+]
+reason = "A result-construction keyword payload and the supervisor's final record. They share the annotated-field shape every structured record uses, but one carries the measurements unpacked into a public result and the other resolves a supervised run; their fields, owners, and lifetimes do not overlap enough for a shared type to express either."
+
+[[tool.duplication_gate.allow]]
+members = [
     "cuprum/_subprocess_outcome.py::_SharedResultFields",
     "cuprum/_supervisor_spawn.py::_SupervisedSpawnConfig",
 ]
