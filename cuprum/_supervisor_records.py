@@ -1,0 +1,81 @@
+"""Record types shared by the supervisor's host and runtime.
+
+The control protocol has five record shapes: the spawn request the host writes
+into a memfd, the started announcement, an error raised before or during
+supervision, the final record that resolves the run, and the host's terminate
+request. Keeping the record declarations separate from the framing and
+validation code gives each module one responsibility and keeps the codec's
+mean complexity within the project's CodeScene threshold.
+
+Everything here is standard-library only, because ``cuprum._supervise`` loads
+it in a fresh interpreter that has not imported Cuprum.
+"""
+
+from __future__ import annotations
+
+import dataclasses as dc
+
+_PROTOCOL_VERSION = 1
+
+
+class _ProtocolError(Exception):
+    """A control frame is not one of the records this protocol defines."""
+
+
+@dc.dataclass(frozen=True, slots=True)
+class _SpawnRequest:
+    """What the host asks the supervisor to start and how to clean up."""
+
+    argv: tuple[str, ...]
+    env: tuple[tuple[str, str], ...] | None
+    cwd: str | None
+    grace: float
+
+
+@dc.dataclass(frozen=True, slots=True)
+class _Usage:
+    """The command's own ``wait4`` usage, already normalized to bytes."""
+
+    max_rss_bytes: int
+    user_cpu_seconds: float
+    system_cpu_seconds: float
+
+
+@dc.dataclass(frozen=True, slots=True)
+class _Started:
+    """The command has been created; its identifier is the public one."""
+
+    pid: int
+
+
+@dc.dataclass(frozen=True, slots=True)
+class _Failure:
+    """The supervisor could not start or supervise the command."""
+
+    stage: str
+    errno: int | None
+    message: str
+
+
+@dc.dataclass(frozen=True, slots=True)
+class _Final:
+    """How the command ended and what cleanup left behind."""
+
+    status: int | None
+    exit_code: int | None
+    usage: _Usage | None
+    survivors: tuple[int, ...]
+    signals_failed: tuple[int, ...]
+    reap_failures: tuple[int, ...]
+    budget_expired: bool
+    elapsed_s: float
+
+
+__all__ = [
+    "_Failure",
+    "_Final",
+    "_ProtocolError",
+    "_SpawnRequest",
+    "_Started",
+    "_Usage",
+]

@@ -2,76 +2,36 @@
 
 The host writes one JSON spawn request into a memfd; the supervisor reads it,
 starts the command, and reports on an ``AF_UNIX`` stream socket. Reports are
-length-prefixed JSON frames. Everything here is standard-library only.
+length-prefixed JSON frames. The record types live in
+:mod:`cuprum._supervisor_records` and are re-exported here, so importers of this
+module keep one import path for the whole protocol.
+
+Everything here is standard-library only.
 """
 
 from __future__ import annotations
 
-import dataclasses as dc
 import json
 import struct
 import typing as typ
 
+from cuprum._supervisor_records import (
+    _PROTOCOL_VERSION,
+    _Failure,
+    _Final,
+    _ProtocolError,
+    _SpawnRequest,
+    _Started,
+    _Usage,
+)
+
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
-_PROTOCOL_VERSION = 1
 _MAX_FRAME_BYTES = 16 * 1024 * 1024
 _FRAME_HEADER_BYTES = 4
 _PAIR_LENGTH = 2
-
-
-class _ProtocolError(Exception):
-    """A control frame is not one of the records this protocol defines."""
-
-
-@dc.dataclass(frozen=True, slots=True)
-class _SpawnRequest:
-    """What the host asks the supervisor to start and how to clean up."""
-
-    argv: tuple[str, ...]
-    env: tuple[tuple[str, str], ...] | None
-    cwd: str | None
-    grace: float
-
-
-@dc.dataclass(frozen=True, slots=True)
-class _Usage:
-    """The command's own ``wait4`` usage, already normalized to bytes."""
-
-    max_rss_bytes: int
-    user_cpu_seconds: float
-    system_cpu_seconds: float
-
-
-@dc.dataclass(frozen=True, slots=True)
-class _Started:
-    """The command has been created; its identifier is the public one."""
-
-    pid: int
-
-
-@dc.dataclass(frozen=True, slots=True)
-class _Failure:
-    """The supervisor could not start or supervise the command."""
-
-    stage: str
-    errno: int | None
-    message: str
-
-
-@dc.dataclass(frozen=True, slots=True)
-class _Final:
-    """How the command ended and what cleanup left behind."""
-
-    status: int | None
-    exit_code: int | None
-    usage: _Usage | None
-    survivors: tuple[int, ...]
-    signals_failed: tuple[int, ...]
-    reap_failures: tuple[int, ...]
-    budget_expired: bool
-    elapsed_s: float
+_DEFAULT_GRACE_S = 0.5
 
 
 def encode_frame(message: cabc.Mapping[str, object]) -> bytes:
@@ -202,6 +162,29 @@ def _typed_list[T](value: object, key: str, kind: type[T]) -> tuple[T, ...]:
     return tuple(typ.cast("list[T]", value))
 
 
+def _string_pair(item: object) -> tuple[str, str]:
+    """Return one environment entry as a key-value pair.
+
+    Returns
+    -------
+    tuple[str, str]
+        The pair's key and value.
+
+    Raises
+    ------
+    _ProtocolError
+        If the entry is not a two-string pair.
+    """
+    if not isinstance(item, list) or len(item) != _PAIR_LENGTH:
+        msg = "each control environment entry must be a string pair"
+        raise _ProtocolError(msg)
+    key, entry = typ.cast("list[object]", item)
+    if not isinstance(key, str) or not isinstance(entry, str):
+        msg = "each control environment entry must be a string pair"
+        raise _ProtocolError(msg)
+    return key, entry
+
+
 def _env_tuple(value: object) -> tuple[tuple[str, str], ...] | None:
     """Return an encoded environment as pairs, or ``None`` for inheritance.
 
@@ -220,17 +203,7 @@ def _env_tuple(value: object) -> tuple[tuple[str, str], ...] | None:
     if not isinstance(value, list):
         msg = "control field 'env' must be a list of pairs or null"
         raise _ProtocolError(msg)
-    pairs: list[tuple[str, str]] = []
-    for item in typ.cast("list[object]", value):
-        if not isinstance(item, list) or len(item) != _PAIR_LENGTH:
-            msg = "each control environment entry must be a string pair"
-            raise _ProtocolError(msg)
-        key, entry = typ.cast("list[object]", item)
-        if not isinstance(key, str) or not isinstance(entry, str):
-            msg = "each control environment entry must be a string pair"
-            raise _ProtocolError(msg)
-        pairs.append((key, entry))
-    return tuple(pairs)
+    return tuple(_string_pair(item) for item in typ.cast("list[object]", value))
 
 
 def _usage(value: object) -> _Usage | None:
@@ -314,6 +287,79 @@ def decode_record(
             raise _ProtocolError(msg)
 
 
+def _require_version(message: cabc.Mapping[str, object]) -> None:
+    """Reject a spawn request for another protocol version.
+
+    Raises
+    ------
+    _ProtocolError
+        If the request names no version this codec understands.
+    """
+    if message.get("version") != _PROTOCOL_VERSION:
+        msg = "spawn request protocol version mismatch"
+        raise _ProtocolError(msg)
+
+
+def _request_argv(message: cabc.Mapping[str, object]) -> tuple[str, ...]:
+    """Return the request's non-empty argument vector.
+
+    Returns
+    -------
+    tuple[str, ...]
+        The command's argv.
+
+    Raises
+    ------
+    _ProtocolError
+        If the request names no command.
+    """
+    argv = _typed_list(message.get("argv"), "argv", str)
+    if not argv:
+        msg = "spawn request must name a non-empty argv"
+        raise _ProtocolError(msg)
+    return argv
+
+
+def _request_cwd(message: cabc.Mapping[str, object]) -> str | None:
+    """Return the request's optional working directory.
+
+    Returns
+    -------
+    str | None
+        The configured directory, or ``None`` to inherit.
+
+    Raises
+    ------
+    _ProtocolError
+        If the field is present but not a string.
+    """
+    cwd = message.get("cwd")
+    if cwd is not None and not isinstance(cwd, str):
+        msg = "spawn request field 'cwd' must be a string or null"
+        raise _ProtocolError(msg)
+    return cwd
+
+
+def _request_grace(message: cabc.Mapping[str, object]) -> float:
+    """Return the request's non-negative cleanup grace.
+
+    Returns
+    -------
+    float
+        The graceful window in seconds.
+
+    Raises
+    ------
+    _ProtocolError
+        If the field is present but not a number.
+    """
+    grace = message.get("grace", _DEFAULT_GRACE_S)
+    if not isinstance(grace, int | float):
+        msg = "spawn request field 'grace' must be a number"
+        raise _ProtocolError(msg)
+    return max(0.0, float(grace))
+
+
 def decode_spawn_request(payload: bytes) -> _SpawnRequest:
     """Decode and validate the unframed spawn request.
 
@@ -326,51 +372,15 @@ def decode_spawn_request(payload: bytes) -> _SpawnRequest:
     ------
     _ProtocolError
         If the payload is not a well-formed request for this protocol version.
-    """
+    """  # ruff: ignore[docstring-extraneous-exception] - _ProtocolError propagates from the request helpers.
     message = _decode_object(payload)
-    if message.get("version") != _PROTOCOL_VERSION:
-        msg = "spawn request protocol version mismatch"
-        raise _ProtocolError(msg)
-    argv = _typed_list(message.get("argv"), "argv", str)
-    if not argv:
-        msg = "spawn request must name a non-empty argv"
-        raise _ProtocolError(msg)
-    cwd = message.get("cwd")
-    if cwd is not None and not isinstance(cwd, str):
-        msg = "spawn request field 'cwd' must be a string or null"
-        raise _ProtocolError(msg)
-    grace = message.get("grace", 0.5)
-    if not isinstance(grace, int | float):
-        msg = "spawn request field 'grace' must be a number"
-        raise _ProtocolError(msg)
+    _require_version(message)
     return _SpawnRequest(
-        argv=argv,
+        argv=_request_argv(message),
         env=_env_tuple(message.get("env")),
-        cwd=cwd,
-        grace=max(0.0, float(grace)),
+        cwd=_request_cwd(message),
+        grace=_request_grace(message),
     )
-
-
-def final_message(record: _Final) -> dict[str, object]:
-    """Render a final record as its wire message.
-
-    Returns
-    -------
-    dict[str, object]
-        The wire message the host decodes.
-    """
-    usage = record.usage
-    return {
-        "type": "final",
-        "status": record.status,
-        "exit_code": record.exit_code,
-        "usage": None if usage is None else dc.asdict(usage),
-        "survivors": list(record.survivors),
-        "signals_failed": list(record.signals_failed),
-        "reap_failures": list(record.reap_failures),
-        "budget_expired": record.budget_expired,
-        "elapsed_s": record.elapsed_s,
-    }
 
 
 __all__ = [
@@ -384,5 +394,4 @@ __all__ = [
     "decode_record",
     "decode_spawn_request",
     "encode_frame",
-    "final_message",
 ]

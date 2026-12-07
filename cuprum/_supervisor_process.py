@@ -192,6 +192,19 @@ class _SupervisedProcess(asyncio.subprocess.Process):
             self._delegate.kill()
 
 
+_DIAGNOSTIC_FIELDS = (
+    "survivors",
+    "signals_failed",
+    "reap_failures",
+    "budget_expired",
+)
+
+
+def _has_cleanup_diagnostics(final: _Final) -> bool:
+    """Report whether a final record carries an incomplete-cleanup fact."""
+    return any(getattr(final, field) for field in _DIAGNOSTIC_FIELDS)
+
+
 def _log_final(
     command_pid: int,
     final: _Final | None,
@@ -207,12 +220,7 @@ def _log_final(
             supervisor_status,
         )
         return
-    if not (
-        final.survivors
-        or final.signals_failed
-        or final.reap_failures
-        or final.budget_expired
-    ):
+    if not _has_cleanup_diagnostics(final):
         return
     _LOGGER.warning(
         "cuprum.supervised_cleanup_incomplete pid=%s survivors=%s "
