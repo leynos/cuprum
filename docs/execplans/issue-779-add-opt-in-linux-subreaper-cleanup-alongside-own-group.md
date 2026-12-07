@@ -2,8 +2,10 @@
 
 ## Status
 
-ACTIVE. Implementation in progress on branch
-`issue-779-add-opt-in-linux-subreaper-cleanup-alongside-own-group`.
+ACTIVE. Implementation is complete and published as draft PR #794 on branch
+`issue-779-add-opt-in-linux-subreaper-cleanup-alongside-own-group`. Delivery is
+waiting on hosted CI, the ExecPlan and original-issue assessments, and the
+formal review/merge loop.
 
 ## Conformance basis
 
@@ -242,8 +244,8 @@ differs; injected-double tests assert the double was actually called.
 - [x] M3 spawn and wrapper.
 - [x] M4 teardown and diagnostics.
 - [x] M5 lifecycle tests.
-- [ ] M6 documentation (ADR, guide, design, changelog written; gates pending).
-- [ ] M7 gates, CodeRabbit review, draft pull request, merge.
+- [x] M6 documentation: ADR-033, users' guide, design, contents, changelog.
+- [ ] M7 gates, CodeRabbit review, draft pull request #794, merge.
 
 ## Surprises & discoveries
 
@@ -286,6 +288,14 @@ differs; injected-double tests assert the double was actually called.
 - 2026-12-07: The host sends a terminate request on the control channel for the
   graceful phase, then a forced request; only a supervisor that exhausts the
   allowance is SIGKILLed directly.
+- 2026-12-08: Split the supervisor records from the wire codec, the spawn
+  config from the spawn call, and the control-wait loop from the supervisor's
+  main flow. The split is driven by CodeScene's complexity findings and keeps
+  every production module inside the 400-line cap.
+- 2026-12-08: Record the remaining parallel record shapes (result-construction
+  payload and final supervision record; result fields and spawn config) as
+  reasoned duplication exceptions rather than forcing a shared base across
+  unrelated lifetimes.
 - 2026-12-07: The duplication gate paired the new validators, record shapes,
   and fd-close loop with existing families. Two were extracted (one typed-list
   validator and one ownership-facts/teardown-policy helper); four were recorded
@@ -294,4 +304,10 @@ differs; injected-double tests assert the double was actually called.
 
 ## Outcomes & retrospective
 
-To be completed when the work lands.
+Implementation and documentation are complete. The deterministic gates
+(`check-fmt`, `markdownlint` including spelling, `python-lint` with Ruff,
+interrogate, both Pylint passes, DF12 Pylint, Ambrleaks, Skylos and nose
+duplication, and `typecheck`) pass for the published candidate, the targeted
+policy/spawn/supervisor/lifecycle/teardown suites pass, and the CodeScene delta
+reports no issues. Hosted CI, the ExecPlan and original-issue assessments, the
+formal review loop, and the merge remain.
