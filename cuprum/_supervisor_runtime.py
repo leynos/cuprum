@@ -15,6 +15,7 @@ from __future__ import annotations
 import contextlib
 import ctypes
 import dataclasses as dc
+import fcntl
 import os
 import select
 import signal
@@ -40,6 +41,8 @@ if typ.TYPE_CHECKING:
 # From ``linux/prctl.h``; stable across kernel versions.
 _PR_SET_CHILD_SUBREAPER = 36
 _DRAIN_INTERVAL_S = 0.1
+# The three descriptors every child inherits.
+_LAST_STANDARD_FD = 2
 
 
 def _set_subreaper() -> None:
@@ -90,6 +93,30 @@ def _parse_fd_argument(argv: cabc.Sequence[str], name: str) -> int:
     raise ValueError(msg)
 
 
+def _above_standard(descriptor: int) -> int:
+    """Move *descriptor* above the three standard streams when necessary.
+
+    A host that has closed one of its own standard descriptors can make the
+    control socket the next free number. The command inherits descriptors 0, 1,
+    and 2, so a control socket numbered there would leak into the command; a
+    descriptor above 2 is closed by the command spawn's ``close_fds``.
+
+    Returns
+    -------
+    int
+        A descriptor number above 2.
+    """
+    if descriptor > _LAST_STANDARD_FD:
+        return descriptor
+    relocated = fcntl.fcntl(
+        descriptor,
+        fcntl.F_DUPFD_CLOEXEC,
+        _LAST_STANDARD_FD + 1,
+    )
+    os.close(descriptor)
+    return relocated
+
+
 def _read_spawn_request(descriptor_fd: int) -> _SpawnRequest:
     """Read and validate the spawn request from its memfd.
 
@@ -122,9 +149,15 @@ def _spawn_command(request: _SpawnRequest) -> subprocess.Popen[bytes]:
     )
 
 
-def _close_standard_streams() -> None:
-    """Release the supervisor's inherited copies of the command's streams."""
-    for descriptor in (0, 1, 2):
+def _close_standard_streams(protected: int) -> None:
+    """Release the supervisor's inherited copies of the command's streams.
+
+    *protected* is the control channel, which must survive even on a host that
+    left one of its standard descriptors closed.
+    """
+    for descriptor in range(_LAST_STANDARD_FD + 1):
+        if descriptor == protected:
+            continue
         with contextlib.suppress(OSError):
             os.close(descriptor)
 
@@ -261,7 +294,7 @@ def main(argv: cabc.Sequence[str] | None = None) -> int:
     except ValueError as error:
         sys.stderr.write(f"cuprum supervisor: {error}\n")
         return 64
-    control = socket.socket(fileno=control_fd)
+    control = socket.socket(fileno=_above_standard(control_fd))
     try:
         _set_subreaper()
     except OSError as error:
@@ -281,7 +314,7 @@ def main(argv: cabc.Sequence[str] | None = None) -> int:
             _send(control, _failure("spawn", error))
             return 70
         _send(control, {"type": "started", "pid": command.pid})
-        _close_standard_streams()
+        _close_standard_streams(control.fileno())
         final = _supervise(_Awaiting(control, wake_fd, flags), request, command)
     except BaseException as error:  # ruff: ignore[blind-except] - the host must receive a terminal record before this process exits
         _send(control, _failure("supervision", error))

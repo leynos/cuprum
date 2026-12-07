@@ -912,15 +912,9 @@ reason = "One per-channel reporter body, over each channel's own event type. The
 members = [
     "cuprum/_capture_accumulators.py::cleanup",
     "cuprum/_capture_head_accumulator.py::cleanup",
+    "cuprum/_supervisor_protocol.py::__init__",
 ]
-reason = "One family of memory-backed accumulators' `cleanup` methods, now spanning two modules because the head policy has its own accumulator module. Each drops its retained bytes by rebinding the buffer, because a memory-backed policy owns nothing on disk to remove; the classes are deliberately unrelated, the shared `CaptureSink` protocol is structural, and a common base would exist only to hold these one-line bodies. The file-backed accumulator's cleanup is genuinely different — it awaits a spill handle — so there is no fourth body a shared method could cover. Widened from a single `unit` key to both names so the family this branch grows stays covered."
-
-[[tool.duplication_gate.allow]]
-members = [
-    "cuprum/_capture_accumulators.py",
-    "cuprum/_capture_head_accumulator.py",
-]
-reason = "Two sibling bounded-capture accumulators: the tail policy (keeps the most recent bytes, dropping the head) and the head policy (keeps the first bytes, dropping the tail). What they genuinely share is already extracted — the record-and-event tail of `finalize` lives in `cuprum._capture_outcome._report_bounded_capture`, which both call. What the detector still matches is the class skeleton: the shared field declarations and the two methods whose bodies differ in the operation that defines each policy. `absorb` keeps the front in one and trims the back in the other; the tail tracks a BOM prefix and a stream offset for fixed-width realignment, which the head needs neither of, and the trim functions differ (leading/anchor repair for a tail versus trailing pending-byte repair for a head). A common base would have to hold `absorb` and `finalize` behind a retention-direction switch — the boolean-mode/inheritance helper the adoption boundary forbids — so the two classes stay unrelated and only the truly common reporting is shared."
+reason = "Two overlap families kept together because both are one-line bodies whose difference is the whole point. The memory-backed accumulators' `cleanup` methods drop their retained bytes by rebinding the buffer; the classes are deliberately unrelated, the `CaptureSink` protocol is structural, and a common base would hold only these bodies. The supervisor protocol's frame-decoder `__init__` joins on the same one-line `bytearray()` rebind, though its lifetime is the opposite (an initial allocation, not a release), so it has no state to share with either accumulator. The file-backed accumulator's cleanup is different again — it awaits a spill handle."
 
 # --- Parallel structures -------------------------------------------------
 #
@@ -956,6 +950,13 @@ members = [
     "cuprum/_pipeline_types.py::_EventDetails",
 ]
 reason = "Four distinct event schemas. Widened from three after the live drain state joined the family: it shares the same identifier-and-state record shape, but its fields are the drain's own and none is interchangeable with an event's. The overlap is the shape every event record shares — an identifier, a phase, an optional payload — not one schema written three times. No field is interchangeable between them."
+
+[[tool.duplication_gate.allow]]
+members = [
+    "cuprum/_subprocess_outcome.py::_SharedResultFields",
+    "cuprum/_supervisor_spawn.py::_SupervisedSpawnConfig",
+]
+reason = "A result-field TypedDict and a supervised-spawn request dataclass. They share annotated-field shape and a few names because both describe aspects of the same command, but one is the declaration of what a settled run reports and the other is the input that starts a supervisor. A shared base would couple an outcome record to a spawn request and make the result vocabulary depend on the supervision route."
 
 [[tool.duplication_gate.allow]]
 members = [
@@ -1006,8 +1007,9 @@ members = [
     "cuprum/_pipeline_stream_fds.py::_close_rust_reader_fd",
     "cuprum/_pipeline_stream_fds.py::_close_rust_state_fd",
     "cuprum/_streams_rs.py::_close_writer_after_pre_native_failure",
+    "cuprum/_supervisor_runtime.py",
 ]
-reason = "Five one-line fd closers. Each names one descriptor's ownership boundary in its name and docstring, and four of the five are monkeypatch seams that the cleanup tests patch by name. A single closer parameterized by descriptor would delete the names the tests target."
+reason = "Five one-line fd closers plus the supervisor's standard-stream close loop. Each named closer documents one descriptor's ownership boundary, and four of the five are monkeypatch seams that the cleanup tests patch by name; a single closer parameterized by descriptor would delete the names the tests target. The supervisor closes descriptors 0, 1, and 2 in one loop with `contextlib.suppress`, so its fragment is the same ownership idiom in a different control shape, not a sixth named seam."
 
 [[tool.duplication_gate.allow]]
 members = [
@@ -1021,8 +1023,9 @@ members = [
     "cuprum/context/env_overlay.py",
     "cuprum/context/executable_overlay.py",
     "cuprum/sh/execution.py",
+    "cuprum/_supervisor_protocol.py",
 ]
-reason = "`if <field> is None: return None` occurs at eleven optional-value boundaries across ten modules: an interval, stream, sink, subprocess executable, writer task, timeout, environment overlay, executable overlay, stdin payload, bounded-delivery options, and drain-grace override. These guards share a None-tolerance idiom, but the two delivery validators enforce different contracts and should remain independently understandable. The writer-task guard moved from `_subprocess_rendezvous.py` to `_subprocess_task_outcomes.py` with the task it inspects, so the entry follows it."
+reason = "`if <field> is None: return None` occurs at thirteen optional-value boundaries across eleven modules: an interval, stream, sink, subprocess executable, writer task, timeout, environment overlay, executable overlay, stdin payload, bounded-delivery options, drain-grace override, an inherited spawn environment, and an omitted resource-usage record. These guards share a None-tolerance idiom, but the validators enforce different contracts and should remain independently understandable. The writer-task guard moved from `_subprocess_rendezvous.py` to `_subprocess_task_outcomes.py` with the task it inspects, so the entry follows it; the supervisor protocol's two guards decode a spawn request and a final record, which are separate wire shapes."
 
 [[tool.duplication_gate.allow]]
 members = [

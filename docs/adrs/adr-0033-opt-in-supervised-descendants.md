@@ -168,7 +168,7 @@ create keeps its kernel error: a missing executable is still
 ## Known risks and limitations
 
 - **A dedicated interpreter per supervised run.** The supervisor is a fresh
-  Python process. The shim avoids the package initialiser, which keeps the
+  Python process. The shim avoids the package initializer, which keeps the
   overhead to interpreter startup plus two small stdlib-only modules, but the
   overhead is not zero.
 - **`/proc` scanning is Linux-specific.** That is the policy's scope.
