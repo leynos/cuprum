@@ -2965,8 +2965,11 @@ refuses one. `terminate()`, `kill()`, `signal()`, `result`, and the
 
 Containment has the documented limits. `ProcessGroupPolicy.OWN_GROUP` reaches a
 descendant that stays in the child's group; a descendant that leaves the group
-is outside the guarantee. On Windows, a timed-out live-byte run can stop the
-direct child but cannot reap a descendant that inherited a pipe.
+is outside the guarantee. On Linux, `ProcessGroupPolicy.SUPERVISE_DESCENDANTS`
+is the opt-in that reaches that descendant: a dedicated child-subreaper
+supervisor adopts it and cleans up the whole subtree. On Windows, a timed-out
+live-byte run can stop the direct child but cannot reap a descendant that
+inherited a pipe.
 
 ### Launch a detached command
 
@@ -4587,12 +4590,18 @@ A run can exceed the deadline by the cleanup allowances and nothing else:
 Any run with `ProcessGroupPolicy.OWN_GROUP` — a command, `lines()`, or a
 pipeline — adds a bounded settlement wait of up to one second after it forcibly
 kills the group because a descendant adopted by an init process can take that
-long to disappear. Without a timeout configured (`timeout=None`), there is no
-run deadline for any of these bounds to be measured against and no expiry to
-report. A direct run's post-exit wait for its stdin writer is still bounded, by
-the shared settle window rather than by a deadline, because an unbounded wait
-there would hang on a descendant that inherited the run's stdin and never reads
-it; every other route behaves as it did before.
+long to disappear. A run with `ProcessGroupPolicy.SUPERVISE_DESCENDANTS` adds a
+supervisor allowance instead: the supervisor applies the run's `cancel_grace`,
+compels remaining descendants, and is given a fixed one-second window for them
+to disappear; the host allows two seconds beyond `cancel_grace` before it
+force-kills the supervisor and records
+`cuprum.supervised_cleanup_allowance_expired`. Without a timeout configured
+(`timeout=None`), there is no run deadline for any of these bounds to be
+measured against and no expiry to report. A direct run's post-exit wait for its
+stdin writer is still bounded, by the shared settle window rather than by a
+deadline, because an unbounded wait there would hang on a descendant that
+inherited the run's stdin and never reads it; every other route behaves as it
+did before.
 
 With `lines()`, a caller that stops consuming is the thing that can keep a run
 open: the line queue is bounded, so a lagging consumer parks the reader, and
@@ -4920,27 +4929,108 @@ rather than a property of POSIX, because `setpgid(0, 0)` would create a group
 without a session. Cuprum does not use it, and a caller should not assume a
 future release will choose differently without a documented decision.
 
+#### Reclaim a descendant that leaves the group
+
+A descendant that calls `setsid()` or `setpgid()` deliberately leaves the
+child's group, and `OWN_GROUP` cannot reach it. On Linux,
+`ProcessGroupPolicy.SUPERVISE_DESCENDANTS` closes that gap: Cuprum starts a
+dedicated supervisor as its direct child, the supervisor becomes a child
+subreaper, and the command becomes the supervisor's child. An orphaned
+descendant is adopted by the supervisor wherever it moved, so cleanup can stop
+and reap the whole descendant subtree:
+
+```python
+from cuprum import ExecutionContext, ProcessGroupPolicy
+
+supervised = ExecutionContext(
+    process_group=ProcessGroupPolicy.SUPERVISE_DESCENDANTS,
+    cancel_grace=0.5,
+)
+result = command.run_sync(context=supervised, timeout=60)
+```
+
+The policy is available for `run()`, `run_sync()`, and their byte counterparts.
+`lines()`, `Pipeline`, `start()`, `start_bytes()`, and `launch_detached()`
+refuse it with a `ValueError` before any child exists, and a platform other
+than Linux refuses it the same way.
+
+The supervisor performs three phases of cleanup: the run's `cancel_grace` is
+shared by the whole tree, remaining descendants are then compelled with
+`SIGKILL`, and the wait for them is bounded by a fixed one-second settlement
+window. The host allows the supervisor `cancel_grace` plus a further two
+seconds; if that expires, it force-kills the supervisor and records
+`cuprum.supervised_cleanup_allowance_expired`. A supervised run can therefore
+exceed its deadline by up to `cancel_grace` plus two seconds, and no more.
+
+Cleanup on ordinary exit is part of the contract. A descendant still running
+when the command exits is stopped and reaped before `run()` returns, because a
+managed run does not hand untracked work to its caller. A process that must
+outlive its launcher is an explicit detached launch (`launch_detached()`), not
+a managed run under this policy. The command's own exit status, captured
+output, and resource usage are unchanged; the result's pid is the command's
+pid, never the supervisor's.
+
+Every signal cleanup sends targets a live direct child of the supervisor. A pid
+cannot be recycled while its process is waitable, and the supervisor is the
+only reaper of its children, so a scanned child cannot have become a stranger
+before the signal. Cleanup never signals a process group, which is why the
+group-name reuse window described above does not apply. Killing a child makes
+its children the supervisor's children, and the next scan finds them, so a
+worker that started its own session is reached one level after the parent that
+orphaned it.
+
+Unlike `OWN_GROUP`, the command stays in the caller's session. Terminal signals
+reach it directly, and the supervisor treats `SIGTERM`, `SIGINT`, and `SIGHUP`
+as cleanup requests. The supervisor is an ancestor, not a sandbox: a descendant
+that an external tracer reparents outside the supervisor's subtree, a process
+that is not a descendant, and a child stuck in an uninterruptible sleep are
+outside the guarantee. Survivors, refused signals, and failed reaps are
+reported by the diagnostics below.
+
+A kernel refusal of the subreaper request, a malformed spawn request, or a
+supervisor that exits before reporting a started command is raised as a
+`RuntimeError` naming the stage, before the command exists. A command the
+supervisor cannot create keeps its ordinary error: a missing executable is still
+`FileNotFoundError`.
+
 #### Cleanup diagnostics
 
 A teardown reports the outcomes it cannot resolve, so a run that left something
 behind is visible rather than silent. The available records depend on the
-policy: `cuprum.teardown_signal_failed` is raised under either policy, because
-a direct child can refuse a signal too, while the two `process_group` records
-can only come from a run that owns its group. Each record goes to the
-`cuprum._group_teardown` logger at `WARNING`:
+policy: `cuprum.teardown_signal_failed` is raised under `INHERIT` and
+`OWN_GROUP`, because a direct child can refuse a signal too, while the two
+`process_group` records can only come from a run that owns its group. A
+supervised run reports the supervisor records below instead. Each record goes
+to a Cuprum logger at `WARNING`:
 
 - `cuprum.teardown_signal_failed` — a signal the kernel refused for a target
   the run still believed was running. It names the signal, so a refused
   `SIGTERM` (a process never asked to leave) is distinguishable from a refused
   `SIGKILL` (a process asked and unmoved). A target that had already gone is
-  not a failure and is not recorded. This one is recorded for any teardown,
-  owned or not: a direct child can refuse a signal too.
+  not a failure and is not recorded. This one is recorded for an `INHERIT` or
+  `OWN_GROUP` teardown: a direct child can refuse a signal too. A supervised
+  run reports a refused delivery through `cuprum.supervised_cleanup_incomplete`
+  instead.
 - `cuprum.process_group_settlement_timeout` — the bounded wait after the
   escalation expired with group members still outstanding. Recorded only for a
   run that owns its group, since only an owned group can be left outstanding.
 - `cuprum.process_group_unsignalable` — the group holds members this process
   may not signal, so it was reported unreachable rather than settled. Also
   recorded only for a run that owns its group.
+- `cuprum.supervised_cleanup_incomplete` — a supervisor's final record named
+  descendants still present, signals the kernel refused, or reaps that did not
+  complete. The message carries the survivor pids, the refused and failed
+  reaps, whether the forced window expired, and how long cleanup ran. Recorded
+  by the `cuprum._supervisor_process` logger for a run using
+  `SUPERVISE_DESCENDANTS`.
+- `cuprum.supervised_record_missing` — a supervisor ended without sending its
+  final record, so descendant cleanup and the command's reported usage are
+  unproven. This is what a supervisor that a host or an operator killed
+  directly looks like; it is distinct from a recorded incomplete cleanup.
+- `cuprum.supervised_cleanup_allowance_expired` — the host's wait for the
+  supervisor expired even after the forced request. The host force-killed the
+  supervisor and recorded the allowance it used, because the subtree may have
+  outlived the run.
 
 A refused signal therefore reads as `cuprum.teardown_signal_failed`, and the
 message reports `pid=… signal=… owns_group=… error=…` — for example

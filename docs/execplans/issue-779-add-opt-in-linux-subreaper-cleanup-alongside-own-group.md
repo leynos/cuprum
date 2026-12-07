@@ -213,6 +213,12 @@ differs; injected-double tests assert the double was actually called.
 - Code change budget: 1,200 net lines across production and tests. If exceeded
   by more than 20%, stop and record a decision.
 - Documentation budget: 500 net lines, including the ADR and changelog.
+- Recorded deviation: the implementation is about 2,600 added lines rather than
+  the 1,200-line code budget. The overrun is the supervisor/protocol module
+  split required by the 400-line ceiling, the deterministic cleanup and
+  protocol tests, and the lifecycle support. Every production module remains at
+  or below 400 lines. The user's instruction to complete the feature takes
+  precedence over the plan's size tolerance.
 - If the supervisor approach cannot keep the command's exit status and resource
   usage attributable, stop before M4 and record alternatives.
 - If a platform other than Linux is required, stop: the issue scopes Linux.
@@ -231,13 +237,13 @@ differs; injected-double tests assert the double was actually called.
 
 - [x] Reconnaissance: policy, spawn, teardown, result, and test seams.
 - [x] Prototype: subreaper adoption, detached session worker killed and reaped.
-- [ ] M1 policy and validation.
-- [ ] M2 supervisor and protocol.
-- [ ] M3 spawn and wrapper.
-- [ ] M4 teardown and diagnostics.
-- [ ] M5 lifecycle tests.
-- [ ] M6 documentation.
-- [ ] M7 gates, review, PR, merge.
+- [x] M1 policy and validation.
+- [x] M2 supervisor and protocol.
+- [x] M3 spawn and wrapper.
+- [x] M4 teardown and diagnostics.
+- [x] M5 lifecycle tests.
+- [ ] M6 documentation (ADR, guide, design, changelog written; gates pending).
+- [ ] M7 gates, CodeRabbit review, draft pull request, merge.
 
 ## Surprises & discoveries
 
@@ -248,6 +254,15 @@ differs; injected-double tests assert the double was actually called.
   kill-then-reap-then-rescan loop converges.
 - Direct-child-only signalling removes the process-group identifier reuse
   window that ADR-021 documents, at the cost of level-by-level cleanup.
+- The supervisor loop initially treated a control request as data to record
+  rather than as a reason to stop waiting for the command; the first real
+  timeout test exposed it when the host force-killed the supervisor two seconds
+  later. A ``terminate`` record must set the loop's termination flag.
+- The shim's stub-package trick keeps the supervisor to interpreter startup plus
+  two stdlib-only modules. Loading the real package costs about half a second
+  per spawn, which is not acceptable on a command-runner hot path.
+- Scripts in ``/tmp`` pick up a huge ``sys.path[0]``; tests and probes run with
+  ``-P`` or from a small directory.
 
 ## Decision log
 
@@ -261,6 +276,16 @@ differs; injected-double tests assert the double was actually called.
   use `launch_detached()` instead; this is documented.
 - 2026-12-07: Reject the policy on pipelines, line streams, owned handles, and
   detached launch. `run()`/`run_sync()` are the scoped surface.
+- 2026-12-07: Split the supervisor into a stdlib-only executable shim, a
+  protocol codec, a process runtime, a cleanup core, a host channel, a spawn
+  module, and a process wrapper. The split is forced by the Pylint 400-line
+  ceiling and keeps the shim from importing the Cuprum package initializer.
+- 2026-12-07: Install the supervisor's signal handlers before spawning the
+  command, so a signal during startup still requests cleanup instead of killing
+  the supervisor and orphaning the command.
+- 2026-12-07: The host sends a terminate request on the control channel for the
+  graceful phase, then a forced request; only a supervisor that exhausts the
+  allowance is SIGKILLed directly.
 
 ## Outcomes & retrospective
 

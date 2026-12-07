@@ -19,7 +19,7 @@ from pathlib import Path
 
 
 def _install_package_stub() -> None:
-    """Expose this directory as ``cuprum`` without running its initialiser."""
+    """Expose this directory as ``cuprum`` without running its initializer."""
     package = types.ModuleType("cuprum")
     package.__path__ = [str(Path(__file__).resolve().parent)]
     package.__package__ = "cuprum"
