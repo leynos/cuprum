@@ -17,8 +17,12 @@ from __future__ import annotations
 import ctypes
 import typing as typ
 
-if typ.TYPE_CHECKING:
-    import subprocess
+
+class _ProcessIdentity(typ.Protocol):
+    """The process identifier the job API needs."""
+
+    pid: int
+
 
 #: Passed to ``WaitForSingleObject`` to wait until the job has no processes.
 _INFINITE = 0xFFFFFFFF
@@ -59,7 +63,7 @@ class WindowsJob:
     @classmethod
     def attach(
         cls,
-        process: subprocess.Popen[bytes],
+        process: _ProcessIdentity,
         *,
         kernel32: object | None = None,
     ) -> WindowsJob | None:
@@ -67,7 +71,7 @@ class WindowsJob:
 
         Parameters
         ----------
-        process : subprocess.Popen
+        process : _ProcessIdentity
             The started child, whose process identifier is used to obtain the
             handle the job needs.
         kernel32 : object, optional
@@ -82,9 +86,12 @@ class WindowsJob:
         if kernel32 is not None:
             api = kernel32
         else:
+            win_dll = getattr(ctypes, "WinDLL", None)
+            if win_dll is None:
+                return None
             try:
-                api = ctypes.WinDLL("kernel32", use_last_error=True)
-            except (AttributeError, OSError):
+                api = win_dll("kernel32", use_last_error=True)
+            except OSError:
                 # A host without the Windows API cannot own a job; the caller
                 # falls back to direct termination.
                 return None
