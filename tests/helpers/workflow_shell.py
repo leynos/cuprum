@@ -201,6 +201,38 @@ def _is_env_word(word: str) -> bool:
     return word.rsplit("/", 1)[-1] == "env"
 
 
+def _skip_env_options(words: cabc.Sequence[str], index: int) -> int:
+    """Return the index after one ``env`` wrapper's options and assignments.
+
+    Returns
+    -------
+    int
+        The index of the wrapped program, or the end of the words.
+
+    Raises
+    ------
+    ValueError
+        If an ``env`` option is not recognized. Guessing could report the
+        option itself as the program, and an option such as ``-S`` can hide a
+        whole command inside its value.
+    """
+    while index < len(words):
+        word = words[index]
+        if word == "--":
+            return index + 1
+        if _is_environment_assignment(word) or word in _ENV_BOOLEAN_OPTIONS:
+            index += 1
+            continue
+        if word in _ENV_VALUE_OPTIONS:
+            index += 2
+            continue
+        if word.startswith("-"):
+            message = f"unsupported env option: {word}"
+            raise ValueError(message)
+        return index
+    return index
+
+
 def env_program_index(words: cabc.Sequence[str], index: int) -> int:
     """Return the index of the program an ``env`` wrapper executes.
 
@@ -216,31 +248,9 @@ def env_program_index(words: cabc.Sequence[str], index: int) -> int:
     int
         The index of the wrapped program, or ``index`` unchanged when no
         wrapper is present.
-
-    Raises
-    ------
-    ValueError
-        If an ``env`` option is not recognized. Guessing could report the
-        option itself as the program, and an option such as ``-S`` can hide a
-        whole command inside its value.
     """
     while index < len(words) and _is_env_word(words[index]):
-        index += 1
-        while index < len(words):
-            word = words[index]
-            if word == "--":
-                index += 1
-                break
-            if _is_environment_assignment(word) or word in _ENV_BOOLEAN_OPTIONS:
-                index += 1
-                continue
-            if word in _ENV_VALUE_OPTIONS:
-                index += 2
-                continue
-            if word.startswith("-"):
-                message = f"unsupported env option: {word}"
-                raise ValueError(message)
-            break
+        index = _skip_env_options(words, index + 1)
     return index
 
 
