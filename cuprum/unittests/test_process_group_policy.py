@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses as dc
 import os
+import sys
 import typing as typ
 
 import pytest
@@ -68,6 +69,69 @@ def test_inherited_policy_spawns_no_new_session() -> None:
     assert not _subprocess_context._ownership_spawn_kwargs(
         ProcessGroupPolicy.INHERIT
     ), "INHERIT must not alter how a child is spawned"
+
+
+def test_the_supervised_policy_is_rejected_off_linux(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The supervised guarantee is Linux-only and refuses elsewhere.
+
+    Child subreaping is a Linux facility. Accepting the policy on a platform
+    whose supervisor cannot adopt an orphaned worker would deliver the option
+    without the guarantee, which is the silent degradation its design rules
+    out. The rejection happens while the spawn arguments are built, before any
+    child exists.
+    """
+    monkeypatch.setattr(sys, "platform", "darwin")
+    with pytest.raises(ValueError, match="SUPERVISE_DESCENDANTS requires Linux"):
+        _subprocess_context._ownership_spawn_kwargs(
+            ProcessGroupPolicy.SUPERVISE_DESCENDANTS,
+        )
+
+
+def test_the_supervised_policy_spawns_no_new_session() -> None:
+    """The command keeps the supervisor's session; supervision is not isolation.
+
+    A new session would detach the command from the caller's controlling
+    terminal without contributing to descendant cleanup: the supervisor adopts
+    a descendant that leaves the session anyway. Only the supervisor itself is
+    the direct child the library reaps, so the policy implies no spawn keyword
+    of its own.
+    """
+    if not sys.platform.startswith("linux"):
+        pytest.skip("the supervised policy is available only on Linux")
+    assert not _subprocess_context._ownership_spawn_kwargs(
+        ProcessGroupPolicy.SUPERVISE_DESCENDANTS
+    ), "SUPERVISE_DESCENDANTS must not alter how the supervisor is spawned"
+
+
+def test_a_supervised_policy_string_resolves_to_its_member() -> None:
+    """A configured spelling reaches the execution layer as the member it names."""
+    context = ExecutionContext(process_group="supervise_descendants")
+
+    assert context.resolved_process_group is (
+        ProcessGroupPolicy.SUPERVISE_DESCENDANTS
+    ), "the supervised policy must resolve from its string spelling"
+
+
+def test_unsupported_entry_points_reject_the_supervised_policy() -> None:
+    """An entry point that cannot supervise says so before spawning anything.
+
+    The policy is scoped to ``run()`` and ``run_sync()``. A line stream, a
+    pipeline, or an owned handle that accepted it would run the command under a
+    guarantee it does not implement, so the rejection names the entry point and
+    the supported route.
+    """
+    with pytest.raises(ValueError, match="SafeCmd.lines"):
+        _subprocess_context.reject_unsupported_supervision(
+            ProcessGroupPolicy.SUPERVISE_DESCENDANTS,
+            entry_point="SafeCmd.lines()",
+        )
+
+    _subprocess_context.reject_unsupported_supervision(
+        ProcessGroupPolicy.OWN_GROUP,
+        entry_point="SafeCmd.lines()",
+    )
 
 
 def test_context_defaults_to_the_inherited_policy() -> None:
