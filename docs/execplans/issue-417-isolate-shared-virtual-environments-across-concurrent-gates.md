@@ -621,6 +621,48 @@ load-dependent, and does not affect hosted Continuous Integration. The bounded
 diagnosis is `actionlint -shellcheck=` exit 0; the shell-syntax coverage gap is
 recorded as a local limitation, not a branch defect.
 
+### Final gate evidence and overlap
+
+The final code head is `98980c5b7`, which fixes the Windows job helper's type
+surface. The evidence commit that records this section is documentation-only.
+
+| Gate                  | Command                        | Result                                                                            | Log                                                        |
+| --------------------- | ------------------------------ | --------------------------------------------------------------------------------- | ---------------------------------------------------------- |
+| Format                | `make check-fmt`               | 0                                                                                 | `/tmp/check-fmt-final2-issue-417.out`                      |
+| Markdown and spelling | `make markdownlint`            | 0                                                                                 | `/tmp/markdownlint-final2-issue-417.out`                   |
+| Python lint           | `make python-lint`             | 0                                                                                 | `/tmp/python-lint9-issue-417.out`                          |
+| Typecheck             | `make typecheck`               | 0                                                                                 | `/tmp/typecheck2-final-issue-417.out`                      |
+| Tests                 | `make test`                    | 0; 5227 + 1370 + 231 + supporting batches, Rust 311/311                           | `/tmp/test-final7-issue-417.out`                           |
+| Tool pins             | `make check-tool-pins`         | 0 (Makefile unchanged since the run)                                              | `/tmp/check-tool-pins-final-issue-417.out`                 |
+| Workflow contracts    | `make test-workflow-contracts` | 0 (Makefile unchanged since the run)                                              | `/tmp/test-workflow-contracts-final-issue-417.out`         |
+| Markdown fixture      | `make test-markdown-format`    | 0 (Makefile unchanged since the run)                                              | `/tmp/test-markdown-format-final-issue-417.out`            |
+| Diagrams              | `make nixie`                   | 0                                                                                 | `/tmp/nixie-final-issue-417.out`                           |
+| Full lint             | `make lint`                    | Python leaves 0; Rust leaves unchanged from `d32cd442b`; actionlint host deadlock | `/tmp/python-lint9-issue-417.out` plus the diagnosis above |
+
+No Rust source changed in this branch, so the Rust lint leaves are the same
+workload as the green run at `d32cd442b`. The Python lint leaf is green at the
+final head; hosted CI runs the complete `make lint` on the final head.
+
+Two overlapping runs of `make python-lint` and `make test-python` were made at
+code head `3d9425e6d`, with the logs preserved:
+
+- Run 1: `lint_status=0`, `test_status=2`; 3 lint waits and 2 test waits, no
+  busy refusals. One unrelated test,
+  `test_public_run_releases_the_fallback_pipes_a_descendant_holds`, failed
+  because its start hook did not see the descendant pid file under the added
+  load. The exact node passed alone (1 passed in 0.41s). Run 1 logs are in
+  `/tmp/overlap-run1`.
+- Run 2: `lint_status=0`, `test_status=0`; 6 lint waits and 6 test waits, no
+  busy refusals, from `2026-12-07T13:09:27Z` to `2026-12-07T13:28:33Z`. Logs:
+  `/tmp/overlap-lint-final-issue-417.out`,
+  `/tmp/overlap-test-final-issue-417.out`, and
+  `/tmp/overlap-summary-final-issue-417.out`.
+
+The `98980c5b7` typing fix changes only the Windows job helper. The POSIX
+overlap never calls it (`os.name` is not `nt`), so the runtime path exercised
+by the two overlapping gates is unchanged; the full suite and typecheck cover
+the helper's final shape.
+
 ### Local CodeRabbit review and dispositions
 
 The local `coderabbit review --agent --base main --committed --gate major`
@@ -920,3 +962,7 @@ Removing `$(GUARDED_UV)` from the `.venv` recipe made
 - 2026-12-06T20:05:00Z: Recorded the third local review's six findings: the
   Git Bash `.venv` path spelling, SIGPIPE restoration, the Windows job object
   for interrupted descendants, `env -S` refusal, and the subcommand index.
+- 2026-12-07T13:35:00Z: Recorded the final gate sweep at `98980c5b7`, the
+  successful second overlapping run at `3d9425e6d`, the first run's
+  load-sensitive flake and its standalone pass, and the Windows-only scope of
+  the final typing fix.
