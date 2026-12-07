@@ -38,14 +38,13 @@ class _FakeKernel32:
         self,
         *,
         create: int = 7,
-        open_process: int = 11,
         assign: bool = True,
         terminate: bool = True,
         wait: int = 0,
     ) -> None:
         """Configure the results each API call reports."""
         self.create = create
-        self.open_process = open_process
+        self.open_process = 11
         self.assign = assign
         self.terminate = terminate
         self.wait = wait
