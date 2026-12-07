@@ -194,6 +194,7 @@ def test_signal_separates_a_gone_child_from_a_refused_one() -> None:
     refused = _STRANGER_PID
 
     def kill(pid: int, _number: int) -> None:
+        """Refuse the stranger's delivery and tolerate the gone child."""
         if pid == gone:
             raise ProcessLookupError
         raise PermissionError(errno.EPERM, "refused")

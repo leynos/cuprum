@@ -40,7 +40,7 @@ _LOGGER = logging.getLogger(__name__)
 # one-second forced-settlement bound and scheduling overhead.
 _SUPERVISED_CLEANUP_ALLOWANCE_S = 2.0
 # The last-resort wait after SIGKILLing the supervisor itself.
-_FORCED_EXIT_WAIT_S = 2.0
+_FORCED_EXIT_WAIT_S = 1.0
 _REQUEST_SEND_TIMEOUT_S = 0.5
 _NON_BLOCKING = False
 

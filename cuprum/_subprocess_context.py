@@ -150,7 +150,7 @@ def _ownership_spawn_kwargs(
     ------
     ValueError
         If the policy's guarantee is unavailable on this platform.
-    """
+    """  # ruff: ignore[docstring-extraneous-exception] - ValueError propagates from _validate_process_group_platform.
     _validate_process_group_platform(policy)
     if not _owns_process_group(policy):
         return {}
