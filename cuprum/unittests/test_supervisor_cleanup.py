@@ -227,7 +227,10 @@ def _write_stat(root: Path, pid: int, *, state: str, ppid: int) -> None:
     """Write a minimal ``/proc/<pid>/stat`` for the scan test."""
     entry = root / str(pid)
     entry.mkdir()
-    (entry / "stat").write_text(f"{pid} (python) {state} {ppid} 0 0 0")
+    (entry / "stat").write_text(
+        f"{pid} (python) {state} {ppid} 0 0 0",
+        encoding="utf-8",
+    )
 
 
 def test_reap_records_the_command_once_and_reports_no_children() -> None:
