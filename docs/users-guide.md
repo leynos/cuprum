@@ -4964,6 +4964,10 @@ to a Cuprum logger at `WARNING`:
   final record, so descendant cleanup and the command's reported usage are
   unproven. This is what a supervisor that a host or an operator killed
   directly looks like; it is distinct from a recorded incomplete cleanup.
+- `cuprum.supervised_supervisor_failed` — a supervisor sent a failure record
+  after the command had started, instead of a final record. The message names
+  the stage, errno, and reason; cleanup and the command's reported usage are
+  unproven, and `cuprum.supervised_record_missing` follows.
 - `cuprum.supervised_cleanup_allowance_expired` — the host's wait for the
   supervisor expired even after the forced request. The host force-killed the
   supervisor and recorded the allowance it used, because the subtree may have

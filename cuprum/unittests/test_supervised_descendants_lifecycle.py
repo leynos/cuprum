@@ -211,3 +211,47 @@ def test_the_policy_is_refused_off_linux(
             await python_command("-c", "pass").run(context=supervised_context())
 
     asyncio.run(run_case())
+
+
+def test_a_nonzero_exit_status_is_preserved() -> None:
+    """A failed command reports its own exit status under the new policy."""
+
+    async def run_case() -> None:
+        """Run a command that exits 7 and read its result."""
+        result = await python_command("-c", "import sys; sys.exit(7)").run(
+            context=supervised_context(),
+            output=RunOutputOptions(capture=True),
+        )
+        assert result.exit_code == 7, (
+            f"the command's non-zero status must survive; got {result.exit_code}"
+        )
+        assert result.pid > 0, "the result must name a real command pid"
+
+    asyncio.run(run_case())
+
+
+def test_concurrent_runs_clean_up_their_own_trees(tmp_path: Path) -> None:
+    """Two supervised runs at once do not adopt or signal each other's workers."""
+    first_file = tmp_path / "first.pid"
+    second_file = tmp_path / "second.pid"
+
+    async def run_case() -> None:
+        """Cancel both runs and require each subtree to be reaped."""
+        first = await start_tree(first_file)
+        second = await start_tree(second_file)
+        assert_running(first.worker_pid, context="first run's worker")
+        assert_running(second.worker_pid, context="second run's worker")
+        first.task.cancel()
+        second.task.cancel()
+        outcomes = await asyncio.gather(
+            first.task,
+            second.task,
+            return_exceptions=True,
+        )
+        assert all(
+            isinstance(outcome, asyncio.CancelledError) for outcome in outcomes
+        ), f"both cancellations must propagate; got {outcomes!r}"
+        await wait_dead(first.worker_pid, context="first run's worker cleanup")
+        await wait_dead(second.worker_pid, context="second run's worker cleanup")
+
+    asyncio.run(run_case())

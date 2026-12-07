@@ -286,6 +286,11 @@ differs; injected-double tests assert the double was actually called.
 - 2026-12-07: The host sends a terminate request on the control channel for the
   graceful phase, then a forced request; only a supervisor that exhausts the
   allowance is SIGKILLed directly.
+- 2026-12-07: The duplication gate paired the new validators, record shapes,
+  and fd-close loop with existing families. Two were extracted (one typed-list
+  validator and one ownership-facts/teardown-policy helper); four were recorded
+  as reasoned location-keyed exceptions because they are the same idiom over
+  different wire shapes or lifetimes.
 
 ## Outcomes & retrospective
 

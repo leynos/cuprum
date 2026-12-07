@@ -16,8 +16,10 @@ The real-process counterpart lives in
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses as dc
 import errno
+import logging
 import os
 import signal
 import types
@@ -28,6 +30,7 @@ import pytest
 if typ.TYPE_CHECKING:
     from pathlib import Path
 
+from cuprum import _supervisor_process
 from cuprum._supervisor_cleanup import (
     _cleanup,
     _CleanupHooks,
@@ -36,7 +39,11 @@ from cuprum._supervisor_cleanup import (
     _scan_children,
     _signal,
 )
-from cuprum._supervisor_protocol import _Failure
+from cuprum._supervisor_process import (
+    _log_final,
+    terminate_supervised_process,
+)
+from cuprum._supervisor_protocol import _Failure, _Final, _Usage
 from cuprum._supervisor_spawn import _raise_failure
 
 _COMMAND_STATUS = 7 << 8
@@ -285,3 +292,95 @@ def test_a_supervisor_setup_failure_names_the_stage() -> None:
 
     with pytest.raises(RuntimeError, match="subreaper"):
         _raise_failure(failure, ("/bin/true",))
+
+
+def test_an_incomplete_cleanup_is_reported(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A final record that names survivors is logged rather than treated as success."""
+    final = _Final(
+        status=0,
+        exit_code=0,
+        usage=_Usage(4096, 0.1, 0.2),
+        survivors=(9_001,),
+        signals_failed=(9_002,),
+        reap_failures=(9_003,),
+        budget_expired=True,
+        elapsed_s=1.25,
+    )
+
+    with caplog.at_level(logging.WARNING, logger="cuprum._supervisor_process"):
+        _log_final(4_000_004, final, 0)
+
+    assert "cuprum.supervised_cleanup_incomplete" in caplog.text, (
+        f"a cleanup that left descendants must be reported; got {caplog.messages!r}"
+    )
+    assert "9001" in caplog.text, (
+        f"the record must name the survivor; got {caplog.messages!r}"
+    )
+    assert "4000004" in caplog.text, (
+        f"the record must name the command; got {caplog.messages!r}"
+    )
+
+
+def test_a_missing_final_record_is_reported(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A supervisor that sends no final record is distinguished from a clean run."""
+    with caplog.at_level(logging.WARNING, logger="cuprum._supervisor_process"):
+        _log_final(4_000_005, None, -signal.SIGKILL)
+
+    assert "cuprum.supervised_record_missing" in caplog.text, (
+        f"the missing record must be reported; got {caplog.messages!r}"
+    )
+    assert "-9" in caplog.text, (
+        "the record must name the supervisor status it observed; got "
+        f"{caplog.messages!r}"
+    )
+
+
+class _StuckProcess:
+    """A process double whose wait never completes."""
+
+    pid = 4_000_006
+    returncode: int | None = None
+
+    def __init__(self) -> None:
+        """Record the signals the teardown attempted."""
+        self.terminated = False
+        self.killed = False
+
+    def terminate(self) -> None:
+        """Record the graceful request."""
+        self.terminated = True
+
+    def kill(self) -> None:
+        """Record the forced request."""
+        self.killed = True
+
+    async def wait(self) -> int:
+        """Never complete, so the bounded waits must expire."""
+        await asyncio.sleep(3600)
+        return 0
+
+
+def test_an_allowance_expiry_is_reported(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A supervisor that outlives its allowance is force-killed and reported."""
+
+    async def run_case() -> bool:
+        """Run the teardown against a process that never settles."""
+        process = typ.cast("asyncio.subprocess.Process", _StuckProcess())
+        return await terminate_supervised_process(process, 0.0)
+
+    monkeypatch.setattr(_supervisor_process, "_SUPERVISED_CLEANUP_ALLOWANCE_S", 0.01)
+    monkeypatch.setattr(_supervisor_process, "_FORCED_EXIT_WAIT_S", 0.01)
+    with caplog.at_level(logging.WARNING, logger="cuprum._supervisor_process"):
+        settled = asyncio.run(run_case())
+
+    assert not settled, "a process that never settles cannot report success"
+    assert "cuprum.supervised_cleanup_allowance_expired" in caplog.text, (
+        f"the expired allowance must be reported; got {caplog.messages!r}"
+    )
