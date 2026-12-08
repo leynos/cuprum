@@ -84,6 +84,7 @@ _CANCELLED_MODULE = "cuprum/unittests/test_cancelled_run_descendant_tree.py"
 _DIRECT_START_MODULE = "cuprum/unittests/test_direct_start_ownership.py"
 _PIPELINE_DEADLINE_MODULE = "cuprum/unittests/test_pipeline_post_exit_deadline.py"
 _DETACHED_LIFECYCLE_MODULE = "cuprum/unittests/test_detached_launch_lifecycle.py"
+_POLICY_MODULE = "cuprum/unittests/test_process_group_policy.py"
 
 _NO_PROCFS = (
     "Darwin has no Linux procfs, so this route parameter skips by "
@@ -99,6 +100,11 @@ _EXTENSION_ABSENT = (
 _DESCRIPTOR_COUNT = (
     "counts /proc/self/fd, which Darwin does not provide; the portable "
     "readiness helper that would replace it is tracked in issue #738."
+)
+_LINUX_SUPERVISION = (
+    "the supervised-descendant policy exists only on Linux, so this case "
+    "skips by construction on Darwin. The policy's refusal before spawn on "
+    "every other platform is asserted by the Linux-only policy suite."
 )
 
 #: ``(module, case, parameter)`` for every Rust-backend arm the leg removes.
@@ -236,6 +242,10 @@ DESELECTED: typ.Final[tuple[Deselection, ...]] = (
             "test_the_launch_leaves_no_descriptor_behind",
         ),
         _DESCRIPTOR_COUNT,
+    ),
+    Deselection(
+        _node(_POLICY_MODULE, "test_a_host_setup_failure_prevents_the_command"),
+        _LINUX_SUPERVISION,
     ),
     *_extension_deselections(),
 )
