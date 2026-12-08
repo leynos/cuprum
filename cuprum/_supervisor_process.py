@@ -154,11 +154,13 @@ class _SupervisedProcess(asyncio.subprocess.Process):
                 await _feed_stdin(self.stdin, input)
             stdout, stderr = await asyncio.gather(stdout_task, stderr_task)
         finally:
-            for task in (stdout_task, stderr_task):
+            tasks = (stdout_task, stderr_task)
+            for task in tasks:
                 if not task.done():
                     task.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await task
+            # Retrieve both outcomes so a pending reader is joined even when
+            # the other one raised; the original error still propagates.
+            await asyncio.gather(*tasks, return_exceptions=True)
         await self.wait()
         return stdout, stderr
 

@@ -28,8 +28,10 @@ from pathlib import Path
 
 from cuprum._process_lifecycle import _shielded_cleanup
 from cuprum._supervisor_channel import _AsyncFrameReader, send_terminate_request
+from cuprum._supervisor_failures import _raise_failure
 from cuprum._supervisor_fds import above_standard
 from cuprum._supervisor_protocol import (
+    _MAX_SPAWN_REQUEST_BYTES,
     _PROTOCOL_VERSION,
     _Failure,
     _ProtocolError,
@@ -77,8 +79,13 @@ def _spawn_request_payload(config: _SupervisedSpawnConfig) -> bytes:
     -------
     bytes
         The JSON payload the supervisor decodes.
+
+    Raises
+    ------
+    ValueError
+        If the encoded request exceeds the protocol's request-size limit.
     """
-    return json.dumps(
+    payload = json.dumps(
         {
             "version": _PROTOCOL_VERSION,
             "argv": list(config.argv),
@@ -93,6 +100,10 @@ def _spawn_request_payload(config: _SupervisedSpawnConfig) -> bytes:
         ensure_ascii=True,
         separators=(",", ":"),
     ).encode("ascii")
+    if len(payload) > _MAX_SPAWN_REQUEST_BYTES:
+        msg = f"the supervised spawn request exceeds {_MAX_SPAWN_REQUEST_BYTES} bytes"
+        raise ValueError(msg)
+    return payload
 
 
 def _write_all(descriptor: int, data: bytes) -> None:
@@ -108,7 +119,10 @@ def _supervisor_argv(descriptor_fd: int, control_fd: int) -> tuple[str, ...]:
     script = Path(__file__).with_name("_supervise.py")
     return (
         sys.executable,
-        "-P",
+        # Isolated and without site: startup hooks and PYTHON* settings must
+        # not print into the command's inherited stdio before it starts.
+        "-I",
+        "-S",
         str(script),
         f"--descriptor-fd={descriptor_fd}",
         f"--control-fd={control_fd}",
@@ -159,34 +173,6 @@ async def _reclaim_supervisor(
                 delegate.pid,
             )
             return None
-
-
-def _raise_failure(failure: _Failure, argv: tuple[str, ...]) -> typ.NoReturn:
-    """Raise the error a supervisor failure record describes.
-
-    Raises
-    ------
-    OSError
-        If the supervisor could not create the command; the errno is the
-        command's own, so a missing executable is ``FileNotFoundError``.
-    RuntimeError
-        If the supervisor could not establish child subreaping, read its
-        request, or supervise for any other reason.
-    """
-    if failure.stage == "spawn" and failure.errno is not None:
-        filename = failure.filename
-        if filename is None:
-            filename = argv[0] if argv else None
-        raise OSError(
-            failure.errno,
-            os.strerror(failure.errno),
-            filename,
-        )
-    msg = (
-        "ProcessGroupPolicy.SUPERVISE_DESCENDANTS could not supervise the "
-        f"command ({failure.stage}: {failure.message})"
-    )
-    raise RuntimeError(msg)
 
 
 async def _read_first_message(
@@ -387,11 +373,14 @@ async def spawn_supervised_process(
         return _SupervisedProcess(delegate, parent_sock, reader, started.pid)
     finally:
         if not completed:
+            # Release abandoned stdio before waiting: asyncio's wait is also
+            # pipe completion, and a descendant holding stdout open would keep
+            # the reclaim wait pending past the supervisor's exit.
+            _release_failed_startup(delegate)
             try:
                 await _shielded_cleanup(_reclaim_supervisor(delegate, parent_sock))
             finally:
                 parent_sock.close()
-                _release_failed_startup(delegate)
 
 
 __all__ = ["_SupervisedSpawnConfig", "spawn_supervised_process"]

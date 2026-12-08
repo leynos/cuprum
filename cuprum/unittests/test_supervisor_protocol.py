@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import struct
+from types import MappingProxyType
 
 import pytest
 
@@ -136,6 +137,37 @@ def test_a_spawn_request_from_another_version_is_refused() -> None:
     """A payload without this protocol's version is not guessed at."""
     with pytest.raises(_ProtocolError, match="version mismatch"):
         decode_spawn_request(b'{"version": 999, "argv": ["/bin/true"]}')
+
+
+@pytest.mark.parametrize("version", [True, 1.0], ids=["boolean", "float"])
+def test_a_non_integer_protocol_version_is_refused(version: object) -> None:
+    """JSON true and 1.0 compare equal to 1 but are not this protocol."""
+    payload = json.dumps(
+        {"version": version, "argv": ["/bin/true"]},
+    ).encode("ascii")
+
+    with pytest.raises(_ProtocolError, match="must be an integer"):
+        decode_spawn_request(payload)
+
+
+def test_a_frame_with_an_overlong_integer_is_a_protocol_error() -> None:
+    """A JSON integer past the interpreter limit is a protocol error."""
+    payload = b'{"type": "started", "pid": ' + b"9" * 5000 + b"}"
+    frame = struct.pack("!I", len(payload)) + payload
+
+    with pytest.raises(_ProtocolError):
+        _FrameDecoder().feed(frame)
+
+
+def test_encode_frame_accepts_any_mapping() -> None:
+    """A read-only mapping is materialized before the JSON encoder sees it."""
+    message = MappingProxyType({"type": "terminate", "force": True})
+
+    messages = _FrameDecoder().feed(encode_frame(message))
+
+    assert messages == [dict(message)], (
+        f"a mapping proxy must encode as its entries; got {messages!r}"
+    )
 
 
 def test_a_spawn_request_without_argv_is_refused() -> None:
@@ -268,6 +300,7 @@ _VALID_USAGE = {
         {**_VALID_USAGE, "max_rss_bytes": float("inf")},
         {**_VALID_USAGE, "max_rss_bytes": True},
         {**_VALID_USAGE, "max_rss_bytes": 1.5},
+        {**_VALID_USAGE, "max_rss_bytes": -1},
         {**_VALID_USAGE, "user_cpu_seconds": None},
         {**_VALID_USAGE, "user_cpu_seconds": "2"},
         {},
@@ -277,6 +310,7 @@ _VALID_USAGE = {
         "infinity",
         "boolean",
         "fractional-rss",
+        "negative-rss",
         "none",
         "numeric-string",
         "missing-fields",

@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import dataclasses as dc
 import os
-import signal
 import time
 import typing as typ
 from pathlib import Path
@@ -212,6 +211,7 @@ class _CleanupState:
     survivors: tuple[int, ...] = ()
     budget_expired: bool = False
     escalated: bool = False
+    discovery_failed: bool = False
     # A child that handles SIGTERM slowly would otherwise receive it on every
     # poll of the grace window. Each (pid, signal) pair is delivered once; a
     # child adopted in a later round still receives its first SIGTERM because
@@ -237,45 +237,6 @@ def _graceful_deadline(
     return min(graceful_until, now) if force_requested() else graceful_until
 
 
-def _live_children(
-    ledger: _Ledger,
-    hooks: _CleanupHooks,
-) -> tuple[int, ...]:
-    """Return the live children, stopping an unreaped command if scanning fails.
-
-    Returns
-    -------
-    tuple[int, ...]
-        The live direct children.
-
-    Raises
-    ------
-    OSError
-        If the child list cannot be read.
-    RuntimeError
-        If the kernel exposes no child list.
-    """
-    try:
-        return hooks.scan()
-    except (OSError, RuntimeError):
-        # The list is unavailable, but an unreaped command is still a known
-        # direct child. Stop it before the failure escapes rather than leave
-        # it running without a supervisor.
-        if ledger.status is None:
-            _signal((ledger.command_pid,), signal.SIGKILL, kill=hooks.kill)
-        raise
-
-
-def _record_escalation(
-    state: _CleanupState,
-    number: int,
-    pending: cabc.Sequence[int],
-) -> None:
-    """Mark the cleanup escalated when SIGKILL is about to be delivered."""
-    if number == signal.SIGKILL and pending:
-        state.escalated = True
-
-
 def _cleanup(
     ledger: _Ledger,
     *,
@@ -285,62 +246,16 @@ def _cleanup(
 ) -> _Cleanup:
     """Stop and reap the supervisor's whole descendant subtree.
 
-    Children are signalled directly, never as a group. Killing a child makes
-    its children this process's children, so every round rescans: a worker that
-    started its own session is reached one level after the parent that orphaned
-    it. The graceful window is shared across the whole tree, and a forced
-    request that arrives once cleanup has started forfeits what remains of it
-    without moving the overall deadline.
-
     Returns
     -------
     _Cleanup
-        The children still present, the signals refused, and whether either
-        window expired.
+        The children still present, the signals refused, whether either window
+        expired, and whether any child was compelled with ``SIGKILL``.
     """
-    started = hooks.clock()
-    graceful_until = started if force else started + grace
-    forced_until = graceful_until + _FORCED_SETTLEMENT_S
-    state = _CleanupState()
-    while True:
-        try:
-            has_children = _reap(
-                ledger,
-                wait4=hooks.wait4,
-                signalled=state.signalled,
-            )
-        except OSError:
-            state.reap_failures.append(-1)
-            has_children = True
-        if not has_children:
-            break
-        children = _live_children(ledger, hooks)
-        now = hooks.clock()
-        graceful_until = _graceful_deadline(
-            graceful_until,
-            now,
-            hooks.force_requested,
-        )
-        if now >= forced_until:
-            state.survivors = children
-            state.budget_expired = True
-            break
-        live = set(children)
-        state.signalled = {pair for pair in state.signalled if pair[0] in live}
-        number = signal.SIGKILL if now >= graceful_until else signal.SIGTERM
-        pending = [pid for pid in children if (pid, number) not in state.signalled]
-        _record_escalation(state, number, pending)
-        state.signals_failed.extend(_signal(pending, number, kill=hooks.kill))
-        state.signalled.update((pid, number) for pid in pending)
-        hooks.sleep(min(_POLL_INTERVAL_S, max(0.0, forced_until - now)))
-    return _Cleanup(
-        survivors=state.survivors,
-        signals_failed=tuple(dict.fromkeys(state.signals_failed)),
-        reap_failures=tuple(state.reap_failures),
-        budget_expired=state.budget_expired,
-        escalated=state.escalated,
-        elapsed_s=max(0.0, hooks.clock() - started),
-    )
+    # Imported lazily: the round module imports this module's primitives.
+    from cuprum._supervisor_cleanup_round import _run_cleanup
+
+    return _run_cleanup(ledger, grace=grace, force=force, hooks=hooks)
 
 
 def _final(ledger: _Ledger, cleanup: _Cleanup) -> _Final:

@@ -38,6 +38,10 @@ if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
 _MAX_FRAME_BYTES = 16 * 1024 * 1024
+# The spawn request is unframed, so it carries its own bound. It is bounded
+# well below the frame limit because the host builds it in memory before the
+# supervisor exists.
+_MAX_SPAWN_REQUEST_BYTES = 8 * 1024 * 1024
 _FRAME_HEADER_BYTES = 4
 _DEFAULT_GRACE_S = 0.5
 
@@ -45,7 +49,7 @@ _DEFAULT_GRACE_S = 0.5
 def encode_frame(message: cabc.Mapping[str, object]) -> bytes:
     """Encode one message as a four-byte length followed by JSON."""
     payload = json.dumps(
-        message,
+        dict(message),
         ensure_ascii=True,
         separators=(",", ":"),
     ).encode("ascii")
@@ -103,8 +107,10 @@ def _decode_object(payload: bytes) -> dict[str, object]:
         If the payload is not a JSON object.
     """
     try:
+        # ValueError also covers UnicodeDecodeError and the integer
+        # conversion limit that json raises as a plain ValueError.
         value: object = json.loads(payload.decode("ascii"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+    except ValueError as error:
         msg = "control frame payload is not valid JSON"
         raise _ProtocolError(msg) from error
     if not isinstance(value, dict):
@@ -191,7 +197,11 @@ def _require_version(message: cabc.Mapping[str, object]) -> None:
     _ProtocolError
         If the request names no version this codec understands.
     """
-    if message.get("version") != _PROTOCOL_VERSION:
+    version = message.get("version")
+    if isinstance(version, bool) or not isinstance(version, int):
+        msg = "spawn request protocol version must be an integer"
+        raise _ProtocolError(msg)
+    if version != _PROTOCOL_VERSION:
         msg = "spawn request protocol version mismatch"
         raise _ProtocolError(msg)
 
@@ -277,6 +287,7 @@ def decode_spawn_request(payload: bytes) -> _SpawnRequest:
 
 
 __all__ = [
+    "_MAX_SPAWN_REQUEST_BYTES",
     "_Failure",
     "_Final",
     "_FrameDecoder",

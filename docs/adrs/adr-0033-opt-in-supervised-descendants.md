@@ -99,7 +99,9 @@ stdio and the two descriptors. The shim loads the supervisor modules through a
 stub `cuprum` package without running `cuprum/__init__.py`, so supervised spawn
 overhead does not include the full library import.
 
-The supervisor sets `PR_SET_CHILD_SUBREAPER` through `ctypes`, reads the
+The supervisor sets `PR_SET_CHILD_SUBREAPER` through `ctypes`. This is the
+package's only `ctypes` use: the standard library exposes no `prctl` binding,
+and the call is confined to the Linux-only supervisor. The supervisor reads the
 request, starts the command with the request's argv, environment, and cwd, and
 sends a `started` record naming the command's pid. It closes its own copies of
 fds 0, 1, and 2 so inherited pipes reach end-of-file with the command subtree

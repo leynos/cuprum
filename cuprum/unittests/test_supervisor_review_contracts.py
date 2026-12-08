@@ -44,11 +44,14 @@ from cuprum._supervisor_process import (
     _SupervisedStatusMissingError,
     terminate_supervised_process,
 )
-from cuprum._supervisor_protocol import _FrameDecoder
+from cuprum._supervisor_protocol import _FrameDecoder, _ProtocolError
+from cuprum._supervisor_runtime import _read_spawn_request
 from cuprum._supervisor_spawn import (
     _reclaim_supervisor,
+    _spawn_request_payload,
     _start_supervisor,
     _SupervisedSpawnConfig,
+    _supervisor_argv,
 )
 from cuprum._wait4_spawn import _request_cleanup
 
@@ -350,6 +353,58 @@ class _FinalReader:
         }
 
 
+def _spawn_config() -> _SupervisedSpawnConfig:
+    """Return a minimal spawn configuration for the request-size tests."""
+    return _SupervisedSpawnConfig(
+        argv=("/bin/true",),
+        stdin=None,
+        stdout=None,
+        stderr=None,
+        pipes=frozenset(),
+        env=None,
+        cwd=None,
+        grace=0.1,
+    )
+
+
+def test_an_oversized_spawn_request_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The host refuses a request past the protocol's size limit."""
+    monkeypatch.setattr(
+        "cuprum._supervisor_spawn._MAX_SPAWN_REQUEST_BYTES",
+        8,
+    )
+
+    with pytest.raises(ValueError, match="exceeds"):
+        _spawn_request_payload(_spawn_config())
+
+
+def test_the_supervisor_refuses_an_oversized_spawn_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The supervisor stops accumulating a request past the limit."""
+    read_fd, write_fd = os.pipe()
+    os.write(write_fd, b"{}")
+    os.close(write_fd)
+    monkeypatch.setattr(
+        "cuprum._supervisor_runtime._MAX_SPAWN_REQUEST_BYTES",
+        1,
+    )
+
+    with pytest.raises(_ProtocolError, match="size limit"):
+        _read_spawn_request(read_fd)
+
+
+def test_the_supervisor_runs_isolated_from_startup_settings() -> None:
+    """The supervisor interpreter ignores PYTHON* settings and site hooks."""
+    argv = _supervisor_argv(5, 6)
+
+    assert argv[1:3] == ("-I", "-S"), (
+        f"the supervisor must run isolated and without site; got {argv!r}"
+    )
+
+
 def test_communicate_settles_the_status_without_a_transport(
     socket_pair: tuple[socket.socket, socket.socket],
 ) -> None:
@@ -559,11 +614,27 @@ def test_relocation_failure_releases_acquired_descriptors(
         """Return the descriptor the test owns."""
         return raw
 
+    sockets: list[socket.socket] = []
+    real_socketpair = socket.socketpair
+
+    def record_socketpair(
+        *_args: object,
+        **_kwargs: object,
+    ) -> tuple[socket.socket, socket.socket]:
+        """Return a real pair while recording both ends."""
+        parent, child = real_socketpair()
+        sockets.extend((parent, child))
+        return parent, child
+
     monkeypatch.setattr("cuprum._supervisor_spawn.above_standard", above)
     monkeypatch.setattr(
         "cuprum._supervisor_spawn.os.memfd_create",
         create_memfd,
         raising=False,
+    )
+    monkeypatch.setattr(
+        "cuprum._supervisor_spawn.socket.socketpair",
+        record_socketpair,
     )
     config = _SupervisedSpawnConfig(
         argv=("true",),
@@ -581,6 +652,11 @@ def test_relocation_failure_releases_acquired_descriptors(
 
     with pytest.raises(OSError, match="Bad file descriptor"):
         os.fstat(raw)
+    with pytest.raises(OSError, match="Bad file descriptor"):
+        os.fstat(calls[1])
+    assert sockets[0].fileno() == -1, (
+        "the parent control socket must be closed on a failed startup"
+    )
 
 
 def test_above_standard_leaves_high_descriptors_alone() -> None:

@@ -313,6 +313,20 @@ differs; injected-double tests assert the double was actually called.
   `escalated` flag, and the teardown combines it with the host-side allowance
   result. The ADR also now says the startup-reclamation diagnostic names the
   supervisor rather than the command.
+- A persistent child-list failure during cleanup could still abandon an adopted
+  worker: the command fallback reached only the original child. Discovery now
+  retries until the forced deadline, signals an unreaped command each attempt,
+  and reports an expired budget with incomplete cleanup instead of a bare
+  supervision failure. A scan failure alone therefore no longer returns status
+  70 while the subtree is unaccounted for.
+- The supervisor inherited the host's interpreter settings, so a variable such
+  as `PYTHONPROFILEIMPORTTIME` could print startup timings into the command's
+  stderr. It now launches with `-I -S`, which ignores `PYTHON*` settings and
+  site hooks before the command exists.
+- The unframed spawn request had no size bound, and JSON `true`/`1.0` passed
+  the version check. The request is now capped at 8 MiB on both sides, and the
+  version must be an integer. JSON parser `ValueError` (including the integer
+  conversion limit) is translated to a protocol error.
 
 ## Decision log
 
@@ -412,6 +426,21 @@ differs; injected-double tests assert the double was actually called.
   that fact with the host-side allowance result, because settlement within the
   allowance does not imply that the command was not SIGKILLed during the
   supervisor's own graceful phase.
+- 2026-12-08: Retry child-list discovery on failure until the forced deadline
+  instead of propagating the error. An unreaped command is signalled on every
+  failed attempt; if discovery never recovers, the final record reports an
+  expired budget rather than a bare supervision failure.
+- 2026-12-08: Launch the supervisor with `-I -S`. It needs no environment or
+  site configuration, and isolation keeps interpreter startup output out of the
+  command's inherited stderr.
+- 2026-12-08: Bound the unframed spawn request at 8 MiB on both the host and
+  supervisor sides, and require an integer protocol version.
+- 2026-12-08: Split the cleanup round loop into
+  `cuprum/_supervisor_cleanup_round.py` and the failure-record mapping into
+  `cuprum/_supervisor_failures.py`; the added validation and isolation pushed
+  the original modules past the 400-line cap. The structural docstrings on the
+  private validators are retained because the DOC lint rules require the
+  Returns and Raises sections even for private helpers.
 
 ## Outcomes & retrospective
 
@@ -420,7 +449,7 @@ Implementation and documentation are complete. The deterministic gates
 interrogate, both Pylint passes, DF12 Pylint, Ambrleaks, Skylos and nose
 duplication, and `typecheck`) pass for the published candidate, the targeted
 policy/spawn/supervisor/lifecycle/teardown/review-contract suites pass, and the
-CodeScene delta reports no issues. Eight CodeRabbit review rounds were
+CodeScene delta reports no issues. Nine CodeRabbit review rounds were
 reconciled: the lifecycle, protocol, descriptor, and documentation defects they
 found are repaired with regression tests. Two findings in the third round were
 already fixed by the Linux-safe import changes (the guarded `fcntl` import and
@@ -441,6 +470,9 @@ scan stop the command before escaping, reworked `communicate()` to close and
 feed stdin concurrently, and moved the pipe helpers into their own module. The
 eighth round carried the supervisor's escalation fact into the teardown
 outcome, qualified the ADR's pid attribution for the startup-reclamation log,
-and moved the review-contract tests onto a socket-pair fixture. Hosted CI, the
-ExecPlan and original-issue assessments, the formal review loop, and the merge
-remain.
+and moved the review-contract tests onto a socket-pair fixture. The ninth round
+retried discovery after a scan failure, isolated the supervisor interpreter with
+`-I -S`, bounded the spawn request, required an integer protocol version,
+translated JSON parser limits, and split the round loop and failure mapping
+into their own modules. Hosted CI, the ExecPlan and original-issue assessments,
+the formal review loop, and the merge remain.

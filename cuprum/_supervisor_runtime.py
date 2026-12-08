@@ -38,6 +38,7 @@ from cuprum._supervisor_control import (
 )
 from cuprum._supervisor_fds import _LAST_STANDARD_FD, above_standard
 from cuprum._supervisor_protocol import (
+    _MAX_SPAWN_REQUEST_BYTES,
     _Final,
     _ProtocolError,
     _SpawnRequest,
@@ -113,11 +114,23 @@ def _read_spawn_request(descriptor_fd: int) -> _SpawnRequest:
     -------
     _SpawnRequest
         The validated request.
+
+    Raises
+    ------
+    _ProtocolError
+        If the request exceeds the size limit or fails validation.
     """
     chunks: list[bytes] = []
-    while chunk := os.read(descriptor_fd, 65536):
-        chunks.append(chunk)
-    os.close(descriptor_fd)
+    total = 0
+    try:
+        while chunk := os.read(descriptor_fd, 65536):
+            total += len(chunk)
+            if total > _MAX_SPAWN_REQUEST_BYTES:
+                msg = "spawn request exceeds the size limit"
+                raise _ProtocolError(msg)
+            chunks.append(chunk)
+    finally:
+        os.close(descriptor_fd)
     return decode_spawn_request(b"".join(chunks))
 
 
