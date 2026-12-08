@@ -497,10 +497,10 @@ build: uv .venv ## Build virtual-env and install deps
 
 # Why this exists and why `ensurepip` comes first: see "Building the
 # extension for tests" in docs/developers-guide.md.
+DEVELOP_SCRIPT = set -eu; $(UV_RUN_ENV) $(GUARDED_UV) run $(UV_RUN_FLAGS) python -m ensurepip --upgrade; $(DEVELOP_DEV_FAST_ENV) $(MATURIN) develop $(MATURIN_DEVELOP_FLAGS) --manifest-path $(RUST_DIR)/cuprum-rust/Cargo.toml
+
 develop: build $(DEVELOP_DEV_FAST_PREREQUISITE) ## Build the native extension into the dev virtual-env
-	$(UV_RUN_ENV) $(UV_GUARD) sh -c 'set -eu; \
-	  $(UV) run $(UV_RUN_FLAGS) python -m ensurepip --upgrade; \
-	  $(DEVELOP_DEV_FAST_ENV) $(UV) run $(UV_RUN_FLAGS) maturin develop $(MATURIN_DEVELOP_FLAGS) --manifest-path $(RUST_DIR)/cuprum-rust/Cargo.toml'
+	$(UV_RUN_ENV) $(UV_GUARD) sh -c $(call shell_quote,$(DEVELOP_SCRIPT))
 
 build-release: ## Build artefacts (sdist & wheel)
 	python -m build --sdist --wheel
@@ -689,11 +689,10 @@ lint-windows: ## Lint the Rust extension's Windows cfg branches (cross-target)
 	cd $(RUST_DIR) && PYO3_CROSS_PYTHON_VERSION=$(WINDOWS_PYTHON_VERSION) \
 	  $(CARGO) clippy --target $(WINDOWS_TARGET) $(CLIPPY_FLAGS)
 
+TYPECHECK_SCRIPT = set -eu; $(GUARDED_UV) sync --group dev; $(TY) --version; $(TY) check --python .venv
+
 typecheck: build ## Run typechecking
-	$(UV_RUN_ENV) $(UV_GUARD) sh -c 'set -eu; \
-	  $(UV) sync --group dev; \
-	  $(UV) tool run --from "ty==$(TY_VERSION)" ty --version; \
-	  $(UV) tool run --from "ty==$(TY_VERSION)" ty check --python .venv'
+	$(UV_RUN_ENV) $(UV_GUARD) sh -c $(call shell_quote,$(TYPECHECK_SCRIPT))
 
 markdownlint: $(MDLINT) ## Lint Markdown files
 	$(call run_markdownlint_files,$(MDLINT_CHECK_COMMAND))
@@ -864,10 +863,10 @@ modern-stable-check: modern-stable-toolchain-check ## Run modern stable check, l
 	$(MAKE) modern-stable-doc
 	$(MAKE) modern-stable-doctest
 
+MODERN_STABLE_DEVELOP_SCRIPT = set -eu; $(UV_RUN_ENV) $(GUARDED_UV) run $(UV_RUN_FLAGS) python -m ensurepip --upgrade; $(MODERN_STABLE_CARGO_ENV) $(MATURIN) develop --verbose --manifest-path $(RUST_DIR)/cuprum-rust/Cargo.toml --locked
+
 modern-stable-develop: build uv $(VENV_TOOLS) modern-stable-toolchain-check ## Build the native extension with explicitly selected modern stable Rust
-	$(UV_RUN_ENV) $(UV_GUARD) sh -c 'set -eu; \
-	  $(UV) run $(UV_RUN_FLAGS) python -m ensurepip --upgrade; \
-	  $(MODERN_STABLE_CARGO_ENV) $(UV) run $(UV_RUN_FLAGS) maturin develop --verbose --manifest-path $(RUST_DIR)/cuprum-rust/Cargo.toml --locked'
+	$(UV_RUN_ENV) $(UV_GUARD) sh -c $(call shell_quote,$(MODERN_STABLE_DEVELOP_SCRIPT))
 
 modern-stable-extension: ## Rebuild and exercise the native extension on modern stable Rust
 	$(MAKE) modern-stable-toolchain-check

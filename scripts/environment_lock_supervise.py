@@ -115,8 +115,10 @@ def _start_child(
 def _abandon_suspended(
     process: subprocess.Popen[bytes],
     job: WindowsJob | None,
+    *,
+    reason: str,
 ) -> None:
-    """End a child that could not be resumed after its suspended start.
+    """End a suspended child that cannot run under the job.
 
     The command never ran, so the failure is reported and the launcher exits
     with a non-zero status rather than letting the gate look successful.
@@ -125,11 +127,56 @@ def _abandon_suspended(
         _terminate_tree(process)
     process.wait()
     print(
-        "[cuprum env-lock] error: the guarded command could not be resumed "
-        "after its suspended start and did not run",
+        f"[cuprum env-lock] error: {reason}; the guarded command did not run",
         file=sys.stderr,
         flush=True,
     )
+
+
+def _interrupt(job: WindowsJob, process: subprocess.Popen[bytes]) -> None:
+    """End the job on interruption, falling back to the tree kill."""
+    if not job.terminate():
+        _terminate_tree(process)
+
+
+def _drain_after_exit(
+    job: WindowsJob,
+    process: subprocess.Popen[bytes],
+    status: int,
+) -> int:
+    """Drain the job after the foreground child exited.
+
+    Returns
+    -------
+    int
+        The child's status, 130 for an interrupt during the drain, or 1 when a
+        lingering tree could not be terminated.
+    """
+    try:
+        drained = job.wait_empty(TERMINATION_TIMEOUT_MS)
+    except KeyboardInterrupt:
+        _interrupt(job, process)
+        return 130
+    if drained:
+        return status
+    if not job.terminate():
+        print(
+            "[cuprum env-lock] warning: the guarded command exited but its job "
+            "still had running processes after "
+            f"{TERMINATION_TIMEOUT_MS // 1000}s, and terminating them could "
+            "not be confirmed",
+            file=sys.stderr,
+            flush=True,
+        )
+        return 1
+    print(
+        "[cuprum env-lock] warning: the guarded command exited but its job "
+        f"still had running processes after {TERMINATION_TIMEOUT_MS // 1000}s; "
+        "they were terminated before the lock was released",
+        file=sys.stderr,
+        flush=True,
+    )
+    return status
 
 
 def spawn_and_wait(
@@ -149,31 +196,35 @@ def spawn_and_wait(
     -------
     int
         The child's exit status, 130 for an interrupt, or 1 when the child
-        could not be resumed and therefore never ran.
+        could not be supervised and therefore never ran.
     """
     with _start_child(argv, environ) as process:
         job = WindowsJob.attach(process)
         try:
+            if job is None:
+                _abandon_suspended(
+                    process,
+                    None,
+                    reason="the job object could not own the suspended child",
+                )
+                return 1
             if not resume_process(process.pid):
-                _abandon_suspended(process, job)
+                _abandon_suspended(
+                    process,
+                    job,
+                    reason=(
+                        "the guarded command could not be resumed after its "
+                        "suspended start"
+                    ),
+                )
                 return 1
             try:
                 status = process.wait()
             except KeyboardInterrupt:
-                if job is None or not job.terminate():
-                    _terminate_tree(process)
+                _interrupt(job, process)
                 process.wait()
                 return 130
-            if job is not None and not job.wait_empty(TERMINATION_TIMEOUT_MS):
-                print(
-                    "[cuprum env-lock] warning: the guarded command exited but "
-                    "its job still had running processes after "
-                    f"{TERMINATION_TIMEOUT_MS // 1000}s; the lock is released "
-                    "with cleanup unconfirmed",
-                    file=sys.stderr,
-                    flush=True,
-                )
-            return status
+            return _drain_after_exit(job, process, status)
         finally:
             if job is not None:
                 job.close()

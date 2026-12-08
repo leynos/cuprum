@@ -161,7 +161,18 @@ def _process_alive(calls: object, pid: int) -> bool:
 
 
 def _resume_thread(calls: object, thread_id: int) -> bool:
-    """Resume one thread until its suspend count reaches zero."""
+    """Resume one suspended thread.
+
+    ``ResumeThread`` returns the previous suspend count; a successful call
+    already drops the count by one, and ``CREATE_SUSPENDED`` starts it at one.
+    A return of ``0`` therefore means the thread was not suspended, and ``1``
+    means it is now running.
+
+    Returns
+    -------
+    bool
+        Whether the thread was opened and resumed without a Win32 failure.
+    """
     api = typ.cast("typ.Any", calls)
     handle = api.OpenThread(
         _THREAD_SUSPEND_RESUME,
@@ -171,13 +182,7 @@ def _resume_thread(calls: object, thread_id: int) -> bool:
     if not handle:
         return False
     try:
-        for _attempt in range(8):
-            previous = api.ResumeThread(handle)
-            if previous == _RESUME_FAILED:
-                return False
-            if previous == 0:
-                return True
-        return False
+        return api.ResumeThread(handle) != _RESUME_FAILED
     finally:
         api.CloseHandle(handle)
 

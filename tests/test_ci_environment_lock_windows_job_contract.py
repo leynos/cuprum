@@ -1,28 +1,18 @@
-"""Prove the Windows job object's ownership and cleanup decisions.
+"""Prove the Windows job adapter's ownership and cleanup decisions.
 
-The launcher's supervision and interruption tests live in
-`tests/test_ci_environment_lock_windows_contract.py`. This module isolates the
-job-object adapter so its API contract, including attach and termination
-failures, can be driven with a fake kernel32 on any host.
+The real descendant and launcher-drain tests live in
+`test_ci_environment_lock_windows_end_to_end_contract.py`. This module drives
+the job API with a fake kernel32 on any host.
 """
 
 from __future__ import annotations
 
-import ctypes
-import os
-import subprocess  # ruff: ignore[suspicious-subprocess-import] - fixed argv.
-import sys
-import time
 import typing as typ
 
-import pytest
-
 from scripts import environment_lock_windows as guard_windows
-from tests.helpers.environment_lock_fixture import base_environment
-from tests.helpers.environment_lock_support import terminate_process, wait_process
 
 if typ.TYPE_CHECKING:
-    import pathlib as pth
+    import pytest
 
 
 class _JobProcess:
@@ -282,6 +272,16 @@ def test_resume_process_reports_a_live_child_without_threads() -> None:
     )
 
 
+def test_resume_process_accepts_a_previous_suspend_count_of_one() -> None:
+    """A ResumeThread return of one means the thread is now running."""
+    api = _FakeKernel32()
+    api.threads = [(4321, 111)]
+    api.resume_returns = [1]
+    assert guard_windows.resume_process(4321, kernel32=api), (
+        "a previous suspend count of one is a successful resume"
+    )
+
+
 def test_resume_process_reports_a_failed_resume() -> None:
     """A ResumeThread failure must not look like a resumed child."""
     api = _FakeKernel32()
@@ -291,83 +291,3 @@ def test_resume_process_reports_a_failed_resume() -> None:
         "a failed ResumeThread must be reported"
     )
     assert ("close", 211) in api.calls, "the thread handle must be closed"
-
-
-def _wait_for_file(
-    path: pth.Path,
-    process: subprocess.Popen[bytes],
-    label: str,
-) -> None:
-    """Wait for a fixture child to create its next handshake file."""
-    deadline = time.monotonic() + 60.0
-    while not path.exists():
-        status = process.poll()
-        if status is not None:
-            _status, _stdout, stderr = wait_process(process)
-            message = f"the child exited with {status} before {label}: {stderr}"
-            raise AssertionError(message)
-        if time.monotonic() >= deadline:
-            message = f"the child did not reach {label} within 60s"
-            raise AssertionError(message)
-        time.sleep(0.02)
-
-
-def _process_has_exited(pid: int) -> bool:
-    """Return whether a Windows process has exited."""
-    win_dll = getattr(ctypes, "WinDLL", None)
-    assert win_dll is not None, "the real Windows job test requires ctypes.WinDLL"
-    kernel32 = win_dll("kernel32", use_last_error=True)
-    kernel32.OpenProcess.restype = ctypes.c_void_p
-    kernel32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
-    kernel32.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
-    kernel32.WaitForSingleObject.restype = ctypes.c_uint32
-    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
-    # ruff: ignore[boolean-positional-value-in-call] - WIN32 inherit flag.
-    handle = kernel32.OpenProcess(0x00100000, False, pid)
-    if not handle:
-        return True
-    try:
-        return kernel32.WaitForSingleObject(handle, 0) == 0
-    finally:
-        kernel32.CloseHandle(handle)
-
-
-@pytest.mark.skipif(os.name != "nt", reason="the real Windows job path")
-def test_windows_job_terminates_a_descendant(tmp_path: pth.Path) -> None:
-    """The real job wait kills a grandchild spawned by the guarded child."""
-    started = tmp_path / "started"
-    spawn = tmp_path / "spawn"
-    pid_file = tmp_path / "grandchild.pid"
-    holder_code = (
-        "import pathlib, subprocess, sys, time\n"
-        "started, spawn, pid_file = map(pathlib.Path, sys.argv[1:4])\n"
-        "started.write_text('ready', encoding='utf-8')\n"
-        "deadline = time.monotonic() + 60\n"
-        "while not spawn.exists():\n"
-        "    if time.monotonic() > deadline:\n"
-        "        raise SystemExit(9)\n"
-        "    time.sleep(0.02)\n"
-        "child = subprocess.Popen([sys.executable, '-c', "
-        "'import time; time.sleep(60)'])\n"
-        "pid_file.write_text(str(child.pid), encoding='utf-8')\n"
-        "time.sleep(60)\n"
-    )
-    with subprocess.Popen(  # ruff: ignore[subprocess-without-shell-equals-true] - fixed argv.
-        [sys.executable, "-c", holder_code, str(started), str(spawn), str(pid_file)],
-        env=dict(base_environment()),
-    ) as holder:
-        job = guard_windows.WindowsJob.attach(holder)
-        assert job is not None, "the real job API must own the child"
-        try:
-            _wait_for_file(started, holder, "readiness")
-            spawn.write_text("go", encoding="utf-8")
-            _wait_for_file(pid_file, holder, "the grandchild pid")
-            grandchild = int(pid_file.read_text(encoding="utf-8").strip())
-            assert job.terminate(), "the job must terminate and empty"
-            holder.wait(timeout=10)
-            assert _process_has_exited(grandchild), (
-                "the grandchild must be terminated with the job"
-            )
-        finally:
-            job.close()
-            terminate_process(holder)

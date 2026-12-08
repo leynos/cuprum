@@ -27,6 +27,7 @@ __all__ = (
     "acquire_lock",
     "holder_description",
     "holder_pid",
+    "lock_is_held",
     "open_lock_file",
     "write_holder",
 )
@@ -134,6 +135,18 @@ def holder_description(lock_path: pth.Path) -> str | None:
     pid, label = record
     suffix = f" ({label})" if label else ""
     return f"held by pid {pid}{suffix}"
+
+
+def lock_is_held(lock_path: pth.Path) -> bool:
+    """Return whether another owner currently holds the worktree lock."""
+    try:
+        fd = open_lock_file(lock_path)
+    except OSError:
+        return False
+    try:
+        return not _try_lock(fd)
+    finally:
+        os.close(fd)
 
 
 def _report_wait(lock_path: pth.Path, timeout: float) -> None:

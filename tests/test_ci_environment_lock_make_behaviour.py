@@ -144,7 +144,7 @@ def test_make_consumer_waits_behind_a_make_writer(tmp_path: pth.Path) -> None:
 
             contender = start_make(
                 root,
-                ["test-workflow-contracts"],
+                ["typecheck"],
                 options=MakeOptions(fake_uv=fake, env=environment),
             )
             with owned_process(contender, kill_group=True):
@@ -162,7 +162,7 @@ def test_make_consumer_waits_behind_a_make_writer(tmp_path: pth.Path) -> None:
 
                 fake.release.write("x")
                 _require_success(holder, "make build")
-                _require_success(contender, "make test-workflow-contracts")
+                _require_success(contender, "make typecheck")
 
     assert (root / ".venv" / "keep").exists(), (
         "the consumer must not replace the environment the writer used"

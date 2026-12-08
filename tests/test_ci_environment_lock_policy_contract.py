@@ -339,9 +339,10 @@ def test_a_marker_from_an_exited_owner_does_not_reenter(tmp_path: pth.Path) -> N
     )
     fd = backend.open_lock_file(request.lock_path)
     identity = os.path.normcase(str(request.lock_path))
+    live = {guard.MARKER_ENV: f"{identity}:{os.getpid()}"}
     try:
-        backend.write_holder(fd, ["uv", "run", "pytest"])
-        live = {guard.MARKER_ENV: f"{identity}:{os.getpid()}"}
+        backend.write_holder(fd, ["uv"])
+        backend.acquire_lock(fd, lock_path=request.lock_path, timeout=0)
         stale = {guard.MARKER_ENV: f"{identity}:{os.getpid() + 1}"}
         assert guard._marker_matches(live, request), (
             "the live holder's marker must remain reentrant"
@@ -354,6 +355,9 @@ def test_a_marker_from_an_exited_owner_does_not_reenter(tmp_path: pth.Path) -> N
         )
     finally:
         os.close(fd)
+    assert not guard._marker_matches(live, request), (
+        "a marker from an owner that no longer holds the lock must not re-enter"
+    )
 
 
 def test_acquire_lock_rechecks_the_deadline_after_sleeping() -> None:

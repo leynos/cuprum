@@ -184,16 +184,16 @@ excluded from all budgets.
   recipe, and workflow script changes. The first measured result was 2,107 net
   lines and the ceiling was revised to 2,300 for the deterministic process and
   Make fixtures plus the additional benchmark consumers the inventory found. At
-  the repair head the measured result is 4,895 net lines excluding
-  documentation, the Makefile, and workflow YAML, because the post-review
-  remediation added the Hypothesis property and state-machine contracts, the
-  Windows job-object integration test, the Windows suspended-start supervision,
-  and the lock-byte separation. That exceeds the revised 2,300 ceiling, and the
-  overrun is recorded here as the escalation the tolerance requires rather than
-  silently re-baselined. The additional lines are verification and platform
-  supervision for the same accepted scope; no new scope was taken. A reviewer
-  who does not accept that split should ask for a narrowed contract rather than
-  treat the ceiling as met.
+  the assessed head `fbc466fb5` the measured result is 5,412 net lines
+  excluding documentation, the Makefile, and workflow YAML, because the
+  post-review remediation added the Hypothesis property and state-machine
+  contracts, the Windows job-object integration test, the Windows
+  suspended-start supervision, and the lock-byte separation. That exceeds the
+  revised 2,300 ceiling, and the overrun is recorded here as the escalation the
+  tolerance requires rather than silently re-baselined. The additional lines
+  are verification and platform supervision for the same accepted scope; no new
+  scope was taken. A reviewer who does not accept that split should ask for a
+  narrowed contract rather than treat the ceiling as met.
 - **Configuration budget:** 150 net lines across declarative workflow YAML and
   any configuration files. Measured: 32 net lines at the repair head.
 - **Documentation budget:** 500 net lines excluding this ExecPlan, across the
@@ -202,11 +202,11 @@ excluded from all budgets.
 - **File count:** 12 changed files excluding this ExecPlan. The first measured
   result was 24 including the four split bootstrap modules, the bootstrap
   contract, and their fixture support, and the ceiling was revised to 26. At
-  the repair head the measured result is 40 files excluding this plan. That
-  exceeds the revised ceiling and is recorded as the escalation this tolerance
-  requires. The extra files are the property, state-machine, supervision, and
-  Windows job-object contracts introduced by the hosted review remediation and
-  the shared-action and documentation updates main required.
+  the assessed head `fbc466fb5` the measured result is 42 files excluding this
+  plan. That exceeds the revised ceiling and is recorded as the escalation this
+  tolerance requires. The extra files are the property, state-machine,
+  supervision, and Windows job-object contracts introduced by the hosted review
+  remediation and the shared-action and documentation updates main required.
 - **Gate time:** A single local gate may take up to two hours under host
   compiler admission. A gate exceeding two hours, or a lock wait exceeding the
   documented bound, is an escalation trigger, not a reason to disable the lock.
@@ -458,6 +458,20 @@ the worktree `.venv`. "Unguarded helper" is a documented limitation.
   zero would be blocked by the lock itself. The advisory lock covers byte zero
   and the holder record starts at byte one; the record names the pid and the
   guarded program only, never its argument values.
+- **2026-12-08T12:00:00Z: Tie re-entry to live ownership.** A holder record
+  can outlive the descriptor that held the lock, so the marker's pid is
+  accepted only when the lock file records it *and* a probe cannot acquire the
+  lock. A POSIX descendant that outlives its owner therefore waits for the lock
+  instead of re-entering a free one.
+- **2026-12-08T12:00:00Z: Fail closed on Windows supervision gaps.** A child
+  that cannot join a job is terminated and the run fails; a normal-exit drain
+  that times out terminates the lingering job before the lock closes, and fails
+  the run if that termination cannot be confirmed. An interruption during the
+  drain is handled like an interruption during the wait.
+- **2026-12-08T12:00:00Z: Grouped recipes keep command-variable overrides.**
+  The grouped `typecheck`, `develop`, and `modern-stable-develop` scripts call
+  `$(TY)` and `$(MATURIN)`, so a command-line override still reaches them; the
+  nested launcher re-enters through the marker held by the outer guard.
 - **2026-12-08T10:30:00Z: Report an absent holder explicitly.**
   `holder_description` returns `None` for a missing or unreadable record, and
   the contention and timeout call sites render "holder unknown" themselves. An
@@ -576,21 +590,21 @@ is wrong.
 
 ### Methods and artefacts
 
-| Obligation                     | Method                                                                 | Artefact and command                                                                                                                                         | Non-vacuity evidence                                                                                                                                                                                |
-| ------------------------------ | ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| INV-1, INV-2, INV-3            | Real cross-process test with FIFO handshakes                           | `tests/test_ci_environment_lock_behaviour.py`, run by `uv run pytest -q ...`                                                                                 | A holder writes an event after acquisition; the contender's waiting diagnostic is read; the contender's consumer event is absent until release; two worktrees both produce events concurrently      |
-| INV-1 reverse roles            | Real Make invocations in a disposable checkout with a blocking fake uv | `tests/test_ci_environment_lock_make_behaviour.py`: `make build` against `make clean`, and `make build` against `make test-workflow-contracts` in `tmp_path` | The writer holds `.venv`; the Make consumer reaches acquisition without invoking uv; the sentinel survives until release, and both Make processes then succeed on their own statuses                |
-| INV-2                          | Nested guarded process and nested Make                                 | `tests/test_ci_environment_lock_behaviour.py`                                                                                                                | The nested command completes before the outer deadline; removing the marker path makes it block and time out                                                                                        |
-| INV-3                          | Two disposable worktrees with separate locks                           | The same module                                                                                                                                              | Both consumers start without a waiting diagnostic                                                                                                                                                   |
-| INV-4                          | Parsed Makefile and workflow contracts                                 | `tests/test_ci_environment_ownership_contract.py`                                                                                                            | A deliberately introduced bare `uv` in a copied Makefile fails the scanner                                                                                                                          |
-| INV-5                          | Unit tests with injected environments and argv                         | The behaviour module                                                                                                                                         | A foreign `UV_PROJECT_ENVIRONMENT`, `UV_PROJECT`, `UV_WORKING_DIR`, `--project`, `--directory`, and active foreign `VIRTUAL_ENV` are each rejected; the protected path and `UV_PYTHON` are accepted |
-| INV-6                          | Real subprocess exit and stream checks                                 | The behaviour module                                                                                                                                         | A guarded command exits 7 with its marker file written and its output intact                                                                                                                        |
-| INV-7                          | Injected clock and lock attempter plus a real short timeout            | The behaviour module                                                                                                                                         | The contender exits 75, writes no consumer marker, and the diagnostic names the lock path                                                                                                           |
-| Bootstrap safety               | AST import scan                                                        | Ownership contract module                                                                                                                                    | The guard's import roots are a stdlib subset and contain no project package                                                                                                                         |
-| Lock lifetime through children | Real POSIX process tree                                                | The behaviour module                                                                                                                                         | A child holding the inherited descriptor keeps the lock busy after its parent's foreground command exits                                                                                            |
-| Linux and Windows paths        | Real POSIX lock; injected Windows module                               | The behaviour module                                                                                                                                         | The POSIX path is exercised for real; the Windows path's retry and timeout algorithm is exercised with a fake `msvcrt` module; a real Windows-only test is skipped elsewhere with a named reason    |
-| Overlapping gates              | Real disposable or candidate checkout                                  | Commands in this plan                                                                                                                                        | Both exit statuses captured; launcher contention diagnostics and maturin/worker probes recorded                                                                                                     |
-| Gate routing regression        | Remove one guard and rerun the contract                                | The ownership contract                                                                                                                                       | The contract fails for the removed guard, then passes when restored                                                                                                                                 |
+| Obligation                     | Method                                                                 | Artefact and command                                                                                                                           | Non-vacuity evidence                                                                                                                                                                                |
+| ------------------------------ | ---------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| INV-1, INV-2, INV-3            | Real cross-process test with FIFO handshakes                           | `tests/test_ci_environment_lock_behaviour.py`, run by `uv run pytest -q ...`                                                                   | A holder writes an event after acquisition; the contender's waiting diagnostic is read; the contender's consumer event is absent until release; two worktrees both produce events concurrently      |
+| INV-1 reverse roles            | Real Make invocations in a disposable checkout with a blocking fake uv | `tests/test_ci_environment_lock_make_behaviour.py`: `make build` against `make clean`, and `make build` against `make typecheck` in `tmp_path` | The writer holds `.venv`; the Make consumer reaches acquisition without invoking uv; the sentinel survives until release, and both Make processes then succeed on their own statuses                |
+| INV-2                          | Nested guarded process and nested Make                                 | `tests/test_ci_environment_lock_behaviour.py`                                                                                                  | The nested command completes before the outer deadline; removing the marker path makes it block and time out                                                                                        |
+| INV-3                          | Two disposable worktrees with separate locks                           | The same module                                                                                                                                | Both consumers start without a waiting diagnostic                                                                                                                                                   |
+| INV-4                          | Parsed Makefile and workflow contracts                                 | `tests/test_ci_environment_ownership_contract.py`                                                                                              | A deliberately introduced bare `uv` in a copied Makefile fails the scanner                                                                                                                          |
+| INV-5                          | Unit tests with injected environments and argv                         | The behaviour module                                                                                                                           | A foreign `UV_PROJECT_ENVIRONMENT`, `UV_PROJECT`, `UV_WORKING_DIR`, `--project`, `--directory`, and active foreign `VIRTUAL_ENV` are each rejected; the protected path and `UV_PYTHON` are accepted |
+| INV-6                          | Real subprocess exit and stream checks                                 | The behaviour module                                                                                                                           | A guarded command exits 7 with its marker file written and its output intact                                                                                                                        |
+| INV-7                          | Injected clock and lock attempter plus a real short timeout            | The behaviour module                                                                                                                           | The contender exits 75, writes no consumer marker, and the diagnostic names the lock path                                                                                                           |
+| Bootstrap safety               | AST import scan                                                        | Ownership contract module                                                                                                                      | The guard's import roots are a stdlib subset and contain no project package                                                                                                                         |
+| Lock lifetime through children | Real POSIX process tree                                                | The behaviour module                                                                                                                           | A child holding the inherited descriptor keeps the lock busy after its parent's foreground command exits                                                                                            |
+| Linux and Windows paths        | Real POSIX lock; injected Windows module                               | The behaviour module                                                                                                                           | The POSIX path is exercised for real; the Windows path's retry and timeout algorithm is exercised with a fake `msvcrt` module; a real Windows-only test is skipped elsewhere with a named reason    |
+| Overlapping gates              | Real disposable or candidate checkout                                  | Commands in this plan                                                                                                                          | Both exit statuses captured; launcher contention diagnostics and maturin/worker probes recorded                                                                                                     |
+| Gate routing regression        | Remove one guard and rerun the contract                                | The ownership contract                                                                                                                         | The contract fails for the removed guard, then passes when restored                                                                                                                                 |
 
 ### Axioms
 

@@ -67,6 +67,7 @@ from scripts.environment_lock_backend import (  # ruff: ignore[module-import-not
     acquire_lock,
     holder_description,
     holder_pid,
+    lock_is_held,
     open_lock_file,
     write_holder,
 )
@@ -134,7 +135,9 @@ def _marker_matches(environ: cabc.Mapping[str, str], request: LockRequest) -> bo
     recorded_path, _, pid_text = marker.rpartition(":")
     if recorded_path != identity or not pid_text.isdigit():
         return False
-    return holder_pid(request.lock_path) == int(pid_text)
+    if holder_pid(request.lock_path) != int(pid_text):
+        return False
+    return lock_is_held(request.lock_path)
 
 
 def _restore_signal_dispositions() -> None:

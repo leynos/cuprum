@@ -1,77 +1,43 @@
-"""Prove the Windows supervision path's ownership and cleanup decisions.
+"""Prove the supervision path's ownership and cleanup decisions with fakes.
 
-The real byte-range lock contract lives in
-`tests/test_ci_environment_lock_windows_contract.py`. This module drives the
-suspended start, job attachment, drain, interruption fallback, and resume
+The real-child status and stream contracts live in
+`test_ci_environment_lock_supervision_process_contract.py`. This module drives
+the suspended start, job attachment, drain, interruption fallback, and resume
 failure with a fake process and job on any host.
 """
 
 from __future__ import annotations
 
-import os
-import subprocess  # ruff: ignore[suspicious-subprocess-import] - fixed argv.
-import sys
 import typing as typ
 
-from scripts import environment_lock as guard
 from scripts import environment_lock_supervise as supervise
 
 if typ.TYPE_CHECKING:
-    import collections.abc as cabc
-
     import pytest
 
 
-def _portable_child(
-    argv: cabc.Sequence[str],
-    environ: cabc.Mapping[str, str],
-) -> subprocess.Popen[bytes]:
-    """Start a real child without the Windows-only suspended flag."""
-    return subprocess.Popen(  # ruff: ignore[subprocess-without-shell-equals-true] - fixed argv.
-        list(argv),
-        env=dict(environ),
-    )
+class _FailingJob:
+    """A job whose termination fails, selecting the tree fallback."""
+
+    def terminate(self) -> bool:
+        """Report a failed termination."""
+        return False
+
+    def wait_empty(self, _timeout_ms: int = 0) -> bool:
+        """Report an empty job."""
+        return True
+
+    def close(self) -> None:
+        """Release the job uniformly."""
 
 
-def test_spawn_and_wait_propagates_status_streams_and_marker(
-    monkeypatch: pytest.MonkeyPatch,
-    capfd: pytest.CaptureFixture[str],
-) -> None:
-    """The Windows supervision path returns the child's status and streams."""
-    monkeypatch.setattr(supervise, "_start_child", _portable_child)
-    monkeypatch.setattr(supervise, "resume_process", lambda _pid: True)
-    code = (
-        "import os, sys\n"
-        "print('out')\n"
-        "print('err', file=sys.stderr)\n"
-        "print(os.environ['CUPRUM_ENVIRONMENT_LOCK_HELD'])\n"
-        "sys.exit(7)\n"
+def _attach_failing_job(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Give the supervision path a job that cannot terminate its tree."""
+    monkeypatch.setattr(
+        supervise.WindowsJob,
+        "attach",
+        lambda _process: _FailingJob(),
     )
-    status = supervise.spawn_and_wait(
-        [sys.executable, "-c", code],
-        {guard.MARKER_ENV: "marker-value"},
-    )
-    captured = capfd.readouterr()
-    assert status == 7, "the child's status must propagate"
-    assert "out" in captured.out, "standard output must propagate"
-    assert "err" in captured.err, "standard error must propagate"
-    assert "marker-value" in captured.out, (
-        "the child must see the environment lock marker"
-    )
-
-
-def test_supervise_uses_windows_supervision(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The nt branch of _supervise delegates to the spawning path."""
-    monkeypatch.setattr(os, "name", "nt")
-    monkeypatch.setattr(supervise, "_start_child", _portable_child)
-    monkeypatch.setattr(supervise, "resume_process", lambda _pid: True)
-    status = guard._supervise(
-        [sys.executable, "-c", "import sys; sys.exit(9)"],
-        {},
-    )
-    assert status == 9, "the Windows branch must return the child's status"
 
 
 class _Completed:
@@ -125,6 +91,7 @@ def test_spawn_and_wait_terminates_the_tree_on_interrupt(
         return _Completed(0)
 
     monkeypatch.setattr(supervise, "resume_process", lambda _pid: True)
+    _attach_failing_job(monkeypatch)
     monkeypatch.setattr(supervise.subprocess, "run", fake_run)
     monkeypatch.setattr(
         supervise.subprocess,
@@ -154,6 +121,7 @@ def test_spawn_and_wait_falls_back_without_a_tree_kill(
         raise OSError(message)
 
     monkeypatch.setattr(supervise, "resume_process", lambda _pid: True)
+    _attach_failing_job(monkeypatch)
     monkeypatch.setattr(supervise.subprocess, "run", fake_run)
     monkeypatch.setattr(
         supervise.subprocess,
@@ -178,6 +146,7 @@ def test_spawn_and_wait_reports_an_unconfirmed_tree_kill(
         return _Completed(1)
 
     monkeypatch.setattr(supervise, "resume_process", lambda _pid: True)
+    _attach_failing_job(monkeypatch)
     monkeypatch.setattr(supervise.subprocess, "run", fake_run)
     monkeypatch.setattr(
         supervise.subprocess,
@@ -313,6 +282,56 @@ def test_spawn_and_wait_reports_an_unresumable_child(
     )
 
 
+def test_spawn_and_wait_fails_without_a_job(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A Windows child that cannot join a job must not run unsupervised."""
+    process = _NormalProcess(0)
+    monkeypatch.setattr(supervise, "resume_process", lambda _pid: True)
+    monkeypatch.setattr(supervise.WindowsJob, "attach", lambda _process: None)
+    monkeypatch.setattr(
+        supervise.subprocess,
+        "run",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(OSError("no taskkill")),
+    )
+    monkeypatch.setattr(
+        supervise.subprocess,
+        "Popen",
+        lambda *_args, **_kwargs: process,
+    )
+    assert supervise.spawn_and_wait(["fake"], {}) == 1, (
+        "an unsupervised child must not look successful"
+    )
+    assert process.terminated, "the suspended child must be terminated"
+    assert "could not own the suspended child" in capsys.readouterr().err, (
+        "the missing job must be reported"
+    )
+
+
+def test_spawn_and_wait_reports_an_unconfirmed_termination(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A drain and termination failure must fail rather than release silently."""
+    process = _NormalProcess(0)
+    job = _RecordingJob(drained=False)
+    monkeypatch.setattr(supervise, "resume_process", lambda _pid: True)
+    monkeypatch.setattr(supervise.WindowsJob, "attach", lambda _process: job)
+    monkeypatch.setattr(
+        supervise.subprocess,
+        "Popen",
+        lambda *_args, **_kwargs: process,
+    )
+    monkeypatch.setattr(job, "terminate", lambda: False)
+    assert supervise.spawn_and_wait(["fake"], {}) == 1, (
+        "an unconfirmed termination must fail the run"
+    )
+    assert "could not be confirmed" in capsys.readouterr().err, (
+        "the unconfirmed termination must be reported"
+    )
+
+
 def test_spawn_and_wait_drains_the_job_after_a_normal_exit(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
@@ -330,9 +349,9 @@ def test_spawn_and_wait_drains_the_job_after_a_normal_exit(
     assert supervise.spawn_and_wait(["fake"], {}) == 5, (
         "the child's status must still propagate"
     )
-    assert job.calls == ["drain", "close"], (
-        f"a normal exit must drain before release: {job.calls}"
+    assert job.calls == ["drain", "terminate", "close"], (
+        f"a normal exit must drain and terminate before release: {job.calls}"
     )
-    assert "cleanup unconfirmed" in capsys.readouterr().err, (
-        "an undrained job must be reported"
+    assert "they were terminated" in capsys.readouterr().err, (
+        "the terminated lingering processes must be reported"
     )
