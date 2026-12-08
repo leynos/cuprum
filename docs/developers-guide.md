@@ -11040,23 +11040,24 @@ The subprocess execution implementation is split by lifecycle concern across
 `cuprum/_subprocess_stdin.py`, `cuprum/_subprocess_stdin_stream.py`,
 `cuprum/_subprocess_stdin_errors.py`, `cuprum/_subprocess_stdin_reclaim.py`,
 `cuprum/_subprocess_stdin_write.py`, `cuprum/_subprocess_stream_exit.py`,
-`cuprum/_stdio_binding_guards.py`, `cuprum/_stdio_diagnostics.py`,
-`cuprum/stdio_events.py`, `cuprum/_subprocess_timeout.py`,
-`cuprum/_subprocess_deadline.py`, `cuprum/_subprocess_rendezvous.py`,
-`cuprum/_subprocess_task_outcomes.py`, `cuprum/_stream_consumer_errors.py`,
-`cuprum/_subprocess_wait.py`, `cuprum/_stream_drain.py`,
-`cuprum/_subprocess_direct_run.py`, `cuprum/_command_finalization.py`, and
-`cuprum/_pipeline_settlement.py`. `cuprum/_subprocess_task_outcomes.py` owns
-the classification of a settled stdin writer or stream consumer — the
-`_StdinWriterLog` publication, the writer and consumer outcome queries, and the
-completion-ordered post-exit wait `_await_consumer_outcomes` — while
-`cuprum/_stream_consumer_errors.py` is the leaf that owns
-`ConsumerCancelledError` and `ConsumerStreamName`. Pipeline startup has its own
-boundary in `cuprum/_pipeline_spawn.py`, which starts the stages and tears down
-a partial spawn; `cuprum/_process_lifecycle.py` keeps termination and the shared
-`_shielded_cleanup` primitive, while `cuprum/_process_signal.py` owns the two
-decisions teardown makes about a single process — what a signal is delivered
-to, and what a completed teardown waits for. Keep the public observer API
+`cuprum/_subprocess_stream_deadline.py`, `cuprum/_stdio_binding_guards.py`,
+`cuprum/_stdio_diagnostics.py`, `cuprum/stdio_events.py`,
+`cuprum/_subprocess_timeout.py`, `cuprum/_subprocess_deadline.py`,
+`cuprum/_subprocess_rendezvous.py`, `cuprum/_subprocess_task_outcomes.py`,
+`cuprum/_stream_consumer_errors.py`, `cuprum/_subprocess_wait.py`,
+`cuprum/_stream_drain.py`, `cuprum/_subprocess_direct_run.py`,
+`cuprum/_command_finalization.py`, and `cuprum/_pipeline_settlement.py`.
+`cuprum/_subprocess_task_outcomes.py` owns the classification of a settled
+stdin writer or stream consumer — the `_StdinWriterLog` publication, the writer
+and consumer outcome queries, and the completion-ordered post-exit wait
+`_await_consumer_outcomes` — while `cuprum/_stream_consumer_errors.py` is the
+leaf that owns `ConsumerCancelledError` and `ConsumerStreamName`. Pipeline
+startup has its own boundary in `cuprum/_pipeline_spawn.py`, which starts the
+stages and tears down a partial spawn; `cuprum/_process_lifecycle.py` keeps
+termination and the shared `_shielded_cleanup` primitive, while
+`cuprum/_process_signal.py` owns the two decisions teardown makes about a
+single process — what a signal is delivered to, and what a completed teardown
+waits for. Keep the public observer API
 separate from private heartbeat timing and rendering. The
 [repository layout](repository-layout.md#idle-heartbeat-modules) records the
 dependency direction. See [Cuprum design](cuprum-design.md) §8.1.5 and

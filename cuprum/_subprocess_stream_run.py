@@ -62,6 +62,18 @@ from cuprum._subprocess_startup_abandon import (
     _abandon_started_process,
     _releasing_output_transports,
 )
+from cuprum._subprocess_stream_deadline import (
+    # Re-exported for the review-contract tests that reached this module first.
+    _collection_deadline as _collection_deadline,
+)
+from cuprum._subprocess_stream_deadline import (
+    _CollectionContext,
+    _CollectionExpiry,
+    _late_io_after_drain,
+    _post_exit_drain_bound,
+    _reconcile_collection_timeout,
+    _watch_writer_completion,
+)
 from cuprum._subprocess_stream_exit import (
     # Re-exported under this module's name as well as imported for use: the
     # module is where the repository's commentary points for the exit wait, and
@@ -79,19 +91,9 @@ from cuprum._subprocess_stream_post_exit import (
     _await_stdin_writer as _await_stdin_writer,
 )
 from cuprum._subprocess_stream_post_exit import (
-    # Re-exported for the review-contract tests that reached this module first.
-    _collection_deadline as _collection_deadline,
-)
-from cuprum._subprocess_stream_post_exit import (
-    _CollectionContext,
-    _CollectionExpiry,
-    _post_exit_drain_bound,
-    _reconcile_collection_timeout,
-    _watch_writer_completion,
-)
-from cuprum._subprocess_stream_post_exit import (
     _settle_owned_group_before_draining as _settle_owned_group_before_draining,
 )
+from cuprum._subprocess_timeout import _handle_stream_timeout
 from cuprum._subprocess_wait import (
     _consumer_awaitable,
     _drain_context,
@@ -267,6 +269,17 @@ async def _collect_stream_output(
             _drain_context(execution, tasks, pid, preserve=False),
         )
         raise
+    if _late_io_after_drain(execution, writer):
+        # A callback for an unterminated line runs when the reader reaches
+        # end-of-file, which cleanup may only release inside the settle window.
+        # The pre-drain check cannot see it, so the finished drains are
+        # reported through the same timeout route as any other late I/O.
+        _handle_stream_timeout(
+            TimeoutError(),
+            stdout_text=stdout_drain.payload,
+            stderr_text=stderr_drain.payload,
+            timeout=execution.timeout,
+        )
     for diagnostics in tasks.relay_diagnostics:
         diagnostics.settle()
     return stdout_drain, stderr_drain

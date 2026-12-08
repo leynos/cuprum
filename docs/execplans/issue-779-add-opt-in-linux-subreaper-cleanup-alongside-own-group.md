@@ -409,6 +409,14 @@ differs; injected-double tests assert the double was actually called.
   one parameterized case so CodeScene no longer reports duplicated test bodies;
   the startup and line-emission doubles gained the activity record they now
   need.
+- The seventh assessment round found two follow-on edges: a callback for an
+  unterminated line could run only at end-of-file inside the settle window, and
+  an expired run deadline from an unproven cleanup could be softened by the
+  later drain decision. Line and stdin activity are now rechecked after the
+  drain, the unterminated-line case is a public regression with a worker
+  holding the pipe, and an expired unproven deadline is returned unchanged. The
+  fixture caller also exercises removing a stale report before a writing run
+  and rejecting missing or empty reports.
 - The tenth round removed a quadratic membership rebuild in each cleanup round,
   retained refused signals from the discovery fallback, chained the channel or
   decoding cause when the command status is missing, and made `communicate()`
@@ -626,5 +634,8 @@ timing-sensitive drain rules are covered by callback-activity regressions, the
 public lost-final-record case, and the extended installed-wheel fixture. The
 sixth round's timing edges, including the late stdin producer, are repaired and
 pinned, and the duplication gate records the post-exit module in its reasoned
-import-declaration family. An eighth assessment request is pending. Hosted CI,
+import-declaration family. The seventh round's post-drain recheck and expired
+unproven-deadline case are covered by a public unterminated-line regression and
+a unit case, and the fixture caller now exercises stale removal and
+missing/empty rejection. An eighth assessment request is pending. Hosted CI,
 the original-issue assessment, the formal review loop, and the merge remain.

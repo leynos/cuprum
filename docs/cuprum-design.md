@@ -2799,6 +2799,11 @@ sequenceDiagram
   configuration, process identifier, and per-stream collectors into the
   consumer tasks; `_RunTaskOwnership` retains those consumers and collectors
   until the one success or teardown reconciliation point.
+- `cuprum/_subprocess_stream_deadline.py` owns the post-exit drain bound: it
+  reads what remains of the run's deadline after cleanup settles, keeps the
+  synthetic incomplete-cleanup bound only when the run has no earlier deadline,
+  and re-evaluates line and stdin activity after the gather so a late callback
+  cannot be mistaken for settled work.
 - `cuprum/_subprocess_streams.py` owns single-command stream-consumer
   *construction* and *routing*: `_create_stream_callback` composes the per-line
   callback, `_prepare_stream_spawn` resolves the config pair before any
