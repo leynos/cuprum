@@ -213,11 +213,17 @@ def test_signal_separates_a_gone_child_from_a_refused_one() -> None:
     )
 
 
-def test_scan_reports_running_children_and_skips_zombies_and_strangers(
+def test_scan_reports_every_direct_child_and_skips_strangers(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The scan's answer is exactly the set cleanup is allowed to signal."""
+    """The scan's answer is exactly the set cleanup is allowed to signal.
+
+    A thread-group leader whose main thread called ``pthread_exit`` can report
+    state ``Z`` while other threads in the group still run, so the stat state
+    cannot exclude a child. A child that has fully exited is reaped before the
+    scan; a stranger is not a child at all.
+    """
     monkeypatch.setattr(os, "getpid", lambda: 500)
     _write_stat(tmp_path, 1001, state="R", ppid=500)
     _write_stat(tmp_path, 1002, state="Z", ppid=500)
@@ -225,9 +231,9 @@ def test_scan_reports_running_children_and_skips_zombies_and_strangers(
 
     children = _scan_children(str(tmp_path))
 
-    assert children == (1001,), (
-        "only a running direct child is signalable; a zombie has nothing to "
-        f"signal and a stranger is not a child; got {children!r}"
+    assert set(children) == {1001, 1002}, (
+        "every direct child must be reported, including a Z leader with live "
+        f"threads; a stranger is not a child; got {children!r}"
     )
 
 

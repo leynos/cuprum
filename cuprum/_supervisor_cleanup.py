@@ -30,6 +30,9 @@ if typ.TYPE_CHECKING:
 # unreapable (D-state) child only.
 _FORCED_SETTLEMENT_S = 1.0
 _POLL_INTERVAL_S = 0.01
+# Bound each reap batch so a stream of exiting children cannot keep the loop
+# from returning to its deadline check and signalling.
+_MAX_REAP_BATCH = 64
 # ``state`` and ``ppid`` follow the parenthesized command name in stat.
 _STATE_AND_PPID = 2
 
@@ -55,7 +58,7 @@ def _reap(
     bool
         ``True`` when at least one child still exists.
     """
-    while True:
+    for _ in range(_MAX_REAP_BATCH):
         try:
             pid, status, usage = wait4(-1, os.WNOHANG)
         except ChildProcessError:
@@ -65,6 +68,9 @@ def _reap(
         if pid == ledger.command_pid and ledger.status is None:
             ledger.status = status
             ledger.usage = _usage_from_wait4(usage)
+    # The batch bound was reached. Report that children remain so the caller
+    # returns to its deadline check and signalling before draining more.
+    return True
 
 
 def _usage_from_wait4(usage: object) -> _Usage:
@@ -85,9 +91,12 @@ def _usage_from_wait4(usage: object) -> _Usage:
 def _scan_children(proc_root: str = "/proc") -> tuple[int, ...]:
     """Return this process's live direct children.
 
-    A child that has exited but not been reaped is skipped: there is nothing
-    left to signal, and the next reap collects it. A thread's parent is its
-    thread-group leader, so the leader is the child that appears here.
+    The stat state is not used to exclude a child. A thread-group leader whose
+    main thread called ``pthread_exit`` can report ``Z`` while other threads in
+    the group still run, and signalling the thread-group identifier reaches
+    them. A child that has fully exited is reaped before the scan; one that is
+    still an un-reaped zombie answers a signal harmlessly. A thread's parent is
+    its thread-group leader, so the leader is the child that appears here.
 
     Returns
     -------
@@ -108,8 +117,6 @@ def _scan_children(proc_root: str = "/proc") -> tuple[int, ...]:
             continue
         fields = raw[close + 2 :].split()
         if len(fields) < _STATE_AND_PPID:
-            continue
-        if fields[0] == b"Z":
             continue
         if int(fields[1]) == parent:
             children.append(int(entry.name))
@@ -140,6 +147,11 @@ def _signal(
     return tuple(failed)
 
 
+def _never_force() -> bool:
+    """Report that no forced termination request has arrived."""
+    return False
+
+
 @dc.dataclass(frozen=True, slots=True)
 class _CleanupHooks:
     """The kernel and clock operations cleanup uses, replaceable in tests."""
@@ -149,6 +161,7 @@ class _CleanupHooks:
     kill: cabc.Callable[[int, int], None] = os.kill
     clock: cabc.Callable[[], float] = time.monotonic
     sleep: cabc.Callable[[float], None] = time.sleep
+    force_requested: cabc.Callable[[], bool] = _never_force
 
 
 _DEFAULT_HOOKS = _CleanupHooks()
