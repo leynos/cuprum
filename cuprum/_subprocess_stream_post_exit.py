@@ -37,6 +37,7 @@ import asyncio
 import typing as typ
 
 from cuprum._process_lifecycle import _terminate_all_shielded
+from cuprum._subprocess_deadline import _deadline_for_collection
 from cuprum._subprocess_stdin_reclaim import (
     _await_task_to_completion,
     _settle_stdin_writer,
@@ -156,7 +157,87 @@ async def _await_stdin_writer(tasks: _RunTaskOwnership) -> None:
     await _await_task_to_completion(settle)
 
 
+# A run with no configured timeout is unbounded, so an incomplete cleanup
+# bounds the post-exit drain itself to keep a stuck pipe from hanging it.
+_INCOMPLETE_CLEANUP_DRAIN_S = 1.0
+# A cleanup that outlasted the run's deadline still releases the pipes its
+# descendants held. Readers woken by that release have already spent the I/O
+# budget, but they need a brief settle window to finish; a consumer that is
+# genuinely slow cannot finish inside it.
+_EXPIRED_DEADLINE_SETTLE_S = 0.25
+
+
+def _collection_deadline(
+    process: asyncio.subprocess.Process,
+    execution: _SubprocessExecution,
+) -> tuple[float | None, bool]:
+    """Return the collection deadline and whether it is a synthetic bound."""
+    if getattr(process, "cleanup_incomplete", False):
+        # A survivor may hold a pipe; expiry preserves the recorded result.
+        return _INCOMPLETE_CLEANUP_DRAIN_S, True
+    # The I/O deadline is the run's own, measured where it is used: the
+    # consumers were running while the run held the budget, so cleanup time is
+    # not granted back to them. Cleanup-only waiting stays outside this bound
+    # because settlement is awaited before the deadline is applied.
+    return _deadline_for_collection(execution), False
+
+
+def _io_tasks_settled(tasks: _RunTaskOwnership) -> bool:
+    """Return whether every stream consumer and the stdin writer finished."""
+    pending: list[asyncio.Future[typ.Any]] = [
+        consumer for consumer in tasks.consumers if consumer is not None
+    ]
+    if tasks.stdin_task is not None:
+        pending.append(tasks.stdin_task)
+    return all(task.done() for task in pending)
+
+
+def _deadline_expired(remaining: float | None) -> bool:
+    """Return whether a configured collection deadline has no time left."""
+    return remaining is not None and remaining <= 0
+
+
+def _has_line_observers(execution: _SubprocessExecution) -> bool:
+    """Return whether a consumer runs caller-visible per-line work."""
+    if execution.on_line is not None:
+        return True
+    return execution.echo_stdout or execution.echo_stderr
+
+
+def _drain_bound_after_cleanup(
+    execution: _SubprocessExecution,
+    remaining: float | None,
+    *,
+    bounded_drain: bool,
+    tasks: _RunTaskOwnership,
+) -> float | None:
+    """Return the drain bound to apply once cleanup has settled.
+
+    When cleanup outlasted the run's deadline, finished I/O needs no bound at
+    all. Pending I/O driven by the caller's line hooks gets no more time: that
+    consumer has already spent the budget. A capture with no line work is
+    waiting only for pipes the cleanup released, so it gets the brief settle
+    window instead.
+
+    Returns
+    -------
+    float | None
+        The seconds to allow the drain, or ``None`` when it cannot block.
+    """
+    if bounded_drain:
+        return remaining
+    if not _deadline_expired(remaining):
+        return remaining
+    if _io_tasks_settled(tasks):
+        return None
+    if _has_line_observers(execution):
+        return 0.0
+    return _EXPIRED_DEADLINE_SETTLE_S
+
+
 __all__ = [
     "_await_stdin_writer",
+    "_collection_deadline",
+    "_drain_bound_after_cleanup",
     "_settle_owned_group_before_draining",
 ]

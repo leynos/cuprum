@@ -368,9 +368,15 @@ differs; injected-double tests assert the double was actually called.
   every exit path, with public `run()` cancellation cases for both windows. A
   missing final record, or a settlement that exhausted its allowance, now marks
   cleanup unproven so the drain stays bounded without a configured timeout. The
-  macOS lifecycle leg failed because the new Linux-only setup-failure case
-  skipped under its required-outcomes guard; the case is now a reasoned
-  deselection.
+  original-issue assessment also found that settlement was awaited before the
+  collection deadline started, so a slow consumer received the remainder
+  measured from command exit and could finish after the run's deadline; the
+  drain is now bounded by what remains of the run's own deadline, while I/O
+  that already finished is returned even if cleanup outlasted it. A
+  `close-stdio` tree mode lets the tests end the captured streams while cleanup
+  continues. The macOS lifecycle leg failed because the new Linux-only
+  setup-failure case skipped under its required-outcomes guard; the case is now
+  a reasoned deselection.
 - The tenth round removed a quadratic membership rebuild in each cleanup round,
   retained refused signals from the discovery fallback, chained the channel or
   decoding cause when the command status is missing, and made `communicate()`
@@ -581,8 +587,8 @@ supervisor startup, host-side setup diagnostics, and installed-wheel evidence.
 The third round's findings are repaired with tests for the settled collection
 deadline and for the direct policies retaining their full exit wait, and the
 users' guide now names the synchronous startup calls that cannot be interrupted
-mid-call. The fourth round's cancellation and unproven-cleanup gaps are
-repaired with public-boundary and wrapper-level regressions, and the macOS
-lifecycle deselection keeps that leg's guard intact. A fifth assessment request
-is pending. Hosted CI, the original-issue assessment, the formal review loop,
-and the merge remain.
+mid-call. The fourth round's cancellation, unproven-cleanup, and run-deadline
+gaps are repaired with public-boundary and wrapper-level regressions, and the
+macOS lifecycle deselection keeps that leg's guard intact. A fifth assessment
+request is pending. Hosted CI, the original-issue assessment, the formal review
+loop, and the merge remain.
