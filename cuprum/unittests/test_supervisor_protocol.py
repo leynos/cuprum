@@ -229,9 +229,21 @@ def test_an_undecodable_frame_is_a_protocol_error(payload: bytes) -> None:
     [
         {"max_rss_bytes": "not-a-number"},
         {"max_rss_bytes": float("inf")},
+        {"max_rss_bytes": True},
+        {"max_rss_bytes": 1.5},
         {"user_cpu_seconds": None},
+        {"user_cpu_seconds": "2"},
+        {},
     ],
-    ids=["string", "infinity", "none"],
+    ids=[
+        "string",
+        "infinity",
+        "boolean",
+        "fractional-rss",
+        "none",
+        "numeric-string",
+        "missing-fields",
+    ],
 )
 def test_non_numeric_usage_is_a_protocol_error(usage: dict[str, object]) -> None:
     """A final record with non-numeric usage fails as a protocol error."""
@@ -247,3 +259,29 @@ def test_non_numeric_usage_is_a_protocol_error(usage: dict[str, object]) -> None
             "budget_expired": False,
             "elapsed_s": 0.0,
         })
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        {"type": "started", "pid": True},
+        {
+            "type": "final",
+            "status": 0,
+            "exit_code": 0,
+            "usage": None,
+            "survivors": [True],
+            "signals_failed": [],
+            "reap_failures": [],
+            "budget_expired": False,
+            "elapsed_s": 0.0,
+        },
+    ],
+    ids=["boolean-pid", "boolean-survivor"],
+)
+def test_booleans_are_not_integers_in_control_records(
+    message: dict[str, object],
+) -> None:
+    """A JSON boolean must not become a process identifier or diagnostic pid."""
+    with pytest.raises(_ProtocolError):
+        decode_record(message)

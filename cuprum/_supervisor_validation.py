@@ -11,14 +11,13 @@ Everything here is standard-library only.
 
 from __future__ import annotations
 
+import math
 import typing as typ
 
 from cuprum._supervisor_records import _ProtocolError, _Usage
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
-
-_PAIR_LENGTH = 2
 
 
 def _string(message: cabc.Mapping[str, object], key: str) -> str:
@@ -57,7 +56,7 @@ def _optional_int(message: cabc.Mapping[str, object], key: str) -> int | None:
     value = message.get(key)
     if value is None:
         return None
-    if not isinstance(value, int):
+    if isinstance(value, bool) or not isinstance(value, int):
         msg = f"control field {key!r} must be an integer or null"
         raise _ProtocolError(msg)
     return value
@@ -76,7 +75,14 @@ def _typed_list[T](value: object, key: str, kind: type[T]) -> tuple[T, ...]:
     _ProtocolError
         If the value is not a list of the expected kind.
     """
-    if not isinstance(value, list) or not all(isinstance(item, kind) for item in value):
+
+    def _matches(item: object) -> bool:
+        """Return whether *item* is an acceptable value of *kind*."""
+        if kind is int:
+            return isinstance(item, int) and not isinstance(item, bool)
+        return isinstance(item, kind)
+
+    if not isinstance(value, list) or not all(_matches(item) for item in value):
         msg = f"control field {key!r} must be a list of {kind.__name__} values"
         raise _ProtocolError(msg)
     return tuple(typ.cast("list[T]", value))
@@ -95,14 +101,12 @@ def _string_pair(item: object) -> tuple[str, str]:
     _ProtocolError
         If the entry is not a two-string pair.
     """
-    if not isinstance(item, list) or len(item) != _PAIR_LENGTH:
-        msg = "each control environment entry must be a string pair"
-        raise _ProtocolError(msg)
-    key, entry = typ.cast("list[object]", item)
-    if not isinstance(key, str) or not isinstance(entry, str):
-        msg = "each control environment entry must be a string pair"
-        raise _ProtocolError(msg)
-    return key, entry
+    match item:
+        case list([key, entry]) if isinstance(key, str) and isinstance(entry, str):
+            return key, entry
+        case _:
+            msg = "each control environment entry must be a string pair"
+            raise _ProtocolError(msg)
 
 
 def _env_tuple(value: object) -> tuple[tuple[str, str], ...] | None:
@@ -145,19 +149,39 @@ def _usage(value: object) -> _Usage | None:
         msg = "control field 'usage' must be an object or null"
         raise _ProtocolError(msg)
     usage = typ.cast("dict[str, object]", value)
-    try:
-        return _Usage(
-            max_rss_bytes=int(typ.cast("int", usage.get("max_rss_bytes", 0))),
-            user_cpu_seconds=float(
-                typ.cast("float", usage.get("user_cpu_seconds", 0.0))
-            ),
-            system_cpu_seconds=float(
-                typ.cast("float", usage.get("system_cpu_seconds", 0.0))
-            ),
-        )
-    except (TypeError, ValueError, OverflowError) as error:
-        msg = "control field 'usage' carries non-numeric values"
-        raise _ProtocolError(msg) from error
+    rss = usage.get("max_rss_bytes")
+    if isinstance(rss, bool) or not isinstance(rss, int):
+        msg = "control field 'usage.max_rss_bytes' must be an integer"
+        raise _ProtocolError(msg)
+    return _Usage(
+        max_rss_bytes=rss,
+        user_cpu_seconds=_usage_seconds(usage, "user_cpu_seconds"),
+        system_cpu_seconds=_usage_seconds(usage, "system_cpu_seconds"),
+    )
+
+
+def _usage_seconds(usage: cabc.Mapping[str, object], key: str) -> float:
+    """Return one finite non-negative CPU measurement.
+
+    Returns
+    -------
+    float
+        The measurement in seconds.
+
+    Raises
+    ------
+    _ProtocolError
+        If the field is absent, not numeric, or not finite.
+    """
+    value = usage.get(key)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        msg = f"control field 'usage.{key}' must be a number"
+        raise _ProtocolError(msg)
+    seconds = float(value)
+    if not math.isfinite(seconds) or seconds < 0:
+        msg = f"control field 'usage.{key}' must be finite and non-negative"
+        raise _ProtocolError(msg)
+    return seconds
 
 
 __all__ = [
