@@ -15,6 +15,7 @@ import json
 import struct
 import typing as typ
 
+from cuprum._supervisor_payload import _env_tuple, _usage
 from cuprum._supervisor_records import (
     _PROTOCOL_VERSION,
     _Failure,
@@ -25,11 +26,9 @@ from cuprum._supervisor_records import (
     _Usage,
 )
 from cuprum._supervisor_validation import (
-    _env_tuple,
     _optional_int,
     _string,
     _typed_list,
-    _usage,
 )
 
 if typ.TYPE_CHECKING:

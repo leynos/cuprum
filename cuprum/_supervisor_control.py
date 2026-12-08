@@ -81,20 +81,41 @@ def _await_command(
         selector.register(awaiting.control, selectors.EVENT_READ)
         selector.register(awaiting.wake_fd, selectors.EVENT_READ)
         while ledger.status is None and not awaiting.flags["terminate"]:
-            try:
-                events = selector.select(_DRAIN_INTERVAL_S)
-            except OSError:
+            if not _wait_once(selector, awaiting, ledger, received):
                 # A wait failure must still clean up a command that exists.
                 awaiting.flags["terminate"] = True
                 break
-            for key, _ in events:
-                if key.fileobj is awaiting.control:
-                    _read_control(awaiting, received)
-                else:
-                    with contextlib.suppress(OSError):
-                        os.read(awaiting.wake_fd, 4096)
-            with contextlib.suppress(OSError):
-                _reap(ledger)
+
+
+def _wait_once(
+    selector: selectors.BaseSelector,
+    awaiting: _Awaiting,
+    ledger: _Ledger,
+    received: _Received,
+) -> bool:
+    """Observe one selector round; report whether the wait is still healthy."""
+    try:
+        events = selector.select(_DRAIN_INTERVAL_S)
+    except OSError:
+        return False
+    for key, _ in events:
+        _handle_event(key.fileobj, awaiting, received)
+    with contextlib.suppress(OSError):
+        _reap(ledger)
+    return True
+
+
+def _handle_event(
+    fileobj: object,
+    awaiting: _Awaiting,
+    received: _Received,
+) -> None:
+    """Read one ready control or wake-up descriptor."""
+    if fileobj is awaiting.control:
+        _read_control(awaiting, received)
+        return
+    with contextlib.suppress(OSError):
+        os.read(awaiting.wake_fd, 4096)
 
 
 def _is_forced_terminate(message: cabc.Mapping[str, object]) -> bool:

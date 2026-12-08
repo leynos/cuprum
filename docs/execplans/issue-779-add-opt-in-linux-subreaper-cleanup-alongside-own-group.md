@@ -296,6 +296,14 @@ differs; injected-double tests assert the double was actually called.
   payload and final supervision record; result fields and spawn config) as
   reasoned duplication exceptions rather than forcing a shared base across
   unrelated lifetimes.
+- 2026-12-08: Report a supervisor that never recorded the command's status as a
+  supervision failure instead of substituting the supervisor's own zero exit.
+  Incomplete cleanup of a command whose status *was* recorded remains a
+  documented diagnostic rather than an invented result, matching the issue's
+  acceptance wording; the command's real status stays on the result.
+- 2026-12-08: Split the payload validators (environment and usage) from the
+  scalar validators after CodeScene's mean-complexity threshold, and split the
+  control wait from the runtime after the module-size ceiling.
 - 2026-12-07: The duplication gate paired the new validators, record shapes,
   and fd-close loop with existing families. Two were extracted (one typed-list
   validator and one ownership-facts/teardown-policy helper); four were recorded
@@ -308,6 +316,8 @@ Implementation and documentation are complete. The deterministic gates
 (`check-fmt`, `markdownlint` including spelling, `python-lint` with Ruff,
 interrogate, both Pylint passes, DF12 Pylint, Ambrleaks, Skylos and nose
 duplication, and `typecheck`) pass for the published candidate, the targeted
-policy/spawn/supervisor/lifecycle/teardown suites pass, and the CodeScene delta
-reports no issues. Hosted CI, the ExecPlan and original-issue assessments, the
+policy/spawn/supervisor/lifecycle/teardown/review-contract suites pass, and the
+CodeScene delta reports no issues. Two CodeRabbit review rounds were
+reconciled: the lifecycle and protocol defects they found are repaired with
+regression tests. Hosted CI, the ExecPlan and original-issue assessments, the
 formal review loop, and the merge remain.
