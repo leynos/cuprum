@@ -21,12 +21,12 @@ import typing as typ
 
 from cuprum._rusage import ChildResourceUsage
 from cuprum._stream_transport import _stream_transport
+from cuprum._supervisor_channel import send_terminate_request
 from cuprum._supervisor_protocol import (
     _Failure,
     _Final,
     _ProtocolError,
     decode_record,
-    encode_frame,
 )
 
 if typ.TYPE_CHECKING:
@@ -47,8 +47,6 @@ class _SupervisedStatusMissingError(RuntimeError):
 _SUPERVISED_CLEANUP_ALLOWANCE_S = 2.0
 # The last-resort wait after SIGKILLing the supervisor itself.
 _FORCED_EXIT_WAIT_S = 1.0
-_REQUEST_SEND_TIMEOUT_S = 0.5
-_NON_BLOCKING = False
 
 
 class _SupervisedProcess(asyncio.subprocess.Process):
@@ -194,18 +192,27 @@ class _SupervisedProcess(asyncio.subprocess.Process):
     def send_signal(self, signal: int) -> None:
         """Ask the supervisor to clean up, or to escalate immediately.
 
-        ``SIGKILL`` asks for the forced phase; every other signal asks for the
-        graceful phase. If the request cannot be written, the supervisor
-        process itself is signalled so the run still ends.
+        ``SIGKILL`` asks for the forced phase and ``SIGTERM`` for the graceful
+        phase. The control protocol carries no other signal, so mapping one
+        onto termination would silently deliver something the caller did not
+        ask for; such a request is refused instead. If the request cannot be
+        written, the supervisor process itself is signalled so the run still
+        ends.
+
+        Raises
+        ------
+        ValueError
+            If *signal* is neither ``SIGTERM`` nor ``SIGKILL``.
         """
+        if signal not in {signal_module.SIGTERM, signal_module.SIGKILL}:
+            msg = (
+                "ProcessGroupPolicy.SUPERVISE_DESCENDANTS can deliver only "
+                f"SIGTERM and SIGKILL, not signal {signal}"
+            )
+            raise ValueError(msg)
         force = signal == signal_module.SIGKILL
-        frame = encode_frame({"type": "terminate", "force": force})
         try:
-            self._control.settimeout(_REQUEST_SEND_TIMEOUT_S)
-            try:
-                self._control.sendall(frame)
-            finally:
-                self._control.setblocking(_NON_BLOCKING)
+            send_terminate_request(self._control, force=force)
         except OSError:
             with contextlib.suppress(OSError):
                 if force:

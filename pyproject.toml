@@ -953,13 +953,6 @@ reason = "Four distinct event schemas. Widened from three after the live drain s
 
 [[tool.duplication_gate.allow]]
 members = [
-    "cuprum/_supervisor_validation.py::_optional_int",
-    "cuprum/_supervisor_payload.py::_required_int",
-]
-reason = "One optional and one required integer-field validator. Their bodies share the same boolean rejection and integer test because both accept JSON integers and reject JSON booleans; the difference is the absent-field contract, which one reports as null and the other as an error. A shared helper would take an optionality flag, the boolean-mode helper the adoption boundary forbids, and their messages and return types would still differ."
-
-[[tool.duplication_gate.allow]]
-members = [
     "cuprum/_result_assembly.py::_RunMeasurementsKwargs",
     "cuprum/_supervisor_records.py::_Final",
 ]

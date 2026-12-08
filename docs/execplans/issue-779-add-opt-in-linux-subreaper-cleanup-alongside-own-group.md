@@ -48,7 +48,9 @@ and observe, on Linux:
 - clean-up signals are delivered only to processes that are provably still
   this run's unreaped children, so a recycled process identifier cannot be
   signalled;
-- a platform or setup failure is reported before the command is created;
+- a platform or setup failure before command creation is reported without
+  creating a command, and a startup failure after creation attempts reclamation
+  and reports the failure;
 - `INHERIT`, `OWN_GROUP`, and detached-launch semantics are byte-for-byte
   unchanged.
 
@@ -191,7 +193,9 @@ Invariants:
 - I5: Timeout and cancellation still raise `TimeoutExpired` / `CancelledError`
   after shielded cleanup completes.
 - I6: `INHERIT`, `OWN_GROUP`, and detached launch are unchanged.
-- I7: Platform and setup failures are raised before the command exists.
+- I7: Platform and setup failures before command creation are raised without
+  creating a command; post-creation startup failures attempt reclamation and
+  raise.
 
 Obligations and methods:
 
@@ -272,6 +276,17 @@ differs; injected-double tests assert the double was actually called.
 - The ordinary-exit test's leader could exit before the sessioned worker had
   written its pid file, letting cleanup stop the unarmed worker first. A pipe
   acknowledgement now holds the leader until the worker is armed.
+- The fourth review round found that the final record's `budget_expired` and
+  `elapsed_s` fields bypassed strict validation, so a malformed record raised a
+  raw `ValueError` or `TypeError` out of `wait()` and lost the command's
+  status. Both fields now use the same strict helpers as the usage record.
+- A `/proc` read failure other than a vanished entry was being skipped as an
+  absent child, which could report an empty survivor set after a successful
+  command. Only `ENOENT` is now treated as absence; any other inspection
+  failure reaches the supervisor's failure record.
+- The process wrapper mapped every signal except `SIGKILL` onto graceful
+  termination, so a caller asking for another signal got cleanup instead. The
+  wrapper now refuses signals the control protocol cannot carry.
 
 ## Decision log
 
@@ -329,6 +344,21 @@ differs; injected-double tests assert the double was actually called.
 - 2026-12-08: Close each descriptor acquired during supervisor startup as soon
   as its acquisition fails, including a socket `detach()` whose relocation
   raises, so a resource-exhaustion failure does not leak the memfd or socket.
+  `above_standard` now takes ownership of its input in every outcome: it closes
+  the descriptor when relocation fails as well as when it succeeds.
+- 2026-12-08: Build the terminate request in one place, `encode_terminate`, and
+  send it through one helper, `send_terminate_request`, rather than repeating
+  the frame, timeout, and blocking-mode sequence in the spawn and process
+  modules.
+- 2026-12-08: Refuse a signal the control protocol cannot carry instead of
+  mapping it onto termination. Forwarding arbitrary signals would widen the
+  protocol for a caller the supervised policy does not expose.
+- 2026-12-08: A failed supervised startup closes the delegate's stdin writer and
+  output transports before propagating, so repeated startup failures cannot
+  accumulate descriptors.
+- 2026-12-08: Record only `ENOENT` as an absent `/proc` entry. Other scan
+  failures propagate to the supervisor's failure record, which rejects the
+  result rather than returning success with a live descendant.
 
 ## Outcomes & retrospective
 
@@ -337,11 +367,14 @@ Implementation and documentation are complete. The deterministic gates
 interrogate, both Pylint passes, DF12 Pylint, Ambrleaks, Skylos and nose
 duplication, and `typecheck`) pass for the published candidate, the targeted
 policy/spawn/supervisor/lifecycle/teardown/review-contract suites pass, and the
-CodeScene delta reports no issues. Three CodeRabbit review rounds were
+CodeScene delta reports no issues. Four CodeRabbit review rounds were
 reconciled: the lifecycle, protocol, descriptor, and documentation defects they
 found are repaired with regression tests. Two findings in the third round were
 already fixed by the Linux-safe import changes (the guarded `fcntl` import and
 the `os.wait4` shim), and the attachment-failure grace finding did not apply
-because the supervised route already passes a two-second failure grace. Hosted
-CI, the ExecPlan and original-issue assessments, the formal review loop, and
-the merge remain.
+because the supervised route already passes a two-second failure grace. The
+fourth round tightened final-record validation, `/proc` scan failures, signal
+semantics, terminate-frame construction, startup pipe release, descriptor
+ownership, test portability, and the plan's startup-failure wording. Hosted CI,
+the ExecPlan and original-issue assessments, the formal review loop, and the
+merge remain.
