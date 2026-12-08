@@ -6,8 +6,11 @@ the parts of the Shared Actions coverage contract that Cuprum owns: inherited
 output, a fresh report written by the command, exit-status mapping, and timeout
 cleanup of a sessioned worker without a caller-side sweeper.
 
-The report's own semantics remain the caller's, so the child only writes a
-small JSON document and the script checks that Cuprum preserved it.
+The report's own semantics remain the caller's, so the child writes a small
+document in the requested `GC_COVERAGE_FORMAT` (JSON, lcov, or Cobertura) and
+the script checks freshness, staleness and absence the way the caller would.
+The caller's status mapping is exercised for a normal exit, a non-zero exit,
+and a signal death.
 
 Run with::
 
@@ -20,6 +23,7 @@ import contextlib
 import io
 import json
 import os
+import signal
 import sys
 import tempfile
 import time
@@ -60,12 +64,20 @@ if pid == 0:
     while True:
         time.sleep(60)
 if os.environ.get("WRITE_REPORT") == "1":
-    with open(os.environ["COVERAGE_FILE"], "w", encoding="utf-8") as handle:
-        json.dump({"percent": 87.5, "files": ["sample.py"]}, handle)
+    fmt = os.environ.get("GC_COVERAGE_FORMAT", "json")
+    with open(os.environ["GC_COVERAGE_OUTPUT"], "w", encoding="utf-8") as handle:
+        if fmt == "lcov":
+            handle.write("TN:\\nSF:sample.py\\nLF:8\\nLH:7\\nend_of_record\\n")
+        elif fmt == "cobertura":
+            handle.write('<coverage line-rate="0.875"><packages/></coverage>\\n')
+        else:
+            json.dump({"percent": 87.5, "files": ["sample.py"]}, handle)
 print("coverage: 87.5%", flush=True)
 print("coverage-note", file=sys.stderr, flush=True)
 if os.environ.get("CHILD_STATUS") == "7":
     sys.exit(7)
+if os.environ.get("CHILD_SIGNAL") == "1":
+    os.kill(os.getpid(), signal.SIGKILL)
 if os.environ.get("CHILD_SLEEP") == "1":
     while True:
         time.sleep(60)
@@ -152,6 +164,100 @@ def _wait_dead(pid: int, timeout: float = 3.0) -> None:
     raise SystemExit(msg)
 
 
+def _case_env(root: Path, case: str, fmt: str = "json") -> dict[str, str]:
+    """Return a case environment with its own worker marker and report."""
+    return {
+        "GC_COVERAGE_OUTPUT": str(root / f"{case}.report"),
+        "GC_COVERAGE_FORMAT": fmt,
+        "WORKER_MARKER": str(root / f"{case}.pid"),
+        "WRITE_REPORT": "1",
+    }
+
+
+_REPORT_MARKERS = {
+    "json": '"percent": 87.5',
+    "lcov": "end_of_record",
+    "cobertura": "<coverage",
+}
+
+
+def _check_report_format(python: SafeCmdBuilder, root: Path, fmt: str) -> None:
+    """Run one report-format case and verify a fresh report of that format."""
+    env = _case_env(root, f"format-{fmt}", fmt)
+    report = Path(env["GC_COVERAGE_OUTPUT"])
+    started = time.time()
+    result = python("-c", _CHILD).run_sync(
+        context=_context(env=env),
+        output=RunOutputOptions(capture=True),
+    )
+
+    _require(condition=result.exit_code == 0, message=f"{fmt} run failed: {result!r}")
+    _require(condition=report.exists(), message=f"the {fmt} report is missing")
+    text = report.read_text(encoding="utf-8")
+    _require(
+        condition=_REPORT_MARKERS[fmt] in text,
+        message=f"the {fmt} report was not written in its format: {text!r}",
+    )
+    _require(
+        condition=report.stat().st_mtime >= started - 1.0,
+        message=f"the {fmt} report is stale: {text!r}",
+    )
+
+
+def _check_stale_and_missing(python: SafeCmdBuilder, root: Path) -> None:
+    """Verify a caller can detect an untouched stale or missing report."""
+    stale = root / "stale.report"
+    stale.write_text('{"percent": 1.0}', encoding="utf-8")
+    stale_at = stale.stat().st_mtime
+    stale_env = _case_env(root, "stale")
+    stale_env["GC_COVERAGE_OUTPUT"] = str(stale)
+    stale_env["WRITE_REPORT"] = "0"
+    result = python("-c", _CHILD).run_sync(
+        context=_context(env=stale_env),
+        output=RunOutputOptions(capture=True),
+    )
+    _require(condition=result.exit_code == 0, message=f"stale run failed: {result!r}")
+    _require(
+        condition=stale.stat().st_mtime == stale_at,
+        message="the fixture overwrote the stale report; staleness was not testable",
+    )
+
+    missing = root / "missing.report"
+    missing_env = _case_env(root, "missing")
+    missing_env["GC_COVERAGE_OUTPUT"] = str(missing)
+    missing_env["WRITE_REPORT"] = "0"
+    result = python("-c", _CHILD).run_sync(
+        context=_context(env=missing_env),
+        output=RunOutputOptions(capture=True),
+    )
+    _require(condition=result.exit_code == 0, message=f"missing run failed: {result!r}")
+    _require(condition=not missing.exists(), message="the missing report appeared")
+
+
+def _action_status(exit_code: int) -> int:
+    """Map a command status to the caller's action status."""
+    return 128 - exit_code if exit_code < 0 else exit_code
+
+
+def _check_signal_status(python: SafeCmdBuilder, root: Path) -> None:
+    """Verify a signal death reaches the caller and maps to 128 plus it."""
+    env = _case_env(root, "signal")
+    env["CHILD_SIGNAL"] = "1"
+    result = python("-c", _CHILD).run_sync(
+        context=_context(env=env),
+        output=RunOutputOptions(capture=True),
+    )
+
+    _require(
+        condition=result.exit_code == -signal.SIGKILL,
+        message=f"the signal status was not preserved: {result!r}",
+    )
+    _require(
+        condition=_action_status(result.exit_code) == 128 + signal.SIGKILL,
+        message=f"the action mapping was wrong: {result.exit_code}",
+    )
+
+
 def _check_success(
     python: SafeCmdBuilder,
     env: dict[str, str],
@@ -230,7 +336,7 @@ def _check_timeout(
     sleeping["CHILD_SLEEP"] = "1"
     try:
         python("-c", _CHILD).run_sync(
-            context=_context(env=sleeping, timeout=0.3),
+            context=_context(env=sleeping, timeout=2.0),
             output=RunOutputOptions(capture=True),
         )
     except TimeoutExpired:
@@ -248,25 +354,24 @@ def _check_timeout(
 
 
 def main() -> int:
-    """Run the success, failure, and timeout cases."""
+    """Run the caller-shaped coverage-contract cases."""
     python = _python_command()
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
-        report = root / "coverage.json"
-
-        def make_env(case: str) -> dict[str, str]:
-            """Return a case environment with its own worker marker."""
-            return {
-                "COVERAGE_FILE": str(report),
-                "WORKER_MARKER": str(root / f"{case}.pid"),
-                "WRITE_REPORT": "1",
-            }
-
-        _check_success(python, make_env("success"), report)
-        _check_echoed(python, make_env("echoed"))
-        _check_inherited(python, make_env("inherited"))
-        _check_failure(python, make_env("failure"))
-        _check_timeout(python, make_env("timeout"), root / "timeout.pid")
+        success_env = _case_env(root, "success")
+        _check_success(
+            python,
+            success_env,
+            Path(success_env["GC_COVERAGE_OUTPUT"]),
+        )
+        _check_echoed(python, _case_env(root, "echoed"))
+        _check_inherited(python, _case_env(root, "inherited"))
+        _check_failure(python, _case_env(root, "failure"))
+        _check_timeout(python, _case_env(root, "timeout"), root / "timeout.pid")
+        for fmt in ("json", "lcov", "cobertura"):
+            _check_report_format(python, root, fmt)
+        _check_stale_and_missing(python, root)
+        _check_signal_status(python, root)
 
     print("supervised coverage contract verified")
     return 0
