@@ -182,6 +182,29 @@ def _resume_thread(calls: object, thread_id: int) -> bool:
         api.CloseHandle(handle)
 
 
+def _resume_owned_threads(calls: object, pid: int, snapshot: int) -> bool | None:
+    """Resume every thread the snapshot reports for ``pid``.
+
+    Returns
+    -------
+    bool or None
+        ``True`` after a resume, ``False`` when a resume failed, or ``None``
+        when the snapshot holds no thread for the process.
+    """
+    api = typ.cast("typ.Any", calls)
+    entry = _ThreadEntry()
+    entry.dwSize = ctypes.sizeof(_ThreadEntry)
+    found = False
+    has_entry = api.Thread32First(snapshot, ctypes.byref(entry))
+    while has_entry:
+        if entry.th32OwnerProcessID == pid:
+            if not _resume_thread(api, entry.th32ThreadID):
+                return False
+            found = True
+        has_entry = api.Thread32Next(snapshot, ctypes.byref(entry))
+    return True if found else None
+
+
 def resume_process(pid: int, *, kernel32: object | None = None) -> bool:
     """Resume every thread of a child created with ``CREATE_SUSPENDED``.
 
@@ -205,19 +228,10 @@ def resume_process(pid: int, *, kernel32: object | None = None) -> bool:
     if not snapshot or snapshot == _INVALID_HANDLE:
         return False
     try:
-        entry = _ThreadEntry()
-        entry.dwSize = ctypes.sizeof(_ThreadEntry)
-        found = False
-        has_entry = calls.Thread32First(snapshot, ctypes.byref(entry))
-        while has_entry:
-            if entry.th32OwnerProcessID == pid and not _resume_thread(
-                calls,
-                entry.th32ThreadID,
-            ):
-                return False
-            found = found or entry.th32OwnerProcessID == pid
-            has_entry = calls.Thread32Next(snapshot, ctypes.byref(entry))
-        return found or not _process_alive(calls, pid)
+        resumed = _resume_owned_threads(calls, pid, snapshot)
+        if resumed is not None:
+            return resumed
+        return not _process_alive(calls, pid)
     finally:
         calls.CloseHandle(snapshot)
 

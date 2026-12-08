@@ -266,6 +266,16 @@ def test_the_known_hosted_project_uv_steps_are_wrapped() -> None:
         )
 
 
+def _named_step_script(steps: object, name: str) -> str | None:
+    """Return a matching step's script, or ``None`` when it is absent."""
+    if not isinstance(steps, list):
+        return None
+    for step in steps:
+        if isinstance(step, dict) and step.get("name") == name:
+            return typ.cast("str", step.get("run", ""))
+    return None
+
+
 def _wheel_verify_script(name: str) -> str:
     """Return one wheel-verification step's shell script."""
     data = yaml.safe_load(
@@ -274,9 +284,9 @@ def _wheel_verify_script(name: str) -> str:
     for job in (data.get("jobs") or {}).values():
         if not isinstance(job, dict):
             continue
-        for step in job.get("steps") or []:
-            if isinstance(step, dict) and step.get("name") == name:
-                return typ.cast("str", step.get("run", ""))
+        script = _named_step_script(job.get("steps"), name)
+        if script is not None:
+            return script
     message = f"the wheel workflow must declare the step {name!r}"
     raise AssertionError(message)
 

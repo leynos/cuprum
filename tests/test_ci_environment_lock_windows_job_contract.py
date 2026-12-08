@@ -102,8 +102,7 @@ class _FakeKernel32:
         job: int,
         _information_class: int,
         info_pointer: object,
-        _length: int,
-        _returned: object,
+        *_rest: object,
     ) -> bool:
         """Record the accounting query and report the next active count."""
         self.calls.append(("query", job))
