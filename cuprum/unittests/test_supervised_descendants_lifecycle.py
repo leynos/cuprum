@@ -192,6 +192,17 @@ def test_echoed_output_and_exit_mapping(
     )
 
 
+def test_run_sync_uses_the_supervised_policy() -> None:
+    """The synchronous entry point reaches the same supervisor route."""
+    result = python_command("-c", "print('sync')").run_sync(
+        context=supervised_context(),
+    )
+
+    assert (result.stdout or "").strip() == "sync", (
+        f"run_sync must preserve captured output; got {result.stdout!r}"
+    )
+
+
 def test_run_bytes_uses_the_supervised_policy() -> None:
     """The byte entry point reaches the same supervisor route."""
 
