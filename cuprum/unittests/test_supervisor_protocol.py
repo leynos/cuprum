@@ -224,15 +224,22 @@ def test_an_undecodable_frame_is_a_protocol_error(payload: bytes) -> None:
         decoder.feed(struct.pack("!I", len(payload)) + payload)
 
 
+_VALID_USAGE = {
+    "max_rss_bytes": 1_048_576,
+    "user_cpu_seconds": 0.25,
+    "system_cpu_seconds": 0.5,
+}
+
+
 @pytest.mark.parametrize(
     "usage",
     [
-        {"max_rss_bytes": "not-a-number"},
-        {"max_rss_bytes": float("inf")},
-        {"max_rss_bytes": True},
-        {"max_rss_bytes": 1.5},
-        {"user_cpu_seconds": None},
-        {"user_cpu_seconds": "2"},
+        {**_VALID_USAGE, "max_rss_bytes": "not-a-number"},
+        {**_VALID_USAGE, "max_rss_bytes": float("inf")},
+        {**_VALID_USAGE, "max_rss_bytes": True},
+        {**_VALID_USAGE, "max_rss_bytes": 1.5},
+        {**_VALID_USAGE, "user_cpu_seconds": None},
+        {**_VALID_USAGE, "user_cpu_seconds": "2"},
         {},
     ],
     ids=[
@@ -259,6 +266,40 @@ def test_non_numeric_usage_is_a_protocol_error(usage: dict[str, object]) -> None
             "budget_expired": False,
             "elapsed_s": 0.0,
         })
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("budget_expired", "false"),
+        ("budget_expired", 0),
+        ("elapsed_s", "x"),
+        ("elapsed_s", [1.0]),
+        ("elapsed_s", float("inf")),
+        ("elapsed_s", -1.0),
+        ("elapsed_s", True),
+    ],
+)
+def test_a_malformed_final_cleanup_metric_is_a_protocol_error(
+    key: str,
+    value: object,
+) -> None:
+    """A final record's cleanup metrics are validated as strictly as its usage."""
+    record: dict[str, object] = {
+        "type": "final",
+        "status": 0,
+        "exit_code": 0,
+        "usage": dict(_VALID_USAGE),
+        "survivors": [],
+        "signals_failed": [],
+        "reap_failures": [],
+        "budget_expired": False,
+        "elapsed_s": 0.0,
+    }
+    record[key] = value
+
+    with pytest.raises(_ProtocolError):
+        decode_record(record)
 
 
 @pytest.mark.parametrize(

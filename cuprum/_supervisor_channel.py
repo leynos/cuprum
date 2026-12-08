@@ -14,12 +14,33 @@ from __future__ import annotations
 import asyncio
 import typing as typ
 
-from cuprum._supervisor_protocol import _FrameDecoder
+from cuprum._supervisor_protocol import _FrameDecoder, encode_terminate
 
 if typ.TYPE_CHECKING:
     import socket
 
 _RECV_CHUNK_BYTES = 65536
+_REQUEST_SEND_TIMEOUT_S = 0.5
+_NON_BLOCKING = False
+
+
+def send_terminate_request(control: socket.socket, *, force: bool) -> None:
+    """Send one terminate request on the supervisor's control channel.
+
+    The timeout bounds a channel whose peer has stopped reading; blocking mode
+    is restored either way so the reader keeps its non-blocking contract.
+
+    Raises
+    ------
+    OSError
+        If the request cannot be written.
+    """  # ruff: ignore[docstring-extraneous-exception] - OSError propagates from the socket calls.
+    frame = encode_terminate(force=force)
+    control.settimeout(_REQUEST_SEND_TIMEOUT_S)
+    try:
+        control.sendall(frame)
+    finally:
+        control.setblocking(_NON_BLOCKING)
 
 
 class _AsyncFrameReader:
@@ -51,4 +72,4 @@ class _AsyncFrameReader:
         return self._pending.pop(0)
 
 
-__all__ = ["_AsyncFrameReader"]
+__all__ = ["_AsyncFrameReader", "send_terminate_request"]

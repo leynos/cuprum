@@ -55,6 +55,9 @@ def _set_subreaper() -> None:
     OSError
         If the kernel refuses the request.
     """
+    # The standard library exposes no ``prctl`` binding, and this supervisor is
+    # Linux-only, so the foreign call is confined to this helper rather than
+    # pulled in through a dependency.
     libc = ctypes.CDLL(None, use_errno=True)
     prctl = libc.prctl
     prctl.argtypes = (

@@ -26,15 +26,14 @@ import typing as typ
 from pathlib import Path
 
 from cuprum._process_lifecycle import _shielded_cleanup
-from cuprum._supervisor_channel import _AsyncFrameReader
-from cuprum._supervisor_fds import above_standard, socket_descriptor
+from cuprum._supervisor_channel import _AsyncFrameReader, send_terminate_request
+from cuprum._supervisor_fds import above_standard
 from cuprum._supervisor_protocol import (
     _PROTOCOL_VERSION,
     _Failure,
     _ProtocolError,
     _Started,
     decode_record,
-    encode_frame,
 )
 from cuprum._wait4_spawn import DirectProcessConfig, spawn_direct_process
 
@@ -48,7 +47,6 @@ if typ.TYPE_CHECKING:
 # modules. Ten seconds admits a loaded host without hanging a broken one.
 _START_TIMEOUT_S = 10.0
 _RECLAIM_TIMEOUT_S = 2.0
-_REQUEST_SEND_TIMEOUT_S = 0.5
 # Give a supervisor that already created the command time to read the forced
 # request and clean the subtree before an attachment failure settles it.
 _FAILURE_GRACE_S = 2.0
@@ -103,13 +101,7 @@ def _write_all(descriptor: int, data: bytes) -> None:
 
 
 def _supervisor_argv(descriptor_fd: int, control_fd: int) -> tuple[str, ...]:
-    """Return the argv that starts the supervisor for one run.
-
-    Returns
-    -------
-    tuple[str, ...]
-        The executable, the shim, and the two descriptor arguments.
-    """
+    """Return the argv that starts the supervisor for one run."""
     script = Path(__file__).with_name("_supervise.py")
     return (
         sys.executable,
@@ -128,11 +120,7 @@ def _request_termination(control: socket.socket) -> None:
     already have created.
     """
     with contextlib.suppress(OSError):
-        control.settimeout(_REQUEST_SEND_TIMEOUT_S)
-        try:
-            control.sendall(encode_frame({"type": "terminate", "force": True}))
-        finally:
-            control.setblocking(_NON_BLOCKING)
+        send_terminate_request(control, force=True)
 
 
 async def _reclaim_supervisor(
@@ -319,7 +307,7 @@ async def _start_supervisor(
         os.close(descriptor_fd)
         raise
     try:
-        child_fd = socket_descriptor(child_sock)
+        child_fd = above_standard(child_sock.detach())
     except BaseException:
         parent_sock.close()
         os.close(descriptor_fd)
@@ -353,6 +341,16 @@ async def _start_supervisor(
     return delegate, parent_sock
 
 
+def _release_failed_startup(delegate: asyncio.subprocess.Process) -> None:
+    """Close the pipes attached to a supervisor that never handed back."""
+    stdin = delegate.stdin
+    if stdin is not None and not stdin.is_closing():
+        stdin.close()
+    close_outputs = getattr(delegate, "close_output_transports", None)
+    if callable(close_outputs):
+        close_outputs()
+
+
 async def spawn_supervised_process(
     config: _SupervisedSpawnConfig,
 ) -> _SupervisedProcess:
@@ -376,8 +374,7 @@ async def spawn_supervised_process(
         If the supervisor could not establish child subreaping or did not
         report a started command.
     """  # ruff: ignore[docstring-extraneous-exception] - OSError and RuntimeError propagate from the spawn and handshake.
-    # Imported here so the process module, which the execution layer imports at
-    # its spawn site, can name this module's return type without a cycle.
+    # Imported here to avoid a cycle with the process module.
     from cuprum._supervisor_process import _SupervisedProcess
 
     delegate, parent_sock = await _start_supervisor(config)
@@ -394,6 +391,7 @@ async def spawn_supervised_process(
                 await _shielded_cleanup(_reclaim_supervisor(delegate, parent_sock))
             finally:
                 parent_sock.close()
+                _release_failed_startup(delegate)
 
 
 __all__ = ["_SupervisedSpawnConfig", "spawn_supervised_process"]
