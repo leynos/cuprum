@@ -111,24 +111,33 @@ def _require_matching_pid_namespace(proc_root: str = "/proc") -> None:
     """Refuse a procfs mount rendered in a different PID namespace.
 
     The kernel's child list is rendered in the procfs mount's PID namespace,
-    while ``os.kill`` interprets identifiers in this process's namespace. When
-    ``/proc/self`` names a different PID, a listed number can identify an
-    unrelated process, so supervision is refused before a command exists.
+    while ``os.kill`` interprets identifiers in this process's namespace. The
+    ``NSpid`` line in ``/proc/self/status`` lists this process's PID in each
+    namespace from the mount's namespace down to its own; more than one entry
+    proves the mount is an ancestor namespace, where a listed number can name
+    an unrelated process. A missing or empty line cannot be verified and is
+    refused rather than assumed safe.
 
     Raises
     ------
     RuntimeError
         If the namespace cannot be determined or does not match.
     """
+    status = Path(proc_root) / "self" / "status"
     try:
-        rendered = int(str((Path(proc_root) / "self").readlink()))
-    except (OSError, ValueError) as error:
-        msg = "cannot determine the procfs PID namespace"
+        lines = status.read_text(encoding="ascii").splitlines()
+    except OSError as error:
+        msg = "cannot read /proc/self/status for the PID namespace check"
         raise RuntimeError(msg) from error
-    if rendered != os.getpid():
+    entries: list[str] = []
+    for line in lines:
+        if line.startswith("NSpid:"):
+            entries = line.split()[1:]
+            break
+    if len(entries) != 1:
         msg = (
-            "procfs is mounted from a different PID namespace: "
-            f"/proc/self names {rendered}, this process is {os.getpid()}"
+            "procfs is mounted from a different PID namespace than this "
+            "process; its child identifiers cannot be signalled safely"
         )
         raise RuntimeError(msg)
 

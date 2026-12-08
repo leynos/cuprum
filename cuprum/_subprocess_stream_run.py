@@ -186,17 +186,11 @@ def _collection_deadline(
 ) -> tuple[float | None, bool]:
     """Return the collection deadline and whether it is a synthetic bound."""
     if callable(getattr(process, "settle_cleanup", None)):
-        # Supervised cleanup has already settled; the readers should observe
-        # EOF immediately, and a bounded grace covers scheduling latency.
-        return _INCOMPLETE_CLEANUP_DRAIN_S, False
-    remaining = _deadline_for_collection(execution)
-    if remaining is not None:
-        return remaining, False
-    if not getattr(process, "cleanup_incomplete", False):
-        return remaining, False
-    # A run without a configured timeout is otherwise unbounded. Incomplete
-    # cleanup means a surviving descendant may hold the pipes open.
-    return _INCOMPLETE_CLEANUP_DRAIN_S, True
+        # Supervised cleanup has already settled. A survivor may still hold a
+        # pipe, so bound the drain synthetically; expiry must preserve the
+        # command's recorded result rather than become a run timeout.
+        return _INCOMPLETE_CLEANUP_DRAIN_S, True
+    return _deadline_for_collection(execution), False
 
 
 async def _collect_stream_output(
@@ -222,7 +216,7 @@ async def _collect_stream_output(
     if callable(settle_cleanup):
         # Cleanup is part of the run, not of the command's execution deadline.
         # Settling it first releases the pipes a survivor may still hold.
-        await settle_cleanup()
+        await _shielded_cleanup(settle_cleanup())
     remaining, bounded_drain = _collection_deadline(process, execution)
     deadline = asyncio.timeout(remaining)
     try:
