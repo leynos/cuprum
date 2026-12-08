@@ -526,6 +526,7 @@ def test_the_supervisor_spawn_phase_uses_the_run_budget(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A stalled interruptible spawn expires within the run's budget."""
+
     async def slow_spawn(_config: object) -> object:
         """Never finish the spawn."""
         await asyncio.sleep(3600)
