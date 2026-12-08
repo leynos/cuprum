@@ -333,7 +333,7 @@ async def _start_supervisor(
     finally:
         child_sock.close()
         os.close(descriptor_fd)
-    return typ.cast("asyncio.subprocess.Process", delegate), parent_sock
+    return delegate, parent_sock
 
 
 async def spawn_supervised_process(
