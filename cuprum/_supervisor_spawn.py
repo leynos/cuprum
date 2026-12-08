@@ -20,6 +20,7 @@ import json
 import os
 import socket
 import sys
+import time
 import typing as typ
 from pathlib import Path
 
@@ -60,8 +61,9 @@ class _SupervisedSpawnConfig:
     env: cabc.Mapping[str, str] | None
     cwd: str | None
     grace: float
-    timeout: float | None
-    startup_timeout: float | None
+    deadline: float | None = None
+    clock: cabc.Callable[[], float] = time.monotonic
+    configured_timeout: float | None = None
 
 
 def _spawn_request_payload(config: _SupervisedSpawnConfig) -> bytes:
@@ -219,11 +221,14 @@ async def spawn_supervised_process(
     reader = _AsyncFrameReader(parent_sock)
     completed = False
     try:
+        startup_timeout = None
+        if config.deadline is not None:
+            startup_timeout = config.deadline - config.clock()
         started = await _read_started(
             reader,
             config.argv,
-            startup_timeout=config.startup_timeout,
-            configured_timeout=config.timeout,
+            startup_timeout=startup_timeout,
+            configured_timeout=config.configured_timeout,
         )
         completed = True
         process = _SupervisedProcess(

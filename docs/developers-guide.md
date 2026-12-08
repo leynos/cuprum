@@ -446,7 +446,11 @@ into `dist/wheels-pure`, which is where the verification reads it, and the
 upload exists for `release.yml`'s publish. The download step fetches only
 `wheels-native-*`: asking the artefact API for this job's own upload raced the
 listing and intermittently produced no pure wheel at all, so the local build
-output is read instead of a round trip.
+output is read instead of a round trip. After each wheel is installed, the job
+runs `scripts/verify_supervised_coverage_contract.py` from a temporary
+directory, so the installed package rather than the checkout executes a
+supervised coverage-shaped command: inherited output, a fresh report, exit
+mapping, and timeout cleanup without a caller-side sweeper.
 
 Installed tools use the parent `~/.local/bin` cache path. Do not cache the
 terminal `~/.local/bin/sccache` file: a restore creates an empty directory at a

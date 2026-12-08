@@ -50,8 +50,6 @@ def _config() -> _SupervisedSpawnConfig:
         env={"CUPRUM_PROBE": "yes"},
         cwd="/cuprum/probe",
         grace=0.25,
-        timeout=None,
-        startup_timeout=None,
     )
 
 
@@ -128,8 +126,6 @@ def test_the_spawn_request_preserves_an_inherited_environment() -> None:
         env=None,
         cwd=None,
         grace=0.0,
-        timeout=None,
-        startup_timeout=None,
     )
 
     request = decode_spawn_request(_spawn_request_payload(config))

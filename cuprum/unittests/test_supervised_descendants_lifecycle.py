@@ -38,6 +38,7 @@ from cuprum.unittests._supervised_descendants_support import (
     tree_command,
     wait_dead,
 )
+from tests.helpers.timeouts import process_is_running
 
 if typ.TYPE_CHECKING:
     from pathlib import Path
@@ -84,6 +85,12 @@ def test_timeout_stops_and_reaps_a_sessioned_sigterm_immune_worker(
             "the worker's inherited output must survive the timeout; got "
             f"{excinfo.value.output!r}"
         )
+        assert not process_is_running(run.worker_pid), (
+            "the worker must be dead when the timeout returns, not only later"
+        )
+        assert not process_is_running(run.leader_pid), (
+            "the leader must be dead when the timeout returns"
+        )
         await wait_dead(run.worker_pid, context="sessioned worker cleanup")
         await wait_dead(run.leader_pid, context="supervised leader cleanup")
 
@@ -101,6 +108,9 @@ def test_async_cancellation_stops_and_reaps_the_worker(tmp_path: Path) -> None:
         run.task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await run.task
+        assert not process_is_running(run.worker_pid), (
+            "the worker must be dead when cancellation returns"
+        )
         await wait_dead(run.worker_pid, context="cancelled sessioned worker")
         await wait_dead(run.leader_pid, context="cancelled supervised leader")
 
