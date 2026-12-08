@@ -327,6 +327,10 @@ differs; injected-double tests assert the double was actually called.
   the version check. The request is now capped at 8 MiB on both sides, and the
   version must be an integer. JSON parser `ValueError` (including the integer
   conversion limit) is translated to a protocol error.
+- The second issue assessment noted that the kernel's children list can omit a
+  living child while it exits concurrently, so an empty scan is now proof of
+  settlement only when the preceding `wait4` round also reports no children;
+  otherwise cleanup retries until the forced deadline and reports expiry.
 - The second ExecPlan assessment tightened five seams: PID-namespace
   identity is now proved from `/proc/self/status`'s `NSpid` chain rather than
   numeric equality; teardown awaits cleanup settlement after a missing status;
@@ -447,6 +451,9 @@ differs; injected-double tests assert the double was actually called.
 - 2026-12-08: Move the host-side pipe helpers to
   `cuprum/_supervisor_pipes.py`; the added `communicate()` and release paths
   would otherwise push the wrapper past the 400-line module cap.
+- 2026-12-08: Treat an empty child scan as settlement only when `wait4` also
+  reports no children; an omitted child keeps the cleanup retrying to its
+  deadline and reports incomplete cleanup rather than success.
 - 2026-12-08: Compare PID namespaces through the `NSpid` chain, because a
   numeric PID can coincide across nested namespaces; refuse any mount that
   reports more than one level.

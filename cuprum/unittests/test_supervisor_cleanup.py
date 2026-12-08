@@ -380,6 +380,39 @@ def test_an_adopted_child_receives_graceful_termination_first() -> None:
     assert state.escalated, "the SIGKILL must be recorded as an escalation"
 
 
+def test_an_empty_scan_while_wait4_reports_children_is_not_success() -> None:
+    """An omitted child must not turn an unsettled wait into success."""
+    clock = _Clock()
+
+    def wait4(_pid: int, _options: int) -> tuple[int, int, object]:
+        """Report that a live child remains."""
+        return (
+            0,
+            0,
+            types.SimpleNamespace(
+                ru_maxrss=10,
+                ru_utime=0.1,
+                ru_stime=0.2,
+            ),
+        )
+
+    hooks = _CleanupHooks(
+        wait4=wait4,
+        scan=lambda: (),
+        kill=lambda _pid, _number: None,
+        clock=clock,
+        sleep=clock.sleep,
+    )
+    ledger = _Ledger(command_pid=_COMMAND_PID)
+
+    outcome = _cleanup(ledger, grace=0.5, force=False, hooks=hooks)
+
+    assert outcome.budget_expired, (
+        "an empty scan after wait4 reported children must wait for the "
+        "deadline, not report success"
+    )
+
+
 def test_reap_records_the_command_once_and_reports_no_children() -> None:
     """The command's status and usage are taken once; an empty table ends the reap."""
     tree = _FakeTree(
