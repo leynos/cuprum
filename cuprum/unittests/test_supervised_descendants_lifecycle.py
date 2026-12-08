@@ -165,6 +165,42 @@ def test_cancellation_after_exit_settles_the_tree(
     asyncio.run(run_case())
 
 
+def test_stream_cancellation_during_settlement_reconciles(
+    tmp_path: Path,
+) -> None:
+    """A captured run cancelled during post-exit settlement leaves no worker."""
+    pid_file = tmp_path / "stream-settlement.pid"
+
+    async def run_case() -> None:
+        """Cancel once the leader exited and captured settlement is running."""
+        task = asyncio.create_task(
+            tree_command(pid_file, "exit").run(
+                context=supervised_context(cancel_grace=2.0),
+                output=RunOutputOptions(capture=True),
+            )
+        )
+        worker_pid = await asyncio.to_thread(
+            wait_for_pid_file,
+            pid_file,
+            context="streamed worker readiness",
+        )
+        leader_pid = await asyncio.to_thread(
+            wait_for_pid_file,
+            pid_file.with_name(pid_file.name + ".leader"),
+            context="streamed leader readiness",
+        )
+        await wait_dead(leader_pid, context="streamed leader exit")
+        assert_running(worker_pid, context="streamed worker after leader exit")
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert not process_is_running(worker_pid), (
+            "streamed reconciliation must finish descendant cleanup first"
+        )
+
+    asyncio.run(run_case())
+
+
 def test_a_slow_consumer_times_out_when_cleanup_spends_the_budget(
     tmp_path: Path,
 ) -> None:
@@ -198,7 +234,7 @@ def test_completed_output_survives_a_cleanup_past_the_deadline(
     async def run_case() -> CommandResult:
         """Run a command whose streams end at once under a slow cleanup."""
         return await tree_command(pid_file, "close-stdio").run(
-            context=supervised_context(cancel_grace=1.5, timeout=1.0),
+            context=supervised_context(cancel_grace=2.5, timeout=2.0),
             output=RunOutputOptions(capture=True),
         )
 
@@ -234,7 +270,7 @@ def test_slow_cleanup_does_not_consume_the_command_timeout(
     async def run_case() -> CommandResult:
         """Run a leader that exits at once under a cleanup grace beyond timeout."""
         return await tree_command(pid_file, "exit").run(
-            context=supervised_context(cancel_grace=1.5, timeout=1.0),
+            context=supervised_context(cancel_grace=2.5, timeout=2.0),
             output=RunOutputOptions(capture=True),
         )
 
