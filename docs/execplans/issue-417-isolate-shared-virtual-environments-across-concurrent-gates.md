@@ -184,16 +184,17 @@ excluded from all budgets.
   recipe, and workflow script changes. The first measured result was 2,107 net
   lines and the ceiling was revised to 2,300 for the deterministic process and
   Make fixtures plus the additional benchmark consumers the inventory found. At
-  the assessed head `fbc466fb5` the measured result is 5,412 net lines
-  excluding documentation, the Makefile, and workflow YAML, because the
-  post-review remediation added the Hypothesis property and state-machine
-  contracts, the Windows job-object integration test, the Windows
-  suspended-start supervision, and the lock-byte separation. That exceeds the
-  revised 2,300 ceiling, and the overrun is recorded here as the escalation the
-  tolerance requires rather than silently re-baselined. The additional lines
-  are verification and platform supervision for the same accepted scope; no new
-  scope was taken. A reviewer who does not accept that split should ask for a
-  narrowed contract rather than treat the ceiling as met.
+  the assessed head `fbc466fb5` the measured result was 5,412 net lines
+  excluding documentation, the Makefile, and workflow YAML; at the rebased head
+  `578d4b11a` it is 5,766, because the post-review remediation added the
+  Hypothesis property and state-machine contracts, the Windows job-object
+  integration test, the Windows suspended-start supervision, and the lock-byte
+  separation. That exceeds the revised 2,300 ceiling, and the overrun is
+  recorded here as the escalation the tolerance requires rather than silently
+  re-baselined. The additional lines are verification and platform supervision
+  for the same accepted scope; no new scope was taken. A reviewer who does not
+  accept that split should ask for a narrowed contract rather than treat the
+  ceiling as met.
 - **Configuration budget:** 150 net lines across declarative workflow YAML and
   any configuration files. Measured: 32 net lines at the repair head.
 - **Documentation budget:** 500 net lines excluding this ExecPlan, across the
@@ -202,11 +203,12 @@ excluded from all budgets.
 - **File count:** 12 changed files excluding this ExecPlan. The first measured
   result was 24 including the four split bootstrap modules, the bootstrap
   contract, and their fixture support, and the ceiling was revised to 26. At
-  the assessed head `fbc466fb5` the measured result is 42 files excluding this
-  plan. That exceeds the revised ceiling and is recorded as the escalation this
-  tolerance requires. The extra files are the property, state-machine,
-  supervision, and Windows job-object contracts introduced by the hosted review
-  remediation and the shared-action and documentation updates main required.
+  the assessed head `fbc466fb5` the measured result was 42 files excluding this
+  plan; at the rebased head `578d4b11a` it is 44. That exceeds the revised
+  ceiling and is recorded as the escalation this tolerance requires. The extra
+  files are the property, state-machine, supervision, and Windows job-object
+  contracts introduced by the hosted review remediation and the shared-action
+  and documentation updates main required.
 - **Gate time:** A single local gate may take up to two hours under host
   compiler admission. A gate exceeding two hours, or a lock wait exceeding the
   documented bound, is an escalation trigger, not a reason to disable the lock.

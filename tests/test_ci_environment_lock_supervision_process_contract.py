@@ -57,54 +57,6 @@ def _attach_allowing_job(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
-class _AllowingJob:
-    """A job that owns the child, reports a clean drain, and releases."""
-
-    def terminate(self) -> bool:
-        """Report a completed termination."""
-        return True
-
-    def wait_empty(self, _timeout_ms: int = 0) -> bool:
-        """Report an empty job."""
-        return True
-
-    def close(self) -> None:
-        """Release the job uniformly."""
-
-
-def _attach_allowing_job(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Give the supervision path a job on a host without the Windows API."""
-    monkeypatch.setattr(
-        supervise.WindowsJob,
-        "attach",
-        lambda _process: _AllowingJob(),
-    )
-
-
-class _FailingJob:
-    """A job whose termination fails, selecting the tree fallback."""
-
-    def terminate(self) -> bool:
-        """Report a failed termination."""
-        return False
-
-    def wait_empty(self, _timeout_ms: int = 0) -> bool:
-        """Report an empty job."""
-        return True
-
-    def close(self) -> None:
-        """Release the job uniformly."""
-
-
-def _attach_failing_job(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Give the supervision path a job that cannot terminate its tree."""
-    monkeypatch.setattr(
-        supervise.WindowsJob,
-        "attach",
-        lambda _process: _FailingJob(),
-    )
-
-
 def test_spawn_and_wait_propagates_status_streams_and_marker(
     monkeypatch: pytest.MonkeyPatch,
     capfd: pytest.CaptureFixture[str],
