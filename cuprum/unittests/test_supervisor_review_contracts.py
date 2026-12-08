@@ -332,6 +332,9 @@ class _SettledDelegate:
         """Return the supervisor's success status."""
         return 0
 
+    def kill(self) -> None:
+        """Accept the last-resort kill of the supervisor."""
+
 
 class _Stdin:
     """A stdin writer double that records writes and closes."""
@@ -467,6 +470,26 @@ class _SplitReader:
         }
 
 
+class _NoFinalReader:
+    """A control reader with an exit record and no final record."""
+
+    def __init__(self) -> None:
+        """Start before the exit record."""
+        self._sent_exit = False
+
+    async def next_message(self) -> dict[str, object] | None:
+        """Return the exit record once, then end the channel."""
+        if not self._sent_exit:
+            self._sent_exit = True
+            return {
+                "type": "exited",
+                "status": 0,
+                "exit_code": 3,
+                "usage": None,
+            }
+        return None
+
+
 def test_supervised_settlement_survives_cancellation() -> None:
     """A cancellation waits for settlement instead of interrupting it."""
     started = asyncio.Event()
@@ -549,13 +572,16 @@ def test_only_a_supervised_exit_wait_deducts_startup_time() -> None:
     """INHERIT and OWN_GROUP keep their full exit wait after a slow spawn."""
     observation = types.SimpleNamespace(monotonic_clock=lambda: 105.0)
 
-    def execution(*, supervised: bool) -> types.SimpleNamespace:
+    def execution(*, supervised: bool) -> _SubprocessExecution:
         """Return an execution started five seconds ago."""
-        return types.SimpleNamespace(
-            timeout=10.0,
-            started_at=100.0,
-            supervises_descendants=supervised,
-            observation=observation,
+        return typ.cast(
+            "_SubprocessExecution",
+            types.SimpleNamespace(
+                timeout=10.0,
+                started_at=100.0,
+                supervises_descendants=supervised,
+                observation=observation,
+            ),
         )
 
     assert _remaining_deadline(execution(supervised=False)) == pytest.approx(10.0), (
@@ -641,6 +667,63 @@ def test_a_final_with_survivors_marks_cleanup_incomplete(
     assert asyncio.run(process.wait()) == 3, "the command's status must settle"
     assert process.cleanup_incomplete, (
         "a final record with survivors must mark the cleanup incomplete"
+    )
+
+
+def test_a_missing_final_record_bounds_the_drain(
+    socket_pair: tuple[socket.socket, socket.socket],
+) -> None:
+    """An unproven cleanup bounds a pipe a survivor could still hold open."""
+    parent, _child = socket_pair
+    process = _SupervisedProcess(
+        typ.cast("asyncio.subprocess.Process", _SettledDelegate()),
+        parent,
+        typ.cast("_AsyncFrameReader", _NoFinalReader()),
+        _COMMAND_PID,
+    )
+
+    assert asyncio.run(process.wait()) == 3, "the command's status must settle"
+    assert process.cleanup_incomplete, (
+        "a supervisor without a final record leaves cleanup unproven"
+    )
+    remaining, bounded = _collection_deadline(
+        typ.cast("asyncio.subprocess.Process", process),
+        typ.cast("_SubprocessExecution", types.SimpleNamespace(timeout=None)),
+    )
+
+    assert remaining == pytest.approx(1.0), (
+        f"an unproven cleanup must use the synthetic drain bound; got {remaining!r}"
+    )
+    assert bounded, "an unproven cleanup's drain expiry must preserve the result"
+
+
+def test_an_allowance_expiry_marks_cleanup_unproven(
+    monkeypatch: pytest.MonkeyPatch,
+    socket_pair: tuple[socket.socket, socket.socket],
+) -> None:
+    """A settlement that had to force the supervisor cannot claim completeness."""
+    parent, _child = socket_pair
+    process = _SupervisedProcess(
+        typ.cast("asyncio.subprocess.Process", _SettledDelegate()),
+        parent,
+        typ.cast("_AsyncFrameReader", _SplitReader()),
+        _COMMAND_PID,
+    )
+
+    async def run_case() -> None:
+        """Settle a cleanup task that never ends, under a tiny allowance."""
+        process._cleanup_task = asyncio.ensure_future(asyncio.sleep(3600))
+        process._cleanup_allowance = 0.01
+        await process.settle_cleanup()
+
+    monkeypatch.setattr(
+        "cuprum._supervisor_process._FORCED_EXIT_WAIT_S",
+        0.01,
+    )
+    asyncio.run(run_case())
+
+    assert process.cleanup_incomplete, (
+        "forced settlement must mark the cleanup unproven for the drain"
     )
 
 
