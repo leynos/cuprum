@@ -4920,7 +4920,11 @@ second more; if the supervisor still does not settle, it force-kills the
 supervisor, waits a final second, and records
 `cuprum.supervised_cleanup_allowance_expired`. The worst-case overshoot is
 therefore `cancel_grace` plus four seconds; a cooperative run settles within
-`cancel_grace` plus a little over one second.
+`cancel_grace` plus a little over one second. The run's deadline also covers
+supervisor startup: a handshake that exhausts the remaining budget raises
+`TimeoutExpired` after reclaiming the supervisor. When cleanup reports
+survivors and `timeout=None`, the post-exit capture drain is bounded so the
+command's recorded result can still be returned.
 
 Cleanup on ordinary exit is part of the contract: when the command exits,
 bounded cleanup stops and reaps its descendants before `run()` returns, because
@@ -4940,7 +4944,9 @@ before the signal. Cleanup never signals a process group, which is why the
 group-name reuse window described above does not apply. Killing a child makes
 its children the supervisor's children, and the next scan finds them, so a
 worker that started its own session is reached one level after the parent that
-orphaned it.
+orphaned it. A child first seen after the shared grace still receives its own
+`SIGTERM` before any `SIGKILL`, so late adoption does not deny it a graceful
+handler.
 
 Unlike `OWN_GROUP`, the command stays in the caller's session. Terminal signals
 reach it directly, and the supervisor treats `SIGTERM`, `SIGINT`, and `SIGHUP`
@@ -4959,7 +4965,9 @@ without promising the command was never started. A command the supervisor
 cannot create keeps its ordinary error: a missing executable is still
 `FileNotFoundError`. If a supervisor ends without recording the command's exit
 status, cuprum raises a `RuntimeError` instead of returning a result with a
-guessed status. The supervisor also needs the kernel's per-task children list
+guessed status. A procfs mount rendered in another PID namespace is refused
+before the command starts, because its child numbers could name unrelated
+processes. The supervisor also needs the kernel's per-task children list
 (`/proc/<pid>/task/<tid>/children`) to discover its subtree; a kernel that does
 not expose it is refused as a setup failure before the command is created.
 

@@ -20,6 +20,7 @@ import pytest
 
 from cuprum._supervisor_protocol import (
     _MAX_FRAME_BYTES,
+    _Exited,
     _Failure,
     _Final,
     _FrameDecoder,
@@ -49,6 +50,8 @@ def _config() -> _SupervisedSpawnConfig:
         env={"CUPRUM_PROBE": "yes"},
         cwd="/cuprum/probe",
         grace=0.25,
+        timeout=None,
+        startup_timeout=None,
     )
 
 
@@ -125,6 +128,8 @@ def test_the_spawn_request_preserves_an_inherited_environment() -> None:
         env=None,
         cwd=None,
         grace=0.0,
+        timeout=None,
+        startup_timeout=None,
     )
 
     request = decode_spawn_request(_spawn_request_payload(config))
@@ -240,6 +245,20 @@ def test_the_records_decode_to_their_types() -> None:
     assert final.survivors == (11,), "survivors must decode as a tuple"
     assert final.reap_failures == (12,), "reap failures must decode as a tuple"
     assert final.budget_expired, "the expired budget flag must survive"
+
+
+def test_the_exited_record_carries_the_command_result() -> None:
+    """The pre-cleanup exit record decodes with status and usage."""
+    record = decode_record({
+        "type": "exited",
+        "status": 7 << 8,
+        "exit_code": 7,
+        "usage": dict(_VALID_USAGE),
+    })
+
+    assert isinstance(record, _Exited), f"exited decoded as {type(record)}"
+    assert record.exit_code == 7, "the exited record must carry the exit code"
+    assert record.usage is not None, "the exited record must carry usage"
 
 
 def test_the_final_record_renders_back_to_the_same_message() -> None:

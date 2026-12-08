@@ -18,6 +18,7 @@ import typing as typ
 from cuprum._supervisor_payload import _env_tuple, _usage
 from cuprum._supervisor_records import (
     _PROTOCOL_VERSION,
+    _Exited,
     _Failure,
     _Final,
     _ProtocolError,
@@ -132,7 +133,7 @@ def encode_terminate(*, force: bool) -> bytes:
 
 def decode_record(
     message: cabc.Mapping[str, object],
-) -> _Started | _Failure | _Final:
+) -> _Started | _Exited | _Failure | _Final:
     """Decode one supervisor record.
 
     Returns
@@ -162,6 +163,12 @@ def decode_record(
                 errno=_optional_int(message, "errno"),
                 message=_string(message, "message"),
                 filename=filename,
+            )
+        case "exited":
+            return _Exited(
+                status=_optional_int(message, "status"),
+                exit_code=_optional_int(message, "exit_code"),
+                usage=_usage(message.get("usage")),
             )
         case "final":
             status = _optional_int(message, "status")
@@ -288,6 +295,7 @@ def decode_spawn_request(payload: bytes) -> _SpawnRequest:
 
 __all__ = [
     "_MAX_SPAWN_REQUEST_BYTES",
+    "_Exited",
     "_Failure",
     "_Final",
     "_FrameDecoder",
