@@ -39,7 +39,7 @@ from cuprum._rusage import (
     child_rusage_delta,
     wait4_resource_measurement_available,
 )
-from cuprum._supervisor_protocol import encode_frame as _encode_frame
+from cuprum._supervisor_protocol import encode_terminate
 from cuprum._teardown_policy import _TeardownPolicy
 from cuprum._wait4_process import _Wait4Process
 
@@ -169,7 +169,7 @@ _SPAWN_FAILURE_GRACE_S = 0.0
 
 def _request_cleanup(control_fd: int) -> None:
     """Ask a supervisor to clean up after a failed pipe attachment."""
-    frame = _encode_frame({"type": "terminate", "force": True})
+    frame = encode_terminate(force=True)
     # The supervisor may already have exited; the settle below still owns the
     # direct child.
     with contextlib.suppress(OSError):

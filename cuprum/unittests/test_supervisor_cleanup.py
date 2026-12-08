@@ -237,6 +237,37 @@ def test_scan_reports_every_direct_child_and_skips_strangers(
     )
 
 
+def test_scan_skips_a_child_that_vanished_before_its_stat_read(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A missing stat means the child is gone, not that inspection failed."""
+    monkeypatch.setattr(os, "getpid", lambda: 500)
+    (tmp_path / "1001").mkdir()
+
+    assert _scan_children(str(tmp_path)) == (), (
+        "a vanished entry must be skipped, not reported as a child"
+    )
+
+
+def test_scan_propagates_a_failure_to_read_a_live_child(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An unreadable stat is an inspection failure, not an absent child."""
+    monkeypatch.setattr(os, "getpid", lambda: 500)
+    (tmp_path / "1001").mkdir()
+
+    def fail(_self: object) -> bytes:
+        """Refuse the stat read as a descriptor-exhaustion failure."""
+        raise OSError(errno.ENFILE, "too many open files")
+
+    monkeypatch.setattr("pathlib.Path.read_bytes", fail)
+
+    with pytest.raises(OSError, match="too many open files"):
+        _scan_children(str(tmp_path))
+
+
 def _write_stat(root: Path, pid: int, *, state: str, ppid: int) -> None:
     """Write a minimal ``/proc/<pid>/stat`` for the scan test."""
     entry = root / str(pid)

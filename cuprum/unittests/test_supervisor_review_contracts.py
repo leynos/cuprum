@@ -19,6 +19,7 @@ import errno
 import os
 import signal
 import socket
+import sys
 import types
 import typing as typ
 
@@ -49,6 +50,10 @@ from cuprum._wait4_spawn import _request_cleanup
 
 _COMMAND_PID = 4_100_001
 _WORKER_PID = 4_100_002
+_linux_only = pytest.mark.skipif(
+    not sys.platform.startswith("linux"),
+    reason="the supervised descriptor transport is Linux-only",
+)
 
 
 class _Clock:
@@ -258,6 +263,7 @@ def test_a_missing_status_ends_the_teardown_without_success() -> None:
     )
 
 
+@_linux_only
 def test_attachment_failure_sends_a_forced_terminate() -> None:
     """The attachment-failure route asks the supervisor to clean up first."""
     writer, reader = socket.socketpair()
@@ -273,26 +279,69 @@ def test_attachment_failure_sends_a_forced_terminate() -> None:
     )
 
 
+def test_terminate_sends_the_graceful_request() -> None:
+    """``terminate()`` asks the supervisor for the graceful phase."""
+    parent, child = socket.socketpair()
+    try:
+        process = _SupervisedProcess(
+            typ.cast("asyncio.subprocess.Process", _AsyncioDelegate()),
+            parent,
+            typ.cast("_AsyncFrameReader", None),
+            _COMMAND_PID,
+        )
+
+        process.terminate()
+
+        child.settimeout(1.0)
+        messages = _FrameDecoder().feed(child.recv(65536))
+    finally:
+        parent.close()
+        child.close()
+
+    assert messages == [{"type": "terminate", "force": False}], (
+        f"the supervisor must receive a graceful terminate; got {messages!r}"
+    )
+
+
+def test_a_supervised_signal_other_than_term_or_kill_is_refused() -> None:
+    """A signal the control protocol cannot carry is refused, not misdelivered."""
+    parent, child = socket.socketpair()
+    try:
+        process = _SupervisedProcess(
+            typ.cast("asyncio.subprocess.Process", _AsyncioDelegate()),
+            parent,
+            typ.cast("_AsyncFrameReader", None),
+            _COMMAND_PID,
+        )
+
+        with pytest.raises(ValueError, match="can deliver only"):
+            process.send_signal(signal.SIGINT)
+    finally:
+        parent.close()
+        child.close()
+
+
+@_linux_only
 def test_relocation_failure_releases_acquired_descriptors(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A failure before the spawn closes the memfd, socket, and duplicate."""
     raw = os.open(os.devnull, os.O_RDONLY)
+    calls: list[int] = []
 
-    def above_memfd(fd: int) -> int:
-        """Leave the memfd in place so the test owns its lifetime."""
+    def above(fd: int) -> int:
+        """Leave the memfd in place, then refuse the socket relocation."""
+        calls.append(fd)
+        if len(calls) > 1:
+            os.close(fd)
+            raise OSError(errno.EMFILE, "too many open files")
         return fd
-
-    def above_socket(_fd: int) -> int:
-        """Refuse the socket relocation."""
-        raise OSError(errno.EMFILE, "too many open files")
 
     def create_memfd(*_args: object, **_kwargs: object) -> int:
         """Return the descriptor the test owns."""
         return raw
 
-    monkeypatch.setattr("cuprum._supervisor_spawn.above_standard", above_memfd)
-    monkeypatch.setattr("cuprum._supervisor_fds.above_standard", above_socket)
+    monkeypatch.setattr("cuprum._supervisor_spawn.above_standard", above)
     monkeypatch.setattr(
         "cuprum._supervisor_spawn.os.memfd_create",
         create_memfd,
@@ -325,6 +374,29 @@ def test_above_standard_leaves_high_descriptors_alone() -> None:
         )
     finally:
         os.close(read_fd)
+        os.close(write_fd)
+
+
+@_linux_only
+def test_relocation_failure_closes_the_descriptor(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A descriptor whose relocation fails is closed by the relocation rule."""
+    read_fd, write_fd = os.pipe()
+    monkeypatch.setattr("cuprum._supervisor_fds._LAST_STANDARD_FD", read_fd)
+
+    def fail(*_args: object) -> int:
+        """Refuse the relocation."""
+        raise OSError(errno.EMFILE, "too many open files")
+
+    monkeypatch.setattr("cuprum._supervisor_fds.fcntl.fcntl", fail)
+
+    try:
+        with pytest.raises(OSError, match="too many open files"):
+            above_standard(read_fd)
+        with pytest.raises(OSError, match="Bad file descriptor"):
+            os.fstat(read_fd)
+    finally:
         os.close(write_fd)
 
 

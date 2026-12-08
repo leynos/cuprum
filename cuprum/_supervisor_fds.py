@@ -13,10 +13,6 @@ Only the standard library is imported.
 from __future__ import annotations
 
 import os
-import typing as typ
-
-if typ.TYPE_CHECKING:
-    import socket
 
 try:
     import fcntl
@@ -29,11 +25,14 @@ _LAST_STANDARD_FD = 2
 def above_standard(descriptor: int) -> int:
     """Move *descriptor* above the three standard streams when necessary.
 
+    The function takes ownership of *descriptor* in every outcome: it is
+    closed once relocated, and also when relocation fails, so a caller that
+    hands a descriptor over never has to close it again.
+
     Returns
     -------
     int
-        A descriptor number above 2. The original descriptor is closed when it
-        had to be relocated.
+        A descriptor number above 2.
 
     Raises
     ------
@@ -44,40 +43,20 @@ def above_standard(descriptor: int) -> int:
     if descriptor > _LAST_STANDARD_FD:
         return descriptor
     if fcntl is None:  # pragma: no cover - the policy is Linux-only
+        os.close(descriptor)
         msg = "descriptor relocation requires fcntl"
         raise RuntimeError(msg)
-    relocated = fcntl.fcntl(
-        descriptor,
-        fcntl.F_DUPFD_CLOEXEC,
-        _LAST_STANDARD_FD + 1,
-    )
+    try:
+        relocated = fcntl.fcntl(
+            descriptor,
+            fcntl.F_DUPFD_CLOEXEC,
+            _LAST_STANDARD_FD + 1,
+        )
+    except BaseException:
+        os.close(descriptor)
+        raise
     os.close(descriptor)
     return relocated
 
 
-def socket_descriptor(sock: socket.socket) -> int:
-    """Detach *sock* and return a descriptor above the standard streams.
-
-    ``detach`` releases the socket object's ownership before the relocation
-    runs, so a failed relocation must close the raw descriptor here; the
-    caller never receives it.
-
-    Returns
-    -------
-    int
-        The detached descriptor, relocated above 2.
-
-    Raises
-    ------
-    OSError
-        If the descriptor cannot be relocated.
-    """  # ruff: ignore[docstring-extraneous-exception] - OSError propagates from above_standard.
-    raw = sock.detach()
-    try:
-        return above_standard(raw)
-    except BaseException:
-        os.close(raw)
-        raise
-
-
-__all__ = ["above_standard", "socket_descriptor"]
+__all__ = ["above_standard"]

@@ -67,14 +67,16 @@ pid = os.fork()
 if pid == 0:
     os.close(ready_r)
     os.setsid()
-    open(pidfile, "w").write(str(os.getpid()))
+    with open(pidfile, "w") as handle:
+        handle.write(str(os.getpid()))
     print("worker-ready", flush=True)
     os.write(ready_w, b"1")
     os.close(ready_w)
     while True:
         time.sleep(60)
 os.close(ready_w)
-open(pidfile + ".leader", "w").write(str(os.getpid()))
+with open(pidfile + ".leader", "w") as handle:
+    handle.write(str(os.getpid()))
 print("leader-ready", flush=True)
 if leader_mode == "exit":
     os.read(ready_r, 1)

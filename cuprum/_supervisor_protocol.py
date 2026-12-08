@@ -26,7 +26,9 @@ from cuprum._supervisor_records import (
     _Usage,
 )
 from cuprum._supervisor_validation import (
+    _optional_bool,
     _optional_int,
+    _optional_seconds,
     _string,
     _typed_list,
 )
@@ -110,6 +112,17 @@ def _decode_object(payload: bytes) -> dict[str, object]:
     return value
 
 
+def encode_terminate(*, force: bool) -> bytes:
+    """Encode one terminate request for the supervisor's control channel.
+
+    Returns
+    -------
+    bytes
+        The framed request.
+    """
+    return encode_frame({"type": "terminate", "force": force})
+
+
 def decode_record(
     message: cabc.Mapping[str, object],
 ) -> _Started | _Failure | _Final:
@@ -160,8 +173,8 @@ def decode_record(
                     "reap_failures",
                     int,
                 ),
-                budget_expired=bool(message.get("budget_expired", False)),
-                elapsed_s=float(typ.cast("float", message.get("elapsed_s", 0.0))),
+                budget_expired=_optional_bool(message, "budget_expired"),
+                elapsed_s=_optional_seconds(message, "elapsed_s"),
             )
         case other:
             msg = f"unknown control record type {other!r}"

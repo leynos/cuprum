@@ -10,10 +10,10 @@ Only the standard library is imported.
 
 from __future__ import annotations
 
-import math
 import typing as typ
 
 from cuprum._supervisor_records import _ProtocolError, _Usage
+from cuprum._supervisor_validation import _seconds_field
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
@@ -119,13 +119,5 @@ def _required_seconds(usage: cabc.Mapping[str, object], key: str) -> float:
     ------
     _ProtocolError
         If the field is absent, not numeric, or not finite and non-negative.
-    """
-    value = usage.get(key)
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        msg = f"control field 'usage.{key}' must be a number"
-        raise _ProtocolError(msg)
-    seconds = float(value)
-    if not math.isfinite(seconds) or seconds < 0:
-        msg = f"control field 'usage.{key}' must be finite and non-negative"
-        raise _ProtocolError(msg)
-    return seconds
+    """  # ruff: ignore[docstring-extraneous-exception] - _ProtocolError propagates from _seconds_field.
+    return _seconds_field(usage.get(key), f"'usage.{key}'")

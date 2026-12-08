@@ -112,6 +112,11 @@ def _scan_children(proc_root: str = "/proc") -> tuple[int, ...]:
     still an un-reaped zombie answers a signal harmlessly. A thread's parent is
     its thread-group leader, so the leader is the child that appears here.
 
+    A ``stat`` that vanished between the directory listing and the read is
+    treated as an absent child. Any other read failure propagates: silently
+    dropping a live child would let cleanup report an empty survivor set and
+    return the command's success as if the subtree had been dealt with.
+
     Returns
     -------
     tuple[int, ...]
@@ -124,7 +129,8 @@ def _scan_children(proc_root: str = "/proc") -> tuple[int, ...]:
             continue
         try:
             raw = (entry / "stat").read_bytes()
-        except OSError:
+        except FileNotFoundError:
+            # The child exited between the directory listing and this read.
             continue
         close = raw.rfind(b")")
         if close < 0:

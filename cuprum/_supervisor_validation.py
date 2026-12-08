@@ -11,12 +11,40 @@ Everything here is standard-library only.
 
 from __future__ import annotations
 
+import math
 import typing as typ
 
 from cuprum._supervisor_records import _ProtocolError
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
+
+
+def _typed_field(
+    message: cabc.Mapping[str, object],
+    key: str,
+    kind: type[object],
+    noun: str,
+) -> object | None:
+    """Return a field's value when it is absent or of the accepted type.
+
+    Returns
+    -------
+    object | None
+        The field's value, or ``None`` when the field is absent.
+
+    Raises
+    ------
+    _ProtocolError
+        If the field is present but not *kind*.
+    """
+    value = message.get(key)
+    if value is None:
+        return None
+    if not isinstance(value, kind):
+        msg = f"control field {key!r} must be {noun}"
+        raise _ProtocolError(msg)
+    return value
 
 
 def _string(message: cabc.Mapping[str, object], key: str) -> str:
@@ -32,11 +60,11 @@ def _string(message: cabc.Mapping[str, object], key: str) -> str:
     _ProtocolError
         If the field is absent or not a string.
     """
-    value = message.get(key)
-    if not isinstance(value, str):
+    value = _typed_field(message, key, str, "a string")
+    if value is None:
         msg = f"control field {key!r} must be a string"
         raise _ProtocolError(msg)
-    return value
+    return typ.cast("str", value)
 
 
 def _optional_int(message: cabc.Mapping[str, object], key: str) -> int | None:
@@ -50,15 +78,71 @@ def _optional_int(message: cabc.Mapping[str, object], key: str) -> int | None:
     Raises
     ------
     _ProtocolError
-        If the field is present but not an integer.
+        If the field is present but not a non-boolean integer.
     """
-    value = message.get(key)
-    if value is None:
-        return None
-    if isinstance(value, bool) or not isinstance(value, int):
+    value = _typed_field(message, key, int, "an integer or null")
+    if isinstance(value, bool):
         msg = f"control field {key!r} must be an integer or null"
         raise _ProtocolError(msg)
-    return value
+    return typ.cast("int | None", value)
+
+
+def _optional_bool(message: cabc.Mapping[str, object], key: str) -> bool:
+    """Return an optional boolean field.
+
+    Returns
+    -------
+    bool
+        The field's value, or ``False`` when it is absent.
+
+    Raises
+    ------
+    _ProtocolError
+        If the field is present but not a boolean.
+    """  # ruff: ignore[docstring-extraneous-exception] - _ProtocolError propagates from _typed_field.
+    return _typed_field(message, key, bool, "a boolean") is True
+
+
+def _seconds_field(value: object, label: str) -> float:
+    """Return one finite non-negative number of seconds.
+
+    Returns
+    -------
+    float
+        The value in seconds.
+
+    Raises
+    ------
+    _ProtocolError
+        If the value is not numeric, finite, and non-negative.
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        msg = f"control field {label} must be a number"
+        raise _ProtocolError(msg)
+    seconds = float(value)
+    if not math.isfinite(seconds) or seconds < 0:
+        msg = f"control field {label} must be finite and non-negative"
+        raise _ProtocolError(msg)
+    return seconds
+
+
+def _optional_seconds(message: cabc.Mapping[str, object], key: str) -> float:
+    """Return an optional finite non-negative seconds field.
+
+    Returns
+    -------
+    float
+        The field's value in seconds, or ``0.0`` when it is absent.
+
+    Raises
+    ------
+    _ProtocolError
+        If the field is present but not numeric, finite, and non-negative.
+    """  # ruff: ignore[docstring-extraneous-exception] - _ProtocolError propagates from _seconds_field.
+    value = message.get(key)
+    if value is None:
+        return 0.0
+    return _seconds_field(value, repr(key))
 
 
 def _typed_list[T](value: object, key: str, kind: type[T]) -> tuple[T, ...]:
@@ -88,7 +172,10 @@ def _typed_list[T](value: object, key: str, kind: type[T]) -> tuple[T, ...]:
 
 
 __all__ = [
+    "_optional_bool",
     "_optional_int",
+    "_optional_seconds",
+    "_seconds_field",
     "_string",
     "_typed_list",
 ]
