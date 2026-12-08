@@ -32,7 +32,7 @@ if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
     from cuprum._subprocess_execution import _SubprocessExecution
-    from cuprum._subprocess_wait_types import _RunTaskOwnership
+    from cuprum._subprocess_wait_types import _DrainPair, _RunTaskOwnership
     from cuprum._supervisor_channel import _AsyncFrameReader
 
 from cuprum import TimeoutExpired
@@ -43,12 +43,14 @@ from cuprum._subprocess_stream_deadline import (
     _late_io_after_drain,
     _post_exit_drain_bound,
     _PostExitDrain,
+    _raise_if_io_finished_late,
     _WriterCompletion,
 )
 from cuprum._subprocess_stream_run import (
     _collection_deadline,
     _settle_supervised_cleanup,
 )
+from cuprum._subprocess_timeout import _SubprocessTimeoutError
 from cuprum._supervisor_cleanup import (
     _MAX_REAP_BATCH,
     _cleanup,
@@ -663,13 +665,18 @@ def test_late_line_activity_after_the_drain_is_reported() -> None:
     ), "a callback finishing at 105 is not late for a deadline at 110"
 
 
-def test_an_expired_unproven_cleanup_is_not_softened() -> None:
-    """An expired run deadline survives the later drain decision unchanged."""
+@pytest.mark.parametrize(
+    "clock",
+    [105.0, 109.9, 115.0],
+    ids=["budget-left", "short-remainder", "expired"],
+)
+def test_unproven_cleanup_always_preserves_the_result(clock: float) -> None:
+    """Unproven cleanup is bounded synthetically, whatever the run deadline."""
     process = types.SimpleNamespace(cleanup_incomplete=True)
     execution = types.SimpleNamespace(
         timeout=10.0,
         started_at=100.0,
-        observation=types.SimpleNamespace(monotonic_clock=lambda: 115.0),
+        observation=types.SimpleNamespace(monotonic_clock=lambda: clock),
         supervises_descendants=True,
         on_line=None,
         line_activity=_LineActivity(),
@@ -686,72 +693,56 @@ def test_an_expired_unproven_cleanup_is_not_softened() -> None:
         _WriterCompletion(finished_at=0.0),
     )
 
-    assert bound == pytest.approx(0.0), (
-        f"the expired run deadline must not be softened; got {bound!r}"
+    assert bound == pytest.approx(1.0), (
+        f"unproven cleanup must use the synthetic bound; got {bound!r}"
     )
-    assert not bounded, "the expired run deadline must raise rather than preserve"
+    assert bounded, "the synthetic bound must preserve the command's result"
 
 
-def test_incomplete_cleanup_bounds_by_the_earlier_run_deadline() -> None:
-    """A short run remainder outranks the synthetic incomplete bound."""
-    process = types.SimpleNamespace(cleanup_incomplete=True)
+def test_late_io_finalizes_captures_before_raising(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A late-I/O timeout finalizes capture handles before it propagates."""
+    late = _LineActivity()
+    late.begin()
+    late.end(lambda: 115.0)
     execution = types.SimpleNamespace(
+        supervises_descendants=True,
         timeout=10.0,
         started_at=100.0,
-        observation=types.SimpleNamespace(monotonic_clock=lambda: 109.9),
+        on_line=object(),
+        line_activity=late,
+    )
+    drains = (
+        types.SimpleNamespace(payload="out"),
+        types.SimpleNamespace(payload="err"),
+    )
+    finalized: list[object] = []
+
+    async def record_finalize(
+        drains_argument: object,
+        captures_argument: object,
+    ) -> None:
+        """Record the finalization call."""
+        await asyncio.sleep(0)
+        finalized.append((drains_argument, captures_argument))
+
+    monkeypatch.setattr(
+        "cuprum._subprocess_stream_deadline._finalize_capture_handles",
+        record_finalize,
     )
 
-    remaining, bounded = _collection_deadline(
-        typ.cast("asyncio.subprocess.Process", process),
-        typ.cast("_SubprocessExecution", execution),
-    )
+    with pytest.raises(_SubprocessTimeoutError):
+        asyncio.run(
+            _raise_if_io_finished_late(
+                typ.cast("_SubprocessExecution", execution),
+                _WriterCompletion(finished_at=0.0),
+                typ.cast("_DrainPair", drains),
+                (None, None),
+            )
+        )
 
-    assert remaining == pytest.approx(0.1), (
-        f"the run deadline is the earlier bound; got {remaining!r}"
-    )
-    assert not bounded, "the run deadline's expiry must raise, not preserve"
-
-
-def test_incomplete_cleanup_keeps_the_synthetic_bound_with_budget_left() -> None:
-    """A run with more than a second left uses the synthetic drain bound."""
-    process = types.SimpleNamespace(cleanup_incomplete=True)
-    execution = types.SimpleNamespace(
-        timeout=10.0,
-        started_at=100.0,
-        observation=types.SimpleNamespace(monotonic_clock=lambda: 105.0),
-    )
-
-    remaining, bounded = _collection_deadline(
-        typ.cast("asyncio.subprocess.Process", process),
-        typ.cast("_SubprocessExecution", execution),
-    )
-
-    assert remaining == pytest.approx(1.0), (
-        f"the synthetic bound must cap the drain; got {remaining!r}"
-    )
-    assert bounded, "the synthetic bound's expiry must preserve the result"
-
-
-def test_incomplete_cleanup_with_an_expired_deadline_is_a_timeout() -> None:
-    """A configured run deadline outranks the synthetic incomplete bound."""
-    process = types.SimpleNamespace(cleanup_incomplete=True)
-    execution = types.SimpleNamespace(
-        timeout=10.0,
-        started_at=100.0,
-        observation=types.SimpleNamespace(monotonic_clock=lambda: 115.0),
-    )
-
-    remaining, bounded = _collection_deadline(
-        typ.cast("asyncio.subprocess.Process", process),
-        typ.cast("_SubprocessExecution", execution),
-    )
-
-    assert remaining == pytest.approx(0.0), (
-        f"the run deadline has expired and must win; got {remaining!r}"
-    )
-    assert not bounded, (
-        "an expired run deadline must raise rather than return the result"
-    )
+    assert finalized, "capture handles must be finalized before the timeout"
 
 
 def test_the_supervisor_spawn_phase_uses_the_run_budget(

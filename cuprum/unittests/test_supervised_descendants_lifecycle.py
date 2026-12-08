@@ -207,6 +207,45 @@ def test_a_lost_final_record_bounds_a_survivor_holding_the_pipes(
             asyncio.run(wait_dead(worker_pid, context="lost-final worker"))
 
 
+def test_a_lost_final_record_keeps_on_time_work(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """On-time callbacks keep the result even when cleanup is unproven."""
+    pid_file = tmp_path / "lost-final-ontime.pid"
+
+    async def kill_and_lose_final(self: object) -> None:
+        """Kill the supervisor so its worker survives holding the pipes."""
+        await asyncio.sleep(0)
+        typ.cast("_SupervisedProcess", self).hard_kill()
+
+    monkeypatch.setattr(
+        "cuprum._supervisor_process._SupervisedProcess._read_final",
+        kill_and_lose_final,
+    )
+
+    def on_line(_event: LineEvent) -> None:
+        """Accept each delivered line without delay."""
+
+    async def run_case() -> CommandResult:
+        """Run a captured tree with on-time callbacks and a lost final."""
+        return await tree_command(pid_file, "exit").run(
+            context=supervised_context(cancel_grace=0.2, timeout=5.0),
+            output=RunOutputOptions(capture=True, on_line=on_line),
+        )
+
+    try:
+        result = asyncio.run(run_case())
+        assert result.exit_code == 0, (
+            f"on-time work must survive an unproven cleanup; got {result!r}"
+        )
+    finally:
+        worker_pid = int(pid_file.read_text()) if pid_file.exists() else None
+        if worker_pid is not None and process_is_running(worker_pid):
+            os.kill(worker_pid, signal.SIGKILL)
+            asyncio.run(wait_dead(worker_pid, context="lost-final on-time worker"))
+
+
 def test_stream_cancellation_during_settlement_reconciles(
     tmp_path: Path,
 ) -> None:
@@ -318,7 +357,7 @@ def test_an_unterminated_line_callback_cannot_finish_after_the_deadline(
 
     async def run_case() -> None:
         """Require TimeoutExpired for the late unterminated-line callback."""
-        with pytest.raises(TimeoutExpired):
+        with pytest.raises(TimeoutExpired) as excinfo:
             await tree_command(pid_file, "unterminated").run(
                 context=supervised_context(cancel_grace=2.5, timeout=1.0),
                 output=RunOutputOptions(
@@ -326,6 +365,9 @@ def test_an_unterminated_line_callback_cannot_finish_after_the_deadline(
                     on_line=typ.cast("LineHook", hook),
                 ),
             )
+        assert "partial" in _captured(excinfo.value), (
+            "the unterminated-line callback must have run before the timeout"
+        )
 
     asyncio.run(run_case())
 
@@ -336,9 +378,13 @@ def test_a_late_stdin_producer_times_out_when_cleanup_outlasts_it(
     """A producer finishing after the deadline is a timeout, not success."""
     pid_file = tmp_path / "late-producer.pid"
 
+    started = time.monotonic()
+    yielded: list[float] = []
+
     async def producer() -> cabc.AsyncIterator[bytes]:
         """Finish the first chunk after the run deadline."""
         await asyncio.sleep(1.5)
+        yielded.append(time.monotonic())
         yield b"x"
 
     async def run_case() -> None:
@@ -351,6 +397,12 @@ def test_a_late_stdin_producer_times_out_when_cleanup_outlasts_it(
             )
 
     asyncio.run(run_case())
+
+    assert yielded, "the producer never yielded"
+    assert yielded[0] - started > 1.0, (
+        "the producer must yield after the run deadline; "
+        f"yielded after {yielded[0] - started:.3f}s"
+    )
 
 
 def test_completed_output_survives_a_cleanup_past_the_deadline(

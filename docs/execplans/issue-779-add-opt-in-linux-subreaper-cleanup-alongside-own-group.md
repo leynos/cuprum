@@ -417,6 +417,15 @@ differs; injected-double tests assert the double was actually called.
   holding the pipe, and an expired unproven deadline is returned unchanged. The
   fixture caller also exercises removing a stale report before a writing run
   and rejecting missing or empty reports.
+- The eighth assessment round found three remaining gaps: a synthetic-expiry
+  reconciliation could return before the late-I/O check, forcing a zero bound
+  for unproven cleanup could fail work that finished on time, and a post-drain
+  timeout skipped capture finalization. The late check and finalization now run
+  on both the natural-success and synthetic-expiry return paths, unproven
+  cleanup always uses the preserving synthetic bound while the activity records
+  decide lateness, and the timing tests assert that the callback or producer
+  actually reached its window. The wheel jobs also run an allowlisted bash
+  coverage command with inherited streams and ordinary-exit cleanup.
 - The tenth round removed a quadratic membership rebuild in each cleanup round,
   retained refused signals from the discovery fallback, chained the channel or
   decoding cause when the command status is missing, and made `communicate()`
@@ -637,5 +646,8 @@ pinned, and the duplication gate records the post-exit module in its reasoned
 import-declaration family. The seventh round's post-drain recheck and expired
 unproven-deadline case are covered by a public unterminated-line regression and
 a unit case, and the fixture caller now exercises stale removal and
-missing/empty rejection. An eighth assessment request is pending. Hosted CI,
-the original-issue assessment, the formal review loop, and the merge remain.
+missing/empty rejection. The eighth round's synthetic-expiry ordering,
+on-time-unproven result, and capture-finalization cases are repaired and
+pinned, and the wheel jobs run an allowlisted bash coverage command. A ninth
+assessment request is pending. Hosted CI, the original-issue assessment, the
+formal review loop, and the merge remain.

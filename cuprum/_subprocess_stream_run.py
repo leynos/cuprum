@@ -69,8 +69,8 @@ from cuprum._subprocess_stream_deadline import (
 from cuprum._subprocess_stream_deadline import (
     _CollectionContext,
     _CollectionExpiry,
-    _late_io_after_drain,
     _post_exit_drain_bound,
+    _raise_if_io_finished_late,
     _reconcile_collection_timeout,
     _watch_writer_completion,
 )
@@ -93,7 +93,6 @@ from cuprum._subprocess_stream_post_exit import (
 from cuprum._subprocess_stream_post_exit import (
     _settle_owned_group_before_draining as _settle_owned_group_before_draining,
 )
-from cuprum._subprocess_timeout import _handle_stream_timeout
 from cuprum._subprocess_wait import (
     _consumer_awaitable,
     _drain_context,
@@ -260,6 +259,12 @@ async def _collect_stream_output(
             _CollectionExpiry(deadline=deadline, bounded_drain=bounded_drain),
         )
         if drained is not None:
+            await _raise_if_io_finished_late(
+                execution,
+                writer,
+                drained,
+                tasks.captures,
+            )
             return drained
     except BaseException:
         await _settle_group_and_reconcile_consumers(
@@ -269,17 +274,12 @@ async def _collect_stream_output(
             _drain_context(execution, tasks, pid, preserve=False),
         )
         raise
-    if _late_io_after_drain(execution, writer):
-        # A callback for an unterminated line runs when the reader reaches
-        # end-of-file, which cleanup may only release inside the settle window.
-        # The pre-drain check cannot see it, so the finished drains are
-        # reported through the same timeout route as any other late I/O.
-        _handle_stream_timeout(
-            TimeoutError(),
-            stdout_text=stdout_drain.payload,
-            stderr_text=stderr_drain.payload,
-            timeout=execution.timeout,
-        )
+    await _raise_if_io_finished_late(
+        execution,
+        writer,
+        (stdout_drain, stderr_drain),
+        tasks.captures,
+    )
     for diagnostics in tasks.relay_diagnostics:
         diagnostics.settle()
     return stdout_drain, stderr_drain
