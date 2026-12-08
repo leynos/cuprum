@@ -23,6 +23,8 @@ import typing as typ
 import pytest
 
 from cuprum import (
+    LineEvent,
+    LineHook,
     Program,
     ProgramCatalogue,
     RunOutputOptions,
@@ -163,6 +165,53 @@ def test_cancellation_after_exit_settles_the_tree(
     asyncio.run(run_case())
 
 
+def test_a_slow_consumer_times_out_when_cleanup_spends_the_budget(
+    tmp_path: Path,
+) -> None:
+    """A consumer cannot borrow cleanup time beyond the run's deadline."""
+    pid_file = tmp_path / "slow-consumer.pid"
+
+    async def slow_hook(_event: LineEvent) -> None:
+        """Take longer than the budget left after cleanup settles."""
+        await asyncio.sleep(0.7)
+
+    async def run_case() -> None:
+        """Require a timeout though the command itself exited at once."""
+        with pytest.raises(TimeoutExpired):
+            await tree_command(pid_file, "close-stdio").run(
+                context=supervised_context(cancel_grace=0.6, timeout=1.0),
+                output=RunOutputOptions(
+                    capture=True,
+                    on_line=typ.cast("LineHook", slow_hook),
+                ),
+            )
+
+    asyncio.run(run_case())
+
+
+def test_completed_output_survives_a_cleanup_past_the_deadline(
+    tmp_path: Path,
+) -> None:
+    """I/O that already finished is returned even when cleanup outlasts it."""
+    pid_file = tmp_path / "completed-io.pid"
+
+    async def run_case() -> CommandResult:
+        """Run a command whose streams end at once under a slow cleanup."""
+        return await tree_command(pid_file, "close-stdio").run(
+            context=supervised_context(cancel_grace=1.5, timeout=1.0),
+            output=RunOutputOptions(capture=True),
+        )
+
+    result = asyncio.run(run_case())
+
+    assert result.exit_code == 0, (
+        f"the in-time command's result must survive cleanup; got {result!r}"
+    )
+    assert "leader-ready" in (result.stdout or ""), (
+        f"the completed capture must be returned; got {result.stdout!r}"
+    )
+
+
 def test_a_zero_timeout_expires_before_the_handshake_completes() -> None:
     """A non-positive run deadline bounds supervisor startup too."""
 
@@ -185,7 +234,7 @@ def test_slow_cleanup_does_not_consume_the_command_timeout(
     async def run_case() -> CommandResult:
         """Run a leader that exits at once under a cleanup grace beyond timeout."""
         return await tree_command(pid_file, "exit").run(
-            context=supervised_context(cancel_grace=1.0, timeout=0.3),
+            context=supervised_context(cancel_grace=1.5, timeout=1.0),
             output=RunOutputOptions(capture=True),
         )
 
@@ -310,7 +359,7 @@ def test_an_unrelated_child_survives_and_keeps_its_wait_status(
             shell=False,
         )
         try:
-            run = await start_tree(pid_file, run_timeout=0.4)
+            run = await start_tree(pid_file, run_timeout=1.0)
             with pytest.raises(TimeoutExpired):
                 await run.task
             assert sibling.returncode is None, (

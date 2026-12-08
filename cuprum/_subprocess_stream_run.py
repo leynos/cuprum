@@ -79,12 +79,15 @@ from cuprum._subprocess_stream_post_exit import (
     _await_stdin_writer as _await_stdin_writer,
 )
 from cuprum._subprocess_stream_post_exit import (
+    _collection_deadline,
+    _drain_bound_after_cleanup,
+)
+from cuprum._subprocess_stream_post_exit import (
     _settle_owned_group_before_draining as _settle_owned_group_before_draining,
 )
 from cuprum._subprocess_timeout import _handle_stream_timeout
 from cuprum._subprocess_wait import (
     _consumer_awaitable,
-    _deadline_for_collection,
     _drain_context,
     _reconcile_run_tasks,
 )
@@ -99,11 +102,6 @@ if typ.TYPE_CHECKING:
         _DrainPair,
         _RunTaskOwnership,
     )
-
-
-# A run with no configured timeout is unbounded, so an incomplete cleanup
-# bounds the post-exit drain itself to keep a stuck pipe from hanging it.
-_INCOMPLETE_CLEANUP_DRAIN_S = 1.0
 
 
 async def _settle_group_and_reconcile_consumers(
@@ -180,23 +178,6 @@ def _raise_consumer_failure(failure: BaseException) -> typ.NoReturn:
     raise failure
 
 
-def _collection_deadline(
-    process: asyncio.subprocess.Process,
-    execution: _SubprocessExecution,
-) -> tuple[float | None, bool]:
-    """Return the collection deadline and whether it is a synthetic bound."""
-    if getattr(process, "cleanup_incomplete", False):
-        # A survivor may hold a pipe; expiry preserves the recorded result.
-        return _INCOMPLETE_CLEANUP_DRAIN_S, True
-    remaining = _deadline_for_collection(execution)
-    exit_at = getattr(process, "exit_at", None)
-    if remaining is not None and exit_at is not None:
-        # The collection boundary starts at command exit, not at run start:
-        # supervisor cleanup is not part of the command's execution budget.
-        remaining = execution.timeout - (exit_at - execution.started_at)
-    return remaining, False
-
-
 async def _settle_supervised_cleanup(
     process: asyncio.subprocess.Process,
 ) -> None:
@@ -231,6 +212,12 @@ async def _collect_stream_output(
         # cancellation during settlement must still reconcile every task.
         await _settle_supervised_cleanup(process)
         remaining, bounded_drain = _collection_deadline(process, execution)
+        remaining = _drain_bound_after_cleanup(
+            execution,
+            remaining,
+            bounded_drain=bounded_drain,
+            tasks=tasks,
+        )
         deadline = asyncio.timeout(remaining)
         async with deadline:
             await _stop_idle_monitor(execution.idle)
