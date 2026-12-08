@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses as dc
 import errno
+import logging
 import os
 import signal
 import socket
@@ -43,6 +44,7 @@ from cuprum._supervisor_process import (
 )
 from cuprum._supervisor_protocol import _FrameDecoder
 from cuprum._supervisor_spawn import (
+    _reclaim_supervisor,
     _start_supervisor,
     _SupervisedSpawnConfig,
 )
@@ -130,6 +132,22 @@ def test_reap_stops_after_its_batch_bound() -> None:
     )
     assert not _reap(ledger, wait4=wait4), (
         "the next batch must report that no child remains"
+    )
+
+
+def test_reaping_a_child_retires_its_signal_history() -> None:
+    """A reused pid must not inherit the previous child's signalled pair."""
+    tree = _FakeTree(live=set(), statuses={_WORKER_PID: 0}, graceful={})
+    signalled = {(_WORKER_PID, int(signal.SIGTERM))}
+
+    _reap(
+        _Ledger(command_pid=_COMMAND_PID),
+        wait4=tree.wait4,
+        signalled=signalled,
+    )
+
+    assert signalled == set(), (
+        f"a reaped child's signal history must be retired; got {signalled!r}"
     )
 
 
@@ -322,6 +340,43 @@ def test_communicate_settles_the_status_without_a_transport() -> None:
     )
     assert process.returncode == 3, (
         f"communicate() must settle the command's status; got {process.returncode!r}"
+    )
+
+
+class _UnreapableDelegate:
+    """A supervisor delegate that ignores SIGKILL."""
+
+    pid = _COMMAND_PID
+
+    def kill(self) -> None:
+        """Accept the forced kill."""
+
+    async def wait(self) -> int:
+        """Never settle."""
+        await asyncio.sleep(3600)
+        return 0
+
+
+def test_an_unreapable_supervisor_is_reported(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A supervisor that survives SIGKILL leaves a visible warning."""
+    monkeypatch.setattr("cuprum._supervisor_spawn._RECLAIM_TIMEOUT_S", 0.01)
+
+    with caplog.at_level(logging.WARNING, logger="cuprum._supervisor_spawn"):
+        status = asyncio.run(
+            _reclaim_supervisor(
+                typ.cast(
+                    "asyncio.subprocess.Process",
+                    _UnreapableDelegate(),
+                )
+            )
+        )
+
+    assert status is None, "an unreapable supervisor has no status"
+    assert "cuprum.supervised_reclaim_failed" in caplog.text, (
+        f"the unreapable supervisor must be reported; got {caplog.messages!r}"
     )
 
 
