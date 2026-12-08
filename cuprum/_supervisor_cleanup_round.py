@@ -71,7 +71,12 @@ def _try_live_children(
     except (OSError, RuntimeError):
         state.discovery_failed = True
         if ledger.status is None:
-            _signal((ledger.command_pid,), signal.SIGKILL, kill=hooks.kill)
+            failures = _signal(
+                (ledger.command_pid,),
+                signal.SIGKILL,
+                kill=hooks.kill,
+            )
+            state.signals_failed.extend(failures)
             state.escalated = True
         return None
 
@@ -264,7 +269,8 @@ def _run_cleanup(
         )
         if _expire_budget(state, children, deadline):
             break
-        state.signalled = {pair for pair in state.signalled if pair[0] in set(children)}
+        live = set(children)
+        state.signalled = {pair for pair in state.signalled if pair[0] in live}
         _signal_round(
             state,
             children,

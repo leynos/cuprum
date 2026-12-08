@@ -77,6 +77,7 @@ class _SupervisedProcess(asyncio.subprocess.Process):
         self._returncode: int | None = None
         self._usage: ChildResourceUsage | None = None
         self._escalated = False
+        self._final_error: BaseException | None = None
         self.pid = command_pid
         self.stdin = delegate.stdin
         self.stdout = delegate.stdout
@@ -162,7 +163,7 @@ class _SupervisedProcess(asyncio.subprocess.Process):
             # the other one raised; the original error still propagates.
             await asyncio.gather(*tasks, return_exceptions=True)
         await self.wait()
-        return stdout, stderr
+        return typ.cast("bytes", stdout), typ.cast("bytes", stderr)
 
     async def _settle(self) -> int:
         """Read the final record, reap the supervisor, and publish the result.
@@ -189,7 +190,7 @@ class _SupervisedProcess(asyncio.subprocess.Process):
                     f"the supervisor did not record the exit status of "
                     f"command {self.pid}"
                 )
-                raise _SupervisedStatusMissingError(msg)
+                raise _SupervisedStatusMissingError(msg) from self._final_error
             if final.usage is not None:
                 self._usage = ChildResourceUsage(
                     max_rss_bytes=final.usage.max_rss_bytes,
@@ -212,13 +213,15 @@ class _SupervisedProcess(asyncio.subprocess.Process):
         """
         try:
             message = await self._reader.next_message()
-        except (_ProtocolError, OSError):
+        except (_ProtocolError, OSError) as error:
+            self._final_error = error
             return None
         if message is None:
             return None
         try:
             record = decode_record(message)
-        except _ProtocolError:
+        except _ProtocolError as error:
+            self._final_error = error
             return None
         if isinstance(record, _Failure):
             _LOGGER.warning(

@@ -419,8 +419,8 @@ def test_communicate_settles_the_status_without_a_transport(
 
     stdout, stderr = asyncio.run(process.communicate())
 
-    assert (stdout, stderr) == (b"", b""), (
-        f"absent streams must read as empty; got {(stdout, stderr)!r}"
+    assert (stdout, stderr) == (None, None), (
+        f"absent streams must read as None; got {(stdout, stderr)!r}"
     )
     assert process.returncode == 3, (
         f"communicate() must settle the command's status; got {process.returncode!r}"
@@ -464,8 +464,8 @@ def test_communicate_forwards_non_empty_input(
         f"the payload must reach stdin unchanged; got {stdin.written!r}"
     )
     assert stdin.closed, "communicate() must close stdin after the write"
-    assert (stdout, stderr) == (b"", b""), (
-        f"absent streams must read as empty; got {(stdout, stderr)!r}"
+    assert (stdout, stderr) == (None, None), (
+        f"absent streams must read as None; got {(stdout, stderr)!r}"
     )
     assert process.returncode == 3, (
         f"the command's status must survive the write; got {process.returncode!r}"
@@ -492,8 +492,8 @@ def test_communicate_settles_when_stdin_closes_early(
     ):
         stdout, stderr = asyncio.run(process.communicate(b"payload"))
 
-    assert (stdout, stderr) == (b"", b""), (
-        f"absent streams must read as empty; got {(stdout, stderr)!r}"
+    assert (stdout, stderr) == (None, None), (
+        f"absent streams must read as None; got {(stdout, stderr)!r}"
     )
     assert process.returncode == 3, (
         f"an early stdin close must not replace the command's status; got "
@@ -547,6 +547,7 @@ def test_attachment_failure_sends_a_forced_terminate(
 ) -> None:
     """The attachment-failure route asks the supervisor to clean up first."""
     writer, reader = socket_pair
+    reader.settimeout(1.0)
 
     _request_cleanup(writer.fileno())
     messages = _FrameDecoder().feed(reader.recv(65536))
