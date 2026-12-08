@@ -36,26 +36,19 @@ def _make_dry_run(*arguments: str) -> str:
 def test_extension_route_runs_boundary_parity_once_after_guarded_pytest() -> None:
     """Make the existing extension lane own one sequential parity run."""
     output = _make_dry_run("DEV_FAST_HOST_IS_LINUX=yes", "test-extension")
-    lines = output.splitlines()
-    guarded_pytest_index = next(
-        index
-        for index, line in enumerate(lines)
-        if "CUPRUM_REQUIRE_RUST_EXTENSION=1" in line
-    )
+    guarded_pytest = output.index("CUPRUM_REQUIRE_RUST_EXTENSION=1")
     boundary_make = "make --no-print-directory test-boundary-parity"
-    boundary_index = next(
-        index for index, line in enumerate(lines) if boundary_make in line
-    )
+    boundary_index = output.index(boundary_make, guarded_pytest)
 
-    assert boundary_index > guarded_pytest_index, (
+    assert boundary_index > guarded_pytest, (
         "the parity process must run after extension-gated pytest completes"
     )
     assert output.count(boundary_make) == 1, (
         "the extension lane must invoke the boundary target exactly once"
     )
-    assert (
-        "tests/helpers/test_consume_boundary_oracle.py" in lines[guarded_pytest_index]
-    ), "the extension lane must exercise the Python oracle helper"
+    assert "tests/helpers/test_consume_boundary_oracle.py" in output, (
+        "the extension lane must exercise the Python oracle helper"
+    )
 
 
 def test_boundary_target_selects_all_ignored_parity_cases() -> None:

@@ -6567,7 +6567,10 @@ The ownership model is:
   `--no-project`, `--isolated`, and `--script` are supported. The scan covers
   uv's child arguments too, because the guard cannot tell a child's option from
   uv's without reimplementing uv's parser; pass a child's own `--project` or
-  `--directory` after `--`.
+  `--directory` after `--`. Grouped recipes pass `--grouped` because their
+  program is a shell script that invokes uv itself; the environment and
+  working-directory checks still apply, while the script text is not scanned as
+  uv argv.
 - **Bounded wait.** A contender waits 3,600 seconds by default, printing one
   contention diagnostic that names the recorded holder by pid and program name,
   never its argument values. An exhausted bound exits with status 75 before the

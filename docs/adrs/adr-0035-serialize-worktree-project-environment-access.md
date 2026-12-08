@@ -177,7 +177,10 @@ if it selects another project or working directory through
 `--directory`, or if `--active`/`UV_ACTIVE` names a foreign `VIRTUAL_ENV`. The
 scan deliberately covers uv's child arguments too, because the guard cannot
 distinguish a child's option from uv's without reimplementing uv's parser; pass
-a child's own `--project` or `--directory` after the `--` separator.
+a child's own `--project` or `--directory` after the `--` separator. Grouped
+recipes pass `--grouped` because their program is a shell script that invokes
+uv itself: the environment and working-directory checks still apply, while the
+script text is not scanned as uv argv.
 
 ## Consequences
 

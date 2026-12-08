@@ -53,12 +53,13 @@ _BOOTSTRAP_MODULES = {
 _SIBLING_IMPORTS = frozenset({
     "scripts",
     "scripts.environment_lock_backend",
+    "scripts.environment_lock_request",
     "scripts.environment_lock_policy",
     "scripts.environment_lock_supervise",
     "scripts.environment_lock_windows",
 })
 
-_SIBLING_MODULES = frozenset({"launcher", "supervisor"})
+_SIBLING_MODULES = frozenset({"launcher", "policy", "supervisor"})
 
 
 def _import_from_facts(node: ast.ImportFrom) -> tuple[set[str], set[str]]:

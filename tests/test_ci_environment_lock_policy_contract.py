@@ -17,7 +17,6 @@ import signal
 import pytest
 
 from scripts import environment_lock as guard
-from scripts import environment_lock_backend as backend
 from tests.helpers.environment_lock_fixture import make_guard_worktree
 from tests.helpers.environment_lock_support import GuardOptions, run_guard
 
@@ -71,7 +70,9 @@ def test_foreign_environment_redirection_is_rejected(
     }
     command = ["uv", *arguments]
     with pytest.raises(guard.ConfigurationError):
-        guard.require_shared_environment(command, resolved, root, cwd=root)
+        guard.require_shared_environment(
+            command, resolved, root, options=guard.PolicyOptions(cwd=root)
+        )
 
 
 def test_a_foreign_active_environment_is_rejected(tmp_path: pth.Path) -> None:
@@ -83,7 +84,7 @@ def test_a_foreign_active_environment_is_rejected(tmp_path: pth.Path) -> None:
             ["uv", "--active", "run"],
             environment,
             root,
-            cwd=root,
+            options=guard.PolicyOptions(cwd=root),
         )
 
 
@@ -110,7 +111,7 @@ def test_supported_environment_controls_are_accepted(
         ["uv", "--active", "run", "pytest"],
         resolved,
         root,
-        cwd=root,
+        options=guard.PolicyOptions(cwd=root),
     )
 
 
@@ -124,9 +125,11 @@ def test_a_foreign_working_directory_is_rejected(tmp_path: pth.Path) -> None:
             ["uv", "run", "pytest"],
             {},
             root,
-            cwd=other,
+            options=guard.PolicyOptions(cwd=other),
         )
-    guard.require_shared_environment(["uv", "run", "pytest"], {}, root, cwd=root)
+    guard.require_shared_environment(
+        ["uv", "run", "pytest"], {}, root, options=guard.PolicyOptions(cwd=root)
+    )
 
 
 @pytest.mark.parametrize(
@@ -158,10 +161,14 @@ def test_venv_positional_path_must_be_the_protected_environment(
         *(argument.format(root=root, other=other) for argument in arguments),
     ]
     if allowed:
-        guard.require_shared_environment(command, {}, root, cwd=root)
+        guard.require_shared_environment(
+            command, {}, root, options=guard.PolicyOptions(cwd=root)
+        )
         return
     with pytest.raises(guard.ConfigurationError, match=r"uv venv path"):
-        guard.require_shared_environment(command, {}, root, cwd=root)
+        guard.require_shared_environment(
+            command, {}, root, options=guard.PolicyOptions(cwd=root)
+        )
 
 
 def test_a_dash_prefixed_venv_operand_after_the_separator_is_rejected(
@@ -171,7 +178,9 @@ def test_a_dash_prefixed_venv_operand_after_the_separator_is_rejected(
     root = make_guard_worktree(tmp_path)
     command = ["uv", "venv", "--clear", "--", "-/../../other/.venv"]
     with pytest.raises(guard.ConfigurationError, match=r"uv venv path"):
-        guard.require_shared_environment(command, {}, root, cwd=root)
+        guard.require_shared_environment(
+            command, {}, root, options=guard.PolicyOptions(cwd=root)
+        )
 
 
 def test_a_cache_dir_value_does_not_hide_the_venv_subcommand(
@@ -180,10 +189,14 @@ def test_a_cache_dir_value_does_not_hide_the_venv_subcommand(
     """The subcommand position, not a value that spells ``venv``, is read."""
     root = make_guard_worktree(tmp_path)
     command = ["uv", "--cache-dir", "venv", "venv", str(root / ".venv")]
-    guard.require_shared_environment(command, {}, root, cwd=root)
+    guard.require_shared_environment(
+        command, {}, root, options=guard.PolicyOptions(cwd=root)
+    )
     command[4] = str(tmp_path / "other" / ".venv")
     with pytest.raises(guard.ConfigurationError, match=r"uv venv path"):
-        guard.require_shared_environment(command, {}, root, cwd=root)
+        guard.require_shared_environment(
+            command, {}, root, options=guard.PolicyOptions(cwd=root)
+        )
 
 
 def test_a_global_option_value_does_not_hide_the_venv_subcommand(
@@ -201,7 +214,9 @@ def test_a_global_option_value_does_not_hide_the_venv_subcommand(
         str(other),
     ]
     with pytest.raises(guard.ConfigurationError, match=r"uv venv path"):
-        guard.require_shared_environment(command, {}, root, cwd=root)
+        guard.require_shared_environment(
+            command, {}, root, options=guard.PolicyOptions(cwd=root)
+        )
 
 
 def test_a_child_directory_option_is_accepted_after_the_separator(
@@ -210,7 +225,9 @@ def test_a_child_directory_option_is_accepted_after_the_separator(
     """A child's own option is outside uv's parse once ``--`` separates it."""
     root = make_guard_worktree(tmp_path)
     command = ["uv", "run", "--", "python", "--directory", str(tmp_path / "work")]
-    guard.require_shared_environment(command, {}, root, cwd=root)
+    guard.require_shared_environment(
+        command, {}, root, options=guard.PolicyOptions(cwd=root)
+    )
 
 
 @pytest.mark.parametrize("value", [float("inf"), float("nan"), -1.0])
@@ -291,72 +308,6 @@ def test_restore_signal_dispositions_resets_sigpipe(
     guard._restore_signal_dispositions()
     assert calls == [(signal.SIGPIPE, signal.SIG_DFL)], (
         f"the guard must restore SIGPIPE, got: {calls}"
-    )
-
-
-def test_the_lock_file_records_the_holder(tmp_path: pth.Path) -> None:
-    """The lock file names the holder for contention diagnostics."""
-    root = make_guard_worktree(tmp_path)
-    lock = guard.lock_path_for(root, None)
-    fd = backend.open_lock_file(lock)
-    try:
-        backend.write_holder(fd, ["uv", "run", "pytest"])
-        assert backend.holder_description(lock) == (
-            f"held by pid {os.getpid()} (uv)"
-        ), "the holder record must carry the pid and program name only"
-    finally:
-        os.close(fd)
-
-
-def test_a_missing_holder_record_is_explicitly_absent(tmp_path: pth.Path) -> None:
-    """A lock without a holder record reports ``None``, not a fake holder."""
-    assert backend.holder_description(tmp_path / "missing.lock") is None, (
-        "a missing lock file must not be reported as a holder"
-    )
-    assert backend.holder_pid(tmp_path / "missing.lock") is None, (
-        "a missing lock file must not report a holder pid"
-    )
-
-
-def test_an_unreadable_holder_record_is_explicitly_absent(tmp_path: pth.Path) -> None:
-    """A read failure is reported as absence, not disguised as a holder."""
-    blocker = tmp_path / "not-a-directory"
-    blocker.write_text("occupied", encoding="utf-8")
-    unreadable = blocker / "environment.lock"
-    assert backend.holder_description(unreadable) is None, (
-        "an unreadable lock path must not be reported as a holder"
-    )
-    assert backend.holder_pid(unreadable) is None, (
-        "an unreadable lock path must not report a holder pid"
-    )
-
-
-def test_a_marker_from_an_exited_owner_does_not_reenter(tmp_path: pth.Path) -> None:
-    """A descendant that outlived its owner must acquire the lock again."""
-    root = make_guard_worktree(tmp_path)
-    request = guard.LockRequest(
-        worktree=root, lock_path=guard.lock_path_for(root, None)
-    )
-    fd = backend.open_lock_file(request.lock_path)
-    identity = os.path.normcase(str(request.lock_path))
-    live = {guard.MARKER_ENV: f"{identity}:{os.getpid()}"}
-    try:
-        backend.write_holder(fd, ["uv"])
-        backend.acquire_lock(fd, lock_path=request.lock_path, timeout=0)
-        stale = {guard.MARKER_ENV: f"{identity}:{os.getpid() + 1}"}
-        assert guard._marker_matches(live, request), (
-            "the live holder's marker must remain reentrant"
-        )
-        assert not guard._marker_matches(stale, request), (
-            "a marker naming another holder must not re-enter"
-        )
-        assert not guard._marker_matches({guard.MARKER_ENV: identity}, request), (
-            "a marker without a holder pid must not re-enter"
-        )
-    finally:
-        os.close(fd)
-    assert not guard._marker_matches(live, request), (
-        "a marker from an owner that no longer holds the lock must not re-enter"
     )
 
 

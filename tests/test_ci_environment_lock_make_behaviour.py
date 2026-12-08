@@ -170,6 +170,92 @@ def test_make_consumer_waits_behind_a_make_writer(tmp_path: pth.Path) -> None:
 
 
 @posix_only
+def test_two_make_builds_serialize(tmp_path: pth.Path) -> None:
+    """Two writers cannot decide and replace the environment concurrently."""
+    root = make_worktree(tmp_path)
+    sentinel = _sentinel_environment(root)
+    fake = FakeUv.create(tmp_path)
+    with fake.event, fake.release:
+        environment = _environment(fake, block_first=True)
+        holder = start_make(
+            root,
+            ["build"],
+            options=MakeOptions(fake_uv=fake, env=environment),
+        )
+        with owned_process(holder, kill_group=True):
+            fake.event.read_until("started")
+
+            contender = start_make(
+                root,
+                ["build"],
+                options=MakeOptions(fake_uv=fake, env=environment),
+            )
+            with owned_process(contender, kill_group=True):
+                assert contender.stderr is not None, (
+                    "the second build must expose its contention diagnostic"
+                )
+                read_until(contender.stderr.fileno(), "waiting up to")
+                assert sentinel.exists(), (
+                    "the holder must keep the environment intact while it runs"
+                )
+                assert len(fake.invocations()) == 1, (
+                    "the second build must not decide freshness or invoke uv "
+                    f"before the lock: {fake.invocations()}"
+                )
+
+                fake.release.write("x")
+                _require_success(holder, "the first make build")
+                _require_success(contender, "the second make build")
+
+    assert (root / ".venv" / "keep").exists(), (
+        "the serialized builds must not replace the prepared environment"
+    )
+
+
+@posix_only
+def test_make_consumer_blocks_a_make_writer(tmp_path: pth.Path) -> None:
+    """A writer cannot enter while a Make consumer holds the environment."""
+    root = make_worktree(tmp_path)
+    sentinel = _sentinel_environment(root)
+    fake = FakeUv.create(tmp_path)
+    with fake.event, fake.release:
+        environment = _environment(fake, block_first=True)
+        holder = start_make(
+            root,
+            ["typecheck"],
+            options=MakeOptions(fake_uv=fake, env=environment),
+        )
+        with owned_process(holder, kill_group=True):
+            fake.event.read_until("started")
+
+            contender = start_make(
+                root,
+                ["build"],
+                options=MakeOptions(fake_uv=fake, env=environment),
+            )
+            with owned_process(contender, kill_group=True):
+                assert contender.stderr is not None, (
+                    "the writer must expose its contention diagnostic"
+                )
+                read_until(contender.stderr.fileno(), "waiting up to")
+                assert sentinel.exists(), (
+                    "the consumer must keep the environment intact while it runs"
+                )
+                assert len(fake.invocations()) == 1, (
+                    "the writer must not invoke uv while the consumer holds the "
+                    f"lock: {fake.invocations()}"
+                )
+
+                fake.release.write("x")
+                _require_success(holder, "make typecheck")
+                _require_success(contender, "make build")
+
+    assert (root / ".venv" / "keep").exists(), (
+        "the consumer's environment must survive the writer"
+    )
+
+
+@posix_only
 def test_make_writer_blocks_a_consumer_until_release(tmp_path: pth.Path) -> None:
     """A writer cannot enter while a guarded consumer is active."""
     _assert_clean_waits_for_holder(

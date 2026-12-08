@@ -89,7 +89,9 @@ def test_every_generated_uv_redirect_is_refused(
     arguments = [item for part in prefix for item in part]
     command = ["uv", *arguments, option, value, "run", "pytest"]
     with pytest.raises(guard.ConfigurationError):
-        guard.require_shared_environment(command, {}, root, cwd=root)
+        guard.require_shared_environment(
+            command, {}, root, options=guard.PolicyOptions(cwd=root)
+        )
 
 
 @settings(suppress_health_check=[HealthCheck.function_scoped_fixture])
@@ -102,7 +104,9 @@ def test_generated_protected_redirect_is_accepted(
     root = make_guard_worktree(tmp_path / f"case-{next(_CASE)}")
     arguments = [item for part in prefix for item in part]
     command = ["uv", *arguments, "--project", str(root), "run", "pytest"]
-    guard.require_shared_environment(command, {}, root, cwd=root)
+    guard.require_shared_environment(
+        command, {}, root, options=guard.PolicyOptions(cwd=root)
+    )
 
 
 @given(
@@ -319,10 +323,14 @@ def test_generated_uv_invocations_follow_the_redirection_policy(
         virtual_foreign=virtual_foreign,
     ):
         with pytest.raises(guard.ConfigurationError):
-            guard.require_shared_environment(command, environment, root, cwd=root)
+            guard.require_shared_environment(
+                command, environment, root, options=guard.PolicyOptions(cwd=root)
+            )
         return
     try:
-        guard.require_shared_environment(command, environment, root, cwd=root)
+        guard.require_shared_environment(
+            command, environment, root, options=guard.PolicyOptions(cwd=root)
+        )
     except guard.ConfigurationError as error:
         pytest.fail(
             f"the policy refused a command the model accepts: {command} "

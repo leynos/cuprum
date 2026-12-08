@@ -106,9 +106,11 @@ def test_the_windows_lock_path_reports_contention_then_reacquires(
     )
 
 
-def test_try_lock_windows_uses_non_blocking_locking() -> None:
+def test_try_lock_windows_uses_non_blocking_locking(tmp_path: pth.Path) -> None:
     """The Windows attempt translates a held byte-range lock into a refusal."""
     calls: list[tuple[int, int, int]] = []
+    lock_file = tmp_path / "environment.lock"
+    lock_file.write_bytes(b"\0")
 
     class FakeMsvcrt:
         """A stand-in for msvcrt exposing the two names the guard uses."""
@@ -120,10 +122,14 @@ def test_try_lock_windows_uses_non_blocking_locking() -> None:
             """Record the attempt and report success."""
             calls.append((fd, mode, count))
 
-    assert guard_backend._try_lock_windows(3, module=FakeMsvcrt), (
-        "a successful byte-range lock must report acquisition"
+    with lock_file.open("r+b") as handle:
+        descriptor = handle.fileno()
+        assert guard_backend._try_lock_windows(descriptor, module=FakeMsvcrt), (
+            "a successful byte-range lock must report acquisition"
+        )
+    assert calls == [(descriptor, 7, 1)], (
+        f"the attempt used unexpected arguments: {calls}"
     )
-    assert calls == [(3, 7, 1)], f"the attempt used unexpected arguments: {calls}"
 
     class HeldMsvcrt(FakeMsvcrt):
         """A stand-in whose lock attempt reports contention."""
@@ -133,9 +139,11 @@ def test_try_lock_windows_uses_non_blocking_locking() -> None:
             """Raise the error Windows uses for a held lock."""
             raise OSError(errno.EACCES, "locked")
 
-    assert not guard_backend._try_lock_windows(3, module=HeldMsvcrt), (
-        "a held byte-range lock must report contention"
-    )
+    with lock_file.open("r+b") as handle:
+        assert not guard_backend._try_lock_windows(
+            handle.fileno(),
+            module=HeldMsvcrt,
+        ), "a held byte-range lock must report contention"
 
     class BrokenMsvcrt(FakeMsvcrt):
         """A stand-in whose lock attempt reports a real I/O failure."""
@@ -145,5 +153,5 @@ def test_try_lock_windows_uses_non_blocking_locking() -> None:
             """Raise an error that is not lock contention."""
             raise OSError(errno.EIO, "broken")
 
-    with pytest.raises(OSError, match="broken"):
-        guard_backend._try_lock_windows(3, module=BrokenMsvcrt)
+    with lock_file.open("r+b") as handle, pytest.raises(OSError, match="broken"):
+        guard_backend._try_lock_windows(handle.fileno(), module=BrokenMsvcrt)

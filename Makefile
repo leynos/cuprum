@@ -308,6 +308,11 @@ UV_GUARD_TIMEOUT ?= 3600
 UV_GUARD = $(call shell_quote,$(UV_GUARD_PYTHON)) $(call shell_quote,$(UV_GUARD_SCRIPT)) \
 	--worktree $(call shell_quote,$(CURDIR)) --timeout $(UV_GUARD_TIMEOUT) --
 GUARDED_UV = $(UV_GUARD) $(UV)
+# Grouped recipes run a guarded shell script that invokes uv itself. The
+# launcher still validates the inherited environment and working directory,
+# but cannot scan the script text as uv argv.
+UV_GROUP_GUARD = $(call shell_quote,$(UV_GUARD_PYTHON)) $(call shell_quote,$(UV_GUARD_SCRIPT)) \
+	--worktree $(call shell_quote,$(CURDIR)) --timeout $(UV_GUARD_TIMEOUT) --grouped --
 
 # The CV-005 CodeScene contracts live in shared-actions and run from a full
 # commit, so a fix is a pin bump. `.github/cv005.toml` holds this repository's
@@ -492,15 +497,17 @@ all: build check-fmt lint typecheck test test-workflow-contracts
 .venv: pyproject.toml
 	$(UV_RUN_ENV) $(GUARDED_UV) venv --clear
 
-build: uv .venv ## Build virtual-env and install deps
-	$(UV_RUN_ENV) $(GUARDED_UV) sync --group dev $(UV_SYNC_FLAGS)
+BUILD_SCRIPT = set -eu; if [ ! -d .venv ] || [ pyproject.toml -nt .venv ]; then $(GUARDED_UV) venv --clear; fi; $(GUARDED_UV) sync --group dev $(UV_SYNC_FLAGS)
+
+build: uv ## Build virtual-env and install deps
+	$(UV_RUN_ENV) $(UV_GROUP_GUARD) sh -c $(call shell_quote,$(BUILD_SCRIPT))
 
 # Why this exists and why `ensurepip` comes first: see "Building the
 # extension for tests" in docs/developers-guide.md.
 DEVELOP_SCRIPT = set -eu; $(UV_RUN_ENV) $(GUARDED_UV) run $(UV_RUN_FLAGS) python -m ensurepip --upgrade; $(DEVELOP_DEV_FAST_ENV) $(MATURIN) develop $(MATURIN_DEVELOP_FLAGS) --manifest-path $(RUST_DIR)/cuprum-rust/Cargo.toml
 
 develop: build $(DEVELOP_DEV_FAST_PREREQUISITE) ## Build the native extension into the dev virtual-env
-	$(UV_RUN_ENV) $(UV_GUARD) sh -c $(call shell_quote,$(DEVELOP_SCRIPT))
+	$(UV_RUN_ENV) $(UV_GROUP_GUARD) sh -c $(call shell_quote,$(DEVELOP_SCRIPT))
 
 build-release: ## Build artefacts (sdist & wheel)
 	python -m build --sdist --wheel
@@ -692,7 +699,7 @@ lint-windows: ## Lint the Rust extension's Windows cfg branches (cross-target)
 TYPECHECK_SCRIPT = set -eu; $(GUARDED_UV) sync --group dev; $(TY) --version; $(TY) check --python .venv
 
 typecheck: build ## Run typechecking
-	$(UV_RUN_ENV) $(UV_GUARD) sh -c $(call shell_quote,$(TYPECHECK_SCRIPT))
+	$(UV_RUN_ENV) $(UV_GROUP_GUARD) sh -c $(call shell_quote,$(TYPECHECK_SCRIPT))
 
 markdownlint: $(MDLINT) ## Lint Markdown files
 	$(call run_markdownlint_files,$(MDLINT_CHECK_COMMAND))
@@ -866,7 +873,7 @@ modern-stable-check: modern-stable-toolchain-check ## Run modern stable check, l
 MODERN_STABLE_DEVELOP_SCRIPT = set -eu; $(UV_RUN_ENV) $(GUARDED_UV) run $(UV_RUN_FLAGS) python -m ensurepip --upgrade; $(MODERN_STABLE_CARGO_ENV) $(MATURIN) develop --verbose --manifest-path $(RUST_DIR)/cuprum-rust/Cargo.toml --locked
 
 modern-stable-develop: build uv $(VENV_TOOLS) modern-stable-toolchain-check ## Build the native extension with explicitly selected modern stable Rust
-	$(UV_RUN_ENV) $(UV_GUARD) sh -c $(call shell_quote,$(MODERN_STABLE_DEVELOP_SCRIPT))
+	$(UV_RUN_ENV) $(UV_GROUP_GUARD) sh -c $(call shell_quote,$(MODERN_STABLE_DEVELOP_SCRIPT))
 
 modern-stable-extension: ## Rebuild and exercise the native extension on modern stable Rust
 	$(MAKE) modern-stable-toolchain-check
@@ -902,9 +909,10 @@ loom: build ## Run the full bounded Loom model suite
 
 # Run `make develop` first. Without the extension the guard fails the run with
 # a message naming that command, which is the intended diagnostic.
+TEST_EXTENSION_SCRIPT = set -eu; CUPRUM_REQUIRE_RUST_EXTENSION=1 $(PYTEST) -v $(EXTENSION_TEST_TARGETS); $(MAKE) --no-print-directory test-boundary-parity
+
 test-extension: build uv $(VENV_TOOLS) ## Run the extension-gated tests, requiring the extension
-	CUPRUM_REQUIRE_RUST_EXTENSION=1 $(PYTEST) -v $(EXTENSION_TEST_TARGETS)
-	$(MAKE) --no-print-directory test-boundary-parity
+	$(UV_RUN_ENV) $(UV_GROUP_GUARD) sh -c $(call shell_quote,$(TEST_EXTENSION_SCRIPT))
 
 # This separate ignored Rust integration target launches the project's Python
 # interpreter and calls the compiled extension. Keep it out of ordinary
@@ -948,7 +956,7 @@ if ! grep -Eq '^running 40 tests?$$' "$$log_file"; then printf '%s\n' 'boundary 
 endef
 
 test-boundary-parity: ## Check consume parity through the compiled Python extension
-	$(UV_RUN_ENV) $(UV_GUARD) sh -c $(call shell_quote,$(BOUNDARY_PARITY_SCRIPT))
+	$(UV_RUN_ENV) $(UV_GROUP_GUARD) sh -c $(call shell_quote,$(BOUNDARY_PARITY_SCRIPT))
 
 test-dev-fast-contract: build uv $(VENV_TOOLS) ## Validate dev-fast routing and adapter contracts
 	$(PYTEST) -v cuprum/unittests/test_dev_fast_contract.py cuprum/unittests/test_dev_fast_adapter.py cuprum/unittests/test_dev_fast_prerequisites.py tests/test_ci_dev_fast_action.py

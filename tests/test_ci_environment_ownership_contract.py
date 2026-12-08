@@ -322,11 +322,15 @@ def test_boundary_parity_runs_cargo_under_the_environment_guard() -> None:
     assert "$(UV) run --no-sync" in script, (
         f"the interpreter probe must use the held lock's uv: {script}"
     )
+    group_guard = _variable(document, "UV_GROUP_GUARD")
+    assert "--grouped" in group_guard, (
+        f"grouped recipes must validate the inherited environment: {group_guard}"
+    )
     for targets, recipe in _steps(document):
         if "test-boundary-parity" not in targets:
             continue
-        assert "$(UV_GUARD) sh -c" in recipe, (
-            f"the parity script must run under one lock: {recipe}"
+        assert "$(UV_GROUP_GUARD) sh -c" in recipe, (
+            f"the parity script must run under one validated lock: {recipe}"
         )
         assert "$(call shell_quote,$(BOUNDARY_PARITY_SCRIPT))" in recipe, (
             f"the parity recipe must run the guarded script: {recipe}"

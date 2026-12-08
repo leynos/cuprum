@@ -74,6 +74,7 @@ from scripts.environment_lock_backend import (  # ruff: ignore[module-import-not
 from scripts.environment_lock_policy import (  # ruff: ignore[module-import-not-at-top-of-file] - bootstrap path.
     ConfigurationError,
     LockRequest,
+    PolicyOptions,
     canonical_worktree,
     lock_path_for,
     require_shared_environment,
@@ -90,6 +91,7 @@ __all__ = (
     "ConfigurationError",
     "LockRequest",
     "LockTimeoutError",
+    "PolicyOptions",
     "WaitHooks",
     "acquire_lock",
     "canonical_worktree",
@@ -200,6 +202,11 @@ def _parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--grouped",
+        action="store_true",
+        help="treat the command as a guarded shell script that runs uv itself",
+    )
+    parser.add_argument(
         "--try",
         dest="nonblocking",
         action="store_true",
@@ -302,7 +309,12 @@ def run(
             worktree=worktree,
             lock_path=lock_path_for(worktree, parsed.lock_file),
         )
-        require_shared_environment(command, child_environment, worktree)
+        require_shared_environment(
+            command,
+            child_environment,
+            worktree,
+            options=PolicyOptions(grouped=parsed.grouped),
+        )
         if _marker_matches(child_environment, request):
             return _supervise(command, child_environment)
         bound = parsed.timeout if timeout is None else timeout

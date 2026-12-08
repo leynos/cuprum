@@ -136,6 +136,31 @@ def test_an_exhausted_wait_reports_bound_elapsed_and_holder(
             assert status == 0, f"the holder must complete normally: {err}"
 
 
+def test_a_grouped_command_still_rejects_a_foreign_environment(
+    tmp_path: pth.Path,
+) -> None:
+    """A shell script that runs uv must not escape the environment checks."""
+    root = make_guard_worktree(tmp_path)
+    environment = base_environment()
+    environment["UV_PROJECT_ENVIRONMENT"] = str(tmp_path / "foreign-venv")
+    refused = run_guard(
+        root,
+        ["sh", "-c", "true"],
+        options=GuardOptions(env=environment, grouped=True),
+    )
+    assert refused.returncode == guard.CONFIGURATION_EXIT, (
+        f"a grouped command must not bypass the redirection policy: {refused.stderr}"
+    )
+    allowed = run_guard(
+        root,
+        ["sh", "-c", "true"],
+        options=GuardOptions(grouped=True),
+    )
+    assert allowed.returncode == 0, (
+        f"the grouped command must run with the worktree environment: {allowed.stderr}"
+    )
+
+
 @posix_only
 def test_a_child_can_outlive_the_foreground_holder(tmp_path: pth.Path) -> None:
     """The lock lives until the last environment-using child closes it."""

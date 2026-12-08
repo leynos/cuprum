@@ -10,7 +10,6 @@ it remains safe to load before the protected environment is acquired.
 
 from __future__ import annotations
 
-import dataclasses as dc
 import os
 import pathlib as pth
 import typing as typ
@@ -18,10 +17,18 @@ import typing as typ
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
+# The request dataclasses live in a sibling bootstrap module so this file stays
+# within the module-size limit.
+from scripts.environment_lock_request import (
+    LockRequest,
+    PolicyOptions,
+)
+
 __all__ = (
     "LOCK_RELATIVE",
     "ConfigurationError",
     "LockRequest",
+    "PolicyOptions",
     "canonical_worktree",
     "lock_path_for",
     "require_shared_environment",
@@ -76,22 +83,6 @@ _VALUE_OPTIONS = frozenset({
 
 class ConfigurationError(RuntimeError):
     """The guarded command would escape the locked project environment."""
-
-
-@dc.dataclass(frozen=True, slots=True)
-class LockRequest:
-    """The canonical worktree and the lock that protects its environment.
-
-    Attributes
-    ----------
-    worktree : pathlib.Path
-        Canonicalized worktree root containing ``pyproject.toml``.
-    lock_path : pathlib.Path
-        Canonicalized lock file path for that worktree.
-    """
-
-    worktree: pth.Path
-    lock_path: pth.Path
 
 
 def _is_active(value: str | None) -> bool:
@@ -363,7 +354,7 @@ def require_shared_environment(
     environ: cabc.Mapping[str, str],
     worktree: pth.Path,
     *,
-    cwd: pth.Path | None = None,
+    options: PolicyOptions | None = None,
 ) -> None:
     """Reject any redirection that would escape the locked worktree.
 
@@ -375,9 +366,9 @@ def require_shared_environment(
         The environment the guarded command would inherit.
     worktree : pathlib.Path
         The canonical worktree root the lock protects.
-    cwd : pathlib.Path, optional
-        Working directory uv would discover the project from. Defaults to the
-        process's current directory; tests inject it.
+    options : PolicyOptions, optional
+        Working directory and grouped-command context. Defaults to the process
+        working directory and a non-grouped command.
 
     Raises
     ------
@@ -385,10 +376,12 @@ def require_shared_environment(
         If uv would use a project, working directory, active environment, or
         project environment other than the guarded worktree's.
     """  # ruff: ignore[docstring-extraneous-exception] - the refusal propagates from helpers.
-    if not _uv_program(command):
+    context = options or PolicyOptions()
+    if not _uv_program(command) and not context.grouped:
         return
-    _check_working_directory(worktree, cwd=cwd)
+    _check_working_directory(worktree, cwd=context.cwd)
     _check_protected_environment(worktree)
     _check_environment_redirection(environ, worktree)
-    _check_argument_redirection(command, worktree)
+    if _uv_program(command):
+        _check_argument_redirection(command, worktree)
     _check_active_environment(environ, command, worktree)

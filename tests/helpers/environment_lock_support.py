@@ -67,6 +67,8 @@ class GuardOptions:
         Lock-wait bound passed to the launcher.
     nonblocking : bool, optional
         Pass ``--try`` so contention is reported rather than waited out.
+    grouped : bool, optional
+        Pass ``--grouped`` for a guarded shell script that runs uv itself.
     start_new_session : bool, optional
         Give the process its own group, as the interruption test needs.
     """
@@ -75,6 +77,7 @@ class GuardOptions:
     lock_file: pth.Path | None = None
     timeout: float | None = None
     nonblocking: bool = False
+    grouped: bool = False
     start_new_session: bool = False
 
 
@@ -113,6 +116,8 @@ def _guard_argv(
         argv.extend(["--timeout", str(options.timeout)])
     if options.nonblocking:
         argv.append("--try")
+    if options.grouped:
+        argv.append("--grouped")
     argv.append("--")
     argv.extend(command)
     return argv
