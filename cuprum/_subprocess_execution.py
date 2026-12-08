@@ -109,6 +109,22 @@ def _sample_run_start(observation: _StageObservation) -> _DirectRunStart:
     )
 
 
+async def _settle_run_watchdogs(
+    process: asyncio.subprocess.Process,
+    execution: _SubprocessExecution,
+) -> None:
+    """Stop the idle monitor and settle a supervised wrapper's cleanup.
+
+    The two are composed into one coroutine so a single shield covers both: a
+    cancellation arriving during the watchdog stop must not skip the
+    settlement that stops and reaps a supervised command's descendants.
+    """
+    await _stop_idle_monitor(execution.idle)
+    settle_cleanup = getattr(process, "settle_cleanup", None)
+    if callable(settle_cleanup):
+        await settle_cleanup()
+
+
 async def _await_direct_completion(
     process: asyncio.subprocess.Process,
     execution: _SubprocessExecution,
@@ -169,10 +185,11 @@ async def _await_direct_completion(
             exc,
         )
     finally:
-        # Every exit path settles the watchdog exactly once, including the
-        # failures converted above and any that bypass the stream helpers
-        # entirely; repeats are no-ops.
-        await _shielded_cleanup(_stop_idle_monitor(execution.idle))
+        # Every exit path settles the watchdog and a supervised wrapper's
+        # cleanup, including the failures converted above, a cancellation
+        # delivered after the command exited, and any failure that bypasses
+        # the stream helpers entirely; repeats are no-ops.
+        await _shielded_cleanup(_settle_run_watchdogs(process, execution))
 
     return _DirectCompletion(
         exit_code=exit_code,
@@ -203,9 +220,6 @@ async def _execute_subprocess(execution: _SubprocessExecution) -> _AnyCommandRes
         execution,
         pid=pid,
     )
-    settle_cleanup = getattr(process, "settle_cleanup", None)
-    if callable(settle_cleanup):
-        await _shielded_cleanup(settle_cleanup())
 
     rusage = _wait4_spawn.resource_usage_for(process, run_start.rusage_before)
     # The same measurement the returned result carries, so a consumer reading

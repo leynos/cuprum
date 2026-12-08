@@ -118,7 +118,13 @@ class _SupervisedProcess(asyncio.subprocess.Process):
 
     @property
     def cleanup_incomplete(self) -> bool:
-        """Whether the final record named an incomplete descendant cleanup."""
+        """Whether cleanup is known or believed to be incomplete.
+
+        That covers a final record naming survivors or failures, a supervisor
+        that ended without a final record, and settlement that exhausted its
+        allowance. The stream drain reads it as "a survivor may still hold a
+        pipe", so an unproven cleanup must be bounded like a reported one.
+        """
         return self._cleanup_incomplete
 
     def close_output_transports(self) -> None:
@@ -233,8 +239,13 @@ class _SupervisedProcess(asyncio.subprocess.Process):
                 final = await self._read_final()
             supervisor_status = await self._delegate.wait()
             _log_final(self.pid, final, supervisor_status)
-            self._cleanup_incomplete = final is not None and _has_cleanup_diagnostics(
-                final
+            # A missing final record leaves cleanup unproven, not settled; once
+            # settlement has forced the supervisor, that stays true even if a
+            # late record arrives.
+            self._cleanup_incomplete = (
+                self._cleanup_incomplete
+                or final is None
+                or _has_cleanup_diagnostics(final)
             )
             if final is not None:
                 self._escalated = final.escalated
@@ -251,6 +262,10 @@ class _SupervisedProcess(asyncio.subprocess.Process):
                 self._cleanup_allowance,
             )
         except TimeoutError:
+            # Settlement outlived its allowance, so whether the supervisor
+            # finished cannot be assumed. Mark it unproven before forcing it,
+            # because a guarded drain must bound a pipe a survivor may hold.
+            self._cleanup_incomplete = True
             with contextlib.suppress(OSError):
                 self.send_signal(signal_module.SIGKILL)
             try:
