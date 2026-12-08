@@ -179,6 +179,7 @@
       'cuprum/_supervisor_control.py',
       'cuprum/_supervisor_fds.py',
       'cuprum/_supervisor_payload.py',
+      'cuprum/_supervisor_pipes.py',
       'cuprum/_supervisor_process.py',
       'cuprum/_supervisor_protocol.py',
       'cuprum/_supervisor_records.py',

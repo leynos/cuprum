@@ -20,8 +20,12 @@ import signal as signal_module
 import typing as typ
 
 from cuprum._rusage import ChildResourceUsage
-from cuprum._stream_transport import _stream_transport
 from cuprum._supervisor_channel import send_terminate_request
+from cuprum._supervisor_pipes import (
+    _close_stream_transports,
+    _feed_stdin,
+    _read_stream,
+)
 from cuprum._supervisor_protocol import (
     _Failure,
     _Final,
@@ -47,39 +51,6 @@ class _SupervisedStatusMissingError(RuntimeError):
 _SUPERVISED_CLEANUP_ALLOWANCE_S = 2.0
 # The last-resort wait after SIGKILLing the supervisor itself.
 _FORCED_EXIT_WAIT_S = 1.0
-
-
-async def _read_stream(stream: asyncio.StreamReader | None) -> bytes:
-    """Return every byte from *stream*, or nothing when it is absent."""
-    if stream is None:
-        return b""
-    return await stream.read()
-
-
-def _close_stream_transports(
-    stdout: asyncio.StreamReader | None,
-    stderr: asyncio.StreamReader | None,
-) -> None:
-    """Close the asyncio transports behind two output streams."""
-    for stream in (stdout, stderr):
-        if stream is None:
-            continue
-        transport = _stream_transport(stream)
-        close_transport = getattr(transport, "close", None)
-        if callable(close_transport):
-            close_transport()
-
-
-def _release_failed_startup(delegate: asyncio.subprocess.Process) -> None:
-    """Close the pipes a failed startup's supervisor delegate still holds."""
-    stdin = delegate.stdin
-    if stdin is not None and not stdin.is_closing():
-        stdin.close()
-    close_outputs = getattr(delegate, "close_output_transports", None)
-    if callable(close_outputs):
-        close_outputs()
-        return
-    _close_stream_transports(delegate.stdout, delegate.stderr)
 
 
 class _SupervisedProcess(asyncio.subprocess.Process):
@@ -167,18 +138,21 @@ class _SupervisedProcess(asyncio.subprocess.Process):
         ValueError
             If *input* is given while stdin is not a pipe.
         """
-        if input is not None:
-            stdin = self.stdin
-            if stdin is None:
-                msg = "stdin is not a pipe"
-                raise ValueError(msg)
-            stdin.write(input)
-            await stdin.drain()
-            stdin.close()
-        stdout, stderr = await asyncio.gather(
-            _read_stream(self.stdout),
-            _read_stream(self.stderr),
-        )
+        if input is not None and self.stdin is None:
+            msg = "stdin is not a pipe"
+            raise ValueError(msg)
+        stdout_task = asyncio.create_task(_read_stream(self.stdout))
+        stderr_task = asyncio.create_task(_read_stream(self.stderr))
+        try:
+            if self.stdin is not None:
+                await _feed_stdin(self.stdin, input)
+            stdout, stderr = await asyncio.gather(stdout_task, stderr_task)
+        finally:
+            for task in (stdout_task, stderr_task):
+                if not task.done():
+                    task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task
         await self.wait()
         return stdout, stderr
 
