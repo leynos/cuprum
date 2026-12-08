@@ -181,6 +181,7 @@
       'cuprum/_supervisor_records.py',
       'cuprum/_supervisor_runtime.py',
       'cuprum/_supervisor_spawn.py',
+      'cuprum/_supervisor_validation.py',
       'cuprum/_teardown_policy.py',
       'cuprum/_teardown_supervisor.py',
       'cuprum/_testing.py',
