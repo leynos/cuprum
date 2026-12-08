@@ -229,14 +229,13 @@ def _install_post_exit_probe(monkeypatch: pytest.MonkeyPatch) -> _CancellationPr
     existed, which is a race the guard is not meant to cover.
 
     The streamed path's settle is patched where the name is *resolved*:
-    ``_await_stdin_writer`` lives in ``_subprocess_stream_post_exit`` and calls
+    ``_await_stdin_writer`` lives in ``_subprocess_stdin_reclaim`` and calls
     ``_settle_stdin_writer`` from that module's globals, so that is the binding
-    a probe has to replace. The run module no longer resolves it — the post-exit
-    phase settles the writer from the post-exit module — so patching the run
-    module would only add a name no call path reads.
-    ``_line_stream.drain`` resolves ``_settle_stdin_writer`` too, but only for
-    ``lines()``, which no caller here uses; patching it would add a binding no
-    exercised call path reads.
+    a probe has to replace. The post-exit module re-exports the wait but no
+    longer holds the settle, so patching the post-exit module would only add a
+    name no call path reads. ``_line_stream.drain`` resolves the settle too, but
+    only for ``lines()``, which no caller here uses; patching it would add a
+    binding no exercised call path reads.
 
     Returns
     -------
@@ -244,8 +243,8 @@ def _install_post_exit_probe(monkeypatch: pytest.MonkeyPatch) -> _CancellationPr
         The events, records, and handles the patched seams fill in.
     """
     import cuprum._subprocess_direct_run as direct_run_module
+    import cuprum._subprocess_stdin_reclaim as stdin_reclaim_module
     import cuprum._subprocess_stdin_stream as stream_module
-    import cuprum._subprocess_stream_post_exit as post_exit_module
     from cuprum._subprocess_stdin_reclaim import _settle_stdin_writer
 
     probe = _new_probe()
@@ -283,7 +282,7 @@ def _install_post_exit_probe(monkeypatch: pytest.MonkeyPatch) -> _CancellationPr
     # Both resolution sites. A run takes one path or the other, so only one of
     # the two wrappers is ever entered per test; patching both is what makes
     # the probe independent of which path the case exercises.
-    monkeypatch.setattr(post_exit_module, "_settle_stdin_writer", tracked_settle)
+    monkeypatch.setattr(stdin_reclaim_module, "_settle_stdin_writer", tracked_settle)
     monkeypatch.setattr(
         direct_run_module, "_await_writer_within_deadline", tracked_await_writer
     )

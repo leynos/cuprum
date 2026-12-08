@@ -148,12 +148,13 @@ remainder measured from command exit. A stream consumer therefore cannot use
 cleanup time as extra I/O budget. Line-driven I/O is judged by when its
 callback finished, not by when the consumer task ends, so a descendant holding
 a pipe open cannot make an in-time callback late: on time is returned, late or
-still pending raises the run's timeout. A capture with no line work was waiting
-only for pipes the cleanup released, so it gets a brief settle window instead.
-With no configured timeout, unproven cleanup keeps its synthetic drain bound;
-with a configured timeout, the earlier of the run deadline and that bound
-applies, and the run deadline's expiry raises. `INHERIT` and `OWN_GROUP` keep
-their previous drain behaviour.
+still pending raises the run's timeout, and a streaming stdin producer that
+finishes after the deadline raises on the same terms. A capture with no line
+work was waiting only for pipes the cleanup released, so it gets a brief settle
+window instead. With no configured timeout, unproven cleanup keeps its
+synthetic drain bound; with a configured timeout, the earlier of the run
+deadline and that bound applies, and the run deadline's expiry raises.
+`INHERIT` and `OWN_GROUP` keep their previous drain behaviour.
 
 The host allows the supervisor `cancel_grace` plus a further two seconds for
 its own cleanup. If that expires, it sends a forced request and waits one

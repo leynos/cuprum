@@ -35,13 +35,13 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses as dc
+import time
 import typing as typ
 
 from cuprum._process_lifecycle import _terminate_all_shielded
 from cuprum._subprocess_deadline import _deadline_for_collection
 from cuprum._subprocess_stdin_reclaim import (
-    _await_task_to_completion,
-    _settle_stdin_writer,
+    _await_stdin_writer as _await_stdin_writer,
 )
 from cuprum._subprocess_timeout import _handle_stream_timeout
 from cuprum._subprocess_wait import _drain_context
@@ -112,60 +112,6 @@ async def _settle_owned_group_before_draining(
     )
 
 
-async def _await_stdin_writer(tasks: _RunTaskOwnership) -> None:
-    """Await the stdin writer, letting a failure reach the run's cleanup.
-
-    The writer must finish before the consumers are gathered: it is what closes
-    the child's stdin, and a consumer waiting on a child still blocked reading
-    is a consumer waiting for a write that has not happened. A failure or
-    cancellation here propagates to the caller's post-exit boundary, which owns
-    the whole cleanup — group teardown included. Cleaning up here instead would
-    be the narrower repair that leaves the group unsettled.
-
-    The wait is shielded. Awaiting the writer task makes it this await's
-    ``_fut_waiter``, and ``Task.cancel()`` forwards — so without the shield the
-    boundary is woken only after the writer has finished dying, including the
-    close grace it bounds. The shield returns the cancellation at once instead.
-    It is a latency improvement and *not* what makes the run terminate: the
-    writer's own bounded settle does that (ADR 021 records the measurements).
-
-    The shielded await is a *settle* rather than a bare await of the task, and
-    that is what supplies the bound the shield only protects. The writer's
-    ``_close_stdin`` grace bounds a write already in flight, but it is reached
-    only once the producer has finished producing; a producer parked in
-    ``anext`` never gets there, so a bare await would sit on this line with the
-    child already reaped and outlast the run's own deadline. The settle window
-    plus the cancel it falls back to is what makes the wait terminate in that
-    case, and it reclaims the task rather than leaving it parked.
-
-    The settle is wrapped in a task this frame keeps, rather than handed to
-    ``asyncio.shield`` as a bare coroutine, and the wrapper is what keeps a
-    late failure from being reported against no one. A bare
-    ``asyncio.shield(coro)`` creates the task itself and holds no reference to
-    it, and once the outer future is cancelled ``shield``'s done callback is
-    removed from the inner task — CPython does that deliberately, so that a
-    cancelled shield stops propagating the inner result. A settle that then
-    finishes with a failure, which is exactly what happens when the writer
-    fails inside the grace window, is left with nothing to retrieve it, and the
-    loop reports ``Task exception was never retrieved`` against a run that has
-    already ended.
-
-    The await itself therefore goes through
-    :func:`~cuprum._subprocess_stdin_reclaim._await_task_to_completion` rather
-    than ``asyncio.shield``, which retrieves the outcome whichever side of the
-    cancellation it lands on. That is not merely tidier than retaining the
-    settle and shielding it: from Python 3.14 ``shield`` re-registers its own
-    reporter on a still-pending inner task when the awaiting future is
-    cancelled, and the report it produces cannot be prevented by retrieving the
-    outcome first. A failure that arrives *before* the cancellation still
-    propagates as before.
-    """
-    if tasks.stdin_task is None:
-        return
-    settle = asyncio.ensure_future(_settle_stdin_writer(tasks.stdin_task))
-    await _await_task_to_completion(settle)
-
-
 # A run with no configured timeout is unbounded, so an incomplete cleanup
 # bounds the post-exit drain itself to keep a stuck pipe from hanging it.
 _INCOMPLETE_CLEANUP_DRAIN_S = 1.0
@@ -176,6 +122,13 @@ _INCOMPLETE_CLEANUP_DRAIN_S = 1.0
 _EXPIRED_DEADLINE_SETTLE_S = 0.5
 
 
+@dc.dataclass(slots=True)
+class _WriterCompletion:
+    """When the stdin writer finished, if it finished after the watch began."""
+
+    finished_at: float | None = None
+
+
 @dc.dataclass(frozen=True, slots=True)
 class _PostExitDrain:
     """The facts the post-exit drain bound is decided from."""
@@ -183,6 +136,7 @@ class _PostExitDrain:
     remaining: float | None
     bounded_drain: bool
     tasks: _RunTaskOwnership
+    writer: _WriterCompletion
 
 
 @dc.dataclass(frozen=True, slots=True)
@@ -291,6 +245,29 @@ def _io_tasks_settled(tasks: _RunTaskOwnership) -> bool:
     return all(task.done() for task in _io_tasks(tasks))
 
 
+def _watch_writer_completion(
+    tasks: _RunTaskOwnership,
+    execution: _SubprocessExecution,
+) -> _WriterCompletion:
+    """Record when the stdin writer finishes, from now on."""
+    completion = _WriterCompletion()
+    writer = tasks.stdin_task
+    if writer is None or writer.done():
+        # No writer, or one that finished before the watch began, so nothing
+        # it did can be late relative to a deadline checked after this point.
+        completion.finished_at = 0.0
+        return completion
+    clock: cabc.Callable[[], float] = getattr(
+        getattr(execution, "observation", None),
+        "monotonic_clock",
+        time.monotonic,
+    )
+    writer.add_done_callback(
+        lambda _task: setattr(completion, "finished_at", clock()),
+    )
+    return completion
+
+
 def _deadline_expired(remaining: float | None) -> bool:
     """Return whether a configured collection deadline has no time left."""
     return remaining is not None and remaining <= 0
@@ -321,6 +298,24 @@ def _line_work_finished_late(execution: _SubprocessExecution) -> bool:
     return last > execution.started_at + execution.timeout
 
 
+def _writer_finished_late(
+    execution: _SubprocessExecution,
+    writer: _WriterCompletion,
+) -> bool:
+    """Return whether the stdin writer was still running at the deadline.
+
+    Returns
+    -------
+    bool
+        ``True`` when the writer is pending or finished after the deadline.
+    """
+    if execution.timeout is None:
+        return False
+    if writer.finished_at is None:
+        return True
+    return writer.finished_at > execution.started_at + execution.timeout
+
+
 def _drain_bound_after_cleanup(
     execution: _SubprocessExecution,
     drain: _PostExitDrain,
@@ -345,7 +340,9 @@ def _drain_bound_after_cleanup(
         return drain.remaining
     if not execution.supervises_descendants:
         return drain.remaining
-    if _line_work_finished_late(execution):
+    if _line_work_finished_late(execution) or _writer_finished_late(
+        execution, drain.writer
+    ):
         return 0.0
     if _io_tasks_settled(drain.tasks):
         return None
@@ -356,6 +353,7 @@ def _post_exit_drain_bound(
     process: asyncio.subprocess.Process,
     execution: _SubprocessExecution,
     tasks: _RunTaskOwnership,
+    writer: _WriterCompletion,
 ) -> tuple[float | None, bool]:
     """Return the drain bound and whether its expiry preserves the result."""
     remaining, bounded = _collection_deadline(process, execution)
@@ -365,6 +363,7 @@ def _post_exit_drain_bound(
             remaining=remaining,
             bounded_drain=bounded,
             tasks=tasks,
+            writer=writer,
         ),
     )
     return bound, bounded
@@ -379,4 +378,5 @@ __all__ = [
     "_post_exit_drain_bound",
     "_reconcile_collection_timeout",
     "_settle_owned_group_before_draining",
+    "_watch_writer_completion",
 ]

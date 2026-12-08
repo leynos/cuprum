@@ -40,6 +40,7 @@ from cuprum._subprocess_deadline import _remaining_deadline
 from cuprum._subprocess_stream_post_exit import (
     _drain_bound_after_cleanup,
     _PostExitDrain,
+    _WriterCompletion,
 )
 from cuprum._subprocess_stream_run import (
     _collection_deadline,
@@ -615,6 +616,7 @@ def test_direct_policies_keep_an_expired_collection_deadline_expired() -> None:
             "_RunTaskOwnership",
             types.SimpleNamespace(consumers=(None, None), stdin_task=None),
         ),
+        writer=_WriterCompletion(finished_at=0.0),
     )
 
     bound = _drain_bound_after_cleanup(

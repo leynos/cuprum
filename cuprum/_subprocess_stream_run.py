@@ -87,6 +87,7 @@ from cuprum._subprocess_stream_post_exit import (
     _CollectionExpiry,
     _post_exit_drain_bound,
     _reconcile_collection_timeout,
+    _watch_writer_completion,
 )
 from cuprum._subprocess_stream_post_exit import (
     _settle_owned_group_before_draining as _settle_owned_group_before_draining,
@@ -212,6 +213,7 @@ async def _collect_stream_output(
         unchanged after a discard reconciliation.
     """  # ruff: ignore[docstring-extraneous-exception] - TimeoutError propagates from _reconcile_collection_timeout.
     ctx = _CollectionContext(process, execution, tasks, pid)
+    writer = _watch_writer_completion(tasks, execution)
     deadline: asyncio.Timeout | None = None
     bounded_drain = False
     try:
@@ -222,6 +224,7 @@ async def _collect_stream_output(
             process,
             execution,
             tasks,
+            writer,
         )
         deadline = asyncio.timeout(remaining)
         async with deadline:

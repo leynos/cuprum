@@ -15,6 +15,7 @@ supervisor before any command exists.
 from __future__ import annotations
 
 import asyncio
+import dataclasses as dc
 import os
 import signal
 import subprocess  # ruff: ignore[suspicious-subprocess-import] - the test needs a child asyncio does not watch.
@@ -31,6 +32,7 @@ from cuprum import (
     ProgramCatalogue,
     RunOutputOptions,
     StdinInput,
+    StdinStream,
     TimeoutExpired,
     sh,
 )
@@ -46,6 +48,7 @@ from cuprum.unittests._supervised_descendants_support import (
 from tests.helpers.timeouts import process_is_running, wait_for_pid_file
 
 if typ.TYPE_CHECKING:
+    import collections.abc as cabc
     from pathlib import Path
 
     from cuprum._supervisor_process import _SupervisedProcess
@@ -243,103 +246,84 @@ def test_stream_cancellation_during_settlement_reconciles(
     asyncio.run(run_case())
 
 
-def test_a_slow_consumer_times_out_when_cleanup_spends_the_budget(
+@dc.dataclass(frozen=True, slots=True)
+class _LineWorkCase:
+    """One arrangement of line work, cleanup, and the run deadline."""
+
+    leader_mode: str
+    grace: float
+    timeout: float
+    line_delay: float
+    times_out: bool
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        _LineWorkCase("close-stdio", 0.6, 1.0, 0.7, times_out=True),
+        _LineWorkCase("close-stdio", 5.5, 5.0, 0.5, times_out=False),
+        _LineWorkCase("exit", 5.5, 5.0, 0.5, times_out=False),
+        _LineWorkCase("close-stdio", 3.0, 1.5, 1.0, times_out=True),
+    ],
+    ids=[
+        "pending-after-cleanup",
+        "finished-before-deadline",
+        "worker-holds-the-pipe",
+        "finished-after-deadline",
+    ],
+)
+def test_line_work_is_judged_against_the_run_deadline(
     tmp_path: Path,
+    case: _LineWorkCase,
 ) -> None:
-    """A consumer cannot borrow cleanup time beyond the run's deadline."""
-    pid_file = tmp_path / "slow-consumer.pid"
-
-    async def slow_hook(_event: LineEvent) -> None:
-        """Take longer than the budget left after cleanup settles."""
-        await asyncio.sleep(0.7)
-
-    async def run_case() -> None:
-        """Require a timeout though the command itself exited at once."""
-        with pytest.raises(TimeoutExpired):
-            await tree_command(pid_file, "close-stdio").run(
-                context=supervised_context(cancel_grace=0.6, timeout=1.0),
-                output=RunOutputOptions(
-                    capture=True,
-                    on_line=typ.cast("LineHook", slow_hook),
-                ),
-            )
-
-    asyncio.run(run_case())
-
-
-def test_line_work_finished_before_the_deadline_survives_slow_cleanup(
-    tmp_path: Path,
-) -> None:
-    """Line I/O that completes in time is not failed by later cleanup."""
-    pid_file = tmp_path / "early-lines.pid"
+    """Line work is judged by when its callback finished, not by pipe EOF."""
+    pid_file = tmp_path / "line-work.pid"
 
     async def hook(_event: LineEvent) -> None:
-        """Finish both line deliveries well inside the run deadline."""
-        await asyncio.sleep(0.5)
+        """Hold each delivered line for the case's line delay."""
+        await asyncio.sleep(case.line_delay)
 
     async def run_case() -> CommandResult:
-        """Run with line work in time and cleanup far past the deadline."""
-        return await tree_command(pid_file, "close-stdio").run(
-            context=supervised_context(cancel_grace=5.5, timeout=5.0),
+        """Run the case's tree with its line work under its own deadline."""
+        return await tree_command(pid_file, case.leader_mode).run(
+            context=supervised_context(
+                cancel_grace=case.grace,
+                timeout=case.timeout,
+            ),
             output=RunOutputOptions(
                 capture=True,
                 on_line=typ.cast("LineHook", hook),
             ),
         )
 
+    if case.times_out:
+        with pytest.raises(TimeoutExpired):
+            asyncio.run(run_case())
+        return
     result = asyncio.run(run_case())
-
     assert result.exit_code == 0, (
         f"in-time line work must survive cleanup; got {result!r}"
     )
 
 
-def test_in_time_line_work_survives_a_worker_holding_the_pipes(
+def test_a_late_stdin_producer_times_out_when_cleanup_outlasts_it(
     tmp_path: Path,
 ) -> None:
-    """Line work that finished in time is not failed by a pipe held open."""
-    pid_file = tmp_path / "in-time-lines.pid"
+    """A producer finishing after the deadline is a timeout, not success."""
+    pid_file = tmp_path / "late-producer.pid"
 
-    async def hook(_event: LineEvent) -> None:
-        """Finish both line deliveries well inside the run deadline."""
-        await asyncio.sleep(0.5)
-
-    async def run_case() -> CommandResult:
-        """Run with in-time line work while a worker keeps stdout open."""
-        return await tree_command(pid_file, "exit").run(
-            context=supervised_context(cancel_grace=5.5, timeout=5.0),
-            output=RunOutputOptions(
-                capture=True,
-                on_line=typ.cast("LineHook", hook),
-            ),
-        )
-
-    result = asyncio.run(run_case())
-
-    assert result.exit_code == 0, (
-        f"in-time line work must survive a held pipe; got {result!r}"
-    )
-
-
-def test_line_work_finished_after_the_deadline_is_a_timeout(
-    tmp_path: Path,
-) -> None:
-    """Line work that overruns the deadline cannot finish during cleanup."""
-    pid_file = tmp_path / "late-lines.pid"
-
-    async def hook(_event: LineEvent) -> None:
-        """Take longer than the run deadline but less than cleanup."""
-        await asyncio.sleep(1.0)
+    async def producer() -> cabc.AsyncIterator[bytes]:
+        """Finish the first chunk after the run deadline."""
+        await asyncio.sleep(1.5)
+        yield b"x"
 
     async def run_case() -> None:
-        """Require TimeoutExpired although cleanup outlasts the line work."""
+        """Require TimeoutExpired although cleanup ends after the producer."""
         with pytest.raises(TimeoutExpired):
-            await tree_command(pid_file, "close-stdio").run(
-                context=supervised_context(cancel_grace=3.0, timeout=1.5),
-                output=RunOutputOptions(
-                    capture=True,
-                    on_line=typ.cast("LineHook", hook),
-                ),
+            await tree_command(pid_file, "exit").run(
+                context=supervised_context(cancel_grace=2.5, timeout=1.0),
+                output=RunOutputOptions(capture=True),
+                stdin=StdinStream(producer()),
             )
 
     asyncio.run(run_case())

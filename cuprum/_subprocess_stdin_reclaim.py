@@ -40,9 +40,13 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import typing as typ
 
 from cuprum._process_lifecycle import _shielded_cleanup
 from cuprum._subprocess_stdin import _CLOSE_GRACE_S
+
+if typ.TYPE_CHECKING:
+    from cuprum._subprocess_wait_types import _RunTaskOwnership
 
 # How long a stdin writer is given to notice it should stop — both when the
 # child it was feeding has exited and when the writer is being cancelled. Fixed
@@ -316,6 +320,60 @@ async def _expire_or_reclaim_writer(stdin_task: asyncio.Task[None]) -> None:
     await _cancel_stdin_writer(stdin_task)
 
 
+async def _await_stdin_writer(tasks: _RunTaskOwnership) -> None:
+    """Await the stdin writer, letting a failure reach the run's cleanup.
+
+    The writer must finish before the consumers are gathered: it is what closes
+    the child's stdin, and a consumer waiting on a child still blocked reading
+    is a consumer waiting for a write that has not happened. A failure or
+    cancellation here propagates to the caller's post-exit boundary, which owns
+    the whole cleanup — group teardown included. Cleaning up here instead would
+    be the narrower repair that leaves the group unsettled.
+
+    The wait is shielded. Awaiting the writer task makes it this await's
+    ``_fut_waiter``, and ``Task.cancel()`` forwards — so without the shield the
+    boundary is woken only after the writer has finished dying, including the
+    close grace it bounds. The shield returns the cancellation at once instead.
+    It is a latency improvement and *not* what makes the run terminate: the
+    writer's own bounded settle does that (ADR 021 records the measurements).
+
+    The shielded await is a *settle* rather than a bare await of the task, and
+    that is what supplies the bound the shield only protects. The writer's
+    ``_close_stdin`` grace bounds a write already in flight, but it is reached
+    only once the producer has finished producing; a producer parked in
+    ``anext`` never gets there, so a bare await would sit on this line with the
+    child already reaped and outlast the run's own deadline. The settle window
+    plus the cancel it falls back to is what makes the wait terminate in that
+    case, and it reclaims the task rather than leaving it parked.
+
+    The settle is wrapped in a task this frame keeps, rather than handed to
+    ``asyncio.shield`` as a bare coroutine, and the wrapper is what keeps a
+    late failure from being reported against no one. A bare
+    ``asyncio.shield(coro)`` creates the task itself and holds no reference to
+    it, and once the outer future is cancelled ``shield``'s done callback is
+    removed from the inner task — CPython does that deliberately, so that a
+    cancelled shield stops propagating the inner result. A settle that then
+    finishes with a failure, which is exactly what happens when the writer
+    fails inside the grace window, is left with nothing to retrieve it, and the
+    loop reports ``Task exception was never retrieved`` against a run that has
+    already ended.
+
+    The await itself therefore goes through
+    :func:`~cuprum._subprocess_stdin_reclaim._await_task_to_completion` rather
+    than ``asyncio.shield``, which retrieves the outcome whichever side of the
+    cancellation it lands on. That is not merely tidier than retaining the
+    settle and shielding it: from Python 3.14 ``shield`` re-registers its own
+    reporter on a still-pending inner task when the awaiting future is
+    cancelled, and the report it produces cannot be prevented by retrieving the
+    outcome first. A failure that arrives *before* the cancellation still
+    propagates as before.
+    """
+    if tasks.stdin_task is None:
+        return
+    settle = asyncio.ensure_future(_settle_stdin_writer(tasks.stdin_task))
+    await _await_task_to_completion(settle)
+
+
 __all__ = [
     "_STDIN_FINALIZER_RECLAIM_S",
     "_STDIN_FINALIZE_STEPS",
@@ -323,6 +381,7 @@ __all__ = [
     "_STDIN_RECLAIM_SCHEDULING_GRACE_S",
     "_STDIN_SETTLE_GRACE_S",
     "_STDIN_WRITER_TEARDOWN_S",
+    "_await_stdin_writer",
     "_await_task_to_completion",
     "_cancel_stdin_writer",
     "_retrieve_task_outcome",
