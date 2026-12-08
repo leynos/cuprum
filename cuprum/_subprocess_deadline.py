@@ -211,8 +211,7 @@ async def _wait_for_exit_code_within_timeout(
     Returns
     -------
     tuple[int, float]
-        The process exit code and the ``perf_counter`` timestamp of exit,
-        as produced by :func:`_wait_for_exit_code`.
+        The process exit code and the ``perf_counter`` timestamp of exit.
 
     Raises
     ------

@@ -35,6 +35,7 @@ from cuprum._supervisor_cleanup import (
     _CleanupHooks,
     _Ledger,
     _reap,
+    _require_matching_pid_namespace,
     _scan_children,
     _signal,
 )
@@ -245,6 +246,25 @@ def test_signal_separates_a_gone_child_from_a_refused_one() -> None:
     )
 
 
+def test_matching_pid_namespaces_are_accepted(tmp_path: Path) -> None:
+    """A single NSpid entry means procfs is mounted in this namespace."""
+    status = tmp_path / "self" / "status"
+    status.parent.mkdir(parents=True)
+    status.write_text("Name:\tpython\nNSpid:\t1234\n", encoding="ascii")
+
+    _require_matching_pid_namespace(str(tmp_path))
+
+
+def test_mismatched_pid_namespaces_are_refused(tmp_path: Path) -> None:
+    """An ancestor-namespace procfs mount lists more than one NSpid entry."""
+    status = tmp_path / "self" / "status"
+    status.parent.mkdir(parents=True)
+    status.write_text("Name:\tpython\nNSpid:\t1\t1234\n", encoding="ascii")
+
+    with pytest.raises(RuntimeError, match="different PID namespace"):
+        _require_matching_pid_namespace(str(tmp_path))
+
+
 def test_scan_reports_the_union_of_the_per_task_child_lists(
     tmp_path: Path,
 ) -> None:
@@ -412,7 +432,9 @@ def test_a_permission_failure_keeps_its_error_class() -> None:
         _raise_failure(failure, ("/no/such/command",))
 
 
-def test_a_supervisor_setup_failure_names_the_stage() -> None:
+def test_a_supervisor_setup_failure_names_the_stage(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     """A subreaper or protocol failure is a supervision failure, not an errno."""
     failure = _Failure(
         stage="subreaper",
@@ -422,6 +444,10 @@ def test_a_supervisor_setup_failure_names_the_stage() -> None:
 
     with pytest.raises(RuntimeError, match="subreaper"):
         _raise_failure(failure, ("/bin/true",))
+
+    assert "cuprum.supervisor_unavailable" in caplog.text, (
+        f"a setup refusal must be recorded; got {caplog.messages!r}"
+    )
 
 
 def test_an_incomplete_cleanup_is_reported(

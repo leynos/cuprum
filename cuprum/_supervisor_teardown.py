@@ -22,6 +22,13 @@ from cuprum._supervisor_errors import (
 _LOGGER = logging.getLogger(__name__)
 
 
+async def _settle_cleanup(process: asyncio.subprocess.Process) -> None:
+    """Await a supervised wrapper's cleanup settlement when it exposes one."""
+    settle = getattr(process, "settle_cleanup", None)
+    if callable(settle):
+        await settle()
+
+
 async def terminate_supervised_process(
     process: asyncio.subprocess.Process,
     grace_period: float,
@@ -49,12 +56,14 @@ async def terminate_supervised_process(
     try:
         await asyncio.wait_for(process.wait(), allowance)
     except _SupervisedStatusMissingError:
+        await _settle_cleanup(process)
         return False
     except TimeoutError:
         process.kill()
         try:
             await asyncio.wait_for(process.wait(), _FORCED_EXIT_WAIT_S)
         except _SupervisedStatusMissingError:
+            await _settle_cleanup(process)
             return False
         except TimeoutError:
             hard_kill = getattr(process, "hard_kill", None)

@@ -114,7 +114,7 @@ async def _read_first_message(
     try:
         return await asyncio.wait_for(reader.next_message(), budget)
     except TimeoutError as error:
-        if startup_timeout is not None:
+        if startup_timeout is not None and startup_timeout <= _START_TIMEOUT_S:
             _raise_timeout_expired(
                 _TimeoutContext(
                     cmd_argv=argv,

@@ -29,9 +29,11 @@ import pytest
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
+    from cuprum._subprocess_execution import _SubprocessExecution
     from cuprum._supervisor_channel import _AsyncFrameReader
 
 from cuprum import TimeoutExpired
+from cuprum._subprocess_stream_run import _collection_deadline
 from cuprum._supervisor_cleanup import (
     _MAX_REAP_BATCH,
     _cleanup,
@@ -271,11 +273,19 @@ class _MissingStatusProcess:
     pid = _COMMAND_PID
     returncode: int | None = None
 
+    def __init__(self) -> None:
+        """Start unsettled."""
+        self.settled = False
+
     def terminate(self) -> None:
         """Accept the graceful request."""
 
     def kill(self) -> None:
         """Accept the forced request."""
+
+    async def settle_cleanup(self) -> None:
+        """Record that the teardown awaited cleanup."""
+        self.settled = True
 
     async def wait(self) -> int:
         """Raise the missing-status failure immediately."""
@@ -285,17 +295,19 @@ class _MissingStatusProcess:
 
 def test_a_missing_status_ends_the_teardown_without_success() -> None:
     """A status the supervisor never recorded is not reported as success."""
+    process = _MissingStatusProcess()
 
     async def run_case() -> bool:
         """Run the teardown against a missing-status process."""
         return await terminate_supervised_process(
-            typ.cast("asyncio.subprocess.Process", _MissingStatusProcess()),
+            typ.cast("asyncio.subprocess.Process", process),
             0.0,
         )
 
     assert not asyncio.run(run_case()), (
         "a missing status must not be treated as a settled teardown"
     )
+    assert process.settled, "the teardown must still await cleanup settlement"
 
 
 class _SettledDelegate:
@@ -366,8 +378,6 @@ def _spawn_config() -> _SupervisedSpawnConfig:
         env=None,
         cwd=None,
         grace=0.1,
-        timeout=None,
-        startup_timeout=None,
     )
 
 
@@ -448,6 +458,42 @@ class _SplitReader:
             "escalated": True,
             "elapsed_s": 0.1,
         }
+
+
+def test_supervised_drain_is_classified_as_synthetic() -> None:
+    """A supervised wrapper's fixed drain must not become a run timeout."""
+
+    class _Wrapper:
+        """A process double that only marks itself as supervised."""
+
+        def settle_cleanup(self) -> None:
+            """Mark the process as a supervised wrapper."""
+
+    remaining, bounded = _collection_deadline(
+        typ.cast("asyncio.subprocess.Process", _Wrapper()),
+        typ.cast("_SubprocessExecution", object()),
+    )
+
+    assert remaining == pytest.approx(1.0), (
+        f"the synthetic bound must be fixed; got {remaining!r}"
+    )
+    assert bounded, "supervised drain expiry must preserve the result"
+
+
+def test_the_handshake_cap_is_not_a_run_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A configured timeout longer than the cap is a startup failure."""
+    monkeypatch.setattr("cuprum._supervisor_handshake._START_TIMEOUT_S", 0.01)
+    with pytest.raises(RuntimeError, match="did not report"):
+        asyncio.run(
+            _read_first_message(
+                typ.cast("_AsyncFrameReader", _SilentReader()),
+                ("/bin/true",),
+                startup_timeout=20.0,
+                configured_timeout=20.0,
+            )
+        )
 
 
 def test_wait_for_exit_publishes_before_cleanup_settles(
@@ -754,8 +800,6 @@ def test_relocation_failure_releases_acquired_descriptors(
         env=None,
         cwd=None,
         grace=0.1,
-        timeout=None,
-        startup_timeout=None,
     )
 
     with pytest.raises(OSError, match="too many open files"):

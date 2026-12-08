@@ -328,6 +328,12 @@ jobs:
           PY
           )
 
+          echo "=== Verifying the supervised coverage contract (pure wheel) ==="
+          (
+            cd "$(mktemp -d)"
+            python "${GITHUB_WORKSPACE}/scripts/verify_supervised_coverage_contract.py"
+          )
+
           ARCH=$(uname -m)
           # One stable-ABI wheel per platform; a per-interpreter tag here means
           # the `abi3-py312` pyo3 feature was lost.
@@ -398,6 +404,12 @@ jobs:
               )
           PY
           )
+
+          echo "=== Verifying the supervised coverage contract (native wheel) ==="
+          (
+            cd "$(mktemp -d)"
+            python "${GITHUB_WORKSPACE}/scripts/verify_supervised_coverage_contract.py"
+          )
       - name: Verify the native wheel on the newest interpreter
         shell: bash
         env:
@@ -445,3 +457,9 @@ jobs:
               for event in events
           ), f"the hop did not reach the Rust pump: {events}"
           PY
+
+          echo "=== Verifying the supervised coverage contract on 3.14 ==="
+          (
+            cd "$(mktemp -d)"
+            python "${GITHUB_WORKSPACE}/scripts/verify_supervised_coverage_contract.py"
+          )

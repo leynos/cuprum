@@ -327,6 +327,13 @@ differs; injected-double tests assert the double was actually called.
   the version check. The request is now capped at 8 MiB on both sides, and the
   version must be an integer. JSON parser `ValueError` (including the integer
   conversion limit) is translated to a protocol error.
+- The second ExecPlan assessment tightened five seams: PID-namespace
+  identity is now proved from `/proc/self/status`'s `NSpid` chain rather than
+  numeric equality; teardown awaits cleanup settlement after a missing status;
+  the run's remaining deadline is measured from its pre-spawn start at both the
+  handshake and exit wait; the supervised post-exit drain is classified as a
+  synthetic bound that preserves the result; and setup failure records now emit
+  `cuprum.supervisor_unavailable`.
 - The issue assessment found that procfs could be mounted from a different
   PID namespace, that the supervisor published only a post-cleanup final
   record, and that a late-adopted child could miss its own graceful signal.
@@ -440,6 +447,17 @@ differs; injected-double tests assert the double was actually called.
 - 2026-12-08: Move the host-side pipe helpers to
   `cuprum/_supervisor_pipes.py`; the added `communicate()` and release paths
   would otherwise push the wrapper past the 400-line module cap.
+- 2026-12-08: Compare PID namespaces through the `NSpid` chain, because a
+  numeric PID can coincide across nested namespaces; refuse any mount that
+  reports more than one level.
+- 2026-12-08: Measure the exit wait from the run's pre-spawn start and carry an
+  absolute deadline into the handshake, so startup and execution share one
+  budget; the fixed ten-second handshake cap remains a startup failure rather
+  than a run timeout.
+- 2026-12-08: Classify a supervised post-exit drain as a synthetic bound: its
+  expiry preserves the command's result instead of raising `TimeoutExpired`.
+- 2026-12-08: Emit `cuprum.supervisor_unavailable` for subreaper, procfs, and
+  descriptor setup failures as well as the pre-spawn refusals.
 - 2026-12-08: Publish an `exited` record before cleanup. The host awaits it
   under the execution deadline and settles cleanup afterwards, so a cleanup
   grace cannot displace a command that already finished.
