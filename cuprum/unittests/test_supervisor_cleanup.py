@@ -148,6 +148,13 @@ def test_cleanup_signals_only_live_direct_children() -> None:
     assert tree.kills[-1] == (_WORKER_PID, signal.SIGKILL), (
         f"the escalation must end with SIGKILL; got {tree.kills!r}"
     )
+    assert tree.kills.count((_WORKER_PID, signal.SIGTERM)) == 1, (
+        "a surviving child must receive SIGTERM once, not on every poll; got "
+        f"{tree.kills!r}"
+    )
+    assert tree.kills.count((_WORKER_PID, signal.SIGKILL)) == 1, (
+        f"the escalation must signal the child once; got {tree.kills!r}"
+    )
     assert {pid for pid, _ in tree.kills} == {_WORKER_PID}, (
         "a process that was never a scanned child must never be signalled; "
         f"got {tree.kills!r}"

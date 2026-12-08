@@ -209,3 +209,41 @@ def test_an_unknown_record_type_is_refused() -> None:
     """A record this protocol does not define is an error, not a default."""
     with pytest.raises(_ProtocolError, match="unknown control record"):
         decode_record({"type": "surprise"})
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [b"\xff", b"{"],
+    ids=["invalid-ascii", "invalid-json"],
+)
+def test_an_undecodable_frame_is_a_protocol_error(payload: bytes) -> None:
+    """Invalid ASCII or JSON is a protocol error, not an arbitrary exception."""
+    decoder = _FrameDecoder()
+
+    with pytest.raises(_ProtocolError):
+        decoder.feed(struct.pack("!I", len(payload)) + payload)
+
+
+@pytest.mark.parametrize(
+    "usage",
+    [
+        {"max_rss_bytes": "not-a-number"},
+        {"max_rss_bytes": float("inf")},
+        {"user_cpu_seconds": None},
+    ],
+    ids=["string", "infinity", "none"],
+)
+def test_non_numeric_usage_is_a_protocol_error(usage: dict[str, object]) -> None:
+    """A final record with non-numeric usage fails as a protocol error."""
+    with pytest.raises(_ProtocolError):
+        decode_record({
+            "type": "final",
+            "status": 0,
+            "exit_code": 0,
+            "usage": usage,
+            "survivors": [],
+            "signals_failed": [],
+            "reap_failures": [],
+            "budget_expired": False,
+            "elapsed_s": 0.0,
+        })

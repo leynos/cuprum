@@ -173,6 +173,11 @@ class _CleanupState:
     reap_failures: list[int] = dc.field(default_factory=list)
     survivors: tuple[int, ...] = ()
     budget_expired: bool = False
+    # A child that handles SIGTERM slowly would otherwise receive it on every
+    # poll of the grace window. Each (pid, signal) pair is delivered once; a
+    # child adopted in a later round still receives its first SIGTERM because
+    # its pid is new to the set.
+    signalled: set[tuple[int, int]] = dc.field(default_factory=set)
 
 
 def _cleanup(
@@ -213,8 +218,12 @@ def _cleanup(
             state.survivors = children
             state.budget_expired = True
             break
+        live = set(children)
+        state.signalled = {pair for pair in state.signalled if pair[0] in live}
         number = signal.SIGKILL if now >= graceful_until else signal.SIGTERM
-        state.signals_failed.extend(_signal(children, number, kill=hooks.kill))
+        pending = [pid for pid in children if (pid, number) not in state.signalled]
+        state.signals_failed.extend(_signal(pending, number, kill=hooks.kill))
+        state.signalled.update((pid, number) for pid in pending)
         hooks.sleep(min(_POLL_INTERVAL_S, max(0.0, forced_until - now)))
     return _Cleanup(
         survivors=state.survivors,

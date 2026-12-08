@@ -96,10 +96,15 @@ def test_the_supervised_policy_spawns_no_new_session() -> None:
     terminal without contributing to descendant cleanup: the supervisor adopts
     a descendant that leaves the session anyway. Only the supervisor itself is
     the direct child the library reaps, so the policy implies no spawn keyword
-    of its own.
+    of its own. Off Linux the same request must be refused instead, because
+    the guarantee cannot be delivered there.
     """
     if not sys.platform.startswith("linux"):
-        pytest.skip("the supervised policy is available only on Linux")
+        with pytest.raises(ValueError, match="requires Linux"):
+            _subprocess_context._ownership_spawn_kwargs(
+                ProcessGroupPolicy.SUPERVISE_DESCENDANTS
+            )
+        return
     assert not _subprocess_context._ownership_spawn_kwargs(
         ProcessGroupPolicy.SUPERVISE_DESCENDANTS
     ), "SUPERVISE_DESCENDANTS must not alter how the supervisor is spawned"

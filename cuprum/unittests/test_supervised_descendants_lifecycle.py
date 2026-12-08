@@ -241,17 +241,27 @@ def test_concurrent_runs_clean_up_their_own_trees(tmp_path: Path) -> None:
         second = await start_tree(second_file)
         assert_running(first.worker_pid, context="first run's worker")
         assert_running(second.worker_pid, context="second run's worker")
-        first.task.cancel()
-        second.task.cancel()
-        outcomes = await asyncio.gather(
-            first.task,
-            second.task,
-            return_exceptions=True,
-        )
-        assert all(
-            isinstance(outcome, asyncio.CancelledError) for outcome in outcomes
-        ), f"both cancellations must propagate; got {outcomes!r}"
-        await wait_dead(first.worker_pid, context="first run's worker cleanup")
-        await wait_dead(second.worker_pid, context="second run's worker cleanup")
+        try:
+            first.task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await first.task
+            assert not second.task.done(), (
+                "cancelling the first run must not stop the second"
+            )
+            assert_running(second.worker_pid, context="second run's worker")
+            second.task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await second.task
+            await wait_dead(first.worker_pid, context="first run's worker cleanup")
+            await wait_dead(second.worker_pid, context="second run's worker cleanup")
+        finally:
+            for task in (first.task, second.task):
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(
+                first.task,
+                second.task,
+                return_exceptions=True,
+            )
 
     asyncio.run(run_case())

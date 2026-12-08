@@ -33,6 +33,7 @@ from cuprum._supervisor_protocol import (
     _ProtocolError,
     _Started,
     decode_record,
+    encode_frame,
 )
 from cuprum._wait4_spawn import DirectProcessConfig, spawn_direct_process
 
@@ -46,6 +47,7 @@ if typ.TYPE_CHECKING:
 # modules. Ten seconds admits a loaded host without hanging a broken one.
 _START_TIMEOUT_S = 10.0
 _RECLAIM_TIMEOUT_S = 2.0
+_REQUEST_SEND_TIMEOUT_S = 0.5
 _NON_BLOCKING = False
 
 
@@ -114,16 +116,39 @@ def _supervisor_argv(descriptor_fd: int, control_fd: int) -> tuple[str, ...]:
     )
 
 
+def _request_termination(control: socket.socket) -> None:
+    """Ask a supervisor to clean up, ignoring a channel that is already gone.
+
+    The frame is buffered if the supervisor is still starting, so it is read
+    once the supervisor reaches its wait loop and cleans up the command it may
+    already have created.
+    """
+    with contextlib.suppress(OSError):
+        control.settimeout(_REQUEST_SEND_TIMEOUT_S)
+        try:
+            control.sendall(encode_frame({"type": "terminate", "force": True}))
+        finally:
+            control.setblocking(_NON_BLOCKING)
+
+
 async def _reclaim_supervisor(
     delegate: asyncio.subprocess.Process,
+    control: socket.socket | None = None,
 ) -> int | None:
     """Stop and reap a supervisor whose startup did not produce a command.
+
+    A forced terminate request is sent before the wait, so a supervisor that
+    already created the command cleans it up instead of being killed with the
+    command still running. ``SIGKILL`` remains the last resort for a supervisor
+    that does not settle.
 
     Returns
     -------
     int | None
         The supervisor's status, or ``None`` when it could not be reaped.
     """
+    if control is not None:
+        _request_termination(control)
     try:
         return await asyncio.wait_for(delegate.wait(), _RECLAIM_TIMEOUT_S)
     except TimeoutError:
@@ -183,7 +208,7 @@ async def _read_first_message(
             "report a started command"
         )
         raise RuntimeError(msg) from error
-    except OSError as error:
+    except (_ProtocolError, OSError) as error:
         msg = (
             "ProcessGroupPolicy.SUPERVISE_DESCENDANTS supervisor control "
             f"channel failed: {error}"
@@ -286,10 +311,14 @@ async def spawn_supervised_process(
         "cuprum-supervise",
         flags=os.MFD_CLOEXEC,
     )
-    parent_sock, child_sock = socket.socketpair(
-        socket.AF_UNIX,
-        socket.SOCK_STREAM,
-    )
+    try:
+        parent_sock, child_sock = socket.socketpair(
+            socket.AF_UNIX,
+            socket.SOCK_STREAM,
+        )
+    except BaseException:
+        os.close(descriptor_fd)
+        raise
     delegate: asyncio.subprocess.Process | None = None
     try:
         _write_all(descriptor_fd, _spawn_request_payload(config))
@@ -308,7 +337,8 @@ async def spawn_supervised_process(
         )
     except BaseException:
         if delegate is not None:
-            await _reclaim_supervisor(delegate)
+            await _reclaim_supervisor(delegate, parent_sock)
+        parent_sock.close()
         raise
     finally:
         child_sock.close()
@@ -322,8 +352,10 @@ async def spawn_supervised_process(
         return _SupervisedProcess(delegate, parent_sock, reader, started.pid)
     finally:
         if not completed:
-            await _shielded_cleanup(_reclaim_supervisor(delegate))
-            parent_sock.close()
+            try:
+                await _shielded_cleanup(_reclaim_supervisor(delegate, parent_sock))
+            finally:
+                parent_sock.close()
 
 
 __all__ = ["_SupervisedSpawnConfig", "spawn_supervised_process"]
