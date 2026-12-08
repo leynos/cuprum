@@ -83,9 +83,10 @@ from cuprum._subprocess_stream_post_exit import (
     _collection_deadline as _collection_deadline,
 )
 from cuprum._subprocess_stream_post_exit import (
+    _CollectionContext,
+    _CollectionExpiry,
     _post_exit_drain_bound,
     _reconcile_collection_timeout,
-    _record_completion_times,
 )
 from cuprum._subprocess_stream_post_exit import (
     _settle_owned_group_before_draining as _settle_owned_group_before_draining,
@@ -95,7 +96,6 @@ from cuprum._subprocess_wait import (
     _drain_context,
     _reconcile_run_tasks,
 )
-from cuprum._subprocess_wait_types import _CollectionContext, _CollectionExpiry
 
 if typ.TYPE_CHECKING:
     from cuprum._capture_types import CaptureSink
@@ -212,7 +212,6 @@ async def _collect_stream_output(
         unchanged after a discard reconciliation.
     """  # ruff: ignore[docstring-extraneous-exception] - TimeoutError propagates from _reconcile_collection_timeout.
     ctx = _CollectionContext(process, execution, tasks, pid)
-    completions = _record_completion_times(tasks, execution)
     deadline: asyncio.Timeout | None = None
     bounded_drain = False
     try:
@@ -223,7 +222,6 @@ async def _collect_stream_output(
             process,
             execution,
             tasks,
-            completions,
         )
         deadline = asyncio.timeout(remaining)
         async with deadline:
