@@ -289,6 +289,14 @@ differs; injected-double tests assert the double was actually called.
 - The process wrapper mapped every signal except `SIGKILL` onto graceful
   termination, so a caller asking for another signal got cleanup instead. The
   wrapper now refuses signals the control protocol cannot carry.
+- The one-signal-per-child history was keyed only by pid, so a child reaped and
+  a newly adopted descendant that reused the pid could inherit the old entry
+  and be skipped. Entries are now retired as soon as `wait4` reaps the child.
+- `_reclaim_supervisor` returned `None` silently when a supervisor survived
+  `SIGKILL`; it now logs `cuprum.supervised_reclaim_failed` with the pid.
+- The spawn request's `grace` accepted booleans and non-finite values, and a
+  huge JSON integer raised `OverflowError` past the protocol boundary. It now
+  uses the strict seconds validator and still clamps a negative value to zero.
 
 ## Decision log
 
@@ -367,6 +375,12 @@ differs; injected-double tests assert the double was actually called.
   inherited asyncio method assumes the wrapper owns a transport, but the
   delegate does; the override reads the streams and settles through `wait()`,
   so captured handles cannot raise `AttributeError`.
+- 2026-12-08: Retire a child's signal history when `wait4` reaps it. A live
+  pid is not proof that it is the same child that was signalled; only an
+  unreaped child's identifier is guaranteed not to have been recycled.
+- 2026-12-08: Treat `OverflowError` from `float()` as `_ProtocolError` in the
+  seconds validator, and validate the spawn request's `grace` through the same
+  finite-number rule while keeping its historical zero clamp for negatives.
 
 ## Outcomes & retrospective
 
@@ -375,7 +389,7 @@ Implementation and documentation are complete. The deterministic gates
 interrogate, both Pylint passes, DF12 Pylint, Ambrleaks, Skylos and nose
 duplication, and `typecheck`) pass for the published candidate, the targeted
 policy/spawn/supervisor/lifecycle/teardown/review-contract suites pass, and the
-CodeScene delta reports no issues. Five CodeRabbit review rounds were
+CodeScene delta reports no issues. Six CodeRabbit review rounds were
 reconciled: the lifecycle, protocol, descriptor, and documentation defects they
 found are repaired with regression tests. Two findings in the third round were
 already fixed by the Linux-safe import changes (the guarded `fcntl` import and
@@ -388,5 +402,8 @@ round replaced the stat scan with the kernel's per-task children list,
 implemented `communicate()` for the wrapper, added the asyncio output fallback
 after a failed startup, removed the timeout test's post-readiness liveness
 race, guarded the Windows-incompatible test modules, and qualified the
-ordinary-exit guarantee. Hosted CI, the ExecPlan and original-issue
-assessments, the formal review loop, and the merge remain.
+ordinary-exit guarantee. The sixth round retired a reaped child's signal
+history, reported an unreapable supervisor, validated the spawn request's grace
+strictly, converted `OverflowError` to a protocol error, and asserted the
+teardown's full escalation path in its test. Hosted CI, the ExecPlan and
+original-issue assessments, the formal review loop, and the merge remain.

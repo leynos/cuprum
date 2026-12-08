@@ -29,6 +29,7 @@ from cuprum._supervisor_validation import (
     _optional_bool,
     _optional_int,
     _optional_seconds,
+    _seconds_field,
     _string,
     _typed_list,
 )
@@ -245,13 +246,10 @@ def _request_grace(message: cabc.Mapping[str, object]) -> float:
     Raises
     ------
     _ProtocolError
-        If the field is present but not a number.
-    """
+        If the field is present but not a finite number.
+    """  # ruff: ignore[docstring-extraneous-exception] - _ProtocolError propagates from _seconds_field.
     grace = message.get("grace", _DEFAULT_GRACE_S)
-    if not isinstance(grace, int | float):
-        msg = "spawn request field 'grace' must be a number"
-        raise _ProtocolError(msg)
-    return max(0.0, float(grace))
+    return max(0.0, _seconds_field(grace, "'grace'", non_negative=False))
 
 
 def decode_spawn_request(payload: bytes) -> _SpawnRequest:

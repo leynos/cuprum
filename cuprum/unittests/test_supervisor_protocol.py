@@ -12,6 +12,7 @@ spawn uses, so the memfd contents and the supervisor's parser cannot drift.
 
 from __future__ import annotations
 
+import json
 import struct
 
 import pytest
@@ -141,6 +142,34 @@ def test_a_spawn_request_without_argv_is_refused() -> None:
     """An empty argv cannot name a command."""
     with pytest.raises(_ProtocolError, match="non-empty argv"):
         decode_spawn_request(b'{"version": 1, "argv": []}')
+
+
+@pytest.mark.parametrize(
+    "grace",
+    [True, float("nan"), float("inf"), 10**400],
+    ids=["boolean", "nan", "infinity", "overflowing-integer"],
+)
+def test_a_spawn_request_with_an_invalid_grace_is_refused(
+    grace: object,
+) -> None:
+    """A non-finite or boolean grace is a protocol error, not a window."""
+    payload = json.dumps(
+        {"version": 1, "argv": ["/bin/true"], "grace": grace},
+    ).encode("ascii")
+
+    with pytest.raises(_ProtocolError):
+        decode_spawn_request(payload)
+
+
+def test_a_negative_grace_is_clamped_to_zero() -> None:
+    """A negative host value keeps the historical zero-window behaviour."""
+    payload = json.dumps(
+        {"version": 1, "argv": ["/bin/true"], "grace": -2.0},
+    ).encode("ascii")
+
+    assert decode_spawn_request(payload).grace == pytest.approx(0.0), (
+        "a negative grace must clamp to zero"
+    )
 
 
 def test_the_records_decode_to_their_types() -> None:

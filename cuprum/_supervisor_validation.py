@@ -103,8 +103,36 @@ def _optional_bool(message: cabc.Mapping[str, object], key: str) -> bool:
     return _typed_field(message, key, bool, "a boolean") is True
 
 
-def _seconds_field(value: object, label: str) -> float:
-    """Return one finite non-negative number of seconds.
+def _number(value: object, label: str) -> float:
+    """Convert one non-boolean JSON number to a float.
+
+    Returns
+    -------
+    float
+        The converted number.
+
+    Raises
+    ------
+    _ProtocolError
+        If the value is not a number, is a boolean, or overflows.
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        msg = f"control field {label} must be a number"
+        raise _ProtocolError(msg)
+    try:
+        return float(value)
+    except OverflowError as error:
+        msg = f"control field {label} must be finite and non-negative"
+        raise _ProtocolError(msg) from error
+
+
+def _seconds_field(
+    value: object,
+    label: str,
+    *,
+    non_negative: bool = True,
+) -> float:
+    """Return one finite number of seconds.
 
     Returns
     -------
@@ -114,13 +142,14 @@ def _seconds_field(value: object, label: str) -> float:
     Raises
     ------
     _ProtocolError
-        If the value is not numeric, finite, and non-negative.
+        If the value is not numeric or finite, or is negative when
+        *non_negative* is set.
     """
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        msg = f"control field {label} must be a number"
+    seconds = _number(value, label)
+    if not math.isfinite(seconds):
+        msg = f"control field {label} must be finite and non-negative"
         raise _ProtocolError(msg)
-    seconds = float(value)
-    if not math.isfinite(seconds) or seconds < 0:
+    if non_negative and seconds < 0:
         msg = f"control field {label} must be finite and non-negative"
         raise _ProtocolError(msg)
     return seconds

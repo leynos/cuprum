@@ -19,6 +19,7 @@ import asyncio
 import contextlib
 import dataclasses as dc
 import json
+import logging
 import os
 import socket
 import sys
@@ -45,6 +46,8 @@ if typ.TYPE_CHECKING:
 
 # The supervisor is a fresh interpreter that imports two small stdlib-only
 # modules. Ten seconds admits a loaded host without hanging a broken one.
+_LOGGER = logging.getLogger(__name__)
+
 _START_TIMEOUT_S = 10.0
 _RECLAIM_TIMEOUT_S = 2.0
 # Give a supervisor that already created the command time to read the forced
@@ -149,6 +152,12 @@ async def _reclaim_supervisor(
         try:
             return await asyncio.wait_for(delegate.wait(), _RECLAIM_TIMEOUT_S)
         except TimeoutError:
+            _LOGGER.warning(
+                "cuprum.supervised_reclaim_failed pid=%s; the supervisor did "
+                "not exit after SIGKILL, so a command it created may still be "
+                "running",
+                delegate.pid,
+            )
             return None
 
 

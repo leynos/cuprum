@@ -381,6 +381,7 @@ class _StuckProcess:
         """Record the signals the teardown attempted."""
         self.terminated = False
         self.killed = False
+        self.hard_killed = False
 
     def terminate(self) -> None:
         """Record the graceful request."""
@@ -389,6 +390,10 @@ class _StuckProcess:
     def kill(self) -> None:
         """Record the forced request."""
         self.killed = True
+
+    def hard_kill(self) -> None:
+        """Record the last-resort kill of the supervisor itself."""
+        self.hard_killed = True
 
     async def wait(self) -> int:
         """Never complete, so the bounded waits must expire."""
@@ -401,11 +406,14 @@ def test_an_allowance_expiry_is_reported(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """A supervisor that outlives its allowance is force-killed and reported."""
+    process = _StuckProcess()
 
     async def run_case() -> bool:
         """Run the teardown against a process that never settles."""
-        process = typ.cast("asyncio.subprocess.Process", _StuckProcess())
-        return await terminate_supervised_process(process, 0.0)
+        return await terminate_supervised_process(
+            typ.cast("asyncio.subprocess.Process", process),
+            0.0,
+        )
 
     monkeypatch.setattr(_supervisor_process, "_SUPERVISED_CLEANUP_ALLOWANCE_S", 0.01)
     monkeypatch.setattr(_supervisor_process, "_FORCED_EXIT_WAIT_S", 0.01)
@@ -413,6 +421,9 @@ def test_an_allowance_expiry_is_reported(
         settled = asyncio.run(run_case())
 
     assert not settled, "a process that never settles cannot report success"
+    assert process.terminated, "the teardown must request the graceful phase"
+    assert process.killed, "the expired allowance must request the forced phase"
+    assert process.hard_killed, "the final expiry must kill the supervisor itself"
     assert "cuprum.supervised_cleanup_allowance_expired" in caplog.text, (
         f"the expired allowance must be reported; got {caplog.messages!r}"
     )
