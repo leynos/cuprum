@@ -1051,9 +1051,9 @@ members = [
     "cuprum/context/env_overlay.py",
     "cuprum/context/executable_overlay.py",
     "cuprum/sh/execution.py",
-    "cuprum/_supervisor_protocol.py",
+    "cuprum/_supervisor_validation.py",
 ]
-reason = "`if <field> is None: return None` occurs at thirteen optional-value boundaries across eleven modules: an interval, stream, sink, subprocess executable, writer task, timeout, environment overlay, executable overlay, stdin payload, bounded-delivery options, drain-grace override, an inherited spawn environment, and an omitted resource-usage record. These guards share a None-tolerance idiom, but the validators enforce different contracts and should remain independently understandable. The writer-task guard moved from `_subprocess_rendezvous.py` to `_subprocess_task_outcomes.py` with the task it inspects, so the entry follows it; the supervisor protocol's two guards decode a spawn request and a final record, which are separate wire shapes."
+reason = "`if <field> is None: return None` occurs at thirteen optional-value boundaries across eleven modules: an interval, stream, sink, subprocess executable, writer task, timeout, environment overlay, executable overlay, stdin payload, bounded-delivery options, drain-grace override, an inherited spawn environment, and an omitted resource-usage record. These guards share a None-tolerance idiom, but the validators enforce different contracts and should remain independently understandable. The writer-task guard moved from `_subprocess_rendezvous.py` to `_subprocess_task_outcomes.py` with the task it inspects, so the entry follows it; the supervisor validation module's two guards decode an inherited spawn environment and an omitted resource-usage record, which are separate wire shapes."
 
 [[tool.duplication_gate.allow]]
 members = [
