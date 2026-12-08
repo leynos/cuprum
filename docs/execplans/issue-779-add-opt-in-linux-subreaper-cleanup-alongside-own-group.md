@@ -344,6 +344,14 @@ differs; injected-double tests assert the double was actually called.
   Startup now refuses a mismatched `/proc/self` namespace, the command's exit
   is published before cleanup and awaited under the run deadline, and a child
   first seen after the shared grace receives one `SIGTERM` before escalation.
+- The third assessment round found cancellation windows around cleanup
+  settlement: the non-stream path awaited it unshielded, and the stream path
+  shielded it outside the reconciliation scope. Both now settle under one
+  cancellation-safe sequence. The synthetic drain bound is now used only for
+  incomplete cleanup, the normal collection deadline is measured from command
+  exit, the startup deduction applies only to the supervised policy, the
+  supervisor spawn phase is bounded by the remaining budget, and host-side
+  memfd/socketpair failures emit `cuprum.supervisor_unavailable`.
 - The first ExecPlan assessment found that supervisor startup was outside the
   run's deadline, that an incomplete-cleanup drain could hang without a run
   timeout, that discovery failure was not cleared after a successful rescan,
@@ -451,6 +459,17 @@ differs; injected-double tests assert the double was actually called.
 - 2026-12-08: Move the host-side pipe helpers to
   `cuprum/_supervisor_pipes.py`; the added `communicate()` and release paths
   would otherwise push the wrapper past the 400-line module cap.
+- 2026-12-08: Shield cleanup settlement in both the non-stream and stream
+  paths, and keep settlement plus task reconciliation in one cancellation-safe
+  scope so a cancellation cannot skip the writer, consumer, capture, or
+  transport release.
+- 2026-12-08: Apply the synthetic drain bound only when cleanup is incomplete;
+  a complete cleanup keeps the normal collection deadline measured from the
+  command's exit record. Non-supervised policies keep their previous full exit
+  wait, and only supervised exit waits deduct startup time.
+- 2026-12-08: Bound the interruptible supervisor spawn phase by the remaining
+  run budget, leaving the synchronous OS spawn as the documented limit, and log
+  host-side memfd/socketpair failures as `cuprum.supervisor_unavailable`.
 - 2026-12-08: Treat an empty child scan as settlement only when `wait4` also
   reports no children; an omitted child keeps the cleanup retrying to its
   deadline and reports incomplete cleanup rather than success.

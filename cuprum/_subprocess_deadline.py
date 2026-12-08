@@ -183,7 +183,49 @@ async def _budget_for_exit_wait(
         )
     return remaining
 
+async def _expire_exit_wait(
+    process: asyncio.subprocess.Process,
+    execution: _SubprocessExecution,
+    *,
+    configured_timeout: float,
+    mode: _ExitExpiryMode,
+) -> typ.NoReturn:
+    """Terminate a child the run has no budget left to wait for, then expire.
 
+    Both exhausted routes do the same two things in the same order — reap the
+    child so the caller's drain can reach end-of-file, then report and raise —
+    and the only difference between them is the mode the diagnostic carries.
+    Sharing the frame is what keeps the two from drifting apart, which matters
+    because a route that reported but did not reap would strand the very child
+    the drain is waiting on.
+
+    ``configured_timeout`` is the value the caller configured, never the
+    remainder, so an operator can match the diagnostic to the argument.
+
+    The termination is shielded for the same reason the cancellation branch is:
+    a caller cancelling here would otherwise skip the reap.
+
+    Raises
+    ------
+    TimeoutError
+        Always. The raise is the point of the helper, and ``NoReturn`` states
+        that so a caller cannot fall through to a wait it has no budget for.
+    """
+    await _terminate_all_shielded(
+        (process,),
+        _TeardownPolicy(
+            execution.ctx.cancel_grace,
+            owns_group=execution.owns_process_group,
+        ),
+        observations=(execution.observation,),
+    )
+    _report_timeout_expiry(
+        execution.observation,
+        pid=process.pid,
+        configured_timeout=configured_timeout,
+        mode=mode,
+    )
+    raise TimeoutError
 async def _wait_for_exit_code_within_timeout(
     process: asyncio.subprocess.Process,
     execution: _SubprocessExecution,
@@ -245,51 +287,6 @@ async def _wait_for_exit_code_within_timeout(
             mode="elapsed_deadline",
         )
         raise
-
-
-async def _expire_exit_wait(
-    process: asyncio.subprocess.Process,
-    execution: _SubprocessExecution,
-    *,
-    configured_timeout: float,
-    mode: _ExitExpiryMode,
-) -> typ.NoReturn:
-    """Terminate a child the run has no budget left to wait for, then expire.
-
-    Both exhausted routes do the same two things in the same order — reap the
-    child so the caller's drain can reach end-of-file, then report and raise —
-    and the only difference between them is the mode the diagnostic carries.
-    Sharing the frame is what keeps the two from drifting apart, which matters
-    because a route that reported but did not reap would strand the very child
-    the drain is waiting on.
-
-    ``configured_timeout`` is the value the caller configured, never the
-    remainder, so an operator can match the diagnostic to the argument.
-
-    The termination is shielded for the same reason the cancellation branch is:
-    a caller cancelling here would otherwise skip the reap.
-
-    Raises
-    ------
-    TimeoutError
-        Always. The raise is the point of the helper, and ``NoReturn`` states
-        that so a caller cannot fall through to a wait it has no budget for.
-    """
-    await _terminate_all_shielded(
-        (process,),
-        _TeardownPolicy(
-            execution.ctx.cancel_grace,
-            owns_group=execution.owns_process_group,
-        ),
-        observations=(execution.observation,),
-    )
-    _report_timeout_expiry(
-        execution.observation,
-        pid=process.pid,
-        configured_timeout=configured_timeout,
-        mode=mode,
-    )
-    raise TimeoutError
 
 
 def _deadline_for_collection(execution: _SubprocessExecution) -> float | None:
