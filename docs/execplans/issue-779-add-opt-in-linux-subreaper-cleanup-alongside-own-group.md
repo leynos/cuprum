@@ -400,7 +400,15 @@ differs; injected-double tests assert the double was actually called.
   Incomplete cleanup uses the earlier of the run deadline and the synthetic
   bound, and the duplication gate's import-declaration family now names the
   post-exit module with a reasoned entry; a second reasoned entry records the
-  post-exit teardown prose overlap.
+  post-exit teardown prose overlap. The original-issue reply added a third
+  edge: a streaming stdin producer that finished after the deadline could be
+  treated as settled work. The writer now has its own completion stamp, a late
+  or pending producer raises, and a public `run()` case exercises a producer
+  that outlives the deadline while cleanup continues. The stdin writer's await
+  moved beside the stdin reclaim policy, and the line-work lifecycle cases are
+  one parameterized case so CodeScene no longer reports duplicated test bodies;
+  the startup and line-emission doubles gained the activity record they now
+  need.
 - The tenth round removed a quadratic membership rebuild in each cleanup round,
   retained refused signals from the discovery fallback, chained the channel or
   decoding cause when the command status is missing, and made `communicate()`
@@ -616,7 +624,7 @@ gaps are repaired with public-boundary and wrapper-level regressions, and the
 macOS lifecycle deselection keeps that leg's guard intact. The fifth round's
 timing-sensitive drain rules are covered by callback-activity regressions, the
 public lost-final-record case, and the extended installed-wheel fixture. The
-sixth round's two timing edges are repaired and pinned, and the duplication
-gate records the post-exit module in its reasoned import-declaration family. A
-seventh assessment request is pending. Hosted CI, the original-issue
-assessment, the formal review loop, and the merge remain.
+sixth round's timing edges, including the late stdin producer, are repaired and
+pinned, and the duplication gate records the post-exit module in its reasoned
+import-declaration family. An eighth assessment request is pending. Hosted CI,
+the original-issue assessment, the formal review loop, and the merge remain.
