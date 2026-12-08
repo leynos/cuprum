@@ -36,6 +36,7 @@ from cuprum import (
     TimeoutExpired,
     sh,
 )
+from cuprum.capture_policy import FileBackedCapture
 from cuprum.unittests._supervised_descendants_support import (
     _linux_only,
     assert_running,
@@ -224,18 +225,33 @@ def test_a_lost_final_record_keeps_on_time_work(
         kill_and_lose_final,
     )
 
-    def on_line(_event: LineEvent) -> None:
-        """Accept each delivered line without delay."""
+    started: list[float] = []
+    finished: list[float] = []
+    slept = False
+
+    async def on_line(_event: LineEvent) -> None:
+        """Take longer than the synthetic bound but finish within the deadline."""
+        nonlocal slept
+        started.append(time.monotonic())
+        if not slept:
+            slept = True
+            await asyncio.sleep(2.0)
+        finished.append(time.monotonic())
 
     async def run_case() -> CommandResult:
-        """Run a captured tree with on-time callbacks and a lost final."""
+        """Run a captured tree with in-time callbacks and a lost final."""
         return await tree_command(pid_file, "exit").run(
-            context=supervised_context(cancel_grace=0.2, timeout=5.0),
-            output=RunOutputOptions(capture=True, on_line=on_line),
+            context=supervised_context(cancel_grace=0.2, timeout=4.0),
+            output=RunOutputOptions(
+                capture=True,
+                on_line=typ.cast("LineHook", on_line),
+            ),
         )
 
     try:
         result = asyncio.run(run_case())
+        assert started, "the callback must have started"
+        assert finished, "the callback must finish rather than be cancelled"
         assert result.exit_code == 0, (
             f"on-time work must survive an unproven cleanup; got {result!r}"
         )
@@ -351,8 +367,11 @@ def test_an_unterminated_line_callback_cannot_finish_after_the_deadline(
     """A callback for an unterminated line is rechecked after the drain."""
     pid_file = tmp_path / "unterminated.pid"
 
-    async def hook(_event: LineEvent) -> None:
+    ran: list[LineEvent] = []
+
+    async def hook(event: LineEvent) -> None:
         """Finish inside the settle window but after the run deadline."""
+        ran.append(event)
         await asyncio.sleep(0.1)
 
     async def run_case() -> None:
@@ -365,11 +384,46 @@ def test_an_unterminated_line_callback_cannot_finish_after_the_deadline(
                     on_line=typ.cast("LineHook", hook),
                 ),
             )
+        assert ran, "the unterminated-line callback must have run"
         assert "partial" in _captured(excinfo.value), (
-            "the unterminated-line callback must have run before the timeout"
+            "the drained timeout output must carry the fragment"
         )
 
     asyncio.run(run_case())
+
+
+def test_a_late_callback_finalizes_a_spilled_capture(
+    tmp_path: Path,
+) -> None:
+    """A post-drain timeout removes an unkept spill file before it raises."""
+    pid_file = tmp_path / "spill.pid"
+    spill_dir = tmp_path / "spills"
+    spill_dir.mkdir()
+
+    async def hook(_event: LineEvent) -> None:
+        """Finish inside the settle window but after the run deadline."""
+        await asyncio.sleep(0.1)
+
+    async def run_case() -> None:
+        """Require TimeoutExpired and a finalized spill directory."""
+        with pytest.raises(TimeoutExpired):
+            await tree_command(pid_file, "unterminated").run(
+                context=supervised_context(cancel_grace=2.5, timeout=1.0),
+                output=RunOutputOptions(
+                    capture_stdout=FileBackedCapture(
+                        spill_threshold_bytes=4,
+                        directory=spill_dir,
+                    ),
+                    capture_stderr=False,
+                    on_line=typ.cast("LineHook", hook),
+                ),
+            )
+
+    asyncio.run(run_case())
+
+    assert not list(spill_dir.iterdir()), (
+        "the post-drain timeout must remove the unkept spill file"
+    )
 
 
 def test_a_late_stdin_producer_times_out_when_cleanup_outlasts_it(

@@ -426,6 +426,16 @@ differs; injected-double tests assert the double was actually called.
   decide lateness, and the timing tests assert that the callback or producer
   actually reached its window. The wheel jobs also run an allowlisted bash
   coverage command with inherited streams and ordinary-exit cleanup.
+- The ninth assessment round found that the synthetic drain bound could cancel
+  a callback that still had run budget, and that `_record_line_outcome` counted
+  that cancellation as completion. Cancellation is now recorded separately and
+  treated as incomplete work, and unproven cleanup with active callback or
+  producer work bounds the drain by the run's own deadline instead of the
+  synthetic second, preserving the result while active work keeps its budget.
+  The lost-final on-time case now uses a two-second callback under a
+  four-second deadline and asserts it finished; the spill regression exercises
+  a real file-backed capture; and the unterminated case asserts the callback
+  ran.
 - The tenth round removed a quadratic membership rebuild in each cleanup round,
   retained refused signals from the discovery fallback, chained the channel or
   decoding cause when the command status is missing, and made `communicate()`
@@ -648,6 +658,7 @@ unproven-deadline case are covered by a public unterminated-line regression and
 a unit case, and the fixture caller now exercises stale removal and
 missing/empty rejection. The eighth round's synthetic-expiry ordering,
 on-time-unproven result, and capture-finalization cases are repaired and
-pinned, and the wheel jobs run an allowlisted bash coverage command. A ninth
-assessment request is pending. Hosted CI, the original-issue assessment, the
-formal review loop, and the merge remain.
+pinned, and the wheel jobs run an allowlisted bash coverage command. The ninth
+round's cancellation and active-callback-budget cases are repaired and pinned.
+A tenth assessment request is pending. Hosted CI, the original-issue
+assessment, the formal review loop, and the merge remain.

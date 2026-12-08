@@ -194,6 +194,33 @@ async def _settle_supervised_cleanup(
         await _shielded_cleanup(settle())
 
 
+async def _await_stream_consumers(
+    execution: _SubprocessExecution,
+    tasks: _RunTaskOwnership,
+    pid: int | None,
+) -> _DrainPair:
+    """Stop the idle monitor, settle the writer, and gather the consumers.
+
+    Returns
+    -------
+    _DrainPair
+        The decoded stdout and stderr drains.
+    """
+    await _stop_idle_monitor(execution.idle)
+    await _await_stdin_writer(tasks)
+    # A cancelled consumer or short-stopped drain is a failure even though
+    # the task is settled; gather only once every consumer ended quietly.
+    failure = await _await_consumer_outcomes(tasks.consumers)
+    if failure is not None:
+        _raise_consumer_failure(failure)
+    # Gather the awaitables, not the tasks: an absent stream's ``None`` slot
+    # must settle to that stream's own empty capture in the right position.
+    return _decode_consumer_drains(
+        await asyncio.gather(*(_consumer_awaitable(task) for task in tasks.consumers)),
+        context=_drain_context(execution, tasks, pid, preserve=True),
+    )
+
+
 async def _collect_stream_output(
     process: asyncio.subprocess.Process,
     execution: _SubprocessExecution,
@@ -229,27 +256,10 @@ async def _collect_stream_output(
         )
         deadline = asyncio.timeout(remaining)
         async with deadline:
-            await _stop_idle_monitor(execution.idle)
-            await _await_stdin_writer(tasks)
-            # Classify each completion before gathering: a cancelled consumer
-            # or a short-stopped drain is a failure even though the task is
-            # settled, and the gather below would read it as an ordinary
-            # result. The gather is reached only once every consumer ended
-            # quietly.
-            failure = await _await_consumer_outcomes(tasks.consumers)
-            if failure is not None:
-                _raise_consumer_failure(failure)
-            # The awaitables, not the tasks: a stream cuprum holds no pipe for
-            # has ``None`` in its slot, and gathering that would raise instead
-            # of settling the slot to nothing. A settled ``None`` then decodes
-            # to that stream's own empty capture rather than standing as an
-            # absent result in a pair every caller reads the payload and record
-            # off — a redirected stdout must report in stdout's position.
-            stdout_drain, stderr_drain = _decode_consumer_drains(
-                await asyncio.gather(
-                    *(_consumer_awaitable(task) for task in tasks.consumers)
-                ),
-                context=_drain_context(execution, tasks, pid, preserve=True),
+            stdout_drain, stderr_drain = await _await_stream_consumers(
+                execution,
+                tasks,
+                pid,
             )
     except TimeoutError as exc:
         drained = await _reconcile_collection_timeout(

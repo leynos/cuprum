@@ -535,6 +535,14 @@ def test_supervised_settlement_survives_cancellation() -> None:
     assert completed, "cancellation must not skip the settlement it interrupted"
 
 
+def _empty_tasks() -> _RunTaskOwnership:
+    """Return task ownership with no consumers and no stdin writer."""
+    return typ.cast(
+        "_RunTaskOwnership",
+        types.SimpleNamespace(consumers=(None, None), stdin_task=None),
+    )
+
+
 def test_supervised_drain_is_classified_as_synthetic() -> None:
     """A supervised wrapper's fixed drain must not become a run timeout."""
 
@@ -549,6 +557,7 @@ def test_supervised_drain_is_classified_as_synthetic() -> None:
     remaining, bounded = _collection_deadline(
         typ.cast("asyncio.subprocess.Process", _Wrapper()),
         typ.cast("_SubprocessExecution", types.SimpleNamespace(timeout=None)),
+        _empty_tasks(),
     )
 
     assert remaining == pytest.approx(1.0), (
@@ -569,6 +578,7 @@ def test_a_settled_cleanup_keeps_the_run_deadline_running() -> None:
     remaining, bounded = _collection_deadline(
         typ.cast("asyncio.subprocess.Process", process),
         typ.cast("_SubprocessExecution", execution),
+        _empty_tasks(),
     )
 
     # The command exited after three seconds and cleanup took two more; only
@@ -666,24 +676,34 @@ def test_late_line_activity_after_the_drain_is_reported() -> None:
 
 
 @pytest.mark.parametrize(
-    "clock",
-    [105.0, 109.9, 115.0],
-    ids=["budget-left", "short-remainder", "expired"],
+    ("clock", "on_line", "stdin", "expected"),
+    [
+        (105.0, None, None, 1.0),
+        (105.0, object(), None, 5.0),
+        (105.0, None, object(), 5.0),
+        (115.0, object(), None, 0.0),
+    ],
+    ids=["capture-only", "callback-budget", "producer-budget", "callback-expired"],
 )
-def test_unproven_cleanup_always_preserves_the_result(clock: float) -> None:
-    """Unproven cleanup is bounded synthetically, whatever the run deadline."""
+def test_unproven_cleanup_preserves_results_with_the_right_bound(
+    clock: float,
+    on_line: object | None,
+    stdin: object | None,
+    expected: float,
+) -> None:
+    """Unproven cleanup preserves the result while active work keeps its budget."""
     process = types.SimpleNamespace(cleanup_incomplete=True)
     execution = types.SimpleNamespace(
         timeout=10.0,
         started_at=100.0,
         observation=types.SimpleNamespace(monotonic_clock=lambda: clock),
         supervises_descendants=True,
-        on_line=None,
+        on_line=on_line,
         line_activity=_LineActivity(),
     )
     tasks = typ.cast(
         "_RunTaskOwnership",
-        types.SimpleNamespace(consumers=(None, None), stdin_task=None),
+        types.SimpleNamespace(consumers=(None, None), stdin_task=stdin),
     )
 
     bound, bounded = _post_exit_drain_bound(
@@ -693,10 +713,29 @@ def test_unproven_cleanup_always_preserves_the_result(clock: float) -> None:
         _WriterCompletion(finished_at=0.0),
     )
 
-    assert bound == pytest.approx(1.0), (
-        f"unproven cleanup must use the synthetic bound; got {bound!r}"
+    assert bound == pytest.approx(expected), (
+        f"unproven cleanup must bound by the expected value; got {bound!r}"
     )
-    assert bounded, "the synthetic bound must preserve the command's result"
+    assert bounded, "unproven cleanup must preserve the command's result"
+
+
+def test_cancelled_line_activity_counts_as_late() -> None:
+    """A callback cancelled by the drain did not finish its work."""
+    activity = _LineActivity()
+    activity.begin()
+    activity.cancel()
+    execution = types.SimpleNamespace(
+        supervises_descendants=True,
+        timeout=10.0,
+        started_at=100.0,
+        on_line=object(),
+        line_activity=activity,
+    )
+
+    assert _late_io_after_drain(
+        typ.cast("_SubprocessExecution", execution),
+        _WriterCompletion(finished_at=0.0),
+    ), "a cancelled callback must not count as completed work"
 
 
 def test_late_io_finalizes_captures_before_raising(
@@ -842,6 +881,7 @@ def test_a_missing_final_record_bounds_the_drain(
     remaining, bounded = _collection_deadline(
         typ.cast("asyncio.subprocess.Process", process),
         typ.cast("_SubprocessExecution", types.SimpleNamespace(timeout=None)),
+        _empty_tasks(),
     )
 
     assert remaining == pytest.approx(1.0), (
