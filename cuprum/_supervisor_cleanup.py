@@ -62,8 +62,14 @@ def _reap(
     ledger: _Ledger,
     *,
     wait4: cabc.Callable[[int, int], tuple[int, int, object]] = _default_wait4,
+    signalled: set[tuple[int, int]] | None = None,
 ) -> bool:
     """Reap every exited child without blocking; report whether any remain.
+
+    *signalled* carries the one-signal-per-child history. A reaped child's
+    entries are retired at once, because its identifier can be reused by a
+    newly adopted descendant before the next scan; keeping the old entries
+    would suppress that child's signal.
 
     Returns
     -------
@@ -77,6 +83,8 @@ def _reap(
             return False
         if pid == 0:
             return True
+        if signalled is not None:
+            signalled.difference_update({pair for pair in signalled if pair[0] == pid})
         if pid == ledger.command_pid and ledger.status is None:
             ledger.status = status
             ledger.usage = _usage_from_wait4(usage)
@@ -255,7 +263,11 @@ def _cleanup(
     state = _CleanupState()
     while True:
         try:
-            has_children = _reap(ledger, wait4=hooks.wait4)
+            has_children = _reap(
+                ledger,
+                wait4=hooks.wait4,
+                signalled=state.signalled,
+            )
         except OSError:
             state.reap_failures.append(-1)
             has_children = True
