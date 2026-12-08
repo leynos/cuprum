@@ -23,7 +23,13 @@ import subprocess  # ruff: ignore[suspicious-subprocess-import] - argv is valida
 import sys
 import typing as typ
 
-from cuprum._supervisor_cleanup import _cleanup, _CleanupHooks, _final, _Ledger
+from cuprum._supervisor_cleanup import (
+    _cleanup,
+    _CleanupHooks,
+    _final,
+    _Ledger,
+    _scan_children,
+)
 from cuprum._supervisor_control import (
     _await_command,
     _Awaiting,
@@ -277,6 +283,47 @@ def _failure(stage: str, error: BaseException) -> dict[str, object]:
     }
 
 
+class _StartupError(Exception):
+    """A pre-spawn failure with the stage the host reports."""
+
+    def __init__(self, stage: str, error: BaseException) -> None:
+        """Record the stage and the error it wraps."""
+        super().__init__(stage)
+        self.stage = stage
+        self.error = error
+
+
+def _prepare_run(descriptor_fd: int) -> _SpawnRequest:
+    """Establish subreaping, read the request, and prove scanning works.
+
+    Returns
+    -------
+    _SpawnRequest
+        The request read from the memfd.
+
+    Raises
+    ------
+    _StartupError
+        If a precondition fails before the command is created.
+    """
+    try:
+        _set_subreaper()
+    except OSError as error:
+        raise _StartupError("subreaper", error) from error
+    try:
+        request = _read_spawn_request(descriptor_fd)
+    except (OSError, _ProtocolError) as error:
+        raise _StartupError("descriptor", error) from error
+    try:
+        # Prove the subtree can be discovered before a command exists. A
+        # kernel without the per-task children list would otherwise fail only
+        # during cleanup, after the command and its descendants had started.
+        _scan_children()
+    except (OSError, RuntimeError) as error:
+        raise _StartupError("proc", error) from error
+    return request
+
+
 def main(argv: cabc.Sequence[str] | None = None) -> int:
     """Run the supervisor process.
 
@@ -295,14 +342,9 @@ def main(argv: cabc.Sequence[str] | None = None) -> int:
         return 64
     control = socket.socket(fileno=above_standard(control_fd))
     try:
-        _set_subreaper()
-    except OSError as error:
-        _send(control, _failure("subreaper", error))
-        return 70
-    try:
-        request = _read_spawn_request(descriptor_fd)
-    except (OSError, _ProtocolError) as error:
-        _send(control, _failure("descriptor", error))
+        request = _prepare_run(descriptor_fd)
+    except _StartupError as failure:
+        _send(control, _failure(failure.stage, failure.error))
         return 70
     flags = {"terminate": False}
     wake_fd = _install_signal_handlers(flags)

@@ -54,6 +54,10 @@ _linux_only = pytest.mark.skipif(
     not sys.platform.startswith("linux"),
     reason="the supervised descriptor transport is Linux-only",
 )
+pytestmark = pytest.mark.skipif(
+    not hasattr(signal, "SIGKILL"),
+    reason="the supervisor control mechanics need POSIX signals",
+)
 
 
 class _Clock:
@@ -260,6 +264,64 @@ def test_a_missing_status_ends_the_teardown_without_success() -> None:
 
     assert not asyncio.run(run_case()), (
         "a missing status must not be treated as a settled teardown"
+    )
+
+
+class _SettledDelegate:
+    """A supervisor delegate that exits successfully with no pipes."""
+
+    pid = _COMMAND_PID
+
+    def __init__(self) -> None:
+        """Expose absent streams, as an uncaptured run has."""
+        self.stdin = None
+        self.stdout = None
+        self.stderr = None
+
+    async def wait(self) -> int:
+        """Return the supervisor's success status."""
+        return 0
+
+
+class _FinalReader:
+    """A control reader holding one successful final record."""
+
+    async def next_message(self) -> dict[str, object]:
+        """Return the command's final record."""
+        return {
+            "type": "final",
+            "status": 0,
+            "exit_code": 3,
+            "usage": None,
+            "survivors": [],
+            "signals_failed": [],
+            "reap_failures": [],
+            "budget_expired": False,
+            "elapsed_s": 0.0,
+        }
+
+
+def test_communicate_settles_the_status_without_a_transport() -> None:
+    """``communicate()`` must not rely on the delegate's asyncio transport."""
+    parent, child = socket.socketpair()
+    try:
+        process = _SupervisedProcess(
+            typ.cast("asyncio.subprocess.Process", _SettledDelegate()),
+            parent,
+            typ.cast("_AsyncFrameReader", _FinalReader()),
+            _COMMAND_PID,
+        )
+
+        stdout, stderr = asyncio.run(process.communicate())
+    finally:
+        parent.close()
+        child.close()
+
+    assert (stdout, stderr) == (b"", b""), (
+        f"absent streams must read as empty; got {(stdout, stderr)!r}"
+    )
+    assert process.returncode == 3, (
+        f"communicate() must settle the command's status; got {process.returncode!r}"
     )
 
 

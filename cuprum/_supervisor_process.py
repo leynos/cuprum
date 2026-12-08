@@ -49,6 +49,39 @@ _SUPERVISED_CLEANUP_ALLOWANCE_S = 2.0
 _FORCED_EXIT_WAIT_S = 1.0
 
 
+async def _read_stream(stream: asyncio.StreamReader | None) -> bytes:
+    """Return every byte from *stream*, or nothing when it is absent."""
+    if stream is None:
+        return b""
+    return await stream.read()
+
+
+def _close_stream_transports(
+    stdout: asyncio.StreamReader | None,
+    stderr: asyncio.StreamReader | None,
+) -> None:
+    """Close the asyncio transports behind two output streams."""
+    for stream in (stdout, stderr):
+        if stream is None:
+            continue
+        transport = _stream_transport(stream)
+        close_transport = getattr(transport, "close", None)
+        if callable(close_transport):
+            close_transport()
+
+
+def _release_failed_startup(delegate: asyncio.subprocess.Process) -> None:
+    """Close the pipes a failed startup's supervisor delegate still holds."""
+    stdin = delegate.stdin
+    if stdin is not None and not stdin.is_closing():
+        stdin.close()
+    close_outputs = getattr(delegate, "close_output_transports", None)
+    if callable(close_outputs):
+        close_outputs()
+        return
+    _close_stream_transports(delegate.stdout, delegate.stderr)
+
+
 class _SupervisedProcess(asyncio.subprocess.Process):
     """A command handle whose direct child is a supervising process.
 
@@ -97,22 +130,14 @@ class _SupervisedProcess(asyncio.subprocess.Process):
     def close_output_transports(self) -> None:
         """Release this run's parent-side output descriptors.
 
-        The direct ``wait4`` owner exposes its own close. The asyncio delegate
-        does not, and its streams own the parent-side transports, so each is
-        asked to close here; otherwise the fallback in the startup-abandon
-        release would see this method as callable and skip its own close.
+        The ``wait4`` owner closes its own; the asyncio delegate's streams own
+        the transports, which must be asked to close explicitly.
         """
         close = getattr(self._delegate, "close_output_transports", None)
         if callable(close):
             close()
             return
-        for stream in (self._delegate.stdout, self._delegate.stderr):
-            if stream is None:
-                continue
-            transport = _stream_transport(stream)
-            close_transport = getattr(transport, "close", None)
-            if callable(close_transport):
-                close_transport()
+        _close_stream_transports(self._delegate.stdout, self._delegate.stderr)
 
     @typ.override
     async def wait(self) -> int:
@@ -120,6 +145,42 @@ class _SupervisedProcess(asyncio.subprocess.Process):
         if self._wait_task is None:
             self._wait_task = asyncio.create_task(self._settle())
         return await asyncio.shield(self._wait_task)
+
+    @typ.override
+    async def communicate(
+        self,
+        input: bytes | bytearray | memoryview | None = None,
+    ) -> tuple[bytes, bytes]:
+        """Write *input*, read the captured streams, and settle the command.
+
+        The inherited method expects this object to own an asyncio transport,
+        but the delegate owns the pipes here; reading them directly keeps
+        :meth:`wait` as the one place that settles the command's status.
+
+        Returns
+        -------
+        tuple[bytes, bytes]
+            The captured stdout and stderr.
+
+        Raises
+        ------
+        ValueError
+            If *input* is given while stdin is not a pipe.
+        """
+        if input is not None:
+            stdin = self.stdin
+            if stdin is None:
+                msg = "stdin is not a pipe"
+                raise ValueError(msg)
+            stdin.write(input)
+            await stdin.drain()
+            stdin.close()
+        stdout, stderr = await asyncio.gather(
+            _read_stream(self.stdout),
+            _read_stream(self.stderr),
+        )
+        await self.wait()
+        return stdout, stderr
 
     async def _settle(self) -> int:
         """Read the final record, reap the supervisor, and publish the result.

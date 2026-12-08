@@ -77,10 +77,10 @@ Chosen. It confines the subreaper attribute to one short-lived process, keeps
 the host's direct child a process it can reap with the existing owner, and
 makes the identity argument exact: a pid cannot be recycled while its process
 is waitable, and the supervisor is the only reaper of its children. Killing a
-child makes its children the supervisor's children, so a rescan reaches a
-worker that started its own session one level after the parent that orphaned
-it. No process-group name is ever signalled, so the group-name reuse window
-ADR-021 records does not apply.
+child makes its children the supervisor's children, so the next child-list read
+reaches a worker that started its own session one level after the parent that
+orphaned it. No process-group name is ever signalled, so the group-name reuse
+window ADR-021 records does not apply.
 
 ## Decision outcome
 
@@ -117,8 +117,11 @@ command's own status and usage. A `terminate` request on the control channel, a
 termination signal, or control EOF starts cleanup; a command exit starts it
 too, so ordinary exit stops surviving descendants.
 
-Cleanup repeatedly scans `/proc` for processes whose parent is the supervisor,
-signals exactly those children, and reaps them. The first window is the run's
+Cleanup repeatedly reads the kernel's per-task `children` list
+(`/proc/<pid>/task/<tid>/children`), which names exactly this supervisor's
+children, signals those children, and reaps them. Reading only the child lists
+means a `hidepid` mount cannot hide or deny an owned child; a kernel without
+the list is refused before the command is created. The first window is the run's
 `cancel_grace`; after it, remaining children are compelled with `SIGKILL` and
 the wait is bounded by a fixed one-second settlement window. The final record
 names any survivors, refused signals, failed reaps, and whether the forced
@@ -187,7 +190,8 @@ executable is still `FileNotFoundError`.
   Python process. The shim avoids the package initializer, which keeps the
   overhead to interpreter startup plus two small stdlib-only modules, but the
   overhead is not zero.
-- **`/proc` scanning is Linux-specific.** That is the policy's scope.
+- **The per-task `children` list is Linux-specific.** That is the policy's
+  scope, and a kernel without the list is refused before the command starts.
 - **An unreapable child.** A child in an uninterruptible sleep cannot be
   reaped until it leaves that state. The bounded forced window reports it as a
   survivor instead of waiting without limit.

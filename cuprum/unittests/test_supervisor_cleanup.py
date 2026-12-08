@@ -20,7 +20,6 @@ import asyncio
 import dataclasses as dc
 import errno
 import logging
-import os
 import signal
 import types
 import typing as typ
@@ -45,6 +44,14 @@ from cuprum._supervisor_process import (
 )
 from cuprum._supervisor_protocol import _Failure, _Final, _Usage
 from cuprum._supervisor_spawn import _raise_failure
+
+# ``signal.SIGKILL`` is Unix-only, and the module's constants and fakes use it
+# at import or test time.
+if not hasattr(signal, "SIGKILL"):
+    pytest.skip(
+        "the supervisor's cleanup mechanics need POSIX signals",
+        allow_module_level=True,
+    )
 
 _COMMAND_STATUS = 7 << 8
 _TERMINATED_STATUS = signal.SIGKILL
@@ -213,68 +220,45 @@ def test_signal_separates_a_gone_child_from_a_refused_one() -> None:
     )
 
 
-def test_scan_reports_every_direct_child_and_skips_strangers(
+def test_scan_reports_the_union_of_the_per_task_child_lists(
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The scan's answer is exactly the set cleanup is allowed to signal.
-
-    A thread-group leader whose main thread called ``pthread_exit`` can report
-    state ``Z`` while other threads in the group still run, so the stat state
-    cannot exclude a child. A child that has fully exited is reaped before the
-    scan; a stranger is not a child at all.
-    """
-    monkeypatch.setattr(os, "getpid", lambda: 500)
-    _write_stat(tmp_path, 1001, state="R", ppid=500)
-    _write_stat(tmp_path, 1002, state="Z", ppid=500)
-    _write_stat(tmp_path, 1003, state="R", ppid=501)
+    """The scan reports the children each task created, without a stranger."""
+    _write_children(tmp_path, 500, (1001, 1002))
+    _write_children(tmp_path, 501, (1003,))
 
     children = _scan_children(str(tmp_path))
 
-    assert set(children) == {1001, 1002}, (
-        "every direct child must be reported, including a Z leader with live "
-        f"threads; a stranger is not a child; got {children!r}"
+    assert set(children) == {1001, 1002, 1003}, (
+        f"the scan must union every task's kernel-provided child list; got {children!r}"
     )
 
 
-def test_scan_skips_a_child_that_vanished_before_its_stat_read(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A missing stat means the child is gone, not that inspection failed."""
-    monkeypatch.setattr(os, "getpid", lambda: 500)
-    (tmp_path / "1001").mkdir()
+def test_scan_skips_a_task_without_a_children_file(tmp_path: Path) -> None:
+    """A task that has exited leaves no children file; other tasks still count."""
+    _write_children(tmp_path, 500, (1001,))
+    (tmp_path / "self" / "task" / "501").mkdir()
 
-    assert _scan_children(str(tmp_path)) == (), (
-        "a vanished entry must be skipped, not reported as a child"
+    assert _scan_children(str(tmp_path)) == (1001,), (
+        "a missing children file must be skipped, not treated as an empty tree"
     )
 
 
-def test_scan_propagates_a_failure_to_read_a_live_child(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """An unreadable stat is an inspection failure, not an absent child."""
-    monkeypatch.setattr(os, "getpid", lambda: 500)
-    (tmp_path / "1001").mkdir()
+def test_scan_refuses_a_kernel_without_a_children_list(tmp_path: Path) -> None:
+    """A missing children list is a setup failure, not an empty subtree."""
+    (tmp_path / "self" / "task" / "500").mkdir(parents=True)
 
-    def fail(_self: object) -> bytes:
-        """Refuse the stat read as a descriptor-exhaustion failure."""
-        raise OSError(errno.ENFILE, "too many open files")
-
-    monkeypatch.setattr("pathlib.Path.read_bytes", fail)
-
-    with pytest.raises(OSError, match="too many open files"):
+    with pytest.raises(RuntimeError, match="children list"):
         _scan_children(str(tmp_path))
 
 
-def _write_stat(root: Path, pid: int, *, state: str, ppid: int) -> None:
-    """Write a minimal ``/proc/<pid>/stat`` for the scan test."""
-    entry = root / str(pid)
-    entry.mkdir()
-    (entry / "stat").write_text(
-        f"{pid} (python) {state} {ppid} 0 0 0",
-        encoding="utf-8",
+def _write_children(root: Path, tid: int, children: tuple[int, ...]) -> None:
+    """Write one task's ``children`` file for the scan test."""
+    task = root / "self" / "task" / str(tid)
+    task.mkdir(parents=True, exist_ok=True)
+    (task / "children").write_text(
+        " ".join(str(pid) for pid in children),
+        encoding="ascii",
     )
 
 

@@ -62,11 +62,11 @@ def test_timeout_stops_and_reaps_a_sessioned_sigterm_immune_worker(
     """
 
     async def run_case() -> None:
-        """Expire the run's deadline while both processes are armed."""
+        """Expire the run's deadline after both processes recorded readiness."""
         pid_file = tmp_path / "tree.pid"
-        run = await start_tree(pid_file, run_timeout=0.5)
-        assert_running(run.leader_pid, context="supervised leader")
-        assert_running(run.worker_pid, context="sessioned worker")
+        # The pid files are the armed-state evidence; a liveness assert after
+        # the deadline would race a correct cleanup that had already fired.
+        run = await start_tree(pid_file, run_timeout=1.5)
         with pytest.raises(TimeoutExpired) as excinfo:
             await run.task
         assert "worker-ready" in _captured(excinfo.value), (
