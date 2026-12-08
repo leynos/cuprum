@@ -4990,9 +4990,10 @@ the interruptible awaits of startup, so a stalled channel or a supervisor that
 never reports can expire. The brief synchronous system calls in that sequence
 (`memfd_create`, `socketpair`, descriptor relocation, and the `exec` setup)
 cannot be interrupted mid-call; they complete first, and none of them waits on
-another process. When cleanup reports survivors and `timeout=None`, the
-post-exit capture drain is bounded so the command's recorded result can still
-be returned.
+another process. When cleanup reports survivors, ends without a final record,
+or exceeds its allowance, and `timeout=None`, the post-exit capture drain is
+bounded so the command's recorded result can still be returned. Cleanup that
+could not be observed is treated as unproven, never as settled.
 
 Cleanup on ordinary exit is part of the contract: when the command exits,
 bounded cleanup stops and reaps its descendants before `run()` returns, because
