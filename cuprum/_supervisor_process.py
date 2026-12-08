@@ -76,6 +76,7 @@ class _SupervisedProcess(asyncio.subprocess.Process):
         self._wait_task: asyncio.Task[int] | None = None
         self._returncode: int | None = None
         self._usage: ChildResourceUsage | None = None
+        self._escalated = False
         self.pid = command_pid
         self.stdin = delegate.stdin
         self.stdout = delegate.stdout
@@ -97,6 +98,11 @@ class _SupervisedProcess(asyncio.subprocess.Process):
             The command's usage, or ``None`` until the final record arrives.
         """
         return self._usage
+
+    @property
+    def cleanup_escalated(self) -> bool:
+        """Whether the supervisor compelled a descendant with ``SIGKILL``."""
+        return self._escalated
 
     def close_output_transports(self) -> None:
         """Release this run's parent-side output descriptors.
@@ -189,6 +195,7 @@ class _SupervisedProcess(asyncio.subprocess.Process):
                     system_cpu_seconds=final.usage.system_cpu_seconds,
                 )
             self._returncode = final.exit_code
+            self._escalated = final.escalated
             return final.exit_code
         finally:
             self._control.close()

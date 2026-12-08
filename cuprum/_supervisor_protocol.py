@@ -175,6 +175,7 @@ def decode_record(
                     int,
                 ),
                 budget_expired=_optional_bool(message, "budget_expired"),
+                escalated=_optional_bool(message, "escalated"),
                 elapsed_s=_optional_seconds(message, "elapsed_s"),
             )
         case other:

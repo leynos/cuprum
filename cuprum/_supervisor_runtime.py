@@ -258,6 +258,7 @@ def final_message(record: _Final) -> dict[str, object]:
         "signals_failed": list(record.signals_failed),
         "reap_failures": list(record.reap_failures),
         "budget_expired": record.budget_expired,
+        "escalated": record.escalated,
         "elapsed_s": record.elapsed_s,
     }
 
