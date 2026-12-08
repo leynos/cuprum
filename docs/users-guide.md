@@ -5020,9 +5020,11 @@ too, but the command may already exist: the supervisor creates it before
 announcing it, so cuprum reclaims the supervisor and reports the failure
 without promising the command was never started. A command the supervisor
 cannot create keeps its ordinary error: a missing executable is still
-`FileNotFoundError`. The supervisor also needs the kernel's per-task children
-list (`/proc/<pid>/task/<tid>/children`) to discover its subtree; a kernel that
-does not expose it is refused as a setup failure before the command is created.
+`FileNotFoundError`. If a supervisor ends without recording the command's exit
+status, cuprum raises a `RuntimeError` instead of returning a result with a
+guessed status. The supervisor also needs the kernel's per-task children list
+(`/proc/<pid>/task/<tid>/children`) to discover its subtree; a kernel that does
+not expose it is refused as a setup failure before the command is created.
 
 #### Cleanup diagnostics
 

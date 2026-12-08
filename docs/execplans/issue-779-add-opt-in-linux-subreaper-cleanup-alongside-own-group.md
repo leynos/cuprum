@@ -77,9 +77,9 @@ change its own process-wide `PR_SET_CHILD_SUBREAPER` state, so each supervised
 run gets a dedicated supervisor process.
 
 The supervisor is a stdlib-only Python script at `cuprum/_supervise.py`,
-launched as `sys.executable -P <path> --descriptor-fd N --control-fd M`. It sets
-`PR_SET_CHILD_SUBREAPER` through `ctypes` (the only standard-library route to
-`prctl`), spawns the real command as its child in the caller's session, and
+launched as `sys.executable -I -S <path> --descriptor-fd N --control-fd M`. It
+sets `PR_SET_CHILD_SUBREAPER` through `ctypes` (the only standard-library route
+to `prctl`), spawns the real command as its child in the caller's session, and
 supervises the subtree. The command inherits the run's standard streams, so
 capture, echo, inherited output, and result assembly are unchanged.
 
@@ -327,6 +327,12 @@ differs; injected-double tests assert the double was actually called.
   the version check. The request is now capped at 8 MiB on both sides, and the
   version must be an integer. JSON parser `ValueError` (including the integer
   conversion limit) is translated to a protocol error.
+- The tenth round removed a quadratic membership rebuild in each cleanup round,
+  retained refused signals from the discovery fallback, chained the channel or
+  decoding cause when the command status is missing, and made `communicate()`
+  return `None` for an uncaptured stream. It also corrected the ADR's `-I -S`
+  flags and reclamation diagnostic, and made the exited-sibling test use a
+  `Popen` child that asyncio does not watch.
 
 ## Decision log
 
@@ -449,7 +455,7 @@ Implementation and documentation are complete. The deterministic gates
 interrogate, both Pylint passes, DF12 Pylint, Ambrleaks, Skylos and nose
 duplication, and `typecheck`) pass for the published candidate, the targeted
 policy/spawn/supervisor/lifecycle/teardown/review-contract suites pass, and the
-CodeScene delta reports no issues. Nine CodeRabbit review rounds were
+CodeScene delta reports no issues. Ten CodeRabbit review rounds were
 reconciled: the lifecycle, protocol, descriptor, and documentation defects they
 found are repaired with regression tests. Two findings in the third round were
 already fixed by the Linux-safe import changes (the guarded `fcntl` import and
@@ -474,5 +480,8 @@ and moved the review-contract tests onto a socket-pair fixture. The ninth round
 retried discovery after a scan failure, isolated the supervisor interpreter with
 `-I -S`, bounded the spawn request, required an integer protocol version,
 translated JSON parser limits, and split the round loop and failure mapping
-into their own modules. Hosted CI, the ExecPlan and original-issue assessments,
-the formal review loop, and the merge remain.
+into their own modules. The tenth round removed a quadratic membership rebuild,
+retained fallback signal failures, chained the missing-status cause, corrected
+the ADR's flags and diagnostic name, and moved the exited-sibling test onto an
+unwatched `Popen` child. Hosted CI, the ExecPlan and original-issue
+assessments, the formal review loop, and the merge remain.
