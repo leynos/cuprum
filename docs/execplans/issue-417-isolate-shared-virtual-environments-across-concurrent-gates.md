@@ -185,16 +185,15 @@ excluded from all budgets.
   lines and the ceiling was revised to 2,300 for the deterministic process and
   Make fixtures plus the additional benchmark consumers the inventory found. At
   the assessed head `fbc466fb5` the measured result was 5,412 net lines
-  excluding documentation, the Makefile, and workflow YAML; at the rebased head
-  `578d4b11a` it is 5,766, because the post-review remediation added the
-  Hypothesis property and state-machine contracts, the Windows job-object
-  integration test, the Windows suspended-start supervision, and the lock-byte
-  separation. That exceeds the revised 2,300 ceiling, and the overrun is
-  recorded here as the escalation the tolerance requires rather than silently
-  re-baselined. The additional lines are verification and platform supervision
-  for the same accepted scope; no new scope was taken. A reviewer who does not
-  accept that split should ask for a narrowed contract rather than treat the
-  ceiling as met.
+  excluding documentation, the Makefile, and workflow YAML; at the final head
+  it is 5,714, because the post-review remediation added the Hypothesis
+  property and state-machine contracts, the Windows job-object integration
+  test, the Windows suspended-start supervision, and the lock-byte separation.
+  That exceeds the revised 2,300 ceiling, and the overrun is recorded here as
+  the escalation the tolerance requires rather than silently re-baselined. The
+  additional lines are verification and platform supervision for the same
+  accepted scope; no new scope was taken. A reviewer who does not accept that
+  split should ask for a narrowed contract rather than treat the ceiling as met.
 - **Configuration budget:** 150 net lines across declarative workflow YAML and
   any configuration files. Measured: 32 net lines at the repair head.
 - **Documentation budget:** 500 net lines excluding this ExecPlan, across the
@@ -204,11 +203,11 @@ excluded from all budgets.
   result was 24 including the four split bootstrap modules, the bootstrap
   contract, and their fixture support, and the ceiling was revised to 26. At
   the assessed head `fbc466fb5` the measured result was 42 files excluding this
-  plan; at the rebased head `578d4b11a` it is 44. That exceeds the revised
-  ceiling and is recorded as the escalation this tolerance requires. The extra
-  files are the property, state-machine, supervision, and Windows job-object
-  contracts introduced by the hosted review remediation and the shared-action
-  and documentation updates main required.
+  plan; at the final head it is 44. That exceeds the revised ceiling and is
+  recorded as the escalation this tolerance requires. The extra files are the
+  property, state-machine, supervision, and Windows job-object contracts
+  introduced by the hosted review remediation and the shared-action and
+  documentation updates main required.
 - **Gate time:** A single local gate may take up to two hours under host
   compiler admission. A gate exceeding two hours, or a lock wait exceeding the
   documented bound, is an escalation trigger, not a reason to disable the lock.
@@ -1081,6 +1080,34 @@ tree that this revision records:
   step now asserts the current ordering: gated suite, then typecheck, then the
   push-only tool save.
 
+A second ExecPlan assessment at `fbc466fb5` found four further defects, all
+fixed: re-entry now requires the recorded holder to still hold the lock (a
+probe cannot acquire it), with a process-level exited-owner test; Windows
+supervision fails closed when the child cannot join a job, terminates an
+undrained job before releasing the lock, fails when that termination is
+unconfirmed, and handles interruption during the drain; any non-failure
+`ResumeThread` return is a successful resume; and the grouped recipes call
+`$(TY)`, `$(MATURIN)`, and the environment variables so command-variable
+overrides still reach them, with override contracts. The Make-to-Make contender
+is now `make typecheck`, a `.venv` consumer, and a Windows-only end-to-end test
+proves the launcher drains a descendant after the foreground child exits.
+
+The branch was then rebased onto live `main` `238aac795`. The only conflict was
+`docs/contents.md`, resolved by keeping main's `execplan-777` link and this
+branch's `adr-033` link; `range-diff` shows every other commit replaying
+identically.
+
+Overlapping runs after the repairs: run 3 (the `2bd638fd9` tree) stopped at the
+two-hour tool budget while queued on compiler admission; run 4 (the rebased
+tree) had lint exit 75 after a one-hour lock wait behind a long test batch, and
+two test failures since fixed (a develop-ordering contract and a duplicate
+helper from a module split); run 5 (the rebased tree, `UV_GUARD_TIMEOUT=7200`)
+had lint 0 with 11 lock waits and test 2 from a single 30-second pytest timeout
+in a nested pytest subprocess under host load, with the node passing standalone
+in 7.28 seconds. No run recorded a busy refusal. The host's load (30 to 115 on
+six cores) makes a fully green overlap impractical; hosted `lint-test` and
+`coverage` run both suites on the final head and are the authoritative evidence.
+
 Evidence at the repair tree:
 
 - `make check-fmt`, `make typecheck`, `make python-lint`, and
@@ -1172,6 +1199,10 @@ Removing `$(GUARDED_UV)` from the `.venv` recipe made
   the taskkill warning, the guarded helper example, corrected coverage and
   shared-action inventory entries, and the budget escalation with its measured
   overrun.
+- 2026-12-08T15:20:00Z: Recorded the second assessment's four fixes, the
+  rebase onto live `main` `238aac795` with the `docs/contents.md` resolution,
+  the post-repair overlap attempts and their host-load limits, and the
+  reconciled tolerance totals.
 - 2026-12-08T10:30:00Z: Recorded the hosted review remediation and the
   assessment evidence updates, including the lock-byte separation, program-only
   holder record, explicit absent-holder reporting, grouped operation contract
