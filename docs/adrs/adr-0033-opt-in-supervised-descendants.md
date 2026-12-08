@@ -136,7 +136,11 @@ the list is refused before the command is created. The first window is the run's
 `cancel_grace`; after it, remaining children are compelled with `SIGKILL` and
 the wait is bounded by a fixed one-second settlement window. The final record
 names any survivors, refused signals, failed reaps, and whether the forced
-window expired.
+window expired. A supervisor that ends without a final record, and a settlement
+that exceeded the host's allowance, leave cleanup unproven; the host treats an
+unproven cleanup like a reported survivor when it bounds the post-exit capture
+drain, so a pipe a survivor may still hold cannot make a run without a
+configured timeout hang.
 
 The host allows the supervisor `cancel_grace` plus a further two seconds for
 its own cleanup. If that expires, it sends a forced request and waits one

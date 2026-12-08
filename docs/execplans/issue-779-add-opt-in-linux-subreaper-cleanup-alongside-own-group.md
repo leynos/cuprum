@@ -361,6 +361,16 @@ differs; injected-double tests assert the double was actually called.
   emitted. Startup now carries the remaining run budget and raises
   `TimeoutExpired`, the drain is bounded after incomplete cleanup, recovery
   clears the failure flag, and the refusal path logs the record.
+- The fourth assessment round found shutdown gaps the earlier shields did not
+  cover. A cancellation during the post-exit idle-monitor stop, or while a
+  post-exit stdin writer was still parked, could return before the supervisor
+  settled; the watchdog stop and supervisor settlement now share one shield on
+  every exit path, with public `run()` cancellation cases for both windows. A
+  missing final record, or a settlement that exhausted its allowance, now marks
+  cleanup unproven so the drain stays bounded without a configured timeout. The
+  macOS lifecycle leg failed because the new Linux-only setup-failure case
+  skipped under its required-outcomes guard; the case is now a reasoned
+  deselection.
 - The tenth round removed a quadratic membership rebuild in each cleanup round,
   retained refused signals from the discovery fallback, chained the channel or
   decoding cause when the command status is missing, and made `communicate()`
@@ -571,5 +581,8 @@ supervisor startup, host-side setup diagnostics, and installed-wheel evidence.
 The third round's findings are repaired with tests for the settled collection
 deadline and for the direct policies retaining their full exit wait, and the
 users' guide now names the synchronous startup calls that cannot be interrupted
-mid-call. The fourth assessment request is pending. Hosted CI, the
-original-issue assessment, the formal review loop, and the merge remain.
+mid-call. The fourth round's cancellation and unproven-cleanup gaps are
+repaired with public-boundary and wrapper-level regressions, and the macOS
+lifecycle deselection keeps that leg's guard intact. A fifth assessment request
+is pending. Hosted CI, the original-issue assessment, the formal review loop,
+and the merge remain.
