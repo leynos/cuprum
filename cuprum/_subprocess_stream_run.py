@@ -79,18 +79,23 @@ from cuprum._subprocess_stream_post_exit import (
     _await_stdin_writer as _await_stdin_writer,
 )
 from cuprum._subprocess_stream_post_exit import (
-    _collection_deadline,
-    _drain_bound_after_cleanup,
+    # Re-exported for the review-contract tests that reached this module first.
+    _collection_deadline as _collection_deadline,
+)
+from cuprum._subprocess_stream_post_exit import (
+    _post_exit_drain_bound,
+    _reconcile_collection_timeout,
+    _record_completion_times,
 )
 from cuprum._subprocess_stream_post_exit import (
     _settle_owned_group_before_draining as _settle_owned_group_before_draining,
 )
-from cuprum._subprocess_timeout import _handle_stream_timeout
 from cuprum._subprocess_wait import (
     _consumer_awaitable,
     _drain_context,
     _reconcile_run_tasks,
 )
+from cuprum._subprocess_wait_types import _CollectionContext, _CollectionExpiry
 
 if typ.TYPE_CHECKING:
     from cuprum._capture_types import CaptureSink
@@ -205,18 +210,20 @@ async def _collect_stream_output(
     TimeoutError
         When a consumer fails with its own ``TimeoutError``; re-raised
         unchanged after a discard reconciliation.
-    """
+    """  # ruff: ignore[docstring-extraneous-exception] - TimeoutError propagates from _reconcile_collection_timeout.
+    ctx = _CollectionContext(process, execution, tasks, pid)
+    completions = _record_completion_times(tasks, execution)
     deadline: asyncio.Timeout | None = None
+    bounded_drain = False
     try:
         # Settlement and reconciliation share one cancellation-safe scope: a
         # cancellation during settlement must still reconcile every task.
         await _settle_supervised_cleanup(process)
-        remaining, bounded_drain = _collection_deadline(process, execution)
-        remaining = _drain_bound_after_cleanup(
+        remaining, bounded_drain = _post_exit_drain_bound(
+            process,
             execution,
-            remaining,
-            bounded_drain=bounded_drain,
-            tasks=tasks,
+            tasks,
+            completions,
         )
         deadline = asyncio.timeout(remaining)
         async with deadline:
@@ -243,34 +250,14 @@ async def _collect_stream_output(
                 context=_drain_context(execution, tasks, pid, preserve=True),
             )
     except TimeoutError as exc:
-        if deadline is None or not deadline.expired():
-            # Not this scope's expiry, so an ordinary failure wearing a
-            # ``TimeoutError``. Reconcile without capturing, then re-raise it
-            # unchanged for the same reason every other failure route does.
-            await _settle_group_and_reconcile_consumers(
-                process,
-                execution,
-                tasks,
-                _drain_context(execution, tasks, pid, preserve=False),
-            )
-            raise
-        # Capture-aware, matching the exit-wait route: a capturing run's text
-        # is what the resulting ``TimeoutExpired`` reports, so discarding it
-        # here would lose output the caller was explicitly promised.
-        stdout_drain, stderr_drain = await _settle_group_and_reconcile_consumers(
-            process,
-            execution,
-            tasks,
-            _drain_context(execution, tasks, pid, preserve=True),
-        )
-        if bounded_drain:
-            return stdout_drain, stderr_drain
-        _handle_stream_timeout(
+        drained = await _reconcile_collection_timeout(
+            ctx,
             exc,
-            stdout_text=stdout_drain.payload,
-            stderr_text=stderr_drain.payload,
-            timeout=execution.timeout,
+            _settle_group_and_reconcile_consumers,
+            _CollectionExpiry(deadline=deadline, bounded_drain=bounded_drain),
         )
+        if drained is not None:
+            return drained
     except BaseException:
         await _settle_group_and_reconcile_consumers(
             process,

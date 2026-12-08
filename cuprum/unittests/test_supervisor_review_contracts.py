@@ -593,6 +593,28 @@ def test_only_a_supervised_exit_wait_deducts_startup_time() -> None:
     )
 
 
+def test_incomplete_cleanup_with_an_expired_deadline_is_a_timeout() -> None:
+    """A configured run deadline outranks the synthetic incomplete bound."""
+    process = types.SimpleNamespace(cleanup_incomplete=True)
+    execution = types.SimpleNamespace(
+        timeout=10.0,
+        started_at=100.0,
+        observation=types.SimpleNamespace(monotonic_clock=lambda: 115.0),
+    )
+
+    remaining, bounded = _collection_deadline(
+        typ.cast("asyncio.subprocess.Process", process),
+        typ.cast("_SubprocessExecution", execution),
+    )
+
+    assert remaining == pytest.approx(0.0), (
+        f"the run deadline has expired and must win; got {remaining!r}"
+    )
+    assert not bounded, (
+        "an expired run deadline must raise rather than return the result"
+    )
+
+
 def test_the_supervisor_spawn_phase_uses_the_run_budget(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -145,10 +145,13 @@ configured timeout hang.
 Cleanup is waited for outside the run's deadline, but the post-exit capture
 drain is bounded by what remains of that deadline rather than by a fresh
 remainder measured from command exit. A stream consumer therefore cannot use
-cleanup time as extra I/O budget. I/O that has already finished is returned
-rather than failed: an expired deadline does not turn a completed capture into
-a timeout, and a drain still running at that point gets only a brief settle
-window for readers released by the cleanup.
+cleanup time as extra I/O budget. Line-driven I/O is judged by when it
+finished: on time is returned, late or still pending raises the run's timeout.
+A capture with no line work was waiting only for pipes the cleanup released, so
+it gets a brief settle window instead. With no configured timeout, unproven
+cleanup keeps its synthetic drain bound; with a configured timeout, the run's
+own deadline still decides the outcome. `INHERIT` and `OWN_GROUP` keep their
+previous drain behaviour.
 
 The host allows the supervisor `cancel_grace` plus a further two seconds for
 its own cleanup. If that expires, it sends a forced request and waits one

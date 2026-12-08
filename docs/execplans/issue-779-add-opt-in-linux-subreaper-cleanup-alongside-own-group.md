@@ -377,6 +377,21 @@ differs; injected-double tests assert the double was actually called.
   continues. The macOS lifecycle leg failed because the new Linux-only
   setup-failure case skipped under its required-outcomes guard; the case is now
   a reasoned deselection.
+- The fifth assessment round found that checking only whether line tasks were
+  done could not tell I/O that finished in time from I/O that finished during
+  cleanup after the deadline, that the synthetic incomplete-cleanup bound hid a
+  configured timeout, and that the 0.25-second settle window also applied to
+  `INHERIT` and `OWN_GROUP`. Completion times are now recorded when collection
+  starts: late or pending line work raises the timeout, on-time line work is
+  returned, a capture with no line work keeps its settle window, and the
+  accommodation is scoped to the supervised policy. An unproven cleanup with an
+  exhausted configured deadline now raises rather than returning the result.
+  The lost-final-record regression now kills the supervisor through the public
+  `run()` boundary so a survivor really holds the pipes, the coverage fixture
+  exercises `GC_COVERAGE_FORMAT` reports, staleness, absence, and signal-status
+  mapping, and the collection context and timeout reconciliation moved to the
+  post-exit and wait-type modules to keep every production module under 400
+  lines. CodeScene reports 10.0 for the stream modules.
 - The tenth round removed a quadratic membership rebuild in each cleanup round,
   retained refused signals from the discovery fallback, chained the channel or
   decoding cause when the command status is missing, and made `communicate()`
@@ -589,6 +604,8 @@ deadline and for the direct policies retaining their full exit wait, and the
 users' guide now names the synchronous startup calls that cannot be interrupted
 mid-call. The fourth round's cancellation, unproven-cleanup, and run-deadline
 gaps are repaired with public-boundary and wrapper-level regressions, and the
-macOS lifecycle deselection keeps that leg's guard intact. A fifth assessment
-request is pending. Hosted CI, the original-issue assessment, the formal review
-loop, and the merge remain.
+macOS lifecycle deselection keeps that leg's guard intact. The fifth round's
+timing-sensitive drain rules are covered by completion-time regressions, the
+public lost-final-record case, and the extended installed-wheel fixture. A
+sixth assessment request is pending. Hosted CI, the original-issue assessment,
+the formal review loop, and the merge remain.

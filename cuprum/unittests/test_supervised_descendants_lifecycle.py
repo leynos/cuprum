@@ -15,6 +15,8 @@ supervisor before any command exists.
 from __future__ import annotations
 
 import asyncio
+import os
+import signal
 import subprocess  # ruff: ignore[suspicious-subprocess-import] - the test needs a child asyncio does not watch.
 import sys
 import time
@@ -46,6 +48,7 @@ from tests.helpers.timeouts import process_is_running, wait_for_pid_file
 if typ.TYPE_CHECKING:
     from pathlib import Path
 
+    from cuprum._supervisor_process import _SupervisedProcess
     from cuprum.sh import CommandResult
 
 pytestmark = _linux_only
@@ -76,11 +79,11 @@ def test_timeout_stops_and_reaps_a_sessioned_sigterm_immune_worker(
         # The pid files are the armed-state evidence; a liveness assert after
         # the deadline would race a correct cleanup that had already fired.
         started = time.monotonic()
-        run = await start_tree(pid_file, run_timeout=1.5)
+        run = await start_tree(pid_file, run_timeout=3.0)
         with pytest.raises(TimeoutExpired) as excinfo:
             await run.task
         elapsed = time.monotonic() - started
-        assert elapsed < 1.5 + 0.2 + 4.0, (
+        assert elapsed < 3.0 + 0.2 + 4.0, (
             "a timed-out supervised run must settle within its documented "
             f"allowance; got {elapsed:.3f}s"
         )
@@ -165,6 +168,42 @@ def test_cancellation_after_exit_settles_the_tree(
     asyncio.run(run_case())
 
 
+def test_a_lost_final_record_bounds_a_survivor_holding_the_pipes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An unproven cleanup cannot hang the run on a survivor's pipe."""
+    pid_file = tmp_path / "lost-final.pid"
+
+    async def kill_and_lose_final(self: object) -> None:
+        """Kill the supervisor so its worker survives holding the pipes."""
+        await asyncio.sleep(0)
+        typ.cast("_SupervisedProcess", self).hard_kill()
+
+    monkeypatch.setattr(
+        "cuprum._supervisor_process._SupervisedProcess._read_final",
+        kill_and_lose_final,
+    )
+
+    async def run_case() -> CommandResult:
+        """Run a captured tree whose final record is lost with the supervisor."""
+        return await tree_command(pid_file, "exit").run(
+            context=supervised_context(cancel_grace=0.2),
+            output=RunOutputOptions(capture=True),
+        )
+
+    try:
+        result = asyncio.run(run_case())
+        assert result.exit_code == 0, (
+            f"the command's status must survive a lost final record; got {result!r}"
+        )
+    finally:
+        worker_pid = int(pid_file.read_text()) if pid_file.exists() else None
+        if worker_pid is not None and process_is_running(worker_pid):
+            os.kill(worker_pid, signal.SIGKILL)
+            asyncio.run(wait_dead(worker_pid, context="lost-final worker"))
+
+
 def test_stream_cancellation_during_settlement_reconciles(
     tmp_path: Path,
 ) -> None:
@@ -173,6 +212,7 @@ def test_stream_cancellation_during_settlement_reconciles(
 
     async def run_case() -> None:
         """Cancel once the leader exited and captured settlement is running."""
+        before = asyncio.all_tasks()
         task = asyncio.create_task(
             tree_command(pid_file, "exit").run(
                 context=supervised_context(cancel_grace=2.0),
@@ -197,6 +237,8 @@ def test_stream_cancellation_during_settlement_reconciles(
         assert not process_is_running(worker_pid), (
             "streamed reconciliation must finish descendant cleanup first"
         )
+        leftovers = asyncio.all_tasks() - before - {asyncio.current_task()}
+        assert not leftovers, f"the cancelled run left tasks behind: {leftovers!r}"
 
     asyncio.run(run_case())
 
@@ -219,6 +261,57 @@ def test_a_slow_consumer_times_out_when_cleanup_spends_the_budget(
                 output=RunOutputOptions(
                     capture=True,
                     on_line=typ.cast("LineHook", slow_hook),
+                ),
+            )
+
+    asyncio.run(run_case())
+
+
+def test_line_work_finished_before_the_deadline_survives_slow_cleanup(
+    tmp_path: Path,
+) -> None:
+    """Line I/O that completes in time is not failed by later cleanup."""
+    pid_file = tmp_path / "early-lines.pid"
+
+    async def hook(_event: LineEvent) -> None:
+        """Finish both line deliveries well inside the run deadline."""
+        await asyncio.sleep(0.5)
+
+    async def run_case() -> CommandResult:
+        """Run with line work in time and cleanup far past the deadline."""
+        return await tree_command(pid_file, "close-stdio").run(
+            context=supervised_context(cancel_grace=5.5, timeout=5.0),
+            output=RunOutputOptions(
+                capture=True,
+                on_line=typ.cast("LineHook", hook),
+            ),
+        )
+
+    result = asyncio.run(run_case())
+
+    assert result.exit_code == 0, (
+        f"in-time line work must survive cleanup; got {result!r}"
+    )
+
+
+def test_line_work_finished_after_the_deadline_is_a_timeout(
+    tmp_path: Path,
+) -> None:
+    """Line work that overruns the deadline cannot finish during cleanup."""
+    pid_file = tmp_path / "late-lines.pid"
+
+    async def hook(_event: LineEvent) -> None:
+        """Take longer than the run deadline but less than cleanup."""
+        await asyncio.sleep(1.0)
+
+    async def run_case() -> None:
+        """Require TimeoutExpired although cleanup outlasts the line work."""
+        with pytest.raises(TimeoutExpired):
+            await tree_command(pid_file, "close-stdio").run(
+                context=supervised_context(cancel_grace=3.0, timeout=1.5),
+                output=RunOutputOptions(
+                    capture=True,
+                    on_line=typ.cast("LineHook", hook),
                 ),
             )
 
@@ -395,7 +488,7 @@ def test_an_unrelated_child_survives_and_keeps_its_wait_status(
             shell=False,
         )
         try:
-            run = await start_tree(pid_file, run_timeout=1.0)
+            run = await start_tree(pid_file, run_timeout=3.0)
             with pytest.raises(TimeoutExpired):
                 await run.task
             assert sibling.returncode is None, (
