@@ -3122,16 +3122,19 @@ two stdlib-only modules rather than the whole library.
 and `cuprum/_supervisor_cleanup.py` owns the subtree scan, signalling, reaping,
 and bounded settlement.
 
-Cleanup signals only the supervisor's live direct children, obtained from a
-fresh `/proc` scan each round. A pid cannot be recycled while its process is
-waitable, and the supervisor is the only reaper of its children, so a scanned
-child cannot have become a stranger before the signal. Killing a child makes
-its children the supervisor's, so a worker that started its own session is
-reached one level after the parent that orphaned it. Process groups are never
-signalled, which is why the group-name reuse window ADR-021 records does not
-apply. Termination of the command itself, on timeout or cancellation, is a
-request on the supervisor's control channel; only a supervisor that exhausts
-its allowance is signalled directly.
+Cleanup signals only the supervisor's live direct children, read fresh each
+round from the kernel's per-task `children` lists
+(`/proc/<pid>/task/<tid>/children`). Reading only those lists avoids touching
+unrelated processes, so a `hidepid` mount cannot hide or deny an owned child; a
+kernel without the list is refused before the command is created. A pid cannot
+be recycled while its process is waitable, and the supervisor is the only
+reaper of its children, so a listed child cannot have become a stranger before
+the signal. Killing a child makes its children the supervisor's, so a worker
+that started its own session is reached one level after the parent that
+orphaned it. Process groups are never signalled, which is why the group-name
+reuse window ADR-021 records does not apply. Termination of the command itself,
+on timeout or cancellation, is a request on the supervisor's control channel;
+only a supervisor that exhausts its allowance is signalled directly.
 
 An ordinary command exit starts the same cleanup, so a managed run under this
 policy does not leave descendants behind; a process that must outlive its

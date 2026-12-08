@@ -113,7 +113,8 @@ ordinary-exit behaviour, the identity guarantee, and what remains out of reach.
    command runs, remembering the command's status and resource usage. Control
    EOF (the host went away) or a `terminate` request starts cleanup.
 6. On command exit or a terminate request, cleanup repeatedly:
-   - scans `/proc` for processes whose parent is the supervisor;
+   - reads the kernel's per-task `children` list, which names exactly the
+     supervisor's children;
    - signals only those direct children, which are unreaped children and whose
      identifiers therefore cannot be recycled;
    - reaps them, which makes their children the supervisor's children;
@@ -233,7 +234,8 @@ differs; injected-double tests assert the double was actually called.
 
 - A dedicated Python supervisor adds interpreter startup to every supervised
   spawn. Mitigation: a stdlib-only script invoked by path, no package import.
-- Scanning `/proc` is Linux-specific; that matches the policy's scope.
+- The per-task `children` list is Linux-specific; that matches the policy's
+  scope, and a kernel without it is refused before the command starts.
 - A descendant that is ptraced by an external tracer can be reparented outside
   the supervisor. Documented as out of reach.
 - Deeply nested detached chains need several kill/reap rounds. The forced
@@ -257,7 +259,7 @@ differs; injected-double tests assert the double was actually called.
   command, or inherited pipes never reach EOF.
 - Reaping is what makes the next level of descendants adoptable: `do_exit`
   reparents children before the process becomes a waitable zombie, so a
-  kill-then-reap-then-rescan loop converges.
+  kill-then-reap-then-re-read loop converges.
 - Direct-child-only signalling removes the process-group identifier reuse
   window that ADR-021 documents, at the cost of level-by-level cleanup.
 - The supervisor loop initially treated a control request as data to record
@@ -280,10 +282,10 @@ differs; injected-double tests assert the double was actually called.
   `elapsed_s` fields bypassed strict validation, so a malformed record raised a
   raw `ValueError` or `TypeError` out of `wait()` and lost the command's
   status. Both fields now use the same strict helpers as the usage record.
-- A `/proc` read failure other than a vanished entry was being skipped as an
-  absent child, which could report an empty survivor set after a successful
-  command. Only `ENOENT` is now treated as absence; any other inspection
-  failure reaches the supervisor's failure record.
+- The stat-based scan read unrelated processes, which a `hidepid` mount can
+  deny. Cleanup now reads only the kernel's per-task `children` lists, which
+  name this supervisor's children directly and cannot be hidden by `hidepid`; a
+  kernel that does not expose the list is refused before the command starts.
 - The process wrapper mapped every signal except `SIGKILL` onto graceful
   termination, so a caller asking for another signal got cleanup instead. The
   wrapper now refuses signals the control protocol cannot carry.
@@ -356,9 +358,15 @@ differs; injected-double tests assert the double was actually called.
 - 2026-12-08: A failed supervised startup closes the delegate's stdin writer and
   output transports before propagating, so repeated startup failures cannot
   accumulate descriptors.
-- 2026-12-08: Record only `ENOENT` as an absent `/proc` entry. Other scan
-  failures propagate to the supervisor's failure record, which rejects the
-  result rather than returning success with a live descendant.
+- 2026-12-08: Discover children from the kernel's per-task `children` list
+  rather than by reading every `/proc/<pid>/stat` and comparing parents. The
+  list names exactly this supervisor's children, works under `hidepid`, and
+  removes the unrelated-process read and its `ESRCH` race. Availability is
+  checked before the command is created; a kernel without the list is refused.
+- 2026-12-08: Implement `_SupervisedProcess.communicate()` directly. The
+  inherited asyncio method assumes the wrapper owns a transport, but the
+  delegate does; the override reads the streams and settles through `wait()`,
+  so captured handles cannot raise `AttributeError`.
 
 ## Outcomes & retrospective
 
@@ -367,7 +375,7 @@ Implementation and documentation are complete. The deterministic gates
 interrogate, both Pylint passes, DF12 Pylint, Ambrleaks, Skylos and nose
 duplication, and `typecheck`) pass for the published candidate, the targeted
 policy/spawn/supervisor/lifecycle/teardown/review-contract suites pass, and the
-CodeScene delta reports no issues. Four CodeRabbit review rounds were
+CodeScene delta reports no issues. Five CodeRabbit review rounds were
 reconciled: the lifecycle, protocol, descriptor, and documentation defects they
 found are repaired with regression tests. Two findings in the third round were
 already fixed by the Linux-safe import changes (the guarded `fcntl` import and
@@ -375,6 +383,10 @@ the `os.wait4` shim), and the attachment-failure grace finding did not apply
 because the supervised route already passes a two-second failure grace. The
 fourth round tightened final-record validation, `/proc` scan failures, signal
 semantics, terminate-frame construction, startup pipe release, descriptor
-ownership, test portability, and the plan's startup-failure wording. Hosted CI,
-the ExecPlan and original-issue assessments, the formal review loop, and the
-merge remain.
+ownership, test portability, and the plan's startup-failure wording. The fifth
+round replaced the stat scan with the kernel's per-task children list,
+implemented `communicate()` for the wrapper, added the asyncio output fallback
+after a failed startup, removed the timeout test's post-readiness liveness
+race, guarded the Windows-incompatible test modules, and qualified the
+ordinary-exit guarantee. Hosted CI, the ExecPlan and original-issue
+assessments, the formal review loop, and the merge remain.
