@@ -4935,15 +4935,17 @@ streaming stdin producer. Line work is judged by when its callback finished,
 not by when the consumer task ends, so a descendant holding the pipe open
 cannot make an in-time callback late. Line work that finished before the
 deadline is returned even when cleanup outlasted it; line work or a stdin
-producer that finished late, or is still pending, raises `TimeoutExpired`. A
-capture with no line work was waiting only for pipes the cleanup released, so
-it gets a brief settle window instead. When cleanup reports survivors, ends
-without a final record, or exceeds its allowance, the drain is bounded
-synthetically if `timeout=None`, so the command's recorded result can still be
-returned. With a configured timeout the earlier of the run's own deadline and
-that synthetic bound applies, and expiry of the run deadline raises
-`TimeoutExpired`. Cleanup that could not be observed is treated as unproven,
-never as settled. `INHERIT` and `OWN_GROUP` keep their previous drain behaviour.
+producer that finished late, or is still pending, raises `TimeoutExpired`. The
+check is repeated after the drain, so a callback for an unterminated line
+cannot finish inside the settle window unnoticed. A capture with no line work
+was waiting only for pipes the cleanup released, so it gets a brief settle
+window instead. When cleanup reports survivors, ends without a final record, or
+exceeds its allowance, the drain is bounded synthetically if `timeout=None`, so
+the command's recorded result can still be returned. With a configured timeout
+the earlier of the run's own deadline and that synthetic bound applies, and
+expiry of the run deadline raises `TimeoutExpired`. Cleanup that could not be
+observed is treated as unproven, never as settled. `INHERIT` and `OWN_GROUP`
+keep their previous drain behaviour.
 
 Cleanup on ordinary exit is part of the contract: when the command exits,
 bounded cleanup stops and reaps its descendants before `run()` returns, because

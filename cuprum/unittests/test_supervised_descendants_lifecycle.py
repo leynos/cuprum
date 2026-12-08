@@ -306,6 +306,30 @@ def test_line_work_is_judged_against_the_run_deadline(
     )
 
 
+def test_an_unterminated_line_callback_cannot_finish_after_the_deadline(
+    tmp_path: Path,
+) -> None:
+    """A callback for an unterminated line is rechecked after the drain."""
+    pid_file = tmp_path / "unterminated.pid"
+
+    async def hook(_event: LineEvent) -> None:
+        """Finish inside the settle window but after the run deadline."""
+        await asyncio.sleep(0.1)
+
+    async def run_case() -> None:
+        """Require TimeoutExpired for the late unterminated-line callback."""
+        with pytest.raises(TimeoutExpired):
+            await tree_command(pid_file, "unterminated").run(
+                context=supervised_context(cancel_grace=2.5, timeout=1.0),
+                output=RunOutputOptions(
+                    capture=True,
+                    on_line=typ.cast("LineHook", hook),
+                ),
+            )
+
+    asyncio.run(run_case())
+
+
 def test_a_late_stdin_producer_times_out_when_cleanup_outlasts_it(
     tmp_path: Path,
 ) -> None:

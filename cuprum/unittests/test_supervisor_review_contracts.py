@@ -36,9 +36,12 @@ if typ.TYPE_CHECKING:
     from cuprum._supervisor_channel import _AsyncFrameReader
 
 from cuprum import TimeoutExpired
+from cuprum._line_callbacks import _LineActivity
 from cuprum._subprocess_deadline import _remaining_deadline
-from cuprum._subprocess_stream_post_exit import (
+from cuprum._subprocess_stream_deadline import (
     _drain_bound_after_cleanup,
+    _late_io_after_drain,
+    _post_exit_drain_bound,
     _PostExitDrain,
     _WriterCompletion,
 )
@@ -627,6 +630,66 @@ def test_direct_policies_keep_an_expired_collection_deadline_expired() -> None:
     assert bound == pytest.approx(-1.0), (
         f"a direct policy must keep the expired deadline; got {bound!r}"
     )
+
+
+def test_late_line_activity_after_the_drain_is_reported() -> None:
+    """A callback finishing after the deadline is late after the drain too."""
+    late = _LineActivity()
+    late.begin()
+    late.end(lambda: 115.0)
+    on_time = _LineActivity()
+    on_time.begin()
+    on_time.end(lambda: 105.0)
+
+    def execution(activity: _LineActivity) -> types.SimpleNamespace:
+        """Return a supervised execution whose deadline is at 110."""
+        return types.SimpleNamespace(
+            supervises_descendants=True,
+            timeout=10.0,
+            started_at=100.0,
+            on_line=object(),
+            line_activity=activity,
+        )
+
+    writer = _WriterCompletion(finished_at=0.0)
+
+    assert _late_io_after_drain(
+        typ.cast("_SubprocessExecution", execution(late)),
+        writer,
+    ), "a callback finishing at 115 is late for a deadline at 110"
+    assert not _late_io_after_drain(
+        typ.cast("_SubprocessExecution", execution(on_time)),
+        writer,
+    ), "a callback finishing at 105 is not late for a deadline at 110"
+
+
+def test_an_expired_unproven_cleanup_is_not_softened() -> None:
+    """An expired run deadline survives the later drain decision unchanged."""
+    process = types.SimpleNamespace(cleanup_incomplete=True)
+    execution = types.SimpleNamespace(
+        timeout=10.0,
+        started_at=100.0,
+        observation=types.SimpleNamespace(monotonic_clock=lambda: 115.0),
+        supervises_descendants=True,
+        on_line=None,
+        line_activity=_LineActivity(),
+    )
+    tasks = typ.cast(
+        "_RunTaskOwnership",
+        types.SimpleNamespace(consumers=(None, None), stdin_task=None),
+    )
+
+    bound, bounded = _post_exit_drain_bound(
+        typ.cast("asyncio.subprocess.Process", process),
+        typ.cast("_SubprocessExecution", execution),
+        tasks,
+        _WriterCompletion(finished_at=0.0),
+    )
+
+    assert bound == pytest.approx(0.0), (
+        f"the expired run deadline must not be softened; got {bound!r}"
+    )
+    assert not bounded, "the expired run deadline must raise rather than preserve"
 
 
 def test_incomplete_cleanup_bounds_by_the_earlier_run_deadline() -> None:
