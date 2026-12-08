@@ -546,8 +546,8 @@ def test_supervised_drain_is_classified_as_synthetic() -> None:
     assert bounded, "supervised drain expiry must preserve the result"
 
 
-def test_a_settled_cleanup_keeps_the_configured_collection_deadline() -> None:
-    """A completed cleanup leaves the command's own collection budget intact."""
+def test_a_settled_cleanup_keeps_the_run_deadline_running() -> None:
+    """Cleanup time is not granted back to the collection deadline."""
     process = types.SimpleNamespace(exit_at=103.0)
     execution = types.SimpleNamespace(
         timeout=10.0,
@@ -560,10 +560,11 @@ def test_a_settled_cleanup_keeps_the_configured_collection_deadline() -> None:
         typ.cast("_SubprocessExecution", execution),
     )
 
-    # The command ran for three seconds of its ten-second budget; the two
-    # seconds the supervisor spent cleaning up must not be charged to it.
-    assert remaining == pytest.approx(7.0), (
-        f"the configured deadline must survive a settled cleanup; got {remaining!r}"
+    # The command exited after three seconds and cleanup took two more; only
+    # the five seconds left of the run's own deadline may bound the drain. An
+    # exit-anchored implementation would return seven.
+    assert remaining == pytest.approx(5.0), (
+        f"the drain must use what is left of the run deadline; got {remaining!r}"
     )
     assert not bounded, "a settled cleanup must not use the synthetic drain bound"
 

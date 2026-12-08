@@ -142,6 +142,14 @@ unproven cleanup like a reported survivor when it bounds the post-exit capture
 drain, so a pipe a survivor may still hold cannot make a run without a
 configured timeout hang.
 
+Cleanup is waited for outside the run's deadline, but the post-exit capture
+drain is bounded by what remains of that deadline rather than by a fresh
+remainder measured from command exit. A stream consumer therefore cannot use
+cleanup time as extra I/O budget. I/O that has already finished is returned
+rather than failed: an expired deadline does not turn a completed capture into
+a timeout, and a drain still running at that point gets only a brief settle
+window for readers released by the cleanup.
+
 The host allows the supervisor `cancel_grace` plus a further two seconds for
 its own cleanup. If that expires, it sends a forced request and waits one
 second more; if the supervisor still does not settle, it force-kills the

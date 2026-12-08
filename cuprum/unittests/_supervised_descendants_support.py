@@ -72,13 +72,17 @@ if pid == 0:
     print("worker-ready", flush=True)
     os.write(ready_w, b"1")
     os.close(ready_w)
+    if leader_mode == "close-stdio":
+        os.close(0)
+        os.close(1)
+        os.close(2)
     while True:
         time.sleep(60)
 os.close(ready_w)
 with open(pidfile + ".leader", "w") as handle:
     handle.write(str(os.getpid()))
 print("leader-ready", flush=True)
-if leader_mode == "exit":
+if leader_mode in {"exit", "close-stdio"}:
     os.read(ready_r, 1)
     os._exit(0)
 # The read end stays open while the leader sleeps: the worker's one-byte
@@ -137,7 +141,9 @@ def tree_command(pid_file: Path, leader_mode: str) -> SafeCmd:
     pid_file:
         Where the worker and leader record their pids.
     leader_mode:
-        ``"sleep"`` keeps the leader alive; ``"exit"`` has it exit at once.
+        ``"sleep"`` keeps the leader alive; ``"exit"`` has it exit at once,
+        and ``"close-stdio"`` also closes the worker's standard descriptors so
+        the run's captured pipes reach end-of-file while cleanup continues.
 
     Returns
     -------
