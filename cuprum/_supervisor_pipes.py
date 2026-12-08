@@ -21,10 +21,12 @@ if typ.TYPE_CHECKING:
 _LOGGER = logging.getLogger(__name__)
 
 
-async def _read_stream(stream: asyncio.StreamReader | None) -> bytes:
-    """Return every byte from *stream*, or nothing when it is absent."""
+async def _read_stream(
+    stream: asyncio.StreamReader | None,
+) -> bytes | None:
+    """Return every byte from *stream*, or ``None`` when it is absent."""
     if stream is None:
-        return b""
+        return None
     return await stream.read()
 
 

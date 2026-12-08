@@ -94,7 +94,7 @@ accepting an option they do not implement.
 
 The host writes one JSON spawn request — argv, resolved environment, working
 directory, and `cancel_grace` — into a memfd, and creates an `AF_UNIX` control
-socket. It starts `sys.executable -P <cuprum/_supervise.py>` with the run's
+socket. It starts `sys.executable -I -S <cuprum/_supervise.py>` with the run's
 stdio and the two descriptors. The shim loads the supervisor modules through a
 stub `cuprum` package without running `cuprum/__init__.py`, so supervised spawn
 overhead does not include the full library import.
@@ -161,8 +161,9 @@ it waits for the supervisor. The frame is buffered if the supervisor is still
 starting and is read when it reaches its wait loop, so the command is cleaned
 up even though the host has stopped reading records. The host then waits two
 seconds for the supervisor to settle, sends `SIGKILL` only as a last resort,
-and closes the channel. A supervisor that outlives that bound is reported by
-the missing-record diagnostic rather than passed over in silence.
+and closes the channel. A supervisor that outlives that bound is reported by the
+`cuprum.supervised_reclaim_failed` diagnostic rather than passed over in
+silence.
 
 A command the supervisor cannot create keeps its kernel error: a missing
 executable is still `FileNotFoundError`.
