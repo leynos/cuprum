@@ -230,7 +230,14 @@ def _read_control(awaiting: _Awaiting, received: _Received) -> None:
     if not data:
         awaiting.flags["terminate"] = True
         return
-    messages = received.decoder.feed(data)
+    try:
+        messages = received.decoder.feed(data)
+    except _ProtocolError:
+        # A corrupt frame cannot be interpreted, but the command still exists.
+        # Treat it like a host that disappeared so cleanup runs rather than
+        # leaving the subtree behind.
+        awaiting.flags["terminate"] = True
+        return
     received.messages.extend(messages)
     if any(message.get("type") == "terminate" for message in messages):
         awaiting.flags["terminate"] = True

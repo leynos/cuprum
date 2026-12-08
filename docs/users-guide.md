@@ -2966,10 +2966,12 @@ refuses one. `terminate()`, `kill()`, `signal()`, `result`, and the
 Containment has the documented limits. `ProcessGroupPolicy.OWN_GROUP` reaches a
 descendant that stays in the child's group; a descendant that leaves the group
 is outside the guarantee. On Linux, `ProcessGroupPolicy.SUPERVISE_DESCENDANTS`
-is the opt-in that reaches that descendant: a dedicated child-subreaper
-supervisor adopts it and cleans up the whole subtree. On Windows, a timed-out
-live-byte run can stop the direct child but cannot reap a descendant that
-inherited a pipe.
+reaches that descendant on the collected routes, such as `run_bytes()`: a
+dedicated child-subreaper supervisor adopts it and cleans up the whole subtree.
+A live-byte run cannot claim that guarantee, because `start_bytes()` rejects
+the policy; switching to a collected route is the way to reach an escaped
+descendant. On Windows, a timed-out live-byte run can stop the direct child but
+cannot reap a descendant that inherited a pipe.
 
 ### Launch a detached command
 
@@ -4593,8 +4595,9 @@ kills the group because a descendant adopted by an init process can take that
 long to disappear. A run with `ProcessGroupPolicy.SUPERVISE_DESCENDANTS` adds a
 supervisor allowance instead: the supervisor applies the run's `cancel_grace`,
 compels remaining descendants, and is given a fixed one-second window for them
-to disappear; the host allows two seconds beyond `cancel_grace`, then up to two
-further one-second waits before it force-kills the supervisor and records
+to disappear; the host allows two seconds beyond `cancel_grace`, then one
+further one-second wait before force-killing the supervisor and a final
+one-second wait after the force-kill, before it records
 `cuprum.supervised_cleanup_allowance_expired`. The worst-case overshoot is
 `cancel_grace` plus four seconds. Without a timeout configured
 (`timeout=None`), there is no run deadline for any of these bounds to be
@@ -4940,14 +4943,30 @@ subreaper, and the command becomes the supervisor's child. An orphaned
 descendant is adopted by the supervisor wherever it moved, so cleanup can stop
 and reap the whole descendant subtree:
 
-```python
-from cuprum import ExecutionContext, ProcessGroupPolicy
+<!-- tested-example: supervised-descendants -->
 
+```python
+import sys
+
+from cuprum import (
+    ExecutionContext,
+    ProcessGroupPolicy,
+    Program,
+    ProgramCatalogue,
+    sh,
+)
+
+catalogue = ProgramCatalogue.from_programs(sys.executable, name="supervised")
+command = sh.make(Program(sys.executable), catalogue=catalogue)(
+    "-c", "print('supervised')"
+)
 supervised = ExecutionContext(
     process_group=ProcessGroupPolicy.SUPERVISE_DESCENDANTS,
     cancel_grace=0.5,
 )
-result = command.run_sync(context=supervised, timeout=60)
+if sys.platform.startswith("linux"):
+    result = command.run_sync(context=supervised, timeout=60)
+    assert result.exit_code == 0
 ```
 
 The policy is available for `run()`, `run_sync()`, and their byte counterparts.

@@ -138,14 +138,27 @@ A process that must outlive its launcher is an explicit detached launch
 running when the command exits is stopped and reaped. This is the policy's
 contract, stated in the users' guide and in the enum's documentation.
 
-### Failure before the command exists
+### Startup failure and reclamation
 
 A platform other than Linux is refused with `ValueError` while the spawn
-arguments are built. A kernel refusal of the subreaper request, a malformed
-spawn request, or a supervisor that exits before reporting a started command is
-reported as a `RuntimeError` naming the stage. A command the supervisor cannot
-create keeps its kernel error: a missing executable is still
-`FileNotFoundError`.
+arguments are built, before any supervisor exists. A kernel refusal of the
+subreaper request or a malformed spawn request is reported as a `RuntimeError`
+naming the stage, again before a command exists.
+
+The supervisor creates the command *before* it reports `started`. A startup
+that the host abandons after the command exists -- a cancellation during the
+handshake, an invalid record, or a supervisor that exits early -- can therefore
+leave a live command and its descendants unless the host reclaims them. The
+host therefore writes a forced terminate request to the control channel before
+it waits for the supervisor. The frame is buffered if the supervisor is still
+starting and is read when it reaches its wait loop, so the command is cleaned
+up even though the host has stopped reading records. The host then waits two
+seconds for the supervisor to settle, sends `SIGKILL` only as a last resort,
+and closes the channel. A supervisor that outlives that bound is reported by
+the missing-record diagnostic rather than passed over in silence.
+
+A command the supervisor cannot create keeps its kernel error: a missing
+executable is still `FileNotFoundError`.
 
 ## Goals and non-goals
 
