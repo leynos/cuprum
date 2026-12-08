@@ -35,7 +35,6 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses as dc
-import time
 import typing as typ
 
 from cuprum._process_lifecycle import _terminate_all_shielded
@@ -53,10 +52,8 @@ if typ.TYPE_CHECKING:
 
     from cuprum._subprocess_execution import _SubprocessExecution
     from cuprum._subprocess_wait_types import (
-        _CollectionContext,
-        _CollectionExpiry,
+        _DrainContext,
         _DrainPair,
-        _Reconcile,
         _RunTaskOwnership,
     )
 
@@ -179,9 +176,6 @@ _INCOMPLETE_CLEANUP_DRAIN_S = 1.0
 _EXPIRED_DEADLINE_SETTLE_S = 0.5
 
 
-type _CompletionTimes = dict[asyncio.Future[typ.Any], float]
-
-
 @dc.dataclass(frozen=True, slots=True)
 class _PostExitDrain:
     """The facts the post-exit drain bound is decided from."""
@@ -189,7 +183,35 @@ class _PostExitDrain:
     remaining: float | None
     bounded_drain: bool
     tasks: _RunTaskOwnership
-    completions: _CompletionTimes
+
+
+@dc.dataclass(frozen=True, slots=True)
+class _CollectionContext:
+    """The run state one streamed post-exit collection reconciles."""
+
+    process: asyncio.subprocess.Process
+    execution: _SubprocessExecution
+    tasks: _RunTaskOwnership
+    pid: int | None
+
+
+@dc.dataclass(frozen=True, slots=True)
+class _CollectionExpiry:
+    """The expiry facts the collection timeout handler decides from."""
+
+    deadline: asyncio.Timeout | None
+    bounded_drain: bool
+
+
+type _Reconcile = cabc.Callable[
+    [
+        asyncio.subprocess.Process,
+        _SubprocessExecution,
+        _RunTaskOwnership,
+        _DrainContext,
+    ],
+    cabc.Awaitable[_DrainPair],
+]
 
 
 async def _reconcile_collection_timeout(
@@ -236,12 +258,16 @@ def _collection_deadline(
 ) -> tuple[float | None, bool]:
     """Return the collection deadline and whether it is a synthetic bound."""
     if getattr(process, "cleanup_incomplete", False):
-        # A survivor may hold a pipe; expiry preserves the recorded result. A
-        # configured run deadline still owns the outcome: once it has passed,
-        # pending I/O is a timeout even though cleanup could not be proven.
+        # A survivor may hold a pipe; expiry preserves the recorded result
+        # unless the run's own deadline expires first, because that deadline
+        # owns the outcome once it has passed.
         remaining = _deadline_for_collection(execution)
-        if remaining is not None and remaining <= 0:
+        if remaining is None:
+            return _INCOMPLETE_CLEANUP_DRAIN_S, True
+        if remaining <= 0:
             return 0.0, False
+        if remaining <= _INCOMPLETE_CLEANUP_DRAIN_S:
+            return remaining, False
         return _INCOMPLETE_CLEANUP_DRAIN_S, True
     # The I/O deadline is the run's own, measured where it is used: the
     # consumers were running while the run held the budget, so cleanup time is
@@ -265,64 +291,34 @@ def _io_tasks_settled(tasks: _RunTaskOwnership) -> bool:
     return all(task.done() for task in _io_tasks(tasks))
 
 
-def _record_completion_times(
-    tasks: _RunTaskOwnership,
-    execution: _SubprocessExecution,
-) -> _CompletionTimes:
-    """Record when each run-owned I/O task finishes, from now on."""
-    clock: cabc.Callable[[], float] = getattr(
-        getattr(execution, "observation", None),
-        "monotonic_clock",
-        time.monotonic,
-    )
-    times: _CompletionTimes = {}
-    for task in _io_tasks(tasks):
-        if task.done():
-            # It finished before this watch started, so its completion cannot
-            # be late relative to a deadline that is checked after it.
-            times[task] = 0.0
-            continue
-        task.add_done_callback(
-            lambda finished: times.setdefault(finished, clock()),
-        )
-    return times
-
-
 def _deadline_expired(remaining: float | None) -> bool:
     """Return whether a configured collection deadline has no time left."""
     return remaining is not None and remaining <= 0
 
 
-def _line_consumer_tasks(
-    execution: _SubprocessExecution,
-    tasks: _RunTaskOwnership,
-) -> list[asyncio.Future[typ.Any]]:
-    """Return the consumers that run caller-visible per-line work."""
-    owned: list[asyncio.Future[typ.Any]] = []
-    for index, consumer in enumerate(tasks.consumers):
-        if consumer is None:
-            continue
-        echoed = execution.echo_stdout if index == 0 else execution.echo_stderr
-        if execution.on_line is not None or echoed:
-            owned.append(consumer)
-    return owned
+def _line_work_finished_late(execution: _SubprocessExecution) -> bool:
+    """Return whether caller line work finished after the run's deadline.
 
+    The consumer task's completion is not evidence either way: a descendant can
+    hold the pipe open after every callback has run, so the task can finish late
+    merely because cleanup released the pipe. Only the callback record shows
+    whether line work itself overran. Echo is synchronous and cannot still be
+    running once its chunk has been written.
 
-def _line_work_finished_late(
-    execution: _SubprocessExecution,
-    tasks: _RunTaskOwnership,
-    completions: _CompletionTimes,
-) -> bool:
-    """Return whether line-driven I/O finished after the run's deadline."""
-    if execution.timeout is None:
+    Returns
+    -------
+    bool
+        ``True`` when a callback is running or finished after the deadline.
+    """
+    if execution.timeout is None or execution.on_line is None:
         return False
-    deadline = execution.started_at + execution.timeout
-    for task in _line_consumer_tasks(execution, tasks):
-        if not task.done():
-            return True
-        if completions.get(task, 0.0) > deadline:
-            return True
-    return False
+    activity = execution.line_activity
+    if activity.in_flight:
+        return True
+    last = activity.last_completed
+    if last is None:
+        return False
+    return last > execution.started_at + execution.timeout
 
 
 def _drain_bound_after_cleanup(
@@ -349,7 +345,7 @@ def _drain_bound_after_cleanup(
         return drain.remaining
     if not execution.supervises_descendants:
         return drain.remaining
-    if _line_work_finished_late(execution, drain.tasks, drain.completions):
+    if _line_work_finished_late(execution):
         return 0.0
     if _io_tasks_settled(drain.tasks):
         return None
@@ -360,7 +356,6 @@ def _post_exit_drain_bound(
     process: asyncio.subprocess.Process,
     execution: _SubprocessExecution,
     tasks: _RunTaskOwnership,
-    completions: _CompletionTimes,
 ) -> tuple[float | None, bool]:
     """Return the drain bound and whether its expiry preserves the result."""
     remaining, bounded = _collection_deadline(process, execution)
@@ -370,18 +365,18 @@ def _post_exit_drain_bound(
             remaining=remaining,
             bounded_drain=bounded,
             tasks=tasks,
-            completions=completions,
         ),
     )
     return bound, bounded
 
 
 __all__ = [
+    "_CollectionContext",
+    "_CollectionExpiry",
     "_await_stdin_writer",
     "_collection_deadline",
     "_drain_bound_after_cleanup",
     "_post_exit_drain_bound",
     "_reconcile_collection_timeout",
-    "_record_completion_times",
     "_settle_owned_group_before_draining",
 ]

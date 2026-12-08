@@ -381,17 +381,26 @@ differs; injected-double tests assert the double was actually called.
   done could not tell I/O that finished in time from I/O that finished during
   cleanup after the deadline, that the synthetic incomplete-cleanup bound hid a
   configured timeout, and that the 0.25-second settle window also applied to
-  `INHERIT` and `OWN_GROUP`. Completion times are now recorded when collection
-  starts: late or pending line work raises the timeout, on-time line work is
-  returned, a capture with no line work keeps its settle window, and the
-  accommodation is scoped to the supervised policy. An unproven cleanup with an
-  exhausted configured deadline now raises rather than returning the result.
-  The lost-final-record regression now kills the supervisor through the public
-  `run()` boundary so a survivor really holds the pipes, the coverage fixture
-  exercises `GC_COVERAGE_FORMAT` reports, staleness, absence, and signal-status
-  mapping, and the collection context and timeout reconciliation moved to the
-  post-exit and wait-type modules to keep every production module under 400
-  lines. CodeScene reports 10.0 for the stream modules.
+  `INHERIT` and `OWN_GROUP`. The synthetic bound now yields to an earlier run
+  deadline, line I/O is judged by its own record rather than the consumer task,
+  and the accommodation is scoped to the supervised policy. An unproven cleanup
+  with an exhausted configured deadline now raises rather than returning the
+  result. The lost-final-record regression now kills the supervisor through the
+  public `run()` boundary so a survivor really holds the pipes, the coverage
+  fixture exercises `GC_COVERAGE_FORMAT` reports, staleness, absence, and
+  signal-status mapping, and the structural split keeps every production module
+  under 400 lines. CodeScene reports 10.0 for the stream modules.
+- The sixth assessment round found two remaining timing edges: an incomplete
+  cleanup with a positive remainder shorter than a second still chose the
+  synthetic bound, and consumer-task completion could not distinguish line work
+  that had finished from a reader waiting for a descendant to release the pipe.
+  Each run now carries a shared line-activity record updated by the callback
+  itself, so an in-time callback is returned even when a TERM-immune worker
+  holds the pipe until cleanup ends, while a late or in-flight callback raises.
+  Incomplete cleanup uses the earlier of the run deadline and the synthetic
+  bound, and the duplication gate's import-declaration family now names the
+  post-exit module with a reasoned entry; a second reasoned entry records the
+  post-exit teardown prose overlap.
 - The tenth round removed a quadratic membership rebuild in each cleanup round,
   retained refused signals from the discovery fallback, chained the channel or
   decoding cause when the command status is missing, and made `communicate()`
@@ -605,7 +614,9 @@ users' guide now names the synchronous startup calls that cannot be interrupted
 mid-call. The fourth round's cancellation, unproven-cleanup, and run-deadline
 gaps are repaired with public-boundary and wrapper-level regressions, and the
 macOS lifecycle deselection keeps that leg's guard intact. The fifth round's
-timing-sensitive drain rules are covered by completion-time regressions, the
-public lost-final-record case, and the extended installed-wheel fixture. A
-sixth assessment request is pending. Hosted CI, the original-issue assessment,
-the formal review loop, and the merge remain.
+timing-sensitive drain rules are covered by callback-activity regressions, the
+public lost-final-record case, and the extended installed-wheel fixture. The
+sixth round's two timing edges are repaired and pinned, and the duplication
+gate records the post-exit module in its reasoned import-declaration family. A
+seventh assessment request is pending. Hosted CI, the original-issue
+assessment, the formal review loop, and the merge remain.

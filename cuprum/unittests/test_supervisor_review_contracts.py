@@ -615,7 +615,6 @@ def test_direct_policies_keep_an_expired_collection_deadline_expired() -> None:
             "_RunTaskOwnership",
             types.SimpleNamespace(consumers=(None, None), stdin_task=None),
         ),
-        completions={},
     )
 
     bound = _drain_bound_after_cleanup(
@@ -626,6 +625,46 @@ def test_direct_policies_keep_an_expired_collection_deadline_expired() -> None:
     assert bound == pytest.approx(-1.0), (
         f"a direct policy must keep the expired deadline; got {bound!r}"
     )
+
+
+def test_incomplete_cleanup_bounds_by_the_earlier_run_deadline() -> None:
+    """A short run remainder outranks the synthetic incomplete bound."""
+    process = types.SimpleNamespace(cleanup_incomplete=True)
+    execution = types.SimpleNamespace(
+        timeout=10.0,
+        started_at=100.0,
+        observation=types.SimpleNamespace(monotonic_clock=lambda: 109.9),
+    )
+
+    remaining, bounded = _collection_deadline(
+        typ.cast("asyncio.subprocess.Process", process),
+        typ.cast("_SubprocessExecution", execution),
+    )
+
+    assert remaining == pytest.approx(0.1), (
+        f"the run deadline is the earlier bound; got {remaining!r}"
+    )
+    assert not bounded, "the run deadline's expiry must raise, not preserve"
+
+
+def test_incomplete_cleanup_keeps_the_synthetic_bound_with_budget_left() -> None:
+    """A run with more than a second left uses the synthetic drain bound."""
+    process = types.SimpleNamespace(cleanup_incomplete=True)
+    execution = types.SimpleNamespace(
+        timeout=10.0,
+        started_at=100.0,
+        observation=types.SimpleNamespace(monotonic_clock=lambda: 105.0),
+    )
+
+    remaining, bounded = _collection_deadline(
+        typ.cast("asyncio.subprocess.Process", process),
+        typ.cast("_SubprocessExecution", execution),
+    )
+
+    assert remaining == pytest.approx(1.0), (
+        f"the synthetic bound must cap the drain; got {remaining!r}"
+    )
+    assert bounded, "the synthetic bound's expiry must preserve the result"
 
 
 def test_incomplete_cleanup_with_an_expired_deadline_is_a_timeout() -> None:
