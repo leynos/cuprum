@@ -186,6 +186,7 @@
       'cuprum/_supervisor_records.py',
       'cuprum/_supervisor_runtime.py',
       'cuprum/_supervisor_spawn.py',
+      'cuprum/_supervisor_validation.py',
       'cuprum/_sync_callback_loop.py',
       'cuprum/_sync_callback_observation.py',
       'cuprum/_sync_callback_shutdown.py',
