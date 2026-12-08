@@ -82,6 +82,11 @@ os.close(ready_w)
 with open(pidfile + ".leader", "w") as handle:
     handle.write(str(os.getpid()))
 print("leader-ready", flush=True)
+if leader_mode == "unterminated":
+    os.read(ready_r, 1)
+    sys.stdout.write("partial")
+    sys.stdout.flush()
+    os._exit(0)
 if leader_mode in {"exit", "close-stdio"}:
     os.read(ready_r, 1)
     os._exit(0)
@@ -142,8 +147,9 @@ def tree_command(pid_file: Path, leader_mode: str) -> SafeCmd:
         Where the worker and leader record their pids.
     leader_mode:
         ``"sleep"`` keeps the leader alive; ``"exit"`` has it exit at once,
-        and ``"close-stdio"`` also closes the worker's standard descriptors so
-        the run's captured pipes reach end-of-file while cleanup continues.
+        ``"close-stdio"`` also closes the worker's standard descriptors so the
+        run's captured pipes reach end-of-file while cleanup continues, and
+        ``"unterminated"`` writes a line without a newline before exiting.
 
     Returns
     -------

@@ -1,20 +1,11 @@
 """Verify supervised runs against a coverage-caller-shaped contract.
 
-The script is run from an installed wheel, outside the repository checkout, so
-it exercises the packaged ``cuprum`` rather than the working tree. It covers
-the parts of the Shared Actions coverage contract that Cuprum owns: inherited
-output, a fresh report written by the command, exit-status mapping, and timeout
+Run from an installed wheel, outside the checkout, so it exercises packaged
+``cuprum``. It covers the parts of the Shared Actions coverage contract that
+Cuprum owns: inherited, captured and echoed output; a fresh ``GC_COVERAGE_FORMAT``
+report (JSON, lcov, or Cobertura) with the caller's stale and missing checks;
+exit-status mapping for normal, non-zero, and signal endings; and timeout
 cleanup of a sessioned worker without a caller-side sweeper.
-
-The report's own semantics remain the caller's, so the child writes a small
-document in the requested `GC_COVERAGE_FORMAT` (JSON, lcov, or Cobertura) and
-the script checks freshness, staleness and absence the way the caller would.
-The caller's status mapping is exercised for a normal exit, a non-zero exit,
-and a signal death.
-
-Run with::
-
-    python scripts/verify_supervised_coverage_contract.py
 """
 
 from __future__ import annotations
@@ -54,7 +45,6 @@ import os
 import signal
 import sys
 import time
-
 signal.signal(signal.SIGTERM, signal.SIG_IGN)
 pid = os.fork()
 if pid == 0:
@@ -65,13 +55,15 @@ if pid == 0:
         time.sleep(60)
 if os.environ.get("WRITE_REPORT") == "1":
     fmt = os.environ.get("GC_COVERAGE_FORMAT", "json")
+    formats = {
+        "lcov": "TN:\\nSF:sample.py\\nLF:8\\nLH:7\\nend_of_record\\n",
+        "cobertura": '<coverage line-rate="0.875"><packages/></coverage>\\n',
+    }
     with open(os.environ["GC_COVERAGE_OUTPUT"], "w", encoding="utf-8") as handle:
-        if fmt == "lcov":
-            handle.write("TN:\\nSF:sample.py\\nLF:8\\nLH:7\\nend_of_record\\n")
-        elif fmt == "cobertura":
-            handle.write('<coverage line-rate="0.875"><packages/></coverage>\\n')
-        else:
+        if fmt == "json":
             json.dump({"percent": 87.5, "files": ["sample.py"]}, handle)
+        else:
+            handle.write(formats[fmt])
 print("coverage: 87.5%", flush=True)
 print("coverage-note", file=sys.stderr, flush=True)
 if os.environ.get("CHILD_STATUS") == "7":
@@ -204,6 +196,15 @@ def _check_report_format(python: SafeCmdBuilder, root: Path, fmt: str) -> None:
     )
 
 
+def _report_rejection(path: Path) -> str | None:
+    """Return the caller's rejection for an unusable report, if any."""
+    if not path.exists():
+        return "missing"
+    if not path.read_text(encoding="utf-8").strip():
+        return "empty"
+    return None
+
+
 def _check_stale_and_missing(python: SafeCmdBuilder, root: Path) -> None:
     """Verify a caller can detect an untouched stale or missing report."""
     stale = root / "stale.report"
@@ -222,6 +223,20 @@ def _check_stale_and_missing(python: SafeCmdBuilder, root: Path) -> None:
         message="the fixture overwrote the stale report; staleness was not testable",
     )
 
+    # The caller removes stale output, then a writing run must leave a fresh one.
+    stale.unlink()
+    fresh_env = _case_env(root, "stale-removed")
+    fresh_env["GC_COVERAGE_OUTPUT"] = str(stale)
+    result = python("-c", _CHILD).run_sync(
+        context=_context(env=fresh_env),
+        output=RunOutputOptions(capture=True),
+    )
+    _require(condition=result.exit_code == 0, message=f"fresh run failed: {result!r}")
+    _require(
+        condition=stale.exists() and _report_rejection(stale) is None,
+        message="the caller's stale removal must allow a fresh report",
+    )
+
     missing = root / "missing.report"
     missing_env = _case_env(root, "missing")
     missing_env["GC_COVERAGE_OUTPUT"] = str(missing)
@@ -232,11 +247,13 @@ def _check_stale_and_missing(python: SafeCmdBuilder, root: Path) -> None:
     )
     _require(condition=result.exit_code == 0, message=f"missing run failed: {result!r}")
     _require(condition=not missing.exists(), message="the missing report appeared")
-
-
-def _action_status(exit_code: int) -> int:
-    """Map a command status to the caller's action status."""
-    return 128 - exit_code if exit_code < 0 else exit_code
+    empty = root / "empty.report"
+    empty.write_text("", encoding="utf-8")
+    _require(
+        condition=_report_rejection(missing) == "missing"
+        and _report_rejection(empty) == "empty",
+        message="the caller must reject missing and empty reports",
+    )
 
 
 def _check_signal_status(python: SafeCmdBuilder, root: Path) -> None:
@@ -252,8 +269,9 @@ def _check_signal_status(python: SafeCmdBuilder, root: Path) -> None:
         condition=result.exit_code == -signal.SIGKILL,
         message=f"the signal status was not preserved: {result!r}",
     )
+    mapped = 128 - result.exit_code if result.exit_code < 0 else result.exit_code
     _require(
-        condition=_action_status(result.exit_code) == 128 + signal.SIGKILL,
+        condition=mapped == 128 + signal.SIGKILL,
         message=f"the action mapping was wrong: {result.exit_code}",
     )
 
