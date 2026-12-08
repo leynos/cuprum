@@ -110,7 +110,16 @@ def supervised_spawn_config(
     """  # ruff: ignore[docstring-extraneous-exception] - ValueError propagates from _ownership_spawn_kwargs.
     fields = _common_fields(execution, opened)
     _ownership_spawn_kwargs(execution.process_group)
-    return _SupervisedSpawnConfig(**fields, grace=execution.ctx.cancel_grace)
+    startup_timeout = None
+    if execution.timeout is not None:
+        elapsed = execution.observation.monotonic_clock() - execution.started_at
+        startup_timeout = execution.timeout - elapsed
+    return _SupervisedSpawnConfig(
+        **fields,
+        grace=execution.ctx.cancel_grace,
+        timeout=execution.timeout,
+        startup_timeout=startup_timeout,
+    )
 
 
 __all__ = ["direct_spawn_config", "supervised_spawn_config"]

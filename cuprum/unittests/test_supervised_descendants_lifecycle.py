@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import subprocess  # ruff: ignore[suspicious-subprocess-import] - the test needs a child asyncio does not watch.
 import sys
+import time
 import typing as typ
 
 import pytest
@@ -34,11 +35,14 @@ from cuprum.unittests._supervised_descendants_support import (
     python_command,
     start_tree,
     supervised_context,
+    tree_command,
     wait_dead,
 )
 
 if typ.TYPE_CHECKING:
     from pathlib import Path
+
+    from cuprum.sh import CommandResult
 
 pytestmark = _linux_only
 
@@ -67,9 +71,15 @@ def test_timeout_stops_and_reaps_a_sessioned_sigterm_immune_worker(
         pid_file = tmp_path / "tree.pid"
         # The pid files are the armed-state evidence; a liveness assert after
         # the deadline would race a correct cleanup that had already fired.
+        started = time.monotonic()
         run = await start_tree(pid_file, run_timeout=1.5)
         with pytest.raises(TimeoutExpired) as excinfo:
             await run.task
+        elapsed = time.monotonic() - started
+        assert elapsed < 1.5 + 0.2 + 4.0, (
+            "a timed-out supervised run must settle within its documented "
+            f"allowance; got {elapsed:.3f}s"
+        )
         assert "worker-ready" in _captured(excinfo.value), (
             "the worker's inherited output must survive the timeout; got "
             f"{excinfo.value.output!r}"
@@ -95,6 +105,97 @@ def test_async_cancellation_stops_and_reaps_the_worker(tmp_path: Path) -> None:
         await wait_dead(run.leader_pid, context="cancelled supervised leader")
 
     asyncio.run(run_case())
+
+
+def test_a_zero_timeout_expires_before_the_handshake_completes() -> None:
+    """A non-positive run deadline bounds supervisor startup too."""
+
+    async def run_case() -> None:
+        """Require TimeoutExpired rather than a startup RuntimeError."""
+        with pytest.raises(TimeoutExpired):
+            await python_command("-c", "pass").run(
+                context=supervised_context(timeout=0.0),
+            )
+
+    asyncio.run(run_case())
+
+
+def test_slow_cleanup_does_not_consume_the_command_timeout(
+    tmp_path: Path,
+) -> None:
+    """A command that exits in time keeps its result while cleanup settles."""
+    pid_file = tmp_path / "slow-cleanup.pid"
+
+    async def run_case() -> CommandResult:
+        """Run a leader that exits at once under a cleanup grace beyond timeout."""
+        return await tree_command(pid_file, "exit").run(
+            context=supervised_context(cancel_grace=1.0, timeout=0.3),
+            output=RunOutputOptions(capture=True),
+        )
+
+    result = asyncio.run(run_case())
+
+    assert result.exit_code == 0, (
+        f"the command's own exit must survive cleanup; got {result.exit_code!r}"
+    )
+    worker_pid = int(pid_file.read_text())
+    asyncio.run(wait_dead(worker_pid, context="slow-cleanup worker"))
+
+
+def test_wait_for_cancels_a_supervised_run(tmp_path: Path) -> None:
+    """A caller's asyncio.wait_for cancellation takes the same cleanup."""
+    pid_file = tmp_path / "wait-for.pid"
+
+    async def run_case() -> None:
+        """Cancel the run through wait_for while both processes are armed."""
+        run = await start_tree(pid_file)
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(run.task, 0.2)
+        await wait_dead(run.worker_pid, context="wait_for-cancelled worker")
+
+    asyncio.run(run_case())
+
+
+def test_echoed_output_and_exit_mapping(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A supervised command keeps its output and its exit status."""
+
+    async def run_case() -> CommandResult:
+        """Print to inherited stdout and exit non-zero."""
+        return await python_command(
+            "-c",
+            "import sys; print('coverage-line'); sys.exit(3)",
+        ).run(
+            context=supervised_context(),
+            output=RunOutputOptions(capture=True, echo=True),
+        )
+
+    result = asyncio.run(run_case())
+    captured = capsys.readouterr()
+
+    assert "coverage-line" in captured.out, (
+        f"echoed stdout must reach the caller; got {captured.out!r}"
+    )
+    assert result.exit_code == 3, (
+        f"the command's non-zero status must survive; got {result.exit_code!r}"
+    )
+
+
+def test_run_bytes_uses_the_supervised_policy() -> None:
+    """The byte entry point reaches the same supervisor route."""
+
+    async def run_case() -> bytes | None:
+        """Run one byte command under the supervised policy."""
+        result = await python_command(
+            "-c",
+            "import sys; sys.stdout.buffer.write(b'\\x00ok')",
+        ).run_bytes(context=supervised_context())
+        return result.stdout
+
+    assert asyncio.run(run_case()) == b"\x00ok", (
+        "the supervised run_bytes path must preserve captured bytes"
+    )
 
 
 def test_ordinary_exit_stops_a_worker_left_behind(tmp_path: Path) -> None:

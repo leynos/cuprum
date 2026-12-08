@@ -107,6 +107,32 @@ def _usage_from_wait4(usage: object) -> _Usage:
     )
 
 
+def _require_matching_pid_namespace(proc_root: str = "/proc") -> None:
+    """Refuse a procfs mount rendered in a different PID namespace.
+
+    The kernel's child list is rendered in the procfs mount's PID namespace,
+    while ``os.kill`` interprets identifiers in this process's namespace. When
+    ``/proc/self`` names a different PID, a listed number can identify an
+    unrelated process, so supervision is refused before a command exists.
+
+    Raises
+    ------
+    RuntimeError
+        If the namespace cannot be determined or does not match.
+    """
+    try:
+        rendered = int(str((Path(proc_root) / "self").readlink()))
+    except (OSError, ValueError) as error:
+        msg = "cannot determine the procfs PID namespace"
+        raise RuntimeError(msg) from error
+    if rendered != os.getpid():
+        msg = (
+            "procfs is mounted from a different PID namespace: "
+            f"/proc/self names {rendered}, this process is {os.getpid()}"
+        )
+        raise RuntimeError(msg)
+
+
 def _scan_children(proc_root: str = "/proc") -> tuple[int, ...]:
     """Return this process's live direct children.
 

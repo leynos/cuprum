@@ -22,6 +22,7 @@ agreement:
 
 from __future__ import annotations
 
+import logging
 import os
 import sys
 import typing as typ
@@ -43,6 +44,8 @@ if typ.TYPE_CHECKING:
 # imports only ``cuprum.context``, so this does not close a cycle back into the
 # module that imports these helpers.
 from cuprum.sh.execution import ProcessGroupPolicy
+
+_LOGGER = logging.getLogger(__name__)
 
 
 class _OwnershipSpawnKwargs(typ.TypedDict, total=False):
@@ -83,6 +86,12 @@ def _require_posix_process_groups(policy: ProcessGroupPolicy) -> None:
     raise ValueError(msg)
 
 
+def _refuse_supervision(message: str) -> typ.NoReturn:
+    """Record why supervision is unavailable, then raise the refusal."""
+    _LOGGER.warning("cuprum.supervisor_unavailable reason=%s", message)
+    raise ValueError(message)
+
+
 def _require_linux() -> None:
     """Refuse the supervised policy off Linux.
 
@@ -90,7 +99,7 @@ def _require_linux() -> None:
     ------
     ValueError
         If the supervised policy is requested on another platform.
-    """
+    """  # ruff: ignore[docstring-extraneous-exception] - ValueError is raised by _refuse_supervision.
     if sys.platform.startswith("linux"):
         return
     msg = (
@@ -98,7 +107,7 @@ def _require_linux() -> None:
         "subreaper support, which is unavailable on this platform "
         f"(sys.platform={sys.platform!r})"
     )
-    raise ValueError(msg)
+    _refuse_supervision(msg)
 
 
 def _require_memfd() -> None:
@@ -108,14 +117,14 @@ def _require_memfd() -> None:
     ------
     ValueError
         If the platform lacks ``os.memfd_create``.
-    """
+    """  # ruff: ignore[docstring-extraneous-exception] - ValueError is raised by _refuse_supervision.
     if hasattr(os, "memfd_create"):
         return
     msg = (
         "ProcessGroupPolicy.SUPERVISE_DESCENDANTS requires "
         "os.memfd_create to pass the spawn descriptor to its supervisor"
     )
-    raise ValueError(msg)
+    _refuse_supervision(msg)
 
 
 def _require_linux_supervision(policy: ProcessGroupPolicy) -> None:
@@ -160,14 +169,14 @@ def reject_unsupported_supervision(
     ------
     ValueError
         If *policy* is ``SUPERVISE_DESCENDANTS``.
-    """
+    """  # ruff: ignore[docstring-extraneous-exception] - ValueError is raised by _refuse_supervision.
     if not _supervises_descendants(policy):
         return
     msg = (
         "ProcessGroupPolicy.SUPERVISE_DESCENDANTS is not supported by "
         f"{entry_point}; use SafeCmd.run() or SafeCmd.run_sync()"
     )
-    raise ValueError(msg)
+    _refuse_supervision(msg)
 
 
 def _ownership_spawn_kwargs(

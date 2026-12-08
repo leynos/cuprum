@@ -101,6 +101,11 @@ if typ.TYPE_CHECKING:
     )
 
 
+# A run with no configured timeout is unbounded, so an incomplete cleanup
+# bounds the post-exit drain itself to keep a stuck pipe from hanging it.
+_INCOMPLETE_CLEANUP_DRAIN_S = 1.0
+
+
 async def _settle_group_and_reconcile_consumers(
     process: asyncio.subprocess.Process,
     execution: _SubprocessExecution,
@@ -175,18 +180,32 @@ def _raise_consumer_failure(failure: BaseException) -> typ.NoReturn:
     raise failure
 
 
+def _collection_deadline(
+    process: asyncio.subprocess.Process,
+    execution: _SubprocessExecution,
+) -> tuple[float | None, bool]:
+    """Return the collection deadline and whether it is a synthetic bound."""
+    if callable(getattr(process, "settle_cleanup", None)):
+        # Supervised cleanup has already settled; the readers should observe
+        # EOF immediately, and a bounded grace covers scheduling latency.
+        return _INCOMPLETE_CLEANUP_DRAIN_S, False
+    remaining = _deadline_for_collection(execution)
+    if remaining is not None:
+        return remaining, False
+    if not getattr(process, "cleanup_incomplete", False):
+        return remaining, False
+    # A run without a configured timeout is otherwise unbounded. Incomplete
+    # cleanup means a surviving descendant may hold the pipes open.
+    return _INCOMPLETE_CLEANUP_DRAIN_S, True
+
+
 async def _collect_stream_output(
     process: asyncio.subprocess.Process,
     execution: _SubprocessExecution,
     tasks: _RunTaskOwnership,
     pid: int | None,
 ) -> _DrainPair:
-    """Collect the stream consumers, settling the run's group if that fails.
-
-    The three awaits below form one boundary *and* share one deadline; the
-    module docstring records why both matter. Expiry and cancellation are
-    handled apart for the reason given there, and the scope's ``expired()`` is
-    what tells this run's deadline from a consumer's own ``TimeoutError``.
+    """Collect the stream consumers under one shared deadline.
 
     Returns
     -------
@@ -199,7 +218,13 @@ async def _collect_stream_output(
         When a consumer fails with its own ``TimeoutError``; re-raised
         unchanged after a discard reconciliation.
     """
-    deadline = asyncio.timeout(_deadline_for_collection(execution))
+    settle_cleanup = getattr(process, "settle_cleanup", None)
+    if callable(settle_cleanup):
+        # Cleanup is part of the run, not of the command's execution deadline.
+        # Settling it first releases the pipes a survivor may still hold.
+        await settle_cleanup()
+    remaining, bounded_drain = _collection_deadline(process, execution)
+    deadline = asyncio.timeout(remaining)
     try:
         async with deadline:
             await _stop_idle_monitor(execution.idle)
@@ -245,6 +270,8 @@ async def _collect_stream_output(
             tasks,
             _drain_context(execution, tasks, pid, preserve=True),
         )
+        if bounded_drain:
+            return stdout_drain, stderr_drain
         _handle_stream_timeout(
             exc,
             stdout_text=stdout_drain.payload,

@@ -156,6 +156,9 @@ def _await_child_waitable(pid: int) -> bool:
 
 async def _await_process_exit(process: asyncio.subprocess.Process) -> int:
     """Return an exit code from either the waiter or its published value."""
+    wait_for_exit = getattr(process, "wait_for_exit", None)
+    if callable(wait_for_exit):
+        return await wait_for_exit()
     if process.returncode is not None:
         return process.returncode
 

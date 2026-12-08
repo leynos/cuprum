@@ -21,17 +21,26 @@ import typing as typ
 
 from cuprum._rusage import ChildResourceUsage
 from cuprum._supervisor_channel import send_terminate_request
+from cuprum._supervisor_diagnostics import _has_cleanup_diagnostics, _log_final
+from cuprum._supervisor_errors import (
+    _FORCED_EXIT_WAIT_S,
+    _SUPERVISED_CLEANUP_ALLOWANCE_S,
+    _SupervisedStatusMissingError,
+)
 from cuprum._supervisor_pipes import (
     _close_stream_transports,
     _feed_stdin,
     _read_stream,
 )
 from cuprum._supervisor_protocol import (
+    _Exited,
     _Failure,
     _Final,
     _ProtocolError,
+    _Started,
     decode_record,
 )
+from cuprum._supervisor_teardown import terminate_supervised_process
 
 if typ.TYPE_CHECKING:
     import socket
@@ -39,18 +48,6 @@ if typ.TYPE_CHECKING:
     from cuprum._supervisor_channel import _AsyncFrameReader
 
 _LOGGER = logging.getLogger(__name__)
-
-
-class _SupervisedStatusMissingError(RuntimeError):
-    """The supervisor ended without recording the command's exit status."""
-
-
-# What the host allows a supervisor to spend cleaning up beyond the run's own
-# graceful window. It covers the supervisor's shared SIGTERM grace plus its
-# one-second forced-settlement bound and scheduling overhead.
-_SUPERVISED_CLEANUP_ALLOWANCE_S = 2.0
-# The last-resort wait after SIGKILLing the supervisor itself.
-_FORCED_EXIT_WAIT_S = 1.0
 
 
 class _SupervisedProcess(asyncio.subprocess.Process):
@@ -73,10 +70,13 @@ class _SupervisedProcess(asyncio.subprocess.Process):
         self._transport = delegate
         self._control = control
         self._reader = reader
-        self._wait_task: asyncio.Task[int] | None = None
+        self._exit_task: asyncio.Task[int] | None = None
+        self._cleanup_task: asyncio.Task[None] | None = None
+        self._cleanup_allowance = _SUPERVISED_CLEANUP_ALLOWANCE_S
         self._returncode: int | None = None
         self._usage: ChildResourceUsage | None = None
         self._escalated = False
+        self._cleanup_incomplete = False
         self._final_error: BaseException | None = None
         self.pid = command_pid
         self.stdin = delegate.stdin
@@ -105,6 +105,15 @@ class _SupervisedProcess(asyncio.subprocess.Process):
         """Whether the supervisor compelled a descendant with ``SIGKILL``."""
         return self._escalated
 
+    def set_cleanup_grace(self, grace: float) -> None:
+        """Bound cleanup settlement by the run's grace plus the allowance."""
+        self._cleanup_allowance = max(0.0, grace) + _SUPERVISED_CLEANUP_ALLOWANCE_S
+
+    @property
+    def cleanup_incomplete(self) -> bool:
+        """Whether the final record named an incomplete descendant cleanup."""
+        return self._cleanup_incomplete
+
     def close_output_transports(self) -> None:
         """Release this run's parent-side output descriptors.
 
@@ -117,12 +126,18 @@ class _SupervisedProcess(asyncio.subprocess.Process):
             return
         _close_stream_transports(self._delegate.stdout, self._delegate.stderr)
 
+    async def wait_for_exit(self) -> int:
+        """Await the command's own exit, before cleanup settles."""
+        if self._exit_task is None:
+            self._exit_task = asyncio.create_task(self._await_exit())
+        return await asyncio.shield(self._exit_task)
+
     @typ.override
     async def wait(self) -> int:
-        """Await the command's result and the supervisor's exit."""
-        if self._wait_task is None:
-            self._wait_task = asyncio.create_task(self._settle())
-        return await asyncio.shield(self._wait_task)
+        """Await the command's exit and the supervisor's cleanup."""
+        exit_code = await self.wait_for_exit()
+        await self.settle_cleanup()
+        return exit_code
 
     @typ.override
     async def communicate(
@@ -165,8 +180,8 @@ class _SupervisedProcess(asyncio.subprocess.Process):
         await self.wait()
         return typ.cast("bytes", stdout), typ.cast("bytes", stderr)
 
-    async def _settle(self) -> int:
-        """Read the final record, reap the supervisor, and publish the result.
+    async def _await_exit(self) -> int:
+        """Read the command's exit record and start cleanup settlement.
 
         Returns
         -------
@@ -176,41 +191,84 @@ class _SupervisedProcess(asyncio.subprocess.Process):
         Raises
         ------
         _SupervisedStatusMissingError
-            If the supervisor did not record the command's exit status. The
-            supervisor's own status is never substituted for it: a normal
-            supervisor exit is zero, and reporting that as the command's status
-            would turn an unproven supervision failure into success.
+            If the supervisor did not record the command's exit status.
         """
+        record = await self._next_record()
+        match record:
+            case _Final():
+                self._publish_exit(record)
+                self._cleanup_task = asyncio.create_task(self._finish_cleanup(record))
+            case _Exited():
+                self._publish_exit(record)
+                self._cleanup_task = asyncio.create_task(self._finish_cleanup(None))
+            case _:
+                self._cleanup_task = asyncio.create_task(self._finish_cleanup(None))
+        if self._returncode is None:
+            msg = f"the supervisor did not record the exit status of command {self.pid}"
+            raise _SupervisedStatusMissingError(msg) from self._final_error
+        return self._returncode
+
+    def _publish_exit(self, record: _Exited | _Final) -> None:
+        """Record the command fields both exit and final records carry."""
+        if record.usage is not None:
+            self._usage = ChildResourceUsage(
+                max_rss_bytes=record.usage.max_rss_bytes,
+                user_cpu_seconds=record.usage.user_cpu_seconds,
+                system_cpu_seconds=record.usage.system_cpu_seconds,
+            )
+        self._returncode = record.exit_code
+
+    async def _finish_cleanup(self, final: _Final | None) -> None:
+        """Read the final record, reap the supervisor, and log diagnostics."""
         try:
-            final = await self._await_final()
+            if final is None:
+                final = await self._read_final()
             supervisor_status = await self._delegate.wait()
             _log_final(self.pid, final, supervisor_status)
-            if final is None or final.exit_code is None:
-                msg = (
-                    f"the supervisor did not record the exit status of "
-                    f"command {self.pid}"
-                )
-                raise _SupervisedStatusMissingError(msg) from self._final_error
-            if final.usage is not None:
-                self._usage = ChildResourceUsage(
-                    max_rss_bytes=final.usage.max_rss_bytes,
-                    user_cpu_seconds=final.usage.user_cpu_seconds,
-                    system_cpu_seconds=final.usage.system_cpu_seconds,
-                )
-            self._returncode = final.exit_code
-            self._escalated = final.escalated
-            return final.exit_code
+            self._cleanup_incomplete = final is not None and _has_cleanup_diagnostics(
+                final
+            )
+            if final is not None:
+                self._escalated = final.escalated
         finally:
             self._control.close()
 
-    async def _await_final(self) -> _Final | None:
-        """Read the terminal record, converting a broken channel to ``None``.
+    async def settle_cleanup(self) -> None:
+        """Await cleanup outside the run's deadline, bounded by its allowance."""
+        if self._cleanup_task is None:
+            return
+        try:
+            await asyncio.wait_for(
+                asyncio.shield(self._cleanup_task),
+                self._cleanup_allowance,
+            )
+        except TimeoutError:
+            with contextlib.suppress(OSError):
+                self.send_signal(signal_module.SIGKILL)
+            try:
+                await asyncio.wait_for(
+                    asyncio.shield(self._cleanup_task),
+                    _FORCED_EXIT_WAIT_S,
+                )
+            except TimeoutError:
+                self.hard_kill()
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(
+                        asyncio.shield(self._cleanup_task),
+                        _FORCED_EXIT_WAIT_S,
+                    )
+                _LOGGER.warning(
+                    "cuprum.supervised_cleanup_allowance_expired pid=%s "
+                    "allowance_s=%.3f; the supervisor did not settle after "
+                    "the command exited",
+                    self.pid,
+                    self._cleanup_allowance,
+                )
 
-        Returns
-        -------
-        _Final | None
-            The final record, or ``None`` when the supervisor did not send one.
-        """
+    async def _next_record(
+        self,
+    ) -> _Exited | _Failure | _Final | _Started | None:
+        """Read one record, converting channel and decode failures to ``None``."""
         try:
             message = await self._reader.next_message()
         except (_ProtocolError, OSError) as error:
@@ -232,8 +290,17 @@ class _SupervisedProcess(asyncio.subprocess.Process):
                 record.errno,
                 record.message,
             )
-            return None
-        return record if isinstance(record, _Final) else None
+        return record
+
+    async def _read_final(self) -> _Final | None:
+        """Read records until the final cleanup record or end of stream."""
+        while True:
+            record = await self._next_record()
+            match record:
+                case None | _Failure():
+                    return None
+                case _Final():
+                    return record
 
     @typ.override
     def send_signal(self, signal: int) -> None:
@@ -281,101 +348,6 @@ class _SupervisedProcess(asyncio.subprocess.Process):
         """SIGKILL the supervisor itself when it cannot be made to respond."""
         with contextlib.suppress(OSError):
             self._delegate.kill()
-
-
-_DIAGNOSTIC_FIELDS = (
-    "survivors",
-    "signals_failed",
-    "reap_failures",
-    "budget_expired",
-)
-
-
-def _has_cleanup_diagnostics(final: _Final) -> bool:
-    """Report whether a final record carries an incomplete-cleanup fact."""
-    return any(getattr(final, field) for field in _DIAGNOSTIC_FIELDS)
-
-
-def _log_final(
-    command_pid: int,
-    final: _Final | None,
-    supervisor_status: int | None,
-) -> None:
-    """Report a cleanup that left descendants or lost its record."""
-    if final is None:
-        _LOGGER.warning(
-            "cuprum.supervised_record_missing pid=%s supervisor_status=%r; the "
-            "supervisor ended without a final record, so descendant cleanup "
-            "and the command's reported usage are unproven",
-            command_pid,
-            supervisor_status,
-        )
-        return
-    if not _has_cleanup_diagnostics(final):
-        return
-    _LOGGER.warning(
-        "cuprum.supervised_cleanup_incomplete pid=%s survivors=%s "
-        "signals_failed=%s reap_failures=%s budget_expired=%s elapsed_s=%.3f; "
-        "descendants of the supervised command outlived its cleanup",
-        command_pid,
-        final.survivors,
-        final.signals_failed,
-        final.reap_failures,
-        final.budget_expired,
-        final.elapsed_s,
-    )
-
-
-async def terminate_supervised_process(
-    process: asyncio.subprocess.Process,
-    grace_period: float,
-) -> bool:
-    """Clean up a supervised run within its documented allowance.
-
-    Parameters
-    ----------
-    process:
-        The supervised process handle.
-    grace_period:
-        The run's ``cancel_grace``, which the supervisor applies to its own
-        graceful phase.
-
-    Returns
-    -------
-    bool
-        ``True`` when the supervisor settled within the allowance, ``False``
-        when the host had to escalate beyond it.
-    """
-    if process.returncode is not None:
-        return True
-    process.terminate()
-    allowance = max(0.0, grace_period) + _SUPERVISED_CLEANUP_ALLOWANCE_S
-    try:
-        await asyncio.wait_for(process.wait(), allowance)
-    except _SupervisedStatusMissingError:
-        return False
-    except TimeoutError:
-        process.kill()
-        try:
-            await asyncio.wait_for(process.wait(), _FORCED_EXIT_WAIT_S)
-        except _SupervisedStatusMissingError:
-            return False
-        except TimeoutError:
-            hard_kill = getattr(process, "hard_kill", None)
-            if callable(hard_kill):
-                hard_kill()
-            with contextlib.suppress(TimeoutError, _SupervisedStatusMissingError):
-                await asyncio.wait_for(process.wait(), _FORCED_EXIT_WAIT_S)
-            _LOGGER.warning(
-                "cuprum.supervised_cleanup_allowance_expired pid=%s "
-                "allowance_s=%.3f; the supervisor did not settle and was "
-                "force-killed, so its subtree may have outlived the run",
-                process.pid,
-                allowance,
-            )
-            return False
-        return False
-    return True
 
 
 __all__ = [

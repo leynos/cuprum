@@ -99,6 +99,10 @@ stdio and the two descriptors. The shim loads the supervisor modules through a
 stub `cuprum` package without running `cuprum/__init__.py`, so supervised spawn
 overhead does not include the full library import.
 
+Before starting a command, the supervisor compares `/proc/self` with its own
+process ID and refuses a procfs mount rendered in another PID namespace, where
+the child list's numbers could name unrelated processes under `os.kill`.
+
 The supervisor sets `PR_SET_CHILD_SUBREAPER` through `ctypes`. This is the
 package's only `ctypes` use: the standard library exposes no `prctl` binding,
 and the call is confined to the Linux-only supervisor. The supervisor reads the
@@ -107,12 +111,15 @@ sends a `started` record naming the command's pid. It closes its own copies of
 fds 0, 1, and 2 so inherited pipes reach end-of-file with the command subtree
 rather than with the supervisor.
 
-The host reaps the supervisor through the existing `_Wait4Process` and reports
-the command's pid, exit status, and `wait4` resource usage from the supervisor's
-`final` record. Every command-attributed event, log record, and result field
-that carries a pid therefore names the command. The startup-reclamation
-diagnostic (`cuprum.supervised_reclaim_failed`) names the supervisor instead,
-because it fires during the handshake, before the command pid is known.
+The supervisor publishes the command's exit status and `wait4` usage in an
+`exited` record before it starts cleanup; the final record follows once cleanup
+settles. The host awaits the exit under the run's deadline and settles cleanup
+afterwards. It reaps the supervisor through the existing `_Wait4Process` and
+reports the command's pid, exit status, and usage. Every command-attributed
+event, log record, and result field that carries a pid therefore names the
+command. The startup-reclamation diagnostic
+(`cuprum.supervised_reclaim_failed`) names the supervisor instead, because it
+fires during the handshake, before the command pid is known.
 
 ### Cleanup
 

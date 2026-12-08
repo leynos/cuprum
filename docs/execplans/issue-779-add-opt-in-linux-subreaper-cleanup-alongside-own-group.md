@@ -327,6 +327,19 @@ differs; injected-double tests assert the double was actually called.
   the version check. The request is now capped at 8 MiB on both sides, and the
   version must be an integer. JSON parser `ValueError` (including the integer
   conversion limit) is translated to a protocol error.
+- The issue assessment found that procfs could be mounted from a different
+  PID namespace, that the supervisor published only a post-cleanup final
+  record, and that a late-adopted child could miss its own graceful signal.
+  Startup now refuses a mismatched `/proc/self` namespace, the command's exit
+  is published before cleanup and awaited under the run deadline, and a child
+  first seen after the shared grace receives one `SIGTERM` before escalation.
+- The first ExecPlan assessment found that supervisor startup was outside the
+  run's deadline, that an incomplete-cleanup drain could hang without a run
+  timeout, that discovery failure was not cleared after a successful rescan,
+  and that the planned `cuprum.supervisor_unavailable` record was never
+  emitted. Startup now carries the remaining run budget and raises
+  `TimeoutExpired`, the drain is bounded after incomplete cleanup, recovery
+  clears the failure flag, and the refusal path logs the record.
 - The tenth round removed a quadratic membership rebuild in each cleanup round,
   retained refused signals from the discovery fallback, chained the channel or
   decoding cause when the command status is missing, and made `communicate()`
@@ -427,6 +440,26 @@ differs; injected-double tests assert the double was actually called.
 - 2026-12-08: Move the host-side pipe helpers to
   `cuprum/_supervisor_pipes.py`; the added `communicate()` and release paths
   would otherwise push the wrapper past the 400-line module cap.
+- 2026-12-08: Publish an `exited` record before cleanup. The host awaits it
+  under the execution deadline and settles cleanup afterwards, so a cleanup
+  grace cannot displace a command that already finished.
+- 2026-12-08: Compare `/proc/self` with `os.getpid()` before spawning and refuse
+  a procfs mount rendered in another PID namespace, because its child numbers
+  could name unrelated processes under `os.kill`.
+- 2026-12-08: Give a child first discovered after the shared grace its own
+  `SIGTERM` before `SIGKILL`, so late adoption does not deny a worker its
+  graceful handler.
+- 2026-12-08: Carry the run's remaining deadline through supervisor startup.
+  A handshake that exhausts it is translated to the run's `TimeoutExpired`
+  after reclaiming the supervisor, so startup cannot extend a short timeout.
+- 2026-12-08: Bound the post-exit capture drain when the supervisor reports
+  incomplete cleanup and the run has no configured timeout; keep the command's
+  recorded result rather than waiting forever on a pipe a survivor holds.
+- 2026-12-08: Clear `discovery_failed` after a successful scan, and retry
+  discovery even when `wait4` reports no children, so a transient failure can
+  recover instead of waiting out the forced deadline.
+- 2026-12-08: Emit `cuprum.supervisor_unavailable` from the refusal path for
+  unsupported platforms, missing memfd support, and unsupported entry points.
 - 2026-12-08: Carry `escalated` in the supervisor's final record and expose it
   through `_SupervisedProcess.cleanup_escalated`. The teardown outcome combines
   that fact with the host-side allowance result, because settlement within the
@@ -483,5 +516,8 @@ translated JSON parser limits, and split the round loop and failure mapping
 into their own modules. The tenth round removed a quadratic membership rebuild,
 retained fallback signal failures, chained the missing-status cause, corrected
 the ADR's flags and diagnostic name, and moved the exited-sibling test onto an
-unwatched `Popen` child. Hosted CI, the ExecPlan and original-issue
-assessments, the formal review loop, and the merge remain.
+unwatched `Popen` child. The ExecPlan assessment's first round added the
+startup deadline, the incomplete-cleanup drain bound, discovery recovery, the
+`cuprum.supervisor_unavailable` record, and byte/`wait_for` verification tests;
+its reassessment is pending. Hosted CI, the original-issue assessment, the
+formal review loop, and the merge remain.

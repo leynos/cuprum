@@ -31,6 +31,7 @@ if typ.TYPE_CHECKING:
 
     from cuprum._supervisor_channel import _AsyncFrameReader
 
+from cuprum import TimeoutExpired
 from cuprum._supervisor_cleanup import (
     _MAX_REAP_BATCH,
     _cleanup,
@@ -39,6 +40,7 @@ from cuprum._supervisor_cleanup import (
     _reap,
 )
 from cuprum._supervisor_fds import above_standard
+from cuprum._supervisor_handshake import _read_first_message
 from cuprum._supervisor_process import (
     _SupervisedProcess,
     _SupervisedStatusMissingError,
@@ -364,6 +366,8 @@ def _spawn_config() -> _SupervisedSpawnConfig:
         env=None,
         cwd=None,
         grace=0.1,
+        timeout=None,
+        startup_timeout=None,
     )
 
 
@@ -394,6 +398,110 @@ def test_the_supervisor_refuses_an_oversized_spawn_request(
 
     with pytest.raises(_ProtocolError, match="size limit"):
         _read_spawn_request(read_fd)
+
+
+class _SilentReader:
+    """A control reader that never produces a record."""
+
+    async def next_message(self) -> dict[str, object]:
+        """Wait for a record that never arrives."""
+        await asyncio.sleep(3600)
+        return {}
+
+
+class _IncompleteReader(_FinalReader):
+    """A final record that names a surviving descendant."""
+
+    async def next_message(self) -> dict[str, object]:
+        """Return the final record with one survivor."""
+        message = await super().next_message()
+        message["survivors"] = [9_001]
+        return message
+
+
+class _SplitReader:
+    """A control reader with an exit record followed by a final record."""
+
+    def __init__(self) -> None:
+        """Start before the exit record."""
+        self._sent_exit = False
+
+    async def next_message(self) -> dict[str, object]:
+        """Return the exit record once, then a final record with a survivor."""
+        if not self._sent_exit:
+            self._sent_exit = True
+            return {
+                "type": "exited",
+                "status": 0,
+                "exit_code": 3,
+                "usage": None,
+            }
+        return {
+            "type": "final",
+            "status": 0,
+            "exit_code": 3,
+            "usage": None,
+            "survivors": [9_001],
+            "signals_failed": [],
+            "reap_failures": [],
+            "budget_expired": False,
+            "escalated": True,
+            "elapsed_s": 0.1,
+        }
+
+
+def test_wait_for_exit_publishes_before_cleanup_settles(
+    socket_pair: tuple[socket.socket, socket.socket],
+) -> None:
+    """The exit record settles the command before the final record arrives."""
+    parent, _child = socket_pair
+    process = _SupervisedProcess(
+        typ.cast("asyncio.subprocess.Process", _SettledDelegate()),
+        parent,
+        typ.cast("_AsyncFrameReader", _SplitReader()),
+        _COMMAND_PID,
+    )
+
+    async def run_case() -> int:
+        """Wait for the exit, then for cleanup to settle."""
+        exit_code = await process.wait_for_exit()
+        await process.settle_cleanup()
+        return exit_code
+
+    assert asyncio.run(run_case()) == 3, "the exit record must publish first"
+    assert process.cleanup_incomplete, "cleanup diagnostics must follow the final"
+    assert process.cleanup_escalated, "the final record's escalation must survive"
+
+
+def test_a_final_with_survivors_marks_cleanup_incomplete(
+    socket_pair: tuple[socket.socket, socket.socket],
+) -> None:
+    """Incomplete cleanup is visible to the stream-drain bound."""
+    parent, _child = socket_pair
+    process = _SupervisedProcess(
+        typ.cast("asyncio.subprocess.Process", _SettledDelegate()),
+        parent,
+        typ.cast("_AsyncFrameReader", _IncompleteReader()),
+        _COMMAND_PID,
+    )
+
+    assert asyncio.run(process.wait()) == 3, "the command's status must settle"
+    assert process.cleanup_incomplete, (
+        "a final record with survivors must mark the cleanup incomplete"
+    )
+
+
+def test_a_startup_handshake_uses_the_run_budget() -> None:
+    """A run budget shorter than the handshake cap raises TimeoutExpired."""
+    with pytest.raises(TimeoutExpired):
+        asyncio.run(
+            _read_first_message(
+                typ.cast("_AsyncFrameReader", _SilentReader()),
+                ("/bin/true",),
+                startup_timeout=0.01,
+                configured_timeout=0.01,
+            )
+        )
 
 
 def test_the_supervisor_runs_isolated_from_startup_settings() -> None:
@@ -523,9 +631,9 @@ def test_an_unreapable_supervisor_is_reported(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """A supervisor that survives SIGKILL leaves a visible warning."""
-    monkeypatch.setattr("cuprum._supervisor_spawn._RECLAIM_TIMEOUT_S", 0.01)
+    monkeypatch.setattr("cuprum._supervisor_handshake._RECLAIM_TIMEOUT_S", 0.01)
 
-    with caplog.at_level(logging.WARNING, logger="cuprum._supervisor_spawn"):
+    with caplog.at_level(logging.WARNING, logger="cuprum._supervisor_handshake"):
         status = asyncio.run(
             _reclaim_supervisor(
                 typ.cast(
@@ -646,6 +754,8 @@ def test_relocation_failure_releases_acquired_descriptors(
         env=None,
         cwd=None,
         grace=0.1,
+        timeout=None,
+        startup_timeout=None,
     )
 
     with pytest.raises(OSError, match="too many open files"):

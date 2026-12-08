@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import contextlib
 import ctypes
-import dataclasses as dc
 import os
 import select
 import signal
@@ -28,6 +27,7 @@ from cuprum._supervisor_cleanup import (
     _CleanupHooks,
     _final,
     _Ledger,
+    _require_matching_pid_namespace,
     _scan_children,
 )
 from cuprum._supervisor_control import (
@@ -37,6 +37,7 @@ from cuprum._supervisor_control import (
     _Received,
 )
 from cuprum._supervisor_fds import _LAST_STANDARD_FD, above_standard
+from cuprum._supervisor_messages import _exited_message, final_message
 from cuprum._supervisor_protocol import (
     _MAX_SPAWN_REQUEST_BYTES,
     _Final,
@@ -224,6 +225,9 @@ def _supervise(
     ledger = _Ledger(command_pid=command.pid)
     received = _Received()
     _await_command(awaiting, ledger, received)
+    # Publish the command's own result before cleanup, so a cleanup grace
+    # cannot displace the command's exit from the run's deadline.
+    _send(awaiting.control, _exited_message(ledger))
     poller = select.poll()
     poller.register(awaiting.control, select.POLLIN)
 
@@ -251,29 +255,6 @@ def _supervise(
         hooks=_CleanupHooks(force_requested=_force_arrived),
     )
     return _final(ledger, cleanup)
-
-
-def final_message(record: _Final) -> dict[str, object]:
-    """Render a final record as its wire message.
-
-    Returns
-    -------
-    dict[str, object]
-        The wire message the host decodes.
-    """
-    usage = record.usage
-    return {
-        "type": "final",
-        "status": record.status,
-        "exit_code": record.exit_code,
-        "usage": None if usage is None else dc.asdict(usage),
-        "survivors": list(record.survivors),
-        "signals_failed": list(record.signals_failed),
-        "reap_failures": list(record.reap_failures),
-        "budget_expired": record.budget_expired,
-        "escalated": record.escalated,
-        "elapsed_s": record.elapsed_s,
-    }
 
 
 def _send(control: socket.socket, message: cabc.Mapping[str, object]) -> None:
@@ -331,6 +312,7 @@ def _prepare_run(descriptor_fd: int) -> _SpawnRequest:
     except (OSError, _ProtocolError) as error:
         raise _StartupError("descriptor", error) from error
     try:
+        _require_matching_pid_namespace()
         # Prove the subtree can be discovered before a command exists. A
         # kernel without the per-task children list would otherwise fail only
         # during cleanup, after the command and its descendants had started.

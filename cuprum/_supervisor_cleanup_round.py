@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import dataclasses as dc
 import signal
-import typing as typ
 
 from cuprum._supervisor_cleanup import (
     _DEFAULT_HOOKS,
@@ -29,9 +28,6 @@ from cuprum._supervisor_cleanup import (
     _reap,
     _signal,
 )
-
-if typ.TYPE_CHECKING:
-    import collections.abc as cabc
 
 
 @dc.dataclass(frozen=True, slots=True)
@@ -67,7 +63,7 @@ def _try_live_children(
         The live children, or ``None`` when discovery failed.
     """
     try:
-        return hooks.scan()
+        children = hooks.scan()
     except (OSError, RuntimeError):
         state.discovery_failed = True
         if ledger.status is None:
@@ -79,6 +75,8 @@ def _try_live_children(
             state.signals_failed.extend(failures)
             state.escalated = True
         return None
+    state.discovery_failed = False
+    return children
 
 
 def _retry_discovery(
@@ -105,25 +103,6 @@ def _retry_discovery(
         )
     )
     return False
-
-
-def _record_escalation(
-    state: _CleanupState,
-    number: int,
-    pending: cabc.Sequence[int],
-) -> None:
-    """Mark the cleanup escalated when SIGKILL is about to be delivered."""
-    if number == signal.SIGKILL and pending:
-        state.escalated = True
-
-
-def _pending_signals(
-    children: cabc.Sequence[int],
-    number: int,
-    signalled: set[tuple[int, int]],
-) -> list[int]:
-    """Return the children that have not yet received *number*."""
-    return [pid for pid in children if (pid, number) not in signalled]
 
 
 def _await_discovery(
@@ -164,25 +143,13 @@ def _reap_round(
         return True
 
 
-def _should_stop_waiting(
-    ledger: _Ledger,
-    state: _CleanupState,
-    deadline: _Deadline,
-    hooks: _CleanupHooks,
+def _should_stop_round(
+    children: tuple[int, ...] | None,
+    *,
+    expired: bool,
 ) -> bool:
-    """Decide whether a reap with no live children ends the cleanup.
-
-    A cleanup that has lost discovery cannot conclude the subtree is empty;
-    it retries until the forced deadline and reports the expired budget.
-
-    Returns
-    -------
-    bool
-        ``True`` when the cleanup should end.
-    """
-    if not state.discovery_failed:
-        return True
-    return _retry_discovery(ledger, state, deadline, hooks)
+    """Report whether discovery says the cleanup should end."""
+    return expired or (children is not None and not children)
 
 
 def _expire_budget(
@@ -204,6 +171,23 @@ def _expire_budget(
     return True
 
 
+def _signal_for(
+    pid: int,
+    phase: _Phase,
+    signalled: set[tuple[int, int]],
+) -> int | None:
+    """Return the signal this child should receive, or ``None`` if sent."""
+    if phase.now < phase.graceful_until:
+        number = signal.SIGTERM
+    elif (pid, signal.SIGTERM) not in signalled:
+        # A child adopted after the shared grace has not had its own graceful
+        # chance yet; give it one before compelling it.
+        number = signal.SIGTERM
+    else:
+        number = signal.SIGKILL
+    return None if (pid, number) in signalled else number
+
+
 def _signal_round(
     state: _CleanupState,
     children: tuple[int, ...],
@@ -211,11 +195,19 @@ def _signal_round(
     hooks: _CleanupHooks,
 ) -> None:
     """Signal this round's pending children and record the outcome."""
-    number = signal.SIGKILL if phase.now >= phase.graceful_until else signal.SIGTERM
-    pending = _pending_signals(children, number, state.signalled)
-    _record_escalation(state, number, pending)
-    state.signals_failed.extend(_signal(pending, number, kill=hooks.kill))
-    state.signalled.update((pid, number) for pid in pending)
+    pending = {
+        pid: number
+        for pid in children
+        if (number := _signal_for(pid, phase, state.signalled)) is not None
+    }
+    for number in (signal.SIGTERM, signal.SIGKILL):
+        pids = [pid for pid, chosen in pending.items() if chosen == number]
+        if not pids:
+            continue
+        if number == signal.SIGKILL:
+            state.escalated = True
+        state.signals_failed.extend(_signal(pids, number, kill=hooks.kill))
+        state.signalled.update((pid, number) for pid in pids)
 
 
 def _run_cleanup(
@@ -246,18 +238,15 @@ def _run_cleanup(
     state = _CleanupState()
     while True:
         has_children = _reap_round(ledger, state, hooks)
-        deadline = _Deadline(hooks.clock(), forced_until)
-        if not has_children:
-            if _should_stop_waiting(ledger, state, deadline, hooks):
-                break
-            continue
+        if not has_children and not state.discovery_failed:
+            break
         children, expired = _await_discovery(
             ledger,
             state,
             hooks,
             forced_until,
         )
-        if expired:
+        if _should_stop_round(children, expired=expired):
             break
         if children is None:
             continue
