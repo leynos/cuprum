@@ -70,6 +70,7 @@ class _Final:
     reap_failures: tuple[int, ...]
     budget_expired: bool
     elapsed_s: float
+    escalated: bool = False
 
 
 __all__ = [

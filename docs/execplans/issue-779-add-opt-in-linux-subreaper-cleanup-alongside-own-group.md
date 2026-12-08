@@ -307,6 +307,12 @@ differs; injected-double tests assert the double was actually called.
   concurrently with the output reads, and reports an early close as a warning.
   The pipe helpers moved to `cuprum/_supervisor_pipes.py` to keep the wrapper
   inside the module-size ceiling.
+- The supervised teardown reported `escalated=False` whenever the supervisor
+  settled within its host allowance, even when the supervisor's own cleanup had
+  compelled the command with `SIGKILL`. The final record now carries an
+  `escalated` flag, and the teardown combines it with the host-side allowance
+  result. The ADR also now says the startup-reclamation diagnostic names the
+  supervisor rather than the command.
 
 ## Decision log
 
@@ -401,6 +407,11 @@ differs; injected-double tests assert the double was actually called.
 - 2026-12-08: Move the host-side pipe helpers to
   `cuprum/_supervisor_pipes.py`; the added `communicate()` and release paths
   would otherwise push the wrapper past the 400-line module cap.
+- 2026-12-08: Carry `escalated` in the supervisor's final record and expose it
+  through `_SupervisedProcess.cleanup_escalated`. The teardown outcome combines
+  that fact with the host-side allowance result, because settlement within the
+  allowance does not imply that the command was not SIGKILLed during the
+  supervisor's own graceful phase.
 
 ## Outcomes & retrospective
 
@@ -409,7 +420,7 @@ Implementation and documentation are complete. The deterministic gates
 interrogate, both Pylint passes, DF12 Pylint, Ambrleaks, Skylos and nose
 duplication, and `typecheck`) pass for the published candidate, the targeted
 policy/spawn/supervisor/lifecycle/teardown/review-contract suites pass, and the
-CodeScene delta reports no issues. Seven CodeRabbit review rounds were
+CodeScene delta reports no issues. Eight CodeRabbit review rounds were
 reconciled: the lifecycle, protocol, descriptor, and documentation defects they
 found are repaired with regression tests. Two findings in the third round were
 already fixed by the Linux-safe import changes (the guarded `fcntl` import and
@@ -427,6 +438,9 @@ history, reported an unreapable supervisor, validated the spawn request's grace
 strictly, converted `OverflowError` to a protocol error, and asserted the
 teardown's full escalation path in its test. The seventh round made a failed
 scan stop the command before escaping, reworked `communicate()` to close and
-feed stdin concurrently, and moved the pipe helpers into their own module.
-Hosted CI, the ExecPlan and original-issue assessments, the formal review loop,
-and the merge remain.
+feed stdin concurrently, and moved the pipe helpers into their own module. The
+eighth round carried the supervisor's escalation fact into the teardown
+outcome, qualified the ADR's pid attribution for the startup-reclamation log,
+and moved the review-contract tests onto a socket-pair fixture. Hosted CI, the
+ExecPlan and original-issue assessments, the formal review loop, and the merge
+remain.

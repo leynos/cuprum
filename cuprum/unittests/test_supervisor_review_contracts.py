@@ -27,6 +27,8 @@ import typing as typ
 import pytest
 
 if typ.TYPE_CHECKING:
+    import collections.abc as cabc
+
     from cuprum._supervisor_channel import _AsyncFrameReader
 
 from cuprum._supervisor_cleanup import (
@@ -60,6 +62,14 @@ pytestmark = pytest.mark.skipif(
     not hasattr(signal, "SIGKILL"),
     reason="the supervisor control mechanics need POSIX signals",
 )
+
+
+@pytest.fixture
+def socket_pair() -> cabc.Iterator[tuple[socket.socket, socket.socket]]:
+    """Yield a connected socket pair that closes both ends on teardown."""
+    parent, child = socket.socketpair()
+    with parent, child:
+        yield parent, child
 
 
 class _Clock:
@@ -229,27 +239,25 @@ class _AsyncioDelegate:
         self.stderr = _Stream()
 
 
-def test_close_output_transports_releases_asyncio_streams() -> None:
+def test_close_output_transports_releases_asyncio_streams(
+    socket_pair: tuple[socket.socket, socket.socket],
+) -> None:
     """The wrapper closes the delegate's transports on the fallback backend."""
-    parent, child = socket.socketpair()
-    try:
-        delegate = _AsyncioDelegate()
-        process = _SupervisedProcess(
-            typ.cast("asyncio.subprocess.Process", delegate),
-            parent,
-            typ.cast("_AsyncFrameReader", None),
-            _COMMAND_PID,
-        )
+    parent, _child = socket_pair
+    delegate = _AsyncioDelegate()
+    process = _SupervisedProcess(
+        typ.cast("asyncio.subprocess.Process", delegate),
+        parent,
+        typ.cast("_AsyncFrameReader", None),
+        _COMMAND_PID,
+    )
 
-        process.close_output_transports()
+    process.close_output_transports()
 
-        assert process.stdout is delegate.stdout, "the stdout stream must be held"
-        assert process.stderr is delegate.stderr, "the stderr stream must be held"
-        assert delegate.stdout._transport.closed, "stdout's transport must close"
-        assert delegate.stderr._transport.closed, "stderr's transport must close"
-    finally:
-        parent.close()
-        child.close()
+    assert process.stdout is delegate.stdout, "the stdout stream must be held"
+    assert process.stderr is delegate.stderr, "the stderr stream must be held"
+    assert delegate.stdout._transport.closed, "stdout's transport must close"
+    assert delegate.stderr._transport.closed, "stderr's transport must close"
 
 
 class _MissingStatusProcess:
@@ -342,21 +350,19 @@ class _FinalReader:
         }
 
 
-def test_communicate_settles_the_status_without_a_transport() -> None:
+def test_communicate_settles_the_status_without_a_transport(
+    socket_pair: tuple[socket.socket, socket.socket],
+) -> None:
     """``communicate()`` must not rely on the delegate's asyncio transport."""
-    parent, child = socket.socketpair()
-    try:
-        process = _SupervisedProcess(
-            typ.cast("asyncio.subprocess.Process", _SettledDelegate()),
-            parent,
-            typ.cast("_AsyncFrameReader", _FinalReader()),
-            _COMMAND_PID,
-        )
+    parent, _child = socket_pair
+    process = _SupervisedProcess(
+        typ.cast("asyncio.subprocess.Process", _SettledDelegate()),
+        parent,
+        typ.cast("_AsyncFrameReader", _FinalReader()),
+        _COMMAND_PID,
+    )
 
-        stdout, stderr = asyncio.run(process.communicate())
-    finally:
-        parent.close()
-        child.close()
+    stdout, stderr = asyncio.run(process.communicate())
 
     assert (stdout, stderr) == (b"", b""), (
         f"absent streams must read as empty; got {(stdout, stderr)!r}"
@@ -366,48 +372,70 @@ def test_communicate_settles_the_status_without_a_transport() -> None:
     )
 
 
-def test_communicate_closes_stdin_without_input() -> None:
+def test_communicate_closes_stdin_without_input(
+    socket_pair: tuple[socket.socket, socket.socket],
+) -> None:
     """A piped stdin is closed even when communicate() has nothing to write."""
     stdin = _Stdin()
-    parent, child = socket.socketpair()
-    try:
-        process = _SupervisedProcess(
-            typ.cast("asyncio.subprocess.Process", _SettledDelegate(stdin)),
-            parent,
-            typ.cast("_AsyncFrameReader", _FinalReader()),
-            _COMMAND_PID,
-        )
+    parent, _child = socket_pair
+    process = _SupervisedProcess(
+        typ.cast("asyncio.subprocess.Process", _SettledDelegate(stdin)),
+        parent,
+        typ.cast("_AsyncFrameReader", _FinalReader()),
+        _COMMAND_PID,
+    )
 
-        asyncio.run(process.communicate())
-    finally:
-        parent.close()
-        child.close()
+    asyncio.run(process.communicate())
 
     assert stdin.closed, "communicate() must close a piped stdin even without input"
 
 
+def test_communicate_forwards_non_empty_input(
+    socket_pair: tuple[socket.socket, socket.socket],
+) -> None:
+    """The supplied payload reaches stdin and the command's status survives."""
+    stdin = _Stdin()
+    parent, _child = socket_pair
+    process = _SupervisedProcess(
+        typ.cast("asyncio.subprocess.Process", _SettledDelegate(stdin)),
+        parent,
+        typ.cast("_AsyncFrameReader", _FinalReader()),
+        _COMMAND_PID,
+    )
+
+    stdout, stderr = asyncio.run(process.communicate(b"payload"))
+
+    assert stdin.written == b"payload", (
+        f"the payload must reach stdin unchanged; got {stdin.written!r}"
+    )
+    assert stdin.closed, "communicate() must close stdin after the write"
+    assert (stdout, stderr) == (b"", b""), (
+        f"absent streams must read as empty; got {(stdout, stderr)!r}"
+    )
+    assert process.returncode == 3, (
+        f"the command's status must survive the write; got {process.returncode!r}"
+    )
+
+
 def test_communicate_settles_when_stdin_closes_early(
     caplog: pytest.LogCaptureFixture,
+    socket_pair: tuple[socket.socket, socket.socket],
 ) -> None:
     """An early stdin close is reported, and the command's result survives."""
     stdin = _Stdin(BrokenPipeError())
-    parent, child = socket.socketpair()
-    try:
-        process = _SupervisedProcess(
-            typ.cast("asyncio.subprocess.Process", _SettledDelegate(stdin)),
-            parent,
-            typ.cast("_AsyncFrameReader", _FinalReader()),
-            _COMMAND_PID,
-        )
+    parent, _child = socket_pair
+    process = _SupervisedProcess(
+        typ.cast("asyncio.subprocess.Process", _SettledDelegate(stdin)),
+        parent,
+        typ.cast("_AsyncFrameReader", _FinalReader()),
+        _COMMAND_PID,
+    )
 
-        with caplog.at_level(
-            logging.WARNING,
-            logger="cuprum._supervisor_pipes",
-        ):
-            stdout, stderr = asyncio.run(process.communicate(b"payload"))
-    finally:
-        parent.close()
-        child.close()
+    with caplog.at_level(
+        logging.WARNING,
+        logger="cuprum._supervisor_pipes",
+    ):
+        stdout, stderr = asyncio.run(process.communicate(b"payload"))
 
     assert (stdout, stderr) == (b"", b""), (
         f"absent streams must read as empty; got {(stdout, stderr)!r}"
@@ -459,61 +487,56 @@ def test_an_unreapable_supervisor_is_reported(
 
 
 @_linux_only
-def test_attachment_failure_sends_a_forced_terminate() -> None:
+def test_attachment_failure_sends_a_forced_terminate(
+    socket_pair: tuple[socket.socket, socket.socket],
+) -> None:
     """The attachment-failure route asks the supervisor to clean up first."""
-    writer, reader = socket.socketpair()
-    try:
-        _request_cleanup(writer.fileno())
-        messages = _FrameDecoder().feed(reader.recv(65536))
-    finally:
-        writer.close()
-        reader.close()
+    writer, reader = socket_pair
+
+    _request_cleanup(writer.fileno())
+    messages = _FrameDecoder().feed(reader.recv(65536))
 
     assert messages == [{"type": "terminate", "force": True}], (
         f"the supervisor must receive a forced terminate; got {messages!r}"
     )
 
 
-def test_terminate_sends_the_graceful_request() -> None:
+def test_terminate_sends_the_graceful_request(
+    socket_pair: tuple[socket.socket, socket.socket],
+) -> None:
     """``terminate()`` asks the supervisor for the graceful phase."""
-    parent, child = socket.socketpair()
-    try:
-        process = _SupervisedProcess(
-            typ.cast("asyncio.subprocess.Process", _AsyncioDelegate()),
-            parent,
-            typ.cast("_AsyncFrameReader", None),
-            _COMMAND_PID,
-        )
+    parent, child = socket_pair
+    process = _SupervisedProcess(
+        typ.cast("asyncio.subprocess.Process", _AsyncioDelegate()),
+        parent,
+        typ.cast("_AsyncFrameReader", None),
+        _COMMAND_PID,
+    )
 
-        process.terminate()
+    process.terminate()
 
-        child.settimeout(1.0)
-        messages = _FrameDecoder().feed(child.recv(65536))
-    finally:
-        parent.close()
-        child.close()
+    child.settimeout(1.0)
+    messages = _FrameDecoder().feed(child.recv(65536))
 
     assert messages == [{"type": "terminate", "force": False}], (
         f"the supervisor must receive a graceful terminate; got {messages!r}"
     )
 
 
-def test_a_supervised_signal_other_than_term_or_kill_is_refused() -> None:
+def test_a_supervised_signal_other_than_term_or_kill_is_refused(
+    socket_pair: tuple[socket.socket, socket.socket],
+) -> None:
     """A signal the control protocol cannot carry is refused, not misdelivered."""
-    parent, child = socket.socketpair()
-    try:
-        process = _SupervisedProcess(
-            typ.cast("asyncio.subprocess.Process", _AsyncioDelegate()),
-            parent,
-            typ.cast("_AsyncFrameReader", None),
-            _COMMAND_PID,
-        )
+    parent, _child = socket_pair
+    process = _SupervisedProcess(
+        typ.cast("asyncio.subprocess.Process", _AsyncioDelegate()),
+        parent,
+        typ.cast("_AsyncFrameReader", None),
+        _COMMAND_PID,
+    )
 
-        with pytest.raises(ValueError, match="can deliver only"):
-            process.send_signal(signal.SIGINT)
-    finally:
-        parent.close()
-        child.close()
+    with pytest.raises(ValueError, match="can deliver only"):
+        process.send_signal(signal.SIGINT)
 
 
 @_linux_only
@@ -596,25 +619,24 @@ def test_relocation_failure_closes_the_descriptor(
 
 
 @pytest.mark.parametrize("missing", ["stdout", "stderr"], ids=["stdout", "stderr"])
-def test_close_output_transports_handles_an_absent_stream(missing: str) -> None:
+def test_close_output_transports_handles_an_absent_stream(
+    missing: str,
+    socket_pair: tuple[socket.socket, socket.socket],
+) -> None:
     """An absent fallback stream is skipped rather than raising."""
-    parent, child = socket.socketpair()
-    try:
-        delegate = _AsyncioDelegate()
-        setattr(delegate, missing, None)
-        process = _SupervisedProcess(
-            typ.cast("asyncio.subprocess.Process", delegate),
-            parent,
-            typ.cast("_AsyncFrameReader", None),
-            _COMMAND_PID,
-        )
+    parent, _child = socket_pair
+    delegate = _AsyncioDelegate()
+    setattr(delegate, missing, None)
+    process = _SupervisedProcess(
+        typ.cast("asyncio.subprocess.Process", delegate),
+        parent,
+        typ.cast("_AsyncFrameReader", None),
+        _COMMAND_PID,
+    )
 
-        process.close_output_transports()
+    process.close_output_transports()
 
-        present = "stderr" if missing == "stdout" else "stdout"
-        assert getattr(delegate, present)._transport.closed, (
-            f"the present {present} transport must still close"
-        )
-    finally:
-        parent.close()
-        child.close()
+    present = "stderr" if missing == "stdout" else "stdout"
+    assert getattr(delegate, present)._transport.closed, (
+        f"the present {present} transport must still close"
+    )
