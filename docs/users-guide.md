@@ -4947,10 +4947,13 @@ that is not a descendant, and a child stuck in an uninterruptible sleep are
 outside the guarantee. Survivors, refused signals, and failed reaps are
 reported by the diagnostics below.
 
-A kernel refusal of the subreaper request, a malformed spawn request, or a
-supervisor that exits before reporting a started command is raised as a
-`RuntimeError` naming the stage, before the command exists. A command the
-supervisor cannot create keeps its ordinary error: a missing executable is still
+A kernel refusal of the subreaper request or a malformed spawn request is
+raised as a `RuntimeError` naming the stage, before the command exists. A
+supervisor that exits before reporting a started command is a startup failure
+too, but the command may already exist: the supervisor creates it before
+announcing it, so cuprum reclaims the supervisor and reports the failure
+without promising the command was never started. A command the supervisor
+cannot create keeps its ordinary error: a missing executable is still
 `FileNotFoundError`.
 
 #### Cleanup diagnostics
@@ -5008,15 +5011,19 @@ The records propagate to the root logger, so an application that configures
 logging receives them with no further setup; with no handler configured,
 Python's last-resort handler still prints them to standard error.
 
-Each record is also published as a `group_teardown` observe event when the run
-has an observation to report against, so an adapter can count a failed teardown
-rather than leave it in a log. The event carries a bounded outcome category,
-not the record's prose — the metrics adapter turns that into
-`cuprum_group_teardowns_total{outcome=…}`, plus a `cuprum_group_settle_seconds`
-observation on the settlement timeout alone, which is the only outcome that
-measured a wait. A run that reaches teardown with no execution to report
-against — a spawn failure, or a run already abandoned — keeps the log record
-alone; see
+Each group-teardown record — `cuprum.teardown_signal_failed`,
+`cuprum.process_group_settlement_timeout`, and
+`cuprum.process_group_unsignalable` — is also published as a `group_teardown`
+observe event when the run has an observation to report against, so an adapter
+can count a failed teardown rather than leave it in a log. The event carries a
+bounded outcome category, not the record's prose — the metrics adapter turns
+that into `cuprum_group_teardowns_total{outcome=…}`, plus a
+`cuprum_group_settle_seconds` observation on the settlement timeout alone,
+which is the only outcome that measured a wait. The `cuprum.supervised_*`
+records come from the supervisor's process wrapper rather than the group
+teardown path, so they are log-only and reach no such event or metric. A run
+that reaches teardown with no execution to report against — a spawn failure, or
+a run already abandoned — keeps the log record alone; see
 [Observability of group teardown](developers-guide.md#observability-of-group-teardown)
 in the developers' guide for why.
 

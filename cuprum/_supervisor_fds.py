@@ -13,6 +13,10 @@ Only the standard library is imported.
 from __future__ import annotations
 
 import os
+import typing as typ
+
+if typ.TYPE_CHECKING:
+    import socket
 
 try:
     import fcntl
@@ -51,4 +55,29 @@ def above_standard(descriptor: int) -> int:
     return relocated
 
 
-__all__ = ["above_standard"]
+def socket_descriptor(sock: socket.socket) -> int:
+    """Detach *sock* and return a descriptor above the standard streams.
+
+    ``detach`` releases the socket object's ownership before the relocation
+    runs, so a failed relocation must close the raw descriptor here; the
+    caller never receives it.
+
+    Returns
+    -------
+    int
+        The detached descriptor, relocated above 2.
+
+    Raises
+    ------
+    OSError
+        If the descriptor cannot be relocated.
+    """  # ruff: ignore[docstring-extraneous-exception] - OSError propagates from above_standard.
+    raw = sock.detach()
+    try:
+        return above_standard(raw)
+    except BaseException:
+        os.close(raw)
+        raise
+
+
+__all__ = ["above_standard", "socket_descriptor"]
