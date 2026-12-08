@@ -53,8 +53,12 @@
     },
     {
       "matching_content_path": "cuprum/unittests/test_supervisor_review_contracts.py",
-      "matching_content_path_doc": "A cross-cutting review-contract suite: its cases pin the protocol codec, the wrapper's exit/cleanup split, the cleanup round decisions, the handshake budget, and the spawn descriptor ownership. File-level cohesion counts identifiers shared between functions, and these cases deliberately exercise different private seams of one supervised lifecycle. Splitting them by production module would scatter the regressions the review rounds added and duplicate the fakes each seam needs. Scoped to this exact file so no other test module inherits the exception.",
+      "matching_content_path_doc": "A cross-cutting review-contract suite: its cases pin the protocol codec, the wrapper's exit/cleanup split, the cleanup round decisions, the handshake budget, and the spawn descriptor ownership. File-level cohesion counts identifiers shared between functions, and these cases deliberately exercise different private seams of one supervised lifecycle. Splitting them by production module would scatter the regressions the review rounds added and duplicate the fakes each seam needs. The module is test-only, and its length comes from carrying one regression per reviewed seam plus the shared doubles those seams need; the repository exempts test-only trees from its 400-line source cap for the same reason. Scoped to this exact file so no other test module inherits the exception, and production sources remain under the source cap.",
       "rules": [
+        {
+          "name": "Lines of Code in a Single File",
+          "weight": 0.0
+        },
         {
           "name": "Low Cohesion",
           "weight": 0.0
