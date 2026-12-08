@@ -351,7 +351,9 @@ differs; injected-double tests assert the double was actually called.
   incomplete cleanup, the normal collection deadline is measured from command
   exit, the startup deduction applies only to the supervised policy, the
   supervisor spawn phase is bounded by the remaining budget, and host-side
-  memfd/socketpair failures emit `cuprum.supervisor_unavailable`.
+  memfd/socketpair failures emit `cuprum.supervisor_unavailable`. Separate
+  regressions cover the settled and incomplete collection branches and the
+  direct policies' unchanged exit wait.
 - The first ExecPlan assessment found that supervisor startup was outside the
   run's deadline, that an incomplete-cleanup drain could hang without a run
   timeout, that discovery failure was not cleared after a successful rescan,
@@ -562,6 +564,12 @@ retained fallback signal failures, chained the missing-status cause, corrected
 the ADR's flags and diagnostic name, and moved the exited-sibling test onto an
 unwatched `Popen` child. The ExecPlan assessment's first round added the
 startup deadline, the incomplete-cleanup drain bound, discovery recovery, the
-`cuprum.supervisor_unavailable` record, and byte/`wait_for` verification tests;
-its reassessment is pending. Hosted CI, the original-issue assessment, the
-formal review loop, and the merge remain.
+`cuprum.supervisor_unavailable` record, and byte/`wait_for` verification tests.
+Its later rounds tightened PID-namespace identity, cancellation-safe settlement
+and reconciliation, drain classification, policy-scoped deadlines, bounded
+supervisor startup, host-side setup diagnostics, and installed-wheel evidence.
+The third round's findings are repaired with tests for the settled collection
+deadline and for the direct policies retaining their full exit wait, and the
+users' guide now names the synchronous startup calls that cannot be interrupted
+mid-call. The fourth assessment request is pending. Hosted CI, the
+original-issue assessment, the formal review loop, and the merge remain.
