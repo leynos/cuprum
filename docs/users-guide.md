@@ -4985,9 +4985,14 @@ supervisor, waits a final second, and records
 therefore `cancel_grace` plus four seconds; a cooperative run settles within
 `cancel_grace` plus a little over one second. The run's deadline also covers
 supervisor startup: a handshake that exhausts the remaining budget raises
-`TimeoutExpired` after reclaiming the supervisor. When cleanup reports
-survivors and `timeout=None`, the post-exit capture drain is bounded so the
-command's recorded result can still be returned.
+`TimeoutExpired` after reclaiming the supervisor. The budget is enforced across
+the interruptible awaits of startup, so a stalled channel or a supervisor that
+never reports can expire. The brief synchronous system calls in that sequence
+(`memfd_create`, `socketpair`, descriptor relocation, and the `exec` setup)
+cannot be interrupted mid-call; they complete first, and none of them waits on
+another process. When cleanup reports survivors and `timeout=None`, the
+post-exit capture drain is bounded so the command's recorded result can still
+be returned.
 
 Cleanup on ordinary exit is part of the contract: when the command exits,
 bounded cleanup stops and reaps its descendants before `run()` returns, because
