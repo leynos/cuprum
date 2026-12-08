@@ -280,33 +280,23 @@ async def _read_started(
     return _require_started(message, argv)
 
 
-async def spawn_supervised_process(
+async def _start_supervisor(
     config: _SupervisedSpawnConfig,
-) -> _SupervisedProcess:
-    """Spawn a supervisor for *config* and wait for its command to start.
-
-    Parameters
-    ----------
-    config:
-        The command, stdio, environment, and grace an ordinary spawn would use.
+) -> tuple[asyncio.subprocess.Process, socket.socket]:
+    """Create the supervisor process and its control channel.
 
     Returns
     -------
-    _SupervisedProcess
-        The process handle reporting the command's identity and result.
+    tuple[asyncio.subprocess.Process, socket.socket]
+        The supervisor process and the host's end of the control socket.
 
     Raises
     ------
     OSError
-        If the command could not be created.
+        If the supervisor could not be created.
     RuntimeError
-        If the supervisor could not establish child subreaping or did not
-        report a started command.
-    """  # ruff: ignore[docstring-extraneous-exception] - OSError and RuntimeError propagate from the spawn and handshake.
-    # Imported here so the process module, which the execution layer imports at
-    # its spawn site, can name this module's return type without a cycle.
-    from cuprum._supervisor_process import _SupervisedProcess
-
+        If the supervisor could not establish child subreaping.
+    """  # ruff: ignore[docstring-extraneous-exception] - OSError and RuntimeError propagate from the spawn and reclaim.
     descriptor_fd = os.memfd_create(
         "cuprum-supervise",
         flags=os.MFD_CLOEXEC,
@@ -343,6 +333,37 @@ async def spawn_supervised_process(
     finally:
         child_sock.close()
         os.close(descriptor_fd)
+    return typ.cast("asyncio.subprocess.Process", delegate), parent_sock
+
+
+async def spawn_supervised_process(
+    config: _SupervisedSpawnConfig,
+) -> _SupervisedProcess:
+    """Spawn a supervisor for *config* and wait for its command to start.
+
+    Parameters
+    ----------
+    config:
+        The command, stdio, environment, and grace an ordinary spawn would use.
+
+    Returns
+    -------
+    _SupervisedProcess
+        The process handle reporting the command's identity and result.
+
+    Raises
+    ------
+    OSError
+        If the command could not be created.
+    RuntimeError
+        If the supervisor could not establish child subreaping or did not
+        report a started command.
+    """  # ruff: ignore[docstring-extraneous-exception] - OSError and RuntimeError propagate from the spawn and handshake.
+    # Imported here so the process module, which the execution layer imports at
+    # its spawn site, can name this module's return type without a cycle.
+    from cuprum._supervisor_process import _SupervisedProcess
+
+    delegate, parent_sock = await _start_supervisor(config)
     parent_sock.setblocking(_NON_BLOCKING)
     reader = _AsyncFrameReader(parent_sock)
     completed = False
