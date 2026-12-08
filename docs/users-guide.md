@@ -4922,13 +4922,16 @@ supervisor, waits a final second, and records
 therefore `cancel_grace` plus four seconds; a cooperative run settles within
 `cancel_grace` plus a little over one second.
 
-Cleanup on ordinary exit is part of the contract. A descendant still running
-when the command exits is stopped and reaped before `run()` returns, because a
-managed run does not hand untracked work to its caller. A process that must
-outlive its launcher is an explicit detached launch (`launch_detached()`), not
-a managed run under this policy. The command's own exit status, captured
-output, and resource usage are unchanged; the result's pid is the command's
-pid, never the supervisor's.
+Cleanup on ordinary exit is part of the contract: when the command exits,
+bounded cleanup stops and reaps its descendants before `run()` returns, because
+a managed run does not hand untracked work to its caller. If the cleanup
+allowance expires with survivors, the command's result is still reported and
+`cuprum.supervised_cleanup_incomplete` names what remained (see
+[Cleanup diagnostics](#cleanup-diagnostics)). A process that must outlive its
+launcher is an explicit detached launch (`launch_detached()`), not a managed
+run under this policy. The command's own exit status, captured output, and
+resource usage are unchanged; the result's pid is the command's pid, never the
+supervisor's.
 
 Every signal cleanup sends targets a live direct child of the supervisor. A pid
 cannot be recycled while its process is waitable, and the supervisor is the
@@ -4954,7 +4957,9 @@ too, but the command may already exist: the supervisor creates it before
 announcing it, so cuprum reclaims the supervisor and reports the failure
 without promising the command was never started. A command the supervisor
 cannot create keeps its ordinary error: a missing executable is still
-`FileNotFoundError`.
+`FileNotFoundError`. The supervisor also needs the kernel's per-task children
+list (`/proc/<pid>/task/<tid>/children`) to discover its subtree; a kernel that
+does not expose it is refused as a setup failure before the command is created.
 
 #### Cleanup diagnostics
 

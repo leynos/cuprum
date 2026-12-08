@@ -341,16 +341,6 @@ async def _start_supervisor(
     return delegate, parent_sock
 
 
-def _release_failed_startup(delegate: asyncio.subprocess.Process) -> None:
-    """Close the pipes attached to a supervisor that never handed back."""
-    stdin = delegate.stdin
-    if stdin is not None and not stdin.is_closing():
-        stdin.close()
-    close_outputs = getattr(delegate, "close_output_transports", None)
-    if callable(close_outputs):
-        close_outputs()
-
-
 async def spawn_supervised_process(
     config: _SupervisedSpawnConfig,
 ) -> _SupervisedProcess:
@@ -375,7 +365,10 @@ async def spawn_supervised_process(
         report a started command.
     """  # ruff: ignore[docstring-extraneous-exception] - OSError and RuntimeError propagate from the spawn and handshake.
     # Imported here to avoid a cycle with the process module.
-    from cuprum._supervisor_process import _SupervisedProcess
+    from cuprum._supervisor_process import (
+        _release_failed_startup,
+        _SupervisedProcess,
+    )
 
     delegate, parent_sock = await _start_supervisor(config)
     parent_sock.setblocking(_NON_BLOCKING)

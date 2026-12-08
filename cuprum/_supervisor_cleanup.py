@@ -33,8 +33,6 @@ _POLL_INTERVAL_S = 0.01
 # Bound each reap batch so a stream of exiting children cannot keep the loop
 # from returning to its deadline check and signalling.
 _MAX_REAP_BATCH = 64
-# ``state`` and ``ppid`` follow the parenthesized command name in stat.
-_STATE_AND_PPID = 2
 
 
 def _default_wait4(pid: int, options: int) -> tuple[int, int, object]:
@@ -105,41 +103,39 @@ def _usage_from_wait4(usage: object) -> _Usage:
 def _scan_children(proc_root: str = "/proc") -> tuple[int, ...]:
     """Return this process's live direct children.
 
-    The stat state is not used to exclude a child. A thread-group leader whose
-    main thread called ``pthread_exit`` can report ``Z`` while other threads in
-    the group still run, and signalling the thread-group identifier reaches
-    them. A child that has fully exited is reaped before the scan; one that is
-    still an un-reaped zombie answers a signal harmlessly. A thread's parent is
-    its thread-group leader, so the leader is the child that appears here.
-
-    A ``stat`` that vanished between the directory listing and the read is
-    treated as an absent child. Any other read failure propagates: silently
-    dropping a live child would let cleanup report an empty survivor set and
-    return the command's success as if the subtree had been dealt with.
+    The kernel's per-task ``children`` file names exactly this process's
+    children. Reading it avoids walking every ``/proc`` entry and reading
+    unrelated processes, so a ``hidepid`` mount cannot hide or deny a child
+    that this supervisor owns, and no directory-versus-read race exists. The
+    task directories are unioned because each task lists the children it
+    created.
 
     Returns
     -------
     tuple[int, ...]
         The child identifiers, in arbitrary order.
+
+    Raises
+    ------
+    RuntimeError
+        If the kernel exposes no per-task children list. The policy cannot
+        discover its subtree without it, so this is reported rather than
+        treated as an empty child set.
     """
-    parent = os.getpid()
-    children: list[int] = []
-    for entry in Path(proc_root).iterdir():
-        if not entry.name.isdigit():
-            continue
+    task_root = Path(proc_root) / "self" / "task"
+    children: set[int] = set()
+    available = False
+    for task in task_root.iterdir():
         try:
-            raw = (entry / "stat").read_bytes()
+            raw = (task / "children").read_text(encoding="ascii")
         except FileNotFoundError:
-            # The child exited between the directory listing and this read.
+            # The task has exited; its children are listed by its reaper.
             continue
-        close = raw.rfind(b")")
-        if close < 0:
-            continue
-        fields = raw[close + 2 :].split()
-        if len(fields) < _STATE_AND_PPID:
-            continue
-        if int(fields[1]) == parent:
-            children.append(int(entry.name))
+        available = True
+        children.update(int(part) for part in raw.split())
+    if not available:
+        msg = f"the kernel exposes no children list under {task_root}"
+        raise RuntimeError(msg)
     return tuple(children)
 
 
