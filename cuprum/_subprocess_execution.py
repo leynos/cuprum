@@ -205,7 +205,7 @@ async def _execute_subprocess(execution: _SubprocessExecution) -> _AnyCommandRes
     )
     settle_cleanup = getattr(process, "settle_cleanup", None)
     if callable(settle_cleanup):
-        await settle_cleanup()
+        await _shielded_cleanup(settle_cleanup())
 
     rusage = _wait4_spawn.resource_usage_for(process, run_start.rusage_before)
     # The same measurement the returned result carries, so a consumer reading

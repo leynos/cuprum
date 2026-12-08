@@ -1311,3 +1311,10 @@ members = [
     "cuprum/_idle_diagnostic.py",
 ]
 reason = "Two best-effort diagnostic records share the warning-with-structured-extras shape but name different actions and fields: the shielded-cleanup record carries cuprum_action and cuprum_error_type, while the idle-diagnostic record reports a callback that returned a value. The overlap is the logging idiom, not one operation written twice; a shared emitter would need a mode flag over which action and fields to write, which is the generic utility the adoption boundary forbids."
+
+[[tool.duplication_gate.allow]]
+members = [
+    "cuprum/_subprocess_stream_run.py::_settle_supervised_cleanup",
+    "cuprum/_supervisor_teardown.py::_settle_cleanup",
+]
+reason = "Two tiny getattr-and-await seams at different layers: the generic stream orchestrator must not import the supervised process teardown module, and the supervisor teardown must not depend on the stream runner. Each guards the same optional method on a process the other layer owns; a shared helper would pull supervision imports into every run."

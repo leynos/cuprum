@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses as dc
+import errno
 import logging
 import os
 import sys
@@ -31,6 +32,10 @@ from cuprum._line_stream import spawn as line_spawn
 from cuprum._teardown_policy import _OwnershipFacts, teardown_policy_for
 from cuprum.sh import ExecutionContext, ProcessGroupPolicy, RunOutputOptions
 from cuprum.unittests._process_group_ownership_support import _posix_only
+from cuprum.unittests._supervised_descendants_support import (
+    python_command,
+    supervised_context,
+)
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
@@ -154,6 +159,58 @@ def test_unsupported_entry_points_reject_the_supervised_policy() -> None:
     _subprocess_context.reject_unsupported_supervision(
         ProcessGroupPolicy.OWN_GROUP,
         entry_point="SafeCmd.lines()",
+    )
+
+
+def test_public_entry_points_refuse_before_spawn(tmp_path: Path) -> None:
+    """The pipeline, line, and handle routes refuse before any child exists."""
+    marker = tmp_path / "ran"
+    write = f"open({str(marker)!r}, 'w').write('x')"
+    python = python_command("-c", write)
+    context = supervised_context()
+
+    async def consume_lines() -> None:
+        """Iterate a line stream so its spawn guard runs."""
+        async for _line in python.lines(context=context):
+            pass
+
+    with pytest.raises(ValueError, match=r"SafeCmd\.lines"):
+        asyncio.run(consume_lines())
+    with pytest.raises(ValueError, match=r"Pipeline\.run"):
+        asyncio.run((python | python).run(context=context))
+    with pytest.raises(ValueError, match=r"SafeCmd\.start"):
+        asyncio.run(python.start(context=context))
+
+    assert not marker.exists(), "a refused entry point must not spawn the command"
+
+
+def test_a_host_setup_failure_prevents_the_command(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A memfd failure is reported before the command can run."""
+    if not sys.platform.startswith("linux"):
+        pytest.skip("the supervised policy is Linux-only")
+    marker = tmp_path / "ran"
+    write = f"open({str(marker)!r}, 'w').write('x')"
+    monkeypatch.setattr(
+        "cuprum._supervisor_spawn.os.memfd_create",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            OSError(errno.ENFILE, "too many open files")
+        ),
+        raising=False,
+    )
+
+    with (
+        caplog.at_level(logging.WARNING, logger="cuprum._supervisor_spawn"),
+        pytest.raises(OSError, match="too many open files"),
+    ):
+        asyncio.run(python_command("-c", write).run(context=supervised_context()))
+
+    assert not marker.exists(), "the command must not run without a supervisor"
+    assert "cuprum.supervisor_unavailable" in caplog.text, (
+        f"the host setup failure must be recorded; got {caplog.messages!r}"
     )
 
 
