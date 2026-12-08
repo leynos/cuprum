@@ -235,6 +235,35 @@ def _graceful_deadline(
     return min(graceful_until, now) if force_requested() else graceful_until
 
 
+def _live_children(
+    ledger: _Ledger,
+    hooks: _CleanupHooks,
+) -> tuple[int, ...]:
+    """Return the live children, stopping an unreaped command if scanning fails.
+
+    Returns
+    -------
+    tuple[int, ...]
+        The live direct children.
+
+    Raises
+    ------
+    OSError
+        If the child list cannot be read.
+    RuntimeError
+        If the kernel exposes no child list.
+    """
+    try:
+        return hooks.scan()
+    except (OSError, RuntimeError):
+        # The list is unavailable, but an unreaped command is still a known
+        # direct child. Stop it before the failure escapes rather than leave
+        # it running without a supervisor.
+        if ledger.status is None:
+            _signal((ledger.command_pid,), signal.SIGKILL, kill=hooks.kill)
+        raise
+
+
 def _cleanup(
     ledger: _Ledger,
     *,
@@ -273,7 +302,7 @@ def _cleanup(
             has_children = True
         if not has_children:
             break
-        children = hooks.scan()
+        children = _live_children(ledger, hooks)
         now = hooks.clock()
         graceful_until = _graceful_deadline(
             graceful_until,

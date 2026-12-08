@@ -262,6 +262,25 @@ def _write_children(root: Path, tid: int, children: tuple[int, ...]) -> None:
     )
 
 
+def test_a_scan_failure_still_stops_the_command() -> None:
+    """A failed child-list read must not leave the command running."""
+    tree = _FakeTree(live={_COMMAND_PID}, statuses={}, graceful={})
+
+    def fail_scan() -> tuple[int, ...]:
+        """Refuse the child-list read as a descriptor-exhaustion failure."""
+        raise OSError(errno.ENFILE, "too many open files")
+
+    hooks = _CleanupHooks(wait4=tree.wait4, scan=fail_scan, kill=tree.kill)
+    ledger = _Ledger(command_pid=_COMMAND_PID)
+
+    with pytest.raises(OSError, match="too many open files"):
+        _cleanup(ledger, grace=1.0, force=False, hooks=hooks)
+
+    assert tree.kills == [(_COMMAND_PID, signal.SIGKILL)], (
+        f"the command must be stopped before the failure escapes; got {tree.kills!r}"
+    )
+
+
 def test_reap_records_the_command_once_and_reports_no_children() -> None:
     """The command's status and usage are taken once; an empty table ends the reap."""
     tree = _FakeTree(

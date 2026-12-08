@@ -50,6 +50,8 @@ if typ.TYPE_CHECKING:
 
 # From ``linux/prctl.h``; stable across kernel versions.
 _PR_SET_CHILD_SUBREAPER = 36
+# Bound the last-resort wait after SIGKILLing a command whose scan failed.
+_COMMAND_REAP_TIMEOUT_S = 1.0
 # The three descriptors every child inherits.
 
 
@@ -362,12 +364,16 @@ def main(argv: cabc.Sequence[str] | None = None) -> int:
         if command is not None:
             # A supervision failure must not leave a command that was already
             # created running unsupervised.
+            ledger = _Ledger(command_pid=command.pid)
             with contextlib.suppress(Exception):
-                _cleanup(
-                    _Ledger(command_pid=command.pid),
-                    grace=request.grace,
-                    force=True,
-                )
+                _cleanup(ledger, grace=request.grace, force=True)
+            if ledger.status is None:
+                # Cleanup could not reap the command; it is still this
+                # supervisor's child, so its pid cannot have been recycled.
+                with contextlib.suppress(OSError):
+                    command.kill()
+                with contextlib.suppress(Exception):
+                    command.wait(timeout=_COMMAND_REAP_TIMEOUT_S)
         _send(control, _failure("supervision", error))
         return 70
     finally:

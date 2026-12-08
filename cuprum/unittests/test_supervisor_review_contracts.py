@@ -286,19 +286,42 @@ def test_a_missing_status_ends_the_teardown_without_success() -> None:
 
 
 class _SettledDelegate:
-    """A supervisor delegate that exits successfully with no pipes."""
+    """A supervisor delegate that exits successfully."""
 
     pid = _COMMAND_PID
 
-    def __init__(self) -> None:
-        """Expose absent streams, as an uncaptured run has."""
-        self.stdin = None
+    def __init__(self, stdin: object = None) -> None:
+        """Expose the given stdin and absent output streams."""
+        self.stdin = stdin
         self.stdout = None
         self.stderr = None
 
     async def wait(self) -> int:
         """Return the supervisor's success status."""
         return 0
+
+
+class _Stdin:
+    """A stdin writer double that records writes and closes."""
+
+    def __init__(self, error: BaseException | None = None) -> None:
+        """Optionally fail the first write."""
+        self.error = error
+        self.written: object = None
+        self.closed = False
+
+    def write(self, data: object) -> None:
+        """Record the write, or raise the configured failure."""
+        if self.error is not None:
+            raise self.error
+        self.written = data
+
+    async def drain(self) -> None:
+        """Accept the flush immediately."""
+
+    def close(self) -> None:
+        """Record the close."""
+        self.closed = True
 
 
 class _FinalReader:
@@ -340,6 +363,61 @@ def test_communicate_settles_the_status_without_a_transport() -> None:
     )
     assert process.returncode == 3, (
         f"communicate() must settle the command's status; got {process.returncode!r}"
+    )
+
+
+def test_communicate_closes_stdin_without_input() -> None:
+    """A piped stdin is closed even when communicate() has nothing to write."""
+    stdin = _Stdin()
+    parent, child = socket.socketpair()
+    try:
+        process = _SupervisedProcess(
+            typ.cast("asyncio.subprocess.Process", _SettledDelegate(stdin)),
+            parent,
+            typ.cast("_AsyncFrameReader", _FinalReader()),
+            _COMMAND_PID,
+        )
+
+        asyncio.run(process.communicate())
+    finally:
+        parent.close()
+        child.close()
+
+    assert stdin.closed, "communicate() must close a piped stdin even without input"
+
+
+def test_communicate_settles_when_stdin_closes_early(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """An early stdin close is reported, and the command's result survives."""
+    stdin = _Stdin(BrokenPipeError())
+    parent, child = socket.socketpair()
+    try:
+        process = _SupervisedProcess(
+            typ.cast("asyncio.subprocess.Process", _SettledDelegate(stdin)),
+            parent,
+            typ.cast("_AsyncFrameReader", _FinalReader()),
+            _COMMAND_PID,
+        )
+
+        with caplog.at_level(
+            logging.WARNING,
+            logger="cuprum._supervisor_pipes",
+        ):
+            stdout, stderr = asyncio.run(process.communicate(b"payload"))
+    finally:
+        parent.close()
+        child.close()
+
+    assert (stdout, stderr) == (b"", b""), (
+        f"absent streams must read as empty; got {(stdout, stderr)!r}"
+    )
+    assert process.returncode == 3, (
+        f"an early stdin close must not replace the command's status; got "
+        f"{process.returncode!r}"
+    )
+    assert "cuprum.supervised_stdin_closed" in caplog.text, (
+        f"the early close must be reported; got {caplog.messages!r}"
     )
 
 
