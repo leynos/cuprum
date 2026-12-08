@@ -974,6 +974,13 @@ reason = "Four distinct event schemas. Widened from three after the live drain s
 
 [[tool.duplication_gate.allow]]
 members = [
+    "cuprum/_supervisor_validation.py::_optional_int",
+    "cuprum/_supervisor_payload.py::_required_int",
+]
+reason = "One optional and one required integer-field validator. Their bodies share the same boolean rejection and integer test because both accept JSON integers and reject JSON booleans; the difference is the absent-field contract, which one reports as null and the other as an error. A shared helper would take an optionality flag, the boolean-mode helper the adoption boundary forbids, and their messages and return types would still differ."
+
+[[tool.duplication_gate.allow]]
+members = [
     "cuprum/_result_assembly.py::_RunMeasurementsKwargs",
     "cuprum/_supervisor_records.py::_Final",
 ]
@@ -1051,7 +1058,7 @@ members = [
     "cuprum/context/env_overlay.py",
     "cuprum/context/executable_overlay.py",
     "cuprum/sh/execution.py",
-    "cuprum/_supervisor_validation.py",
+    "cuprum/_supervisor_payload.py",
 ]
 reason = "`if <field> is None: return None` occurs at thirteen optional-value boundaries across eleven modules: an interval, stream, sink, subprocess executable, writer task, timeout, environment overlay, executable overlay, stdin payload, bounded-delivery options, drain-grace override, an inherited spawn environment, and an omitted resource-usage record. These guards share a None-tolerance idiom, but the validators enforce different contracts and should remain independently understandable. The writer-task guard moved from `_subprocess_rendezvous.py` to `_subprocess_task_outcomes.py` with the task it inspects, so the entry follows it; the supervisor validation module's two guards decode an inherited spawn environment and an omitted resource-usage record, which are separate wire shapes."
 
