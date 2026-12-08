@@ -53,23 +53,34 @@ _PYTHON = sh.make(Program(sys.executable), catalogue=_CATALOGUE)
 # The leader forks one worker into its own session, and both ignore SIGTERM.
 # The worker records its pid only after ``setsid()`` and the handler, so the
 # file's arrival proves the conditions the test needs. The leader records
-# ``<pidfile>.leader`` and either exits at once or keeps running.
+# ``<pidfile>.leader`` and either exits at once or keeps running. The pipe is a
+# readiness acknowledgement: the leader must not exit before the worker has
+# recorded its pid, or the ordinary-exit cleanup could stop the worker first
+# and the test would wait for a pid file that is never written.
 _TREE_SOURCE = """
 import os, signal, sys, time
 
 pidfile, leader_mode = sys.argv[1], sys.argv[2]
 signal.signal(signal.SIGTERM, signal.SIG_IGN)
+ready_r, ready_w = os.pipe()
 pid = os.fork()
 if pid == 0:
+    os.close(ready_r)
     os.setsid()
     open(pidfile, "w").write(str(os.getpid()))
     print("worker-ready", flush=True)
+    os.write(ready_w, b"1")
+    os.close(ready_w)
     while True:
         time.sleep(60)
+os.close(ready_w)
 open(pidfile + ".leader", "w").write(str(os.getpid()))
 print("leader-ready", flush=True)
 if leader_mode == "exit":
+    os.read(ready_r, 1)
     os._exit(0)
+# The read end stays open while the leader sleeps: the worker's one-byte
+# acknowledgement must not meet a closed pipe.
 while True:
     time.sleep(60)
 """
@@ -155,16 +166,23 @@ async def start_tree(
             output=RunOutputOptions(capture=True),
         )
     )
-    worker_pid = await asyncio.to_thread(
-        wait_for_pid_file,
-        pid_file,
-        context="supervised worker readiness",
-    )
-    leader_pid = await asyncio.to_thread(
-        wait_for_pid_file,
-        pid_file.with_name(pid_file.name + ".leader"),
-        context="supervised leader readiness",
-    )
+    try:
+        worker_pid = await asyncio.to_thread(
+            wait_for_pid_file,
+            pid_file,
+            context="supervised worker readiness",
+        )
+        leader_pid = await asyncio.to_thread(
+            wait_for_pid_file,
+            pid_file.with_name(pid_file.name + ".leader"),
+            context="supervised leader readiness",
+        )
+    except BaseException:
+        # The caller never receives the run, so the task must not outlive this
+        # failed setup and leave a supervised tree running.
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        raise
     return _TreeRun(task=task, leader_pid=leader_pid, worker_pid=worker_pid)
 
 

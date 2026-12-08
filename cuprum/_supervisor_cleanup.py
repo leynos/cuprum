@@ -219,7 +219,9 @@ def _cleanup(
     Children are signalled directly, never as a group. Killing a child makes
     its children this process's children, so every round rescans: a worker that
     started its own session is reached one level after the parent that orphaned
-    it. The graceful window is shared across the whole tree.
+    it. The graceful window is shared across the whole tree, and a forced
+    request that arrives once cleanup has started forfeits what remains of it
+    without moving the overall deadline.
 
     Returns
     -------
@@ -241,6 +243,12 @@ def _cleanup(
             break
         children = hooks.scan()
         now = hooks.clock()
+        if hooks.force_requested():
+            # The host can ask for immediate cleanup after the graceful window
+            # opened: an attachment failure, or a cancellation that arrives
+            # behind the first one. Forfeit the remaining grace without
+            # extending the total budget, which stays bounded by *forced_until*.
+            graceful_until = min(graceful_until, now)
         if now >= forced_until:
             state.survivors = children
             state.budget_expired = True

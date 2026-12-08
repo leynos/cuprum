@@ -27,7 +27,7 @@ from pathlib import Path
 
 from cuprum._process_lifecycle import _shielded_cleanup
 from cuprum._supervisor_channel import _AsyncFrameReader
-from cuprum._supervisor_fds import above_standard
+from cuprum._supervisor_fds import above_standard, socket_descriptor
 from cuprum._supervisor_protocol import (
     _PROTOCOL_VERSION,
     _Failure,
@@ -318,7 +318,12 @@ async def _start_supervisor(
     except BaseException:
         os.close(descriptor_fd)
         raise
-    child_fd = above_standard(child_sock.detach())
+    try:
+        child_fd = socket_descriptor(child_sock)
+    except BaseException:
+        parent_sock.close()
+        os.close(descriptor_fd)
+        raise
     delegate: asyncio.subprocess.Process | None = None
     try:
         _write_all(descriptor_fd, _spawn_request_payload(config))
