@@ -16,6 +16,8 @@ Run with::
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
 import sys
@@ -139,6 +141,30 @@ def _check_success(
     )
 
 
+def _check_echoed(python: SafeCmdBuilder, env: dict[str, str]) -> None:
+    """Verify the command's streams reach the caller's output sinks."""
+    stdout = io.StringIO()
+    stderr = io.StringIO()
+    with (
+        contextlib.redirect_stdout(stdout),
+        contextlib.redirect_stderr(stderr),
+    ):
+        result = python("-c", _CHILD).run_sync(
+            context=_context(env=env),
+            output=RunOutputOptions(capture=True, echo=True),
+        )
+
+    _require(condition=result.exit_code == 0, message=f"echo run failed: {result!r}")
+    _require(
+        condition="coverage: 87.5%" in stdout.getvalue(),
+        message=f"stdout was not echoed: {stdout.getvalue()!r}",
+    )
+    _require(
+        condition="coverage-note" in stderr.getvalue(),
+        message=f"stderr was not echoed: {stderr.getvalue()!r}",
+    )
+
+
 def _check_failure(python: SafeCmdBuilder, env: dict[str, str]) -> None:
     """Run the failure case and verify the exit mapping."""
     failing = dict(env)
@@ -188,6 +214,7 @@ def main() -> int:
             "WRITE_REPORT": "1",
         }
         _check_success(python, env, report)
+        _check_echoed(python, env)
         _check_failure(python, env)
         _check_timeout(python, env, marker)
 

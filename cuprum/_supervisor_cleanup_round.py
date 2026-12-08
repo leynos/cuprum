@@ -147,9 +147,23 @@ def _should_stop_round(
     children: tuple[int, ...] | None,
     *,
     expired: bool,
+    has_children: bool,
 ) -> bool:
-    """Report whether discovery says the cleanup should end."""
-    return expired or (children is not None and not children)
+    """Report whether discovery says the cleanup should end.
+
+    An empty scan is proof of settlement only when the preceding ``wait4``
+    round also reported no children. The kernel's ``children`` list can omit a
+    living child while it exits concurrently, so trusting an empty scan alone
+    could publish success with an unreaped descendant.
+
+    Returns
+    -------
+    bool
+        ``True`` when cleanup should end.
+    """
+    if expired:
+        return True
+    return children is not None and not children and not has_children
 
 
 def _expire_budget(
@@ -246,7 +260,11 @@ def _run_cleanup(
             hooks,
             forced_until,
         )
-        if _should_stop_round(children, expired=expired):
+        if _should_stop_round(
+            children,
+            expired=expired,
+            has_children=has_children,
+        ):
             break
         if children is None:
             continue
