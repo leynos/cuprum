@@ -40,6 +40,7 @@ from cuprum._subprocess_context import (
     _cwd_arg,
     _execution_cwd,
     _ownership_spawn_kwargs,
+    reject_unsupported_supervision,
 )
 from cuprum.program import (  # ruff: ignore[typing-only-first-party-import] - public annotations must resolve at runtime, where typing.get_type_hints reads them.
     Program,
@@ -129,8 +130,12 @@ def _launch_detached(
     # The guard is what refuses a platform without POSIX sessions, and the
     # keyword it returns is the same one the spawn is given, so the check and
     # the spawn cannot disagree about the isolation that was requested.
-    ownership = _ownership_spawn_kwargs(ProcessGroupPolicy.OWN_GROUP)
     ctx = context or ExecutionContext()
+    reject_unsupported_supervision(
+        ctx.resolved_process_group,
+        entry_point="SafeCmd.launch_detached() and launch_detached_sync()",
+    )
+    ownership = _ownership_spawn_kwargs(ProcessGroupPolicy.OWN_GROUP)
     resolved_path = _resolve_executable_for(cmd, cwd=_execution_cwd(ctx.cwd))
     executable = _bound_executable(cmd.program, resolved_path)
     process = _spawn_detached(

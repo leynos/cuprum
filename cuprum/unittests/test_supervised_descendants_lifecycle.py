@@ -265,3 +265,21 @@ def test_concurrent_runs_clean_up_their_own_trees(tmp_path: Path) -> None:
             )
 
     asyncio.run(run_case())
+
+
+def test_a_missing_working_directory_preserves_its_filename() -> None:
+    """A cwd failure names the directory, as an ordinary spawn would."""
+
+    async def run_case() -> None:
+        """Run a valid command from a directory that does not exist."""
+        missing = "/definitely/not/here/cuprum-issue-779-cwd"
+        with pytest.raises(FileNotFoundError) as excinfo:
+            await python_command("-c", "pass").run(
+                context=supervised_context(cwd=missing)
+            )
+        assert excinfo.value.filename == missing, (
+            "the supervisor must preserve the failing directory; got "
+            f"{excinfo.value.filename!r}"
+        )
+
+    asyncio.run(run_case())

@@ -1,0 +1,291 @@
+"""Edge contracts found while reviewing the supervised-descendant policy.
+
+These cases pin behaviour that is easy to lose in a refactor: a reap batch is
+bounded so the cleanup deadline stays reachable, a forced request shortens the
+graceful window, a missing command status is not reported as supervision
+success, asyncio output transports are released on the fallback backend, and an
+attachment failure sends the supervisor a cleanup request before settling it.
+
+They complement the protocol and lifecycle suites; the real process-tree cases
+live in ``test_supervised_descendants_lifecycle.py``.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import dataclasses as dc
+import os
+import signal
+import socket
+import types
+import typing as typ
+
+import pytest
+
+if typ.TYPE_CHECKING:
+    from cuprum._supervisor_channel import _AsyncFrameReader
+
+from cuprum._supervisor_cleanup import (
+    _MAX_REAP_BATCH,
+    _cleanup,
+    _CleanupHooks,
+    _Ledger,
+    _reap,
+)
+from cuprum._supervisor_fds import above_standard
+from cuprum._supervisor_process import (
+    _SupervisedProcess,
+    _SupervisedStatusMissingError,
+    terminate_supervised_process,
+)
+from cuprum._supervisor_protocol import _FrameDecoder
+from cuprum._wait4_spawn import _request_cleanup
+
+_COMMAND_PID = 4_100_001
+_WORKER_PID = 4_100_002
+
+
+class _Clock:
+    """A monotonic substitute advanced only when cleanup sleeps."""
+
+    def __init__(self) -> None:
+        """Start at zero."""
+        self.now = 0.0
+
+    def __call__(self) -> float:
+        """Return the current reading."""
+        return self.now
+
+    def sleep(self, _seconds: float) -> None:
+        """Advance by a fixed step so the grace window is reached quickly."""
+        self.now += 0.3
+
+
+@dc.dataclass(slots=True)
+class _FakeTree:
+    """A child table whose exits and signals the test controls."""
+
+    live: set[int]
+    statuses: dict[int, int]
+    graceful: dict[int, bool]
+    kills: list[tuple[int, int]] = dc.field(default_factory=list)
+
+    def wait4(self, _pid: int, _options: int) -> tuple[int, int, object]:
+        """Return one exited child, then zero, then ``ECHILD``."""
+        if self.statuses:
+            child = next(iter(self.statuses))
+            return child, self.statuses.pop(child), self._usage()
+        if self.live:
+            return 0, 0, self._usage()
+        raise ChildProcessError
+
+    def scan(self) -> tuple[int, ...]:
+        """Return the live direct children."""
+        return tuple(self.live)
+
+    def kill(self, pid: int, number: int) -> None:
+        """Record a signal and remove a child it can end."""
+        self.kills.append((pid, number))
+        if number == signal.SIGKILL or self.graceful.get(pid, True):
+            self.live.discard(pid)
+            self.statuses[pid] = signal.SIGKILL
+
+    @staticmethod
+    def _usage() -> object:
+        """Return a ``wait4`` usage record."""
+        return types.SimpleNamespace(ru_maxrss=10, ru_utime=0.1, ru_stime=0.2)
+
+
+def test_reap_stops_after_its_batch_bound() -> None:
+    """A stream of exiting children must not starve the cleanup deadline."""
+    calls: list[int] = []
+
+    def wait4(_pid: int, _options: int) -> tuple[int, int, object]:
+        """Return a batch of exited children, then report no children."""
+        calls.append(1)
+        if len(calls) <= _MAX_REAP_BATCH:
+            return 9_000 + len(calls), 0, _FakeTree._usage()
+        raise ChildProcessError
+
+    ledger = _Ledger(command_pid=-1)
+
+    assert _reap(ledger, wait4=wait4), "a full batch must report that children remain"
+    assert len(calls) == _MAX_REAP_BATCH, (
+        f"one reap call must stop after {_MAX_REAP_BATCH} children; got {len(calls)}"
+    )
+    assert not _reap(ledger, wait4=wait4), (
+        "the next batch must report that no child remains"
+    )
+
+
+def test_a_forced_request_shortens_the_graceful_window() -> None:
+    """A force request ends the remaining grace without extending the budget."""
+    tree = _FakeTree(
+        live={_WORKER_PID},
+        statuses={_COMMAND_PID: 0},
+        graceful={_WORKER_PID: False},
+    )
+    clock = _Clock()
+    force = [False]
+
+    def sleep(seconds: float) -> None:
+        """Request the forced phase after the first graceful round."""
+        force[0] = True
+        clock.sleep(seconds)
+
+    hooks = _CleanupHooks(
+        wait4=tree.wait4,
+        scan=tree.scan,
+        kill=tree.kill,
+        clock=clock,
+        sleep=sleep,
+        force_requested=lambda: force[0],
+    )
+    ledger = _Ledger(command_pid=_COMMAND_PID)
+
+    _cleanup(ledger, grace=10.0, force=False, hooks=hooks)
+
+    assert tree.kills == [
+        (_WORKER_PID, signal.SIGTERM),
+        (_WORKER_PID, signal.SIGKILL),
+    ], f"the forced request must escalate at once; got {tree.kills!r}"
+
+
+class _Transport:
+    """A transport double that records its close."""
+
+    def __init__(self) -> None:
+        """Start open."""
+        self.closed = False
+
+    def close(self) -> None:
+        """Record the close."""
+        self.closed = True
+
+
+class _Stream:
+    """A stream double exposing its transport under asyncio's private name."""
+
+    def __init__(self) -> None:
+        """Attach a transport."""
+        self._transport = _Transport()
+
+
+class _AsyncioDelegate:
+    """A delegate without the ``wait4`` owner's close method."""
+
+    pid = _COMMAND_PID
+
+    def __init__(self) -> None:
+        """Expose the three streams the wrapper reads."""
+        self.stdin = None
+        self.stdout = _Stream()
+        self.stderr = _Stream()
+
+
+def test_close_output_transports_releases_asyncio_streams() -> None:
+    """The wrapper closes the delegate's transports on the fallback backend."""
+    parent, child = socket.socketpair()
+    try:
+        delegate = _AsyncioDelegate()
+        process = _SupervisedProcess(
+            typ.cast("asyncio.subprocess.Process", delegate),
+            parent,
+            typ.cast("_AsyncFrameReader", None),
+            _COMMAND_PID,
+        )
+
+        process.close_output_transports()
+
+        assert process.stdout is delegate.stdout, "the stdout stream must be held"
+        assert process.stderr is delegate.stderr, "the stderr stream must be held"
+        assert delegate.stdout._transport.closed, "stdout's transport must close"
+        assert delegate.stderr._transport.closed, "stderr's transport must close"
+    finally:
+        parent.close()
+        child.close()
+
+
+class _MissingStatusProcess:
+    """A process double whose supervisor recorded no command status."""
+
+    pid = _COMMAND_PID
+    returncode: int | None = None
+
+    def terminate(self) -> None:
+        """Accept the graceful request."""
+
+    def kill(self) -> None:
+        """Accept the forced request."""
+
+    async def wait(self) -> int:
+        """Raise the missing-status failure immediately."""
+        await asyncio.sleep(0)
+        raise _SupervisedStatusMissingError
+
+
+def test_a_missing_status_ends_the_teardown_without_success() -> None:
+    """A status the supervisor never recorded is not reported as success."""
+
+    async def run_case() -> bool:
+        """Run the teardown against a missing-status process."""
+        return await terminate_supervised_process(
+            typ.cast("asyncio.subprocess.Process", _MissingStatusProcess()),
+            0.0,
+        )
+
+    assert not asyncio.run(run_case()), (
+        "a missing status must not be treated as a settled teardown"
+    )
+
+
+def test_attachment_failure_sends_a_forced_terminate() -> None:
+    """The attachment-failure route asks the supervisor to clean up first."""
+    writer, reader = socket.socketpair()
+    try:
+        _request_cleanup(writer.fileno())
+        messages = _FrameDecoder().feed(reader.recv(65536))
+    finally:
+        writer.close()
+        reader.close()
+
+    assert messages == [{"type": "terminate", "force": True}], (
+        f"the supervisor must receive a forced terminate; got {messages!r}"
+    )
+
+
+def test_above_standard_leaves_high_descriptors_alone() -> None:
+    """A descriptor already above the standard streams is not duplicated."""
+    read_fd, write_fd = os.pipe()
+    try:
+        assert above_standard(read_fd) == read_fd, (
+            "a high descriptor must keep its number"
+        )
+    finally:
+        os.close(read_fd)
+        os.close(write_fd)
+
+
+@pytest.mark.parametrize("missing", ["stdout", "stderr"], ids=["stdout", "stderr"])
+def test_close_output_transports_handles_an_absent_stream(missing: str) -> None:
+    """An absent fallback stream is skipped rather than raising."""
+    parent, child = socket.socketpair()
+    try:
+        delegate = _AsyncioDelegate()
+        setattr(delegate, missing, None)
+        process = _SupervisedProcess(
+            typ.cast("asyncio.subprocess.Process", delegate),
+            parent,
+            typ.cast("_AsyncFrameReader", None),
+            _COMMAND_PID,
+        )
+
+        process.close_output_transports()
+
+        present = "stderr" if missing == "stdout" else "stdout"
+        assert getattr(delegate, present)._transport.closed, (
+            f"the present {present} transport must still close"
+        )
+    finally:
+        parent.close()
+        child.close()

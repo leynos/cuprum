@@ -55,6 +55,7 @@ class _Failure:
     stage: str
     errno: int | None
     message: str
+    filename: str | None = None
 
 
 @dc.dataclass(frozen=True, slots=True)

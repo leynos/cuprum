@@ -65,13 +65,13 @@ class ProcessGroupPolicy(enum.StrEnum):
     predates the spawn.
 
     ``SUPERVISE_DESCENDANTS`` gives the run a dedicated Linux supervisor that
-    is the child subreaper of the command it starts. The supervisor adopts a
-    descendant that leaves the command's session or process group, so teardown
-    on a timeout or cancellation stops and reaps the whole descendant subtree,
-    including a worker that called ``setsid()``. The guarantee applies on
-    ordinary exit too: surviving descendants are stopped before the run
-    returns, so a process that must outlive its launcher belongs on
-    ``launch_detached()`` rather than under this policy.
+    is the child subreaper of the command it starts. When a descendant's parent
+    exits, the supervisor adopts it even if it changed its session or process
+    group, so teardown on a timeout or cancellation stops and reaps the whole
+    descendant subtree, including a worker that called ``setsid()``.
+    The guarantee applies on ordinary exit too: surviving descendants are
+    stopped before the run returns, so a process that must outlive its
+    launcher belongs on ``launch_detached()`` rather than under this policy.
     The supervisor signals only its own unreaped children, so a recycled
     process identifier cannot be signalled. It is not a sandbox: a process
     outside the descendant subtree is out of reach. The policy is available

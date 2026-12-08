@@ -27,6 +27,7 @@ from pathlib import Path
 
 from cuprum._process_lifecycle import _shielded_cleanup
 from cuprum._supervisor_channel import _AsyncFrameReader
+from cuprum._supervisor_fds import above_standard
 from cuprum._supervisor_protocol import (
     _PROTOCOL_VERSION,
     _Failure,
@@ -48,6 +49,9 @@ if typ.TYPE_CHECKING:
 _START_TIMEOUT_S = 10.0
 _RECLAIM_TIMEOUT_S = 2.0
 _REQUEST_SEND_TIMEOUT_S = 0.5
+# Give a supervisor that already created the command time to read the forced
+# request and clean the subtree before an attachment failure settles it.
+_FAILURE_GRACE_S = 2.0
 _NON_BLOCKING = False
 
 
@@ -173,10 +177,13 @@ def _raise_failure(failure: _Failure, argv: tuple[str, ...]) -> typ.NoReturn:
         request, or supervise for any other reason.
     """
     if failure.stage == "spawn" and failure.errno is not None:
+        filename = failure.filename
+        if filename is None:
+            filename = argv[0] if argv else None
         raise OSError(
             failure.errno,
             os.strerror(failure.errno),
-            argv[0] if argv else None,
+            filename,
         )
     msg = (
         "ProcessGroupPolicy.SUPERVISE_DESCENDANTS could not supervise the "
@@ -297,9 +304,11 @@ async def _start_supervisor(
     RuntimeError
         If the supervisor could not establish child subreaping.
     """  # ruff: ignore[docstring-extraneous-exception] - OSError and RuntimeError propagate from the spawn and reclaim.
-    descriptor_fd = os.memfd_create(
-        "cuprum-supervise",
-        flags=os.MFD_CLOEXEC,
+    descriptor_fd = above_standard(
+        os.memfd_create(
+            "cuprum-supervise",
+            flags=os.MFD_CLOEXEC,
+        )
     )
     try:
         parent_sock, child_sock = socket.socketpair(
@@ -309,20 +318,23 @@ async def _start_supervisor(
     except BaseException:
         os.close(descriptor_fd)
         raise
+    child_fd = above_standard(child_sock.detach())
     delegate: asyncio.subprocess.Process | None = None
     try:
         _write_all(descriptor_fd, _spawn_request_payload(config))
         os.lseek(descriptor_fd, 0, os.SEEK_SET)
         delegate = await spawn_direct_process(
             DirectProcessConfig(
-                argv=_supervisor_argv(descriptor_fd, child_sock.fileno()),
+                argv=_supervisor_argv(descriptor_fd, child_fd),
                 stdin=config.stdin,
                 stdout=config.stdout,
                 stderr=config.stderr,
                 env=None,
                 cwd=None,
                 pipes=config.pipes,
-                pass_fds=(descriptor_fd, child_sock.fileno()),
+                pass_fds=(descriptor_fd, child_fd),
+                cleanup_control_fd=parent_sock.fileno(),
+                failure_grace_s=_FAILURE_GRACE_S,
             )
         )
     except BaseException:
@@ -331,7 +343,7 @@ async def _start_supervisor(
         parent_sock.close()
         raise
     finally:
-        child_sock.close()
+        os.close(child_fd)
         os.close(descriptor_fd)
     return delegate, parent_sock
 

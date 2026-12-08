@@ -20,6 +20,7 @@ import signal as signal_module
 import typing as typ
 
 from cuprum._rusage import ChildResourceUsage
+from cuprum._stream_transport import _stream_transport
 from cuprum._supervisor_protocol import (
     _Failure,
     _Final,
@@ -34,6 +35,11 @@ if typ.TYPE_CHECKING:
     from cuprum._supervisor_channel import _AsyncFrameReader
 
 _LOGGER = logging.getLogger(__name__)
+
+
+class _SupervisedStatusMissingError(RuntimeError):
+    """The supervisor ended without recording the command's exit status."""
+
 
 # What the host allows a supervisor to spend cleaning up beyond the run's own
 # graceful window. It covers the supervisor's shared SIGTERM grace plus its
@@ -91,10 +97,24 @@ class _SupervisedProcess(asyncio.subprocess.Process):
         return self._usage
 
     def close_output_transports(self) -> None:
-        """Release this run's parent-side output descriptors."""
+        """Release this run's parent-side output descriptors.
+
+        The direct ``wait4`` owner exposes its own close. The asyncio delegate
+        does not, and its streams own the parent-side transports, so each is
+        asked to close here; otherwise the fallback in the startup-abandon
+        release would see this method as callable and skip its own close.
+        """
         close = getattr(self._delegate, "close_output_transports", None)
         if callable(close):
             close()
+            return
+        for stream in (self._delegate.stdout, self._delegate.stderr):
+            if stream is None:
+                continue
+            transport = _stream_transport(stream)
+            close_transport = getattr(transport, "close", None)
+            if callable(close_transport):
+                close_transport()
 
     @typ.override
     async def wait(self) -> int:
@@ -104,24 +124,41 @@ class _SupervisedProcess(asyncio.subprocess.Process):
         return await asyncio.shield(self._wait_task)
 
     async def _settle(self) -> int:
-        """Read the final record, reap the supervisor, and publish the result."""
-        final = await self._await_final()
-        supervisor_status = await self._delegate.wait()
-        code = (
-            final.exit_code
-            if final is not None and final.exit_code is not None
-            else supervisor_status
-        )
-        self._returncode = code
-        if final is not None and final.usage is not None:
-            self._usage = ChildResourceUsage(
-                max_rss_bytes=final.usage.max_rss_bytes,
-                user_cpu_seconds=final.usage.user_cpu_seconds,
-                system_cpu_seconds=final.usage.system_cpu_seconds,
-            )
-        _log_final(self.pid, final, supervisor_status)
-        self._control.close()
-        return code
+        """Read the final record, reap the supervisor, and publish the result.
+
+        Returns
+        -------
+        int
+            The command's recorded exit status.
+
+        Raises
+        ------
+        _SupervisedStatusMissingError
+            If the supervisor did not record the command's exit status. The
+            supervisor's own status is never substituted for it: a normal
+            supervisor exit is zero, and reporting that as the command's status
+            would turn an unproven supervision failure into success.
+        """
+        try:
+            final = await self._await_final()
+            supervisor_status = await self._delegate.wait()
+            _log_final(self.pid, final, supervisor_status)
+            if final is None or final.exit_code is None:
+                msg = (
+                    f"the supervisor did not record the exit status of "
+                    f"command {self.pid}"
+                )
+                raise _SupervisedStatusMissingError(msg)
+            if final.usage is not None:
+                self._usage = ChildResourceUsage(
+                    max_rss_bytes=final.usage.max_rss_bytes,
+                    user_cpu_seconds=final.usage.user_cpu_seconds,
+                    system_cpu_seconds=final.usage.system_cpu_seconds,
+                )
+            self._returncode = final.exit_code
+            return final.exit_code
+        finally:
+            self._control.close()
 
     async def _await_final(self) -> _Final | None:
         """Read the terminal record, converting a broken channel to ``None``.
@@ -261,15 +298,19 @@ async def terminate_supervised_process(
     allowance = max(0.0, grace_period) + _SUPERVISED_CLEANUP_ALLOWANCE_S
     try:
         await asyncio.wait_for(process.wait(), allowance)
+    except _SupervisedStatusMissingError:
+        return False
     except TimeoutError:
         process.kill()
         try:
             await asyncio.wait_for(process.wait(), _FORCED_EXIT_WAIT_S)
+        except _SupervisedStatusMissingError:
+            return False
         except TimeoutError:
             hard_kill = getattr(process, "hard_kill", None)
             if callable(hard_kill):
                 hard_kill()
-            with contextlib.suppress(TimeoutError):
+            with contextlib.suppress(TimeoutError, _SupervisedStatusMissingError):
                 await asyncio.wait_for(process.wait(), _FORCED_EXIT_WAIT_S)
             _LOGGER.warning(
                 "cuprum.supervised_cleanup_allowance_expired pid=%s "

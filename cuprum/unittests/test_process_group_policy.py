@@ -26,6 +26,8 @@ import typing as typ
 import pytest
 
 from cuprum import ECHO, _subprocess_context, _wait4_spawn, sh
+from cuprum._line_stream import spawn as line_spawn
+from cuprum._teardown_policy import _OwnershipFacts, teardown_policy_for
 from cuprum.sh import ExecutionContext, ProcessGroupPolicy, RunOutputOptions
 from cuprum.unittests._process_group_ownership_support import _posix_only
 
@@ -89,22 +91,20 @@ def test_the_supervised_policy_is_rejected_off_linux(
         )
 
 
-def test_the_supervised_policy_spawns_no_new_session() -> None:
+def test_the_supervised_policy_spawns_no_new_session(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """The command keeps the supervisor's session; supervision is not isolation.
 
     A new session would detach the command from the caller's controlling
     terminal without contributing to descendant cleanup: the supervisor adopts
-    a descendant that leaves the session anyway. Only the supervisor itself is
-    the direct child the library reaps, so the policy implies no spawn keyword
-    of its own. Off Linux the same request must be refused instead, because
-    the guarantee cannot be delivered there.
+    an orphaned descendant wherever it moved. Only the supervisor itself is the
+    direct child the library reaps, so the policy implies no spawn keyword of
+    its own. Patching the platform keeps the success assertion running on every
+    host; the off-Linux rejection has its own test.
     """
-    if not sys.platform.startswith("linux"):
-        with pytest.raises(ValueError, match="requires Linux"):
-            _subprocess_context._ownership_spawn_kwargs(
-                ProcessGroupPolicy.SUPERVISE_DESCENDANTS
-            )
-        return
+    monkeypatch.setattr(sys, "platform", "linux")
+
     assert not _subprocess_context._ownership_spawn_kwargs(
         ProcessGroupPolicy.SUPERVISE_DESCENDANTS
     ), "SUPERVISE_DESCENDANTS must not alter how the supervisor is spawned"
@@ -256,13 +256,41 @@ def test_owned_policy_spawns_the_child_as_a_session_leader(
     )
 
 
-def test_the_lines_path_rejects_the_supervised_policy() -> None:
+def test_detached_launch_rejects_the_supervised_policy() -> None:
+    """A detached launch refuses the policy instead of silently dropping it.
+
+    The detached path hardcodes ``OWN_GROUP`` and transfers the worker to the
+    caller, so accepting a supervision request would deliver neither the
+    requested guarantee nor an error.
+    """
+    command = sh.make(ECHO)("-n", "detached")
+
+    with pytest.raises(ValueError, match=r"launch_detached"):
+        command.launch_detached_sync(
+            context=ExecutionContext(
+                process_group=ProcessGroupPolicy.SUPERVISE_DESCENDANTS
+            )
+        )
+
+
+def test_the_lines_path_rejects_the_supervised_policy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """A line stream refuses supervision before spawning, not silently.
 
     The policy is implemented for the collected ``run()`` paths only. Accepting
     it on a line stream would run the command without the guarantee the caller
-    asked for, so the refusal is raised where the line stream would spawn.
+    asked for, so the refusal is raised where the line stream would spawn. The
+    recorder proves no spawn was attempted before the refusal.
     """
+    spawned: list[object] = []
+
+    def refuse_spawn(*args: object, **kwargs: object) -> None:
+        """Record a spawn attempt and fail if it is ever reached."""
+        spawned.append((args, kwargs))
+        pytest.fail("spawn reached")
+
+    monkeypatch.setattr(line_spawn, "_spawn_subprocess", refuse_spawn)
 
     async def run_case() -> None:
         """Iterate a line stream built under the supervised policy."""
@@ -276,6 +304,7 @@ def test_the_lines_path_rejects_the_supervised_policy() -> None:
 
     with pytest.raises(ValueError, match=r"SafeCmd\.lines"):
         asyncio.run(run_case())
+    assert not spawned, "the supervised policy must be refused before any spawn"
 
 
 def test_the_lines_path_spawns_its_child_as_a_session_leader(
@@ -312,4 +341,19 @@ def test_the_lines_path_spawns_its_child_as_a_session_leader(
     assert recorded, "the run must have spawned through the recorded call"
     assert recorded[0].start_new_session, (
         "OWN_GROUP must spawn a line stream's child as its own session leader"
+    )
+
+
+def test_the_teardown_policy_carries_the_supervision_flag() -> None:
+    """A supervised ownership record reaches the teardown policy."""
+    policy = teardown_policy_for(
+        ExecutionContext(cancel_grace=0.25),
+        ownership=_OwnershipFacts(owns_group=False, supervised=True),
+    )
+
+    assert policy.supervised, (
+        "the supervision flag must survive construction of the teardown policy"
+    )
+    assert policy.grace_period == pytest.approx(0.25), (
+        "the policy must retain the context's cancel grace"
     )

@@ -134,10 +134,15 @@ def decode_record(
                 raise _ProtocolError(msg)
             return _Started(pid=pid)
         case "error":
+            filename = message.get("filename")
+            if filename is not None and not isinstance(filename, str):
+                msg = "control field 'filename' must be a string or null"
+                raise _ProtocolError(msg)
             return _Failure(
                 stage=_string(message, "stage"),
                 errno=_optional_int(message, "errno"),
                 message=_string(message, "message"),
+                filename=filename,
             )
         case "final":
             status = _optional_int(message, "status")

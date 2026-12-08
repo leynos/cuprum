@@ -88,6 +88,7 @@ def supervised_context(
     *,
     cancel_grace: float = 0.2,
     timeout: float | None = None,
+    cwd: str | None = None,
 ) -> ExecutionContext:
     """Return a context using the supervised policy with test-fast graces.
 
@@ -100,6 +101,7 @@ def supervised_context(
         process_group=ProcessGroupPolicy.SUPERVISE_DESCENDANTS,
         cancel_grace=cancel_grace,
         timeout=timeout,
+        cwd=cwd,
     )
 
 

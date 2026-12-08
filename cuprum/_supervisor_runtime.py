@@ -15,7 +15,6 @@ from __future__ import annotations
 import contextlib
 import ctypes
 import dataclasses as dc
-import fcntl
 import os
 import select
 import signal
@@ -24,10 +23,16 @@ import subprocess  # ruff: ignore[suspicious-subprocess-import] - argv is valida
 import sys
 import typing as typ
 
-from cuprum._supervisor_cleanup import _cleanup, _final, _Ledger, _reap
+from cuprum._supervisor_cleanup import _cleanup, _CleanupHooks, _final, _Ledger
+from cuprum._supervisor_control import (
+    _await_command,
+    _Awaiting,
+    _force_requested,
+    _Received,
+)
+from cuprum._supervisor_fds import _LAST_STANDARD_FD, above_standard
 from cuprum._supervisor_protocol import (
     _Final,
-    _FrameDecoder,
     _ProtocolError,
     _SpawnRequest,
     decode_spawn_request,
@@ -39,9 +44,7 @@ if typ.TYPE_CHECKING:
 
 # From ``linux/prctl.h``; stable across kernel versions.
 _PR_SET_CHILD_SUBREAPER = 36
-_DRAIN_INTERVAL_S = 0.1
 # The three descriptors every child inherits.
-_LAST_STANDARD_FD = 2
 
 
 def _set_subreaper() -> None:
@@ -90,30 +93,6 @@ def _parse_fd_argument(argv: cabc.Sequence[str], name: str) -> int:
                 raise ValueError(msg) from exc
     msg = f"missing required argument {prefix}N"
     raise ValueError(msg)
-
-
-def _above_standard(descriptor: int) -> int:
-    """Move *descriptor* above the three standard streams when necessary.
-
-    A host that has closed one of its own standard descriptors can make the
-    control socket the next free number. The command inherits descriptors 0, 1,
-    and 2, so a control socket numbered there would leak into the command; a
-    descriptor above 2 is closed by the command spawn's ``close_fds``.
-
-    Returns
-    -------
-    int
-        A descriptor number above 2.
-    """
-    if descriptor > _LAST_STANDARD_FD:
-        return descriptor
-    relocated = fcntl.fcntl(
-        descriptor,
-        fcntl.F_DUPFD_CLOEXEC,
-        _LAST_STANDARD_FD + 1,
-    )
-    os.close(descriptor)
-    return relocated
 
 
 def _read_spawn_request(descriptor_fd: int) -> _SpawnRequest:
@@ -174,6 +153,12 @@ def _install_signal_handlers(flags: dict[str, bool]) -> int:
         The read end of the wake-up pipe.
     """
     read_fd, write_fd = os.pipe()
+    # A host that left one of its standard descriptors closed can make the
+    # request memfd reuse that number; after it is closed the wake-up pipe
+    # would otherwise reuse the same slot and be closed by
+    # ``_close_standard_streams``. Keep both ends above the standard streams.
+    read_fd = above_standard(read_fd)
+    write_fd = above_standard(write_fd)
     os.set_blocking(write_fd, False)
 
     def _terminate(_number: int, _frame: object) -> None:
@@ -200,81 +185,6 @@ def _restore_signal_handlers(wake_fd: int) -> None:
     os.close(wake_fd)
 
 
-@dc.dataclass(frozen=True, slots=True)
-class _Awaiting:
-    """The control channel and signal state used while the command runs."""
-
-    control: socket.socket
-    wake_fd: int
-    flags: dict[str, bool]
-
-
-@dc.dataclass(slots=True)
-class _Received:
-    """The requests decoded so far and the decoder that produced them."""
-
-    decoder: _FrameDecoder = dc.field(default_factory=_FrameDecoder)
-    messages: list[dict[str, object]] = dc.field(default_factory=list)
-
-
-def _read_control(awaiting: _Awaiting, received: _Received) -> None:
-    """Read one available control batch and record its requests.
-
-    End of stream and a ``terminate`` request both set the termination flag;
-    the requests themselves are retained so the forced phase can be chosen.
-    """
-    try:
-        data = awaiting.control.recv(65536)
-    except OSError:
-        data = b""
-    if not data:
-        awaiting.flags["terminate"] = True
-        return
-    try:
-        messages = received.decoder.feed(data)
-    except _ProtocolError:
-        # A corrupt frame cannot be interpreted, but the command still exists.
-        # Treat it like a host that disappeared so cleanup runs rather than
-        # leaving the subtree behind.
-        awaiting.flags["terminate"] = True
-        return
-    received.messages.extend(messages)
-    if any(message.get("type") == "terminate" for message in messages):
-        awaiting.flags["terminate"] = True
-
-
-def _await_command(
-    awaiting: _Awaiting,
-    ledger: _Ledger,
-    received: _Received,
-) -> None:
-    """Observe control traffic and child exits until the command ends."""
-    while ledger.status is None and not awaiting.flags["terminate"]:
-        readable, _, _ = select.select(
-            [awaiting.control, awaiting.wake_fd],
-            [],
-            [],
-            _DRAIN_INTERVAL_S,
-        )
-        if awaiting.control in readable:
-            _read_control(awaiting, received)
-        if awaiting.wake_fd in readable:
-            with contextlib.suppress(OSError):
-                os.read(awaiting.wake_fd, 4096)
-        with contextlib.suppress(OSError):
-            _reap(ledger)
-
-
-def _is_forced_terminate(message: cabc.Mapping[str, object]) -> bool:
-    """Report whether one request asks for an immediate forced cleanup."""
-    return message.get("type") == "terminate" and bool(message.get("force", False))
-
-
-def _force_requested(messages: cabc.Iterable[cabc.Mapping[str, object]]) -> bool:
-    """Report whether any received request asks for immediate cleanup."""
-    return any(_is_forced_terminate(message) for message in messages)
-
-
 def _supervise(
     awaiting: _Awaiting,
     request: _SpawnRequest,
@@ -290,10 +200,31 @@ def _supervise(
     ledger = _Ledger(command_pid=command.pid)
     received = _Received()
     _await_command(awaiting, ledger, received)
+    poller = select.poll()
+    poller.register(awaiting.control, select.POLLIN)
+
+    def _force_arrived() -> bool:
+        """Report whether a forced request arrived during cleanup."""
+        if not poller.poll(0):
+            return False
+        try:
+            data = awaiting.control.recv(65536)
+        except OSError:
+            return False
+        if not data:
+            return False
+        try:
+            messages = received.decoder.feed(data)
+        except _ProtocolError:
+            return False
+        received.messages.extend(messages)
+        return _force_requested(messages)
+
     cleanup = _cleanup(
         ledger,
         grace=request.grace,
         force=_force_requested(received.messages),
+        hooks=_CleanupHooks(force_requested=_force_arrived),
     )
     return _final(ledger, cleanup)
 
@@ -339,6 +270,7 @@ def _failure(stage: str, error: BaseException) -> dict[str, object]:
         "stage": stage,
         "errno": getattr(error, "errno", None),
         "message": str(error),
+        "filename": getattr(error, "filename", None),
     }
 
 
@@ -358,7 +290,7 @@ def main(argv: cabc.Sequence[str] | None = None) -> int:
     except ValueError as error:
         sys.stderr.write(f"cuprum supervisor: {error}\n")
         return 64
-    control = socket.socket(fileno=_above_standard(control_fd))
+    control = socket.socket(fileno=above_standard(control_fd))
     try:
         _set_subreaper()
     except OSError as error:
@@ -371,6 +303,7 @@ def main(argv: cabc.Sequence[str] | None = None) -> int:
         return 70
     flags = {"terminate": False}
     wake_fd = _install_signal_handlers(flags)
+    command: subprocess.Popen[bytes] | None = None
     try:
         try:
             command = _spawn_command(request)
@@ -381,6 +314,15 @@ def main(argv: cabc.Sequence[str] | None = None) -> int:
         _close_standard_streams(control.fileno())
         final = _supervise(_Awaiting(control, wake_fd, flags), request, command)
     except BaseException as error:  # ruff: ignore[blind-except] - the host must receive a terminal record before this process exits
+        if command is not None:
+            # A supervision failure must not leave a command that was already
+            # created running unsupervised.
+            with contextlib.suppress(Exception):
+                _cleanup(
+                    _Ledger(command_pid=command.pid),
+                    grace=request.grace,
+                    force=True,
+                )
         _send(control, _failure("supervision", error))
         return 70
     finally:
