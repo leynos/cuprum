@@ -3072,11 +3072,14 @@ descriptors. `cuprum/_supervise.py` is a shim that registers a stub `cuprum`
 package and imports `cuprum/_supervisor_runtime.py`, so the supervisor loads
 two stdlib-only modules rather than the whole library.
 `cuprum/_supervisor_protocol.py` owns the framed records both sides share;
-`cuprum/_supervisor_channel.py` owns the host's incremental reader;
-`cuprum/_supervisor_process.py` wraps the supervisor as an
+`cuprum/_supervisor_channel.py` owns the host's incremental reader and the
+terminate request; `cuprum/_supervisor_pipes.py` owns the host-side stdio
+helpers; `cuprum/_supervisor_process.py` wraps the supervisor as an
 `asyncio.subprocess.Process` and performs the teardown request and allowance;
-and `cuprum/_supervisor_cleanup.py` owns the subtree scan, signalling, reaping,
-and bounded settlement.
+`cuprum/_supervisor_failures.py` maps a failure record to the host's exception;
+`cuprum/_supervisor_cleanup.py` owns the subtree scan, signalling, and reaping
+primitives; and `cuprum/_supervisor_cleanup_round.py` owns the round loop,
+deadline, and escalation decisions built on them.
 
 Cleanup signals only the supervisor's live direct children, read fresh each
 round from the kernel's per-task `children` lists

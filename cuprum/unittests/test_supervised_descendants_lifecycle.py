@@ -135,6 +135,11 @@ def test_an_unrelated_child_survives_and_keeps_its_wait_status(
             "-c",
             "import time; time.sleep(60)",
         )
+        exited = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-c",
+            "raise SystemExit(5)",
+        )
         try:
             run = await start_tree(pid_file, run_timeout=0.4)
             with pytest.raises(TimeoutExpired):
@@ -143,11 +148,19 @@ def test_an_unrelated_child_survives_and_keeps_its_wait_status(
                 "a supervised cleanup consumed an unrelated child's wait status"
             )
             assert_running(sibling.pid, context="unrelated sibling")
+            status = await exited.wait()
+            assert status == 5, (
+                "an exited unrelated child's status must remain for its owner; "
+                f"got {status!r}"
+            )
             await wait_dead(run.worker_pid, context="supervised worker")
         finally:
             if sibling.returncode is None:
                 sibling.kill()
                 await sibling.wait()
+            if exited.returncode is None:
+                exited.kill()
+                await exited.wait()
 
     asyncio.run(run_case())
 

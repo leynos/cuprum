@@ -286,8 +286,8 @@ def _write_children(root: Path, tid: int, children: tuple[int, ...]) -> None:
     )
 
 
-def test_a_scan_failure_still_stops_the_command() -> None:
-    """A failed child-list read must not leave the command running."""
+def test_a_scan_failure_stops_the_command_and_reports_expiry() -> None:
+    """A failed child-list read must compel the command and keep retrying."""
     tree = _FakeTree(live={_COMMAND_PID}, statuses={}, graceful={})
 
     def fail_scan() -> tuple[int, ...]:
@@ -297,11 +297,14 @@ def test_a_scan_failure_still_stops_the_command() -> None:
     hooks = _CleanupHooks(wait4=tree.wait4, scan=fail_scan, kill=tree.kill)
     ledger = _Ledger(command_pid=_COMMAND_PID)
 
-    with pytest.raises(OSError, match="too many open files"):
-        _cleanup(ledger, grace=1.0, force=False, hooks=hooks)
+    outcome = _cleanup(ledger, grace=1.0, force=False, hooks=hooks)
 
     assert tree.kills == [(_COMMAND_PID, signal.SIGKILL)], (
-        f"the command must be stopped before the failure escapes; got {tree.kills!r}"
+        f"the command must be compelled when discovery fails; got {tree.kills!r}"
+    )
+    assert outcome.escalated, "the fallback signal must report an escalation"
+    assert outcome.budget_expired, (
+        "a discovery failure that never clears must report an expired budget"
     )
 
 

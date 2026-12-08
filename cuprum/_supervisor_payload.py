@@ -104,6 +104,9 @@ def _required_int(usage: cabc.Mapping[str, object], key: str) -> int:
     if isinstance(value, bool) or not isinstance(value, int):
         msg = f"control field 'usage.{key}' must be an integer"
         raise _ProtocolError(msg)
+    if value < 0:
+        msg = f"control field 'usage.{key}' must be non-negative"
+        raise _ProtocolError(msg)
     return value
 
 
