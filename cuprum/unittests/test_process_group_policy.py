@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses as dc
+import logging
 import os
 import sys
 import typing as typ
@@ -75,6 +76,7 @@ def test_inherited_policy_spawns_no_new_session() -> None:
 
 def test_the_supervised_policy_is_rejected_off_linux(
     monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     """The supervised guarantee is Linux-only and refuses elsewhere.
 
@@ -85,10 +87,20 @@ def test_the_supervised_policy_is_rejected_off_linux(
     child exists.
     """
     monkeypatch.setattr(sys, "platform", "darwin")
-    with pytest.raises(ValueError, match="SUPERVISE_DESCENDANTS requires Linux"):
+    with (
+        caplog.at_level(logging.WARNING, logger="cuprum._subprocess_context"),
+        pytest.raises(
+            ValueError,
+            match="SUPERVISE_DESCENDANTS requires Linux",
+        ),
+    ):
         _subprocess_context._ownership_spawn_kwargs(
             ProcessGroupPolicy.SUPERVISE_DESCENDANTS,
         )
+
+    assert "cuprum.supervisor_unavailable" in caplog.text, (
+        f"the refusal must be recorded; got {caplog.messages!r}"
+    )
 
 
 def test_the_supervised_policy_spawns_no_new_session(

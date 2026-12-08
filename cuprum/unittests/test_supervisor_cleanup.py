@@ -38,12 +38,13 @@ from cuprum._supervisor_cleanup import (
     _scan_children,
     _signal,
 )
+from cuprum._supervisor_cleanup_round import _CleanupState, _Phase, _signal_round
+from cuprum._supervisor_failures import _raise_failure
 from cuprum._supervisor_process import (
     _log_final,
     terminate_supervised_process,
 )
 from cuprum._supervisor_protocol import _Failure, _Final, _Usage
-from cuprum._supervisor_spawn import _raise_failure
 
 # ``signal.SIGKILL`` is Unix-only, and the module's constants and fakes use it
 # at import or test time.
@@ -306,6 +307,57 @@ def test_a_scan_failure_stops_the_command_and_reports_expiry() -> None:
     assert outcome.budget_expired, (
         "a discovery failure that never clears must report an expired budget"
     )
+
+
+def test_a_recovered_scan_ends_cleanup_without_expiry() -> None:
+    """A transient discovery failure that recovers must not report expiry."""
+    tree = _FakeTree(live={_COMMAND_PID}, statuses={}, graceful={})
+    calls: list[int] = []
+
+    def flaky_scan() -> tuple[int, ...]:
+        """Fail once, then report that the subtree is empty."""
+        calls.append(1)
+        if len(calls) == 1:
+            raise OSError(errno.ENFILE, "too many open files")
+        return ()
+
+    hooks = _CleanupHooks(wait4=tree.wait4, scan=flaky_scan, kill=tree.kill)
+    ledger = _Ledger(command_pid=_COMMAND_PID)
+
+    outcome = _cleanup(ledger, grace=1.0, force=False, hooks=hooks)
+
+    assert len(calls) == 2, (
+        f"cleanup must retry discovery after a failure; got {len(calls)} calls"
+    )
+    assert not outcome.budget_expired, (
+        "recovered discovery must clear the earlier failure, not wait out the deadline"
+    )
+
+
+def test_an_adopted_child_receives_graceful_termination_first() -> None:
+    """A child discovered after the shared grace still gets its own SIGTERM."""
+    state = _CleanupState()
+    tree = _FakeTree(
+        live={_WORKER_PID},
+        statuses={},
+        graceful={_WORKER_PID: False},
+    )
+    hooks = _CleanupHooks(scan=tree.scan, kill=tree.kill)
+    phase = _Phase(now=10.0, graceful_until=1.0)
+
+    _signal_round(state, (_WORKER_PID,), phase, hooks)
+
+    assert tree.kills == [(_WORKER_PID, signal.SIGTERM)], (
+        f"the first delivery must be graceful; got {tree.kills!r}"
+    )
+    assert not state.escalated, "a first SIGTERM is not an escalation"
+
+    _signal_round(state, (_WORKER_PID,), phase, hooks)
+
+    assert tree.kills[-1] == (_WORKER_PID, signal.SIGKILL), (
+        f"a child that already had SIGTERM must be compelled; got {tree.kills!r}"
+    )
+    assert state.escalated, "the SIGKILL must be recorded as an escalation"
 
 
 def test_reap_records_the_command_once_and_reports_no_children() -> None:

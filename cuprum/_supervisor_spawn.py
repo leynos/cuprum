@@ -15,11 +15,8 @@ its ordinary errno, so a missing executable is still ``FileNotFoundError``.
 
 from __future__ import annotations
 
-import asyncio
-import contextlib
 import dataclasses as dc
 import json
-import logging
 import os
 import socket
 import sys
@@ -27,20 +24,17 @@ import typing as typ
 from pathlib import Path
 
 from cuprum._process_lifecycle import _shielded_cleanup
-from cuprum._supervisor_channel import _AsyncFrameReader, send_terminate_request
-from cuprum._supervisor_failures import _raise_failure
+from cuprum._supervisor_channel import _AsyncFrameReader
 from cuprum._supervisor_fds import above_standard
+from cuprum._supervisor_handshake import _read_started, _reclaim_supervisor
 from cuprum._supervisor_protocol import (
     _MAX_SPAWN_REQUEST_BYTES,
     _PROTOCOL_VERSION,
-    _Failure,
-    _ProtocolError,
-    _Started,
-    decode_record,
 )
 from cuprum._wait4_spawn import DirectProcessConfig, spawn_direct_process
 
 if typ.TYPE_CHECKING:
+    import asyncio
     import collections.abc as cabc
 
     from cuprum._constants import PipeStream
@@ -48,10 +42,6 @@ if typ.TYPE_CHECKING:
 
 # The supervisor is a fresh interpreter that imports two small stdlib-only
 # modules. Ten seconds admits a loaded host without hanging a broken one.
-_LOGGER = logging.getLogger(__name__)
-
-_START_TIMEOUT_S = 10.0
-_RECLAIM_TIMEOUT_S = 2.0
 # Give a supervisor that already created the command time to read the forced
 # request and clean the subtree before an attachment failure settles it.
 _FAILURE_GRACE_S = 2.0
@@ -70,6 +60,8 @@ class _SupervisedSpawnConfig:
     env: cabc.Mapping[str, str] | None
     cwd: str | None
     grace: float
+    timeout: float | None
+    startup_timeout: float | None
 
 
 def _spawn_request_payload(config: _SupervisedSpawnConfig) -> bytes:
@@ -127,147 +119,6 @@ def _supervisor_argv(descriptor_fd: int, control_fd: int) -> tuple[str, ...]:
         f"--descriptor-fd={descriptor_fd}",
         f"--control-fd={control_fd}",
     )
-
-
-def _request_termination(control: socket.socket) -> None:
-    """Ask a supervisor to clean up, ignoring a channel that is already gone.
-
-    The frame is buffered if the supervisor is still starting, so it is read
-    once the supervisor reaches its wait loop and cleans up the command it may
-    already have created.
-    """
-    with contextlib.suppress(OSError):
-        send_terminate_request(control, force=True)
-
-
-async def _reclaim_supervisor(
-    delegate: asyncio.subprocess.Process,
-    control: socket.socket | None = None,
-) -> int | None:
-    """Stop and reap a supervisor whose startup did not produce a command.
-
-    A forced terminate request is sent before the wait, so a supervisor that
-    already created the command cleans it up instead of being killed with the
-    command still running. ``SIGKILL`` remains the last resort for a supervisor
-    that does not settle.
-
-    Returns
-    -------
-    int | None
-        The supervisor's status, or ``None`` when it could not be reaped.
-    """
-    if control is not None:
-        _request_termination(control)
-    try:
-        return await asyncio.wait_for(delegate.wait(), _RECLAIM_TIMEOUT_S)
-    except TimeoutError:
-        with contextlib.suppress(OSError):
-            delegate.kill()
-        try:
-            return await asyncio.wait_for(delegate.wait(), _RECLAIM_TIMEOUT_S)
-        except TimeoutError:
-            _LOGGER.warning(
-                "cuprum.supervised_reclaim_failed pid=%s; the supervisor did "
-                "not exit after SIGKILL, so a command it created may still be "
-                "running",
-                delegate.pid,
-            )
-            return None
-
-
-async def _read_first_message(
-    reader: _AsyncFrameReader,
-) -> dict[str, object] | None:
-    """Read the supervisor's first framed record.
-
-    Returns
-    -------
-    dict[str, object] | None
-        The record, or ``None`` at end of stream.
-
-    Raises
-    ------
-    RuntimeError
-        If the handshake times out or the control channel fails.
-    """
-    try:
-        return await asyncio.wait_for(reader.next_message(), _START_TIMEOUT_S)
-    except TimeoutError as error:
-        msg = (
-            "ProcessGroupPolicy.SUPERVISE_DESCENDANTS supervisor did not "
-            "report a started command"
-        )
-        raise RuntimeError(msg) from error
-    except (_ProtocolError, OSError) as error:
-        msg = (
-            "ProcessGroupPolicy.SUPERVISE_DESCENDANTS supervisor control "
-            f"channel failed: {error}"
-        )
-        raise RuntimeError(msg) from error
-
-
-def _require_started(
-    message: dict[str, object] | None,
-    argv: tuple[str, ...],
-) -> _Started:
-    """Decode the first record and require a started announcement.
-
-    Returns
-    -------
-    _Started
-        The started record naming the command.
-
-    Raises
-    ------
-    OSError
-        If the supervisor could not create the command.
-    RuntimeError
-        If the supervisor exited early or the record is not a started
-        announcement.
-    """  # ruff: ignore[docstring-extraneous-exception] - OSError is raised by _raise_failure.
-    if message is None:
-        msg = (
-            "ProcessGroupPolicy.SUPERVISE_DESCENDANTS supervisor exited "
-            "before reporting a started command"
-        )
-        raise RuntimeError(msg)
-    try:
-        record = decode_record(message)
-    except _ProtocolError as error:
-        msg = "ProcessGroupPolicy.SUPERVISE_DESCENDANTS sent an invalid control record"
-        raise RuntimeError(msg) from error
-    if isinstance(record, _Started):
-        return record
-    if isinstance(record, _Failure):
-        _raise_failure(record, argv)
-    msg = (
-        "ProcessGroupPolicy.SUPERVISE_DESCENDANTS supervisor reported a "
-        "terminal record before starting a command"
-    )
-    raise RuntimeError(msg)
-
-
-async def _read_started(
-    reader: _AsyncFrameReader,
-    argv: tuple[str, ...],
-) -> _Started:
-    """Read the supervisor's first record and require a started command.
-
-    Returns
-    -------
-    _Started
-        The started record naming the command.
-
-    Raises
-    ------
-    OSError
-        If the supervisor could not create the command.
-    RuntimeError
-        If the channel failed, the supervisor exited early, or the record is
-        not a started announcement.
-    """  # ruff: ignore[docstring-extraneous-exception] - OSError and RuntimeError propagate from the readers.
-    message = await _read_first_message(reader)
-    return _require_started(message, argv)
 
 
 async def _start_supervisor(
@@ -368,9 +219,21 @@ async def spawn_supervised_process(
     reader = _AsyncFrameReader(parent_sock)
     completed = False
     try:
-        started = await _read_started(reader, config.argv)
+        started = await _read_started(
+            reader,
+            config.argv,
+            startup_timeout=config.startup_timeout,
+            configured_timeout=config.timeout,
+        )
         completed = True
-        return _SupervisedProcess(delegate, parent_sock, reader, started.pid)
+        process = _SupervisedProcess(
+            delegate,
+            parent_sock,
+            reader,
+            started.pid,
+        )
+        process.set_cleanup_grace(config.grace)
+        return process
     finally:
         if not completed:
             # Release abandoned stdio before waiting: asyncio's wait is also

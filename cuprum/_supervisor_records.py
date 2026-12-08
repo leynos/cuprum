@@ -59,6 +59,15 @@ class _Failure:
 
 
 @dc.dataclass(frozen=True, slots=True)
+class _Exited:
+    """The command's exit status and usage, published before cleanup."""
+
+    status: int | None
+    exit_code: int | None
+    usage: _Usage | None
+
+
+@dc.dataclass(frozen=True, slots=True)
 class _Final:
     """How the command ended and what cleanup left behind."""
 
@@ -74,6 +83,7 @@ class _Final:
 
 
 __all__ = [
+    "_Exited",
     "_Failure",
     "_Final",
     "_ProtocolError",
