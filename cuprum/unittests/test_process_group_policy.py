@@ -104,6 +104,12 @@ def test_the_supervised_policy_spawns_no_new_session(
     host; the off-Linux rejection has its own test.
     """
     monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(
+        os,
+        "memfd_create",
+        lambda _name, *, flags=0: -1,
+        raising=False,
+    )
 
     assert not _subprocess_context._ownership_spawn_kwargs(
         ProcessGroupPolicy.SUPERVISE_DESCENDANTS
