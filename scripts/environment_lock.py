@@ -45,7 +45,6 @@ import math
 import os
 import pathlib as pth
 import signal
-import subprocess  # ruff: ignore[suspicious-subprocess-import] - fixed argv.
 import sys
 import time
 import typing as typ
@@ -67,6 +66,7 @@ from scripts.environment_lock_backend import (  # ruff: ignore[module-import-not
     WaitHooks,
     acquire_lock,
     holder_description,
+    holder_pid,
     open_lock_file,
     write_holder,
 )
@@ -77,8 +77,8 @@ from scripts.environment_lock_policy import (  # ruff: ignore[module-import-not-
     lock_path_for,
     require_shared_environment,
 )
-from scripts.environment_lock_windows import (  # ruff: ignore[module-import-not-at-top-of-file] - bootstrap path.
-    WindowsJob,
+from scripts.environment_lock_supervise import (  # ruff: ignore[module-import-not-at-top-of-file] - bootstrap path.
+    spawn_and_wait as _spawn_and_wait,
 )
 
 __all__ = (
@@ -115,9 +115,26 @@ DEFAULT_TIMEOUT_SECONDS = 3600.0
 
 
 def _marker_matches(environ: cabc.Mapping[str, str], request: LockRequest) -> bool:
-    """Return whether this process already descends from the lock owner."""
+    """Return whether this process descends from the current lock holder.
+
+    The marker carries the holder's pid as well as the lock identity. A
+    descendant that keeps the inherited environment after its owner exits
+    therefore cannot re-enter on a lock another gate now owns: the recorded
+    holder no longer matches, so it waits for the lock instead.
+
+    Returns
+    -------
+    bool
+        Whether the marker names the lock's current recorded holder.
+    """
     identity = os.path.normcase(str(request.lock_path))
-    return environ.get(MARKER_ENV) == identity
+    marker = environ.get(MARKER_ENV)
+    if marker is None:
+        return False
+    recorded_path, _, pid_text = marker.rpartition(":")
+    if recorded_path != identity or not pid_text.isdigit():
+        return False
+    return holder_pid(request.lock_path) == int(pid_text)
 
 
 def _restore_signal_dispositions() -> None:
@@ -140,58 +157,6 @@ def _supervise(command: cabc.Sequence[str], environ: cabc.Mapping[str, str]) -> 
     )
     message = "os.execvpe returned unexpectedly"
     raise AssertionError(message)
-
-
-def _terminate_tree(process: subprocess.Popen[bytes]) -> None:
-    """End a child and its descendants before the lock is released.
-
-    On Windows uv can exit before the Python process it launched. Terminating
-    only the direct child would close the lock descriptor while that descendant
-    still uses ``.venv``, so the interruption path ends the whole tree first.
-    """
-    try:
-        completed = subprocess.run(  # ruff: ignore[subprocess-without-shell-equals-true] - fixed argv.
-            [  # ruff: ignore[start-process-with-partial-path] - taskkill is on PATH.
-                "taskkill",
-                "/PID",
-                str(process.pid),
-                "/T",
-                "/F",
-            ],
-            check=False,
-            capture_output=True,
-        )
-    except OSError:
-        # A host without taskkill still gets the direct child terminated.
-        process.terminate()
-        return
-    if completed.returncode != 0:
-        process.terminate()
-        print(
-            "[cuprum env-lock] warning: the interrupted command tree could not "
-            "be confirmed stopped",
-            file=sys.stderr,
-            flush=True,
-        )
-
-
-def _spawn_and_wait(argv: cabc.Sequence[str], environ: cabc.Mapping[str, str]) -> int:
-    """Run a child on platforms where the lock cannot cross ``exec``."""
-    with subprocess.Popen(  # ruff: ignore[subprocess-without-shell-equals-true] - fixed argv.
-        list(argv),
-        env=dict(environ),
-    ) as process:
-        job = WindowsJob.attach(process) if os.name == "nt" else None
-        try:
-            return process.wait()
-        except KeyboardInterrupt:
-            if job is None or not job.terminate():
-                _terminate_tree(process)
-            process.wait()
-            return 130
-        finally:
-            if job is not None:
-                job.close()
 
 
 def _split_command(argv: cabc.Sequence[str]) -> tuple[list[str], list[str]]:
@@ -274,15 +239,16 @@ def _run_guarded(
             print(
                 f"[cuprum env-lock] gave up after {elapsed:.1f}s "
                 f"(bound {timeout:g}s) waiting for {request.lock_path}; "
-                f"{holder_description(request.lock_path)}; the guarded command "
-                "did not start",
+                f"{holder_description(request.lock_path) or 'holder unknown'}; "
+                "the guarded command did not start",
                 file=sys.stderr,
                 flush=True,
             )
             return LOCK_TIMEOUT_EXIT
         write_holder(fd, command)
         child_environment = dict(environ)
-        child_environment[MARKER_ENV] = os.path.normcase(str(request.lock_path))
+        marker_identity = os.path.normcase(str(request.lock_path))
+        child_environment[MARKER_ENV] = f"{marker_identity}:{os.getpid()}"
         os.set_inheritable(
             fd,
             True,  # ruff: ignore[boolean-positional-value-in-call] - C API flag.

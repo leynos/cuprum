@@ -310,12 +310,26 @@ def test_the_guard_variable_names_the_launcher_and_worktree() -> None:
 
 
 def test_boundary_parity_runs_cargo_under_the_environment_guard() -> None:
-    """The parity tests launch the project interpreter, so the run is guarded."""
-    for targets, recipe in _steps(makeutil_document()):
+    """The interpreter probe and the Cargo run share one ownership period."""
+    document = makeutil_document()
+    script = _variable(document, "BOUNDARY_PARITY_SCRIPT")
+    assert "$(CARGO) test" in script, (
+        f"the parity Cargo run must be in the guarded script: {script}"
+    )
+    assert "$(UV_GUARD)" not in script, (
+        f"the guarded script must not re-acquire the lock: {script}"
+    )
+    assert "$(UV) run --no-sync" in script, (
+        f"the interpreter probe must use the held lock's uv: {script}"
+    )
+    for targets, recipe in _steps(document):
         if "test-boundary-parity" not in targets:
             continue
-        assert "$(UV_GUARD) $(CARGO) test" in recipe, (
-            f"the parity Cargo run must take the lock: {recipe}"
+        assert "$(UV_GUARD) sh -c" in recipe, (
+            f"the parity script must run under one lock: {recipe}"
+        )
+        assert "$(call shell_quote,$(BOUNDARY_PARITY_SCRIPT))" in recipe, (
+            f"the parity recipe must run the guarded script: {recipe}"
         )
         return
     message = "the Makefile must declare a test-boundary-parity target"

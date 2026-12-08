@@ -13,19 +13,20 @@ import errno
 import importlib
 import math
 import os
+import pathlib as pth
 import sys
 import time
 import typing as typ
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
-    import pathlib as pth
 
 __all__ = (
     "LockTimeoutError",
     "WaitHooks",
     "acquire_lock",
     "holder_description",
+    "holder_pid",
     "open_lock_file",
     "write_holder",
 )
@@ -39,8 +40,11 @@ _LOCK_CONTENTION_ERRNOS = frozenset({errno.EACCES, errno.EDEADLK, errno.EAGAIN})
 #: Upper bound for the holder record read from the lock file.
 _HOLDER_LIMIT = 4096
 
-#: Longest command label written to the lock file.
+#: Longest program name written to the lock file.
 _HOLDER_LABEL_LIMIT = 200
+
+#: Byte zero carries the byte-range lock on Windows; metadata starts after it.
+_HOLDER_OFFSET = 1
 
 
 class LockTimeoutError(RuntimeError):
@@ -48,21 +52,22 @@ class LockTimeoutError(RuntimeError):
 
 
 def _holder_label(command: cabc.Sequence[str]) -> str:
-    """Return a bounded, single-line label for the guarded command."""
-    label = " ".join(command).replace("\n", " ").strip()
-    return label[:_HOLDER_LABEL_LIMIT]
+    """Return the guarded program's name, never its argument values."""
+    if not command:
+        return ""
+    return pth.Path(command[0]).name[:_HOLDER_LABEL_LIMIT]
 
 
 def write_holder(fd: int, command: cabc.Sequence[str]) -> None:
-    """Record the holder's process identifier and command label.
+    """Record the holder's process identifier and guarded program name.
 
     The lock file is diagnostic metadata; the advisory lock itself remains the
     exclusion mechanism. A failed write warns rather than failing the command.
     """
     record = f"{os.getpid()} {_holder_label(command)}\n".encode()
     try:
-        os.ftruncate(fd, 0)
-        os.lseek(fd, 0, os.SEEK_SET)
+        os.ftruncate(fd, _HOLDER_OFFSET)
+        os.lseek(fd, _HOLDER_OFFSET, os.SEEK_SET)
         os.write(fd, record)
     except OSError as error:
         print(
@@ -72,32 +77,71 @@ def write_holder(fd: int, command: cabc.Sequence[str]) -> None:
         )
 
 
-def holder_description(lock_path: pth.Path) -> str:
-    """Return a bounded description of the lock file's recorded holder."""
+def _holder_record(lock_path: pth.Path) -> tuple[int, str] | None:
+    """Return the recorded holder pid and label, or ``None``."""
     try:
         fd = os.open(lock_path, os.O_RDONLY)
     except OSError:
-        return "holder unknown"
+        return None
     try:
+        os.lseek(fd, _HOLDER_OFFSET, os.SEEK_SET)
         data = os.read(fd, _HOLDER_LIMIT)
     except OSError:
-        return "holder unknown"
+        return None
     finally:
         os.close(fd)
     line = data.decode("utf-8", "replace").strip()
     pid, _, label = line.partition(" ")
     if not pid.isdigit():
-        return "holder unknown"
+        return None
+    return int(pid), label
+
+
+def holder_pid(lock_path: pth.Path) -> int | None:
+    """Return the process identifier recorded as the lock holder.
+
+    Parameters
+    ----------
+    lock_path : pathlib.Path
+        The lock file to read.
+
+    Returns
+    -------
+    int or None
+        The recorded holder, or ``None`` when no record is readable.
+    """
+    record = _holder_record(lock_path)
+    return record[0] if record is not None else None
+
+
+def holder_description(lock_path: pth.Path) -> str | None:
+    """Return a bounded description of the lock file's recorded holder.
+
+    Parameters
+    ----------
+    lock_path : pathlib.Path
+        The lock file to read.
+
+    Returns
+    -------
+    str or None
+        The description, or ``None`` when no holder record is readable. The
+        caller decides how an unknown holder is rendered.
+    """
+    record = _holder_record(lock_path)
+    if record is None:
+        return None
+    pid, label = record
     suffix = f" ({label})" if label else ""
     return f"held by pid {pid}{suffix}"
 
 
 def _report_wait(lock_path: pth.Path, timeout: float) -> None:
     """Report one contention diagnostic, naming the waited-for lock."""
+    holder = holder_description(lock_path) or "holder unknown"
     print(
         f"[cuprum env-lock] waiting up to {timeout:g}s for {lock_path}; "
-        f"{holder_description(lock_path)}; another gate owns this worktree's "
-        "project environment",
+        f"{holder}; another gate owns this worktree's project environment",
         file=sys.stderr,
         flush=True,
     )
@@ -105,8 +149,9 @@ def _report_wait(lock_path: pth.Path, timeout: float) -> None:
 
 def _report_busy(lock_path: pth.Path) -> None:
     """Report a non-blocking acquisition that found the lock held."""
+    holder = holder_description(lock_path) or "holder unknown"
     print(
-        f"[cuprum env-lock] busy: {lock_path} is {holder_description(lock_path)}",
+        f"[cuprum env-lock] busy: {lock_path} is {holder}",
         file=sys.stderr,
         flush=True,
     )
@@ -127,6 +172,8 @@ def _try_lock_windows(fd: int, *, module: object | None = None) -> bool:
     """Attempt an exclusive Windows lock without blocking."""
     msvcrt = module if module is not None else importlib.import_module("msvcrt")
     locking = typ.cast("typ.Any", msvcrt).locking
+    # Lock byte zero, away from the holder metadata written from byte one.
+    os.lseek(fd, 0, os.SEEK_SET)
     try:
         locking(fd, typ.cast("typ.Any", msvcrt).LK_NBLCK, 1)
     except OSError as error:

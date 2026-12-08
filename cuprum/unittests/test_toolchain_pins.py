@@ -418,7 +418,13 @@ def test_make_lint_and_typecheck_use_the_pinned_tool_commands() -> None:
     assert f"uv tool run --from 'ruff=={ruff_pin}' ruff check" in recipes, (
         "make lint must run Ruff through the pinned uv tool command"
     )
-    assert f"uv tool run --from 'ty=={ty_pin}' ty check --python .venv" in recipes, (
+    # The grouped typecheck script runs ty inside a quoted shell command, so
+    # the pin may be spelled with either quote style after Make expands it.
+    ty_check = re.compile(
+        rf"uv tool run --from [\"']ty=={re.escape(ty_pin)}[\"'] "
+        r"ty check --python \.venv"
+    )
+    assert ty_check.search(recipes), (
         "make typecheck must run ty through its pin against the project venv"
     )
 

@@ -81,8 +81,14 @@ def test_boundary_target_selects_all_ignored_parity_cases() -> None:
     assert "--all-targets" not in command, (
         "the target must select only the boundary integration-test binary"
     )
-    assert "uv run --no-sync python -c 'import sys; print(sys.executable)'" in output, (
+    assert "--no-sync python -c" in output, (
         "the extension child must use the interpreter from the project environment"
+    )
+    assert "print(sys.executable)" in output, (
+        "the parity probe must resolve the project interpreter"
+    )
+    assert "sh -c" in output, (
+        "the interpreter probe and the Cargo run must share one guarded script"
     )
     assert "CUPRUM_BOUNDARY_PYTHON=" in output
     assert "boundary parity target did not select all 40 ignored tests" in output, (

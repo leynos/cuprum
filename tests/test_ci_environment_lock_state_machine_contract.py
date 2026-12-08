@@ -120,9 +120,16 @@ class _LockMachine(RuleBasedStateMachine):
             worktree=pth.Path("/worktree"),
             lock_path=self.lock_path,
         )
-        marker = {guard.MARKER_ENV: os.path.normcase(str(self.lock_path))}
+        holder = self._descriptors[contender]
+        backend.write_holder(holder, ["uv", "run", "pytest"])
+        identity = os.path.normcase(str(self.lock_path))
+        marker = {guard.MARKER_ENV: f"{identity}:{os.getpid()}"}
+        stale = {guard.MARKER_ENV: f"{identity}:1"}
         assert guard._marker_matches(marker, request), (
-            "the inherited marker must identify the held lock"
+            "the inherited marker must identify the live holder"
+        )
+        assert not guard._marker_matches(stale, request), (
+            "a marker from an exited owner must not re-enter"
         )
         assert not guard._marker_matches({}, request), (
             "an unmarked process must not look reentrant"

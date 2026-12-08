@@ -31,7 +31,7 @@ def _is_environment_assignment(token: str) -> bool:
     return name.isidentifier()
 
 
-_OPERATORS = frozenset({"&", "&&", ";", "|", "||"})
+_OPERATORS = frozenset({"&", "&&", "(", ")", ";", "|", "||"})
 _KEYWORDS = frozenset({"if", "then", "elif", "else", "do"})
 
 

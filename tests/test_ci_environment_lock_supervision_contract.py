@@ -1,0 +1,338 @@
+"""Prove the Windows supervision path's ownership and cleanup decisions.
+
+The real byte-range lock contract lives in
+`tests/test_ci_environment_lock_windows_contract.py`. This module drives the
+suspended start, job attachment, drain, interruption fallback, and resume
+failure with a fake process and job on any host.
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess  # ruff: ignore[suspicious-subprocess-import] - fixed argv.
+import sys
+import typing as typ
+
+from scripts import environment_lock as guard
+from scripts import environment_lock_supervise as supervise
+
+if typ.TYPE_CHECKING:
+    import collections.abc as cabc
+
+    import pytest
+
+
+def _portable_child(
+    argv: cabc.Sequence[str],
+    environ: cabc.Mapping[str, str],
+) -> subprocess.Popen[bytes]:
+    """Start a real child without the Windows-only suspended flag."""
+    return subprocess.Popen(  # ruff: ignore[subprocess-without-shell-equals-true] - fixed argv.
+        list(argv),
+        env=dict(environ),
+    )
+
+
+def test_spawn_and_wait_propagates_status_streams_and_marker(
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    """The Windows supervision path returns the child's status and streams."""
+    monkeypatch.setattr(supervise, "_start_child", _portable_child)
+    monkeypatch.setattr(supervise, "resume_process", lambda _pid: True)
+    code = (
+        "import os, sys\n"
+        "print('out')\n"
+        "print('err', file=sys.stderr)\n"
+        "print(os.environ['CUPRUM_ENVIRONMENT_LOCK_HELD'])\n"
+        "sys.exit(7)\n"
+    )
+    status = supervise.spawn_and_wait(
+        [sys.executable, "-c", code],
+        {guard.MARKER_ENV: "marker-value"},
+    )
+    captured = capfd.readouterr()
+    assert status == 7, "the child's status must propagate"
+    assert "out" in captured.out, "standard output must propagate"
+    assert "err" in captured.err, "standard error must propagate"
+    assert "marker-value" in captured.out, (
+        "the child must see the environment lock marker"
+    )
+
+
+def test_supervise_uses_windows_supervision(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The nt branch of _supervise delegates to the spawning path."""
+    monkeypatch.setattr(os, "name", "nt")
+    monkeypatch.setattr(supervise, "_start_child", _portable_child)
+    monkeypatch.setattr(supervise, "resume_process", lambda _pid: True)
+    status = guard._supervise(
+        [sys.executable, "-c", "import sys; sys.exit(9)"],
+        {},
+    )
+    assert status == 9, "the Windows branch must return the child's status"
+
+
+class _Completed:
+    """A completed process result with a chosen status."""
+
+    def __init__(self, returncode: int) -> None:
+        """Store the result status."""
+        self.returncode = returncode
+
+
+class _InterruptedProcess:
+    """A child whose first wait is interrupted."""
+
+    pid = 4321
+
+    def __init__(self) -> None:
+        """Record that the child has not been terminated yet."""
+        self.terminated = False
+        self.calls = 0
+
+    def __enter__(self) -> _InterruptedProcess:
+        """Return the child as its own context."""
+        return self
+
+    def __exit__(self, *_exc: object) -> bool:
+        """Leave the exception to the caller."""
+        return False
+
+    def wait(self) -> int:
+        """Interrupt the first wait, then report termination."""
+        self.calls += 1
+        if self.calls == 1:
+            raise KeyboardInterrupt
+        return -15
+
+    def terminate(self) -> None:
+        """Record the termination request."""
+        self.terminated = True
+
+
+def test_spawn_and_wait_terminates_the_tree_on_interrupt(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An interrupted wait ends the command tree, not only its direct child."""
+    calls: list[list[str]] = []
+    process = _InterruptedProcess()
+
+    def fake_run(argv: list[str], **_kwargs: object) -> _Completed:
+        """Record the tree-termination command instead of running it."""
+        calls.append(argv)
+        return _Completed(0)
+
+    monkeypatch.setattr(supervise, "resume_process", lambda _pid: True)
+    monkeypatch.setattr(supervise.subprocess, "run", fake_run)
+    monkeypatch.setattr(
+        supervise.subprocess,
+        "Popen",
+        lambda *_args, **_kwargs: process,
+    )
+    assert supervise.spawn_and_wait(["fake"], {}) == 130, (
+        "an interrupted wait must report status 130"
+    )
+    assert calls == [["taskkill", "/PID", "4321", "/T", "/F"]], (
+        f"the whole tree must be terminated, got: {calls}"
+    )
+    assert not process.terminated, (
+        "the tree kill must replace the direct-child termination"
+    )
+
+
+def test_spawn_and_wait_falls_back_without_a_tree_kill(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A host without taskkill still terminates the direct child."""
+    process = _InterruptedProcess()
+
+    def fake_run(_argv: list[str], **_kwargs: object) -> _Completed:
+        """Report that the tree-termination tool is unavailable."""
+        message = "taskkill is unavailable"
+        raise OSError(message)
+
+    monkeypatch.setattr(supervise, "resume_process", lambda _pid: True)
+    monkeypatch.setattr(supervise.subprocess, "run", fake_run)
+    monkeypatch.setattr(
+        supervise.subprocess,
+        "Popen",
+        lambda *_args, **_kwargs: process,
+    )
+    assert supervise.spawn_and_wait(["fake"], {}) == 130, (
+        "an interrupted wait must report status 130"
+    )
+    assert process.terminated, "the direct child must be terminated as a fallback"
+
+
+def test_spawn_and_wait_reports_an_unconfirmed_tree_kill(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A failed tree kill is reported rather than treated as completed."""
+    process = _InterruptedProcess()
+
+    def fake_run(_argv: list[str], **_kwargs: object) -> _Completed:
+        """Report that taskkill could not stop the tree."""
+        return _Completed(1)
+
+    monkeypatch.setattr(supervise, "resume_process", lambda _pid: True)
+    monkeypatch.setattr(supervise.subprocess, "run", fake_run)
+    monkeypatch.setattr(
+        supervise.subprocess,
+        "Popen",
+        lambda *_args, **_kwargs: process,
+    )
+    assert supervise.spawn_and_wait(["fake"], {}) == 130, (
+        "an interrupted wait must report status 130"
+    )
+    assert process.terminated, "the direct child must still be terminated"
+    assert "could not be confirmed stopped" in capsys.readouterr().err, (
+        "an unconfirmed tree kill must be reported"
+    )
+
+
+def test_spawn_and_wait_uses_the_job_before_the_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The Windows path terminates the job instead of the direct-child fallback."""
+    events: list[str] = []
+    process = _InterruptedProcess()
+
+    class FakeJob:
+        """A job that records termination and release."""
+
+        def terminate(self) -> bool:
+            """Record the job termination."""
+            events.append("terminate")
+            return True
+
+        def close(self) -> None:
+            """Record the job release."""
+            events.append("close")
+
+    monkeypatch.setattr(supervise, "resume_process", lambda _pid: True)
+    monkeypatch.setattr(
+        supervise.WindowsJob,
+        "attach",
+        lambda _process: FakeJob(),
+    )
+    monkeypatch.setattr(
+        supervise.subprocess,
+        "Popen",
+        lambda *_args, **_kwargs: process,
+    )
+    monkeypatch.setattr(
+        supervise,
+        "_terminate_tree",
+        lambda _process: events.append("fallback"),
+    )
+    assert supervise.spawn_and_wait(["fake"], {}) == 130, (
+        "an interrupted wait must report status 130"
+    )
+    assert events == ["terminate", "close"], (
+        f"the job, not the fallback, must clean up: {events}"
+    )
+
+
+class _NormalProcess:
+    """A child that exits normally with a chosen status."""
+
+    pid = 4321
+
+    def __init__(self, status: int) -> None:
+        """Store the status the child reports."""
+        self.status = status
+        self.terminated = False
+
+    def __enter__(self) -> _NormalProcess:
+        """Return the child as its own context."""
+        return self
+
+    def __exit__(self, *_exc: object) -> bool:
+        """Leave the exception to the caller."""
+        return False
+
+    def wait(self) -> int:
+        """Report the child's status, or the termination signal once ended."""
+        if self.terminated:
+            return -15
+        return self.status
+
+    def terminate(self) -> None:
+        """Record a termination request."""
+        self.terminated = True
+
+
+class _RecordingJob:
+    """A job that records its normal-exit drain outcome."""
+
+    def __init__(self, drained: bool) -> None:
+        """Store the drain result the job reports."""
+        self.drained = drained
+        self.calls: list[str] = []
+
+    def terminate(self) -> bool:
+        """Record an interruption termination."""
+        self.calls.append("terminate")
+        return True
+
+    def wait_empty(self, _timeout_ms: int = 0) -> bool:
+        """Record the normal-exit drain."""
+        self.calls.append("drain")
+        return self.drained
+
+    def close(self) -> None:
+        """Record the job release."""
+        self.calls.append("close")
+
+
+def test_spawn_and_wait_reports_an_unresumable_child(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A child that cannot be resumed fails visibly instead of running late."""
+    process = _NormalProcess(0)
+    job = _RecordingJob(drained=True)
+    monkeypatch.setattr(supervise, "resume_process", lambda _pid: False)
+    monkeypatch.setattr(supervise.WindowsJob, "attach", lambda _process: job)
+    monkeypatch.setattr(
+        supervise.subprocess,
+        "Popen",
+        lambda *_args, **_kwargs: process,
+    )
+    assert supervise.spawn_and_wait(["fake"], {}) == 1, (
+        "an unresumable child must not look successful"
+    )
+    assert job.calls == ["terminate", "close"], (
+        f"the suspended child must be terminated and released: {job.calls}"
+    )
+    assert "could not be resumed" in capsys.readouterr().err, (
+        "the resume failure must be reported"
+    )
+
+
+def test_spawn_and_wait_drains_the_job_after_a_normal_exit(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A lingering descendant keeps the lock until the drain bound expires."""
+    process = _NormalProcess(5)
+    job = _RecordingJob(drained=False)
+    monkeypatch.setattr(supervise, "resume_process", lambda _pid: True)
+    monkeypatch.setattr(supervise.WindowsJob, "attach", lambda _process: job)
+    monkeypatch.setattr(
+        supervise.subprocess,
+        "Popen",
+        lambda *_args, **_kwargs: process,
+    )
+    assert supervise.spawn_and_wait(["fake"], {}) == 5, (
+        "the child's status must still propagate"
+    )
+    assert job.calls == ["drain", "close"], (
+        f"a normal exit must drain before release: {job.calls}"
+    )
+    assert "cleanup unconfirmed" in capsys.readouterr().err, (
+        "an undrained job must be reported"
+    )

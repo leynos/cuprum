@@ -32,7 +32,7 @@ class _JobProcess:
 
 
 class _FakeKernel32:
-    """A kernel32 stand-in that records the job API calls."""
+    """A kernel32 stand-in that records the job and thread API calls."""
 
     def __init__(
         self,
@@ -48,7 +48,13 @@ class _FakeKernel32:
         self.assign = assign
         self.terminate = terminate
         self.wait = wait
+        self.active: list[int] = [0]
+        self.query_ok = True
+        self.snapshot = 99
+        self.threads: list[tuple[int, int]] = []
+        self.resume_returns: list[int] = []
         self.calls: list[tuple[object, ...]] = []
+        self._thread_index = 0
 
     def __getattr__(self, name: str) -> object:
         """Resolve a kernel32 API name to its recording method."""
@@ -57,6 +63,12 @@ class _FakeKernel32:
             "OpenProcess": self._open_process,
             "AssignProcessToJobObject": self._assign_process,
             "TerminateJobObject": self._terminate_job,
+            "QueryInformationJobObject": self._query_job,
+            "CreateToolhelp32Snapshot": self._snapshot,
+            "Thread32First": self._thread_first,
+            "Thread32Next": self._thread_next,
+            "OpenThread": self._open_thread,
+            "ResumeThread": self._resume_thread,
             "WaitForSingleObject": self._wait,
             "CloseHandle": self._close,
         }
@@ -85,9 +97,64 @@ class _FakeKernel32:
         self.calls.append(("terminate", job, status))
         return self.terminate
 
-    def _wait(self, job: int, milliseconds: int) -> int:
-        """Record the wait for the job to empty."""
-        self.calls.append(("wait", job, milliseconds))
+    def _query_job(
+        self,
+        job: int,
+        _information_class: int,
+        info_pointer: object,
+        _length: int,
+        _returned: object,
+    ) -> bool:
+        """Record the accounting query and report the next active count."""
+        self.calls.append(("query", job))
+        if not self.query_ok:
+            return False
+        info = typ.cast("typ.Any", info_pointer)._obj
+        info.ActiveProcesses = (
+            self.active.pop(0) if len(self.active) > 1 else self.active[0]
+        )
+        return True
+
+    def _snapshot(self, flags: int, _pid: int) -> int:
+        """Record the thread snapshot request."""
+        self.calls.append(("snapshot", flags))
+        return self.snapshot
+
+    def _thread_first(self, snapshot: int, entry_pointer: object) -> bool:
+        """Record the first thread enumeration call."""
+        self.calls.append(("thread-first", snapshot))
+        self._thread_index = 0
+        return self._set_thread(entry_pointer)
+
+    def _thread_next(self, snapshot: int, entry_pointer: object) -> bool:
+        """Record the next thread enumeration call."""
+        self.calls.append(("thread-next", snapshot))
+        self._thread_index += 1
+        return self._set_thread(entry_pointer)
+
+    def _set_thread(self, entry_pointer: object) -> bool:
+        """Populate the entry with the next fake thread, if any."""
+        if self._thread_index >= len(self.threads):
+            return False
+        owner, thread = self.threads[self._thread_index]
+        entry = typ.cast("typ.Any", entry_pointer)._obj
+        entry.th32OwnerProcessID = owner
+        entry.th32ThreadID = thread
+        return True
+
+    def _open_thread(self, access: int, _inherit: bool, thread: int) -> int:
+        """Record the thread open and return a distinct handle."""
+        self.calls.append(("open-thread", access, thread))
+        return thread + 100
+
+    def _resume_thread(self, handle: int) -> int:
+        """Record the resume and report the next previous suspend count."""
+        self.calls.append(("resume", handle))
+        return self.resume_returns.pop(0) if self.resume_returns else 0
+
+    def _wait(self, handle: int, milliseconds: int) -> int:
+        """Record a process or job wait and return the configured result."""
+        self.calls.append(("wait", handle, milliseconds))
         return self.wait
 
     def _close(self, handle: int) -> None:
@@ -95,29 +162,23 @@ class _FakeKernel32:
         self.calls.append(("close", handle))
 
 
-def test_windows_job_assigns_terminates_and_waits() -> None:
-    """The job owns the process tree and empty completion is awaited."""
+def test_windows_job_assigns_terminates_and_drains() -> None:
+    """The job owns the process tree and is drained by accounting."""
     api = _FakeKernel32()
     job = guard_windows.WindowsJob.attach(_JobProcess(), kernel32=api)
     assert job is not None, "the fake job API must attach the process"
     assert job.terminate(), "the job must report a completed termination"
     job.close()
-    assert api.calls[0] == ("create",), f"the job was not created: {api.calls}"
-    assert api.calls[1] == ("open", 0x101, 4321), (
-        f"the child handle was not opened: {api.calls}"
-    )
-    assert api.calls[2] == ("assign", 7, 11), f"the child was not assigned: {api.calls}"
-    assert api.calls[3] == ("close", 11), (
-        f"the child handle must be closed: {api.calls}"
-    )
-    assert api.calls[4] == ("terminate", 7, 130), (
-        f"the job was not terminated: {api.calls}"
-    )
-    assert api.calls[5] == ("wait", 7, 30_000), (
-        f"the empty job was not awaited: {api.calls}"
-    )
-    assert api.calls[6] == ("close", 7), f"the job handle must close: {api.calls}"
-    assert len(api.calls) == 7, f"the job API calls are unexpected: {api.calls}"
+    expected = [
+        ("create",),
+        ("open", 0x101, 4321),
+        ("assign", 7, 11),
+        ("close", 11),
+        ("terminate", 7, 130),
+        ("query", 7),
+        ("close", 7),
+    ]
+    assert api.calls == expected, f"the job API calls are unexpected: {api.calls}"
 
 
 def test_windows_job_refuses_a_missing_job_handle() -> None:
@@ -145,25 +206,92 @@ def test_windows_job_reports_a_failed_termination() -> None:
     job = guard_windows.WindowsJob.attach(_JobProcess(), kernel32=api)
     assert job is not None, "the fake job API must attach the process"
     assert not job.terminate(), "a failed termination must be reported"
-    assert not any(call[0] == "wait" for call in api.calls), (
-        "a failed termination must not wait for the job"
+    assert not any(call[0] == "query" for call in api.calls), (
+        "a failed termination must not drain the job"
     )
     job.close()
 
 
-def test_windows_job_reports_a_timed_out_wait(
+def test_windows_job_reports_a_timed_out_drain(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """A job that does not empty within the bound selects the fallback."""
-    api = _FakeKernel32(wait=0x102)
+    """A job that does not drain within the bound selects the fallback."""
+    api = _FakeKernel32()
+    api.active = [1]
     job = guard_windows.WindowsJob.attach(_JobProcess(), kernel32=api)
     assert job is not None, "the fake job API must attach the process"
-    assert not job.terminate(), "a timed-out wait must be reported"
-    assert ("wait", 7, 30_000) in api.calls, "the wait must use the bounded timeout"
+    assert not job.terminate(timeout_ms=1), "a timed-out drain must be reported"
+    assert ("query", 7) in api.calls, "the drain must read active processes"
     assert "did not empty" in capsys.readouterr().err, (
         "the timeout must be reported on stderr"
     )
     job.close()
+
+
+def test_windows_job_reports_a_failed_drain_query(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A failed accounting query is an unconfirmed drain, not success."""
+    api = _FakeKernel32()
+    api.query_ok = False
+    job = guard_windows.WindowsJob.attach(_JobProcess(), kernel32=api)
+    assert job is not None, "the fake job API must attach the process"
+    assert not job.terminate(timeout_ms=1), "a failed query must be reported"
+    assert "did not empty" in capsys.readouterr().err, (
+        "the unconfirmed drain must be reported on stderr"
+    )
+    job.close()
+
+
+def test_resume_process_resumes_every_thread_of_the_child() -> None:
+    """Only threads owned by the guarded child are resumed."""
+    api = _FakeKernel32()
+    api.threads = [(4321, 111), (999, 222), (4321, 112)]
+    assert guard_windows.resume_process(4321, kernel32=api), (
+        "the suspended child must be resumed"
+    )
+    resumed = [call for call in api.calls if call[0] == "resume"]
+    assert resumed == [("resume", 211), ("resume", 212)], (
+        f"only the child's threads must be resumed: {api.calls}"
+    )
+
+
+def test_resume_process_reports_a_failed_snapshot() -> None:
+    """A host that cannot enumerate threads must not report a resume."""
+    api = _FakeKernel32()
+    api.snapshot = 0
+    assert not guard_windows.resume_process(4321, kernel32=api), (
+        "a failed snapshot must be reported"
+    )
+
+
+def test_resume_process_accepts_a_child_that_already_exited() -> None:
+    """A child that exited before resumption needs no thread operation."""
+    api = _FakeKernel32()
+    api.wait = 0
+    assert guard_windows.resume_process(4321, kernel32=api), (
+        "an exited child is not left suspended"
+    )
+
+
+def test_resume_process_reports_a_live_child_without_threads() -> None:
+    """A live child with no discoverable thread is a resume failure."""
+    api = _FakeKernel32()
+    api.wait = 0x102
+    assert not guard_windows.resume_process(4321, kernel32=api), (
+        "a live but unresumable child must be reported"
+    )
+
+
+def test_resume_process_reports_a_failed_resume() -> None:
+    """A ResumeThread failure must not look like a resumed child."""
+    api = _FakeKernel32()
+    api.threads = [(4321, 111)]
+    api.resume_returns = [0xFFFFFFFF]
+    assert not guard_windows.resume_process(4321, kernel32=api), (
+        "a failed ResumeThread must be reported"
+    )
+    assert ("close", 211) in api.calls, "the thread handle must be closed"
 
 
 def _wait_for_file(

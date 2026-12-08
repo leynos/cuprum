@@ -28,7 +28,15 @@ _WORKFLOWS = (
     ".github/workflows/rust-boundaries.yml",
     ".github/workflows/loom.yml",
 )
-_PROJECT_UV_SUBCOMMANDS = frozenset({"add", "lock", "remove", "run", "sync", "venv"})
+_PROJECT_UV_SUBCOMMANDS = frozenset({
+    "add",
+    "lock",
+    "pip",
+    "remove",
+    "run",
+    "sync",
+    "venv",
+})
 
 
 def _is_project_uv(program: str, arguments: cabc.Sequence[str]) -> bool:
@@ -117,6 +125,25 @@ def test_an_unknown_env_option_is_refused(option: str) -> None:
     """An env option the helper cannot parse must not hide the program."""
     with pytest.raises(ValueError, match=r"unsupported env option"):
         list(_unguarded_project_uv_commands(f"env {option} 'uv sync'"))
+
+
+@pytest.mark.parametrize("script", ["(uv sync)", "( uv run pytest )"])
+def test_a_subshell_project_uv_command_is_reported(script: str) -> None:
+    """Grouping syntax must not hide the command it runs."""
+    assert list(_unguarded_project_uv_commands(script)), (
+        f"a project uv command inside a subshell must be reported: {script}"
+    )
+
+
+@pytest.mark.parametrize(
+    "script",
+    ["uv pip install ruff", "uv pip sync requirements.txt"],
+)
+def test_a_uv_pip_command_is_reported(script: str) -> None:
+    """A project-mutating pip route must not be treated as independent."""
+    assert list(_unguarded_project_uv_commands(script)) == [script], (
+        f"a uv pip command must be reported: {script}"
+    )
 
 
 _ASSIGNMENT = st.from_regex(r"[A-Z_][A-Z0-9_]*=[a-z0-9]*", fullmatch=True)
@@ -239,14 +266,56 @@ def test_the_known_hosted_project_uv_steps_are_wrapped() -> None:
         )
 
 
-def test_wheel_verification_uses_a_disposable_environment() -> None:
-    """Wheel verification must not create the checkout's project environment."""
-    text = (ROOT / ".github/workflows/build-wheels.yml").read_text(encoding="utf-8")
-    assert "python -m venv .venv" not in text, (
-        "wheel verification must not create the checkout .venv"
+def _wheel_verify_script(name: str) -> str:
+    """Return one wheel-verification step's shell script."""
+    data = yaml.safe_load(
+        (ROOT / ".github/workflows/build-wheels.yml").read_text(encoding="utf-8")
     )
-    assert ".venv-newest" not in text, (
-        "wheel verification must not create a checkout .venv-newest"
+    for job in (data.get("jobs") or {}).values():
+        if not isinstance(job, dict):
+            continue
+        for step in job.get("steps") or []:
+            if isinstance(step, dict) and step.get("name") == name:
+                return typ.cast("str", step.get("run", ""))
+    message = f"the wheel workflow must declare the step {name!r}"
+    raise AssertionError(message)
+
+
+@pytest.mark.parametrize(
+    ("step_name", "venv_path"),
+    [
+        (
+            "Install pure Python wheel, then native wheel",
+            "${VERIFY_ROOT}/venv",
+        ),
+        (
+            "Verify the native wheel on the newest interpreter",
+            "${VERIFY_ROOT}/venv-newest",
+        ),
+    ],
+    ids=["current-interpreter", "newest-interpreter"],
+)
+def test_wheel_verification_uses_a_disposable_environment(
+    step_name: str,
+    venv_path: str,
+) -> None:
+    """Each wheel-verification step owns and cleans its own environment."""
+    script = _wheel_verify_script(step_name)
+    assert "VERIFY_ROOT=$(mktemp -d)" in script, (
+        f"{step_name} must create its own disposable root"
     )
-    assert "mktemp -d" in text, "wheel verification must use a unique directory"
-    assert "trap" in text, "the temporary environment must be cleaned up"
+    assert "trap 'rm -rf \"${VERIFY_ROOT}\"' EXIT" in script, (
+        f"{step_name} must clean its disposable root on exit"
+    )
+    assert f'-m venv "{venv_path}"' in script, (
+        f"{step_name} must create its environment beneath its own root"
+    )
+    assert f'source "{venv_path}/bin/activate"' in script, (
+        f"{step_name} must activate the environment it created"
+    )
+    assert "python -m venv .venv" not in script, (
+        f"{step_name} must not create the checkout .venv"
+    )
+    assert ".venv-newest" not in script, (
+        f"{step_name} must not create a checkout .venv-newest"
+    )

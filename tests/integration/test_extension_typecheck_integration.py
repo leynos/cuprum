@@ -36,7 +36,6 @@ WORKFLOW: typ.Final = ".github/workflows/probe.yml"
 EVENT_FILE: typ.Final = ".act-event.json"
 SUITE: typ.Final = "Run extension-gated tests"
 TYPECHECK: typ.Final = "Run typechecker"
-INSTALL: typ.Final = "Install Makefile parser"
 TOOL_SAVE: typ.Final = "Save the installed tools"
 #: The steps `act` reports for every job, whatever its guards say.
 FRAME: typ.Final = frozenset({"Set up job", "Complete job"})
@@ -115,13 +114,13 @@ def _ran_in_order(run: ActRun) -> list[str]:
 
 @pytest.mark.timeout(SCENARIO_TIMEOUT)
 @pytest.mark.parametrize("event_name", list(EventName))
-def test_the_typecheck_follows_the_suite_and_the_parser_precedes_the_save(
+def test_the_typecheck_follows_the_suite_and_a_push_saves_the_tools(
     tmp_path: pth.Path, event_name: EventName
 ) -> None:
-    """On a miss the job installs the parser, runs the suite, then typechecks.
+    """The job runs the gated suite, then typechecks, then saves on a push.
 
-    Only a push saves the tool family, and the parser is installed before that
-    save, so the archive a consumer's exact hit restores carries it.
+    The typecheck installs its pinned tool into the archived tool directory, so
+    it must precede the save that publishes the tool family.
     """
     reason = harness_skip_reason()
     if reason:
@@ -132,7 +131,7 @@ def test_the_typecheck_follows_the_suite_and_the_parser_precedes_the_save(
     run = _run(root, _event(root, event_name))
     assert run.exit_code == 0, run.failure_context()
     ran = _ran_in_order(run)
-    for name in (INSTALL, SUITE, TYPECHECK):
+    for name in (SUITE, TYPECHECK):
         assert name in ran, f"{JOB} must run {name!r} on {event_name}: {ran}"
     assert ran.index(SUITE) < ran.index(TYPECHECK), (
         f"{JOB} must typecheck after its gated modules: {ran}"
@@ -142,6 +141,6 @@ def test_the_typecheck_follows_the_suite_and_the_parser_precedes_the_save(
         f"{JOB} must save the tool family on a push only: {ran}"
     )
     if is_push:
-        assert ran.index(INSTALL) < ran.index(TOOL_SAVE), (
-            f"{JOB} must install the parser before saving the tool family: {ran}"
+        assert ran.index(TYPECHECK) < ran.index(TOOL_SAVE), (
+            f"{JOB} must typecheck before saving the tool family: {ran}"
         )

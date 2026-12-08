@@ -84,10 +84,11 @@ _Table 1: The rejected and chosen ownership models._
 ### One launcher and one lock file
 
 `scripts/environment_lock.py` is the single supported launcher. Its policy,
-lock backend, and Windows job helper are the standard-library sibling modules
-`scripts/environment_lock_policy.py`, `scripts/environment_lock_backend.py`, and
-`scripts/environment_lock_windows.py`, so the launcher can load before the
-environment it protects is acquired. The lock lives at
+lock backend, Windows job helper, and Windows supervision path are the
+standard-library sibling modules `scripts/environment_lock_policy.py`,
+`scripts/environment_lock_backend.py`, `scripts/environment_lock_windows.py`,
+and `scripts/environment_lock_supervise.py`, so the launcher can load before
+the environment it protects is acquired. The lock lives at
 `.cache/cuprum-environment.lock`, which is Git-ignored, outside `.venv`, and
 untouched by `make clean`. The file is created if absent and never unlinked:
 unlinking a lock file lets a later process create a different inode and enter
@@ -97,29 +98,35 @@ The launcher canonicalizes the worktree, refuses one without `pyproject.toml`,
 and accepts an explicit lock file only for tests and diagnosis. On POSIX it
 acquires the lock and then `exec`s the command, marking the descriptor
 inheritable so the lock lives until the command and every descendant that
-inherited it have stopped. On Windows it holds the lock in the parent while the
-foreground command runs; an interruption terminates the job object and waits up
-to 30 seconds for it to empty, falling back to tree or direct termination and
-reporting an unconfirmed cleanup if the bound expires. If the job object cannot
-be created or the process cannot be assigned to it, the same fallback runs: a
-`taskkill /T` tree termination, then termination of the direct child if
-`taskkill` is unavailable or fails. A host where both the job object and
-`taskkill` are unavailable can therefore leave a descendant running after the
-lock is released; that case is reported, and it is outside the interruption
-guarantee. Standard input, output, error, and exit status are the command's own.
+inherited it have stopped. On Windows it creates the child suspended, assigns
+it to a job object, resumes it, and holds the lock in the parent while the
+foreground command runs. A normal exit drains the job before releasing the
+lock, and an interruption terminates the job and drains it, both bounded at 30
+seconds. The drain reads the job's documented active-process accounting because
+a job handle does not signal merely when its processes exit. If the job object
+cannot be created or the process cannot be assigned to it, the launcher falls
+back to `taskkill /T` and then to terminating the direct child, reporting an
+unconfirmed cleanup. A child that cannot be resumed after its suspended start
+is terminated, and the launcher exits non-zero because the command did not run.
+A host where both the job object and `taskkill` are unavailable can leave a
+descendant running after the lock is released; that case is reported, and it is
+outside the interruption guarantee. Standard input, output, error, and exit
+status are the command's own.
 
 ### Bounded wait and diagnostics
 
 The default wait is 3,600 seconds. The holder records its process identifier
-and a bounded command label in the lock file after acquisition, so a
-contender's diagnostic can name the holder. Contention prints one diagnostic
-naming the lock, the holder, and the bound, and keeps waiting; an exhausted
-bound reports the elapsed wait and exits with status 75 before the guarded
-command starts. The deadline is rechecked after each sleep, so a descheduled
-contender that resumes late does not start the command. `--try` performs one
-attempt and exits 75 rather than waiting. A configuration refusal exits with
-status 78. A guard that would redirect uv to another project environment fails
-closed rather than locking the wrong path.
+and the guarded program's name in the lock file after acquisition, so a
+contender's diagnostic can name the holder without exposing argument values. On
+Windows the advisory lock covers byte zero and the record starts at byte one,
+so a contender reads the holder without touching the locked range. Contention
+prints one diagnostic naming the lock, the holder, and the bound, and keeps
+waiting; an exhausted bound reports the elapsed wait and exits with status 75
+before the guarded command starts. The deadline is rechecked after each sleep,
+so a descheduled contender that resumes late does not start the command.
+`--try` performs one attempt and exits 75 rather than waiting. A configuration
+refusal exits with status 78. A guard that would redirect uv to another project
+environment fails closed rather than locking the wrong path.
 
 Metrics and tracing are out of scope for this launcher: it loads before the
 protected environment and must not install a global metrics recorder or tracing
@@ -129,10 +136,13 @@ record.
 ### Reentrancy
 
 The launcher exports `CUPRUM_ENVIRONMENT_LOCK_HELD` with the canonical lock
-identity. A descendant that targets the same lock path runs without
-reacquiring. The marker is set only after acquisition and is inherited by the
-process tree, so a nested Make invocation driven by a test does not deadlock. A
-different worktree or explicit lock file still takes its own lock.
+identity and the holder's process identifier. A descendant runs without
+reacquiring only when the lock file still records that same holder. The marker
+is set only after acquisition and is inherited by the process tree, so a nested
+Make invocation driven by a test does not deadlock. A descendant that inherits
+the marker after its owner exits does not re-enter a lock another gate now
+owns; it waits for the lock instead. A different worktree or explicit lock file
+still takes its own lock.
 
 ### Routing
 
@@ -140,9 +150,15 @@ Every command-position `uv` in the `Makefile` now expands through
 `GUARDED_UV = $(UV_GUARD) $(UV)`. That includes the `.venv` creation, `build`,
 `typecheck`, `develop`, the Python and Rust test routes, every tool route,
 `clean`'s environment removal, and the `VENV_TOOLS` probes. The `uv` tool check
-remains unguarded because it does not touch `.venv`. The boundary-parity Cargo
-run consumes the project interpreter, so it takes `UV_GUARD` directly rather
-than through `GUARDED_UV`.
+remains unguarded because it does not touch `.venv`.
+
+Operations that must agree share one ownership period rather than taking the
+lock separately. `typecheck` runs its sync, the ty version probe, and the ty
+inspection under one guard; `develop` and `modern-stable-develop` run ensurepip
+and the maturin install together; `test-boundary-parity` resolves the
+interpreter and runs the parity Cargo test together. The guarded shell bodies
+call bare `uv` and `cargo`, so an operation already holding the lock never
+starts another guarded Make leaf on the same root.
 
 Repository-owned direct project-uv steps in `ci.yml`, `macos-lifecycle.yml`,
 `rust-boundaries.yml`, and `loom.yml` call the launcher explicitly.
@@ -166,10 +182,11 @@ a child's own `--project` or `--directory` after the `--` separator.
 ## Consequences
 
 - Independent Make gates can still interleave between environment operations,
-  but no two operations mutate or consume the same `.venv` concurrently. The
-  guard wraps each operation, not the whole Make process, so a gap between
-  recipe lines is not reserved. A multi-step sequence that depends on retained
-  state between commands therefore needs an exclusive checkout.
+  but no two operations mutate or consume the same `.venv` concurrently.
+  Dependent commands that must agree share one ownership period, but a gap
+  between separate operations, or between a `develop` and a later
+  `test-extension` invocation, is not reserved. That multi-step sequence needs
+  an exclusive checkout.
 - Routing tool-only uv commands through the same lock serializes more work than
   strictly necessary. The conservative choice gives one invariant and one
   contract; a finer classification can be measured later.

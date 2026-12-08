@@ -99,17 +99,22 @@ The remaining entrypoints are:
 - `.github/workflows/build-wheels.yml`, which creates `.venv` and
   `.venv-newest` in the checkout to verify wheels.
 - Shared workflows and actions pinned from `leynos/shared-actions`:
-  `generate-coverage` at `a576501` runs project `uv` commands in the caller's
-  checkout, and `mutation-mutmut.yml` at `2e3272c` runs `uv run --script`
-  helpers in its own checkout and sets `UV_PROJECT_ENVIRONMENT=/tmp/uv-project`
-  only under local `act` emulation. They are independent owners by checkout and
-  environment.
+  `generate-coverage` at `a9e83dc3` runs project `uv` commands in the caller's
+  checkout and installs cargo-nextest 0.9.145, and `mutation-mutmut.yml` at
+  `a9e83dc3` runs `uv run --script` helpers in its own checkout. The mutation
+  workflow sets `UV_PROJECT_ENVIRONMENT=/tmp/uv-project` only under local `act`
+  emulation; that export belongs to its change-detection step, while the later
+  mutation step runs the action's project-mode `uv run` in the action-owned
+  checkout. They are independent owners by checkout and environment. A nested
+  project-mode `uv run` inside a shared action stays inside that action's
+  ownership boundary; the repository lock does not reach into it.
 
 The Python selection is not pinned in `[tool.uv]`; uv chooses an interpreter
 unless `UV_PYTHON` is set. The hosted `typecheck-test` matrix binds `UV_PYTHON`
-to 3.12, 3.14, or 3.15, the coverage job runs 3.13, and local runs default to
-the newest installed compatible interpreter (currently 3.14.7 on this host).
-The ticket's reproducer is the 3.13 selection.
+to 3.12, 3.14, or 3.15, the coverage job runs 3.12 (see the `coverage` job's
+`generate-coverage` step), and local runs default to the newest installed
+compatible interpreter (currently 3.14.7 on this host). The ticket's reproducer
+is the 3.13 selection.
 
 The repository already uses `.cache/` for Pylint caches and boundary-harness
 evidence and ignores it in Git. `make clean` removes
@@ -176,22 +181,32 @@ Stop and escalate if any of these thresholds is reached. ExecPlan files are
 excluded from all budgets.
 
 - **Code budget:** 1,400 net lines planned across production, test, Makefile
-  recipe, and workflow script changes. The measured result is 2,107 net lines
-  across production, tests, support, Makefile recipes, and workflow scripts.
-  The production guard is about 700 lines across three modules kept under the
-  400-line cap; the remainder is the deterministic process and Make fixtures
-  and the nine additional benchmark workflow consumers that the inventory found
-  during implementation. The scope is unchanged, and the revision is recorded
-  in the decision log rather than silently applied. Revised ceiling: 2,300 net
-  code lines.
+  recipe, and workflow script changes. The first measured result was 2,107 net
+  lines and the ceiling was revised to 2,300 for the deterministic process and
+  Make fixtures plus the additional benchmark consumers the inventory found. At
+  the repair head the measured result is 4,895 net lines excluding
+  documentation, the Makefile, and workflow YAML, because the post-review
+  remediation added the Hypothesis property and state-machine contracts, the
+  Windows job-object integration test, the Windows suspended-start supervision,
+  and the lock-byte separation. That exceeds the revised 2,300 ceiling, and the
+  overrun is recorded here as the escalation the tolerance requires rather than
+  silently re-baselined. The additional lines are verification and platform
+  supervision for the same accepted scope; no new scope was taken. A reviewer
+  who does not accept that split should ask for a narrowed contract rather than
+  treat the ceiling as met.
 - **Configuration budget:** 150 net lines across declarative workflow YAML and
-  any configuration files. Measured: 20 net lines.
+  any configuration files. Measured: 32 net lines at the repair head.
 - **Documentation budget:** 500 net lines excluding this ExecPlan, across the
   ADR, developers' guide, repository layout, and documentation contents.
-  Measured: 110 net lines.
-- **File count:** 12 changed files excluding this ExecPlan. Measured: 24
-  including the four split bootstrap modules, the bootstrap contract, and their
-  fixture support. Revised ceiling: 26 files.
+  Measured: 386 net lines at the repair head.
+- **File count:** 12 changed files excluding this ExecPlan. The first measured
+  result was 24 including the four split bootstrap modules, the bootstrap
+  contract, and their fixture support, and the ceiling was revised to 26. At
+  the repair head the measured result is 40 files excluding this plan. That
+  exceeds the revised ceiling and is recorded as the escalation this tolerance
+  requires. The extra files are the property, state-machine, supervision, and
+  Windows job-object contracts introduced by the hosted review remediation and
+  the shared-action and documentation updates main required.
 - **Gate time:** A single local gate may take up to two hours under host
   compiler admission. A gate exceeding two hours, or a lock wait exceeding the
   documented bound, is an escalation trigger, not a reason to disable the lock.
@@ -209,11 +224,13 @@ excluded from all budgets.
   marker for the same canonical lock path and run the command without
   reacquiring. The deterministic tests cover a nested guarded process and a
   nested Make invocation.
-- **Lock lifetime shorter than the consumer.** A child that detaches from the
-  guarded command could outlive the inherited descriptor. The launcher holds
-  the descriptor through `exec` on POSIX; the Windows parent holds it until the
-  foreground command exits and ends the command tree on interruption. The
-  limitation for hard kills and detached descendants is documented.
+- **Lock lifetime shorter than the consumer.** A child that closes every
+  inherited descriptor can outlive the POSIX lock. The launcher holds the
+  descriptor through `exec` on POSIX; on Windows the child starts suspended,
+  joins a job, and is resumed, and the launcher drains that job on normal exit
+  and on interruption before releasing the lock. Closing every inherited
+  descriptor on POSIX, hard kills, and a host where both the job object and
+  `taskkill` fail remain documented limitations.
 - **Stale lock after a crash.** Advisory locks are released by the kernel when
   the owning process tree closes the descriptor; the file remains but carries
   no lock. A timeout diagnostic explains the wait. A user who deletes the lock
@@ -278,7 +295,7 @@ the worktree `.venv`. "Unguarded helper" is a documented limitation.
 | `scripts/*.py` uv shebangs                                                                      | project environment when run directly                                                                    | `uv run python` or `uv run --script`                                             | Unguarded helper limitation; guarded when invoked through Make or by a guarded parent                                |
 | `ci.yml` make steps                                                                             | as the Make leaf                                                                                         | as the Make leaf                                                                 | Guard through Make; exclusive job checkout                                                                           |
 | `ci.yml` project-interpreter verification                                                       | `UV_PYTHON` leg, default 3.13                                                                            | `uv run python -` with heredoc                                                   | Guard; direct launcher                                                                                               |
-| `ci.yml` coverage job                                                                           | 3.13                                                                                                     | shared `generate-coverage` action                                                | Independent action-owned checkout environment                                                                        |
+| `ci.yml` coverage job                                                                           | 3.12                                                                                                     | shared `generate-coverage` action at `a9e83dc3`                                  | Independent action-owned checkout environment                                                                        |
 | `ci.yml` benchmark-ratchet                                                                      | project environment                                                                                      | Make targets                                                                     | Guard through Make                                                                                                   |
 | `ci.yml` modern-stable job                                                                      | project environment                                                                                      | Make targets                                                                     | Guard through Make                                                                                                   |
 | `macos-lifecycle.yml`                                                                           | 3.13                                                                                                     | `uv sync --locked --group dev`, `uv run python -m tests.helpers.macos_lifecycle` | Guard; direct launcher                                                                                               |
@@ -287,7 +304,7 @@ the worktree `.venv`. "Unguarded helper" is a documented limitation.
 | `ci.yml` Loom smoke                                                                             | 3.13                                                                                                     | `uv run scripts/run_loom.py`                                                     | Guard; direct launcher                                                                                               |
 | `build-wheels.yml` wheel verification                                                           | explicit 3.13 and 3.14 interpreters                                                                      | `python -m venv` then pip                                                        | Unique temporary environment; no checkout `.venv`                                                                    |
 | `.github/actions/pure-python-wheel`                                                             | setup-python                                                                                             | `uv build`                                                                       | Isolated build environment owned by the action                                                                       |
-| `mutation-testing.yml` shared workflow                                                          | 3.13/3.14                                                                                                | `uv run --script`; `UV_PROJECT_ENVIRONMENT=/tmp/uv-project` under `act` only     | Independent shared-workflow checkout; upstream pin unchanged                                                         |
+| `mutation-testing.yml` shared workflow                                                          | 3.13/3.14                                                                                                | `uv run --script`; `UV_PROJECT_ENVIRONMENT=/tmp/uv-project` under `act` only     | Action-owned checkout; pinned at `a9e83dc3`; nested project-mode uv stays in that boundary                           |
 | `release.yml`                                                                                   | system `python3`                                                                                         | plain `python3`, no project uv                                                   | No project environment; independent                                                                                  |
 
 ## Progress
@@ -346,6 +363,22 @@ the worktree `.venv`. "Unguarded helper" is a documented limitation.
   tests, and the CodeScene refactor.
 - [x] (2026-12-07T17:00:00Z) Pushed the branch, opened PR #780, and cleared
   the hosted and local CodeRabbit findings through the rebased head.
+- [x] (2026-12-08T05:30:00Z) Posted the ExecPlan completeness and
+  original-issue assessments; both returned `not complete`. Repaired the six
+  ExecPlan findings and the five original-issue findings: suspended Windows
+  start with job assignment and resume, accounting-based drain on interruption
+  and normal exit, stale-marker rejection, grouped dependent Make operations,
+  CI selection of the Windows job-object contract, a Make-to-Make consumer
+  contention test, the taskkill warning, the guarded helper example, inventory
+  corrections, and the budget escalation record.
+- [x] (2026-12-08T10:30:00Z) Applied the hosted review's one major, eight
+  minor, and two trivial findings: lock-byte separation, a program-name-only
+  holder record, explicit absent-holder reporting, subshell and `uv pip`
+  detection, per-step wheel verification, the developers' guide lint
+  descriptions, and the stale act scenario. Re-ran the focused contracts and
+  the fast gates.
+- [ ] Re-request both assessments for the repaired head and reconcile them
+  before merge.
 - [ ] Merge PR #780 at equilibrium.
 
 ## Surprises & discoveries
@@ -404,6 +437,42 @@ the worktree `.venv`. "Unguarded helper" is a documented limitation.
   multi-step sequence that depends on retained state between commands needs an
   exclusive checkout. This matches the CodeRabbit design choice and the fact
   that hosted jobs already have checkout boundaries.
+- **2026-12-08T05:30:00Z: Group dependent operations under one ownership
+  period.** The hosted assessments found gaps between `typecheck`'s sync and ty
+  inspection, `develop`'s ensurepip and maturin install, and parity's
+  interpreter probe and Cargo run. These now run inside one guarded shell body
+  using bare `uv` and `cargo`, so the lock spans the whole dependent sequence.
+  Independent operations and the staged `develop` to `test-extension` sequence
+  still need an exclusive checkout.
+- **2026-12-08T05:30:00Z: Windows starts the child suspended and drains by
+  accounting.** A child could spawn a descendant between `CreateProcess` and
+  job assignment, and `WaitForSingleObject` was read as an empty-job barrier
+  even though Microsoft documents the job's signalled state only for an
+  exceeded end-of-job time limit. The child is now created suspended, assigned,
+  resumed, and a resume failure fails the run because the command never
+  started. Both interruption and normal exit drain by polling the job's
+  `QueryInformationJobObject` active-process count, bounded at 30 seconds, with
+  an unconfirmed cleanup reported when the bound expires.
+- **2026-12-08T10:30:00Z: Separate the Windows lock byte from holder
+  metadata.** `msvcrt.locking` locks a byte range, so a contender reading byte
+  zero would be blocked by the lock itself. The advisory lock covers byte zero
+  and the holder record starts at byte one; the record names the pid and the
+  guarded program only, never its argument values.
+- **2026-12-08T10:30:00Z: Report an absent holder explicitly.**
+  `holder_description` returns `None` for a missing or unreadable record, and
+  the contention and timeout call sites render "holder unknown" themselves. An
+  I/O failure is therefore observable as absence rather than disguised as a
+  holder string.
+- **2026-12-08T05:30:00Z: The reentry marker names the holder.** The marker now
+  carries `<lock>:<pid>` and re-enters only while the lock file still records
+  that pid. A descendant that inherits the marker but outlives its owner cannot
+  skip acquisition on a lock another gate now owns; it waits instead.
+- **2026-12-08T05:30:00Z: Exercise the Windows job contract and the Make
+  consumer in CI.** The Windows extension job now selects
+  `tests/test_ci_environment_lock_windows_job_contract.py`, so the real
+  descendant termination runs on a Windows runner. The Make behaviour module
+  now proves a second direct Make consumer waits behind a held Make writer, not
+  only behind a clean.
 - **2026-12-05T23:23:34Z: Guard every uv invocation, including tool-only
   calls.** Classifying `uv tool run` as independent is possible, but `ty` reads
   `.venv` through a tool route, and a future tool route could too. Routing all
@@ -483,11 +552,13 @@ is wrong.
   must not run guarded environment operations concurrently. A descendant of an
   owner may start a guarded command under INV-2. Lemma: a process that acquired
   the lock holds it until its command and inherited descendants close the
-  descriptor, and a process that did not acquire cannot exec its command.
-- **INV-2 (reentrancy):** A descendant of the lock owner that targets the same
-  canonical lock path runs without deadlocking. Lemma: the marker is set only
-  after acquisition and names the canonical lock path; a matching marker skips
-  acquisition.
+  descriptor on POSIX, or until the supervised job drains on Windows, and a
+  process that did not acquire cannot exec its command.
+- **INV-2 (reentrancy):** A descendant of the live lock holder that targets the
+  same canonical lock path runs without deadlocking. Lemma: the marker is set
+  only after acquisition and names the canonical lock path and holder process
+  identifier; a matching marker whose holder still owns the lock skips
+  acquisition, while a marker inherited from an exited owner does not.
 - **INV-3 (independence):** Two different worktrees do not block each other.
   Lemma: the lock path is derived from the canonical worktree root and no
   global lock is used.
@@ -505,21 +576,21 @@ is wrong.
 
 ### Methods and artefacts
 
-| Obligation                     | Method                                                                | Artefact and command                                                                            | Non-vacuity evidence                                                                                                                                                                                |
-| ------------------------------ | --------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| INV-1, INV-2, INV-3            | Real cross-process test with FIFO handshakes                          | `tests/test_ci_environment_lock_behaviour.py`, run by `uv run pytest -q ...`                    | A holder writes an event after acquisition; the contender's waiting diagnostic is read; the contender's consumer event is absent until release; two worktrees both produce events concurrently      |
-| INV-1 reverse roles            | Real Make invocation in a disposable checkout with a blocking fake uv | `tests/test_ci_environment_lock_make_behaviour.py`, `make build` and `make clean` in `tmp_path` | The writer's consumer event exists, the contender has reached acquisition, and `.venv` is unchanged until release                                                                                   |
-| INV-2                          | Nested guarded process and nested Make                                | `tests/test_ci_environment_lock_behaviour.py`                                                   | The nested command completes before the outer deadline; removing the marker path makes it block and time out                                                                                        |
-| INV-3                          | Two disposable worktrees with separate locks                          | The same module                                                                                 | Both consumers start without a waiting diagnostic                                                                                                                                                   |
-| INV-4                          | Parsed Makefile and workflow contracts                                | `tests/test_ci_environment_ownership_contract.py`                                               | A deliberately introduced bare `uv` in a copied Makefile fails the scanner                                                                                                                          |
-| INV-5                          | Unit tests with injected environments and argv                        | The behaviour module                                                                            | A foreign `UV_PROJECT_ENVIRONMENT`, `UV_PROJECT`, `UV_WORKING_DIR`, `--project`, `--directory`, and active foreign `VIRTUAL_ENV` are each rejected; the protected path and `UV_PYTHON` are accepted |
-| INV-6                          | Real subprocess exit and stream checks                                | The behaviour module                                                                            | A guarded command exits 7 with its marker file written and its output intact                                                                                                                        |
-| INV-7                          | Injected clock and lock attempter plus a real short timeout           | The behaviour module                                                                            | The contender exits 75, writes no consumer marker, and the diagnostic names the lock path                                                                                                           |
-| Bootstrap safety               | AST import scan                                                       | Ownership contract module                                                                       | The guard's import roots are a stdlib subset and contain no project package                                                                                                                         |
-| Lock lifetime through children | Real POSIX process tree                                               | The behaviour module                                                                            | A child holding the inherited descriptor keeps the lock busy after its parent's foreground command exits                                                                                            |
-| Linux and Windows paths        | Real POSIX lock; injected Windows module                              | The behaviour module                                                                            | The POSIX path is exercised for real; the Windows path's retry and timeout algorithm is exercised with a fake `msvcrt` module; a real Windows-only test is skipped elsewhere with a named reason    |
-| Overlapping gates              | Real disposable or candidate checkout                                 | Commands in this plan                                                                           | Both exit statuses captured; launcher contention diagnostics and maturin/worker probes recorded                                                                                                     |
-| Gate routing regression        | Remove one guard and rerun the contract                               | The ownership contract                                                                          | The contract fails for the removed guard, then passes when restored                                                                                                                                 |
+| Obligation                     | Method                                                                 | Artefact and command                                                                                                                                         | Non-vacuity evidence                                                                                                                                                                                |
+| ------------------------------ | ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| INV-1, INV-2, INV-3            | Real cross-process test with FIFO handshakes                           | `tests/test_ci_environment_lock_behaviour.py`, run by `uv run pytest -q ...`                                                                                 | A holder writes an event after acquisition; the contender's waiting diagnostic is read; the contender's consumer event is absent until release; two worktrees both produce events concurrently      |
+| INV-1 reverse roles            | Real Make invocations in a disposable checkout with a blocking fake uv | `tests/test_ci_environment_lock_make_behaviour.py`: `make build` against `make clean`, and `make build` against `make test-workflow-contracts` in `tmp_path` | The writer holds `.venv`; the Make consumer reaches acquisition without invoking uv; the sentinel survives until release, and both Make processes then succeed on their own statuses                |
+| INV-2                          | Nested guarded process and nested Make                                 | `tests/test_ci_environment_lock_behaviour.py`                                                                                                                | The nested command completes before the outer deadline; removing the marker path makes it block and time out                                                                                        |
+| INV-3                          | Two disposable worktrees with separate locks                           | The same module                                                                                                                                              | Both consumers start without a waiting diagnostic                                                                                                                                                   |
+| INV-4                          | Parsed Makefile and workflow contracts                                 | `tests/test_ci_environment_ownership_contract.py`                                                                                                            | A deliberately introduced bare `uv` in a copied Makefile fails the scanner                                                                                                                          |
+| INV-5                          | Unit tests with injected environments and argv                         | The behaviour module                                                                                                                                         | A foreign `UV_PROJECT_ENVIRONMENT`, `UV_PROJECT`, `UV_WORKING_DIR`, `--project`, `--directory`, and active foreign `VIRTUAL_ENV` are each rejected; the protected path and `UV_PYTHON` are accepted |
+| INV-6                          | Real subprocess exit and stream checks                                 | The behaviour module                                                                                                                                         | A guarded command exits 7 with its marker file written and its output intact                                                                                                                        |
+| INV-7                          | Injected clock and lock attempter plus a real short timeout            | The behaviour module                                                                                                                                         | The contender exits 75, writes no consumer marker, and the diagnostic names the lock path                                                                                                           |
+| Bootstrap safety               | AST import scan                                                        | Ownership contract module                                                                                                                                    | The guard's import roots are a stdlib subset and contain no project package                                                                                                                         |
+| Lock lifetime through children | Real POSIX process tree                                                | The behaviour module                                                                                                                                         | A child holding the inherited descriptor keeps the lock busy after its parent's foreground command exits                                                                                            |
+| Linux and Windows paths        | Real POSIX lock; injected Windows module                               | The behaviour module                                                                                                                                         | The POSIX path is exercised for real; the Windows path's retry and timeout algorithm is exercised with a fake `msvcrt` module; a real Windows-only test is skipped elsewhere with a named reason    |
+| Overlapping gates              | Real disposable or candidate checkout                                  | Commands in this plan                                                                                                                                        | Both exit statuses captured; launcher contention diagnostics and maturin/worker probes recorded                                                                                                     |
+| Gate routing regression        | Remove one guard and rerun the contract                                | The ownership contract                                                                                                                                       | The contract fails for the removed guard, then passes when restored                                                                                                                                 |
 
 ### Axioms
 
@@ -576,7 +647,10 @@ wait "$test_pid"; test_status=$?
 ```
 
 The maturin and generated-worker probes run under the protected interpreter
-through the same guard after the overlap:
+through the same guard after the overlap. A module import alone does not prove
+the script entry point is discoverable, and the maturin and debug-worker test
+modules can skip when discovery fails, so the probes check both and the guarded
+pytest run is inspected for skips rather than trusted on a green status alone:
 
 ```bash
 UV_PYTHON=3.13 python3 scripts/environment_lock.py --worktree "$PWD" -- \
@@ -584,9 +658,14 @@ UV_PYTHON=3.13 python3 scripts/environment_lock.py --worktree "$PWD" -- \
 UV_PYTHON=3.13 python3 scripts/environment_lock.py --worktree "$PWD" -- \
   uv run --no-sync python -m maturin --version
 UV_PYTHON=3.13 python3 scripts/environment_lock.py --worktree "$PWD" -- \
-  uv run --no-sync pytest -q \
+  uv run --no-sync pytest -q -rs \
+  cuprum/unittests/test_maturin_build.py \
+  cuprum/unittests/test_rust_pump_debug_abort.py \
   cuprum/unittests/test_tee_profile_worker_concurrency.py
 ```
+
+Any `SKIPPED` line for those modules is evidence that the regression path did
+not run and must be recorded rather than counted as a pass.
 
 ## Outcomes & retrospective
 
@@ -741,9 +820,9 @@ fixed:
 1. **POSIX process replacement.** The `run` docstring now states that a
    successful POSIX command replaces the calling process and does not return a
    status to Python, while Windows supervision and launcher refusals do.
-2. **Windows lock lifetime.** The developers' guide now restricts the
-   descendant guarantee to POSIX and states the Windows foreground-only
-   limitation.
+2. **Windows lock lifetime.** The developers' guide now describes the Windows
+   job-object drain on normal exit and interruption, and the POSIX limitation
+   for descendants that close every inherited descriptor.
 3. **Group cleanup after the leader exits.** `terminate_process` kills the
    owned group even when the group leader has already exited.
 4. **Direct `$(UV)` in a command variable.** The ownership contract now
@@ -947,6 +1026,66 @@ recorded above and is blocked only by the local actionlint deadlock.
 - `test_generated_concurrent_workers_complete`: 1 passed in 2.59s.
 - Log: `/tmp/maturin-worker-probe-final3-issue-417.out`.
 
+### Assessment and review remediation
+
+The hosted ExecPlan and original-issue assessments at `2bd638fd9` returned
+`not complete` (`#issuecomment-7505278604` and `#issuecomment-7505384028`), and
+the formal review at the same head reported one major, eight minor, and two
+trivial findings plus failed Developer Documentation and Unit Architecture
+pre-merge checks. Every finding was dispositioned and repaired in the working
+tree that this revision records:
+
+- Windows supervision: the child is created suspended, assigned to the job,
+  resumed, and a resume failure fails the run; interruption and normal exit
+  both drain through `QueryInformationJobObject` active-process accounting,
+  bounded at 30 seconds; the `WAIT_FAILED`-as-success path and the
+  `WaitForSingleObject` empty-job barrier are removed. The path lives in
+  `scripts/environment_lock_supervise.py` to keep the launcher under the
+  400-line cap.
+- Lock metadata: the Windows byte-range lock covers byte zero and the holder
+  record begins at byte one, so a contender reads the holder without touching
+  the locked byte. The record names the guarded program only, never its
+  arguments, and `holder_description` returns `None` for an absent or
+  unreadable record so the caller chooses the diagnostic text.
+- Reentry: the marker is `<lock>:<pid>` and is honoured only while the lock
+  file still records that holder; a stale marker waits instead.
+- Grouped ownership: `typecheck`, `develop`, `modern-stable-develop`, and
+  `test-boundary-parity` each run their dependent commands under one guard; the
+  recipe-text contracts assert the grouped semantics.
+- Coverage: the Windows environment-lock step selects
+  `test_ci_environment_lock_windows_job_contract.py`; the workflow scanner
+  detects subshell commands and `uv pip`; wheel verification is checked per
+  step; and a second direct Make consumer is proven to wait behind a held Make
+  writer.
+- Documentation: the coverage lane is recorded as 3.12, the shared-action pins
+  as `a9e83dc3`, the mutation export scope corrected, the helper example uses
+  the launcher, the module inventory names five modules, and the developers'
+  guide's `interrogate` descriptions match the guarded recipe.
+- The stale act scenario that still expected the pre-#595 "Makefile parser"
+  step now asserts the current ordering: gated suite, then typecheck, then the
+  push-only tool save.
+
+Evidence at the repair tree:
+
+- `make check-fmt`, `make typecheck`, `make python-lint`, and
+  `make markdownlint` exit 0.
+- The focused lock, workflow, bootstrap, and recipe contracts pass with only
+  the Windows-only tests skipped.
+- `make develop` exits 0 in about 21 minutes with the grouped recipe.
+- Maturin import and `python -m maturin --version` exit 0, and the
+  maturin-build, Rust debug-worker, and worker-concurrency probes pass 12 with
+  no skips.
+- `make test-act` passes 13 scenarios after the stale expectation is updated.
+- Overlapping `make python-lint` and `make test-python`: the first run had
+  lint 0 and test 2 from two recipe-text contracts (since updated) and a stale
+  `rust/target/.cuprum-test-run` scratch tree (removed); the second had lint 0
+  and test 2 from a pytest 30-second timeout inside Hypothesis data generation
+  under host load, with the exact node passing standalone in 0.87 seconds. Both
+  runs recorded lock waits on each side with no busy refusals. A third attempt
+  was stopped at the two-hour tool budget while queued on compiler admission.
+  The hosted `lint-test` and `coverage` lanes remain the authoritative
+  full-suite evidence for the final head.
+
 ### Mutation control
 
 Removing `$(GUARDED_UV)` from the `.venv` recipe made
@@ -1009,3 +1148,16 @@ Removing `$(GUARDED_UV)` from the `.venv` recipe made
   actually run, cited the Make contention module in INV-1 reverse roles and the
   focused test command, and split the Progress item so the remaining merge is
   separate from the completed review remediation.
+- 2026-12-08T05:30:00Z: Recorded both hosted assessments and their
+  `not complete` verdicts, and the resulting repairs: suspended Windows start
+  with job assignment and resume, accounting-based drain on interruption and
+  normal exit, stale-marker rejection, grouped dependent Make operations, the
+  Windows job-object contract in CI, a Make-to-Make consumer contention test,
+  the taskkill warning, the guarded helper example, corrected coverage and
+  shared-action inventory entries, and the budget escalation with its measured
+  overrun.
+- 2026-12-08T10:30:00Z: Recorded the hosted review remediation and the
+  assessment evidence updates, including the lock-byte separation, program-only
+  holder record, explicit absent-holder reporting, grouped operation contract
+  updates, stale act scenario repair, probe and overlap results, and the
+  recomputed budget escalation.

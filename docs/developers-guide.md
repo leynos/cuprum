@@ -6532,25 +6532,32 @@ The ownership model is:
   place after release; deleting it while a gate owns it splits the lock domain.
 - **One active environment operation.** The lock is held from before the first
   access until the guarded command and its environment-using descendants have
-  stopped. A gap between separate commands is not reserved, including between
-  the recipe lines of one Make invocation: the guard wraps each environment
-  operation, not the whole Make process. A multi-step sequence that depends on
-  retained state between commands therefore needs an exclusive checkout. On
-  POSIX the launcher execs and the inherited descriptor covers the command's
-  process tree; on Windows the parent holds the descriptor while the foreground
-  command runs. An interruption terminates the job object and waits up to 30
-  seconds for it to empty; if the bound expires, or the job object cannot be
-  created or assigned, the launcher falls back to `taskkill /T` and then to
-  terminating the direct child, reporting that cleanup was not confirmed. A
-  descendant that detaches itself before the interrupt, or survives a host
-  where both the job object and `taskkill` are unavailable, is outside the
-  guarantee.
+  stopped. Dependent commands that must agree, such as `typecheck`'s sync and
+  inspection, `develop`'s ensurepip and maturin install, and parity's
+  interpreter probe and Cargo run, share one ownership period. A gap between
+  separate operations is not reserved: a multi-step sequence that depends on
+  retained state between commands, such as `develop` followed by
+  `test-extension`, needs an exclusive checkout. On POSIX the launcher execs
+  and the inherited descriptor covers the command's process tree; a descendant
+  that closes every inherited descriptor is outside that guarantee. On Windows
+  the parent holds the descriptor while the foreground command runs. The child
+  starts suspended, joins a job object, and is resumed, so it cannot spawn a
+  descendant before the job owns it. A normal exit drains the job, and an
+  interruption terminates it; both drain by reading the job's active-process
+  accounting, bounded at 30 seconds. If the job object cannot be created or
+  assigned, the launcher falls back to `taskkill /T` and then to terminating
+  the direct child, reporting that cleanup was not confirmed. A child that
+  cannot be resumed is terminated and fails the run, because the command never
+  started. A descendant that survives a host where both the job object and
+  `taskkill` are unavailable is outside the guarantee.
 - **Independent worktrees.** The lock path is derived from the worktree root,
   so two checkouts do not block each other.
 - **Reentrancy.** The launcher exports `CUPRUM_ENVIRONMENT_LOCK_HELD` with the
-  canonical lock identity. A nested Make or uv call in the same process tree
-  runs without reacquiring, which keeps the existing nested-Make contract tests
-  deadlock-free.
+  canonical lock identity and the holder's process identifier. A nested Make or
+  uv call in the same process tree runs without reacquiring while the lock file
+  still records that holder, which keeps the existing nested-Make contract
+  tests deadlock-free. A marker inherited from an owner that has exited does
+  not re-enter a lock another gate now owns; it waits instead.
 - **Fail-closed redirection.** A guarded uv command may not select another
   project environment, project, working directory, or active virtual
   environment through `UV_PROJECT_ENVIRONMENT`, `UV_PROJECT`, `UV_WORKING_DIR`,
@@ -6562,17 +6569,19 @@ The ownership model is:
   uv's without reimplementing uv's parser; pass a child's own `--project` or
   `--directory` after `--`.
 - **Bounded wait.** A contender waits 3,600 seconds by default, printing one
-  contention diagnostic. An exhausted bound exits with status 75 before the
+  contention diagnostic that names the recorded holder by pid and program name,
+  never its argument values. An exhausted bound exits with status 75 before the
   guarded command starts. `--try` attempts once and exits 75 when the lock is
   held.
 
-The implementation is four standard-library modules: the launcher
+The implementation is five standard-library modules: the launcher
 `scripts/environment_lock.py`, the redirection policy in
 `scripts/environment_lock_policy.py`, the lock backend in
-`scripts/environment_lock_backend.py`, and the Windows job helper in
-`scripts/environment_lock_windows.py`. The launcher resolves the siblings
+`scripts/environment_lock_backend.py`, the Windows job helper in
+`scripts/environment_lock_windows.py`, and the Windows supervision path in
+`scripts/environment_lock_supervise.py`. The launcher resolves the siblings
 through the `scripts` namespace and re-exports the names the contracts use. All
-four run under a host interpreter (`python3` on POSIX, `python` on Windows) and
+five run under a host interpreter (`python3` on POSIX, `python` on Windows) and
 must not import `cuprum`, `tests`, or a third-party package, because they load
 before the protected environment is available.
 
@@ -8346,7 +8355,8 @@ make lint
 `make lint` performs the following commands in order:
 
 1. `$(RUFF) check`
-2. `$(INTERROGATE)` — `$(UV_RUN_ENV) uv run interrogate --fail-under 100`
+2. `$(INTERROGATE)` —
+   `$(UV_RUN_ENV) $(GUARDED_UV) run interrogate --fail-under 100`
    `benchmarks conftest.py cuprum scripts tests`
 3. The PyPy-backed vanilla Pylint command stored in `$(PYLINT)`, run twice
    over `$(PYLINT_TARGETS)`: once over `$(PYLINT_STRICT_TARGETS)` and once over
@@ -8676,7 +8686,8 @@ values in `.github/workflows/ci.yml` override those defaults, and the
 pin-parity contract test keeps all three sites aligned with the
 `pyproject.toml` dev dependencies. The `typecheck` recipe passes
 `--python .venv` so the tool-run ty process checks the project environment.
-`interrogate` remains invoked via `uv run` in the `lint` recipe.
+`interrogate` runs through `$(GUARDED_UV) run` in the `lint` recipe, as `RUFF`
+and `TY` do.
 
 Because `interrogate` requires a docstring on every documentable node,
 documenting a large module can take it over the project's 400-line ceiling

@@ -498,8 +498,9 @@ build: uv .venv ## Build virtual-env and install deps
 # Why this exists and why `ensurepip` comes first: see "Building the
 # extension for tests" in docs/developers-guide.md.
 develop: build $(DEVELOP_DEV_FAST_PREREQUISITE) ## Build the native extension into the dev virtual-env
-	$(UV_RUN_ENV) $(GUARDED_UV) run $(UV_RUN_FLAGS) python -m ensurepip --upgrade
-	$(DEVELOP_DEV_FAST_ENV) $(UV_RUN_ENV) $(GUARDED_UV) run $(UV_RUN_FLAGS) maturin develop $(MATURIN_DEVELOP_FLAGS) --manifest-path $(RUST_DIR)/cuprum-rust/Cargo.toml
+	$(UV_RUN_ENV) $(UV_GUARD) sh -c 'set -eu; \
+	  $(UV) run $(UV_RUN_FLAGS) python -m ensurepip --upgrade; \
+	  $(DEVELOP_DEV_FAST_ENV) $(UV) run $(UV_RUN_FLAGS) maturin develop $(MATURIN_DEVELOP_FLAGS) --manifest-path $(RUST_DIR)/cuprum-rust/Cargo.toml'
 
 build-release: ## Build artefacts (sdist & wheel)
 	python -m build --sdist --wheel
@@ -689,9 +690,10 @@ lint-windows: ## Lint the Rust extension's Windows cfg branches (cross-target)
 	  $(CARGO) clippy --target $(WINDOWS_TARGET) $(CLIPPY_FLAGS)
 
 typecheck: build ## Run typechecking
-	$(UV_RUN_ENV) $(GUARDED_UV) sync --group dev
-	$(TY) --version
-	$(TY) check --python .venv
+	$(UV_RUN_ENV) $(UV_GUARD) sh -c 'set -eu; \
+	  $(UV) sync --group dev; \
+	  $(UV) tool run --from "ty==$(TY_VERSION)" ty --version; \
+	  $(UV) tool run --from "ty==$(TY_VERSION)" ty check --python .venv'
 
 markdownlint: $(MDLINT) ## Lint Markdown files
 	$(call run_markdownlint_files,$(MDLINT_CHECK_COMMAND))
@@ -863,8 +865,9 @@ modern-stable-check: modern-stable-toolchain-check ## Run modern stable check, l
 	$(MAKE) modern-stable-doctest
 
 modern-stable-develop: build uv $(VENV_TOOLS) modern-stable-toolchain-check ## Build the native extension with explicitly selected modern stable Rust
-	$(UV_RUN_ENV) $(GUARDED_UV) run $(UV_RUN_FLAGS) python -m ensurepip --upgrade
-	$(MODERN_STABLE_CARGO_ENV) $(MATURIN) develop --verbose --manifest-path $(RUST_DIR)/cuprum-rust/Cargo.toml --locked
+	$(UV_RUN_ENV) $(UV_GUARD) sh -c 'set -eu; \
+	  $(UV) run $(UV_RUN_FLAGS) python -m ensurepip --upgrade; \
+	  $(MODERN_STABLE_CARGO_ENV) $(UV) run $(UV_RUN_FLAGS) maturin develop --verbose --manifest-path $(RUST_DIR)/cuprum-rust/Cargo.toml --locked'
 
 modern-stable-extension: ## Rebuild and exercise the native extension on modern stable Rust
 	$(MAKE) modern-stable-toolchain-check
@@ -931,18 +934,22 @@ test-extension: build uv $(VENV_TOOLS) ## Run the extension-gated tests, requiri
 # temporary path with the others, so nothing needs them one at a time. A
 # stored proptest failure is only written when a case fails.
 PARITY_CARGO =
+define BOUNDARY_PARITY_SCRIPT
+python_path="$$($(UV) run --no-sync python -c 'import sys; print(sys.executable)')" || exit $$?; \
+if [ -z "$$python_path" ]; then printf '%s\n' 'could not resolve the project Python interpreter' >&2; exit 1; fi; \
+log_file="$$(mktemp)"; \
+trap 'rm -f "$$log_file"' EXIT; \
+(cd "$(RUST_DIR)" && \
+  CUPRUM_BOUNDARY_PYTHON="$$python_path" \
+  $(PARITY_CARGO) $(CARGO) test -p cuprum-rust --test consume_boundary_parity $(BUILD_JOBS) -- --ignored --test-threads=1 --nocapture) >"$$log_file" 2>&1; \
+cargo_status=$$?; \
+cat "$$log_file"; \
+if [ "$$cargo_status" -ne 0 ]; then exit "$$cargo_status"; fi; \
+if ! grep -Eq '^running 40 tests?$$' "$$log_file"; then printf '%s\n' 'boundary parity target did not select all 40 ignored tests' >&2; exit 1; fi
+endef
+
 test-boundary-parity: ## Check consume parity through the compiled Python extension
-	python_path="$$($(UV_RUN_ENV) $(GUARDED_UV) run --no-sync python -c 'import sys; print(sys.executable)')" || exit $$?; \
-	if [ -z "$$python_path" ]; then printf '%s\n' 'could not resolve the project Python interpreter' >&2; exit 1; fi; \
-	log_file="$$(mktemp)"; \
-	trap 'rm -f "$$log_file"' EXIT; \
-	(cd "$(RUST_DIR)" && \
-	  CUPRUM_BOUNDARY_PYTHON="$$python_path" \
-	  $(PARITY_CARGO) $(UV_GUARD) $(CARGO) test -p cuprum-rust --test consume_boundary_parity $(BUILD_JOBS) -- --ignored --nocapture) >"$$log_file" 2>&1; \
-	cargo_status=$$?; \
-	cat "$$log_file"; \
-	if [ "$$cargo_status" -ne 0 ]; then exit "$$cargo_status"; fi; \
-	if ! grep -Eq '^running 40 tests?$$' "$$log_file"; then printf '%s\n' 'boundary parity target did not select all 40 ignored tests' >&2; exit 1; fi
+	$(UV_RUN_ENV) $(UV_GUARD) sh -c $(call shell_quote,$(BOUNDARY_PARITY_SCRIPT))
 
 test-dev-fast-contract: build uv $(VENV_TOOLS) ## Validate dev-fast routing and adapter contracts
 	$(PYTEST) -v cuprum/unittests/test_dev_fast_contract.py cuprum/unittests/test_dev_fast_adapter.py cuprum/unittests/test_dev_fast_prerequisites.py tests/test_ci_dev_fast_action.py

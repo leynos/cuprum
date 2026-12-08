@@ -127,6 +127,49 @@ def test_make_writer_blocks_a_clean_until_release(tmp_path: pth.Path) -> None:
 
 
 @posix_only
+def test_make_consumer_waits_behind_a_make_writer(tmp_path: pth.Path) -> None:
+    """A second direct Make consumer cannot enter while a Make writer runs."""
+    root = make_worktree(tmp_path)
+    sentinel = _sentinel_environment(root)
+    fake = FakeUv.create(tmp_path)
+    with fake.event, fake.release:
+        environment = _environment(fake, block_first=True)
+        holder = start_make(
+            root,
+            ["build"],
+            options=MakeOptions(fake_uv=fake, env=environment),
+        )
+        with owned_process(holder, kill_group=True):
+            fake.event.read_until("started")
+
+            contender = start_make(
+                root,
+                ["test-workflow-contracts"],
+                options=MakeOptions(fake_uv=fake, env=environment),
+            )
+            with owned_process(contender, kill_group=True):
+                assert contender.stderr is not None, (
+                    "the consumer must expose its contention diagnostic"
+                )
+                read_until(contender.stderr.fileno(), "waiting up to")
+                assert sentinel.exists(), (
+                    "the writer must keep the environment intact while it runs"
+                )
+                assert len(fake.invocations()) == 1, (
+                    "the consumer must not start an environment operation "
+                    f"while the writer holds the lock: {fake.invocations()}"
+                )
+
+                fake.release.write("x")
+                _require_success(holder, "make build")
+                _require_success(contender, "make test-workflow-contracts")
+
+    assert (root / ".venv" / "keep").exists(), (
+        "the consumer must not replace the environment the writer used"
+    )
+
+
+@posix_only
 def test_make_writer_blocks_a_consumer_until_release(tmp_path: pth.Path) -> None:
     """A writer cannot enter while a guarded consumer is active."""
     _assert_clean_waits_for_holder(

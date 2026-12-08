@@ -1,10 +1,11 @@
 """Keep the environment guard's bootstrap imports standard-library only.
 
-The launcher, its policy, its lock backend, and its Windows job helper load
-before the project environment they protect exists. This module parses their
-import statements and refuses any project or third-party dependency, while
-allowing the narrow repository-owned ``scripts`` namespace. It also proves that
-a from-import and a dotted import record the complete sibling path, so an
+The launcher, its policy, its lock backend, its Windows job helper, and its
+supervision module load before the project environment they protect exists.
+This module parses their import statements and refuses any project or
+third-party dependency, while allowing the narrow repository-owned ``scripts``
+namespace for the launcher and the supervisor. It also proves that a
+from-import and a dotted import record the complete sibling path, so an
 unlisted module cannot hide behind the namespace.
 """
 
@@ -18,6 +19,7 @@ GUARD = ROOT / "scripts" / "environment_lock.py"
 GUARD_BACKEND = ROOT / "scripts" / "environment_lock_backend.py"
 GUARD_POLICY = ROOT / "scripts" / "environment_lock_policy.py"
 GUARD_WINDOWS = ROOT / "scripts" / "environment_lock_windows.py"
+GUARD_SUPERVISE = ROOT / "scripts" / "environment_lock_supervise.py"
 
 _STDLIB_ROOTS = frozenset({
     "__future__",
@@ -45,14 +47,18 @@ _BOOTSTRAP_MODULES = {
     "backend": GUARD_BACKEND,
     "policy": GUARD_POLICY,
     "windows": GUARD_WINDOWS,
+    "supervisor": GUARD_SUPERVISE,
 }
 
 _SIBLING_IMPORTS = frozenset({
     "scripts",
     "scripts.environment_lock_backend",
     "scripts.environment_lock_policy",
+    "scripts.environment_lock_supervise",
     "scripts.environment_lock_windows",
 })
+
+_SIBLING_MODULES = frozenset({"launcher", "supervisor"})
 
 
 def _import_from_facts(node: ast.ImportFrom) -> tuple[set[str], set[str]]:
@@ -90,18 +96,18 @@ def _import_facts(tree: ast.Module) -> tuple[set[str], set[str]]:
 
 
 def test_the_bootstrap_modules_import_only_the_standard_library() -> None:
-    """The launcher and its two helpers cannot depend on the protected environment."""
+    """The launcher and its helpers cannot depend on the protected environment."""
     for label, path in _BOOTSTRAP_MODULES.items():
         tree = ast.parse(path.read_text(encoding="utf-8"))
         assert ast.get_docstring(tree), f"the {label} must document its bootstrap role"
         roots, siblings = _import_facts(tree)
-        if label == "launcher":
+        if label in _SIBLING_MODULES:
             unexpected = roots - (_STDLIB_ROOTS | {"scripts"})
             assert not unexpected, (
-                f"the launcher imports non-bootstrap modules: {unexpected}"
+                f"the {label} imports non-bootstrap modules: {unexpected}"
             )
             assert siblings <= _SIBLING_IMPORTS, (
-                f"the launcher imports non-bootstrap scripts: {siblings}"
+                f"the {label} imports non-bootstrap scripts: {siblings}"
             )
             continue
         unexpected = roots - _STDLIB_ROOTS
