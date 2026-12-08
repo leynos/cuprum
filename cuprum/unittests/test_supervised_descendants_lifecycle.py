@@ -26,6 +26,7 @@ from cuprum import (
     Program,
     ProgramCatalogue,
     RunOutputOptions,
+    StdinInput,
     TimeoutExpired,
     sh,
 )
@@ -38,7 +39,7 @@ from cuprum.unittests._supervised_descendants_support import (
     tree_command,
     wait_dead,
 )
-from tests.helpers.timeouts import process_is_running
+from tests.helpers.timeouts import process_is_running, wait_for_pid_file
 
 if typ.TYPE_CHECKING:
     from pathlib import Path
@@ -113,6 +114,51 @@ def test_async_cancellation_stops_and_reaps_the_worker(tmp_path: Path) -> None:
         )
         await wait_dead(run.worker_pid, context="cancelled sessioned worker")
         await wait_dead(run.leader_pid, context="cancelled supervised leader")
+
+    asyncio.run(run_case())
+
+
+@pytest.mark.parametrize(
+    "stdin_pending",
+    [False, True],
+    ids=["idle", "pending-writer"],
+)
+def test_cancellation_after_exit_settles_the_tree(
+    tmp_path: Path,
+    stdin_pending: bool,
+) -> None:
+    """A cancellation after the command exits still reaps the worker."""
+    pid_file = tmp_path / f"post-exit-{stdin_pending}.pid"
+
+    async def run_case() -> None:
+        """Cancel once the leader has exited but the worker is still armed."""
+        command = tree_command(pid_file, "exit")
+        stdin = StdinInput(data=b"x" * (1 << 20)) if stdin_pending else None
+        task = asyncio.create_task(
+            command.run(
+                context=supervised_context(cancel_grace=2.0),
+                output=RunOutputOptions(capture=False),
+                stdin=stdin,
+            )
+        )
+        worker_pid = await asyncio.to_thread(
+            wait_for_pid_file,
+            pid_file,
+            context="post-exit worker readiness",
+        )
+        leader_pid = await asyncio.to_thread(
+            wait_for_pid_file,
+            pid_file.with_name(pid_file.name + ".leader"),
+            context="post-exit leader readiness",
+        )
+        await wait_dead(leader_pid, context="post-exit leader exit")
+        assert_running(worker_pid, context="sessioned worker after leader exit")
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert not process_is_running(worker_pid), (
+            "cancellation must return only after descendant cleanup"
+        )
 
     asyncio.run(run_case())
 
