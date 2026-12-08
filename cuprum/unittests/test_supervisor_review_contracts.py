@@ -22,6 +22,7 @@ import os
 import signal
 import socket
 import sys
+import time
 import types
 import typing as typ
 
@@ -58,6 +59,7 @@ from cuprum._supervisor_spawn import (
     _reclaim_supervisor,
     _spawn_request_payload,
     _start_supervisor,
+    _start_with_deadline,
     _SupervisedSpawnConfig,
     _supervisor_argv,
 )
@@ -518,6 +520,26 @@ def test_supervised_drain_is_classified_as_synthetic() -> None:
         f"the synthetic bound must be fixed; got {remaining!r}"
     )
     assert bounded, "supervised drain expiry must preserve the result"
+
+
+def test_the_supervisor_spawn_phase_uses_the_run_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A stalled interruptible spawn expires within the run's budget."""
+    async def slow_spawn(_config: object) -> object:
+        """Never finish the spawn."""
+        await asyncio.sleep(3600)
+        return None
+
+    monkeypatch.setattr("cuprum._supervisor_spawn._start_supervisor", slow_spawn)
+    config = dc.replace(
+        _spawn_config(),
+        deadline=time.monotonic() + 0.01,
+        configured_timeout=0.01,
+    )
+
+    with pytest.raises(TimeoutExpired):
+        asyncio.run(_start_with_deadline(config))
 
 
 def test_the_handshake_cap_is_not_a_run_timeout(
