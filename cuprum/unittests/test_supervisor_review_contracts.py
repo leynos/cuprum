@@ -32,10 +32,15 @@ if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
     from cuprum._subprocess_execution import _SubprocessExecution
+    from cuprum._subprocess_wait_types import _RunTaskOwnership
     from cuprum._supervisor_channel import _AsyncFrameReader
 
 from cuprum import TimeoutExpired
 from cuprum._subprocess_deadline import _remaining_deadline
+from cuprum._subprocess_stream_post_exit import (
+    _drain_bound_after_cleanup,
+    _PostExitDrain,
+)
 from cuprum._subprocess_stream_run import (
     _collection_deadline,
     _settle_supervised_cleanup,
@@ -590,6 +595,36 @@ def test_only_a_supervised_exit_wait_deducts_startup_time() -> None:
     )
     assert _remaining_deadline(execution(supervised=True)) == pytest.approx(5.0), (
         "a supervised run must share its budget with interruptible startup"
+    )
+
+
+def test_direct_policies_keep_an_expired_collection_deadline_expired() -> None:
+    """INHERIT and OWN_GROUP get no supervised cleanup accommodation."""
+    execution = types.SimpleNamespace(
+        supervises_descendants=False,
+        timeout=10.0,
+        started_at=100.0,
+        on_line=None,
+        echo_stdout=False,
+        echo_stderr=False,
+    )
+    drain = _PostExitDrain(
+        remaining=-1.0,
+        bounded_drain=False,
+        tasks=typ.cast(
+            "_RunTaskOwnership",
+            types.SimpleNamespace(consumers=(None, None), stdin_task=None),
+        ),
+        completions={},
+    )
+
+    bound = _drain_bound_after_cleanup(
+        typ.cast("_SubprocessExecution", execution),
+        drain,
+    )
+
+    assert bound == pytest.approx(-1.0), (
+        f"a direct policy must keep the expired deadline; got {bound!r}"
     )
 
 
