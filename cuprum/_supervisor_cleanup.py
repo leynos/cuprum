@@ -207,6 +207,24 @@ class _CleanupState:
     signalled: set[tuple[int, int]] = dc.field(default_factory=set)
 
 
+def _graceful_deadline(
+    graceful_until: float,
+    now: float,
+    force_requested: cabc.Callable[[], bool],
+) -> float:
+    """Return the graceful deadline, forfeiting it when cleanup is forced.
+
+    A forced request never moves the overall deadline: it only collapses what
+    remains of the graceful window, so the total budget stays bounded.
+
+    Returns
+    -------
+    float
+        The deadline before which only ``SIGTERM`` is sent.
+    """
+    return min(graceful_until, now) if force_requested() else graceful_until
+
+
 def _cleanup(
     ledger: _Ledger,
     *,
@@ -243,12 +261,11 @@ def _cleanup(
             break
         children = hooks.scan()
         now = hooks.clock()
-        if hooks.force_requested():
-            # The host can ask for immediate cleanup after the graceful window
-            # opened: an attachment failure, or a cancellation that arrives
-            # behind the first one. Forfeit the remaining grace without
-            # extending the total budget, which stays bounded by *forced_until*.
-            graceful_until = min(graceful_until, now)
+        graceful_until = _graceful_deadline(
+            graceful_until,
+            now,
+            hooks.force_requested,
+        )
         if now >= forced_until:
             state.survivors = children
             state.budget_expired = True
