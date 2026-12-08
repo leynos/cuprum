@@ -265,6 +265,13 @@ differs; injected-double tests assert the double was actually called.
   per spawn, which is not acceptable on a command-runner hot path.
 - Scripts in ``/tmp`` pick up a huge ``sys.path[0]``; tests and probes run with
   ``-P`` or from a small directory.
+- The third review round found that a forced request arriving after cleanup
+  started was never read, so the hook existed but did not shorten the remaining
+  grace. The hook is now consulted each round, and the test asserts the
+  escalation time rather than only the signal list, which passed either way.
+- The ordinary-exit test's leader could exit before the sessioned worker had
+  written its pid file, letting cleanup stop the unarmed worker first. A pipe
+  acknowledgement now holds the leader until the worker is armed.
 
 ## Decision log
 
@@ -309,6 +316,19 @@ differs; injected-double tests assert the double was actually called.
   validator and one ownership-facts/teardown-policy helper); four were recorded
   as reasoned location-keyed exceptions because they are the same idiom over
   different wire shapes or lifetimes.
+- 2026-12-08: Honour a forced cleanup request on every round, not only before
+  the loop opens. A forced request forfeits the remaining grace but never moves
+  the overall forced deadline, so the total budget is unchanged.
+- 2026-12-08: The startup-failure documentation now matches ADR-033: a
+  supervisor can create the command before announcing it, so only failures
+  before command creation promise that no command exists. The users' guide
+  states that an early supervisor exit may have started the command.
+- 2026-12-08: The `group_teardown` event and metric promise is scoped to the
+  group-teardown records that actually publish it; the `cuprum.supervised_*`
+  records are log-only.
+- 2026-12-08: Close each descriptor acquired during supervisor startup as soon
+  as its acquisition fails, including a socket `detach()` whose relocation
+  raises, so a resource-exhaustion failure does not leak the memfd or socket.
 
 ## Outcomes & retrospective
 
@@ -317,7 +337,11 @@ Implementation and documentation are complete. The deterministic gates
 interrogate, both Pylint passes, DF12 Pylint, Ambrleaks, Skylos and nose
 duplication, and `typecheck`) pass for the published candidate, the targeted
 policy/spawn/supervisor/lifecycle/teardown/review-contract suites pass, and the
-CodeScene delta reports no issues. Two CodeRabbit review rounds were
-reconciled: the lifecycle and protocol defects they found are repaired with
-regression tests. Hosted CI, the ExecPlan and original-issue assessments, the
-formal review loop, and the merge remain.
+CodeScene delta reports no issues. Three CodeRabbit review rounds were
+reconciled: the lifecycle, protocol, descriptor, and documentation defects they
+found are repaired with regression tests. Two findings in the third round were
+already fixed by the Linux-safe import changes (the guarded `fcntl` import and
+the `os.wait4` shim), and the attachment-failure grace finding did not apply
+because the supervised route already passes a two-second failure grace. Hosted
+CI, the ExecPlan and original-issue assessments, the formal review loop, and
+the merge remain.

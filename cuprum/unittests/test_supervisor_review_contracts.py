@@ -3,8 +3,9 @@
 These cases pin behaviour that is easy to lose in a refactor: a reap batch is
 bounded so the cleanup deadline stays reachable, a forced request shortens the
 graceful window, a missing command status is not reported as supervision
-success, asyncio output transports are released on the fallback backend, and an
-attachment failure sends the supervisor a cleanup request before settling it.
+success, asyncio output transports are released on the fallback backend, an
+attachment failure sends the supervisor a cleanup request before settling it,
+and a descriptor relocation failure releases everything acquired so far.
 
 They complement the protocol and lifecycle suites; the real process-tree cases
 live in ``test_supervised_descendants_lifecycle.py``.
@@ -14,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses as dc
+import errno
 import os
 import signal
 import socket
@@ -39,6 +41,10 @@ from cuprum._supervisor_process import (
     terminate_supervised_process,
 )
 from cuprum._supervisor_protocol import _FrameDecoder
+from cuprum._supervisor_spawn import (
+    _start_supervisor,
+    _SupervisedSpawnConfig,
+)
 from cuprum._wait4_spawn import _request_cleanup
 
 _COMMAND_PID = 4_100_001
@@ -133,10 +139,18 @@ def test_a_forced_request_shortens_the_graceful_window() -> None:
         force[0] = True
         clock.sleep(seconds)
 
+    escalations: list[float] = []
+
+    def kill(pid: int, number: int) -> None:
+        """Record the clock reading at which an escalation was delivered."""
+        if number == signal.SIGKILL:
+            escalations.append(clock.now)
+        tree.kill(pid, number)
+
     hooks = _CleanupHooks(
         wait4=tree.wait4,
         scan=tree.scan,
-        kill=tree.kill,
+        kill=kill,
         clock=clock,
         sleep=sleep,
         force_requested=lambda: force[0],
@@ -149,6 +163,11 @@ def test_a_forced_request_shortens_the_graceful_window() -> None:
         (_WORKER_PID, signal.SIGTERM),
         (_WORKER_PID, signal.SIGKILL),
     ], f"the forced request must escalate at once; got {tree.kills!r}"
+    assert escalations, "a forced request must escalate before the grace expires"
+    assert escalations[0] < 1.0, (
+        "a forced request must escalate well inside the 10 s grace; "
+        f"got escalation times {escalations!r}"
+    )
 
 
 class _Transport:
@@ -252,6 +271,49 @@ def test_attachment_failure_sends_a_forced_terminate() -> None:
     assert messages == [{"type": "terminate", "force": True}], (
         f"the supervisor must receive a forced terminate; got {messages!r}"
     )
+
+
+def test_relocation_failure_releases_acquired_descriptors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A failure before the spawn closes the memfd, socket, and duplicate."""
+    raw = os.open(os.devnull, os.O_RDONLY)
+
+    def above_memfd(fd: int) -> int:
+        """Leave the memfd in place so the test owns its lifetime."""
+        return fd
+
+    def above_socket(_fd: int) -> int:
+        """Refuse the socket relocation."""
+        raise OSError(errno.EMFILE, "too many open files")
+
+    def create_memfd(*_args: object, **_kwargs: object) -> int:
+        """Return the descriptor the test owns."""
+        return raw
+
+    monkeypatch.setattr("cuprum._supervisor_spawn.above_standard", above_memfd)
+    monkeypatch.setattr("cuprum._supervisor_fds.above_standard", above_socket)
+    monkeypatch.setattr(
+        "cuprum._supervisor_spawn.os.memfd_create",
+        create_memfd,
+        raising=False,
+    )
+    config = _SupervisedSpawnConfig(
+        argv=("true",),
+        stdin=None,
+        stdout=None,
+        stderr=None,
+        pipes=frozenset(),
+        env=None,
+        cwd=None,
+        grace=0.1,
+    )
+
+    with pytest.raises(OSError, match="too many open files"):
+        asyncio.run(_start_supervisor(config))
+
+    with pytest.raises(OSError, match="Bad file descriptor"):
+        os.fstat(raw)
 
 
 def test_above_standard_leaves_high_descriptors_alone() -> None:

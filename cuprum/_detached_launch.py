@@ -215,11 +215,13 @@ class _DetachedLaunchEntryPoints:
         ----------
         context : ExecutionContext | None, default=None
             Execution settings supplying the environment overlay, working
-            directory, and executable-binding base. Capture, echo, timeout, and
-            ``process_group`` have no effect: a detached launch never captures,
-            never streams, and never supervises the child's lifetime.
-            Registered ``before()``, ``after()``, and ``observe()`` hooks do not
-            fire and no ``ExecEvent`` is emitted.
+            directory, and executable-binding base. Capture, echo, and timeout
+            have no effect: a detached launch never captures and never streams.
+            ``process_group`` has no effect either, except that
+            ``ProcessGroupPolicy.SUPERVISE_DESCENDANTS`` is rejected because a
+            detached launch cannot supervise the child's lifetime. Registered
+            ``before()``, ``after()``, and ``observe()`` hooks do not fire and
+            no ``ExecEvent`` is emitted.
 
         Returns
         -------
@@ -231,7 +233,8 @@ class _DetachedLaunchEntryPoints:
         PermissionError
             If the command is not allowed by the active scope.
         ValueError
-            If the platform cannot provide POSIX session isolation.
+            If the platform cannot provide POSIX session isolation, or
+            ``process_group`` is ``ProcessGroupPolicy.SUPERVISE_DESCENDANTS``.
         OSError
             If the executable cannot be found or started.
         CancelledError
@@ -280,7 +283,8 @@ class _DetachedLaunchEntryPoints:
         PermissionError
             If the command is not allowed by the active scope.
         ValueError
-            If the platform cannot provide POSIX session isolation.
+            If the platform cannot provide POSIX session isolation, or
+            ``process_group`` is ``ProcessGroupPolicy.SUPERVISE_DESCENDANTS``.
         OSError
             If the executable cannot be found or started.
         """  # ruff: ignore[docstring-extraneous-exception] - exceptions propagate from the shared launch core
