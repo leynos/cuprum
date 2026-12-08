@@ -35,6 +35,7 @@ if typ.TYPE_CHECKING:
     from cuprum._supervisor_channel import _AsyncFrameReader
 
 from cuprum import TimeoutExpired
+from cuprum._subprocess_deadline import _remaining_deadline
 from cuprum._subprocess_stream_run import (
     _collection_deadline,
     _settle_supervised_cleanup,
@@ -520,6 +521,49 @@ def test_supervised_drain_is_classified_as_synthetic() -> None:
         f"the synthetic bound must be fixed; got {remaining!r}"
     )
     assert bounded, "supervised drain expiry must preserve the result"
+
+
+def test_a_settled_cleanup_keeps_the_configured_collection_deadline() -> None:
+    """A completed cleanup leaves the command's own collection budget intact."""
+    process = types.SimpleNamespace(exit_at=103.0)
+    execution = types.SimpleNamespace(
+        timeout=10.0,
+        started_at=100.0,
+        observation=types.SimpleNamespace(monotonic_clock=lambda: 105.0),
+    )
+
+    remaining, bounded = _collection_deadline(
+        typ.cast("asyncio.subprocess.Process", process),
+        typ.cast("_SubprocessExecution", execution),
+    )
+
+    # The command ran for three seconds of its ten-second budget; the two
+    # seconds the supervisor spent cleaning up must not be charged to it.
+    assert remaining == pytest.approx(7.0), (
+        f"the configured deadline must survive a settled cleanup; got {remaining!r}"
+    )
+    assert not bounded, "a settled cleanup must not use the synthetic drain bound"
+
+
+def test_only_a_supervised_exit_wait_deducts_startup_time() -> None:
+    """INHERIT and OWN_GROUP keep their full exit wait after a slow spawn."""
+    observation = types.SimpleNamespace(monotonic_clock=lambda: 105.0)
+
+    def execution(*, supervised: bool) -> types.SimpleNamespace:
+        """Return an execution started five seconds ago."""
+        return types.SimpleNamespace(
+            timeout=10.0,
+            started_at=100.0,
+            supervises_descendants=supervised,
+            observation=observation,
+        )
+
+    assert _remaining_deadline(execution(supervised=False)) == pytest.approx(10.0), (
+        "a direct policy must keep the timeout it had at the comparison base"
+    )
+    assert _remaining_deadline(execution(supervised=True)) == pytest.approx(5.0), (
+        "a supervised run must share its budget with interruptible startup"
+    )
 
 
 def test_the_supervisor_spawn_phase_uses_the_run_budget(
