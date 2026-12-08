@@ -37,6 +37,20 @@ _MAX_REAP_BATCH = 64
 _STATE_AND_PPID = 2
 
 
+def _default_wait4(pid: int, options: int) -> tuple[int, int, object]:
+    """Reap a child with the POSIX ``wait4`` available on this host.
+
+    The indirection keeps module import safe where ``os.wait4`` is absent; the
+    supervisor itself only runs on Linux.
+
+    Returns
+    -------
+    tuple[int, int, object]
+        The reaped pid, its wait status, and its resource usage.
+    """
+    return os.wait4(pid, options)
+
+
 @dc.dataclass(slots=True)
 class _Ledger:
     """The command's own status and usage, recorded once by ``wait4``."""
@@ -49,7 +63,7 @@ class _Ledger:
 def _reap(
     ledger: _Ledger,
     *,
-    wait4: cabc.Callable[[int, int], tuple[int, int, object]] = os.wait4,
+    wait4: cabc.Callable[[int, int], tuple[int, int, object]] = _default_wait4,
 ) -> bool:
     """Reap every exited child without blocking; report whether any remain.
 
@@ -156,7 +170,7 @@ def _never_force() -> bool:
 class _CleanupHooks:
     """The kernel and clock operations cleanup uses, replaceable in tests."""
 
-    wait4: cabc.Callable[[int, int], tuple[int, int, object]] = os.wait4
+    wait4: cabc.Callable[[int, int], tuple[int, int, object]] = _default_wait4
     scan: cabc.Callable[[], tuple[int, ...]] = _scan_children
     kill: cabc.Callable[[int, int], None] = os.kill
     clock: cabc.Callable[[], float] = time.monotonic

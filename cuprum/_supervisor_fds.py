@@ -12,8 +12,12 @@ Only the standard library is imported.
 
 from __future__ import annotations
 
-import fcntl
 import os
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - fcntl is POSIX-only
+    fcntl = None
 
 _LAST_STANDARD_FD = 2
 
@@ -26,9 +30,18 @@ def above_standard(descriptor: int) -> int:
     int
         A descriptor number above 2. The original descriptor is closed when it
         had to be relocated.
+
+    Raises
+    ------
+    RuntimeError
+        If the host lacks ``fcntl``. The supervised policy is Linux-only, so
+        this is defensive rather than a supported platform path.
     """
     if descriptor > _LAST_STANDARD_FD:
         return descriptor
+    if fcntl is None:  # pragma: no cover - the policy is Linux-only
+        msg = "descriptor relocation requires fcntl"
+        raise RuntimeError(msg)
     relocated = fcntl.fcntl(
         descriptor,
         fcntl.F_DUPFD_CLOEXEC,
