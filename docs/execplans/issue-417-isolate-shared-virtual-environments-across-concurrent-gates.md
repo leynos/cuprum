@@ -189,7 +189,7 @@ excluded from all budgets.
   Make fixtures plus the additional benchmark consumers the inventory found. At
   the assessed head `fbc466fb5` the measured result was 5,412 net lines
   excluding documentation, the Makefile, and workflow YAML; at the final head
-  it is 5,714, because the post-review remediation added the Hypothesis
+  it is 5,966, because the post-review remediation added the Hypothesis
   property and state-machine contracts, the Windows job-object integration
   test, the Windows suspended-start supervision, and the lock-byte separation.
   That exceeds the revised 2,300 ceiling, and the overrun is recorded here as
@@ -206,7 +206,7 @@ excluded from all budgets.
   result was 24 including the four split bootstrap modules, the bootstrap
   contract, and their fixture support, and the ceiling was revised to 26. At
   the assessed head `fbc466fb5` the measured result was 42 files excluding this
-  plan; at the final head it is 44. That exceeds the revised ceiling and is
+  plan; at the final head it is 47. That exceeds the revised ceiling and is
   recorded as the escalation this tolerance requires. The extra files are the
   property, state-machine, supervision, and Windows job-object contracts
   introduced by the hosted review remediation and the shared-action and
