@@ -16,6 +16,8 @@ import dataclasses as dc
 import time
 import typing as typ
 
+from cuprum._capture_cleanup import _finalize_capture_handles
+from cuprum._process_lifecycle import _shielded_cleanup
 from cuprum._subprocess_deadline import _deadline_for_collection
 from cuprum._subprocess_timeout import _handle_stream_timeout
 from cuprum._subprocess_wait import _drain_context
@@ -23,6 +25,7 @@ from cuprum._subprocess_wait import _drain_context
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
+    from cuprum._capture_types import CaptureSink
     from cuprum._subprocess_execution import _SubprocessExecution
     from cuprum._subprocess_wait_types import (
         _DrainContext,
@@ -131,16 +134,10 @@ def _collection_deadline(
 ) -> tuple[float | None, bool]:
     """Return the collection deadline and whether it is a synthetic bound."""
     if getattr(process, "cleanup_incomplete", False):
-        # A survivor may hold a pipe; expiry preserves the recorded result
-        # unless the run's own deadline expires first, because that deadline
-        # owns the outcome once it has passed.
-        remaining = _deadline_for_collection(execution)
-        if remaining is None:
-            return _INCOMPLETE_CLEANUP_DRAIN_S, True
-        if remaining <= 0:
-            return 0.0, False
-        if remaining <= _INCOMPLETE_CLEANUP_DRAIN_S:
-            return remaining, False
+        # A survivor may hold a pipe, so the drain is bounded synthetically and
+        # its expiry preserves the recorded result. Whether line or stdin work
+        # overran is decided by the activity records, not by this bound: an
+        # on-time command must keep its result even when cleanup is unproven.
         return _INCOMPLETE_CLEANUP_DRAIN_S, True
     # The I/O deadline is the run's own, measured where it is used: the
     # consumers were running while the run held the budget, so cleanup time is
@@ -298,18 +295,27 @@ def _late_io_after_drain(
     return _io_finished_late(execution, writer)
 
 
-def _unproven_run_deadline_expired(
-    process: asyncio.subprocess.Process,
-    remaining: float | None,
-    *,
-    bounded: bool,
-) -> bool:
-    """Return whether unproven cleanup already spent the run's deadline."""
-    if bounded:
-        return False
-    if not getattr(process, "cleanup_incomplete", False):
-        return False
-    return _deadline_expired(remaining)
+async def _raise_if_io_finished_late(
+    execution: _SubprocessExecution,
+    writer: _WriterCompletion,
+    drains: _DrainPair,
+    captures: tuple[CaptureSink | None, CaptureSink | None],
+) -> None:
+    """Raise the run timeout for late I/O after finalizing capture handles.
+
+    A capture spill must be finalized before the timeout leaves this frame:
+    the normal finalization after a completed drain is unreachable once the
+    late-I/O check raises.
+    """
+    if not _late_io_after_drain(execution, writer):
+        return
+    await _shielded_cleanup(_finalize_capture_handles(drains, captures))
+    _handle_stream_timeout(
+        TimeoutError(),
+        stdout_text=drains[0].payload,
+        stderr_text=drains[1].payload,
+        timeout=execution.timeout,
+    )
 
 
 def _post_exit_drain_bound(
@@ -320,8 +326,6 @@ def _post_exit_drain_bound(
 ) -> tuple[float | None, bool]:
     """Return the drain bound and whether its expiry preserves the result."""
     remaining, bounded = _collection_deadline(process, execution)
-    if _unproven_run_deadline_expired(process, remaining, bounded=bounded):
-        return 0.0, False
     bound = _drain_bound_after_cleanup(
         execution,
         _PostExitDrain(
@@ -341,6 +345,7 @@ __all__ = [
     "_drain_bound_after_cleanup",
     "_late_io_after_drain",
     "_post_exit_drain_bound",
+    "_raise_if_io_finished_late",
     "_reconcile_collection_timeout",
     "_watch_writer_completion",
 ]
