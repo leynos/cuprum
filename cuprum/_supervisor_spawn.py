@@ -374,10 +374,8 @@ async def spawn_supervised_process(
         report a started command.
     """  # ruff: ignore[docstring-extraneous-exception] - OSError and RuntimeError propagate from the spawn and handshake.
     # Imported here to avoid a cycle with the process module.
-    from cuprum._supervisor_process import (
-        _release_failed_startup,
-        _SupervisedProcess,
-    )
+    from cuprum._supervisor_pipes import _release_failed_startup
+    from cuprum._supervisor_process import _SupervisedProcess
 
     delegate, parent_sock = await _start_supervisor(config)
     parent_sock.setblocking(_NON_BLOCKING)

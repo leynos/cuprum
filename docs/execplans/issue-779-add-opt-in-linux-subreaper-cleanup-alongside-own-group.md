@@ -297,6 +297,16 @@ differs; injected-double tests assert the double was actually called.
 - The spawn request's `grace` accepted booleans and non-finite values, and a
   huge JSON integer raised `OverflowError` past the protocol boundary. It now
   uses the strict seconds validator and still clamps a negative value to zero.
+- A child-list read failure during cleanup escaped before signalling, and the
+  failure handler's second cleanup attempt failed the same way, leaving the
+  command running. The scan helper now signals an unreaped command before the
+  error escapes, and the handler kills and reaps the command as a last resort.
+- `communicate()` left a piped stdin open when no input was given, could block
+  writing a large input before reading output, and let an early stdin close
+  replace the command's result. It now closes stdin in every case, feeds it
+  concurrently with the output reads, and reports an early close as a warning.
+  The pipe helpers moved to `cuprum/_supervisor_pipes.py` to keep the wrapper
+  inside the module-size ceiling.
 
 ## Decision log
 
@@ -381,6 +391,16 @@ differs; injected-double tests assert the double was actually called.
 - 2026-12-08: Treat `OverflowError` from `float()` as `_ProtocolError` in the
   seconds validator, and validate the spawn request's `grace` through the same
   finite-number rule while keeping its historical zero clamp for negatives.
+- 2026-12-08: When the child list cannot be read during cleanup, signal the
+  command if it is still unreaped before propagating the failure. The
+  supervision-failure handler then kills and reaps the command as a last
+  resort, so a scan failure cannot leave it running unsupervised.
+- 2026-12-08: Close piped stdin in `communicate()` in every case, feed it
+  concurrently with the output reads, and report an early close as
+  `cuprum.supervised_stdin_closed` instead of replacing the command's result.
+- 2026-12-08: Move the host-side pipe helpers to
+  `cuprum/_supervisor_pipes.py`; the added `communicate()` and release paths
+  would otherwise push the wrapper past the 400-line module cap.
 
 ## Outcomes & retrospective
 
@@ -389,7 +409,7 @@ Implementation and documentation are complete. The deterministic gates
 interrogate, both Pylint passes, DF12 Pylint, Ambrleaks, Skylos and nose
 duplication, and `typecheck`) pass for the published candidate, the targeted
 policy/spawn/supervisor/lifecycle/teardown/review-contract suites pass, and the
-CodeScene delta reports no issues. Six CodeRabbit review rounds were
+CodeScene delta reports no issues. Seven CodeRabbit review rounds were
 reconciled: the lifecycle, protocol, descriptor, and documentation defects they
 found are repaired with regression tests. Two findings in the third round were
 already fixed by the Linux-safe import changes (the guarded `fcntl` import and
@@ -405,5 +425,8 @@ race, guarded the Windows-incompatible test modules, and qualified the
 ordinary-exit guarantee. The sixth round retired a reaped child's signal
 history, reported an unreapable supervisor, validated the spawn request's grace
 strictly, converted `OverflowError` to a protocol error, and asserted the
-teardown's full escalation path in its test. Hosted CI, the ExecPlan and
-original-issue assessments, the formal review loop, and the merge remain.
+teardown's full escalation path in its test. The seventh round made a failed
+scan stop the command before escaping, reworked `communicate()` to close and
+feed stdin concurrently, and moved the pipe helpers into their own module.
+Hosted CI, the ExecPlan and original-issue assessments, the formal review loop,
+and the merge remain.
