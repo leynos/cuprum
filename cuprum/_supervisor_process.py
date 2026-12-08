@@ -17,6 +17,7 @@ import asyncio
 import contextlib
 import logging
 import signal as signal_module
+import time
 import typing as typ
 
 from cuprum._rusage import ChildResourceUsage
@@ -77,6 +78,7 @@ class _SupervisedProcess(asyncio.subprocess.Process):
         self._usage: ChildResourceUsage | None = None
         self._escalated = False
         self._cleanup_incomplete = False
+        self._exit_at: float | None = None
         self._final_error: BaseException | None = None
         self.pid = command_pid
         self.stdin = delegate.stdin
@@ -99,6 +101,11 @@ class _SupervisedProcess(asyncio.subprocess.Process):
             The command's usage, or ``None`` until the final record arrives.
         """
         return self._usage
+
+    @property
+    def exit_at(self) -> float | None:
+        """The monotonic reading when the command's exit record arrived."""
+        return self._exit_at
 
     @property
     def cleanup_escalated(self) -> bool:
@@ -194,6 +201,7 @@ class _SupervisedProcess(asyncio.subprocess.Process):
             If the supervisor did not record the command's exit status.
         """
         record = await self._next_record()
+        self._exit_at = time.monotonic()
         match record:
             case _Final():
                 self._publish_exit(record)

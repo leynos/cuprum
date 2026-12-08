@@ -32,6 +32,7 @@ from cuprum import (
     Program,
     ProgramCatalogue,
     RunOutputOptions,
+    StdioTarget,
     TimeoutExpired,
     sh,
 )
@@ -95,6 +96,46 @@ def _context(
         cancel_grace=0.2,
         env=env,
         timeout=timeout,
+    )
+
+
+def _is_running(pid: int) -> bool:
+    """Report whether *pid* still names a live process."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def _check_inherited(python: SafeCmdBuilder, env: dict[str, str]) -> None:
+    """Verify direct descriptor inheritance for stdout and stderr."""
+    read_fd, write_fd = os.pipe()
+    saved_out, saved_err = os.dup(1), os.dup(2)
+    os.dup2(write_fd, 1)
+    os.dup2(write_fd, 2)
+    os.close(write_fd)
+    try:
+        result = python("-c", _CHILD).run_sync(
+            context=_context(env=env),
+            output=RunOutputOptions(
+                capture=False,
+                stdout=StdioTarget.inherit(),
+                stderr=StdioTarget.inherit(),
+            ),
+        )
+    finally:
+        os.dup2(saved_out, 1)
+        os.dup2(saved_err, 2)
+        os.close(saved_out)
+        os.close(saved_err)
+    data = os.read(read_fd, 65536).decode("utf-8", "replace")
+    os.close(read_fd)
+
+    _require(condition=result.exit_code == 0, message=f"inherit run failed: {result!r}")
+    _require(
+        condition="coverage: 87.5%" in data and "coverage-note" in data,
+        message=f"inherited descriptors lost output: {data!r}",
     )
 
 
@@ -197,7 +238,12 @@ def _check_timeout(
     else:
         msg = "the sleeping supervised run did not time out"
         raise SystemExit(msg)
+    _require(condition=marker.exists(), message="the timeout worker never started")
     worker = int(marker.read_text(encoding="utf-8"))
+    _require(
+        condition=not _is_running(worker),
+        message="the timeout worker must be dead when the run returns",
+    )
     _wait_dead(worker)
 
 
@@ -207,16 +253,20 @@ def main() -> int:
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         report = root / "coverage.json"
-        marker = root / "worker.pid"
-        env = {
-            "COVERAGE_FILE": str(report),
-            "WORKER_MARKER": str(marker),
-            "WRITE_REPORT": "1",
-        }
-        _check_success(python, env, report)
-        _check_echoed(python, env)
-        _check_failure(python, env)
-        _check_timeout(python, env, marker)
+
+        def make_env(case: str) -> dict[str, str]:
+            """Return a case environment with its own worker marker."""
+            return {
+                "COVERAGE_FILE": str(report),
+                "WORKER_MARKER": str(root / f"{case}.pid"),
+                "WRITE_REPORT": "1",
+            }
+
+        _check_success(python, make_env("success"), report)
+        _check_echoed(python, make_env("echoed"))
+        _check_inherited(python, make_env("inherited"))
+        _check_failure(python, make_env("failure"))
+        _check_timeout(python, make_env("timeout"), root / "timeout.pid")
 
     print("supervised coverage contract verified")
     return 0

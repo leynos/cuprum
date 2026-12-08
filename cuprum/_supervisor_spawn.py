@@ -15,8 +15,10 @@ its ordinary errno, so a missing executable is still ``FileNotFoundError``.
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses as dc
 import json
+import logging
 import os
 import socket
 import sys
@@ -25,6 +27,7 @@ import typing as typ
 from pathlib import Path
 
 from cuprum._process_lifecycle import _shielded_cleanup
+from cuprum._subprocess_timeout import _raise_timeout_expired, _TimeoutContext
 from cuprum._supervisor_channel import _AsyncFrameReader
 from cuprum._supervisor_fds import above_standard
 from cuprum._supervisor_handshake import _read_started, _reclaim_supervisor
@@ -35,7 +38,6 @@ from cuprum._supervisor_protocol import (
 from cuprum._wait4_spawn import DirectProcessConfig, spawn_direct_process
 
 if typ.TYPE_CHECKING:
-    import asyncio
     import collections.abc as cabc
 
     from cuprum._constants import PipeStream
@@ -46,6 +48,7 @@ if typ.TYPE_CHECKING:
 # Give a supervisor that already created the command time to read the forced
 # request and clean the subtree before an attachment failure settles it.
 _FAILURE_GRACE_S = 2.0
+_LOGGER = logging.getLogger(__name__)
 _NON_BLOCKING = False
 
 
@@ -123,43 +126,71 @@ def _supervisor_argv(descriptor_fd: int, control_fd: int) -> tuple[str, ...]:
     )
 
 
-async def _start_supervisor(
-    config: _SupervisedSpawnConfig,
-) -> tuple[asyncio.subprocess.Process, socket.socket]:
-    """Create the supervisor process and its control channel.
+def _request_descriptor() -> int:
+    """Create the request memfd, logging a host refusal."""
+    try:
+        return above_standard(
+            os.memfd_create(
+                "cuprum-supervise",
+                flags=os.MFD_CLOEXEC,
+            )
+        )
+    except OSError as error:
+        _LOGGER.warning(
+            "cuprum.supervisor_unavailable stage=memfd errno=%r",
+            error.errno,
+        )
+        raise
+
+
+def _control_socket(descriptor_fd: int) -> tuple[socket.socket, socket.socket]:
+    """Create the control socket pair, closing the memfd if it fails."""
+    try:
+        return socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+    except OSError as error:
+        _LOGGER.warning(
+            "cuprum.supervisor_unavailable stage=socketpair errno=%r",
+            error.errno,
+        )
+        os.close(descriptor_fd)
+        raise
+    except BaseException:
+        os.close(descriptor_fd)
+        raise
+
+
+def _open_channel() -> tuple[int, socket.socket, int]:
+    """Open the request memfd and control socket.
 
     Returns
     -------
-    tuple[asyncio.subprocess.Process, socket.socket]
-        The supervisor process and the host's end of the control socket.
+    tuple[int, socket.socket, int]
+        The request descriptor, the host control socket, and the child's
+        detached descriptor.
 
     Raises
     ------
     OSError
-        If the supervisor could not be created.
-    RuntimeError
-        If the supervisor could not establish child subreaping.
-    """  # ruff: ignore[docstring-extraneous-exception] - OSError and RuntimeError propagate from the spawn and reclaim.
-    descriptor_fd = above_standard(
-        os.memfd_create(
-            "cuprum-supervise",
-            flags=os.MFD_CLOEXEC,
-        )
-    )
-    try:
-        parent_sock, child_sock = socket.socketpair(
-            socket.AF_UNIX,
-            socket.SOCK_STREAM,
-        )
-    except BaseException:
-        os.close(descriptor_fd)
-        raise
+        If the host cannot create either descriptor.
+    """  # ruff: ignore[docstring-extraneous-exception] - OSError propagates from memfd and socketpair.
+    descriptor_fd = _request_descriptor()
+    parent_sock, child_sock = _control_socket(descriptor_fd)
     try:
         child_fd = above_standard(child_sock.detach())
     except BaseException:
         parent_sock.close()
         os.close(descriptor_fd)
         raise
+    return descriptor_fd, parent_sock, child_fd
+
+
+async def _spawn_attached_supervisor(
+    config: _SupervisedSpawnConfig,
+    descriptor_fd: int,
+    child_fd: int,
+    parent_sock: socket.socket,
+) -> asyncio.subprocess.Process:
+    """Write the request and spawn a supervisor attached to the channel."""
     delegate: asyncio.subprocess.Process | None = None
     try:
         _write_all(descriptor_fd, _spawn_request_payload(config))
@@ -183,10 +214,70 @@ async def _start_supervisor(
             await _reclaim_supervisor(delegate, parent_sock)
         parent_sock.close()
         raise
+    return delegate
+
+
+async def _start_supervisor(
+    config: _SupervisedSpawnConfig,
+) -> tuple[asyncio.subprocess.Process, socket.socket]:
+    """Create the supervisor process and its control channel.
+
+    Returns
+    -------
+    tuple[asyncio.subprocess.Process, socket.socket]
+        The supervisor process and the host's end of the control socket.
+    """
+    descriptor_fd, parent_sock, child_fd = _open_channel()
+    try:
+        delegate = await _spawn_attached_supervisor(
+            config,
+            descriptor_fd,
+            child_fd,
+            parent_sock,
+        )
     finally:
         os.close(child_fd)
         os.close(descriptor_fd)
     return delegate, parent_sock
+
+
+async def _start_with_deadline(
+    config: _SupervisedSpawnConfig,
+) -> tuple[asyncio.subprocess.Process, socket.socket]:
+    """Start a supervisor within the remaining run budget.
+
+    Returns
+    -------
+    tuple[asyncio.subprocess.Process, socket.socket]
+        The supervisor process and the host's control socket.
+
+    Raises
+    ------
+    TimeoutExpired
+        If the remaining budget expires during interruptible startup.
+    """  # ruff: ignore[docstring-extraneous-exception] - TimeoutExpired is raised by _raise_timeout_expired.
+    startup_timeout = None
+    if config.deadline is not None:
+        startup_timeout = max(0.0, config.deadline - config.clock())
+    try:
+        return await asyncio.wait_for(
+            _start_supervisor(config),
+            startup_timeout,
+        )
+    except TimeoutError as error:
+        _raise_timeout_expired(
+            _TimeoutContext(
+                cmd_argv=config.argv,
+                timeout=(
+                    config.configured_timeout
+                    if config.configured_timeout is not None
+                    else max(0.0, startup_timeout or 0.0)
+                ),
+                stdout=None,
+                stderr=None,
+            ),
+            error,
+        )
 
 
 async def spawn_supervised_process(
@@ -212,11 +303,10 @@ async def spawn_supervised_process(
         If the supervisor could not establish child subreaping or did not
         report a started command.
     """  # ruff: ignore[docstring-extraneous-exception] - OSError and RuntimeError propagate from the spawn and handshake.
-    # Imported here to avoid a cycle with the process module.
     from cuprum._supervisor_pipes import _release_failed_startup
     from cuprum._supervisor_process import _SupervisedProcess
 
-    delegate, parent_sock = await _start_supervisor(config)
+    delegate, parent_sock = await _start_with_deadline(config)
     parent_sock.setblocking(_NON_BLOCKING)
     reader = _AsyncFrameReader(parent_sock)
     completed = False

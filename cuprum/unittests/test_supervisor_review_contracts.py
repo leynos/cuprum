@@ -14,6 +14,7 @@ live in ``test_supervised_descendants_lifecycle.py``.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import dataclasses as dc
 import errno
 import logging
@@ -33,7 +34,10 @@ if typ.TYPE_CHECKING:
     from cuprum._supervisor_channel import _AsyncFrameReader
 
 from cuprum import TimeoutExpired
-from cuprum._subprocess_stream_run import _collection_deadline
+from cuprum._subprocess_stream_run import (
+    _collection_deadline,
+    _settle_supervised_cleanup,
+)
 from cuprum._supervisor_cleanup import (
     _MAX_REAP_BATCH,
     _cleanup,
@@ -460,18 +464,54 @@ class _SplitReader:
         }
 
 
+def test_supervised_settlement_survives_cancellation() -> None:
+    """A cancellation waits for settlement instead of interrupting it."""
+    started = asyncio.Event()
+    release = asyncio.Event()
+    completed: list[bool] = []
+
+    class _Process:
+        """A process double whose settlement waits for the test."""
+
+        async def settle_cleanup(self) -> None:
+            """Hold settlement until the test releases it."""
+            started.set()
+            await release.wait()
+            completed.append(True)
+
+    async def run_case() -> None:
+        """Cancel the waiter while its settlement is in flight."""
+        task = asyncio.create_task(
+            _settle_supervised_cleanup(
+                typ.cast("asyncio.subprocess.Process", _Process())
+            )
+        )
+        await started.wait()
+        task.cancel()
+        await asyncio.sleep(0)
+        release.set()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+
+    asyncio.run(run_case())
+
+    assert completed, "cancellation must not skip the settlement it interrupted"
+
+
 def test_supervised_drain_is_classified_as_synthetic() -> None:
     """A supervised wrapper's fixed drain must not become a run timeout."""
 
     class _Wrapper:
-        """A process double that only marks itself as supervised."""
+        """A process double with an incomplete supervised cleanup."""
+
+        cleanup_incomplete = True
 
         def settle_cleanup(self) -> None:
             """Mark the process as a supervised wrapper."""
 
     remaining, bounded = _collection_deadline(
         typ.cast("asyncio.subprocess.Process", _Wrapper()),
-        typ.cast("_SubprocessExecution", object()),
+        typ.cast("_SubprocessExecution", types.SimpleNamespace(timeout=None)),
     )
 
     assert remaining == pytest.approx(1.0), (

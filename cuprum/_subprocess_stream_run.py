@@ -185,12 +185,25 @@ def _collection_deadline(
     execution: _SubprocessExecution,
 ) -> tuple[float | None, bool]:
     """Return the collection deadline and whether it is a synthetic bound."""
-    if callable(getattr(process, "settle_cleanup", None)):
-        # Supervised cleanup has already settled. A survivor may still hold a
-        # pipe, so bound the drain synthetically; expiry must preserve the
-        # command's recorded result rather than become a run timeout.
+    if getattr(process, "cleanup_incomplete", False):
+        # A survivor may hold a pipe; expiry preserves the recorded result.
         return _INCOMPLETE_CLEANUP_DRAIN_S, True
-    return _deadline_for_collection(execution), False
+    remaining = _deadline_for_collection(execution)
+    exit_at = getattr(process, "exit_at", None)
+    if remaining is not None and exit_at is not None:
+        # The collection boundary starts at command exit, not at run start:
+        # supervisor cleanup is not part of the command's execution budget.
+        remaining = execution.timeout - (exit_at - execution.started_at)
+    return remaining, False
+
+
+async def _settle_supervised_cleanup(
+    process: asyncio.subprocess.Process,
+) -> None:
+    """Await a supervised wrapper's cleanup, shielded from cancellation."""
+    settle = getattr(process, "settle_cleanup", None)
+    if callable(settle):
+        await _shielded_cleanup(settle())
 
 
 async def _collect_stream_output(
@@ -212,14 +225,13 @@ async def _collect_stream_output(
         When a consumer fails with its own ``TimeoutError``; re-raised
         unchanged after a discard reconciliation.
     """
-    settle_cleanup = getattr(process, "settle_cleanup", None)
-    if callable(settle_cleanup):
-        # Cleanup is part of the run, not of the command's execution deadline.
-        # Settling it first releases the pipes a survivor may still hold.
-        await _shielded_cleanup(settle_cleanup())
-    remaining, bounded_drain = _collection_deadline(process, execution)
-    deadline = asyncio.timeout(remaining)
+    deadline: asyncio.Timeout | None = None
     try:
+        # Settlement and reconciliation share one cancellation-safe scope: a
+        # cancellation during settlement must still reconcile every task.
+        await _settle_supervised_cleanup(process)
+        remaining, bounded_drain = _collection_deadline(process, execution)
+        deadline = asyncio.timeout(remaining)
         async with deadline:
             await _stop_idle_monitor(execution.idle)
             await _await_stdin_writer(tasks)
@@ -244,7 +256,7 @@ async def _collect_stream_output(
                 context=_drain_context(execution, tasks, pid, preserve=True),
             )
     except TimeoutError as exc:
-        if not deadline.expired():
+        if deadline is None or not deadline.expired():
             # Not this scope's expiry, so an ordinary failure wearing a
             # ``TimeoutError``. Reconcile without capturing, then re-raise it
             # unchanged for the same reason every other failure route does.
