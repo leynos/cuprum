@@ -22,6 +22,7 @@ the read loop and, through it, the child's pipe.
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses as dc
 import typing as typ
 
@@ -52,6 +53,7 @@ class _LineActivity:
 
     in_flight: int = 0
     last_completed: float | None = None
+    cancelled: bool = False
 
     def begin(self) -> None:
         """Record that one line callback is running."""
@@ -61,6 +63,11 @@ class _LineActivity:
         """Record that the callback finished, and when."""
         self.in_flight -= 1
         self.last_completed = clock()
+
+    def cancel(self) -> None:
+        """Record that a callback was cancelled rather than completing."""
+        self.in_flight -= 1
+        self.cancelled = True
 
 
 @dc.dataclass(frozen=True, slots=True)
@@ -264,8 +271,13 @@ async def _record_line_outcome(
     """Await one asynchronous hook outcome, recording when it finished."""
     try:
         await outcome
-    finally:
+    except asyncio.CancelledError:
+        activity.cancel()
+        raise
+    except BaseException:
         activity.end(clock)
+        raise
+    activity.end(clock)
 
 
 async def _emit_line_when_capacity(

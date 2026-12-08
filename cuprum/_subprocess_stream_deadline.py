@@ -41,7 +41,7 @@ _INCOMPLETE_CLEANUP_DRAIN_S = 1.0
 # descendants held. Readers woken by that release have already spent the I/O
 # budget, but they need a brief settle window to finish; a consumer that is
 # genuinely slow cannot finish inside it.
-_EXPIRED_DEADLINE_SETTLE_S = 0.5
+_EXPIRED_DEADLINE_SETTLE_S = 1.0
 
 
 @dc.dataclass(slots=True)
@@ -49,6 +49,7 @@ class _WriterCompletion:
     """When the stdin writer finished, if it finished after the watch began."""
 
     finished_at: float | None = None
+    cancelled: bool = False
 
 
 @dc.dataclass(frozen=True, slots=True)
@@ -131,14 +132,23 @@ async def _reconcile_collection_timeout(
 def _collection_deadline(
     process: asyncio.subprocess.Process,
     execution: _SubprocessExecution,
+    tasks: _RunTaskOwnership,
 ) -> tuple[float | None, bool]:
     """Return the collection deadline and whether it is a synthetic bound."""
     if getattr(process, "cleanup_incomplete", False):
-        # A survivor may hold a pipe, so the drain is bounded synthetically and
-        # its expiry preserves the recorded result. Whether line or stdin work
-        # overran is decided by the activity records, not by this bound: an
-        # on-time command must keep its result even when cleanup is unproven.
-        return _INCOMPLETE_CLEANUP_DRAIN_S, True
+        if execution.timeout is None:
+            return _INCOMPLETE_CLEANUP_DRAIN_S, True
+        if execution.on_line is None and tasks.stdin_task is None:
+            # Only capture or echo: the synthetic bound protects the drain
+            # from a survivor-held pipe, and no callback can be cancelled.
+            return _INCOMPLETE_CLEANUP_DRAIN_S, True
+        # Active callback or producer work may need the run's own budget; the
+        # synthetic bound would cancel it early. Cancellation is recorded as
+        # incomplete work, so a late or cancelled callback still raises.
+        remaining = _deadline_for_collection(execution)
+        if remaining is None:
+            return _INCOMPLETE_CLEANUP_DRAIN_S, True
+        return max(0.0, remaining), True
     # The I/O deadline is the run's own, measured where it is used: the
     # consumers were running while the run held the budget, so cleanup time is
     # not granted back to them. Cleanup-only waiting stays outside this bound
@@ -178,9 +188,13 @@ def _watch_writer_completion(
         "monotonic_clock",
         time.monotonic,
     )
-    writer.add_done_callback(
-        lambda _task: setattr(completion, "finished_at", clock()),
-    )
+
+    def record(task: asyncio.Future[typ.Any]) -> None:
+        """Record the writer's completion or cancellation."""
+        completion.cancelled = task.cancelled()
+        completion.finished_at = clock()
+
+    writer.add_done_callback(record)
     return completion
 
 
@@ -206,7 +220,7 @@ def _line_work_finished_late(execution: _SubprocessExecution) -> bool:
     if execution.timeout is None or execution.on_line is None:
         return False
     activity = execution.line_activity
-    if activity.in_flight:
+    if activity.cancelled or activity.in_flight:
         return True
     last = activity.last_completed
     if last is None:
@@ -227,6 +241,8 @@ def _writer_finished_late(
     """
     if execution.timeout is None:
         return False
+    if writer.cancelled:
+        return True
     if writer.finished_at is None:
         return True
     return writer.finished_at > execution.started_at + execution.timeout
@@ -325,7 +341,7 @@ def _post_exit_drain_bound(
     writer: _WriterCompletion,
 ) -> tuple[float | None, bool]:
     """Return the drain bound and whether its expiry preserves the result."""
-    remaining, bounded = _collection_deadline(process, execution)
+    remaining, bounded = _collection_deadline(process, execution, tasks)
     bound = _drain_bound_after_cleanup(
         execution,
         _PostExitDrain(
