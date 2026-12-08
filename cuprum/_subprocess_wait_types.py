@@ -36,7 +36,6 @@ if typ.TYPE_CHECKING:
     from cuprum._pipeline_types import _StageObservation
     from cuprum._stream_drain_state import _RelayDiagnostics
     from cuprum._subprocess_rendezvous import _StdinWriterLog
-    from cuprum._subprocess_spawn import _SubprocessExecution
     from cuprum.capture_policy import CapturePolicy
 
 # One stream's captured payload: text in the ordinary mode, the child's bytes
@@ -130,45 +129,13 @@ class _RunTaskOwnership:
     stdin_log: _StdinWriterLog | None = None
 
 
-@dc.dataclass(frozen=True, slots=True)
-class _CollectionContext:
-    """The run state one streamed post-exit collection reconciles."""
-
-    process: asyncio.subprocess.Process
-    execution: _SubprocessExecution
-    tasks: _RunTaskOwnership
-    pid: int | None
-
-
-@dc.dataclass(frozen=True, slots=True)
-class _CollectionExpiry:
-    """The expiry facts the collection timeout handler decides from."""
-
-    deadline: asyncio.Timeout | None
-    bounded_drain: bool
-
-
-type _Reconcile = cabc.Callable[
-    [
-        asyncio.subprocess.Process,
-        _SubprocessExecution,
-        _RunTaskOwnership,
-        _DrainContext,
-    ],
-    cabc.Awaitable[_DrainPair],
-]
-
-
 __all__ = [
-    "_CollectionContext",
-    "_CollectionExpiry",
     "_Consumer",
     "_ConsumerPair",
     "_DrainContext",
     "_DrainPair",
     "_DrainParts",
     "_EofGraceWaiter",
-    "_Reconcile",
     "_RunTaskOwnership",
     "_StreamConsumerTask",
     "_StreamPayload",

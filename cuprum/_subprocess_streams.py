@@ -104,6 +104,7 @@ def _create_stream_callback(
             pid=pid,
             on_line=execution.on_line,
             started_at=execution.started_at,
+            activity=execution.line_activity,
         ),
     )
 

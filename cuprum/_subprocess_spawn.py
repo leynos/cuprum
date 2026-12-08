@@ -40,6 +40,7 @@ from cuprum import _wait4_spawn
 # the bundle's own default values, so the names must resolve when the class body
 # executes.
 from cuprum._constants import DEFAULT_MAX_LINE_CHARS
+from cuprum._line_callbacks import _LineActivity
 from cuprum._pipeline_types import _EventDetails
 from cuprum._stdio_ownership import (
     # Re-exported under this module's name as well as imported for use here.
@@ -142,6 +143,9 @@ class _SubprocessExecution:
     delivery_worker: _DeliveryWorker | None = None
     delivery_grace_s: float | None = None
     relay_diagnostics: tuple[_RelayDiagnostics, _RelayDiagnostics] | None = None
+    # Shared per-line activity record, so the post-exit collection can tell a
+    # reader waiting for end-of-file from a callback still running.
+    line_activity: _LineActivity = dc.field(default_factory=_LineActivity)
 
     @property
     def owns_process_group(self) -> bool:

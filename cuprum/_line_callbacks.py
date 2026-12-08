@@ -40,6 +40,29 @@ if typ.TYPE_CHECKING:
     from cuprum._pipeline_types import _StageObservation
 
 
+@dc.dataclass(slots=True)
+class _LineActivity:
+    """Mutable record of when caller-visible line work last ran.
+
+    The post-exit drain can see only that a consumer task is still pending; it
+    cannot tell a reader waiting for end-of-file from a callback still running.
+    One run shares this recorder between its streams so the collection can ask
+    whether line work is in flight and when the last line finished.
+    """
+
+    in_flight: int = 0
+    last_completed: float | None = None
+
+    def begin(self) -> None:
+        """Record that one line callback is running."""
+        self.in_flight += 1
+
+    def end(self, clock: cabc.Callable[[], float]) -> None:
+        """Record that the callback finished, and when."""
+        self.in_flight -= 1
+        self.last_completed = clock()
+
+
 @dc.dataclass(frozen=True, slots=True)
 class _LineEmissionContext:
     """Per-stream fan-out context shared by both consumption paths.
@@ -69,6 +92,7 @@ class _LineEmissionContext:
     on_line: _LineHookFn | None
     started_at: float
     monotonic_clock: cabc.Callable[[], float] = perf_counter
+    activity: _LineActivity | None = None
 
 
 @dc.dataclass(frozen=True, slots=True)
@@ -92,6 +116,7 @@ class _StageStreamCallbacks:
     pid: int | None
     on_line: _LineHookFn | None
     started_at: float
+    activity: _LineActivity | None = None
 
 
 def _stamp_line(line: str, *, context: _LineEmissionContext) -> LineEvent:
@@ -212,9 +237,35 @@ def _invoke_on_line(
     """Stamp ``line`` — or reuse a deferred stamp — for the caller's hook."""
     if context.on_line is None:
         return None
-    return context.on_line(
-        _stamp_line(line, context=context) if event is None else event
-    )
+    activity = context.activity
+    if activity is None:
+        return context.on_line(
+            _stamp_line(line, context=context) if event is None else event
+        )
+    activity.begin()
+    try:
+        outcome = context.on_line(
+            _stamp_line(line, context=context) if event is None else event
+        )
+    except BaseException:
+        activity.end(context.monotonic_clock)
+        raise
+    if outcome is None:
+        activity.end(context.monotonic_clock)
+        return None
+    return _record_line_outcome(outcome, activity, context.monotonic_clock)
+
+
+async def _record_line_outcome(
+    outcome: cabc.Awaitable[object],
+    activity: _LineActivity,
+    clock: cabc.Callable[[], float],
+) -> None:
+    """Await one asynchronous hook outcome, recording when it finished."""
+    try:
+        await outcome
+    finally:
+        activity.end(clock)
 
 
 async def _emit_line_when_capacity(
@@ -269,5 +320,6 @@ def _compose_observation_line_callback(
             on_line=context.on_line,
             started_at=context.started_at,
             monotonic_clock=observation.monotonic_clock,
+            activity=context.activity,
         ),
     )

@@ -294,6 +294,33 @@ def test_line_work_finished_before_the_deadline_survives_slow_cleanup(
     )
 
 
+def test_in_time_line_work_survives_a_worker_holding_the_pipes(
+    tmp_path: Path,
+) -> None:
+    """Line work that finished in time is not failed by a pipe held open."""
+    pid_file = tmp_path / "in-time-lines.pid"
+
+    async def hook(_event: LineEvent) -> None:
+        """Finish both line deliveries well inside the run deadline."""
+        await asyncio.sleep(0.5)
+
+    async def run_case() -> CommandResult:
+        """Run with in-time line work while a worker keeps stdout open."""
+        return await tree_command(pid_file, "exit").run(
+            context=supervised_context(cancel_grace=5.5, timeout=5.0),
+            output=RunOutputOptions(
+                capture=True,
+                on_line=typ.cast("LineHook", hook),
+            ),
+        )
+
+    result = asyncio.run(run_case())
+
+    assert result.exit_code == 0, (
+        f"in-time line work must survive a held pipe; got {result!r}"
+    )
+
+
 def test_line_work_finished_after_the_deadline_is_a_timeout(
     tmp_path: Path,
 ) -> None:
