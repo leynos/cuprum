@@ -107,8 +107,10 @@ rather than with the supervisor.
 
 The host reaps the supervisor through the existing `_Wait4Process` and reports
 the command's pid, exit status, and `wait4` resource usage from the supervisor's
-`final` record. Every event, log record, and result field that carries a pid
-therefore names the command.
+`final` record. Every command-attributed event, log record, and result field
+that carries a pid therefore names the command. The startup-reclamation
+diagnostic (`cuprum.supervised_reclaim_failed`) names the supervisor instead,
+because it fires during the handshake, before the command pid is known.
 
 ### Cleanup
 

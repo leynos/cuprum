@@ -225,6 +225,7 @@ def test_the_final_record_renders_back_to_the_same_message() -> None:
         reap_failures=(12,),
         budget_expired=False,
         elapsed_s=0.75,
+        escalated=True,
     )
 
     message = final_message(record)
@@ -302,6 +303,8 @@ def test_non_numeric_usage_is_a_protocol_error(usage: dict[str, object]) -> None
     [
         ("budget_expired", "false"),
         ("budget_expired", 0),
+        ("escalated", "false"),
+        ("escalated", 0),
         ("elapsed_s", "x"),
         ("elapsed_s", [1.0]),
         ("elapsed_s", float("inf")),

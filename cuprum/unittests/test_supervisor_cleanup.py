@@ -172,6 +172,30 @@ def test_cleanup_signals_only_live_direct_children() -> None:
     assert ledger.usage is not None, "the command's usage must be recorded"
     assert outcome.survivors == (), "a settled tree must report no survivors"
     assert not outcome.budget_expired, "a settled tree must not report expiry"
+    assert outcome.escalated, (
+        "a child that ignored SIGTERM and was SIGKILLed must be reported as escalated"
+    )
+
+
+def test_cleanup_reports_no_escalation_when_children_exit_on_sigterm() -> None:
+    """A tree that settles on SIGTERM must not report an escalation."""
+    tree = _FakeTree(
+        live={_WORKER_PID},
+        statuses={_COMMAND_PID: _COMMAND_STATUS},
+        graceful={},
+    )
+    ledger = _Ledger(command_pid=_COMMAND_PID)
+
+    outcome = _cleanup(
+        ledger,
+        grace=0.5,
+        force=False,
+        hooks=_hooks(tree, _Clock()),
+    )
+
+    assert not outcome.escalated, (
+        f"a graceful exit must not be reported as escalation; got {tree.kills!r}"
+    )
 
 
 def test_cleanup_reports_survivors_when_the_forced_window_expires() -> None:

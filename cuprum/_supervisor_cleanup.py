@@ -199,6 +199,7 @@ class _Cleanup:
     signals_failed: tuple[int, ...]
     reap_failures: tuple[int, ...]
     budget_expired: bool
+    escalated: bool
     elapsed_s: float
 
 
@@ -210,6 +211,7 @@ class _CleanupState:
     reap_failures: list[int] = dc.field(default_factory=list)
     survivors: tuple[int, ...] = ()
     budget_expired: bool = False
+    escalated: bool = False
     # A child that handles SIGTERM slowly would otherwise receive it on every
     # poll of the grace window. Each (pid, signal) pair is delivered once; a
     # child adopted in a later round still receives its first SIGTERM because
@@ -262,6 +264,16 @@ def _live_children(
         if ledger.status is None:
             _signal((ledger.command_pid,), signal.SIGKILL, kill=hooks.kill)
         raise
+
+
+def _record_escalation(
+    state: _CleanupState,
+    number: int,
+    pending: cabc.Sequence[int],
+) -> None:
+    """Mark the cleanup escalated when SIGKILL is about to be delivered."""
+    if number == signal.SIGKILL and pending:
+        state.escalated = True
 
 
 def _cleanup(
@@ -317,6 +329,7 @@ def _cleanup(
         state.signalled = {pair for pair in state.signalled if pair[0] in live}
         number = signal.SIGKILL if now >= graceful_until else signal.SIGTERM
         pending = [pid for pid in children if (pid, number) not in state.signalled]
+        _record_escalation(state, number, pending)
         state.signals_failed.extend(_signal(pending, number, kill=hooks.kill))
         state.signalled.update((pid, number) for pid in pending)
         hooks.sleep(min(_POLL_INTERVAL_S, max(0.0, forced_until - now)))
@@ -325,6 +338,7 @@ def _cleanup(
         signals_failed=tuple(dict.fromkeys(state.signals_failed)),
         reap_failures=tuple(state.reap_failures),
         budget_expired=state.budget_expired,
+        escalated=state.escalated,
         elapsed_s=max(0.0, hooks.clock() - started),
     )
 
@@ -346,6 +360,7 @@ def _final(ledger: _Ledger, cleanup: _Cleanup) -> _Final:
         signals_failed=cleanup.signals_failed,
         reap_failures=cleanup.reap_failures,
         budget_expired=cleanup.budget_expired,
+        escalated=cleanup.escalated,
         elapsed_s=cleanup.elapsed_s,
     )
 
