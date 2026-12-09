@@ -63,7 +63,7 @@ def _assert_contender_names_the_recorded_holder(
         f"{contender.returncode}: {contender.stderr}"
     )
     lock_path = root / ".cache" / "cuprum-environment.lock"
-    recorded = guard_backend.holder_pid(lock_path)
+    recorded = guard_backend.holder_pid(guard_backend.read_holder(lock_path))
     assert recorded is not None, "the holder must have recorded its pid"
     assert f"held by pid {recorded}" in contender.stderr, (
         "the Windows contender must read the holder record beside the locked "

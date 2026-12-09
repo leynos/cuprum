@@ -6579,16 +6579,20 @@ The ownership model is:
   guarded command starts. `--try` attempts once and exits 75 when the lock is
   held.
 
-The implementation is five standard-library modules: the launcher
+The implementation is a set of standard-library modules: the launcher
 `scripts/environment_lock.py`, the redirection policy in
-`scripts/environment_lock_policy.py`, the lock backend in
-`scripts/environment_lock_backend.py`, the Windows job helper in
+`scripts/environment_lock_policy.py`, the shared request value objects in
+`scripts/environment_lock_request.py`, the lock backend in
+`scripts/environment_lock_backend.py`, the injectable execution seams in
+`scripts/environment_lock_execution.py`, the Windows job binding in
 `scripts/environment_lock_windows.py`, and the Windows supervision path in
 `scripts/environment_lock_supervise.py`. The launcher resolves the siblings
-through the `scripts` namespace and re-exports the names the contracts use. All
-five run under a host interpreter (`python3` on POSIX, `python` on Windows) and
-must not import `cuprum`, `tests`, or a third-party package, because they load
-before the protected environment is available.
+through the `scripts` namespace and re-exports the names its contracts use, as
+does the policy module for its request objects; this narrow bootstrap facade
+keeps each contract's import stable while the definitions live in one owning
+module. All of them run under a host interpreter (`python3` on POSIX, `python`
+on Windows) and must not import `cuprum`, `tests`, or a third-party package,
+because they load before the protected environment is available.
 
 #### Local invocation rules
 

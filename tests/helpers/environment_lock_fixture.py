@@ -276,6 +276,7 @@ def make_worktree(directory: pth.Path) -> pth.Path:
     for relative in (
         "environment_lock.py",
         "environment_lock_backend.py",
+        "environment_lock_execution.py",
         "environment_lock_policy.py",
         "environment_lock_request.py",
         "environment_lock_supervise.py",

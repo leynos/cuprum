@@ -23,19 +23,24 @@ def test_the_lock_file_records_the_holder(tmp_path: pth.Path) -> None:
     fd = backend.open_lock_file(lock)
     try:
         backend.write_holder(fd, ["uv", "run", "pytest"])
-        assert backend.holder_description(lock) == (
-            f"held by pid {os.getpid()} (uv)"
-        ), "the holder record must carry the pid and program name only"
+        status = backend.read_holder(lock)
+        assert status.state is backend.HolderState.RECORDED, (
+            "the lock must report a recorded holder"
+        )
+        assert backend.describe_holder(status) == (f"held by pid {os.getpid()} (uv)"), (
+            "the holder record must carry the pid and program name only"
+        )
     finally:
         os.close(fd)
 
 
 def test_a_missing_holder_record_is_explicitly_absent(tmp_path: pth.Path) -> None:
     """A lock without a holder record reports ``None``, not a fake holder."""
-    assert backend.holder_description(tmp_path / "missing.lock") is None, (
-        "a missing lock file must not be reported as a holder"
+    status = backend.read_holder(tmp_path / "missing.lock")
+    assert status.state is backend.HolderState.ABSENT, (
+        "a missing lock file must report an explicit absence"
     )
-    assert backend.holder_pid(tmp_path / "missing.lock") is None, (
+    assert backend.holder_pid(status) is None, (
         "a missing lock file must not report a holder pid"
     )
 
@@ -45,10 +50,11 @@ def test_an_unreadable_holder_record_is_explicitly_absent(tmp_path: pth.Path) ->
     blocker = tmp_path / "not-a-directory"
     blocker.write_text("occupied", encoding="utf-8")
     unreadable = blocker / "environment.lock"
-    assert backend.holder_description(unreadable) is None, (
-        "an unreadable lock path must not be reported as a holder"
+    status = backend.read_holder(unreadable)
+    assert status.state is backend.HolderState.UNREADABLE, (
+        "an unreadable lock path must report an explicit read failure"
     )
-    assert backend.holder_pid(unreadable) is None, (
+    assert backend.holder_pid(status) is None, (
         "an unreadable lock path must not report a holder pid"
     )
 

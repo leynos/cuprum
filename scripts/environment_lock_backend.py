@@ -9,6 +9,7 @@ so it is safe to load before the protected environment is acquired.
 from __future__ import annotations
 
 import dataclasses as dc
+import enum
 import errno
 import importlib
 import math
@@ -22,13 +23,16 @@ if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
 __all__ = (
+    "HolderState",
+    "HolderStatus",
     "LockTimeoutError",
     "WaitHooks",
     "acquire_lock",
-    "holder_description",
+    "describe_holder",
     "holder_pid",
-    "lock_is_held",
     "open_lock_file",
+    "read_holder",
+    "try_hold_lock",
     "write_holder",
 )
 
@@ -78,80 +82,94 @@ def write_holder(fd: int, command: cabc.Sequence[str]) -> None:
         )
 
 
-def _holder_record(lock_path: pth.Path) -> tuple[int, str] | None:
-    """Return the recorded holder pid and label, or ``None``."""
+class HolderState(enum.Enum):
+    """The outcome of reading a lock file's holder record."""
+
+    RECORDED = "recorded"
+    ABSENT = "absent"
+    UNREADABLE = "unreadable"
+
+
+@dc.dataclass(frozen=True, slots=True)
+class HolderStatus:
+    """One read-only observation of the lock file's holder record.
+
+    Attributes
+    ----------
+    state : HolderState
+        Whether a holder was recorded, absent, or unreadable.
+    pid : int or None
+        The recorded process identifier, when a holder was recorded.
+    label : str
+        The recorded program name, when a holder was recorded.
+    """
+
+    state: HolderState
+    pid: int | None = None
+    label: str = ""
+
+
+def read_holder(lock_path: pth.Path) -> HolderStatus:
+    """Read the lock file's holder record without taking the lock.
+
+    Parameters
+    ----------
+    lock_path : pathlib.Path
+        The lock file to read.
+
+    Returns
+    -------
+    HolderStatus
+        The recorded holder, an explicit absence, or an unreadable record.
+    """
     try:
         fd = os.open(lock_path, os.O_RDONLY)
+    except FileNotFoundError:
+        return HolderStatus(HolderState.ABSENT)
     except OSError:
-        return None
+        return HolderStatus(HolderState.UNREADABLE)
     try:
         os.lseek(fd, _HOLDER_OFFSET, os.SEEK_SET)
         data = os.read(fd, _HOLDER_LIMIT)
     except OSError:
-        return None
+        return HolderStatus(HolderState.UNREADABLE)
     finally:
         os.close(fd)
     line = data.decode("utf-8", "replace").strip()
     pid, _, label = line.partition(" ")
     if not pid.isdigit():
-        return None
-    return int(pid), label
+        return HolderStatus(HolderState.ABSENT)
+    return HolderStatus(HolderState.RECORDED, int(pid), label)
 
 
-def holder_pid(lock_path: pth.Path) -> int | None:
-    """Return the process identifier recorded as the lock holder.
-
-    Parameters
-    ----------
-    lock_path : pathlib.Path
-        The lock file to read.
-
-    Returns
-    -------
-    int or None
-        The recorded holder, or ``None`` when no record is readable.
-    """
-    record = _holder_record(lock_path)
-    return record[0] if record is not None else None
+def holder_pid(status: HolderStatus) -> int | None:
+    """Return the recorded holder pid, or ``None`` when none was recorded."""
+    return status.pid if status.state is HolderState.RECORDED else None
 
 
-def holder_description(lock_path: pth.Path) -> str | None:
-    """Return a bounded description of the lock file's recorded holder.
-
-    Parameters
-    ----------
-    lock_path : pathlib.Path
-        The lock file to read.
-
-    Returns
-    -------
-    str or None
-        The description, or ``None`` when no holder record is readable. The
-        caller decides how an unknown holder is rendered.
-    """
-    record = _holder_record(lock_path)
-    if record is None:
-        return None
-    pid, label = record
-    suffix = f" ({label})" if label else ""
-    return f"held by pid {pid}{suffix}"
+def describe_holder(status: HolderStatus) -> str:
+    """Render a bounded holder description for a diagnostic."""
+    if status.state is not HolderState.RECORDED or status.pid is None:
+        return "holder unknown"
+    suffix = f" ({status.label})" if status.label else ""
+    return f"held by pid {status.pid}{suffix}"
 
 
-def lock_is_held(lock_path: pth.Path) -> bool:
-    """Return whether another owner currently holds the worktree lock."""
+def try_hold_lock(lock_path: pth.Path) -> bool:
+    """Probe whether the worktree lock can be acquired right now."""
     try:
         fd = open_lock_file(lock_path)
     except OSError:
         return False
     try:
-        return not _try_lock(fd)
+        return _try_lock(fd)
     finally:
         os.close(fd)
 
 
 def _report_wait(lock_path: pth.Path, timeout: float) -> None:
     """Report one contention diagnostic, naming the waited-for lock."""
-    holder = holder_description(lock_path) or "holder unknown"
+    holder = describe_holder(read_holder(lock_path))
     print(
         f"[cuprum env-lock] waiting up to {timeout:g}s for {lock_path}; "
         f"{holder}; another gate owns this worktree's project environment",
@@ -162,7 +180,7 @@ def _report_wait(lock_path: pth.Path, timeout: float) -> None:
 
 def _report_busy(lock_path: pth.Path) -> None:
     """Report a non-blocking acquisition that found the lock held."""
-    holder = holder_description(lock_path) or "holder unknown"
+    holder = describe_holder(read_holder(lock_path))
     print(
         f"[cuprum env-lock] busy: {lock_path} is {holder}",
         file=sys.stderr,

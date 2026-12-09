@@ -21,6 +21,7 @@ GUARD_POLICY = ROOT / "scripts" / "environment_lock_policy.py"
 GUARD_WINDOWS = ROOT / "scripts" / "environment_lock_windows.py"
 GUARD_SUPERVISE = ROOT / "scripts" / "environment_lock_supervise.py"
 GUARD_REQUEST = ROOT / "scripts" / "environment_lock_request.py"
+GUARD_EXECUTION = ROOT / "scripts" / "environment_lock_execution.py"
 
 _STDLIB_ROOTS = frozenset({
     "__future__",
@@ -29,6 +30,7 @@ _STDLIB_ROOTS = frozenset({
     "contextlib",
     "ctypes",
     "dataclasses",
+    "enum",
     "errno",
     "fcntl",
     "importlib",
@@ -50,18 +52,20 @@ _BOOTSTRAP_MODULES = {
     "windows": GUARD_WINDOWS,
     "supervisor": GUARD_SUPERVISE,
     "request": GUARD_REQUEST,
+    "execution": GUARD_EXECUTION,
 }
 
 _SIBLING_IMPORTS = frozenset({
     "scripts",
     "scripts.environment_lock_backend",
+    "scripts.environment_lock_execution",
     "scripts.environment_lock_request",
     "scripts.environment_lock_policy",
     "scripts.environment_lock_supervise",
     "scripts.environment_lock_windows",
 })
 
-_SIBLING_MODULES = frozenset({"launcher", "policy", "supervisor"})
+_SIBLING_MODULES = frozenset({"execution", "launcher", "policy", "supervisor"})
 
 
 def _import_from_facts(node: ast.ImportFrom) -> tuple[set[str], set[str]]:

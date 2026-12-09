@@ -46,7 +46,6 @@ import os
 import pathlib as pth
 import signal
 import sys
-import time
 import typing as typ
 
 if typ.TYPE_CHECKING:
@@ -65,11 +64,17 @@ from scripts.environment_lock_backend import (  # ruff: ignore[module-import-not
     LockTimeoutError,
     WaitHooks,
     acquire_lock,
-    holder_description,
+    describe_holder,
     holder_pid,
-    lock_is_held,
-    open_lock_file,
+    read_holder,
     write_holder,
+)
+from scripts.environment_lock_execution import (  # ruff: ignore[module-import-not-at-top-of-file] - bootstrap path.
+    _DEFAULT_EXECUTION_HOOKS as _EXECUTION,
+)
+from scripts.environment_lock_execution import (  # ruff: ignore[module-import-not-at-top-of-file] - bootstrap path.
+    ExecutionHooks,
+    RunOptions,
 )
 from scripts.environment_lock_policy import (  # ruff: ignore[module-import-not-at-top-of-file] - bootstrap path.
     ConfigurationError,
@@ -89,9 +94,11 @@ __all__ = (
     "LOCK_TIMEOUT_EXIT",
     "MARKER_ENV",
     "ConfigurationError",
+    "ExecutionHooks",
     "LockRequest",
     "LockTimeoutError",
     "PolicyOptions",
+    "RunOptions",
     "WaitHooks",
     "acquire_lock",
     "canonical_worktree",
@@ -117,7 +124,11 @@ CONFIGURATION_EXIT = 78
 DEFAULT_TIMEOUT_SECONDS = 3600.0
 
 
-def _marker_matches(environ: cabc.Mapping[str, str], request: LockRequest) -> bool:
+def _marker_matches(
+    environ: cabc.Mapping[str, str],
+    request: LockRequest,
+    hooks: ExecutionHooks = _EXECUTION,
+) -> bool:
     """Return whether this process descends from the current lock holder.
 
     The marker carries the holder's pid as well as the lock identity. A
@@ -137,9 +148,9 @@ def _marker_matches(environ: cabc.Mapping[str, str], request: LockRequest) -> bo
     recorded_path, _, pid_text = marker.rpartition(":")
     if recorded_path != identity or not pid_text.isdigit():
         return False
-    if holder_pid(request.lock_path) != int(pid_text):
+    if holder_pid(read_holder(request.lock_path)) != int(pid_text):
         return False
-    return lock_is_held(request.lock_path)
+    return not hooks.probe(request.lock_path)
 
 
 def _restore_signal_dispositions() -> None:
@@ -160,7 +171,11 @@ def _launch_failure(program: str, error: OSError) -> int:
     return status
 
 
-def _supervise(command: cabc.Sequence[str], environ: cabc.Mapping[str, str]) -> int:
+def _supervise(
+    command: cabc.Sequence[str],
+    environ: cabc.Mapping[str, str],
+    hooks: ExecutionHooks = _EXECUTION,
+) -> int:
     """Run the command with the caller's standard streams and status."""
     argv = list(command)
     if os.name == "nt":
@@ -170,11 +185,7 @@ def _supervise(command: cabc.Sequence[str], environ: cabc.Mapping[str, str]) -> 
             return _launch_failure(argv[0], error)
     _restore_signal_dispositions()
     try:
-        os.execvpe(  # ruff: ignore[start-process-with-no-shell] - fixed argv, no shell.
-            argv[0],
-            argv,
-            dict(environ),
-        )
+        hooks.replace(argv, dict(environ))
     except OSError as error:
         return _launch_failure(argv[0], error)
     message = "os.execvpe returned unexpectedly"
@@ -240,9 +251,12 @@ def _validate_timeout(bound: float) -> None:
 
 
 @contextlib.contextmanager
-def _lock_descriptor(lock_path: pth.Path) -> cabc.Iterator[int]:
+def _lock_descriptor(
+    lock_path: pth.Path,
+    hooks: ExecutionHooks = _EXECUTION,
+) -> cabc.Iterator[int]:
     """Own the lock descriptor for acquisition and supervision."""
-    fd = open_lock_file(lock_path)
+    fd = hooks.open_lock(lock_path)
     try:
         yield fd
     finally:
@@ -254,19 +268,21 @@ def _run_guarded(
     command: cabc.Sequence[str],
     environ: cabc.Mapping[str, str],
     *,
-    timeout: float,
+    options: RunOptions,
 ) -> int:
     """Acquire the worktree lock and run the command beneath it."""
-    with _lock_descriptor(request.lock_path) as fd:
-        started = time.monotonic()
+    hooks = options.hooks
+    timeout = options.timeout
+    with _lock_descriptor(request.lock_path, hooks) as fd:
+        started = hooks.clock()
         try:
             acquire_lock(fd, lock_path=request.lock_path, timeout=timeout)
         except LockTimeoutError:
-            elapsed = time.monotonic() - started
+            elapsed = hooks.clock() - started
             print(
                 f"[cuprum env-lock] gave up after {elapsed:.1f}s "
                 f"(bound {timeout:g}s) waiting for {request.lock_path}; "
-                f"{holder_description(request.lock_path) or 'holder unknown'}; "
+                f"{describe_holder(read_holder(request.lock_path))}; "
                 "the guarded command did not start",
                 file=sys.stderr,
                 flush=True,
@@ -280,7 +296,7 @@ def _run_guarded(
             fd,
             True,  # ruff: ignore[boolean-positional-value-in-call] - C API flag.
         )
-        return _supervise(command, child_environment)
+        return _supervise(command, child_environment, hooks)
 
 
 def run(
@@ -288,6 +304,7 @@ def run(
     *,
     environ: cabc.Mapping[str, str] | None = None,
     timeout: float | None = None,
+    hooks: ExecutionHooks = _EXECUTION,
 ) -> int:
     """Run one guarded command and return its exit status.
 
@@ -333,12 +350,17 @@ def run(
             options=PolicyOptions(grouped=parsed.grouped),
         )
         if _marker_matches(child_environment, request):
-            return _supervise(command, child_environment)
+            return _supervise(command, child_environment, hooks)
         bound = parsed.timeout if timeout is None else timeout
         if parsed.nonblocking:
             bound = 0.0
         _validate_timeout(bound)
-        return _run_guarded(request, command, child_environment, timeout=bound)
+        return _run_guarded(
+            request,
+            command,
+            child_environment,
+            options=RunOptions(timeout=bound, hooks=hooks),
+        )
     except ConfigurationError as error:
         print(f"[cuprum env-lock] {error}", file=sys.stderr, flush=True)
         return CONFIGURATION_EXIT
