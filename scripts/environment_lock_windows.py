@@ -21,7 +21,6 @@ the launcher takes the Windows supervision path.
 from __future__ import annotations
 
 import ctypes
-import sys
 import time
 import typing as typ
 
@@ -350,15 +349,7 @@ class WindowsJob:
         api = typ.cast("typ.Any", self._kernel32)
         if not api.TerminateJobObject(self._handle, _INTERRUPTED):
             return False
-        if self.wait_empty(timeout_ms):
-            return True
-        print(
-            "[cuprum env-lock] warning: the interrupted job did not empty "
-            f"within {timeout_ms // 1000}s",
-            file=sys.stderr,
-            flush=True,
-        )
-        return False
+        return self.wait_empty(timeout_ms)
 
     def close(self) -> None:
         """Release the job handle."""

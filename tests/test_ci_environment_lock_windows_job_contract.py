@@ -11,9 +11,6 @@ import typing as typ
 
 from scripts import environment_lock_windows as guard_windows
 
-if typ.TYPE_CHECKING:
-    import pytest
-
 
 class _JobProcess:
     """A started process with the identifier the job API needs."""
@@ -201,9 +198,7 @@ def test_windows_job_reports_a_failed_termination() -> None:
     job.close()
 
 
-def test_windows_job_reports_a_timed_out_drain(
-    capsys: pytest.CaptureFixture[str],
-) -> None:
+def test_windows_job_reports_a_timed_out_drain() -> None:
     """A job that does not drain within the bound selects the fallback."""
     api = _FakeKernel32()
     api.active = [1]
@@ -211,24 +206,16 @@ def test_windows_job_reports_a_timed_out_drain(
     assert job is not None, "the fake job API must attach the process"
     assert not job.terminate(timeout_ms=1), "a timed-out drain must be reported"
     assert ("query", 7) in api.calls, "the drain must read active processes"
-    assert "did not empty" in capsys.readouterr().err, (
-        "the timeout must be reported on stderr"
-    )
     job.close()
 
 
-def test_windows_job_reports_a_failed_drain_query(
-    capsys: pytest.CaptureFixture[str],
-) -> None:
+def test_windows_job_reports_a_failed_drain_query() -> None:
     """A failed accounting query is an unconfirmed drain, not success."""
     api = _FakeKernel32()
     api.query_ok = False
     job = guard_windows.WindowsJob.attach(_JobProcess(), kernel32=api)
     assert job is not None, "the fake job API must attach the process"
     assert not job.terminate(timeout_ms=1), "a failed query must be reported"
-    assert "did not empty" in capsys.readouterr().err, (
-        "the unconfirmed drain must be reported on stderr"
-    )
     job.close()
 
 

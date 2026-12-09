@@ -135,8 +135,15 @@ def _abandon_suspended(
 
 def _interrupt(job: WindowsJob, process: subprocess.Popen[bytes]) -> None:
     """End the job on interruption, falling back to the tree kill."""
-    if not job.terminate():
-        _terminate_tree(process)
+    if job.terminate():
+        return
+    print(
+        "[cuprum env-lock] warning: the interrupted job did not empty; "
+        "falling back to tree termination",
+        file=sys.stderr,
+        flush=True,
+    )
+    _terminate_tree(process)
 
 
 def _drain_after_exit(

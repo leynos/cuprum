@@ -80,6 +80,7 @@ class _InterruptedProcess:
 
 def test_spawn_and_wait_terminates_the_tree_on_interrupt(
     monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     """An interrupted wait ends the command tree, not only its direct child."""
     calls: list[list[str]] = []
@@ -106,6 +107,9 @@ def test_spawn_and_wait_terminates_the_tree_on_interrupt(
     )
     assert not process.terminated, (
         "the tree kill must replace the direct-child termination"
+    )
+    assert "did not empty" in capsys.readouterr().err, (
+        "the failed job drain must be reported by the caller"
     )
 
 
