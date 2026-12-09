@@ -9,6 +9,7 @@ disposable worktree so the checkout's real lock is never part of the test.
 
 from __future__ import annotations
 
+import dataclasses as dc
 import os
 import signal
 import typing as typ
@@ -126,67 +127,61 @@ def test_make_writer_blocks_a_clean_until_release(tmp_path: pth.Path) -> None:
     )
 
 
+@dc.dataclass(frozen=True, slots=True)
+class _SerializationCase:
+    """One holder/contender pair and the paths its assertions need."""
+
+    root: pth.Path
+    fake: FakeUv
+    sentinel: pth.Path
+    holder_target: str
+    contender_target: str
+    contender_args: tuple[str, ...] = ()
+
+
 def _assert_contender_waits(
-    fake: FakeUv,
+    case: _SerializationCase,
     holder: subprocess.Popen[bytes],
     contender: subprocess.Popen[bytes],
-    targets: tuple[str, str],
-    *,
-    sentinel: pth.Path,
 ) -> None:
     """Require the contender to wait, then release and reap both processes."""
-    holder_target, contender_target = targets
     assert contender.stderr is not None, (
         "the contender must expose its contention diagnostic"
     )
     read_until(contender.stderr.fileno(), "waiting up to")
-    assert sentinel.exists(), (
+    assert case.sentinel.exists(), (
         "the holder must keep the environment intact while it runs"
     )
-    assert len(fake.invocations()) == 1, (
+    assert len(case.fake.invocations()) == 1, (
         "the contender must not decide freshness or invoke uv "
-        f"before the lock: {fake.invocations()}"
+        f"before the lock: {case.fake.invocations()}"
     )
-    fake.release.write("x")
-    _require_success(holder, f"make {holder_target}")
-    _require_success(contender, f"make {contender_target}")
+    case.fake.release.write("x")
+    _require_success(holder, f"make {case.holder_target}")
+    _require_success(contender, f"make {case.contender_target}")
 
 
-def _check_serialized_targets(
-    root: pth.Path,
-    fake: FakeUv,
-    sentinel: pth.Path,
-    targets: tuple[str, str],
-    *,
-    contender_args: cabc.Sequence[str] = (),
-) -> None:
+def _check_serialized_targets(case: _SerializationCase) -> None:
     """Start both targets, require the wait, then release and reap them."""
-    holder_target, contender_target = targets
-    environment = _environment(fake, block_first=True)
+    environment = _environment(case.fake, block_first=True)
     holder = start_make(
-        root,
-        [holder_target],
-        options=MakeOptions(fake_uv=fake, env=environment),
+        case.root,
+        [case.holder_target],
+        options=MakeOptions(fake_uv=case.fake, env=environment),
     )
     with owned_process(holder, kill_group=True):
-        fake.event.read_until("started")
+        case.fake.event.read_until("started")
         contender = start_make(
-            root,
-            [contender_target],
+            case.root,
+            [case.contender_target],
             options=MakeOptions(
-                fake_uv=fake,
+                fake_uv=case.fake,
                 env=environment,
-                extra_args=contender_args,
+                extra_args=case.contender_args,
             ),
         )
         with owned_process(contender, kill_group=True):
-            _assert_contender_waits(
-                fake,
-                holder,
-                contender,
-                targets,
-                sentinel=sentinel,
-            )
+            _assert_contender_waits(case, holder, contender)
 
 
 def _assert_make_targets_serialize(
@@ -200,14 +195,16 @@ def _assert_make_targets_serialize(
     root = make_worktree(tmp_path)
     sentinel = _sentinel_environment(root)
     fake = FakeUv.create(tmp_path)
+    case = _SerializationCase(
+        root=root,
+        fake=fake,
+        sentinel=sentinel,
+        holder_target=holder_target,
+        contender_target=contender_target,
+        contender_args=tuple(contender_args),
+    )
     with fake.event, fake.release:
-        _check_serialized_targets(
-            root,
-            fake,
-            sentinel,
-            (holder_target, contender_target),
-            contender_args=contender_args,
-        )
+        _check_serialized_targets(case)
     assert (root / ".venv" / "keep").exists(), (
         "the serialized targets must not replace the prepared environment"
     )
