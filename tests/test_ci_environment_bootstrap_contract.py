@@ -20,6 +20,7 @@ GUARD_BACKEND = ROOT / "scripts" / "environment_lock_backend.py"
 GUARD_POLICY = ROOT / "scripts" / "environment_lock_policy.py"
 GUARD_WINDOWS = ROOT / "scripts" / "environment_lock_windows.py"
 GUARD_SUPERVISE = ROOT / "scripts" / "environment_lock_supervise.py"
+GUARD_REQUEST = ROOT / "scripts" / "environment_lock_request.py"
 
 _STDLIB_ROOTS = frozenset({
     "__future__",
@@ -48,6 +49,7 @@ _BOOTSTRAP_MODULES = {
     "policy": GUARD_POLICY,
     "windows": GUARD_WINDOWS,
     "supervisor": GUARD_SUPERVISE,
+    "request": GUARD_REQUEST,
 }
 
 _SIBLING_IMPORTS = frozenset({

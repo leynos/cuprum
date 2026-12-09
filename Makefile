@@ -909,7 +909,7 @@ loom: build ## Run the full bounded Loom model suite
 
 # Run `make develop` first. Without the extension the guard fails the run with
 # a message naming that command, which is the intended diagnostic.
-TEST_EXTENSION_SCRIPT = set -eu; CUPRUM_REQUIRE_RUST_EXTENSION=1 $(PYTEST) -v $(EXTENSION_TEST_TARGETS); $(MAKE) --no-print-directory test-boundary-parity
+TEST_EXTENSION_SCRIPT = set -eu; CUPRUM_REQUIRE_RUST_EXTENSION=1 $(PYTEST) -v $(EXTENSION_TEST_TARGETS) ; $(MAKE) --no-print-directory test-boundary-parity
 
 test-extension: build uv $(VENV_TOOLS) ## Run the extension-gated tests, requiring the extension
 	$(UV_RUN_ENV) $(UV_GROUP_GUARD) sh -c $(call shell_quote,$(TEST_EXTENSION_SCRIPT))

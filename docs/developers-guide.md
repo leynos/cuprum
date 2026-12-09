@@ -6545,11 +6545,13 @@ The ownership model is:
   descendant before the job owns it. A normal exit drains the job, and an
   interruption terminates it; both drain by reading the job's active-process
   accounting, bounded at 30 seconds. If the job object cannot be created or
-  assigned, the launcher falls back to `taskkill /T` and then to terminating
-  the direct child, reporting that cleanup was not confirmed. A child that
-  cannot be resumed is terminated and fails the run, because the command never
-  started. A descendant that survives a host where both the job object and
-  `taskkill` are unavailable is outside the guarantee.
+  assigned, the launcher terminates the suspended child and exits with status 1
+  without running the command. The `taskkill /T` and direct-child fallback
+  applies when an interruption cannot terminate an owned job, and reports that
+  cleanup was not confirmed. A child that cannot be resumed is terminated and
+  fails the run the same way, because the command never started. A descendant
+  that survives a host where both the job object and `taskkill` are unavailable
+  is outside the guarantee.
 - **Independent worktrees.** The lock path is derived from the worktree root,
   so two checkouts do not block each other.
 - **Reentrancy.** The launcher exports `CUPRUM_ENVIRONMENT_LOCK_HELD` with the

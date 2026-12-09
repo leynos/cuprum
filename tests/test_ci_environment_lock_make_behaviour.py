@@ -126,133 +126,144 @@ def test_make_writer_blocks_a_clean_until_release(tmp_path: pth.Path) -> None:
     )
 
 
-@posix_only
-def test_make_consumer_waits_behind_a_make_writer(tmp_path: pth.Path) -> None:
-    """A second direct Make consumer cannot enter while a Make writer runs."""
+def _assert_contender_waits(
+    fake: FakeUv,
+    holder: subprocess.Popen[bytes],
+    contender: subprocess.Popen[bytes],
+    targets: tuple[str, str],
+    *,
+    sentinel: pth.Path,
+) -> None:
+    """Require the contender to wait, then release and reap both processes."""
+    holder_target, contender_target = targets
+    assert contender.stderr is not None, (
+        "the contender must expose its contention diagnostic"
+    )
+    read_until(contender.stderr.fileno(), "waiting up to")
+    assert sentinel.exists(), (
+        "the holder must keep the environment intact while it runs"
+    )
+    assert len(fake.invocations()) == 1, (
+        "the contender must not decide freshness or invoke uv "
+        f"before the lock: {fake.invocations()}"
+    )
+    fake.release.write("x")
+    _require_success(holder, f"make {holder_target}")
+    _require_success(contender, f"make {contender_target}")
+
+
+def _check_serialized_targets(
+    root: pth.Path,
+    fake: FakeUv,
+    sentinel: pth.Path,
+    targets: tuple[str, str],
+    *,
+    contender_args: cabc.Sequence[str] = (),
+) -> None:
+    """Start both targets, require the wait, then release and reap them."""
+    holder_target, contender_target = targets
+    environment = _environment(fake, block_first=True)
+    holder = start_make(
+        root,
+        [holder_target],
+        options=MakeOptions(fake_uv=fake, env=environment),
+    )
+    with owned_process(holder, kill_group=True):
+        fake.event.read_until("started")
+        contender = start_make(
+            root,
+            [contender_target],
+            options=MakeOptions(
+                fake_uv=fake,
+                env=environment,
+                extra_args=contender_args,
+            ),
+        )
+        with owned_process(contender, kill_group=True):
+            _assert_contender_waits(
+                fake,
+                holder,
+                contender,
+                targets,
+                sentinel=sentinel,
+            )
+
+
+def _assert_make_targets_serialize(
+    tmp_path: pth.Path,
+    *,
+    holder_target: str,
+    contender_target: str,
+    contender_args: cabc.Sequence[str] = (),
+) -> None:
+    """Require one direct Make target to wait behind another and leave .venv."""
     root = make_worktree(tmp_path)
     sentinel = _sentinel_environment(root)
     fake = FakeUv.create(tmp_path)
     with fake.event, fake.release:
-        environment = _environment(fake, block_first=True)
-        holder = start_make(
+        _check_serialized_targets(
             root,
-            ["build"],
-            options=MakeOptions(fake_uv=fake, env=environment),
+            fake,
+            sentinel,
+            (holder_target, contender_target),
+            contender_args=contender_args,
         )
-        with owned_process(holder, kill_group=True):
-            fake.event.read_until("started")
-
-            contender = start_make(
-                root,
-                ["typecheck"],
-                options=MakeOptions(fake_uv=fake, env=environment),
-            )
-            with owned_process(contender, kill_group=True):
-                assert contender.stderr is not None, (
-                    "the consumer must expose its contention diagnostic"
-                )
-                read_until(contender.stderr.fileno(), "waiting up to")
-                assert sentinel.exists(), (
-                    "the writer must keep the environment intact while it runs"
-                )
-                assert len(fake.invocations()) == 1, (
-                    "the consumer must not start an environment operation "
-                    f"while the writer holds the lock: {fake.invocations()}"
-                )
-
-                fake.release.write("x")
-                _require_success(holder, "make build")
-                _require_success(contender, "make typecheck")
-
     assert (root / ".venv" / "keep").exists(), (
-        "the consumer must not replace the environment the writer used"
+        "the serialized targets must not replace the prepared environment"
     )
 
 
 @posix_only
-def test_two_make_builds_serialize(tmp_path: pth.Path) -> None:
-    """Two writers cannot decide and replace the environment concurrently."""
-    root = make_worktree(tmp_path)
-    sentinel = _sentinel_environment(root)
-    fake = FakeUv.create(tmp_path)
-    with fake.event, fake.release:
-        environment = _environment(fake, block_first=True)
-        holder = start_make(
-            root,
-            ["build"],
-            options=MakeOptions(fake_uv=fake, env=environment),
-        )
-        with owned_process(holder, kill_group=True):
-            fake.event.read_until("started")
-
-            contender = start_make(
-                root,
-                ["build"],
-                options=MakeOptions(fake_uv=fake, env=environment),
-            )
-            with owned_process(contender, kill_group=True):
-                assert contender.stderr is not None, (
-                    "the second build must expose its contention diagnostic"
-                )
-                read_until(contender.stderr.fileno(), "waiting up to")
-                assert sentinel.exists(), (
-                    "the holder must keep the environment intact while it runs"
-                )
-                assert len(fake.invocations()) == 1, (
-                    "the second build must not decide freshness or invoke uv "
-                    f"before the lock: {fake.invocations()}"
-                )
-
-                fake.release.write("x")
-                _require_success(holder, "the first make build")
-                _require_success(contender, "the second make build")
-
-    assert (root / ".venv" / "keep").exists(), (
-        "the serialized builds must not replace the prepared environment"
+@pytest.mark.parametrize(
+    ("holder_target", "contender_target"),
+    [
+        ("build", "typecheck"),
+        ("build", "build"),
+        ("typecheck", "build"),
+    ],
+    ids=["writer-then-consumer", "writer-then-writer", "consumer-then-writer"],
+)
+def test_make_targets_serialize_on_the_environment(
+    tmp_path: pth.Path,
+    holder_target: str,
+    contender_target: str,
+) -> None:
+    """Two direct Make targets take turns on the environment in either role."""
+    extra = ("-o", "build") if contender_target == "typecheck" else ()
+    _assert_make_targets_serialize(
+        tmp_path,
+        holder_target=holder_target,
+        contender_target=contender_target,
+        contender_args=extra,
     )
 
 
-@posix_only
-def test_make_consumer_blocks_a_make_writer(tmp_path: pth.Path) -> None:
-    """A writer cannot enter while a Make consumer holds the environment."""
+def test_a_skipped_build_reaches_the_typecheck_consumer(tmp_path: pth.Path) -> None:
+    """With build skipped, the contender runs the typecheck script itself."""
     root = make_worktree(tmp_path)
-    sentinel = _sentinel_environment(root)
+    _sentinel_environment(root)
     fake = FakeUv.create(tmp_path)
     with fake.event, fake.release:
-        environment = _environment(fake, block_first=True)
-        holder = start_make(
+        environment = _environment(fake, block_first=False)
+        completed = start_make(
             root,
             ["typecheck"],
-            options=MakeOptions(fake_uv=fake, env=environment),
+            options=MakeOptions(
+                fake_uv=fake,
+                env=environment,
+                extra_args=("-o", "build"),
+            ),
         )
-        with owned_process(holder, kill_group=True):
-            fake.event.read_until("started")
-
-            contender = start_make(
-                root,
-                ["build"],
-                options=MakeOptions(fake_uv=fake, env=environment),
-            )
-            with owned_process(contender, kill_group=True):
-                assert contender.stderr is not None, (
-                    "the writer must expose its contention diagnostic"
-                )
-                read_until(contender.stderr.fileno(), "waiting up to")
-                assert sentinel.exists(), (
-                    "the consumer must keep the environment intact while it runs"
-                )
-                assert len(fake.invocations()) == 1, (
-                    "the writer must not invoke uv while the consumer holds the "
-                    f"lock: {fake.invocations()}"
-                )
-
-                fake.release.write("x")
-                _require_success(holder, "make typecheck")
-                _require_success(contender, "make build")
-
-    assert (root / ".venv" / "keep").exists(), (
-        "the consumer's environment must survive the writer"
+        status, _out, err = wait_process(completed, kill_group=True)
+    assert status == 0, f"the typecheck consumer must run: {err}"
+    invocations = fake.invocations()
+    assert invocations, "the typecheck consumer must invoke uv"
+    assert not any("venv" in invocation for invocation in invocations), (
+        f"the skipped build must not create the environment: {invocations}"
     )
+    assert any(
+        part.startswith("ty==") for invocation in invocations for part in invocation
+    ), f"the typecheck consumer must run ty: {invocations}"
 
 
 @posix_only

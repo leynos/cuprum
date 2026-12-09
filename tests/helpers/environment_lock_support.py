@@ -93,11 +93,14 @@ class MakeOptions:
         Environment for the Make process and its recipes.
     start_new_session : bool, optional
         Give Make its own process group for the interruption test.
+    extra_args : collections.abc.Sequence of str, optional
+        Extra Make arguments before the targets, such as ``-o build``.
     """
 
     fake_uv: FakeUv
     env: cabc.Mapping[str, str]
     start_new_session: bool = True
+    extra_args: cabc.Sequence[str] = ()
 
 
 _DEFAULT_GUARD_OPTIONS = GuardOptions()
@@ -175,6 +178,7 @@ def _make_argv(
         make,
         "-C",
         str(root),
+        *options.extra_args,
         *targets,
         f"UV_GUARD_PYTHON={sys.executable}",
         f"UV={executable}",

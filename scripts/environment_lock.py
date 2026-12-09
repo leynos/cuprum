@@ -149,17 +149,34 @@ def _restore_signal_dispositions() -> None:
     signal.signal(signal.SIGPIPE, signal.SIG_DFL)
 
 
+def _launch_failure(program: str, error: OSError) -> int:
+    """Report a command that could not start and return its launch status."""
+    status = 126 if isinstance(error, PermissionError) else 127
+    print(
+        f"[cuprum env-lock] could not start {program}: {error}",
+        file=sys.stderr,
+        flush=True,
+    )
+    return status
+
+
 def _supervise(command: cabc.Sequence[str], environ: cabc.Mapping[str, str]) -> int:
     """Run the command with the caller's standard streams and status."""
     argv = list(command)
     if os.name == "nt":
-        return _spawn_and_wait(argv, environ)
+        try:
+            return _spawn_and_wait(argv, environ)
+        except OSError as error:
+            return _launch_failure(argv[0], error)
     _restore_signal_dispositions()
-    os.execvpe(  # ruff: ignore[start-process-with-no-shell] - fixed argv, no shell.
-        argv[0],
-        argv,
-        dict(environ),
-    )
+    try:
+        os.execvpe(  # ruff: ignore[start-process-with-no-shell] - fixed argv, no shell.
+            argv[0],
+            argv,
+            dict(environ),
+        )
+    except OSError as error:
+        return _launch_failure(argv[0], error)
     message = "os.execvpe returned unexpectedly"
     raise AssertionError(message)
 

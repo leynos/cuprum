@@ -53,6 +53,24 @@ def _wait_until_ready(
 
 
 @pytest.mark.skipif(os.name != "nt", reason="the real Windows lock path")
+def _assert_contender_names_the_recorded_holder(
+    contender: subprocess.CompletedProcess[str],
+    root: pth.Path,
+) -> None:
+    """Require a refused contender to name the recorded holder."""
+    assert contender.returncode == 75, (
+        "a held lock must refuse the contender with status 75, got "
+        f"{contender.returncode}: {contender.stderr}"
+    )
+    lock_path = root / ".cache" / "cuprum-environment.lock"
+    recorded = guard_backend.holder_pid(lock_path)
+    assert recorded is not None, "the holder must have recorded its pid"
+    assert f"held by pid {recorded}" in contender.stderr, (
+        "the Windows contender must read the holder record beside the locked "
+        f"byte: {contender.stderr}"
+    )
+
+
 def test_the_windows_lock_path_reports_contention_then_reacquires(
     tmp_path: pth.Path,
 ) -> None:
@@ -82,14 +100,7 @@ def test_the_windows_lock_path_reports_contention_then_reacquires(
             [sys.executable, "-c", "pass"],
             options=GuardOptions(nonblocking=True),
         )
-        assert contender.returncode == 75, (
-            "a held lock must refuse the contender with status 75, got "
-            f"{contender.returncode}: {contender.stderr}"
-        )
-        assert f"held by pid {holder.pid}" in contender.stderr, (
-            "the Windows contender must read the holder record beside the "
-            f"locked byte: {contender.stderr}"
-        )
+        _assert_contender_names_the_recorded_holder(contender, root)
         release.write_text("release", encoding="utf-8")
         status, _stdout, stderr = wait_process(holder)
         assert status == 0, f"the holder must exit 0 after release: {stderr}"

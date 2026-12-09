@@ -104,14 +104,16 @@ foreground command runs. A normal exit drains the job before releasing the
 lock, and an interruption terminates the job and drains it, both bounded at 30
 seconds. The drain reads the job's documented active-process accounting because
 a job handle does not signal merely when its processes exit. If the job object
-cannot be created or the process cannot be assigned to it, the launcher falls
-back to `taskkill /T` and then to terminating the direct child, reporting an
-unconfirmed cleanup. A child that cannot be resumed after its suspended start
-is terminated, and the launcher exits non-zero because the command did not run.
-A host where both the job object and `taskkill` are unavailable can leave a
-descendant running after the lock is released; that case is reported, and it is
-outside the interruption guarantee. Standard input, output, error, and exit
-status are the command's own.
+cannot be created or the process cannot be assigned to it, the launcher
+terminates the suspended child and exits with status 1; it does not run the
+command under a fallback supervisor. The `taskkill /T` and direct-child
+fallback applies when an interruption cannot terminate an owned job. A child
+that cannot be resumed after its suspended start is terminated the same way,
+and the launcher exits non-zero because the command did not run. A host where
+both the job object and `taskkill` are unavailable can leave a descendant
+running after the lock is released; that case is reported, and it is outside
+the interruption guarantee. Standard input, output, error, and exit status are
+the command's own.
 
 ### Bounded wait and diagnostics
 
@@ -194,8 +196,10 @@ script text is not scanned as uv argv.
   strictly necessary. The conservative choice gives one invariant and one
   contract; a finer classification can be measured later.
 - A hard kill of the owning process tree releases the advisory lock when the
-  descriptor closes. A descendant that closes every inherited descriptor and
-  outlives the owner is outside the guarantee.
+  descriptor closes. On Windows, job members that were still running at that
+  moment may continue; the job handle is gone with the launcher. A descendant
+  that closes every inherited descriptor and outlives the owner is likewise
+  outside the guarantee.
 - Advisory locks are assumed to work on the checkout's filesystem. Network or
   emulated filesystems that do not implement them are outside the guarantee.
 - A maintainer who invokes one of the uv-shebang helpers in `scripts/` directly,
