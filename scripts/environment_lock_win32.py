@@ -1,0 +1,62 @@
+"""The Win32 structures and constants the Windows job adapter binds.
+
+Keeping the ctypes layout in its own module leaves the job lifecycle free to
+describe ownership and draining. Only the standard library is imported, so the
+module is safe to load before the protected project environment exists.
+"""
+
+from __future__ import annotations
+
+import ctypes
+
+#: Create the guarded child suspended so it cannot spawn before assignment.
+CREATE_SUSPENDED = 0x00000004
+
+#: Process access rights required by ``AssignProcessToJobObject``.
+SET_QUOTA = 0x0100
+TERMINATE = 0x0001
+SYNCHRONIZE = 0x00100000
+
+#: Thread access required by ``ResumeThread``.
+THREAD_SUSPEND_RESUME = 0x0002
+
+#: Snapshot every thread in the system; entries name their owning process.
+TH32CS_SNAPTHREAD = 0x00000004
+
+#: ``QueryInformationJobObject`` class returning active-process accounting.
+JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION = 1
+
+#: ``ResumeThread`` failure value.
+RESUME_FAILED = 0xFFFFFFFF
+
+#: A ``CreateToolhelp32Snapshot`` failure value.
+INVALID_HANDLE = ctypes.c_void_p(-1).value
+
+
+class ThreadEntry(ctypes.Structure):
+    """One entry from a system thread snapshot (``THREADENTRY32``)."""
+
+    _fields_ = [
+        ("dwSize", ctypes.c_uint32),
+        ("cntUsage", ctypes.c_uint32),
+        ("th32ThreadID", ctypes.c_uint32),
+        ("th32OwnerProcessID", ctypes.c_uint32),
+        ("tpBasePri", ctypes.c_long),
+        ("tpDeltaPri", ctypes.c_long),
+        ("dwFlags", ctypes.c_uint32),
+    ]
+
+
+class JobAccounting(ctypes.Structure):
+    """The job's accounting record (``JOBOBJECT_BASIC_ACCOUNTING_INFORMATION``)."""
+
+    _fields_ = [
+        ("TotalUserTime", ctypes.c_longlong),
+        ("TotalKernelTime", ctypes.c_longlong),
+        ("ThisPeriodTotalUserTime", ctypes.c_longlong),
+        ("ThisPeriodTotalKernelTime", ctypes.c_longlong),
+        ("TotalPageFaultCount", ctypes.c_uint32),
+        ("TotalProcesses", ctypes.c_uint32),
+        ("ActiveProcesses", ctypes.c_uint32),
+        ("TotalTerminatedProcesses", ctypes.c_uint32),
+    ]

@@ -24,15 +24,33 @@ import ctypes
 import time
 import typing as typ
 
+from scripts.environment_lock_win32 import (
+    CREATE_SUSPENDED,
+    INVALID_HANDLE,
+    JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION,
+    RESUME_FAILED,
+    SET_QUOTA,
+    SYNCHRONIZE,
+    TERMINATE,
+    TH32CS_SNAPTHREAD,
+    THREAD_SUSPEND_RESUME,
+    JobAccounting,
+    ThreadEntry,
+)
+
+__all__ = (
+    "CREATE_SUSPENDED",
+    "TERMINATION_TIMEOUT_MS",
+    "WindowsJob",
+    "resume_process",
+)
+
 
 class _ProcessIdentity(typ.Protocol):
     """The process identifier the job API needs."""
 
     pid: int
 
-
-#: Create the guarded child suspended so it cannot spawn before assignment.
-CREATE_SUSPENDED = 0x00000004
 
 #: Upper bound for the job to drain after termination or a normal exit.
 TERMINATION_TIMEOUT_MS = 30_000
@@ -42,55 +60,6 @@ _POLL_MS = 50
 
 #: The exit code recorded for the terminated job.
 _INTERRUPTED = 130
-
-#: Process access rights required by ``AssignProcessToJobObject``.
-_SET_QUOTA = 0x0100
-_TERMINATE = 0x0001
-_SYNCHRONIZE = 0x00100000
-
-#: Thread access required by ``ResumeThread``.
-_THREAD_SUSPEND_RESUME = 0x0002
-
-#: Snapshot every thread in the system; entries name their owning process.
-_TH32CS_SNAPTHREAD = 0x00000004
-
-#: ``QueryInformationJobObject`` class returning active-process accounting.
-_JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION = 1
-
-#: ``ResumeThread`` failure value.
-_RESUME_FAILED = 0xFFFFFFFF
-
-#: A ``CreateToolhelp32Snapshot`` failure value.
-_INVALID_HANDLE = ctypes.c_void_p(-1).value
-
-
-class _ThreadEntry(ctypes.Structure):
-    """One entry from a system thread snapshot (``THREADENTRY32``)."""
-
-    _fields_ = [
-        ("dwSize", ctypes.c_uint32),
-        ("cntUsage", ctypes.c_uint32),
-        ("th32ThreadID", ctypes.c_uint32),
-        ("th32OwnerProcessID", ctypes.c_uint32),
-        ("tpBasePri", ctypes.c_long),
-        ("tpDeltaPri", ctypes.c_long),
-        ("dwFlags", ctypes.c_uint32),
-    ]
-
-
-class _JobAccounting(ctypes.Structure):
-    """The job's accounting record (``JOBOBJECT_BASIC_ACCOUNTING_INFORMATION``)."""
-
-    _fields_ = [
-        ("TotalUserTime", ctypes.c_longlong),
-        ("TotalKernelTime", ctypes.c_longlong),
-        ("ThisPeriodTotalUserTime", ctypes.c_longlong),
-        ("ThisPeriodTotalKernelTime", ctypes.c_longlong),
-        ("TotalPageFaultCount", ctypes.c_uint32),
-        ("TotalProcesses", ctypes.c_uint32),
-        ("ActiveProcesses", ctypes.c_uint32),
-        ("TotalTerminatedProcesses", ctypes.c_uint32),
-    ]
 
 
 def _configure(api: object) -> None:
@@ -114,9 +83,9 @@ def _configure(api: object) -> None:
     calls.QueryInformationJobObject.restype = ctypes.c_int
     calls.CreateToolhelp32Snapshot.argtypes = [ctypes.c_uint32, ctypes.c_uint32]
     calls.CreateToolhelp32Snapshot.restype = ctypes.c_void_p
-    calls.Thread32First.argtypes = [ctypes.c_void_p, ctypes.POINTER(_ThreadEntry)]
+    calls.Thread32First.argtypes = [ctypes.c_void_p, ctypes.POINTER(ThreadEntry)]
     calls.Thread32First.restype = ctypes.c_int
-    calls.Thread32Next.argtypes = [ctypes.c_void_p, ctypes.POINTER(_ThreadEntry)]
+    calls.Thread32Next.argtypes = [ctypes.c_void_p, ctypes.POINTER(ThreadEntry)]
     calls.Thread32Next.restype = ctypes.c_int
     calls.OpenThread.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
     calls.OpenThread.restype = ctypes.c_void_p
@@ -147,7 +116,7 @@ def _process_alive(calls: object, pid: int) -> bool:
     """Return whether ``pid`` still exists, using a synchronizing handle."""
     api = typ.cast("typ.Any", calls)
     handle = api.OpenProcess(
-        _SYNCHRONIZE,
+        SYNCHRONIZE,
         False,  # ruff: ignore[boolean-positional-value-in-call] - WIN32 flag.
         pid,
     )
@@ -174,14 +143,14 @@ def _resume_thread(calls: object, thread_id: int) -> bool:
     """
     api = typ.cast("typ.Any", calls)
     handle = api.OpenThread(
-        _THREAD_SUSPEND_RESUME,
+        THREAD_SUSPEND_RESUME,
         False,  # ruff: ignore[boolean-positional-value-in-call] - WIN32 flag.
         thread_id,
     )
     if not handle:
         return False
     try:
-        return api.ResumeThread(handle) != _RESUME_FAILED
+        return api.ResumeThread(handle) != RESUME_FAILED
     finally:
         api.CloseHandle(handle)
 
@@ -196,8 +165,8 @@ def _resume_owned_threads(calls: object, pid: int, snapshot: int) -> bool | None
         when the snapshot holds no thread for the process.
     """
     api = typ.cast("typ.Any", calls)
-    entry = _ThreadEntry()
-    entry.dwSize = ctypes.sizeof(_ThreadEntry)
+    entry = ThreadEntry()
+    entry.dwSize = ctypes.sizeof(ThreadEntry)
     found = False
     has_entry = api.Thread32First(snapshot, ctypes.byref(entry))
     while has_entry:
@@ -228,8 +197,8 @@ def resume_process(pid: int, *, kernel32: object | None = None) -> bool:
     if api is None:
         return False
     calls = typ.cast("typ.Any", api)
-    snapshot = calls.CreateToolhelp32Snapshot(_TH32CS_SNAPTHREAD, 0)
-    if not snapshot or snapshot == _INVALID_HANDLE:
+    snapshot = calls.CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0)
+    if not snapshot or snapshot == INVALID_HANDLE:
         return False
     try:
         resumed = _resume_owned_threads(calls, pid, snapshot)
@@ -279,7 +248,7 @@ class WindowsJob:
         if not handle:
             return None
         process_handle = calls.OpenProcess(
-            _SET_QUOTA | _TERMINATE,
+            SET_QUOTA | TERMINATE,
             False,  # ruff: ignore[boolean-positional-value-in-call] - WIN32 flag.
             process.pid,
         )
@@ -314,10 +283,10 @@ class WindowsJob:
         api = typ.cast("typ.Any", self._kernel32)
         deadline = time.monotonic() + timeout_ms / 1000
         while True:
-            accounting = _JobAccounting()
+            accounting = JobAccounting()
             queried = api.QueryInformationJobObject(
                 self._handle,
-                _JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION,
+                JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION,
                 ctypes.byref(accounting),
                 ctypes.sizeof(accounting),
                 None,

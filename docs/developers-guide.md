@@ -6584,7 +6584,8 @@ The implementation is a set of standard-library modules: the launcher
 `scripts/environment_lock_policy.py`, the shared request value objects in
 `scripts/environment_lock_request.py`, the lock backend in
 `scripts/environment_lock_backend.py`, the injectable execution seams in
-`scripts/environment_lock_execution.py`, the Windows job binding in
+`scripts/environment_lock_execution.py`, the Win32 binding in
+`scripts/environment_lock_win32.py`, the Windows job lifecycle in
 `scripts/environment_lock_windows.py`, and the Windows supervision path in
 `scripts/environment_lock_supervise.py`. The launcher resolves the siblings
 through the `scripts` namespace and re-exports the names its contracts use, as
