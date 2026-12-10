@@ -198,7 +198,7 @@ excluded from all budgets.
   Make fixtures plus the additional benchmark consumers the inventory found. At
   the assessed head `fbc466fb5` the measured result was 5,412 net lines
   excluding documentation, the Makefile, and workflow YAML; at the final head
-  it is 6,839, because the post-review remediation added the Hypothesis
+  it is 6,935, because the post-review remediation added the Hypothesis
   property and state-machine contracts, the Windows job-object integration
   test, the Windows suspended-start supervision, the lock-byte separation, the
   kill-on-close job limit, and the named lingering-process diagnostic with its
@@ -212,7 +212,7 @@ excluded from all budgets.
   any configuration files. Measured: 33 net lines at the final head.
 - **Documentation budget:** 500 net lines excluding this ExecPlan, across the
   ADR, developers' guide, repository layout, and documentation contents.
-  Measured: 438 net lines at the final head.
+  Measured: 441 net lines at the final head.
 - **File count:** 12 changed files excluding this ExecPlan. The first measured
   result was 24 including the four split bootstrap modules, the bootstrap
   contract, and their fixture support, and the ceiling was revised to 26. At
@@ -1122,7 +1122,8 @@ same suite on the same head.
 - `python -m maturin --version`: `maturin 1.15.0`.
 - `test_generated_concurrent_workers_complete`: 1 passed in 2.59s.
 - Log: `/tmp/maturin-worker-probe-final3-issue-417.out`.
-- Fresh probe at `1e7764356`: the module imports from
+- Fresh probe at `1e7764356` (every later commit is documentation-only, so it
+  applies to the final head): the module imports from
   `.venv/lib/python3.13/site-packages/maturin/__init__.py` on Python 3.13.13,
   and script discovery reports `maturin 1.15.0` through
   `uv run --no-sync python -m maturin --version`. Log:
@@ -1428,3 +1429,8 @@ checkout with another gate. A hosted mutation run cannot share this worktree's
   for the new owner, so a descriptor-closing descendant still finds a live
   recorded holder. An unrelated reused descriptor is left private, and a
   guarded-run regression captures the republished environment.
+- 2026-12-10T10:20:00Z: Clarified the local mutation boundary in ADR-033 and
+  the developers' guide: the temporary project applies only to the
+  change-detection step, and a local mutation run must use an exclusive
+  checkout. The maturin probe note records that its later commits are
+  documentation-only.

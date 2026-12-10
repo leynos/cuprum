@@ -189,9 +189,11 @@ Repository-owned direct project-uv steps in `ci.yml`, `macos-lifecycle.yml`,
 `rust-boundaries.yml`, and `loom.yml` call the launcher explicitly.
 `build-wheels.yml` verifies wheels in a `mktemp` directory with a cleanup trap
 instead of creating the checkout's `.venv` or `.venv-newest`. Shared coverage
-and mutation workflows own their checkouts and environments; the mutation
-workflow points `UV_PROJECT_ENVIRONMENT` at `/tmp/uv-project` only under local
-`act` emulation, and a hosted run isolates by checkout.
+and mutation workflows own their checkouts and environments. The mutation
+workflow sets `UV_PROJECT_ENVIRONMENT=/tmp/uv-project` only inside its
+change-detection step under local `act` emulation; its later mutation step uses
+the act checkout, so a local mutation run must use an exclusive checkout. A
+hosted run isolates by its own checkout.
 
 ### Supported inputs and refused redirection
 

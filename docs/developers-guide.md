@@ -6646,9 +6646,11 @@ invocations; `macos-lifecycle.yml`, `rust-boundaries.yml`, and `loom.yml` wrap
 their direct `uv sync`, `uv run`, and `uv run pytest` steps. The shared
 coverage and mutation workflows own their checkouts and environments. The
 mutation workflow runs its helper scripts through `uv run --script`; under local
-`act` emulation it points `UV_PROJECT_ENVIRONMENT` at `/tmp/uv-project`, while
-a hosted run relies on its own checkout as the isolation boundary rather than
-on that variable.
+`act` emulation its change-detection step points `UV_PROJECT_ENVIRONMENT` at
+`/tmp/uv-project`, while a hosted run relies on its own checkout as the
+isolation boundary rather than on that variable. The later mutation step uses
+the act checkout's environment, so a local mutation run must use an exclusive
+checkout.
 
 Wheel verification in `build-wheels.yml` uses a `mktemp` directory with a
 cleanup trap instead of creating `.venv` or `.venv-newest` in the checkout.
