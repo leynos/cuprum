@@ -16,7 +16,6 @@ so a callback for an unterminated line cannot finish late unnoticed.
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import dataclasses as dc
 import time
 import typing as typ
@@ -25,8 +24,10 @@ from cuprum._capture_cleanup import _finalize_capture_handles
 from cuprum._process_lifecycle import _shielded_cleanup
 from cuprum._subprocess_deadline import _deadline_for_collection
 from cuprum._subprocess_stream_post_exit import (
+    _INCOMPLETE_CLEANUP_DRAIN_S,
     _INCOMPLETE_WORK_SETTLE_S,
     _io_finished_late,
+    _reconcile_bounded,
     _reported_timeout,
     _WriterCompletion,
 )
@@ -42,11 +43,6 @@ if typ.TYPE_CHECKING:
         _DrainPair,
         _RunTaskOwnership,
     )
-
-
-# A run with no configured timeout is unbounded, so settled cleanup bounds its
-# wait for a survivor-held pipe; the window keeps a stuck pipe from hanging it.
-_INCOMPLETE_CLEANUP_DRAIN_S = 2.0
 
 
 @dc.dataclass(frozen=True, slots=True)
@@ -93,53 +89,6 @@ type _Reconcile = cabc.Callable[
     ],
     cabc.Awaitable[_DrainPair],
 ]
-
-
-def _settlement_bound(execution: _SubprocessExecution) -> float:
-    """Return the bound for settling consumers during reconciliation."""
-    if execution.timeout is None:
-        return _INCOMPLETE_WORK_SETTLE_S
-    remaining = _deadline_for_collection(execution)
-    if remaining is None:
-        return _INCOMPLETE_WORK_SETTLE_S
-    # Even an expired run deadline gets the short settlement window, so a
-    # fragment callback can finish and its captured output can be reported.
-    return max(_INCOMPLETE_CLEANUP_DRAIN_S, remaining)
-
-
-async def _reconcile_bounded(
-    ctx: _CollectionContext,
-    reconcile: _Reconcile,
-) -> _DrainPair | None:
-    """Reconcile consumers under the work window, returning None on expiry."""
-    settle = asyncio.ensure_future(
-        reconcile(
-            ctx.process,
-            ctx.execution,
-            ctx.tasks,
-            _drain_context(ctx.execution, ctx.tasks, ctx.pid, preserve=True),
-        )
-    )
-    timer = asyncio.ensure_future(asyncio.sleep(_settlement_bound(ctx.execution)))
-    try:
-        done, _ = await asyncio.wait(
-            {settle, timer},
-            return_when=asyncio.FIRST_COMPLETED,
-        )
-    finally:
-        timer.cancel()
-        with contextlib.suppress(BaseException):
-            await timer
-    if settle in done:
-        return settle.result()
-    # A cancelled reader may start a fragment callback while it unwinds;
-    # cancel the consumers again so the callback cannot outlive the window.
-    settle.cancel()
-    for consumer in ctx.tasks.consumers:
-        if consumer is not None:
-            consumer.cancel()
-    await asyncio.gather(settle, return_exceptions=True)
-    return None
 
 
 async def _reconcile_collection_timeout(
@@ -363,7 +312,11 @@ async def _await_consumers_bounded(
                 if state.unproven and _work_active(ctx.execution, ctx.tasks)
                 else []
             )
-            done, _ = await asyncio.wait({consumer, *waiters}, timeout=bound)
+            done, _ = await asyncio.wait(
+                {consumer, *waiters},
+                timeout=bound,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
             for waiter in waiters:
                 if not waiter.done():
                     waiter.cancel()

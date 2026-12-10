@@ -4951,8 +4951,11 @@ active work raises `TimeoutExpired` (reporting the work window when no timeout
 was configured); expiry of the pipe window preserves the command's recorded
 result. Reconciliation after either expiry is bounded by the work window, so a
 fragment callback started while a reader is being cancelled cannot hold the run
-open. Cleanup that could not be observed is treated as unproven, never as
-settled. `INHERIT` and `OWN_GROUP` keep their previous drain behaviour.
+open; any drains it had already settled are still reported. A caller
+cancellation during that reconciliation settles the run's tasks before the
+cancellation propagates. Cleanup that could not be observed is treated as
+unproven, never as settled. `INHERIT` and `OWN_GROUP` keep their previous drain
+behaviour.
 
 Cleanup on ordinary exit is part of the contract: when the command exits,
 bounded cleanup stops and reaps its descendants before `run()` returns, because

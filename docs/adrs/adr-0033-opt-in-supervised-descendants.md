@@ -161,8 +161,10 @@ window; and once the work has settled, the wait for a survivor-held pipe is
 bounded by a two-second window. A work-window expiry with active work raises
 (reporting the synthetic window when no timeout was configured); the pipe
 window preserves the result, and reconciliation after either expiry is bounded
-by the work window so a fragment callback cannot outlive it. `INHERIT` and
-`OWN_GROUP` keep their previous drain behaviour.
+by the work window so a fragment callback cannot outlive it; drains already
+settled are still reported, and cancellation during reconciliation settles the
+run's tasks before it propagates. `INHERIT` and `OWN_GROUP` keep their previous
+drain behaviour.
 
 The host allows the supervisor `cancel_grace` plus a further two seconds for
 its own cleanup. If that expires, it sends a forced request and waits one
