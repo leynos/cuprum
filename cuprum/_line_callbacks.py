@@ -54,20 +54,35 @@ class _LineActivity:
     in_flight: int = 0
     last_completed: float | None = None
     cancelled: bool = False
+    _idle: asyncio.Event | None = None
 
     def begin(self) -> None:
         """Record that one line callback is running."""
         self.in_flight += 1
+        if self._idle is not None:
+            self._idle.clear()
+
+    def idle_event(self) -> asyncio.Event:
+        """Return the event set when no callback is running."""
+        if self._idle is None:
+            self._idle = asyncio.Event()
+            if self.in_flight == 0:
+                self._idle.set()
+        return self._idle
 
     def end(self, clock: cabc.Callable[[], float]) -> None:
         """Record that the callback finished, and when."""
         self.in_flight -= 1
         self.last_completed = clock()
+        if self.in_flight == 0 and self._idle is not None:
+            self._idle.set()
 
     def cancel(self) -> None:
         """Record that a callback was cancelled rather than completing."""
         self.in_flight -= 1
         self.cancelled = True
+        if self.in_flight == 0 and self._idle is not None:
+            self._idle.set()
 
 
 @dc.dataclass(frozen=True, slots=True)

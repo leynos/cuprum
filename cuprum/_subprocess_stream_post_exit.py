@@ -33,6 +33,7 @@ it, so the re-export direction is one-way and no cycle is introduced.
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses as dc
 import time
 import typing as typ
@@ -46,7 +47,6 @@ from cuprum._subprocess_timeout import _handle_stream_timeout
 from cuprum._teardown_policy import _TeardownPolicy
 
 if typ.TYPE_CHECKING:
-    import asyncio
     import collections.abc as cabc
 
     from cuprum._capture_types import CaptureSink
@@ -120,6 +120,7 @@ class _WriterCompletion:
 
     finished_at: float | None = None
     cancelled: bool = False
+    idle: asyncio.Event | None = None
 
 
 def _reported_timeout(execution: _SubprocessExecution) -> float:
@@ -134,12 +135,14 @@ def _watch_writer_completion(
     execution: _SubprocessExecution,
 ) -> _WriterCompletion:
     """Record when the stdin writer finishes, from now on."""
-    completion = _WriterCompletion()
+    idle = asyncio.Event()
+    completion = _WriterCompletion(idle=idle)
     writer = tasks.stdin_task
     if writer is None or writer.done():
         # No writer, or one that finished before the watch began, so nothing
         # it did can be late relative to a deadline checked after this point.
         completion.finished_at = 0.0
+        idle.set()
         return completion
     clock: cabc.Callable[[], float] = getattr(
         getattr(execution, "observation", None),
@@ -151,6 +154,7 @@ def _watch_writer_completion(
         """Record the writer's completion or cancellation."""
         completion.cancelled = task.cancelled()
         completion.finished_at = clock()
+        idle.set()
 
     writer.add_done_callback(record)
     return completion

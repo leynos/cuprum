@@ -311,13 +311,14 @@ def test_a_lost_final_record_without_a_timeout_settles_callback_work(
             asyncio.run(wait_dead(worker_pid, context="no-timeout worker"))
 
 
-def test_an_unterminated_callback_can_start_during_the_eof_window(
+def test_a_callback_can_start_during_the_eof_window(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A callback that starts during the EOF window returns to its budget."""
     pid_file = tmp_path / "eof-start.pid"
     ran: list[str] = []
+    finished: list[str] = []
 
     async def kill_and_lose_final(self: object) -> None:
         """Kill the supervisor so its worker survives holding the pipes."""
@@ -330,14 +331,15 @@ def test_an_unterminated_callback_can_start_during_the_eof_window(
     )
 
     async def on_line(event: LineEvent) -> None:
-        """Sleep only for the unterminated fragment delivered at end-of-file."""
+        """Sleep only for the late complete line delivered after the sample."""
         ran.append(event.text)
-        if event.text == "partial":
+        if event.text == "late-line":
             await asyncio.sleep(2.0)
+        finished.append(event.text)
 
     async def run_case() -> CommandResult:
-        """Run an unterminated tree whose fragment callback outlives the EOF window."""
-        return await tree_command(pid_file, "unterminated").run(
+        """Run a tree whose line starts a callback during the EOF window."""
+        return await tree_command(pid_file, "late-line").run(
             context=supervised_context(cancel_grace=0.2, timeout=10.0),
             output=RunOutputOptions(
                 capture=True,
@@ -347,9 +349,12 @@ def test_an_unterminated_callback_can_start_during_the_eof_window(
 
     try:
         result = asyncio.run(run_case())
-        assert "partial" in ran, "the unterminated callback must have run"
+        assert "late-line" in ran, "the late line callback must have run"
+        assert "late-line" in finished, (
+            "the callback must finish rather than be cancelled"
+        )
         assert result.exit_code == 0, (
-            f"the fragment callback must finish within its budget; got {result!r}"
+            f"the callback must finish within its budget; got {result!r}"
         )
     finally:
         worker_pid = int(pid_file.read_text()) if pid_file.exists() else None
@@ -553,28 +558,48 @@ def test_an_unterminated_line_callback_cannot_finish_after_the_deadline(
     pid_file = tmp_path / "unterminated.pid"
 
     ran: list[LineEvent] = []
+    started: list[float] = []
+    finished: list[float] = []
 
     async def hook(event: LineEvent) -> None:
         """Finish inside the settle window but after the run deadline."""
         ran.append(event)
+        started.append(time.monotonic())
         await asyncio.sleep(0.1)
+        finished.append(time.monotonic())
 
     async def run_case() -> None:
         """Require TimeoutExpired for the late unterminated-line callback."""
         with pytest.raises(TimeoutExpired) as excinfo:
             await tree_command(pid_file, "unterminated").run(
-                context=supervised_context(cancel_grace=2.5, timeout=1.0),
+                context=supervised_context(cancel_grace=4.0, timeout=2.0),
                 output=RunOutputOptions(
                     capture=True,
                     on_line=typ.cast("LineHook", hook),
                 ),
             )
         assert ran, "the unterminated-line callback must have run"
+        assert finished, "the unterminated-line callback must have finished"
         assert "partial" in _captured(excinfo.value), (
             "the drained timeout output must carry the fragment"
         )
 
+    began = time.monotonic()
     asyncio.run(run_case())
+
+    fragment_start = next(
+        start
+        for start, event in zip(started, ran, strict=True)
+        if event.text == "partial"
+    )
+    assert fragment_start - began > 2.0, (
+        "the fragment callback must start after the run deadline; "
+        f"started after {fragment_start - began:.3f}s"
+    )
+    worker_pid = int(pid_file.read_text(encoding="utf-8"))
+    assert not process_is_running(worker_pid), (
+        "the timeout must leave no pipe-holding worker behind"
+    )
 
 
 def test_a_late_callback_finalizes_a_spilled_capture(
@@ -598,7 +623,7 @@ def test_a_late_callback_finalizes_a_spilled_capture(
         """Require TimeoutExpired and a finalized spill directory."""
         with pytest.raises(TimeoutExpired):
             await tree_command(pid_file, "unterminated").run(
-                context=supervised_context(cancel_grace=2.5, timeout=1.0),
+                context=supervised_context(cancel_grace=4.0, timeout=2.0),
                 output=RunOutputOptions(
                     capture_stdout=FileBackedCapture(
                         spill_threshold_bytes=4,
