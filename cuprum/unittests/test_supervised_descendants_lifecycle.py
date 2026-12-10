@@ -262,6 +262,100 @@ def test_a_lost_final_record_keeps_on_time_work(
             asyncio.run(wait_dead(worker_pid, context="lost-final on-time worker"))
 
 
+def test_a_lost_final_record_without_a_timeout_settles_callback_work(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A callback with no run deadline starts, finishes, and keeps the result."""
+    pid_file = tmp_path / "lost-final-no-timeout.pid"
+    started: list[float] = []
+    finished: list[float] = []
+
+    async def kill_and_lose_final(self: object) -> None:
+        """Kill the supervisor so its worker survives holding the pipes."""
+        await asyncio.sleep(0)
+        typ.cast("_SupervisedProcess", self).hard_kill()
+
+    monkeypatch.setattr(
+        "cuprum._supervisor_process._SupervisedProcess._read_final",
+        kill_and_lose_final,
+    )
+
+    async def on_line(_event: LineEvent) -> None:
+        """Finish after the EOF guard's short window has begun."""
+        started.append(time.monotonic())
+        await asyncio.sleep(0.5)
+        finished.append(time.monotonic())
+
+    async def run_case() -> CommandResult:
+        """Run a captured tree with no timeout and a lost final record."""
+        return await tree_command(pid_file, "exit").run(
+            context=supervised_context(cancel_grace=0.2),
+            output=RunOutputOptions(
+                capture=True,
+                on_line=typ.cast("LineHook", on_line),
+            ),
+        )
+
+    try:
+        result = asyncio.run(run_case())
+        assert started, "the callback must have started"
+        assert finished, "the callback must finish rather than be cancelled"
+        assert result.exit_code == 0, (
+            f"the command's result must survive the callback work; got {result!r}"
+        )
+    finally:
+        worker_pid = int(pid_file.read_text()) if pid_file.exists() else None
+        if worker_pid is not None and process_is_running(worker_pid):
+            os.kill(worker_pid, signal.SIGKILL)
+            asyncio.run(wait_dead(worker_pid, context="no-timeout worker"))
+
+
+def test_finished_callbacks_do_not_hold_a_long_timeout_open(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A survivor-held pipe is bounded by the EOF window, not the run budget."""
+    pid_file = tmp_path / "finished-callbacks.pid"
+
+    async def kill_and_lose_final(self: object) -> None:
+        """Kill the supervisor so its worker survives holding the pipes."""
+        await asyncio.sleep(0)
+        typ.cast("_SupervisedProcess", self).hard_kill()
+
+    monkeypatch.setattr(
+        "cuprum._supervisor_process._SupervisedProcess._read_final",
+        kill_and_lose_final,
+    )
+
+    def on_line(_event: LineEvent) -> None:
+        """Accept each delivered line without delay."""
+
+    async def run_case() -> CommandResult:
+        """Run a no-op callback tree under an hour-long run deadline."""
+        return await tree_command(pid_file, "exit").run(
+            context=supervised_context(cancel_grace=0.2, timeout=3600.0),
+            output=RunOutputOptions(capture=True, on_line=on_line),
+        )
+
+    started = time.monotonic()
+    try:
+        result = asyncio.run(run_case())
+        elapsed = time.monotonic() - started
+        assert result.exit_code == 0, (
+            f"the command's result must survive the survivor; got {result!r}"
+        )
+        assert elapsed < 5.0, (
+            "a settled callback must not hold the run for its whole budget; "
+            f"took {elapsed:.3f}s"
+        )
+    finally:
+        worker_pid = int(pid_file.read_text()) if pid_file.exists() else None
+        if worker_pid is not None and process_is_running(worker_pid):
+            os.kill(worker_pid, signal.SIGKILL)
+            asyncio.run(wait_dead(worker_pid, context="long-timeout worker"))
+
+
 def test_stream_cancellation_during_settlement_reconciles(
     tmp_path: Path,
 ) -> None:
@@ -400,8 +494,13 @@ def test_a_late_callback_finalizes_a_spilled_capture(
     spill_dir = tmp_path / "spills"
     spill_dir.mkdir()
 
-    async def hook(_event: LineEvent) -> None:
+    ran: list[LineEvent] = []
+    spill_seen: list[bool] = []
+
+    async def hook(event: LineEvent) -> None:
         """Finish inside the settle window but after the run deadline."""
+        ran.append(event)
+        spill_seen.append(any(spill_dir.iterdir()))
         await asyncio.sleep(0.1)
 
     async def run_case() -> None:
@@ -421,6 +520,8 @@ def test_a_late_callback_finalizes_a_spilled_capture(
 
     asyncio.run(run_case())
 
+    assert ran, "the late callback must have run"
+    assert any(spill_seen), "a spill file must have been created before removal"
     assert not list(spill_dir.iterdir()), (
         "the post-drain timeout must remove the unkept spill file"
     )

@@ -675,35 +675,96 @@ def test_late_line_activity_after_the_drain_is_reported() -> None:
     ), "a callback finishing at 105 is not late for a deadline at 110"
 
 
+class _PendingTask:
+    """A task double that has not finished."""
+
+    def done(self) -> bool:
+        """Report that the task is still pending."""
+        return False
+
+
+@dc.dataclass(frozen=True, slots=True)
+class _UnprovenCase:
+    """One arrangement of unproven cleanup's drain bound."""
+
+    clock: float
+    timeout: float | None
+    on_line: bool
+    stdin: object | None
+    activity_state: str
+    expected: float
+
+
 @pytest.mark.parametrize(
-    ("clock", "on_line", "stdin", "expected"),
+    "case",
     [
-        (105.0, None, None, 1.0),
-        (105.0, object(), None, 5.0),
-        (105.0, None, object(), 5.0),
-        (115.0, object(), None, 0.0),
+        _UnprovenCase(
+            105.0, 10.0, on_line=False, stdin=None, activity_state="idle", expected=1.0
+        ),
+        _UnprovenCase(
+            103.0, 10.0, on_line=True, stdin=None, activity_state="idle", expected=7.0
+        ),
+        _UnprovenCase(
+            105.0,
+            10.0,
+            on_line=True,
+            stdin=None,
+            activity_state="finished",
+            expected=1.0,
+        ),
+        _UnprovenCase(
+            103.0,
+            10.0,
+            on_line=False,
+            stdin=_PendingTask(),
+            activity_state="idle",
+            expected=7.0,
+        ),
+        _UnprovenCase(
+            115.0, 10.0, on_line=True, stdin=None, activity_state="idle", expected=0.0
+        ),
+        _UnprovenCase(
+            105.0, None, on_line=True, stdin=None, activity_state="idle", expected=5.0
+        ),
+        _UnprovenCase(
+            105.0,
+            None,
+            on_line=True,
+            stdin=None,
+            activity_state="finished",
+            expected=1.0,
+        ),
     ],
-    ids=["capture-only", "callback-budget", "producer-budget", "callback-expired"],
+    ids=[
+        "capture-only",
+        "active-callback",
+        "finished-callback",
+        "active-producer",
+        "expired-callback",
+        "no-timeout-active",
+        "no-timeout-finished",
+    ],
 )
 def test_unproven_cleanup_preserves_results_with_the_right_bound(
-    clock: float,
-    on_line: object | None,
-    stdin: object | None,
-    expected: float,
+    case: _UnprovenCase,
 ) -> None:
-    """Unproven cleanup preserves the result while active work keeps its budget."""
+    """Unproven cleanup preserves the result and separates work from EOF."""
     process = types.SimpleNamespace(cleanup_incomplete=True)
+    activity = _LineActivity()
+    if case.activity_state == "finished":
+        activity.begin()
+        activity.end(lambda: 101.0)
     execution = types.SimpleNamespace(
-        timeout=10.0,
+        timeout=case.timeout,
         started_at=100.0,
-        observation=types.SimpleNamespace(monotonic_clock=lambda: clock),
+        observation=types.SimpleNamespace(monotonic_clock=lambda: case.clock),
         supervises_descendants=True,
-        on_line=on_line,
-        line_activity=_LineActivity(),
+        on_line=object() if case.on_line else None,
+        line_activity=activity,
     )
     tasks = typ.cast(
         "_RunTaskOwnership",
-        types.SimpleNamespace(consumers=(None, None), stdin_task=stdin),
+        types.SimpleNamespace(consumers=(None, None), stdin_task=case.stdin),
     )
 
     bound, bounded = _post_exit_drain_bound(
@@ -713,20 +774,21 @@ def test_unproven_cleanup_preserves_results_with_the_right_bound(
         _WriterCompletion(finished_at=0.0),
     )
 
-    assert bound == pytest.approx(expected), (
+    assert bound == pytest.approx(case.expected), (
         f"unproven cleanup must bound by the expected value; got {bound!r}"
     )
     assert bounded, "unproven cleanup must preserve the command's result"
 
 
-def test_cancelled_line_activity_counts_as_late() -> None:
+@pytest.mark.parametrize("timeout", [10.0, None], ids=["deadline", "no-deadline"])
+def test_cancelled_line_activity_counts_as_late(timeout: float | None) -> None:
     """A callback cancelled by the drain did not finish its work."""
     activity = _LineActivity()
     activity.begin()
     activity.cancel()
     execution = types.SimpleNamespace(
         supervises_descendants=True,
-        timeout=10.0,
+        timeout=timeout,
         started_at=100.0,
         on_line=object(),
         line_activity=activity,
