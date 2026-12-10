@@ -89,10 +89,10 @@ def _merged_lineage(previous: cabc.Sequence[int], newest: int) -> tuple[int, ...
 
 
 @contextlib.contextmanager
-def _metadata_lock(fd: int) -> cabc.Iterator[None]:
-    """Serialize record read-modify-write across processes on POSIX."""
+def _metadata_lock(fd: int) -> cabc.Iterator[bool]:
+    """Serialize record access, reporting whether the lock was acquired."""
     if os.name == "nt":
-        yield
+        yield True
         return
     fcntl = importlib.import_module("fcntl")
     deadline = time.monotonic() + _METADATA_LOCK_TIMEOUT
@@ -106,13 +106,13 @@ def _metadata_lock(fd: int) -> cabc.Iterator[None]:
             )
         except OSError:
             if time.monotonic() >= deadline:
-                yield
+                yield False
                 return
             time.sleep(_METADATA_LOCK_POLL)
             continue
         break
     try:
-        yield
+        yield True
     finally:
         with contextlib.suppress(OSError):
             fcntl.lockf(fd, fcntl.LOCK_UN, _HOLDER_LIMIT, _HOLDER_OFFSET)
@@ -146,6 +146,16 @@ def _write_lineage(
     os.write(fd, record)
 
 
+def _report_holder_unsynchronized() -> None:
+    """Warn that a record update was skipped rather than written unserialized."""
+    print(
+        "[cuprum env-lock] warning: could not serialize the lock holder record; "
+        "the update was skipped",
+        file=sys.stderr,
+        flush=True,
+    )
+
+
 def _report_holder_failure(error: OSError) -> None:
     """Warn that the diagnostic record could not be written."""
     print(
@@ -168,7 +178,10 @@ def write_holder(
     rather than failing the command.
     """
     try:
-        with _metadata_lock(fd):
+        with _metadata_lock(fd) as locked:
+            if not locked:
+                _report_holder_unsynchronized()
+                return
             _write_lineage(fd, _merged_lineage(previous_pids, os.getpid()), command)
     except OSError as error:
         _report_holder_failure(error)
@@ -183,7 +196,10 @@ def append_holder(fd: int, command: cabc.Sequence[str]) -> None:
     command.
     """
     try:
-        with _metadata_lock(fd):
+        with _metadata_lock(fd) as locked:
+            if not locked:
+                _report_holder_unsynchronized()
+                return
             previous = _pids_from_fd(fd)
             _write_lineage(fd, _merged_lineage(previous, os.getpid()), command)
     except OSError as error:
@@ -231,6 +247,28 @@ def _parse_holder(data: bytes) -> HolderStatus:
     return HolderStatus(HolderState.RECORDED, pids[0], label, pids)
 
 
+def _acquire_shared(fd: int) -> bool:
+    """Take the shared metadata lock within the bound, reporting success."""
+    if os.name == "nt":
+        return True
+    fcntl = importlib.import_module("fcntl")
+    deadline = time.monotonic() + _METADATA_LOCK_TIMEOUT
+    while True:
+        try:
+            fcntl.lockf(
+                fd,
+                fcntl.LOCK_SH | fcntl.LOCK_NB,
+                _HOLDER_LIMIT,
+                _HOLDER_OFFSET,
+            )
+        except OSError:
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(_METADATA_LOCK_POLL)
+            continue
+        return True
+
+
 def read_holder(lock_path: pth.Path) -> HolderStatus:
     """Read the lock file's holder record without taking the lock.
 
@@ -250,17 +288,9 @@ def read_holder(lock_path: pth.Path) -> HolderStatus:
         return HolderStatus(HolderState.ABSENT)
     except OSError:
         return HolderStatus(HolderState.UNREADABLE)
-    if os.name != "nt":
-        try:
-            fcntl = importlib.import_module("fcntl")
-            fcntl.lockf(
-                fd,
-                fcntl.LOCK_SH | fcntl.LOCK_NB,
-                _HOLDER_LIMIT,
-                _HOLDER_OFFSET,
-            )
-        except OSError:
-            pass
+    if not _acquire_shared(fd):
+        os.close(fd)
+        return HolderStatus(HolderState.UNREADABLE)
     try:
         os.lseek(fd, _HOLDER_OFFSET, os.SEEK_SET)
         data = os.read(fd, _HOLDER_LIMIT)

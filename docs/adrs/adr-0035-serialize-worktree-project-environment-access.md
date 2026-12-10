@@ -162,16 +162,22 @@ marker still matches through any live recorded owner, and the new owner's
 descriptor-closing descendants match through the newest owner. Record updates
 are serialized with a metadata byte-range lock beyond the primary lock byte;
 exited owners are pruned, and the live ancestry is capped at 400 owners, which
-fits the 4 KiB record bound. Metadata reads are non-blocking and a writer waits
-at most one second, so a stopped writer cannot block a contender indefinitely.
-A descendant that closed the descriptor, as Python's `close_fds` default does,
-falls back to the recorded-holder check: the record must name the live holder
-and is re-read after a failed probe. That fallback is the descriptor-lifetime
-limitation: a process that closes every inherited descriptor and outlives its
-owner is outside the guarantee. A descendant that inherits the marker after its
-owner exits and kept the descriptor cannot re-enter a lock another gate now
-owns; it waits instead. A different worktree or explicit lock file still takes
-its own lock.
+fits the 4 KiB record bound. Metadata readers and writers each wait at most one
+second; a read that cannot take the shared lock reports the record as
+unreadable, and a write that cannot take the exclusive lock is skipped with a
+warning, so a stopped writer can neither block a contender indefinitely nor
+expose a partial or unserialized record. A skipped update can leave that
+adopter outside the record; its descriptor-retaining descendants are
+unaffected, and a descriptor-closing descendant of the skipped adopter is
+outside the guarantee for that pathological case. A descendant that closed the
+descriptor, as Python's `close_fds` default does, falls back to the
+recorded-holder check: the record must name the live holder and is re-read
+after a failed probe. That fallback is the descriptor-lifetime limitation: a
+process that closes every inherited descriptor and outlives its owner is
+outside the guarantee. A descendant that inherits the marker after its owner
+exits and kept the descriptor cannot re-enter a lock another gate now owns; it
+waits instead. A different worktree or explicit lock file still takes its own
+lock.
 
 ### Routing
 

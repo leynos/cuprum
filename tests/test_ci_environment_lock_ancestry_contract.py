@@ -22,6 +22,11 @@ from scripts import environment_lock as guard
 from scripts import environment_lock_backend as backend
 from tests.helpers.environment_lock_fixture import make_guard_worktree
 
+pytestmark = pytest.mark.skipif(
+    os.name == "nt",
+    reason="these contracts exercise POSIX metadata locks",
+)
+
 _ADOPTER_SCRIPT = """
 import os
 import pathlib as pth
@@ -189,7 +194,7 @@ def test_live_owners_beyond_the_previous_cap_survive(tmp_path: pth.Path) -> None
 
 
 def test_metadata_contention_is_bounded(tmp_path: pth.Path) -> None:
-    """A stopped metadata writer must not block reads or updates indefinitely."""
+    """A stopped metadata writer must not block or corrupt the record."""
     root = make_guard_worktree(tmp_path)
     request = _request(root)
     ready = tmp_path / "metadata-ready"
@@ -197,10 +202,18 @@ def test_metadata_contention_is_bounded(tmp_path: pth.Path) -> None:
         fd = backend.open_lock_file(request.lock_path)
         stack.callback(os.close, fd)
         backend.write_holder(fd, ["uv"])
+        with request.lock_path.open("rb") as stream:
+            before = stream.read()
         stack.enter_context(_spawn(_METADATA_HOLDER_SCRIPT, request.lock_path, ready))
         _wait_for(ready)
         started = time.monotonic()
-        backend.read_holder(request.lock_path)
+        status = backend.read_holder(request.lock_path)
         backend.append_holder(fd, ["uv"])
         elapsed = time.monotonic() - started
+        with request.lock_path.open("rb") as stream:
+            after = stream.read()
+    assert status.state is backend.HolderState.UNREADABLE, (
+        "a record under a paused writer must not be read partially"
+    )
+    assert after == before, "an unserialized update must be skipped, not written"
     assert elapsed < 4.0, f"metadata waits must stay bounded; took {elapsed:.2f}s"

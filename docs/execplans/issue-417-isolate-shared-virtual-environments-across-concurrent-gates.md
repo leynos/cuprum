@@ -1451,3 +1451,9 @@ checkout with another gate. A hosted mutation run cannot share this worktree's
   live adopters cannot evict the original owner. The concurrent-adopter
   regression keeps both children alive through verification and proves a
   guarded re-entry; a live-owner and a stopped-writer regression were added.
+- 2026-12-10T15:30:00Z: Metadata contention now preserves serialization:
+  reads that cannot take the shared lock report the record unreadable rather
+  than reading a partial update, and writes that cannot take the exclusive lock
+  are skipped with a warning. The ancestry contracts are POSIX-scoped, and the
+  stopped-writer regression checks both the unreadable status and that the
+  record bytes are unchanged.
