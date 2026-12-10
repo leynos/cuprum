@@ -468,6 +468,16 @@ differs; injected-double tests assert the double was actually called.
   waiting on a parked fragment callback. The pipe window widens to two seconds.
   A late-line tree mode exercises a callback starting during the pipe window;
   the no-timeout parked-callback regression asserts the synthetic timeout.
+- The thirteenth assessment round found that cancellation during the bounded
+  reconciliation left it running behind its shield, and that an expired
+  settlement timer discarded already-settled output. Cancellation now cancels
+  the settlement and consumers and awaits their cleanup before propagating, and
+  an expired timer gives the shielded settlement a short grace so its drains
+  are still reported. The long-deadline case uses an active callback and
+  asserts a prompt return; a lost-final unterminated case parks a fragment
+  callback and asserts the timeout with no run-owned tasks left; and the
+  late-line fixture now prints from the surviving worker after the leader
+  exits, so the callback is coordinated with the pipe window.
 - The tenth round removed a quadratic membership rebuild in each cleanup round,
   retained refused signals from the discovery fallback, chained the channel or
   decoding cause when the command status is missing, and made `communicate()`
@@ -696,5 +706,7 @@ The tenth round's no-timeout settlement and EOF-bound split are repaired with
 public regressions, and the eleventh round's dynamic work/EOF transitions and
 synthetic work-window reporting are repaired and pinned. The twelfth round's
 idle-wake and bounded-reconciliation cases are repaired with public
-regressions. A thirteenth assessment request is pending. Hosted CI, the
-original-issue assessment, the formal review loop, and the merge remain.
+regressions, and the thirteenth round's cancellation-finalization and
+drain-preservation cases are repaired and pinned. A fourteenth assessment
+request is pending. Hosted CI, the original-issue assessment, the formal review
+loop, and the merge remain.
