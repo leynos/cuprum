@@ -1212,6 +1212,25 @@ Removing `$(GUARDED_UV)` from the `.venv` recipe made
 `git diff --exit-code -- Makefile` passed. Log:
 `/tmp/mutation-guard-contract-final3-issue-417.out`.
 
+The behavioural negative control was run separately on `5656634b9`. Removing
+both the grouped `$(UV_GROUP_GUARD)` and the inner `$(GUARDED_UV)` calls from
+the `build` recipe makes the deterministic contention case fail:
+`test_make_targets_serialize_on_the_environment[writer-then-consumer]` exits 1
+with `AssertionError: descriptor closed before 'waiting up to'; got b''`,
+because the holder no longer owns the lock and the contender never waits. The
+Makefile was restored byte-for-byte, `git diff --exit-code -- Makefile` passed,
+and the three contention cases passed again in 1.82s. Log:
+`/tmp/negative-control-issue-417.out`.
+
+The mutation workflow's local ownership was verified against the pinned shared
+workflow. `.github/workflows/mutation-testing.yml` calls
+`leynos/shared-actions/.github/workflows/mutation-mutmut.yml@a9e83dc3...`, and
+that pinned file sets `UV_PROJECT_ENVIRONMENT=/tmp/uv-project` only inside
+`if [[ "${ACT:-}" == "true" ]]`; a hosted run uses the action's own checkout
+and environment on its own runner. The local `act` route therefore uses a
+shared temporary project outside any worktree, and a hosted mutation run cannot
+share this worktree's `.venv`.
+
 ### Retrospective
 
 - The launcher's exec-and-inherit design kept the lock through real pytest
@@ -1317,3 +1336,10 @@ Removing `$(GUARDED_UV)` from the `.venv` recipe made
   so the reverse case is a consumer, and the overlap record now names the
   maturin build, debug pump, and worker outcomes and reconciles the local test
   status with the success condition.
+- 2026-12-10T05:36:07Z: Recorded the behavioural negative control and the
+  mutation workflow's ownership. Removing the build guard makes the
+  deterministic writer-then-consumer contention case fail with a closed
+  descriptor before the wait diagnostic; the Makefile was restored
+  byte-for-byte and the three cases pass. The pinned shared mutation workflow
+  sets `UV_PROJECT_ENVIRONMENT=/tmp/uv-project` only under `ACT == 'true'`;
+  hosted mutation runs use their own checkout and environment.
