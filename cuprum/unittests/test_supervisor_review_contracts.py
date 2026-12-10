@@ -30,14 +30,18 @@ import pytest
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
+    from pathlib import Path
 
     from cuprum._subprocess_execution import _SubprocessExecution
     from cuprum._subprocess_wait_types import _DrainPair, _RunTaskOwnership
     from cuprum._supervisor_channel import _AsyncFrameReader
 
 from cuprum import TimeoutExpired
+from cuprum._capture_accumulators import build_accumulator
+from cuprum._capture_decode import _DecodeSettings
 from cuprum._line_callbacks import _LineActivity
 from cuprum._process_lifecycle import _shielded_cleanup
+from cuprum._stream_transport import _stream_transport
 from cuprum._subprocess_deadline import _remaining_deadline
 from cuprum._subprocess_stream_deadline import (
     _CollectionContext,
@@ -86,6 +90,8 @@ from cuprum._supervisor_spawn import (
     _supervisor_argv,
 )
 from cuprum._wait4_spawn import _request_cleanup
+from cuprum.capture_policy import FileBackedCapture
+from cuprum.unittests._startup_abandon_support import _execution
 
 _COMMAND_PID = 4_100_001
 _WORKER_PID = 4_100_002
@@ -1078,6 +1084,25 @@ def test_a_twice_cancelled_reconciliation_waits_for_its_settlement(
     asyncio.run(run_case())
 
 
+def test_disposing_the_timer_ignores_a_handled_cancellation() -> None:
+    """A handled cancellation must not make the timer's own cancellation raise."""
+
+    async def run_case() -> None:
+        """Catch an earlier cancellation, then dispose a timer without a new one."""
+        task = asyncio.current_task()
+        assert task is not None, "the case must run inside a task"
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.sleep(0)
+        assert task.cancelling() > 0, "the handled cancellation must stay counted"
+        timer = asyncio.ensure_future(asyncio.sleep(3600))
+        await _dispose_timer(timer)
+        await asyncio.gather(timer, return_exceptions=True)
+        assert timer.cancelled(), "the timer must still be cancelled"
+
+    asyncio.run(run_case())
+
+
 def test_disposing_the_timer_preserves_caller_cancellation() -> None:
     """A cancellation during timer disposal must not become a result."""
 
@@ -1092,6 +1117,130 @@ def test_disposing_the_timer_preserves_caller_cancellation() -> None:
             await disposal
         await asyncio.gather(timer, return_exceptions=True)
         assert timer.cancelled(), "the timer must end cancelled either way"
+
+    asyncio.run(run_case())
+
+
+def _owned_tasks(
+    consumers: tuple[asyncio.Task[typ.Any] | None, ...],
+    captures: tuple[object, object] = (None, None),
+) -> _RunTaskOwnership:
+    """Return task ownership for a reconciliation case."""
+    return typ.cast(
+        "_RunTaskOwnership",
+        types.SimpleNamespace(
+            consumers=consumers,
+            stdin_task=None,
+            idle=None,
+            captures=captures,
+            discard_on_cancel=None,
+        ),
+    )
+
+
+async def _cancel_twice(reconciliation: asyncio.Task[typ.Any]) -> None:
+    """Cancel a reconciliation twice, yielding between the requests."""
+    for round_number in range(2):
+        reconciliation.cancel()
+        for _ in range(5):
+            await asyncio.sleep(0)
+        assert not reconciliation.done(), (
+            f"cancellation round {round_number} must not abandon the reconciliation"
+        )
+
+
+async def _spawn_pipe_holder() -> asyncio.subprocess.Process:
+    """Start a real child whose output pipes stay open."""
+    return await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-c",
+        "import time; time.sleep(30)",
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+
+
+def _transport_is_closing(stream: asyncio.StreamReader | None) -> bool:
+    """Return whether the transport carrying *stream* is closing."""
+    transport = _stream_transport(stream)
+    is_closing = getattr(transport, "is_closing", None)
+    return callable(is_closing) and bool(is_closing())
+
+
+async def _cancel_resistant_reader(
+    stream: asyncio.StreamReader,
+    cancelling: asyncio.Event,
+    released: asyncio.Event,
+) -> None:
+    """Read a real stream and absorb the first cancellation until released."""
+    try:
+        await stream.read()
+    except asyncio.CancelledError:
+        cancelling.set()
+        await released.wait()
+        raise
+
+
+def test_the_production_reconcile_settles_captures_and_transports(
+    tmp_path: Path,
+) -> None:
+    """A twice-cancelled reconcile frees real readers, captures, and transports."""
+    policy = FileBackedCapture(spill_threshold_bytes=None, directory=tmp_path)
+    settings = _DecodeSettings("utf-8", "strict", capture_bytes=False)
+
+    async def run_case() -> None:
+        """Park the reconcile on real readers, cancel twice, then release."""
+        released = asyncio.Event()
+        cancelling = asyncio.Event()
+        process = await _spawn_pipe_holder()
+        sink = build_accumulator(policy, stream="stdout", settings=settings)
+        assert sink is not None, "the file-backed policy must build a sink"
+        await sink.absorb(b"spilled")
+        assert await asyncio.to_thread(os.listdir, tmp_path), (
+            "the primed capture must create a spill"
+        )
+        try:
+            stdout, stderr = process.stdout, process.stderr
+            assert stdout is not None, "the pipe holder must expose stdout"
+            assert stderr is not None, "the pipe holder must expose stderr"
+            consumers = (
+                asyncio.ensure_future(
+                    _cancel_resistant_reader(stdout, cancelling, released)
+                ),
+                asyncio.ensure_future(
+                    _cancel_resistant_reader(stderr, cancelling, released)
+                ),
+            )
+            ctx = _CollectionContext(
+                process=process,
+                execution=_execution(policy),
+                tasks=_owned_tasks(consumers, (sink, None)),
+                pid=None,
+            )
+            reconciliation = asyncio.ensure_future(
+                _reconcile_bounded(ctx, _settle_group_and_reconcile_consumers)
+            )
+            await cancelling.wait()
+            await _cancel_twice(reconciliation)
+            released.set()
+            with pytest.raises(asyncio.CancelledError):
+                await reconciliation
+            assert all(consumer.done() for consumer in consumers), (
+                "every real reader must be settled at return"
+            )
+            assert _transport_is_closing(process.stdout), (
+                "the real stdout transport must be closing at return"
+            )
+            assert _transport_is_closing(process.stderr), (
+                "the real stderr transport must be closing at return"
+            )
+            assert not await asyncio.to_thread(os.listdir, tmp_path), (
+                "the capture spill must be removed at return"
+            )
+        finally:
+            process.kill()
+            await process.wait()
 
     asyncio.run(run_case())
 

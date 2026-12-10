@@ -662,6 +662,11 @@ differs; injected-double tests assert the double was actually called.
   caller cancellation arriving during disposal. The timer's own cancellation is
   still swallowed, but a cancellation from the caller is never silently
   converted into a returned result.
+- 2026-12-11: Classify a timer-disposal cancellation by the increase in the
+  task's cancellation count across the await, so a previously handled
+  cancellation cannot make the timer's own cancellation look like a new
+  request. The production reconciliation case now uses a real pipe-holding
+  child, real readers, a primed file-backed capture, and real transports.
 
 ## Outcomes & retrospective
 
@@ -738,5 +743,8 @@ repaired and pinned with a coordinated disposal test, and the production
 reconciliation is exercised directly: a twice-cancelled run settles its readers
 and releases its transports before the cancellation returns. The late-line case
 records the drain's first pipe-window selection and asserts the callback starts
-after it. A sixteenth assessment request is pending. Hosted CI, the
-original-issue assessment, the formal review loop, and the merge remain.
+after it. The sixteenth round's timer classification is repaired and pinned,
+and the production reconciliation case checks real readers, a real capture
+spill, and real transports at return. A seventeenth assessment request is
+pending. Hosted CI, the original-issue assessment, the formal review loop, and
+the merge remain.
