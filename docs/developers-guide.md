@@ -6547,14 +6547,19 @@ The ownership model is:
   remaining members when its handle closes. A normal exit drains the job, and
   an interruption terminates it; both drain by reading the job's active-process
   accounting, bounded at 120 seconds. If the drain expires on a normal exit,
-  the launcher terminates the remaining members, releases the lock only after
-  the termination, and fails the run because their work may have been cut
-  short. If the job object cannot be created or assigned, the launcher
-  terminates the suspended child and exits with status 1 without running the
-  command. The `taskkill /T` and direct-child fallback applies when an
-  interruption cannot terminate an owned job, and reports that cleanup was not
-  confirmed. A child that cannot be resumed is terminated and fails the run the
-  same way, because the command never started. A descendant that survives a
+  the launcher terminates the remaining members and releases the lock only
+  after the termination. A known build daemon, such as the MSVC PDB server that
+  waits ten idle minutes, preserves the command's status; any other member
+  fails the run because its work may have been cut short. If termination cannot
+  be confirmed, the launcher fails and reports the members; the termination was
+  already requested and kill-on-close reissues it when the last handle closes,
+  so no member can continue user-mode work, but the unconfirmed drain is
+  reported rather than hidden. If the job object cannot be created or assigned,
+  the launcher terminates the suspended child and exits with status 1 without
+  running the command. The `taskkill /T` and direct-child fallback applies when
+  an interruption cannot terminate an owned job, and reports that cleanup was
+  not confirmed. A child that cannot be resumed is terminated and fails the run
+  the same way, because the command never started. A descendant that survives a
   failed `taskkill` fallback is ended by the job's kill-on-close limit when the
   launcher closes its handle; a host where the job cannot be established never
   runs the child at all.

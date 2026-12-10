@@ -7,8 +7,9 @@ object, resumes it, and drains the job on normal exit and on interruption.
 
 Closing the job on a normal exit is what keeps the lock honest: a descendant
 that outlives the foreground command either stops within the drain bound or is
-force-terminated before the descriptor closes, and the run fails because that
-terminated work may have been required. A child that cannot be resumed never
+force-terminated before the descriptor closes. A known build daemon preserves
+the command's status; any other leftover fails the run because its work may
+have been required. A child that cannot be resumed never
 ran, so the launcher fails instead of reporting a command that silently did
 nothing.
 
@@ -81,6 +82,20 @@ def _terminate_tree(process: subprocess.Popen[bytes]) -> None:
             file=sys.stderr,
             flush=True,
         )
+
+
+#: Build-tool daemons that may outlive a successful guarded command. The
+#: MSVC PDB server shuts down after ten idle minutes by default, so no drain
+#: bound that a gate can afford would see it exit.
+_BUILD_DAEMONS = frozenset({"mspdbsrv.exe"})
+
+
+def _only_build_daemons(descriptions: list[str]) -> bool:
+    """Return whether every lingering member is a known build daemon."""
+    return bool(descriptions) and all(
+        description.split("(", 1)[0].lower() in _BUILD_DAEMONS
+        for description in descriptions
+    )
 
 
 def _popen_options() -> dict[str, int]:
@@ -158,9 +173,10 @@ def _drain_after_exit(
     -------
     int
         The child's status, 130 for an interrupt during the drain, or 1 when a
-        lingering tree had to be terminated or could not be terminated. A
-        forced termination fails the run because the terminated members may
-        have been doing work the gate still required.
+        lingering tree could not be terminated or had members that are not a
+        known build daemon. A known build daemon left behind by a successful
+        command is terminated before release without discarding the command's
+        status.
     """
     try:
         drained = job.wait_empty(TERMINATION_TIMEOUT_MS)
@@ -169,23 +185,33 @@ def _drain_after_exit(
         return 130
     if drained:
         return status
-    lingering = job.active_process_ids()
+    lingering = job.describe_processes()
     if not job.terminate():
         print(
             "[cuprum env-lock] failure: the guarded command exited but its "
             "job still had running processes after "
-            f"{TERMINATION_TIMEOUT_MS // 1000}s (pids: {lingering}), and "
+            f"{TERMINATION_TIMEOUT_MS // 1000}s ({lingering}), and "
             "terminating them could not be confirmed",
             file=sys.stderr,
             flush=True,
         )
         return 1
+    if _only_build_daemons(lingering):
+        print(
+            "[cuprum env-lock] warning: the guarded command exited but a "
+            f"build daemon was still running after "
+            f"{TERMINATION_TIMEOUT_MS // 1000}s ({lingering}); it was "
+            "terminated before the lock was released and the command's status "
+            "is preserved",
+            file=sys.stderr,
+            flush=True,
+        )
+        return status
     print(
-        "[cuprum env-lock] failure: the guarded command exited but its job "
-        f"still had running processes after {TERMINATION_TIMEOUT_MS // 1000}s "
-        f"(pids: {lingering}); they were terminated before the lock was "
-        "released, so the gate fails because their work may have been cut "
-        "short",
+        "[cuprum env-lock] failure: the guarded command exited but unknown "
+        f"processes were still running after {TERMINATION_TIMEOUT_MS // 1000}s "
+        f"({lingering}); they were terminated before the lock was released, so "
+        "the gate fails because their work may have been cut short",
         file=sys.stderr,
         flush=True,
     )

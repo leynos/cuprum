@@ -174,7 +174,11 @@ count = int(counter.read_text(encoding="utf-8")) if counter.exists() else 0
 counter.write_text(str(count + 1), encoding="utf-8")
 with pth.Path(os.environ["FAKE_UV_LOG"]).open("a", encoding="utf-8") as log:
     log.write(json.dumps(argv) + "\\n")
-if count == 0 and os.environ.get("FAKE_UV_BLOCK_FIRST") == "1":
+block_match = os.environ.get("FAKE_UV_BLOCK_MATCH", "")
+blocked = (count == 0 and os.environ.get("FAKE_UV_BLOCK_FIRST") == "1") or (
+    bool(block_match) and block_match in " ".join(argv)
+)
+if blocked:
     event = os.open(os.environ["FAKE_UV_EVENT"], os.O_WRONLY)
     os.write(event, b"started\\n")
     release = os.open(os.environ["FAKE_UV_RELEASE"], os.O_RDONLY)
@@ -211,7 +215,11 @@ class FakeUv:
         )
 
     def environment(
-        self, *, block_first: bool = False, status: int = 0
+        self,
+        *,
+        block_first: bool = False,
+        status: int = 0,
+        block_match: str = "",
     ) -> dict[str, str]:
         """Return the environment entries the fake program reads."""
         return {
@@ -220,6 +228,7 @@ class FakeUv:
             "FAKE_UV_LOG": str(self.log),
             "FAKE_UV_COUNTER": str(self.counter),
             "FAKE_UV_BLOCK_FIRST": "1" if block_first else "0",
+            "FAKE_UV_BLOCK_MATCH": block_match,
             "FAKE_UV_STATUS": str(status),
         }
 

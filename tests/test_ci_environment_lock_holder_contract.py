@@ -12,7 +12,7 @@ import typing as typ
 
 from scripts import environment_lock as guard
 from scripts import environment_lock_backend as backend
-from scripts.environment_lock_execution import pid_is_alive
+from scripts.environment_lock_execution import ExecutionHooks, pid_is_alive
 from tests.helpers.environment_lock_fixture import make_guard_worktree
 
 if typ.TYPE_CHECKING:
@@ -132,3 +132,69 @@ def test_a_stale_marker_cannot_reenter_while_a_new_holder_owns_the_lock(
         )
     finally:
         os.close(fd)
+
+
+def _write_holder_record(lock: pth.Path, pid: int) -> None:
+    """Write a holder record naming *pid* without taking the lock."""
+    with lock.open("r+b") as stream:
+        stream.truncate(1)
+        stream.seek(1)
+        stream.write(f"{pid} uv\n".encode())
+
+
+def _interleaving_hooks(lock: pth.Path, second: int) -> ExecutionHooks:
+    """Return hooks that switch the recorded holder during the probe."""
+
+    def probe(_path: pth.Path) -> bool:
+        """Rewrite the record as the new owner would, then fail the probe."""
+        _write_holder_record(lock, second)
+        return False
+
+    return ExecutionHooks(
+        is_alive=lambda _pid: True,
+        probe=probe,
+    )
+
+
+def test_a_holder_switch_between_the_read_and_probe_refuses_reentry(
+    tmp_path: pth.Path,
+) -> None:
+    """A record rewritten by the new owner must refuse the stale marker."""
+    root = make_guard_worktree(tmp_path)
+    request = guard.LockRequest(
+        worktree=root, lock_path=guard.lock_path_for(root, None)
+    )
+    fd = backend.open_lock_file(request.lock_path)
+    os.close(fd)
+    first, second = 111111, 222222
+    _write_holder_record(request.lock_path, first)
+    identity = os.path.normcase(str(request.lock_path))
+    marker = {guard.MARKER_ENV: f"{identity}:{first}"}
+    hooks = _interleaving_hooks(request.lock_path, second)
+    assert not guard._marker_matches(marker, request, hooks), (
+        "a marker whose owner was replaced during the probe must not re-enter"
+    )
+
+
+def test_an_owner_that_exits_before_confirmation_refuses_reentry(
+    tmp_path: pth.Path,
+) -> None:
+    """A record that still names an exited owner must refuse the marker."""
+    root = make_guard_worktree(tmp_path)
+    request = guard.LockRequest(
+        worktree=root, lock_path=guard.lock_path_for(root, None)
+    )
+    fd = backend.open_lock_file(request.lock_path)
+    os.close(fd)
+    owner = 333333
+    _write_holder_record(request.lock_path, owner)
+    identity = os.path.normcase(str(request.lock_path))
+    marker = {guard.MARKER_ENV: f"{identity}:{owner}"}
+    readings = iter([True, False])
+    hooks = ExecutionHooks(
+        is_alive=lambda _pid: next(readings),
+        probe=lambda _path: False,
+    )
+    assert not guard._marker_matches(marker, request, hooks), (
+        "an owner that exited before confirmation must not re-enter"
+    )

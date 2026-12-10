@@ -30,7 +30,6 @@ from scripts.environment_lock_win32 import (
     CREATE_SUSPENDED,
     INVALID_HANDLE,
     JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION,
-    JOB_OBJECT_BASIC_PROCESS_ID_LIST,
     JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
     JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
     RESUME_FAILED,
@@ -41,8 +40,8 @@ from scripts.environment_lock_win32 import (
     THREAD_SUSPEND_RESUME,
     ExtendedLimitInformation,
     JobAccounting,
-    ProcessIdList,
     ThreadEntry,
+    describe_job_processes,
 )
 
 __all__ = (
@@ -109,6 +108,13 @@ def _configure(api: object) -> None:
     calls.ResumeThread.restype = ctypes.c_uint32
     calls.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
     calls.WaitForSingleObject.restype = ctypes.c_uint32
+    calls.QueryFullProcessImageNameW.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_uint32,
+        ctypes.POINTER(ctypes.c_wchar),
+        ctypes.POINTER(ctypes.c_uint32),
+    ]
+    calls.QueryFullProcessImageNameW.restype = ctypes.c_int
     calls.CloseHandle.argtypes = [ctypes.c_void_p]
     calls.CloseHandle.restype = ctypes.c_int
 
@@ -333,28 +339,17 @@ class WindowsJob:
                 return False
             time.sleep(min(_POLL_MS / 1000, remaining))
 
-    def active_process_ids(self) -> list[int]:
-        """Return the ids still assigned to the job.
+    def describe_processes(self) -> list[str]:
+        """Return ``name(pid)`` for each process still assigned to the job.
 
         Returns
         -------
-        list of int
-            Up to the listing capacity's process ids; an empty list when the
-            query fails or the job is empty.
+        list of str
+            The job's current members, with image names where they can be
+            read; a member whose name is unavailable appears as its pid.
         """
         api = typ.cast("typ.Any", self._kernel32)
-        listing = ProcessIdList()
-        queried = api.QueryInformationJobObject(
-            self._handle,
-            JOB_OBJECT_BASIC_PROCESS_ID_LIST,
-            ctypes.byref(listing),
-            ctypes.sizeof(listing),
-            None,
-        )
-        if not queried:
-            return []
-        count = min(listing.NumberOfProcessIdsInList, len(listing.ProcessIdList))
-        return [int(listing.ProcessIdList[index]) for index in range(count)]
+        return describe_job_processes(api, self._handle)
 
     def terminate(self, timeout_ms: int = TERMINATION_TIMEOUT_MS) -> bool:
         """Terminate every job process and drain it within the bound.

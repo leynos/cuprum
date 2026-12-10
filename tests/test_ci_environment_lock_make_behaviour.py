@@ -46,10 +46,20 @@ posix_only = pytest.mark.skipif(
 )
 
 
-def _environment(fake: FakeUv, *, block_first: bool, status: int = 0) -> dict[str, str]:
+def _environment(
+    fake: FakeUv,
+    *,
+    block_first: bool,
+    status: int = 0,
+    block_match: str = "",
+) -> dict[str, str]:
     """Return a fixture environment carrying the fake uv's coordination."""
     return base_environment(
-        extra=fake.environment(block_first=block_first, status=status)
+        extra=fake.environment(
+            block_first=block_first,
+            status=status,
+            block_match=block_match,
+        )
     )
 
 
@@ -128,16 +138,25 @@ def test_make_writer_blocks_a_clean_until_release(tmp_path: pth.Path) -> None:
 
 
 @dc.dataclass(frozen=True, slots=True)
-class _SerializationCase:
-    """One holder/contender pair and the paths its assertions need."""
+class _SerializationTargets:
+    """One holder/contender pair and how the holder announces it started."""
 
-    root: pth.Path
-    fake: FakeUv
-    sentinel: pth.Path
     holder_target: str
     contender_target: str
     holder_args: tuple[str, ...] = ()
     contender_args: tuple[str, ...] = ()
+    holder_block_match: str | None = None
+    holder_invocations: int = 1
+
+
+@dc.dataclass(frozen=True, slots=True)
+class _SerializationCase:
+    """One serialization case and the paths its assertions need."""
+
+    root: pth.Path
+    fake: FakeUv
+    sentinel: pth.Path
+    targets: _SerializationTargets
 
 
 def _assert_contender_waits(
@@ -153,36 +172,41 @@ def _assert_contender_waits(
     assert case.sentinel.exists(), (
         "the holder must keep the environment intact while it runs"
     )
-    assert len(case.fake.invocations()) == 1, (
+    assert len(case.fake.invocations()) == case.targets.holder_invocations, (
         "the contender must not decide freshness or invoke uv "
         f"before the lock: {case.fake.invocations()}"
     )
     case.fake.release.write("x")
-    _require_success(holder, f"make {case.holder_target}")
-    _require_success(contender, f"make {case.contender_target}")
+    _require_success(holder, f"make {case.targets.holder_target}")
+    _require_success(contender, f"make {case.targets.contender_target}")
 
 
 def _check_serialized_targets(case: _SerializationCase) -> None:
     """Start both targets, require the wait, then release and reap them."""
-    environment = _environment(case.fake, block_first=True)
+    match = case.targets.holder_block_match
+    environment = _environment(
+        case.fake,
+        block_first=match is None,
+        block_match=match or "",
+    )
     holder = start_make(
         case.root,
-        [case.holder_target],
+        [case.targets.holder_target],
         options=MakeOptions(
             fake_uv=case.fake,
             env=environment,
-            extra_args=case.holder_args,
+            extra_args=case.targets.holder_args,
         ),
     )
     with owned_process(holder, kill_group=True):
         case.fake.event.read_until("started")
         contender = start_make(
             case.root,
-            [case.contender_target],
+            [case.targets.contender_target],
             options=MakeOptions(
                 fake_uv=case.fake,
                 env=environment,
-                extra_args=case.contender_args,
+                extra_args=case.targets.contender_args,
             ),
         )
         with owned_process(contender, kill_group=True):
@@ -191,11 +215,7 @@ def _check_serialized_targets(case: _SerializationCase) -> None:
 
 def _assert_make_targets_serialize(
     tmp_path: pth.Path,
-    *,
-    holder_target: str,
-    contender_target: str,
-    holder_args: cabc.Sequence[str] = (),
-    contender_args: cabc.Sequence[str] = (),
+    targets: _SerializationTargets,
 ) -> None:
     """Require one direct Make target to wait behind another and leave .venv."""
     root = make_worktree(tmp_path)
@@ -205,10 +225,7 @@ def _assert_make_targets_serialize(
         root=root,
         fake=fake,
         sentinel=sentinel,
-        holder_target=holder_target,
-        contender_target=contender_target,
-        holder_args=tuple(holder_args),
-        contender_args=tuple(contender_args),
+        targets=targets,
     )
     with fake.event, fake.release:
         _check_serialized_targets(case)
@@ -217,31 +234,40 @@ def _assert_make_targets_serialize(
     )
 
 
+_SERIALIZATION_TARGETS = [
+    pytest.param(
+        _SerializationTargets(
+            "build",
+            "typecheck",
+            contender_args=("-o", "build"),
+        ),
+        id="writer-then-consumer",
+    ),
+    pytest.param(
+        _SerializationTargets("build", "build"),
+        id="writer-then-writer",
+    ),
+    pytest.param(
+        _SerializationTargets(
+            "typecheck",
+            "build",
+            holder_args=("-o", "build"),
+            holder_block_match="ty==",
+            holder_invocations=2,
+        ),
+        id="consumer-then-writer",
+    ),
+]
+
+
 @posix_only
-@pytest.mark.parametrize(
-    ("holder_target", "contender_target"),
-    [
-        ("build", "typecheck"),
-        ("build", "build"),
-        ("typecheck", "build"),
-    ],
-    ids=["writer-then-consumer", "writer-then-writer", "consumer-then-writer"],
-)
+@pytest.mark.parametrize("targets", _SERIALIZATION_TARGETS)
 def test_make_targets_serialize_on_the_environment(
     tmp_path: pth.Path,
-    holder_target: str,
-    contender_target: str,
+    targets: _SerializationTargets,
 ) -> None:
     """Two direct Make targets take turns on the environment in either role."""
-    holder_extra = ("-o", "build") if holder_target == "typecheck" else ()
-    contender_extra = ("-o", "build") if contender_target == "typecheck" else ()
-    _assert_make_targets_serialize(
-        tmp_path,
-        holder_target=holder_target,
-        contender_target=contender_target,
-        holder_args=holder_extra,
-        contender_args=contender_extra,
-    )
+    _assert_make_targets_serialize(tmp_path, targets)
 
 
 def test_a_skipped_build_reaches_the_typecheck_consumer(tmp_path: pth.Path) -> None:

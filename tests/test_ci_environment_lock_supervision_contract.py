@@ -241,10 +241,17 @@ class _NormalProcess:
 class _RecordingJob:
     """A job that records its normal-exit drain outcome."""
 
-    def __init__(self, drained: bool, *, terminated: bool = True) -> None:
-        """Store the drain and termination results the job reports."""
+    def __init__(
+        self,
+        drained: bool,
+        *,
+        terminated: bool = True,
+        lingering: list[str] | None = None,
+    ) -> None:
+        """Store the drain, termination, and lingering-process results."""
         self.drained = drained
         self.terminated = terminated
+        self.lingering = lingering if lingering is not None else ["mspdbsrv.exe(4321)"]
         self.calls: list[str] = []
 
     def terminate(self) -> bool:
@@ -257,13 +264,31 @@ class _RecordingJob:
         self.calls.append("drain")
         return self.drained
 
-    def active_process_ids(self) -> list[int]:
-        """Report the lingering member the drain left behind."""
-        return [4321]
+    def describe_processes(self) -> list[str]:
+        """Report the lingering members the drain left behind."""
+        return list(self.lingering)
 
     def close(self) -> None:
         """Record the job release."""
         self.calls.append("close")
+
+
+def _supervise(
+    monkeypatch: pytest.MonkeyPatch,
+    process: _NormalProcess,
+    job: _RecordingJob | None,
+    *,
+    resumed: bool = True,
+) -> int:
+    """Run the supervision path with the supplied process and job."""
+    monkeypatch.setattr(supervise, "resume_process", lambda _pid: resumed)
+    monkeypatch.setattr(supervise.WindowsJob, "attach", lambda _process: job)
+    monkeypatch.setattr(
+        supervise.subprocess,
+        "Popen",
+        lambda *_args, **_kwargs: process,
+    )
+    return supervise.spawn_and_wait(["fake"], {})
 
 
 def test_spawn_and_wait_reports_an_unresumable_child(
@@ -273,14 +298,7 @@ def test_spawn_and_wait_reports_an_unresumable_child(
     """A child that cannot be resumed fails visibly instead of running late."""
     process = _NormalProcess(0)
     job = _RecordingJob(drained=True)
-    monkeypatch.setattr(supervise, "resume_process", lambda _pid: False)
-    monkeypatch.setattr(supervise.WindowsJob, "attach", lambda _process: job)
-    monkeypatch.setattr(
-        supervise.subprocess,
-        "Popen",
-        lambda *_args, **_kwargs: process,
-    )
-    assert supervise.spawn_and_wait(["fake"], {}) == 1, (
+    assert _supervise(monkeypatch, process, job, resumed=False) == 1, (
         "an unresumable child must not look successful"
     )
     assert job.calls == ["terminate", "close"], (
@@ -325,14 +343,7 @@ def test_spawn_and_wait_reports_an_unconfirmed_termination(
     """A drain and termination failure must fail rather than release silently."""
     process = _NormalProcess(0)
     job = _RecordingJob(drained=False, terminated=False)
-    monkeypatch.setattr(supervise, "resume_process", lambda _pid: True)
-    monkeypatch.setattr(supervise.WindowsJob, "attach", lambda _process: job)
-    monkeypatch.setattr(
-        supervise.subprocess,
-        "Popen",
-        lambda *_args, **_kwargs: process,
-    )
-    assert supervise.spawn_and_wait(["fake"], {}) == 1, (
+    assert _supervise(monkeypatch, process, job) == 1, (
         "an unconfirmed termination must fail the run"
     )
     assert job.calls == ["drain", "terminate", "close"], (
@@ -343,28 +354,37 @@ def test_spawn_and_wait_reports_an_unconfirmed_termination(
     )
 
 
-def test_spawn_and_wait_fails_when_a_lingering_job_is_terminated(
+def test_spawn_and_wait_preserves_status_for_a_build_daemon(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """Forced cleanup fails the run because required work may have been cut."""
+    """A terminated build daemon preserves the command's status."""
     process = _NormalProcess(5)
     job = _RecordingJob(drained=False)
-    monkeypatch.setattr(supervise, "resume_process", lambda _pid: True)
-    monkeypatch.setattr(supervise.WindowsJob, "attach", lambda _process: job)
-    monkeypatch.setattr(
-        supervise.subprocess,
-        "Popen",
-        lambda *_args, **_kwargs: process,
-    )
-    assert supervise.spawn_and_wait(["fake"], {}) == 1, (
-        "a terminated lingering tree must not look successful"
+    assert _supervise(monkeypatch, process, job) == 5, (
+        "a terminated build daemon must preserve the child's status"
     )
     assert job.calls == ["drain", "terminate", "close"], (
         f"a normal exit must drain and terminate before release: {job.calls}"
     )
     err = capsys.readouterr().err
-    assert "pids: [4321]" in err, "the terminated member ids must be reported"
-    assert "they were terminated" in err, (
-        "the terminated lingering processes must be reported"
+    assert "mspdbsrv.exe(4321)" in err, "the terminated member must be reported"
+    assert "build daemon" in err, "the cleanup must be described as a daemon"
+
+
+def test_spawn_and_wait_fails_on_an_unknown_lingering_process(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """An unidentified leftover fails the run because its work may matter."""
+    process = _NormalProcess(5)
+    job = _RecordingJob(drained=False, lingering=["python.exe(4321)"])
+    assert _supervise(monkeypatch, process, job) == 1, (
+        "an unknown lingering process must not look successful"
     )
+    assert job.calls == ["drain", "terminate", "close"], (
+        f"the job must be released after termination: {job.calls}"
+    )
+    err = capsys.readouterr().err
+    assert "python.exe(4321)" in err, "the unknown member must be reported"
+    assert "unknown processes" in err, "the failure must identify the unknown tree"

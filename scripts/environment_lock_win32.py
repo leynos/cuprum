@@ -8,6 +8,7 @@ module is safe to load before the protected project environment exists.
 from __future__ import annotations
 
 import ctypes
+import typing as typ
 
 #: Create the guarded child suspended so it cannot spawn before assignment.
 CREATE_SUSPENDED = 0x00000004
@@ -37,6 +38,12 @@ PROCESS_ID_CAPACITY = 64
 
 #: Kill every remaining member when the job's last handle closes.
 JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000
+
+#: Access right that permits reading a process's image name.
+PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+
+#: Longest image path read for a drain diagnostic.
+IMAGE_NAME_LIMIT = 1024
 
 #: ``ResumeThread`` failure value.
 RESUME_FAILED = 0xFFFFFFFF
@@ -110,4 +117,63 @@ class JobAccounting(ctypes.Structure):
         ("TotalProcesses", ctypes.c_uint32),
         ("ActiveProcesses", ctypes.c_uint32),
         ("TotalTerminatedProcesses", ctypes.c_uint32),
+    ]
+
+
+def _describe_process(calls: object, pid: int) -> str:
+    """Return ``name(pid)``, or the bare pid when its image cannot be read."""
+    api = typ.cast("typ.Any", calls)
+    handle = api.OpenProcess(
+        PROCESS_QUERY_LIMITED_INFORMATION,
+        False,  # ruff: ignore[boolean-positional-value-in-call] - WIN32 flag.
+        pid,
+    )
+    if not handle:
+        return str(pid)
+    try:
+        buffer = ctypes.create_unicode_buffer(IMAGE_NAME_LIMIT)
+        size = ctypes.c_uint32(IMAGE_NAME_LIMIT)
+        named = api.QueryFullProcessImageNameW(
+            handle,
+            0,
+            buffer,
+            ctypes.byref(size),
+        )
+        # The buffer holds a Windows path; split on both separators so the
+        # diagnostic names the image identically on every host.
+        image = buffer.value.replace("\\", "/").rsplit("/", 1)[-1]
+        return f"{image}({pid})" if named else str(pid)
+    finally:
+        api.CloseHandle(handle)
+
+
+def describe_job_processes(api: object, job_handle: int) -> list[str]:
+    """Return ``name(pid)`` for each member still assigned to the job.
+
+    The drain diagnostic must say what is still alive, not only how many
+    processes remain. A member whose image name cannot be read is reported by
+    pid so an unknown process is still visible.
+
+    Returns
+    -------
+    list of str
+        One ``name(pid)`` entry per assigned process; an entry is the bare pid
+        when its image name cannot be read, and the list is empty when the
+        query fails or the job is empty.
+    """
+    calls = typ.cast("typ.Any", api)
+    listing = ProcessIdList()
+    queried = calls.QueryInformationJobObject(
+        job_handle,
+        JOB_OBJECT_BASIC_PROCESS_ID_LIST,
+        ctypes.byref(listing),
+        ctypes.sizeof(listing),
+        None,
+    )
+    if not queried:
+        return []
+    count = min(listing.NumberOfProcessIdsInList, len(listing.ProcessIdList))
+    return [
+        _describe_process(calls, int(listing.ProcessIdList[index]))
+        for index in range(count)
     ]

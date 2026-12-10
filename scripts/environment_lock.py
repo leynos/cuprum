@@ -135,9 +135,9 @@ def _marker_matches(
     descendant that keeps the inherited environment after its owner exits
     therefore cannot re-enter on a lock another gate now owns: the recorded
     holder either no longer matches or no longer exists, so it waits for the
-    lock instead. Requiring the recorded holder to be alive also closes the
-    interleaving in which the old owner exits and a new one acquires between
-    the holder read and the probe.
+    lock instead. The record is re-read after a failed probe, so an owner that
+    exits and a new one that acquires between the first read and the probe
+    cannot admit the stale descendant.
 
     Returns
     -------
@@ -156,7 +156,14 @@ def _marker_matches(
         return False
     if not hooks.is_alive(holder):
         return False
-    return not hooks.probe(request.lock_path)
+    if hooks.probe(request.lock_path):
+        return False
+    # The probe failed, so some owner holds the lock. The record read before
+    # the probe is not authoritative: the previous owner may have exited and a
+    # new one acquired in between. Confirm the record still names the live
+    # holder before treating this process as a descendant of it.
+    confirmed = holder_pid(read_holder(request.lock_path))
+    return confirmed == holder and hooks.is_alive(confirmed)
 
 
 def _restore_signal_dispositions() -> None:

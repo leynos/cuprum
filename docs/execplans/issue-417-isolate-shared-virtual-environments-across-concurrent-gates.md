@@ -114,9 +114,11 @@ The remaining entrypoints are:
   mutation step runs the action's project-mode `uv run` in the action-owned
   checkout. They are independent owners by checkout and environment. A nested
   project-mode `uv run` inside a shared action stays inside that action's
-  ownership boundary; the repository lock does not reach into it. The mutation
-  step was not exercised under local `act`, so its independence is the action's
-  declared boundary rather than a locally verified absence of a shared-checkout
+  ownership boundary; the repository lock does not reach into it. The export is
+  inside the pinned workflow's `Detect changed files` step only (the `ACT`
+  branch at lines 182-185); no later step sets it. The mutation step was not
+  exercised under local `act`, so its independence is the action's declared
+  boundary rather than a locally verified absence of a shared-checkout
   collision.
 
 The Python selection is not pinned in `[tool.uv]`; uv chooses an interpreter
@@ -196,20 +198,21 @@ excluded from all budgets.
   Make fixtures plus the additional benchmark consumers the inventory found. At
   the assessed head `fbc466fb5` the measured result was 5,412 net lines
   excluding documentation, the Makefile, and workflow YAML; at the final head
-  it is 6,255, because the post-review remediation added the Hypothesis
+  it is 6,696, because the post-review remediation added the Hypothesis
   property and state-machine contracts, the Windows job-object integration
-  test, the Windows suspended-start supervision, the lock-byte separation, and
-  the kill-on-close job limit with its Win32 binding and contract. That exceeds
-  the revised 2,300 ceiling, and the overrun is recorded here as the escalation
-  the tolerance requires rather than silently re-baselined. The additional
-  lines are verification and platform supervision for the same accepted scope;
-  no new scope was taken. A reviewer who does not accept that split should ask
-  for a narrowed contract rather than treat the ceiling as met.
+  test, the Windows suspended-start supervision, the lock-byte separation, the
+  kill-on-close job limit, and the named lingering-process diagnostic with its
+  build-daemon policy. That exceeds the revised 2,300 ceiling, and the overrun
+  is recorded here as the escalation the tolerance requires rather than
+  silently re-baselined. The additional lines are verification and platform
+  supervision for the same accepted scope; no new scope was taken. A reviewer
+  who does not accept that split should ask for a narrowed contract rather than
+  treat the ceiling as met.
 - **Configuration budget:** 150 net lines across declarative workflow YAML and
   any configuration files. Measured: 33 net lines at the final head.
 - **Documentation budget:** 500 net lines excluding this ExecPlan, across the
   ADR, developers' guide, repository layout, and documentation contents.
-  Measured: 410 net lines at the final head.
+  Measured: 422 net lines at the final head.
 - **File count:** 12 changed files excluding this ExecPlan. The first measured
   result was 24 including the four split bootstrap modules, the bootstrap
   contract, and their fixture support, and the ceiling was revised to 26. At
@@ -1343,3 +1346,22 @@ share this worktree's `.venv`.
   byte-for-byte and the three cases pass. The pinned shared mutation workflow
   sets `UV_PROJECT_ENVIRONMENT=/tmp/uv-project` only under `ACT == 'true'`;
   hosted mutation runs use their own checkout and environment.
+- 2026-12-10T05:56:06Z: Refined the Windows cleanup policy after the hosted
+  lane failed at `753f0a2ab` in "Build the native extension" under the
+  fail-on-any-leftover rule. The drain diagnostic now names every member
+  (`JobObjectBasicProcessIdList` plus `QueryFullProcessImageNameW`). A leftover
+  that is the MSVC PDB server, `mspdbsrv.exe`, is terminated and the command's
+  status preserved, because that server waits ten idle minutes before exiting
+  and is not the gate's work. Any other leftover still fails the run. The
+  hosted failure and the Visual Studio documentation of the ten-minute idle
+  shutdown are the evidence for the exception.
+- 2026-12-10T06:43:28Z: Applied the second assessment round. Re-entry re-reads
+  the holder record after a failed probe and requires the same live holder; two
+  coordinated tests cover a record switched inside the probe and an owner that
+  exits before confirmation. The reverse Make contention case blocks the
+  `$(TY)` invocation through a match-based fake-uv handshake, so the writer
+  waits behind the active consumer rather than the sync. The Windows drain
+  names every member and preserves the command status only for `mspdbsrv.exe`;
+  unknown members and unconfirmed termination fail. The serialization cases are
+  grouped in `_SerializationTargets`, and the supervision fakes share one
+  `_supervise` helper, which clears the local CodeScene delta.

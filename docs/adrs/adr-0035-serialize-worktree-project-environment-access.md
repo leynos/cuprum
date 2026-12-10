@@ -106,9 +106,16 @@ it to a job object that carries `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, resumes
 it, and holds the lock in the parent while the foreground command runs. A
 normal exit drains the job before releasing the lock, and an interruption
 terminates the job and drains it, both bounded at 120 seconds. A normal exit
-whose drain expires force-terminates the remaining members and fails the run,
-because those members may have been doing work the gate still required; the
-liveness of the recorded holder, not only its pid match, is required for
+whose drain expires terminates the remaining members before the lock is
+released. If every member is a known build daemon, the command's status is
+preserved, because the MSVC PDB server waits ten idle minutes before it exits
+and is not the gate's work; any other member fails the run because its work may
+have been required. The diagnostic names each member. If termination cannot be
+confirmed, the launcher fails the run and reports the members: the job has
+already been asked to terminate them, and the kill-on-close limit reissues
+termination when the last handle closes, so a member cannot continue user-mode
+work after release; the failed emptiness observation is reported, not hidden.
+The liveness of the recorded holder, not only its pid match, is required for
 re-entry. The drain reads the job's documented active-process accounting
 because a job handle does not signal merely when its processes exit. If the job
 object cannot be created or the process cannot be assigned to it, the launcher

@@ -10,6 +10,7 @@ from __future__ import annotations
 import typing as typ
 
 from scripts import environment_lock_windows as guard_windows
+from scripts.environment_lock_win32 import JOB_OBJECT_BASIC_PROCESS_ID_LIST
 
 
 class _JobProcess:
@@ -37,6 +38,7 @@ class _FakeKernel32:
         self.wait = wait
         self.active: list[int] = [0]
         self.process_ids: list[int] = [4321, 4322]
+        self.image_names: list[str] = ["mspdbsrv.exe", "python.exe"]
         self.query_ok = True
         self.set_info = True
         self.snapshot = 99
@@ -54,6 +56,7 @@ class _FakeKernel32:
             "TerminateJobObject": self._terminate_job,
             "SetInformationJobObject": self._set_job_info,
             "QueryInformationJobObject": self._query_job,
+            "QueryFullProcessImageNameW": self._image_name,
             "CreateToolhelp32Snapshot": self._snapshot,
             "Thread32First": self._thread_first,
             "Thread32Next": self._thread_next,
@@ -110,7 +113,7 @@ class _FakeKernel32:
         if not self.query_ok:
             return False
         info = typ.cast("typ.Any", info_pointer)._obj
-        if information_class == guard_windows.JOB_OBJECT_BASIC_PROCESS_ID_LIST:
+        if information_class == JOB_OBJECT_BASIC_PROCESS_ID_LIST:
             info.NumberOfAssignedProcesses = len(self.process_ids)
             info.NumberOfProcessIdsInList = len(self.process_ids)
             for index, pid in enumerate(self.process_ids):
@@ -119,6 +122,20 @@ class _FakeKernel32:
         info.ActiveProcesses = (
             self.active.pop(0) if len(self.active) > 1 else self.active[0]
         )
+        return True
+
+    def _image_name(
+        self,
+        _handle: int,
+        _flags: int,
+        buffer: object,
+        _size: object,
+    ) -> bool:
+        """Write the next configured image name into the caller's buffer."""
+        if not self.image_names:
+            return False
+        name = self.image_names.pop(0)
+        typ.cast("typ.Any", buffer).value = f"C:\\tools\\{name}"
         return True
 
     def _snapshot(self, flags: int, _pid: int) -> int:
@@ -188,13 +205,13 @@ def test_windows_job_assigns_terminates_and_drains() -> None:
     assert api.calls == expected, f"the job API calls are unexpected: {api.calls}"
 
 
-def test_windows_job_lists_active_process_ids() -> None:
+def test_windows_job_describes_active_processes() -> None:
     """The drain diagnostic names the members still assigned to the job."""
     api = _FakeKernel32()
     job = guard_windows.WindowsJob.attach(_JobProcess(), kernel32=api)
     assert job is not None, "the fake job must attach"
-    assert job.active_process_ids() == [4321, 4322], (
-        "the job must report its assigned process ids"
+    assert job.describe_processes() == ["mspdbsrv.exe(4321)", "python.exe(4322)"], (
+        "the job must describe each assigned process by name and pid"
     )
 
 
