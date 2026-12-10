@@ -6541,17 +6541,20 @@ The ownership model is:
   and the inherited descriptor covers the command's process tree; a descendant
   that closes every inherited descriptor is outside that guarantee. On Windows
   the parent holds the descriptor while the foreground command runs. The child
-  starts suspended, joins a job object, and is resumed, so it cannot spawn a
-  descendant before the job owns it. A normal exit drains the job, and an
-  interruption terminates it; both drain by reading the job's active-process
+  starts suspended, joins a job object carrying
+  `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, and is resumed, so it cannot spawn a
+  descendant before the job owns it and a hard-killed launcher ends the job's
+  remaining members when its handle closes. A normal exit drains the job, and
+  an interruption terminates it; both drain by reading the job's active-process
   accounting, bounded at 30 seconds. If the job object cannot be created or
   assigned, the launcher terminates the suspended child and exits with status 1
   without running the command. The `taskkill /T` and direct-child fallback
   applies when an interruption cannot terminate an owned job, and reports that
   cleanup was not confirmed. A child that cannot be resumed is terminated and
   fails the run the same way, because the command never started. A descendant
-  that survives a host where both the job object and `taskkill` are unavailable
-  is outside the guarantee.
+  that survives a failed `taskkill` fallback is ended by the job's
+  kill-on-close limit when the launcher closes its handle; a host where the job
+  cannot be established never runs the child at all.
 - **Independent worktrees.** The lock path is derived from the worktree root,
   so two checkouts do not block each other.
 - **Reentrancy.** The launcher exports `CUPRUM_ENVIRONMENT_LOCK_HELD` with the

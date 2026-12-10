@@ -37,6 +37,7 @@ class _FakeKernel32:
         self.wait = wait
         self.active: list[int] = [0]
         self.query_ok = True
+        self.set_info = True
         self.snapshot = 99
         self.threads: list[tuple[int, int]] = []
         self.resume_returns: list[int] = []
@@ -50,6 +51,7 @@ class _FakeKernel32:
             "OpenProcess": self._open_process,
             "AssignProcessToJobObject": self._assign_process,
             "TerminateJobObject": self._terminate_job,
+            "SetInformationJobObject": self._set_job_info,
             "QueryInformationJobObject": self._query_job,
             "CreateToolhelp32Snapshot": self._snapshot,
             "Thread32First": self._thread_first,
@@ -83,6 +85,17 @@ class _FakeKernel32:
         """Record the termination request."""
         self.calls.append(("terminate", job, status))
         return self.terminate
+
+    def _set_job_info(
+        self,
+        job: int,
+        information_class: int,
+        _info_pointer: object,
+        _length: int,
+    ) -> bool:
+        """Record the kill-on-close limit request."""
+        self.calls.append(("set-info", job, information_class))
+        return self.set_info
 
     def _query_job(
         self,
@@ -157,6 +170,7 @@ def test_windows_job_assigns_terminates_and_drains() -> None:
     job.close()
     expected = [
         ("create",),
+        ("set-info", 7, 9),
         ("open", 0x101, 4321),
         ("assign", 7, 11),
         ("close", 11),
@@ -165,6 +179,16 @@ def test_windows_job_assigns_terminates_and_drains() -> None:
         ("close", 7),
     ]
     assert api.calls == expected, f"the job API calls are unexpected: {api.calls}"
+
+
+def test_windows_job_refuses_a_failed_limit() -> None:
+    """A job that cannot carry the kill-on-close limit is not used."""
+    api = _FakeKernel32()
+    api.set_info = False
+    assert guard_windows.WindowsJob.attach(_JobProcess(), kernel32=api) is None, (
+        "a job without the kill-on-close limit must not own the child"
+    )
+    assert ("close", 7) in api.calls, "the unconfigured job handle must be closed"
 
 
 def test_windows_job_refuses_a_missing_job_handle() -> None:
@@ -223,6 +247,7 @@ def test_resume_process_resumes_every_thread_of_the_child() -> None:
     """Only threads owned by the guarded child are resumed."""
     api = _FakeKernel32()
     api.threads = [(4321, 111), (999, 222), (4321, 112)]
+    api.resume_returns = [1, 1]
     assert guard_windows.resume_process(4321, kernel32=api), (
         "the suspended child must be resumed"
     )

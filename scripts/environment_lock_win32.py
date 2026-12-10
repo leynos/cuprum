@@ -26,6 +26,12 @@ TH32CS_SNAPTHREAD = 0x00000004
 #: ``QueryInformationJobObject`` class returning active-process accounting.
 JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION = 1
 
+#: ``SetInformationJobObject`` class carrying the extended limits.
+JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9
+
+#: Kill every remaining member when the job's last handle closes.
+JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000
+
 #: ``ResumeThread`` failure value.
 RESUME_FAILED = 0xFFFFFFFF
 
@@ -44,6 +50,35 @@ class ThreadEntry(ctypes.Structure):
         ("tpBasePri", ctypes.c_long),
         ("tpDeltaPri", ctypes.c_long),
         ("dwFlags", ctypes.c_uint32),
+    ]
+
+
+class BasicLimitInformation(ctypes.Structure):
+    """The job's basic limit record (``JOBOBJECT_BASIC_LIMIT_INFORMATION``)."""
+
+    _fields_ = [
+        ("PerProcessUserTimeLimit", ctypes.c_longlong),
+        ("PerJobUserTimeLimit", ctypes.c_longlong),
+        ("LimitFlags", ctypes.c_uint32),
+        ("MinimumWorkingSetSize", ctypes.c_size_t),
+        ("MaximumWorkingSetSize", ctypes.c_size_t),
+        ("ActiveProcessLimit", ctypes.c_uint32),
+        ("Affinity", ctypes.c_size_t),
+        ("PriorityClass", ctypes.c_uint32),
+        ("SchedulingClass", ctypes.c_uint32),
+    ]
+
+
+class ExtendedLimitInformation(ctypes.Structure):
+    """The job's extended limit record (``JOBOBJECT_EXTENDED_LIMIT_INFORMATION``)."""
+
+    _fields_ = [
+        ("BasicLimitInformation", BasicLimitInformation),
+        ("IoInfo", ctypes.c_uint64 * 6),
+        ("ProcessMemoryLimit", ctypes.c_size_t),
+        ("JobMemoryLimit", ctypes.c_size_t),
+        ("PeakProcessMemoryUsed", ctypes.c_size_t),
+        ("PeakJobMemoryUsed", ctypes.c_size_t),
     ]
 
 

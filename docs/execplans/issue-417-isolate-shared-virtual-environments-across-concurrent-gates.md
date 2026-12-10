@@ -189,24 +189,25 @@ excluded from all budgets.
   Make fixtures plus the additional benchmark consumers the inventory found. At
   the assessed head `fbc466fb5` the measured result was 5,412 net lines
   excluding documentation, the Makefile, and workflow YAML; at the final head
-  it is 5,966, because the post-review remediation added the Hypothesis
+  it is 6,255, because the post-review remediation added the Hypothesis
   property and state-machine contracts, the Windows job-object integration
-  test, the Windows suspended-start supervision, and the lock-byte separation.
-  That exceeds the revised 2,300 ceiling, and the overrun is recorded here as
-  the escalation the tolerance requires rather than silently re-baselined. The
-  additional lines are verification and platform supervision for the same
-  accepted scope; no new scope was taken. A reviewer who does not accept that
-  split should ask for a narrowed contract rather than treat the ceiling as met.
+  test, the Windows suspended-start supervision, the lock-byte separation, and
+  the kill-on-close job limit with its Win32 binding and contract. That exceeds
+  the revised 2,300 ceiling, and the overrun is recorded here as the escalation
+  the tolerance requires rather than silently re-baselined. The additional
+  lines are verification and platform supervision for the same accepted scope;
+  no new scope was taken. A reviewer who does not accept that split should ask
+  for a narrowed contract rather than treat the ceiling as met.
 - **Configuration budget:** 150 net lines across declarative workflow YAML and
-  any configuration files. Measured: 32 net lines at the repair head.
+  any configuration files. Measured: 33 net lines at the final head.
 - **Documentation budget:** 500 net lines excluding this ExecPlan, across the
   ADR, developers' guide, repository layout, and documentation contents.
-  Measured: 386 net lines at the repair head.
+  Measured: 410 net lines at the final head.
 - **File count:** 12 changed files excluding this ExecPlan. The first measured
   result was 24 including the four split bootstrap modules, the bootstrap
   contract, and their fixture support, and the ceiling was revised to 26. At
   the assessed head `fbc466fb5` the measured result was 42 files excluding this
-  plan; at the final head it is 47. That exceeds the revised ceiling and is
+  plan; at the final head it is 49. That exceeds the revised ceiling and is
   recorded as the escalation this tolerance requires. The extra files are the
   property, state-machine, supervision, and Windows job-object contracts
   introduced by the hosted review remediation and the shared-action and
@@ -233,8 +234,9 @@ excluded from all budgets.
   descriptor through `exec` on POSIX; on Windows the child starts suspended,
   joins a job, and is resumed, and the launcher drains that job on normal exit
   and on interruption before releasing the lock. Closing every inherited
-  descriptor on POSIX, hard kills, and a host where both the job object and
-  `taskkill` fail remain documented limitations.
+  descriptor on POSIX remains a documented limitation. A hard kill of the
+  launcher is bounded on Windows by the job's kill-on-close limit, and a host
+  where the job object cannot be established never runs the child.
 - **Stale lock after a crash.** Advisory locks are released by the kernel when
   the owning process tree closes the descriptor; the file remains but carries
   no lock. A timeout diagnostic explains the wait. A user who deletes the lock
@@ -1070,11 +1072,13 @@ tree that this revision records:
 - Grouped ownership: `typecheck`, `develop`, `modern-stable-develop`, and
   `test-boundary-parity` each run their dependent commands under one guard; the
   recipe-text contracts assert the grouped semantics.
-- Coverage: the Windows environment-lock step selects
-  `test_ci_environment_lock_windows_job_contract.py`; the workflow scanner
-  detects subshell commands and `uv pip`; wheel verification is checked per
-  step; and a second direct Make consumer is proven to wait behind a held Make
-  writer.
+- Coverage: the Windows environment-lock step selects both
+  `test_ci_environment_lock_windows_job_contract.py` (fake `kernel32`) and
+  `test_ci_environment_lock_windows_end_to_end_contract.py`, so the real
+  suspended-start, descendant-termination, and launcher-drain tests run on a
+  Windows runner; the workflow scanner detects subshell commands and `uv pip`;
+  wheel verification is checked per step; and a second direct Make consumer is
+  proven to wait behind a held Make writer.
 - Documentation: the coverage lane is recorded as 3.12, the shared-action pins
   as `a9e83dc3`, the mutation export scope corrected, the helper example uses
   the launcher, the module inventory names five modules, and the developers'
@@ -1222,3 +1226,17 @@ Removing `$(GUARDED_UV)` from the `.venv` recipe made
   holder record, explicit absent-holder reporting, grouped operation contract
   updates, stale act scenario repair, probe and overlap results, and the
   recomputed budget escalation.
+- 2026-12-09T23:55:10Z: Corrected two documentation claims from the hosted
+  review. The ADR now says the grouped shell bodies expand `$(GUARDED_UV)`,
+  `$(TY)`, and `$(MATURIN)` and re-enter through the inherited marker, and that
+  `test-extension` starts the nested parity target, rather than claiming the
+  bodies call bare `uv`. The Windows evidence now names both selected modules:
+  the job contract drives a fake `kernel32`, while the end-to-end contract runs
+  the real suspended start, descendant termination, and launcher drain.
+- 2026-12-09T23:55:10Z: Set `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` on the
+  Windows job through `SetInformationJobObject` before the child is assigned,
+  failing closed when the limit cannot be configured. A launcher killed without
+  cleanup therefore ends the job's remaining members when the last handle
+  closes, and `wait_empty` documents that a drain which expires leaves members
+  running only until the job handle closes. The ADR consequence, the module
+  docstring, and the developers' guide state the same guarantee.

@@ -102,21 +102,22 @@ and accepts an explicit lock file only for tests and diagnosis. On POSIX it
 acquires the lock and then `exec`s the command, marking the descriptor
 inheritable so the lock lives until the command and every descendant that
 inherited it have stopped. On Windows it creates the child suspended, assigns
-it to a job object, resumes it, and holds the lock in the parent while the
-foreground command runs. A normal exit drains the job before releasing the
-lock, and an interruption terminates the job and drains it, both bounded at 30
-seconds. The drain reads the job's documented active-process accounting because
-a job handle does not signal merely when its processes exit. If the job object
-cannot be created or the process cannot be assigned to it, the launcher
-terminates the suspended child and exits with status 1; it does not run the
-command under a fallback supervisor. The `taskkill /T` and direct-child
-fallback applies when an interruption cannot terminate an owned job. A child
-that cannot be resumed after its suspended start is terminated the same way,
-and the launcher exits non-zero because the command did not run. A host where
-both the job object and `taskkill` are unavailable can leave a descendant
-running after the lock is released; that case is reported, and it is outside
-the interruption guarantee. Standard input, output, error, and exit status are
-the command's own.
+it to a job object that carries `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, resumes
+it, and holds the lock in the parent while the foreground command runs. A
+normal exit drains the job before releasing the lock, and an interruption
+terminates the job and drains it, both bounded at 30 seconds. The drain reads
+the job's documented active-process accounting because a job handle does not
+signal merely when its processes exit. If the job object cannot be created or
+the process cannot be assigned to it, the launcher terminates the suspended
+child and exits with status 1; it does not run the command under a fallback
+supervisor. The `taskkill /T` and direct-child fallback applies when an
+interruption cannot terminate an owned job. A child that cannot be resumed
+after its suspended start is terminated the same way, and the launcher exits
+non-zero because the command did not run. A descendant that survives a failed
+`taskkill` fallback is still ended when the launcher closes its job handle,
+because the job carries the kill-on-close limit. If the job object cannot be
+established, the suspended child never runs, so no descendant can exist.
+Standard input, output, error, and exit status are the command's own.
 
 ### Bounded wait and diagnostics
 
@@ -161,9 +162,11 @@ Operations that must agree share one ownership period rather than taking the
 lock separately. `typecheck` runs its sync, the ty version probe, and the ty
 inspection under one guard; `develop` and `modern-stable-develop` run ensurepip
 and the maturin install together; `test-boundary-parity` resolves the
-interpreter and runs the parity Cargo test together. The guarded shell bodies
-call bare `uv` and `cargo`, so an operation already holding the lock never
-starts another guarded Make leaf on the same root.
+interpreter and runs the parity Cargo test together. The grouped shell bodies
+still expand `$(GUARDED_UV)`, `$(TY)`, and `$(MATURIN)`, and `test-extension`
+starts the nested `test-boundary-parity` target, so those commands re-enter
+through the inherited marker and validate redirection instead of taking a
+second lock on the same root.
 
 Repository-owned direct project-uv steps in `ci.yml`, `macos-lifecycle.yml`,
 `rust-boundaries.yml`, and `loom.yml` call the launcher explicitly.
@@ -199,10 +202,10 @@ script text is not scanned as uv argv.
   strictly necessary. The conservative choice gives one invariant and one
   contract; a finer classification can be measured later.
 - A hard kill of the owning process tree releases the advisory lock when the
-  descriptor closes. On Windows, job members that were still running at that
-  moment may continue; the job handle is gone with the launcher. A descendant
-  that closes every inherited descriptor and outlives the owner is likewise
-  outside the guarantee.
+  descriptor closes. On Windows, the job's kill-on-close limit ends its
+  remaining members when the launcher's last job handle closes, so a killed
+  launcher does not strand them. A descendant that closes every inherited
+  descriptor and outlives the owner on POSIX is outside the guarantee.
 - Advisory locks are assumed to work on the checkout's filesystem. Network or
   emulated filesystems that do not implement them are outside the guarantee.
 - A maintainer who invokes one of the uv-shebang helpers in `scripts/` directly,

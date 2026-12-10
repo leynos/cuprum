@@ -11,7 +11,9 @@ job. Interruption terminates the job and drains it by polling the job's
 documented active-process accounting, because a job handle does not signal on
 ordinary emptiness. Normal exit also drains the job before the lock is
 released, so a descendant that outlives the foreground command keeps the lock
-until it stops or the bound expires.
+until it stops or the bound expires. The job carries
+``JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE``, so a hard-killed launcher ends its
+remaining members when the job handle closes.
 
 The module imports only the standard library. It is imported on every platform
 so the bootstrap import contract covers it, but the job API is used only when
@@ -28,12 +30,15 @@ from scripts.environment_lock_win32 import (
     CREATE_SUSPENDED,
     INVALID_HANDLE,
     JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION,
+    JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
+    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
     RESUME_FAILED,
     SET_QUOTA,
     SYNCHRONIZE,
     TERMINATE,
     TH32CS_SNAPTHREAD,
     THREAD_SUSPEND_RESUME,
+    ExtendedLimitInformation,
     JobAccounting,
     ThreadEntry,
 )
@@ -73,6 +78,13 @@ def _configure(api: object) -> None:
     calls.AssignProcessToJobObject.restype = ctypes.c_int
     calls.TerminateJobObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
     calls.TerminateJobObject.restype = ctypes.c_int
+    calls.SetInformationJobObject.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_int,
+        ctypes.c_void_p,
+        ctypes.c_uint32,
+    ]
+    calls.SetInformationJobObject.restype = ctypes.c_int
     calls.QueryInformationJobObject.argtypes = [
         ctypes.c_void_p,
         ctypes.c_int,
@@ -247,6 +259,17 @@ class WindowsJob:
         handle = calls.CreateJobObjectW(None, None)
         if not handle:
             return None
+        limits = ExtendedLimitInformation()
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        configured = calls.SetInformationJobObject(
+            handle,
+            JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
+            ctypes.byref(limits),
+            ctypes.sizeof(limits),
+        )
+        if not configured:
+            calls.CloseHandle(handle)
+            return None
         process_handle = calls.OpenProcess(
             SET_QUOTA | TERMINATE,
             False,  # ruff: ignore[boolean-positional-value-in-call] - WIN32 flag.
@@ -279,6 +302,12 @@ class WindowsJob:
         -------
         bool
             Whether the job reported no active processes within the bound.
+
+        Notes
+        -----
+        A drain that expires leaves its members running. Closing the last job
+        handle then ends them, because the job carries
+        ``JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE``.
         """
         api = typ.cast("typ.Any", self._kernel32)
         deadline = time.monotonic() + timeout_ms / 1000
