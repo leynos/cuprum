@@ -158,10 +158,11 @@ as work changes state: active callbacks and a stdin producer settle under a
 work window (the remaining run deadline, or five seconds when no timeout is
 configured); a callback that starts during the pipe window returns to that
 window; and once the work has settled, the wait for a survivor-held pipe is
-bounded by a one-second window. A work-window expiry with active work raises
+bounded by a two-second window. A work-window expiry with active work raises
 (reporting the synthetic window when no timeout was configured); the pipe
-window preserves the result. `INHERIT` and `OWN_GROUP` keep their previous
-drain behaviour.
+window preserves the result, and reconciliation after either expiry is bounded
+by the work window so a fragment callback cannot outlive it. `INHERIT` and
+`OWN_GROUP` keep their previous drain behaviour.
 
 The host allows the supervisor `cancel_grace` plus a further two seconds for
 its own cleanup. If that expires, it sends a forced request and waits one
