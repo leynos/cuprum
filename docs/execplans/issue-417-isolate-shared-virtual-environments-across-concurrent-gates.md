@@ -198,7 +198,7 @@ excluded from all budgets.
   Make fixtures plus the additional benchmark consumers the inventory found. At
   the assessed head `fbc466fb5` the measured result was 5,412 net lines
   excluding documentation, the Makefile, and workflow YAML; at the final head
-  it is 6,935, because the post-review remediation added the Hypothesis
+  it is 7,023, because the post-review remediation added the Hypothesis
   property and state-machine contracts, the Windows job-object integration
   test, the Windows suspended-start supervision, the lock-byte separation, the
   kill-on-close job limit, and the named lingering-process diagnostic with its
@@ -212,7 +212,7 @@ excluded from all budgets.
   any configuration files. Measured: 33 net lines at the final head.
 - **Documentation budget:** 500 net lines excluding this ExecPlan, across the
   ADR, developers' guide, repository layout, and documentation contents.
-  Measured: 441 net lines at the final head.
+  Measured: 445 net lines at the final head.
 - **File count:** 12 changed files excluding this ExecPlan. The first measured
   result was 24 including the four split bootstrap modules, the bootstrap
   contract, and their fixture support, and the ceiling was revised to 26. At
@@ -601,11 +601,11 @@ is wrong.
   same canonical lock path runs without deadlocking. Lemma: the marker names
   the canonical lock path, the holder pid, and the inherited descriptor; a
   retained descriptor that still names the lock file and holds its lock proves
-  ownership, the adopting process republishes the record and marker, and a
-  closed descriptor falls back to the live recorded holder. A marker from an
-  exited owner does not re-enter while the descriptor is retained; a descendant
-  that closed the descriptor and outlived its owner is the documented
-  descriptor-lifetime limitation.
+  ownership, an adopting process joins the newest-first recorded ancestry and
+  republishes its marker, and a closed descriptor falls back to any live
+  recorded owner. A marker from an exited owner does not re-enter while the
+  descriptor is retained; a descendant that closed the descriptor and outlived
+  its owner is the documented descriptor-lifetime limitation.
 - **INV-3 (independence):** Two different worktrees do not block each other.
   Lemma: the lock path is derived from the canonical worktree root and no
   global lock is used.
@@ -1122,12 +1122,13 @@ same suite on the same head.
 - `python -m maturin --version`: `maturin 1.15.0`.
 - `test_generated_concurrent_workers_complete`: 1 passed in 2.59s.
 - Log: `/tmp/maturin-worker-probe-final3-issue-417.out`.
-- Fresh probe at `1e7764356` (every later commit is documentation-only, so it
-  applies to the final head): the module imports from
+- Fresh probe, re-run on the working tree that this evidence commit records
+  (the original probe ran at `1e7764356`): the module imports from
   `.venv/lib/python3.13/site-packages/maturin/__init__.py` on Python 3.13.13,
-  and script discovery reports `maturin 1.15.0` through
-  `uv run --no-sync python -m maturin --version`. Log:
-  `/tmp/maturin-probe-final-issue-417-isolate-shared-virtual-environments-across-concurrent-gates.out`.
+  and both `uv run --no-sync python -m maturin --version` and the installed
+  console script `uv run --no-sync maturin --version` report `maturin 1.15.0`.
+  Log:
+  `/tmp/maturin-probe-final2-issue-417-isolate-shared-virtual-environments-across-concurrent-gates.out`.
 
 ### Assessment and review remediation
 
@@ -1434,3 +1435,8 @@ checkout with another gate. A hosted mutation run cannot share this worktree's
   change-detection step, and a local mutation run must use an exclusive
   checkout. The maturin probe note records that its later commits are
   documentation-only.
+- 2026-12-10T11:15:00Z: Kept the recorded holder ancestry newest-first so an
+  adopting child no longer locks its parent or siblings out of the fallback;
+  the process-level regression runs an adopting child and then a
+  descriptor-closing nested guard. Recorded the console-script maturin probe
+  and corrected the probe provenance and totals.

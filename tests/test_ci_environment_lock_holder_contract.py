@@ -283,3 +283,31 @@ def test_the_guarded_run_republishes_an_adopted_owner(tmp_path: pth.Path) -> Non
         ), "the guarded run must republish the holder record"
     finally:
         os.close(fd)
+
+
+def test_the_recorded_ancestry_keeps_a_live_owner_reentrant(
+    tmp_path: pth.Path,
+) -> None:
+    """An adopting child must not lock an earlier live owner out."""
+    root = make_guard_worktree(tmp_path)
+    request = guard.LockRequest(
+        worktree=root, lock_path=guard.lock_path_for(root, None)
+    )
+    fd = backend.open_lock_file(request.lock_path)
+    parent = os.getppid()
+    try:
+        backend.acquire_lock(fd, lock_path=request.lock_path, timeout=0)
+        backend.write_holder(fd, ["uv"], previous_pids=(parent,))
+        hooks = ExecutionHooks(probe=lambda _path: False)
+        assert marker_guard._recorded_holder_matches(parent, request, hooks), (
+            "a live ancestor in the recorded ancestry must still re-enter"
+        )
+        assert marker_guard._recorded_holder_matches(os.getpid(), request, hooks), (
+            "the newest owner must re-enter"
+        )
+        dead = _reaped_pid()
+        assert not marker_guard._recorded_holder_matches(dead, request, hooks), (
+            "a pid outside the recorded ancestry must not re-enter"
+        )
+    finally:
+        os.close(fd)

@@ -6568,9 +6568,10 @@ The ownership model is:
 - **Reentrancy.** The launcher exports `CUPRUM_ENVIRONMENT_LOCK_HELD` with the
   canonical lock identity, the holder pid, and the inherited descriptor. A
   descendant that kept the descriptor re-enters only when it still names the
-  lock file and holds its lock, and it republishes the holder record and marker
-  it adopts; a descendant that closed the descriptor (Python's `close_fds`
-  default) falls back to the live recorded holder, which keeps the nested-Make
+  lock file and holds its lock; adoption joins a newest-first recorded ancestry
+  and republishes the marker, so parent and sibling markers still match through
+  a live owner. A descendant that closed the descriptor (Python's `close_fds`
+  default) falls back to any live recorded owner, which keeps the nested-Make
   contract tests deadlock-free. A descriptor-less descendant that outlives its
   owner is the documented descriptor-lifetime limitation; one that kept the
   descriptor cannot enter a lock another gate owns.

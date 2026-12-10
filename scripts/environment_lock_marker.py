@@ -19,7 +19,11 @@ from __future__ import annotations
 import os
 import typing as typ
 
-from scripts.environment_lock_backend import holder_pid, read_holder, write_holder
+from scripts.environment_lock_backend import (
+    holder_pids,
+    read_holder,
+    write_holder,
+)
 from scripts.environment_lock_execution import (
     _DEFAULT_EXECUTION_HOOKS as _EXECUTION,
 )
@@ -58,31 +62,34 @@ def _marker_parts(
 
 
 def _recorded_holder_matches(
-    holder: int,
+    marker_pid: int,
     request: LockRequest,
     hooks: ExecutionHooks,
 ) -> bool:
-    """Return whether the recorded holder is live and still owns the lock.
+    """Return whether the marker's owner is a live recorded lock owner.
 
-    This is the Windows re-entry check. The parent survives as the lock owner,
-    children do not inherit the byte-range lock, and a killed parent's job
-    takes its descendants with it. The record is re-read after a failed probe,
-    so an owner that exits and a new one that acquires in between cannot admit
-    a stale marker.
+    This is the Windows re-entry check and the POSIX fallback for a descendant
+    that closed the descriptor. The record keeps the adopting ancestry, so a
+    parent or sibling whose marker names an earlier live owner still matches
+    after a descendant adopted the descriptor. The record is re-read after a
+    failed probe, so an owner that exits and a new one that acquires in between
+    cannot admit a stale marker.
 
     Returns
     -------
     bool
-        Whether the recorded holder is the live owner of the lock.
+        Whether the marker's owner appears in the recorded ancestry and is
+        alive.
     """
-    if holder_pid(read_holder(request.lock_path)) != holder:
+    lineage = holder_pids(read_holder(request.lock_path))
+    if marker_pid not in lineage:
         return False
-    if not hooks.is_alive(holder):
+    if not hooks.is_alive(marker_pid):
         return False
     if hooks.probe(request.lock_path):
         return False
-    confirmed = holder_pid(read_holder(request.lock_path))
-    return confirmed == holder and hooks.is_alive(confirmed)
+    confirmed = holder_pids(read_holder(request.lock_path))
+    return marker_pid in confirmed and hooks.is_alive(marker_pid)
 
 
 def _marker_matches(
@@ -97,9 +104,9 @@ def _marker_matches(
     descriptor proves ownership by showing it names the lock file and already
     holds its lock, which is checked before any record. A descendant that
     closed the descriptor, as Python's ``close_fds`` default does, falls back
-    to the recorded-holder check; that fallback is the documented
-    descriptor-closing limitation. On Windows the descriptor is not inherited
-    with the lock, so re-entry always uses the recorded-holder check.
+    to the recorded-owner ancestry; that fallback is the documented
+    descriptor-lifetime limitation. On Windows the descriptor is not inherited
+    with the lock, so re-entry always uses the recorded ancestry.
 
     Returns
     -------
@@ -125,12 +132,13 @@ def _adopt_descriptor(
 
     A descriptor that currently holds the lock proves ownership; it is made
     inheritable so the guarded command keeps it across ``exec``. The holder
-    record and the inherited marker are then republished for this process, so
-    a descendant that closes the descriptor can still re-enter through the
-    live recorded holder. A descriptor that does not hold the lock (a closed
-    or reused number, or one naming another owner's lock) is left alone, and
-    no unrelated descriptor is inherited. Windows has no inherited byte lock,
-    so nothing is adopted there.
+    record gains this process at the front of its ancestry, and the marker is
+    republished for it, so the new owner's descriptor-closing descendants find
+    a live owner while the parent and siblings still match through the
+    recorded ancestry. A descriptor that does not hold the lock (a closed or
+    reused number, or one naming another owner's lock) is left alone, and no
+    unrelated descriptor is inherited. Windows has no inherited byte lock, so
+    nothing is adopted there.
 
     Returns
     -------
@@ -146,12 +154,13 @@ def _adopt_descriptor(
     _, descriptor = parts
     if not hooks.holds(descriptor, request.lock_path):
         return False
+    previous = holder_pids(read_holder(request.lock_path))
     try:
         os.set_inheritable(
             descriptor,
             True,  # ruff: ignore[boolean-positional-value-in-call] - C API flag.
         )
-        write_holder(descriptor, command)
+        write_holder(descriptor, command, previous_pids=previous)
     except OSError:
         return False
     identity = os.path.normcase(str(request.lock_path))

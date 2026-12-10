@@ -31,6 +31,7 @@ __all__ = (
     "describe_holder",
     "descriptor_holds_lock",
     "holder_pid",
+    "holder_pids",
     "open_lock_file",
     "read_holder",
     "try_hold_lock",
@@ -49,6 +50,9 @@ _HOLDER_LIMIT = 4096
 #: Longest program name written to the lock file.
 _HOLDER_LABEL_LIMIT = 200
 
+#: How many adopting owners the holder record keeps in its lineage.
+_HOLDER_LINEAGE_LIMIT = 32
+
 #: Byte zero carries the byte-range lock on Windows; metadata starts after it.
 _HOLDER_OFFSET = 1
 
@@ -64,13 +68,23 @@ def _holder_label(command: cabc.Sequence[str]) -> str:
     return pth.Path(command[0]).name[:_HOLDER_LABEL_LIMIT]
 
 
-def write_holder(fd: int, command: cabc.Sequence[str]) -> None:
-    """Record the holder's process identifier and guarded program name.
+def write_holder(
+    fd: int,
+    command: cabc.Sequence[str],
+    *,
+    previous_pids: cabc.Sequence[int] = (),
+) -> None:
+    """Record the holder and its adopting ancestry, plus the program name.
 
-    The lock file is diagnostic metadata; the advisory lock itself remains the
-    exclusion mechanism. A failed write warns rather than failing the command.
+    The newest owner comes first. Keeping the ancestry lets a parent or
+    sibling whose marker names an earlier live owner still re-enter after a
+    descendant adopted the descriptor. The lock file is diagnostic metadata;
+    the advisory lock itself remains the exclusion mechanism. A failed write
+    warns rather than failing the command.
     """
-    record = f"{os.getpid()} {_holder_label(command)}\n".encode()
+    lineage = (os.getpid(), *previous_pids)
+    pid_field = "+".join(str(pid) for pid in lineage[:_HOLDER_LINEAGE_LIMIT])
+    record = f"{pid_field} {_holder_label(command)}\n".encode()
     try:
         os.ftruncate(fd, _HOLDER_OFFSET)
         os.lseek(fd, _HOLDER_OFFSET, os.SEEK_SET)
@@ -100,14 +114,17 @@ class HolderStatus:
     state : HolderState
         Whether a holder was recorded, absent, or unreadable.
     pid : int or None
-        The recorded process identifier, when a holder was recorded.
+        The newest recorded process identifier, when a holder was recorded.
     label : str
         The recorded program name, when a holder was recorded.
+    pids : tuple of int
+        The recorded ancestry, newest first, when a holder was recorded.
     """
 
     state: HolderState
     pid: int | None = None
     label: str = ""
+    pids: tuple[int, ...] = ()
 
 
 def read_holder(lock_path: pth.Path) -> HolderStatus:
@@ -137,15 +154,22 @@ def read_holder(lock_path: pth.Path) -> HolderStatus:
     finally:
         os.close(fd)
     line = data.decode("utf-8", "replace").strip()
-    pid, _, label = line.partition(" ")
-    if not pid.isdigit():
+    pid_field, _, label = line.partition(" ")
+    pid_texts = pid_field.split("+")
+    if not all(text.isdigit() for text in pid_texts):
         return HolderStatus(HolderState.ABSENT)
-    return HolderStatus(HolderState.RECORDED, int(pid), label)
+    pids = tuple(int(text) for text in pid_texts)
+    return HolderStatus(HolderState.RECORDED, pids[0], label, pids)
 
 
 def holder_pid(status: HolderStatus) -> int | None:
-    """Return the recorded holder pid, or ``None`` when none was recorded."""
+    """Return the newest recorded holder pid, or ``None`` when none exists."""
     return status.pid if status.state is HolderState.RECORDED else None
+
+
+def holder_pids(status: HolderStatus) -> tuple[int, ...]:
+    """Return the recorded holder ancestry, newest first, or an empty tuple."""
+    return status.pids if status.state is HolderState.RECORDED else ()
 
 
 def describe_holder(status: HolderStatus) -> str:

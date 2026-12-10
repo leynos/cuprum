@@ -225,6 +225,33 @@ def test_nested_guard_in_the_same_process_tree_is_reentrant(
 
 
 @posix_only
+def test_an_adopting_child_keeps_the_parent_reentrant(tmp_path: pth.Path) -> None:
+    """A descriptor-closing sibling re-enters after another child adopts."""
+    root = make_guard_worktree(tmp_path)
+    guard_path = pth.Path(__file__).resolve().parents[1] / "scripts"
+    guard_path /= "environment_lock.py"
+    script = (
+        "import os, subprocess, sys\n"
+        "marker = os.environ['CUPRUM_ENVIRONMENT_LOCK_HELD']\n"
+        "fd = int(marker.rsplit(':', 2)[2])\n"
+        f"base = [sys.executable, {str(guard_path)!r}, '--worktree', {str(root)!r},\n"
+        "        '--timeout', '5', '--', sys.executable, '-c', 'pass']\n"
+        "adopting = subprocess.run(base, pass_fds=(fd,))\n"
+        "closing = subprocess.run(base)\n"
+        "raise SystemExit(adopting.returncode or closing.returncode)\n"
+    )
+    completed = run_guard(
+        root,
+        [sys.executable, "-c", script],
+        options=GuardOptions(timeout=20),
+    )
+    assert completed.returncode == 0, (
+        "an adopting child must not lock the parent's other guards out: "
+        f"{completed.stderr}"
+    )
+
+
+@posix_only
 def test_independent_worktrees_do_not_block_each_other(
     tmp_path: pth.Path,
 ) -> None:
