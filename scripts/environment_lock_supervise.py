@@ -7,9 +7,10 @@ object, resumes it, and drains the job on normal exit and on interruption.
 
 Closing the job on a normal exit is what keeps the lock honest: a descendant
 that outlives the foreground command either stops within the drain bound or is
-reported as an unconfirmed cleanup before the descriptor closes. A child that
-cannot be resumed never ran, so the launcher fails instead of reporting a
-command that silently did nothing.
+force-terminated before the descriptor closes, and the run fails because that
+terminated work may have been required. A child that cannot be resumed never
+ran, so the launcher fails instead of reporting a command that silently did
+nothing.
 
 The module imports only the standard library. The ``scripts`` sibling import
 is the same narrow bootstrap exception the launcher documents.
@@ -157,7 +158,9 @@ def _drain_after_exit(
     -------
     int
         The child's status, 130 for an interrupt during the drain, or 1 when a
-        lingering tree could not be terminated.
+        lingering tree had to be terminated or could not be terminated. A
+        forced termination fails the run because the terminated members may
+        have been doing work the gate still required.
     """
     try:
         drained = job.wait_empty(TERMINATION_TIMEOUT_MS)
@@ -166,24 +169,27 @@ def _drain_after_exit(
         return 130
     if drained:
         return status
+    lingering = job.active_process_ids()
     if not job.terminate():
         print(
-            "[cuprum env-lock] warning: the guarded command exited but its job "
-            "still had running processes after "
-            f"{TERMINATION_TIMEOUT_MS // 1000}s, and terminating them could "
-            "not be confirmed",
+            "[cuprum env-lock] failure: the guarded command exited but its "
+            "job still had running processes after "
+            f"{TERMINATION_TIMEOUT_MS // 1000}s (pids: {lingering}), and "
+            "terminating them could not be confirmed",
             file=sys.stderr,
             flush=True,
         )
         return 1
     print(
-        "[cuprum env-lock] warning: the guarded command exited but its job "
-        f"still had running processes after {TERMINATION_TIMEOUT_MS // 1000}s; "
-        "they were terminated before the lock was released",
+        "[cuprum env-lock] failure: the guarded command exited but its job "
+        f"still had running processes after {TERMINATION_TIMEOUT_MS // 1000}s "
+        f"(pids: {lingering}); they were terminated before the lock was "
+        "released, so the gate fails because their work may have been cut "
+        "short",
         file=sys.stderr,
         flush=True,
     )
-    return status
+    return 1
 
 
 def spawn_and_wait(

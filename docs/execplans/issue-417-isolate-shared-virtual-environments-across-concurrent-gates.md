@@ -54,11 +54,18 @@ After this change:
 The observable success condition is an overlapping `make python-lint` and
 `make test-python` run on CPython 3.13 in one checkout that both finish with
 their own exit status recorded, while the launcher reports no concurrent
-environment entry and the maturin and generated-worker probes succeed. The
-environment-relevant lint leaf is `make python-lint`; the Rust lint leaves do
-not touch `.venv`, and the full `make lint` aggregate is blocked locally by the
-host actionlint deadlock described in the decision log. A reviewer can
-reproduce the overlap from the commands recorded under `Verification plan`.
+environment entry and the maturin and generated-worker probes succeed. Because
+other agents can saturate the shared host, the record also qualifies the
+environment result separately from the gate result: lock waits in both
+directions, no busy refusal, and an intact environment under the lock establish
+the ownership guarantee; a non-zero test status is reconciled against its
+failing nodes, which must pass together on a standalone rerun and be unrelated
+to environment access, and the hosted `lint-test` and `coverage` lanes on the
+same head provide the full-suite green result. The environment-relevant lint
+leaf is `make python-lint`; the Rust lint leaves do not touch `.venv`, and the
+full `make lint` aggregate is blocked locally by the host actionlint deadlock
+described in the decision log. A reviewer can reproduce the overlap from the
+commands recorded under `Verification plan`.
 
 ## Context and orientation
 
@@ -1065,11 +1072,12 @@ The xdist attempt started at `2026-12-10T03:20:16Z`; the test process exited at
 
 The test run finished 5,677 passed, 26 skipped, and five failed in 45m 56s. The
 five failures are timing-sensitive pipeline tests, and
-`test_generated_concurrent_workers_complete` plus the maturin pin and discovery
-contracts passed in the same run while lint held and released the same lock.
-Every failed node passes when rerun together on the same tree after the overlap:
-`5 passed in 9.51s` (`/tmp/flake5-rerun-issue-417.out`). The lint side rated
-pylint 10.00/10.
+`test_generated_concurrent_workers_complete`, the maturin build contracts
+(`test_maturin_build.py`), the debug pump abort contract, and the maturin pin
+and discovery contracts passed in the same run while lint held and released the
+same lock; the 26 skips are unrelated to those paths. Every failed node passes
+when rerun together on the same tree after the overlap: `5 passed in 9.51s`
+(`/tmp/flake5-rerun-issue-417.out`). The lint side rated pylint 10.00/10.
 
 Neither attempt produced a busy refusal, and both directions of waiting were
 observed. A green full-suite exit on this host was not achievable: the
@@ -1298,3 +1306,14 @@ Removing `$(GUARDED_UV)` from the `.venv` recipe made
   together. Recorded the full hosted check set as green on that head and the
   local `make test` attempt stopped by the one-hour budget during the cargo
   warning-policy contracts.
+- 2026-12-10T05:00:36Z: Repaired the plan assessment's findings. Re-entry now
+  also requires the recorded holder to be alive, closing the interleaving in
+  which the old owner exits and a new one acquires between the holder read and
+  the probe; a stale record naming a reaped child is a regression test. A
+  Windows normal-exit drain that expires now terminates the remaining members,
+  reports their process ids, and fails the run instead of returning the
+  foreground status, and the unconfirmed path's drain, terminate, and close
+  order is asserted. The Make contention holder skips its `build` prerequisite
+  so the reverse case is a consumer, and the overlap record now names the
+  maturin build, debug pump, and worker outcomes and reconciles the local test
+  status with the success condition.

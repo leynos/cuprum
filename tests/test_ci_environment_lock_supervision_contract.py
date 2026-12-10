@@ -241,20 +241,25 @@ class _NormalProcess:
 class _RecordingJob:
     """A job that records its normal-exit drain outcome."""
 
-    def __init__(self, drained: bool) -> None:
-        """Store the drain result the job reports."""
+    def __init__(self, drained: bool, *, terminated: bool = True) -> None:
+        """Store the drain and termination results the job reports."""
         self.drained = drained
+        self.terminated = terminated
         self.calls: list[str] = []
 
     def terminate(self) -> bool:
-        """Record an interruption termination."""
+        """Record a termination attempt and report its outcome."""
         self.calls.append("terminate")
-        return True
+        return self.terminated
 
     def wait_empty(self, _timeout_ms: int = 0) -> bool:
         """Record the normal-exit drain."""
         self.calls.append("drain")
         return self.drained
+
+    def active_process_ids(self) -> list[int]:
+        """Report the lingering member the drain left behind."""
+        return [4321]
 
     def close(self) -> None:
         """Record the job release."""
@@ -319,7 +324,7 @@ def test_spawn_and_wait_reports_an_unconfirmed_termination(
 ) -> None:
     """A drain and termination failure must fail rather than release silently."""
     process = _NormalProcess(0)
-    job = _RecordingJob(drained=False)
+    job = _RecordingJob(drained=False, terminated=False)
     monkeypatch.setattr(supervise, "resume_process", lambda _pid: True)
     monkeypatch.setattr(supervise.WindowsJob, "attach", lambda _process: job)
     monkeypatch.setattr(
@@ -327,20 +332,22 @@ def test_spawn_and_wait_reports_an_unconfirmed_termination(
         "Popen",
         lambda *_args, **_kwargs: process,
     )
-    monkeypatch.setattr(job, "terminate", lambda: False)
     assert supervise.spawn_and_wait(["fake"], {}) == 1, (
         "an unconfirmed termination must fail the run"
+    )
+    assert job.calls == ["drain", "terminate", "close"], (
+        f"the job must be released only after the failed termination: {job.calls}"
     )
     assert "could not be confirmed" in capsys.readouterr().err, (
         "the unconfirmed termination must be reported"
     )
 
 
-def test_spawn_and_wait_drains_the_job_after_a_normal_exit(
+def test_spawn_and_wait_fails_when_a_lingering_job_is_terminated(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """A lingering descendant keeps the lock until the drain bound expires."""
+    """Forced cleanup fails the run because required work may have been cut."""
     process = _NormalProcess(5)
     job = _RecordingJob(drained=False)
     monkeypatch.setattr(supervise, "resume_process", lambda _pid: True)
@@ -350,12 +357,14 @@ def test_spawn_and_wait_drains_the_job_after_a_normal_exit(
         "Popen",
         lambda *_args, **_kwargs: process,
     )
-    assert supervise.spawn_and_wait(["fake"], {}) == 5, (
-        "the child's status must still propagate"
+    assert supervise.spawn_and_wait(["fake"], {}) == 1, (
+        "a terminated lingering tree must not look successful"
     )
     assert job.calls == ["drain", "terminate", "close"], (
         f"a normal exit must drain and terminate before release: {job.calls}"
     )
-    assert "they were terminated" in capsys.readouterr().err, (
+    err = capsys.readouterr().err
+    assert "pids: [4321]" in err, "the terminated member ids must be reported"
+    assert "they were terminated" in err, (
         "the terminated lingering processes must be reported"
     )

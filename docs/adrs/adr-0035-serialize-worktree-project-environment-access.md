@@ -105,19 +105,23 @@ inherited it have stopped. On Windows it creates the child suspended, assigns
 it to a job object that carries `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, resumes
 it, and holds the lock in the parent while the foreground command runs. A
 normal exit drains the job before releasing the lock, and an interruption
-terminates the job and drains it, both bounded at 30 seconds. The drain reads
-the job's documented active-process accounting because a job handle does not
-signal merely when its processes exit. If the job object cannot be created or
-the process cannot be assigned to it, the launcher terminates the suspended
-child and exits with status 1; it does not run the command under a fallback
-supervisor. The `taskkill /T` and direct-child fallback applies when an
-interruption cannot terminate an owned job. A child that cannot be resumed
-after its suspended start is terminated the same way, and the launcher exits
-non-zero because the command did not run. A descendant that survives a failed
-`taskkill` fallback is still ended when the launcher closes its job handle,
-because the job carries the kill-on-close limit. If the job object cannot be
-established, the suspended child never runs, so no descendant can exist.
-Standard input, output, error, and exit status are the command's own.
+terminates the job and drains it, both bounded at 120 seconds. A normal exit
+whose drain expires force-terminates the remaining members and fails the run,
+because those members may have been doing work the gate still required; the
+liveness of the recorded holder, not only its pid match, is required for
+re-entry. The drain reads the job's documented active-process accounting
+because a job handle does not signal merely when its processes exit. If the job
+object cannot be created or the process cannot be assigned to it, the launcher
+terminates the suspended child and exits with status 1; it does not run the
+command under a fallback supervisor. The `taskkill /T` and direct-child
+fallback applies when an interruption cannot terminate an owned job. A child
+that cannot be resumed after its suspended start is terminated the same way,
+and the launcher exits non-zero because the command did not run. A descendant
+that survives a failed `taskkill` fallback is still ended when the launcher
+closes its job handle, because the job carries the kill-on-close limit. If the
+job object cannot be established, the suspended child never runs, so no
+descendant can exist. Standard input, output, error, and exit status are the
+command's own.
 
 ### Bounded wait and diagnostics
 
@@ -143,12 +147,12 @@ record.
 
 The launcher exports `CUPRUM_ENVIRONMENT_LOCK_HELD` with the canonical lock
 identity and the holder's process identifier. A descendant runs without
-reacquiring only when the lock file still records that same holder. The marker
-is set only after acquisition and is inherited by the process tree, so a nested
-Make invocation driven by a test does not deadlock. A descendant that inherits
-the marker after its owner exits does not re-enter a lock another gate now
-owns; it waits for the lock instead. A different worktree or explicit lock file
-still takes its own lock.
+reacquiring only when the lock file still records that same holder and that
+holder is still alive. The marker is set only after acquisition and is
+inherited by the process tree, so a nested Make invocation driven by a test
+does not deadlock. A descendant that inherits the marker after its owner exits
+does not re-enter a lock another gate now owns; it waits for the lock instead.
+A different worktree or explicit lock file still takes its own lock.
 
 ### Routing
 

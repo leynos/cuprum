@@ -134,7 +134,10 @@ def _marker_matches(
     The marker carries the holder's pid as well as the lock identity. A
     descendant that keeps the inherited environment after its owner exits
     therefore cannot re-enter on a lock another gate now owns: the recorded
-    holder no longer matches, so it waits for the lock instead.
+    holder either no longer matches or no longer exists, so it waits for the
+    lock instead. Requiring the recorded holder to be alive also closes the
+    interleaving in which the old owner exits and a new one acquires between
+    the holder read and the probe.
 
     Returns
     -------
@@ -148,7 +151,10 @@ def _marker_matches(
     recorded_path, _, pid_text = marker.rpartition(":")
     if recorded_path != identity or not pid_text.isdigit():
         return False
-    if holder_pid(read_holder(request.lock_path)) != int(pid_text):
+    holder = holder_pid(read_holder(request.lock_path))
+    if holder != int(pid_text):
+        return False
+    if not hooks.is_alive(holder):
         return False
     return not hooks.probe(request.lock_path)
 

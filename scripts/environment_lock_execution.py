@@ -9,6 +9,7 @@ protected project environment exists.
 from __future__ import annotations
 
 import dataclasses as dc
+import importlib
 import os
 import time
 import typing as typ
@@ -18,6 +19,64 @@ from scripts.environment_lock_backend import open_lock_file, try_hold_lock
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
     import pathlib as pth
+
+
+def _windows_pid_alive(pid: int) -> bool:
+    """Return whether a Windows process still exists."""
+    ctypes = importlib.import_module("ctypes")
+    win_dll = getattr(ctypes, "WinDLL", None)
+    if win_dll is None:
+        return True
+    try:
+        kernel32 = win_dll("kernel32", use_last_error=True)
+    except OSError:
+        return True
+    kernel32.OpenProcess.restype = ctypes.c_void_p
+    kernel32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+    kernel32.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+    kernel32.WaitForSingleObject.restype = ctypes.c_uint32
+    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+    handle = kernel32.OpenProcess(
+        0x00100000,  # SYNCHRONIZE
+        False,  # ruff: ignore[boolean-positional-value-in-call] - WIN32 flag.
+        pid,
+    )
+    if not handle:
+        return False
+    try:
+        return bool(kernel32.WaitForSingleObject(handle, 0))
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def pid_is_alive(pid: int) -> bool:
+    """Return whether ``pid`` names a live process.
+
+    Re-entry trusts the holder record, which is written after acquisition. If
+    the recorded owner exits and another gate acquires the lock before a stale
+    descendant re-enters, the record may still name the previous owner while
+    the lock is already held by the new one. Requiring the recorded owner to be
+    alive closes that interleaving, because a marker can only be stale after
+    its owner has exited.
+
+    Returns
+    -------
+    bool
+        Whether the process exists. A liveness check is deliberately
+        conservative: an error that does not prove absence counts as alive, so
+        a supported re-entry is never refused for a diagnostic failure.
+    """
+    if os.name == "nt":
+        return _windows_pid_alive(pid)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        # EPERM and other platform errors mean the process exists but cannot
+        # be signalled; only a definite absence refuses re-entry.
+        return True
+    return True
 
 
 def _exec_replace(argv: list[str], environ: dict[str, str]) -> typ.NoReturn:
@@ -43,6 +102,8 @@ class ExecutionHooks:
         Replaces the process with the guarded command on POSIX.
     probe : collections.abc.Callable
         Attempts the lock without waiting, for the re-entry check.
+    is_alive : collections.abc.Callable
+        Reports whether the recorded holder still exists.
     """
 
     clock: cabc.Callable[[], float] = dc.field(default_factory=lambda: time.monotonic)
@@ -54,6 +115,9 @@ class ExecutionHooks:
     )
     probe: cabc.Callable[[pth.Path], bool] = dc.field(
         default_factory=lambda: try_hold_lock,
+    )
+    is_alive: cabc.Callable[[int], bool] = dc.field(
+        default_factory=lambda: pid_is_alive,
     )
 
 

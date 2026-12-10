@@ -6546,21 +6546,24 @@ The ownership model is:
   descendant before the job owns it and a hard-killed launcher ends the job's
   remaining members when its handle closes. A normal exit drains the job, and
   an interruption terminates it; both drain by reading the job's active-process
-  accounting, bounded at 30 seconds. If the job object cannot be created or
-  assigned, the launcher terminates the suspended child and exits with status 1
-  without running the command. The `taskkill /T` and direct-child fallback
-  applies when an interruption cannot terminate an owned job, and reports that
-  cleanup was not confirmed. A child that cannot be resumed is terminated and
-  fails the run the same way, because the command never started. A descendant
-  that survives a failed `taskkill` fallback is ended by the job's
-  kill-on-close limit when the launcher closes its handle; a host where the job
-  cannot be established never runs the child at all.
+  accounting, bounded at 120 seconds. If the drain expires on a normal exit,
+  the launcher terminates the remaining members, releases the lock only after
+  the termination, and fails the run because their work may have been cut
+  short. If the job object cannot be created or assigned, the launcher
+  terminates the suspended child and exits with status 1 without running the
+  command. The `taskkill /T` and direct-child fallback applies when an
+  interruption cannot terminate an owned job, and reports that cleanup was not
+  confirmed. A child that cannot be resumed is terminated and fails the run the
+  same way, because the command never started. A descendant that survives a
+  failed `taskkill` fallback is ended by the job's kill-on-close limit when the
+  launcher closes its handle; a host where the job cannot be established never
+  runs the child at all.
 - **Independent worktrees.** The lock path is derived from the worktree root,
   so two checkouts do not block each other.
 - **Reentrancy.** The launcher exports `CUPRUM_ENVIRONMENT_LOCK_HELD` with the
   canonical lock identity and the holder's process identifier. A nested Make or
   uv call in the same process tree runs without reacquiring while the lock file
-  still records that holder, which keeps the existing nested-Make contract
+  still records that live holder, which keeps the existing nested-Make contract
   tests deadlock-free. A marker inherited from an owner that has exited does
   not re-enter a lock another gate now owns; it waits instead.
 - **Fail-closed redirection.** A guarded uv command may not select another

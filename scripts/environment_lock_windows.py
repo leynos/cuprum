@@ -30,6 +30,7 @@ from scripts.environment_lock_win32 import (
     CREATE_SUSPENDED,
     INVALID_HANDLE,
     JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION,
+    JOB_OBJECT_BASIC_PROCESS_ID_LIST,
     JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
     JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
     RESUME_FAILED,
@@ -40,6 +41,7 @@ from scripts.environment_lock_win32 import (
     THREAD_SUSPEND_RESUME,
     ExtendedLimitInformation,
     JobAccounting,
+    ProcessIdList,
     ThreadEntry,
 )
 
@@ -58,7 +60,9 @@ class _ProcessIdentity(typ.Protocol):
 
 
 #: Upper bound for the job to drain after termination or a normal exit.
-TERMINATION_TIMEOUT_MS = 30_000
+#: A gate that leaves members running past this bound fails rather than
+#: releasing the lock with unconfirmed cleanup.
+TERMINATION_TIMEOUT_MS = 120_000
 
 #: Interval between active-process readings, in milliseconds.
 _POLL_MS = 50
@@ -328,6 +332,29 @@ class WindowsJob:
             if remaining <= 0:
                 return False
             time.sleep(min(_POLL_MS / 1000, remaining))
+
+    def active_process_ids(self) -> list[int]:
+        """Return the ids still assigned to the job.
+
+        Returns
+        -------
+        list of int
+            Up to the listing capacity's process ids; an empty list when the
+            query fails or the job is empty.
+        """
+        api = typ.cast("typ.Any", self._kernel32)
+        listing = ProcessIdList()
+        queried = api.QueryInformationJobObject(
+            self._handle,
+            JOB_OBJECT_BASIC_PROCESS_ID_LIST,
+            ctypes.byref(listing),
+            ctypes.sizeof(listing),
+            None,
+        )
+        if not queried:
+            return []
+        count = min(listing.NumberOfProcessIdsInList, len(listing.ProcessIdList))
+        return [int(listing.ProcessIdList[index]) for index in range(count)]
 
     def terminate(self, timeout_ms: int = TERMINATION_TIMEOUT_MS) -> bool:
         """Terminate every job process and drain it within the bound.

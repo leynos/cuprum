@@ -136,6 +136,7 @@ class _SerializationCase:
     sentinel: pth.Path
     holder_target: str
     contender_target: str
+    holder_args: tuple[str, ...] = ()
     contender_args: tuple[str, ...] = ()
 
 
@@ -167,7 +168,11 @@ def _check_serialized_targets(case: _SerializationCase) -> None:
     holder = start_make(
         case.root,
         [case.holder_target],
-        options=MakeOptions(fake_uv=case.fake, env=environment),
+        options=MakeOptions(
+            fake_uv=case.fake,
+            env=environment,
+            extra_args=case.holder_args,
+        ),
     )
     with owned_process(holder, kill_group=True):
         case.fake.event.read_until("started")
@@ -189,6 +194,7 @@ def _assert_make_targets_serialize(
     *,
     holder_target: str,
     contender_target: str,
+    holder_args: cabc.Sequence[str] = (),
     contender_args: cabc.Sequence[str] = (),
 ) -> None:
     """Require one direct Make target to wait behind another and leave .venv."""
@@ -201,6 +207,7 @@ def _assert_make_targets_serialize(
         sentinel=sentinel,
         holder_target=holder_target,
         contender_target=contender_target,
+        holder_args=tuple(holder_args),
         contender_args=tuple(contender_args),
     )
     with fake.event, fake.release:
@@ -226,12 +233,14 @@ def test_make_targets_serialize_on_the_environment(
     contender_target: str,
 ) -> None:
     """Two direct Make targets take turns on the environment in either role."""
-    extra = ("-o", "build") if contender_target == "typecheck" else ()
+    holder_extra = ("-o", "build") if holder_target == "typecheck" else ()
+    contender_extra = ("-o", "build") if contender_target == "typecheck" else ()
     _assert_make_targets_serialize(
         tmp_path,
         holder_target=holder_target,
         contender_target=contender_target,
-        contender_args=extra,
+        holder_args=holder_extra,
+        contender_args=contender_extra,
     )
 
 

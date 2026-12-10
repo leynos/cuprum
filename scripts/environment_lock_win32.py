@@ -26,8 +26,14 @@ TH32CS_SNAPTHREAD = 0x00000004
 #: ``QueryInformationJobObject`` class returning active-process accounting.
 JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION = 1
 
+#: ``QueryInformationJobObject`` class listing the assigned process ids.
+JOB_OBJECT_BASIC_PROCESS_ID_LIST = 3
+
 #: ``SetInformationJobObject`` class carrying the extended limits.
 JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9
+
+#: How many process ids one listing request can carry.
+PROCESS_ID_CAPACITY = 64
 
 #: Kill every remaining member when the job's last handle closes.
 JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000
@@ -79,6 +85,16 @@ class ExtendedLimitInformation(ctypes.Structure):
         ("JobMemoryLimit", ctypes.c_size_t),
         ("PeakProcessMemoryUsed", ctypes.c_size_t),
         ("PeakJobMemoryUsed", ctypes.c_size_t),
+    ]
+
+
+class ProcessIdList(ctypes.Structure):
+    """The job's assigned process ids (``JOBOBJECT_BASIC_PROCESS_ID_LIST``)."""
+
+    _fields_ = [
+        ("NumberOfAssignedProcesses", ctypes.c_uint32),
+        ("NumberOfProcessIdsInList", ctypes.c_uint32),
+        ("ProcessIdList", ctypes.c_size_t * PROCESS_ID_CAPACITY),
     ]
 
 

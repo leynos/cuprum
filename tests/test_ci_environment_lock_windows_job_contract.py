@@ -36,6 +36,7 @@ class _FakeKernel32:
         self.terminate = terminate
         self.wait = wait
         self.active: list[int] = [0]
+        self.process_ids: list[int] = [4321, 4322]
         self.query_ok = True
         self.set_info = True
         self.snapshot = 99
@@ -100,15 +101,21 @@ class _FakeKernel32:
     def _query_job(
         self,
         job: int,
-        _information_class: int,
+        information_class: int,
         info_pointer: object,
         *_rest: object,
     ) -> bool:
-        """Record the accounting query and report the next active count."""
+        """Record the query and answer accounting or process-id requests."""
         self.calls.append(("query", job))
         if not self.query_ok:
             return False
         info = typ.cast("typ.Any", info_pointer)._obj
+        if information_class == guard_windows.JOB_OBJECT_BASIC_PROCESS_ID_LIST:
+            info.NumberOfAssignedProcesses = len(self.process_ids)
+            info.NumberOfProcessIdsInList = len(self.process_ids)
+            for index, pid in enumerate(self.process_ids):
+                info.ProcessIdList[index] = pid
+            return True
         info.ActiveProcesses = (
             self.active.pop(0) if len(self.active) > 1 else self.active[0]
         )
@@ -179,6 +186,16 @@ def test_windows_job_assigns_terminates_and_drains() -> None:
         ("close", 7),
     ]
     assert api.calls == expected, f"the job API calls are unexpected: {api.calls}"
+
+
+def test_windows_job_lists_active_process_ids() -> None:
+    """The drain diagnostic names the members still assigned to the job."""
+    api = _FakeKernel32()
+    job = guard_windows.WindowsJob.attach(_JobProcess(), kernel32=api)
+    assert job is not None, "the fake job must attach"
+    assert job.active_process_ids() == [4321, 4322], (
+        "the job must report its assigned process ids"
+    )
 
 
 def test_windows_job_refuses_a_failed_limit() -> None:
