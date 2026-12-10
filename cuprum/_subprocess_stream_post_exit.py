@@ -316,13 +316,31 @@ async def _reconcile_bounded(
             await timer
     if settle in done:
         return settle.result()
-    # A cancelled reader may start a fragment callback while it unwinds;
-    # cancel the consumers again so the callback cannot outlive the window.
+    return await _reclaim_expired_settlement(ctx, settle)
+
+
+async def _reclaim_expired_settlement(
+    ctx: _CollectionContext,
+    settle: asyncio.Task[_DrainPair],
+) -> _DrainPair | None:
+    """Reclaim a settlement that outlived the work window.
+
+    A cancelled reader may start a fragment callback while it unwinds, so the
+    consumers are cancelled again before the settlement gets the short window
+    to hand back whatever drains it already has.
+
+    Returns
+    -------
+    _DrainPair | None
+        The settlement's drains, or ``None`` when it did not finish.
+
+    Raises
+    ------
+    asyncio.CancelledError
+        When the caller's cancellation arrived before the window expired.
+    """
     _cancel_consumers(ctx.tasks)
     try:
-        # Give the shielded settlement the short window to hand back whatever
-        # drains it already has; the second cancellation above interrupts a
-        # parked callback.
         return await asyncio.wait_for(settle, _INCOMPLETE_CLEANUP_DRAIN_S)
     except TimeoutError:
         _cancel_settlement(settle, ctx.tasks)
