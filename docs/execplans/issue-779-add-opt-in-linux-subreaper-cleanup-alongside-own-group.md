@@ -658,6 +658,10 @@ differs; injected-double tests assert the double was actually called.
   both absorb repeated caller cancellations until the shielded settlement
   finishes, so a second cancellation cannot return to the caller while
   run-owned readers, capture files, or transports remain active.
+- 2026-12-10: Dispose the reconciliation timer with an await that re-raises a
+  caller cancellation arriving during disposal. The timer's own cancellation is
+  still swallowed, but a cancellation from the caller is never silently
+  converted into a returned result.
 
 ## Outcomes & retrospective
 
@@ -729,5 +733,10 @@ already settled rather than discarding it. The fourteenth round's
 repeated-cancellation gap is repaired with a coordinated double-cancel test
 against a real shielded settlement, the bounded reconciliation now lives in its
 own module, and the review-contract suite records an exact-file override for
-its function count. A fifteenth assessment request is pending. Hosted CI, the
+its function count. The fifteenth round's timer-disposal suppression is
+repaired and pinned with a coordinated disposal test, and the production
+reconciliation is exercised directly: a twice-cancelled run settles its readers
+and releases its transports before the cancellation returns. The late-line case
+records the drain's first pipe-window selection and asserts the callback starts
+after it. A sixteenth assessment request is pending. Hosted CI, the
 original-issue assessment, the formal review loop, and the merge remain.

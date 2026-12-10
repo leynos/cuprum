@@ -66,12 +66,32 @@ async def _reconcile_bounded(
         await _await_settlement_after_cancellation(settle)
         raise
     finally:
-        timer.cancel()
-        with contextlib.suppress(BaseException):
-            await timer
+        await _dispose_timer(timer)
     if settle in done:
         return settle.result()
     return await _reclaim_expired_settlement(ctx, settle)
+
+
+async def _dispose_timer(timer: asyncio.Task[None]) -> None:
+    """Cancel and await the reconciliation timer, preserving cancellation.
+
+    The timer's own cancellation is expected and swallowed. A cancellation of
+    the caller arriving during this disposal is not: letting it through keeps
+    a run whose settlement already finished from returning a result after its
+    caller asked it to stop.
+
+    Raises
+    ------
+    asyncio.CancelledError
+        When the caller's cancellation arrived during the disposal.
+    """
+    timer.cancel()
+    try:
+        await timer
+    except asyncio.CancelledError:
+        task = asyncio.current_task()
+        if task is not None and task.cancelling() > 0:
+            raise
 
 
 async def _reclaim_expired_settlement(

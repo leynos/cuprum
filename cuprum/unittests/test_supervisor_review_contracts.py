@@ -52,8 +52,14 @@ from cuprum._subprocess_stream_post_exit import (
     _raise_if_io_finished_late,
     _WriterCompletion,
 )
-from cuprum._subprocess_stream_run import _settle_supervised_cleanup
-from cuprum._subprocess_stream_settlement import _reconcile_bounded
+from cuprum._subprocess_stream_run import (
+    _settle_group_and_reconcile_consumers,
+    _settle_supervised_cleanup,
+)
+from cuprum._subprocess_stream_settlement import (
+    _dispose_timer,
+    _reconcile_bounded,
+)
 from cuprum._subprocess_timeout import _SubprocessTimeoutError
 from cuprum._supervisor_cleanup import (
     _MAX_REAP_BATCH,
@@ -1069,6 +1075,94 @@ def test_a_twice_cancelled_reconciliation_waits_for_its_settlement(
         "cuprum._subprocess_stream_settlement._drain_context",
         lambda *_args, **_kwargs: None,
     )
+    asyncio.run(run_case())
+
+
+def test_disposing_the_timer_preserves_caller_cancellation() -> None:
+    """A cancellation during timer disposal must not become a result."""
+
+    async def run_case() -> None:
+        """Cancel the disposal after it has cancelled and awaited the timer."""
+        timer = asyncio.ensure_future(asyncio.sleep(3600))
+        disposal = asyncio.ensure_future(_dispose_timer(timer))
+        # Queue the cancel behind the disposal's first step, so it lands while
+        # the task is awaiting the timer it just cancelled.
+        asyncio.get_running_loop().call_soon(disposal.cancel)
+        with pytest.raises(asyncio.CancelledError):
+            await disposal
+        await asyncio.gather(timer, return_exceptions=True)
+        assert timer.cancelled(), "the timer must end cancelled either way"
+
+    asyncio.run(run_case())
+
+
+def test_the_production_reconcile_settles_readers_on_twice_cancellation() -> None:
+    """A double cancel waits for the production reconcile to settle its work."""
+
+    async def run_case() -> None:
+        """Cancel twice while the shielded production reconcile is parked."""
+        released = asyncio.Event()
+        readers_cancelling = asyncio.Event()
+        closed: list[bool] = []
+
+        async def stubborn_reader() -> None:
+            """Absorb the first cancellation until the test releases it."""
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                readers_cancelling.set()
+                await released.wait()
+                raise
+
+        consumers = tuple(asyncio.ensure_future(stubborn_reader()) for _ in range(2))
+        process = types.SimpleNamespace(
+            close_output_transports=lambda: closed.append(True)
+        )
+        execution = types.SimpleNamespace(
+            timeout=None,
+            owns_process_group=False,
+            capture_stdout=None,
+            capture_stderr=None,
+            capture_bytes=False,
+            observation=None,
+        )
+        tasks = types.SimpleNamespace(
+            consumers=consumers,
+            stdin_task=None,
+            idle=None,
+            captures=(None, None),
+            discard_on_cancel=None,
+        )
+        ctx = _CollectionContext(
+            process=typ.cast("asyncio.subprocess.Process", process),
+            execution=typ.cast("_SubprocessExecution", execution),
+            tasks=typ.cast("_RunTaskOwnership", tasks),
+            pid=None,
+        )
+        reconciliation = asyncio.ensure_future(
+            _reconcile_bounded(ctx, _settle_group_and_reconcile_consumers)
+        )
+        await readers_cancelling.wait()
+        reconciliation.cancel()
+        for _ in range(5):
+            await asyncio.sleep(0)
+        reconciliation.cancel()
+        for _ in range(5):
+            await asyncio.sleep(0)
+        assert not reconciliation.done(), (
+            "the production reconciliation must wait for its readers"
+        )
+        released.set()
+        with pytest.raises(asyncio.CancelledError):
+            await reconciliation
+        assert all(consumer.done() for consumer in consumers), (
+            "every run-owned reader must be settled at return"
+        )
+        assert all(consumer.cancelled() for consumer in consumers), (
+            "the readers must be cancelled, not left running"
+        )
+        assert closed, "the output transports must be released at return"
+
     asyncio.run(run_case())
 
 
