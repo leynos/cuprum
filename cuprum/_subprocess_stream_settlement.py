@@ -1,0 +1,152 @@
+"""The bounded reconciliation that follows a collection expiry.
+
+A settled drain still races the run's work window. The settlement is shielded,
+so a cancellation of the caller must not abandon the readers, captures, and
+transports it holds, and an expired settlement must hand back whatever drains
+it already has. These helpers live here so the post-exit activity records and
+the drain state machine can share them without one module owning the other's
+concerns.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import typing as typ
+
+from cuprum._subprocess_deadline import _deadline_for_collection
+from cuprum._subprocess_stream_post_exit import (
+    _INCOMPLETE_CLEANUP_DRAIN_S,
+    _INCOMPLETE_WORK_SETTLE_S,
+)
+from cuprum._subprocess_wait import _drain_context
+
+if typ.TYPE_CHECKING:
+    from cuprum._subprocess_execution import _SubprocessExecution
+    from cuprum._subprocess_stream_deadline import _CollectionContext, _Reconcile
+    from cuprum._subprocess_wait_types import _DrainPair, _RunTaskOwnership
+
+
+def _settlement_bound(execution: _SubprocessExecution) -> float:
+    """Return the bound for settling consumers during reconciliation."""
+    if execution.timeout is None:
+        return _INCOMPLETE_WORK_SETTLE_S
+    remaining = _deadline_for_collection(execution)
+    if remaining is None:
+        return _INCOMPLETE_WORK_SETTLE_S
+    # Even an expired run deadline gets the short settlement window, so a
+    # fragment callback can finish and its captured output can be reported.
+    return max(_INCOMPLETE_CLEANUP_DRAIN_S, remaining)
+
+
+async def _reconcile_bounded(
+    ctx: _CollectionContext,
+    reconcile: _Reconcile,
+) -> _DrainPair | None:
+    """Reconcile consumers under the work window, returning None on expiry."""
+    settle = asyncio.ensure_future(
+        reconcile(
+            ctx.process,
+            ctx.execution,
+            ctx.tasks,
+            _drain_context(ctx.execution, ctx.tasks, ctx.pid, preserve=True),
+        )
+    )
+    timer = asyncio.ensure_future(asyncio.sleep(_settlement_bound(ctx.execution)))
+    try:
+        done, _ = await asyncio.wait(
+            {settle, timer},
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+    except BaseException:
+        # A caller's cancellation must not leave the reconciliation running
+        # behind a shield. Stop it, reclaim the consumers, and let it finish
+        # before the cancellation propagates, even if the caller cancels again.
+        _cancel_settlement(settle, ctx.tasks)
+        await _await_settlement_after_cancellation(settle)
+        raise
+    finally:
+        timer.cancel()
+        with contextlib.suppress(BaseException):
+            await timer
+    if settle in done:
+        return settle.result()
+    return await _reclaim_expired_settlement(ctx, settle)
+
+
+async def _reclaim_expired_settlement(
+    ctx: _CollectionContext,
+    settle: asyncio.Task[_DrainPair],
+) -> _DrainPair | None:
+    """Reclaim a settlement that outlived the work window.
+
+    A cancelled reader may start a fragment callback while it unwinds, so the
+    consumers are cancelled again before the settlement gets the short window
+    to hand back whatever drains it already has.
+
+    Returns
+    -------
+    _DrainPair | None
+        The settlement's drains, or ``None`` when it did not finish.
+
+    Raises
+    ------
+    asyncio.CancelledError
+        When the caller's cancellation arrived before the window expired.
+    """
+    _cancel_consumers(ctx.tasks)
+    try:
+        return await asyncio.wait_for(settle, _INCOMPLETE_CLEANUP_DRAIN_S)
+    except TimeoutError:
+        _cancel_settlement(settle, ctx.tasks)
+        with contextlib.suppress(BaseException):
+            await asyncio.shield(settle)
+        return None
+    except asyncio.CancelledError:
+        task = asyncio.current_task()
+        if task is None or task.cancelling() == 0:
+            # The settlement was cancelled, not the caller.
+            return None
+        _cancel_settlement(settle, ctx.tasks)
+        await _await_settlement_after_cancellation(settle)
+        raise
+
+
+async def _await_settlement_after_cancellation(
+    settle: asyncio.Task[_DrainPair],
+) -> None:
+    """Wait for a cancelled settlement despite any further cancellation.
+
+    A second cancellation arriving while the caller waits must not abandon the
+    run-owned readers, captures, and transports the settlement still holds. The
+    settlement is shielded, so keep waiting until it finishes and then let the
+    caller's original cancellation propagate.
+    """
+    while not settle.done():
+        try:
+            await asyncio.wait({settle})
+        except asyncio.CancelledError:
+            # A further cancellation of the caller is absorbed: cleanup runs
+            # to completion before the first cancellation returns.
+            continue
+    if not settle.cancelled():
+        # Retrieve any failure so it is not reported as unretrieved; the
+        # cancellation already propagating is the outcome that matters.
+        with contextlib.suppress(BaseException):
+            settle.exception()
+
+
+def _cancel_consumers(tasks: _RunTaskOwnership) -> None:
+    """Cancel every run-owned consumer that is still pending."""
+    for consumer in tasks.consumers:
+        if consumer is not None:
+            consumer.cancel()
+
+
+def _cancel_settlement(
+    settle: asyncio.Future[typ.Any],
+    tasks: _RunTaskOwnership,
+) -> None:
+    """Cancel the settlement and every run-owned consumer again."""
+    settle.cancel()
+    _cancel_consumers(tasks)

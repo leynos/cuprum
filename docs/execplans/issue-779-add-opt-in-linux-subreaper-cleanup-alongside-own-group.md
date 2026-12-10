@@ -653,6 +653,11 @@ differs; injected-double tests assert the double was actually called.
   completed keeps its captured text, and a cancelled stream contributes the
   empty capture its policy owed, so the completed neighbour keeps its stream
   position.
+- 2026-12-10: Keep the bounded reconciliation in
+  `cuprum/_subprocess_stream_settlement.py`. Its first wait and its expiry path
+  both absorb repeated caller cancellations until the shielded settlement
+  finishes, so a second cancellation cannot return to the caller while
+  run-owned readers, capture files, or transports remain active.
 
 ## Outcomes & retrospective
 
@@ -720,6 +725,9 @@ regressions. The thirteenth round's cancellation-finalization and
 drain-preservation cases are repaired and pinned: a cancellation while
 reconciliation is parked finalizes its settlement and consumers before it
 propagates, and an expired reconciliation reports the text of a stream that
-already settled rather than discarding it. A fourteenth assessment request is
-pending. Hosted CI, the original-issue assessment, the formal review loop, and
-the merge remain.
+already settled rather than discarding it. The fourteenth round's
+repeated-cancellation gap is repaired with a coordinated double-cancel test
+against a real shielded settlement, the bounded reconciliation now lives in its
+own module, and the review-contract suite records an exact-file override for
+its function count. A fifteenth assessment request is pending. Hosted CI, the
+original-issue assessment, the formal review loop, and the merge remain.
