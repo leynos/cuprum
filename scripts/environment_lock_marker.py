@@ -111,3 +111,31 @@ def _marker_matches(
     if os.name != "nt" and hooks.holds(descriptor, request.lock_path):
         return True
     return _recorded_holder_matches(holder, request, hooks)
+
+
+def _retain_descriptor(
+    environ: cabc.Mapping[str, str],
+    request: LockRequest,
+) -> None:
+    """Make the marker's descriptor survive the command's process replacement.
+
+    The POSIX proof also acquires the lock when the marker names a fresh
+    descriptor for a now-free lock file. The command must inherit that
+    descriptor, or the lock would be released at ``exec`` and the command would
+    run unprotected. A closed or unrelated descriptor cannot be retained; the
+    recorded-holder fallback covers the live owner in that case. Windows has no
+    inherited byte lock, so nothing is retained there.
+    """
+    if os.name == "nt":
+        return
+    parts = _marker_parts(environ, request)
+    if parts is None:
+        return
+    _, descriptor = parts
+    try:
+        os.set_inheritable(
+            descriptor,
+            True,  # ruff: ignore[boolean-positional-value-in-call] - C API flag.
+        )
+    except OSError:
+        return

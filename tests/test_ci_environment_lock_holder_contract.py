@@ -10,6 +10,8 @@ import subprocess  # ruff: ignore[suspicious-subprocess-import] - fixed argv.
 import sys
 import typing as typ
 
+import pytest
+
 from scripts import environment_lock as guard
 from scripts import environment_lock_backend as backend
 from scripts import environment_lock_marker as marker_guard
@@ -63,6 +65,10 @@ def test_an_unreadable_holder_record_is_explicitly_absent(tmp_path: pth.Path) ->
     )
 
 
+@pytest.mark.skipif(
+    os.name == "nt",
+    reason="Windows children do not inherit the byte-range lock",
+)
 def test_reentry_requires_the_inherited_descriptor(tmp_path: pth.Path) -> None:
     """Only a descriptor that still holds the lock proves re-entry ownership."""
     root = make_guard_worktree(tmp_path)
@@ -168,3 +174,34 @@ def _interleaving_hooks(lock: pth.Path, second: int) -> ExecutionHooks:
         is_alive=lambda _pid: True,
         probe=probe,
     )
+
+
+@pytest.mark.skipif(
+    os.name == "nt",
+    reason="Windows children do not inherit the byte-range lock",
+)
+def test_a_reused_descriptor_is_retained_for_the_command(
+    tmp_path: pth.Path,
+) -> None:
+    """A marker descriptor for a free lock is acquired and made inheritable."""
+    root = make_guard_worktree(tmp_path)
+    request = guard.LockRequest(
+        worktree=root, lock_path=guard.lock_path_for(root, None)
+    )
+    identity = os.path.normcase(str(request.lock_path))
+    fd = backend.open_lock_file(request.lock_path)
+    marker = {guard.MARKER_ENV: f"{identity}:{os.getpid()}:{fd}"}
+    try:
+        assert not os.get_inheritable(fd), "the fresh descriptor starts private"
+        assert marker_guard._marker_matches(marker, request), (
+            "a fresh descriptor for a free lock proves re-entry"
+        )
+        marker_guard._retain_descriptor(marker, request)
+        assert os.get_inheritable(fd), (
+            "the adopted descriptor must survive the command's exec"
+        )
+        assert not backend.try_hold_lock(request.lock_path), (
+            "the adopted descriptor must keep the lock held"
+        )
+    finally:
+        os.close(fd)

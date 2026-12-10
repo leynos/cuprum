@@ -591,7 +591,12 @@ is wrong.
   owner may start a guarded command under INV-2. Lemma: a process that acquired
   the lock holds it until its command and inherited descendants close the
   descriptor on POSIX, or until the supervised job drains on Windows, and a
-  process that did not acquire cannot exec its command.
+  process that did not acquire cannot exec its command. Accepted exception:
+  when a requested Windows termination cannot be observed as empty, the
+  launcher reports the members and fails the run; the OS may still be
+  completing their asynchronous termination because the API offers no further
+  observation. The plan accepts that exception rather than claiming a confirmed
+  drain.
 - **INV-2 (reentrancy):** A descendant of the live lock holder that targets the
   same canonical lock path runs without deadlocking. Lemma: the marker names
   the canonical lock path, the holder pid, and the inherited descriptor; a
@@ -1116,6 +1121,11 @@ same suite on the same head.
 - `python -m maturin --version`: `maturin 1.15.0`.
 - `test_generated_concurrent_workers_complete`: 1 passed in 2.59s.
 - Log: `/tmp/maturin-worker-probe-final3-issue-417.out`.
+- Fresh probe at `1e7764356`: the module imports from
+  `.venv/lib/python3.13/site-packages/maturin/__init__.py` on Python 3.13.13,
+  and script discovery reports `maturin 1.15.0` through
+  `uv run --no-sync python -m maturin --version`. Log:
+  `/tmp/maturin-probe-final-issue-417-isolate-shared-virtual-environments-across-concurrent-gates.out`.
 
 ### Assessment and review remediation
 
@@ -1241,9 +1251,11 @@ workflow. `.github/workflows/mutation-testing.yml` calls
 `leynos/shared-actions/.github/workflows/mutation-mutmut.yml@a9e83dc3...`, and
 that pinned file sets `UV_PROJECT_ENVIRONMENT=/tmp/uv-project` only inside
 `if [[ "${ACT:-}" == "true" ]]`; a hosted run uses the action's own checkout
-and environment on its own runner. The local `act` route therefore uses a
-shared temporary project outside any worktree, and a hosted mutation run cannot
-share this worktree's `.venv`.
+and environment on its own runner. The local `act` route uses that shared
+temporary project only inside the detect step; the later mutation step runs in
+the act checkout's environment, so a local mutation run must not share a
+checkout with another gate. A hosted mutation run cannot share this worktree's
+`.venv`.
 
 ### Retrospective
 
@@ -1397,3 +1409,15 @@ share this worktree's `.venv`.
   cap. The module owns the marker format, the descriptor proof, and the
   recorded-holder fallback; the bootstrap contract, the disposable-worktree
   fixture, the ADR, and the developers' guide name it.
+- 2026-12-10T08:55:00Z: Retained the adopted marker descriptor across exec.
+  A fresh descriptor named by a stale marker acquires a free lock, so the
+  launcher now marks it inheritable before running the command; a regression
+  opens a private descriptor for a free lock, proves re-entry, adopts it, and
+  requires it to stay inheritable and hold the lock. The descriptor-specific
+  contract is POSIX-only. INV-1 records the accepted exception for an
+  unobservable Windows termination, and the remaining shared-temporary-project
+  sentence is corrected to the detect step only.
+- 2026-12-10T09:05:00Z: Recorded a fresh maturin import and script-discovery
+  probe at `1e7764356`, the descriptor-adoption regression, and the explicit
+  INV-1 exception. The overlap section now states why `make python-lint` is the
+  environment-relevant leaf for the Coding Plan's `make lint` request.
