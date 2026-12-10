@@ -102,7 +102,7 @@ def try_hold_lock(lock_path: pth.Path) -> bool:
 
 def _report_wait(lock_path: pth.Path, timeout: float) -> None:
     """Report one contention diagnostic, naming the waited-for lock."""
-    holder = describe_holder(read_holder(lock_path))
+    holder = describe_holder(read_holder(lock_path, wait=False))
     print(
         f"[cuprum env-lock] waiting up to {timeout:g}s for {lock_path}; "
         f"{holder}; another gate owns this worktree's project environment",
@@ -113,7 +113,7 @@ def _report_wait(lock_path: pth.Path, timeout: float) -> None:
 
 def _report_busy(lock_path: pth.Path) -> None:
     """Report a non-blocking acquisition that found the lock held."""
-    holder = describe_holder(read_holder(lock_path))
+    holder = describe_holder(read_holder(lock_path, wait=False))
     print(
         f"[cuprum env-lock] busy: {lock_path} is {holder}",
         file=sys.stderr,
@@ -254,8 +254,9 @@ def acquire_lock(
     if timeout <= 0:
         _report_busy(lock_path)
         raise LockTimeoutError
+    deadline = hooks.clock() + timeout
     hooks.report(lock_path, timeout)
-    _wait_for_lock(fd, hooks, deadline=hooks.clock() + timeout)
+    _wait_for_lock(fd, hooks, deadline=deadline)
 
 
 def open_lock_file(lock_path: pth.Path) -> int:

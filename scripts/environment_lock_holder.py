@@ -247,12 +247,12 @@ def _parse_holder(data: bytes) -> HolderStatus:
     return HolderStatus(HolderState.RECORDED, pids[0], label, pids)
 
 
-def _acquire_shared(fd: int) -> bool:
-    """Take the shared metadata lock within the bound, reporting success."""
+def _acquire_shared(fd: int, *, wait: bool = True) -> bool:
+    """Take the shared metadata lock, optionally within the bounded wait."""
     if os.name == "nt":
         return True
     fcntl = importlib.import_module("fcntl")
-    deadline = time.monotonic() + _METADATA_LOCK_TIMEOUT
+    deadline = time.monotonic() + (_METADATA_LOCK_TIMEOUT if wait else 0.0)
     while True:
         try:
             fcntl.lockf(
@@ -262,20 +262,23 @@ def _acquire_shared(fd: int) -> bool:
                 _HOLDER_OFFSET,
             )
         except OSError:
-            if time.monotonic() >= deadline:
+            if not wait or time.monotonic() >= deadline:
                 return False
             time.sleep(_METADATA_LOCK_POLL)
             continue
         return True
 
 
-def read_holder(lock_path: pth.Path) -> HolderStatus:
-    """Read the lock file's holder record without taking the lock.
+def read_holder(lock_path: pth.Path, *, wait: bool = True) -> HolderStatus:
+    """Read the lock file's holder record without taking the primary lock.
 
     Parameters
     ----------
     lock_path : pathlib.Path
         The lock file to read.
+    wait : bool, optional
+        Whether a shared metadata lock may be awaited for the bounded time.
+        Diagnostics pass ``False`` so a paused writer cannot delay them.
 
     Returns
     -------
@@ -288,7 +291,7 @@ def read_holder(lock_path: pth.Path) -> HolderStatus:
         return HolderStatus(HolderState.ABSENT)
     except OSError:
         return HolderStatus(HolderState.UNREADABLE)
-    if not _acquire_shared(fd):
+    if not _acquire_shared(fd, wait=wait):
         os.close(fd)
         return HolderStatus(HolderState.UNREADABLE)
     try:

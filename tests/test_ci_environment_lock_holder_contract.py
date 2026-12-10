@@ -69,8 +69,8 @@ def test_an_unreadable_holder_record_is_explicitly_absent(tmp_path: pth.Path) ->
     os.name == "nt",
     reason="Windows children do not inherit the byte-range lock",
 )
-def test_reentry_requires_the_inherited_descriptor(tmp_path: pth.Path) -> None:
-    """Only a descriptor that still holds the lock proves re-entry ownership."""
+def test_reentry_requires_ownership_evidence(tmp_path: pth.Path) -> None:
+    """A live owner's marker or held descriptor proves re-entry, a dead one not."""
     root = make_guard_worktree(tmp_path)
     request = guard.LockRequest(
         worktree=root, lock_path=guard.lock_path_for(root, None)
@@ -78,16 +78,26 @@ def test_reentry_requires_the_inherited_descriptor(tmp_path: pth.Path) -> None:
     identity = os.path.normcase(str(request.lock_path))
     fd = backend.open_lock_file(request.lock_path)
     unrelated = os.open(os.devnull, os.O_RDONLY)
+    dead = _reaped_pid()
     try:
         backend.acquire_lock(fd, lock_path=request.lock_path, timeout=0)
+        backend.write_holder(fd, ["uv"])
         live = {guard.MARKER_ENV: f"{identity}:{os.getpid()}:{fd}"}
-        other = {guard.MARKER_ENV: f"{identity}:{os.getpid()}:{unrelated}"}
+        unrelated_live = {
+            guard.MARKER_ENV: f"{identity}:{os.getpid()}:{unrelated}",
+        }
+        unrelated_dead = {
+            guard.MARKER_ENV: f"{identity}:{dead}:{unrelated}",
+        }
         malformed = {guard.MARKER_ENV: f"{identity}:{os.getpid()}"}
         assert marker_guard._marker_matches(live, request), (
             "the inherited descriptor must permit re-entry"
         )
-        assert not marker_guard._marker_matches(other, request), (
-            "a descriptor naming another file must not re-enter"
+        assert marker_guard._marker_matches(unrelated_live, request), (
+            "the live recorded owner must permit re-entry without a descriptor"
+        )
+        assert not marker_guard._marker_matches(unrelated_dead, request), (
+            "a dead owner must not re-enter through an unrelated descriptor"
         )
         assert not marker_guard._marker_matches(malformed, request), (
             "a marker without a descriptor must not re-enter"
@@ -95,7 +105,7 @@ def test_reentry_requires_the_inherited_descriptor(tmp_path: pth.Path) -> None:
     finally:
         os.close(unrelated)
     os.close(fd)
-    assert not marker_guard._marker_matches(
+    assert not guard._marker_matches(
         {guard.MARKER_ENV: f"{identity}:{os.getpid()}:{fd}"},
         request,
     ), "a closed descriptor from an exited owner must not re-enter"

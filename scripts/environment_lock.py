@@ -254,7 +254,7 @@ def _run_guarded(
             print(
                 f"[cuprum env-lock] gave up after {elapsed:.1f}s "
                 f"(bound {timeout:g}s) waiting for {request.lock_path}; "
-                f"{describe_holder(read_holder(request.lock_path))}; "
+                f"{describe_holder(read_holder(request.lock_path, wait=False))}; "
                 "the guarded command did not start",
                 file=sys.stderr,
                 flush=True,

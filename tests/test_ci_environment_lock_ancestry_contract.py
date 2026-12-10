@@ -123,6 +123,33 @@ def _spawn_adopters(
     return adopters
 
 
+def _assert_reenters(root: pth.Path, request: guard.LockRequest) -> None:
+    """Require a descriptor-closing owner marker to re-enter the lock."""
+
+    def replace(
+        _argv: list[str],
+        _environ: dict[str, str],
+    ) -> typ.NoReturn:
+        """Capture the re-entered command instead of replacing the process."""
+        raise _ReenteredError
+
+    identity = os.path.normcase(str(request.lock_path))
+    marker = {guard.MARKER_ENV: f"{identity}:{os.getpid()}:0"}
+    with pytest.raises(_ReenteredError):
+        guard.run(
+            ["--worktree", str(root), "--", "true"],
+            environ=marker,
+            hooks=guard.ExecutionHooks(replace=replace),
+        )
+
+
+def _timed_status(argv: list[str]) -> _TimedStatus:
+    """Run the launcher and return its status and elapsed seconds."""
+    started = time.monotonic()
+    status = guard.run(argv)
+    return _TimedStatus(status, time.monotonic() - started)
+
+
 def test_concurrent_adopters_keep_each_other_reentrant(
     tmp_path: pth.Path,
 ) -> None:
@@ -144,22 +171,7 @@ def test_concurrent_adopters_keep_each_other_reentrant(
         for done in adopters.dones:
             pid = int(done.read_text(encoding="utf-8"))
             assert pid in lineage, f"adopter {pid} must remain recorded: {lineage}"
-        identity = os.path.normcase(str(request.lock_path))
-        marker = {guard.MARKER_ENV: f"{identity}:{os.getpid()}:0"}
-
-        def replace(
-            _argv: list[str],
-            _environ: dict[str, str],
-        ) -> typ.NoReturn:
-            """Capture the re-entered command instead of replacing the process."""
-            raise _ReenteredError
-
-        with pytest.raises(_ReenteredError):
-            guard.run(
-                ["--worktree", str(root), "--", "true"],
-                environ=marker,
-                hooks=guard.ExecutionHooks(replace=replace),
-            )
+        _assert_reenters(root, request)
         for release in adopters.releases:
             release.write_text("go", encoding="utf-8")
 
@@ -193,27 +205,63 @@ def test_live_owners_beyond_the_previous_cap_survive(tmp_path: pth.Path) -> None
         assert process.pid in lineage, f"live adopter {process.pid} must survive"
 
 
+@dc.dataclass(slots=True)
+class _PausedRecord:
+    """The record status and bytes observed while a writer is paused."""
+
+    status: backend.HolderStatus
+    before: bytes
+    after: bytes
+
+
+@dc.dataclass(slots=True)
+class _TimedStatus:
+    """A launcher status with its elapsed seconds."""
+
+    status: int
+    elapsed: float
+
+
+def _record_under_paused_writer(
+    request: guard.LockRequest,
+    fd: int,
+    stack: contextlib.ExitStack,
+    ready: pth.Path,
+) -> _PausedRecord:
+    """Read and append the record while a child holds its metadata lock."""
+    before = request.lock_path.read_bytes()
+    stack.enter_context(_spawn(_METADATA_HOLDER_SCRIPT, request.lock_path, ready))
+    _wait_for(ready)
+    status = backend.read_holder(request.lock_path)
+    backend.append_holder(fd, ["uv"])
+    return _PausedRecord(status, before, request.lock_path.read_bytes())
+
+
 def test_metadata_contention_is_bounded(tmp_path: pth.Path) -> None:
-    """A stopped metadata writer must not block or corrupt the record."""
+    """A stopped metadata writer must not block, corrupt, or deadlock the guard."""
     root = make_guard_worktree(tmp_path)
     request = _request(root)
     ready = tmp_path / "metadata-ready"
     with contextlib.ExitStack() as stack:
         fd = backend.open_lock_file(request.lock_path)
         stack.callback(os.close, fd)
+        backend.acquire_lock(fd, lock_path=request.lock_path, timeout=0)
         backend.write_holder(fd, ["uv"])
-        with request.lock_path.open("rb") as stream:
-            before = stream.read()
-        stack.enter_context(_spawn(_METADATA_HOLDER_SCRIPT, request.lock_path, ready))
-        _wait_for(ready)
-        started = time.monotonic()
-        status = backend.read_holder(request.lock_path)
-        backend.append_holder(fd, ["uv"])
-        elapsed = time.monotonic() - started
-        with request.lock_path.open("rb") as stream:
-            after = stream.read()
-    assert status.state is backend.HolderState.UNREADABLE, (
+        record = _record_under_paused_writer(request, fd, stack, ready)
+        _assert_reenters(root, request)
+        busy = _timed_status(["--worktree", str(root), "--try", "--", "true"])
+        timed = _timed_status(
+            ["--worktree", str(root), "--timeout", "0.5", "--", "true"],
+        )
+    assert record.status.state is backend.HolderState.UNREADABLE, (
         "a record under a paused writer must not be read partially"
     )
-    assert after == before, "an unserialized update must be skipped, not written"
-    assert elapsed < 4.0, f"metadata waits must stay bounded; took {elapsed:.2f}s"
+    assert record.after == record.before, (
+        "an unserialized update must be skipped, not written"
+    )
+    assert busy.status == guard.LOCK_TIMEOUT_EXIT, "a try must report contention"
+    assert busy.elapsed < 2.5, f"a try must not wait for metadata: {busy.elapsed:.2f}s"
+    assert timed.status == guard.LOCK_TIMEOUT_EXIT, "a timed contender must time out"
+    assert timed.elapsed < 2.5, (
+        f"the diagnostic must fit inside the bound: {timed.elapsed:.2f}s"
+    )

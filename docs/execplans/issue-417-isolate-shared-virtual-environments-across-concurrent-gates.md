@@ -1457,3 +1457,9 @@ checkout with another gate. A hosted mutation run cannot share this worktree's
   are skipped with a warning. The ancestry contracts are POSIX-scoped, and the
   stopped-writer regression checks both the unreadable status and that the
   record bytes are unchanged.
+- 2026-12-10T16:50:00Z: An unreadable or absent record no longer refuses a
+  live owner's marker: it re-enters while the lock is held, so metadata
+  contention cannot deadlock a descriptor-closing descendant. Contention
+  diagnostics use non-blocking reads and the acquisition deadline now includes
+  the diagnostic; `--try` and a short timeout are timed against a paused
+  metadata writer.

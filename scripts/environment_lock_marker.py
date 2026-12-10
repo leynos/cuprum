@@ -20,6 +20,7 @@ import os
 import typing as typ
 
 from scripts.environment_lock_backend import (
+    HolderState,
     append_holder,
     holder_pids,
     read_holder,
@@ -81,7 +82,13 @@ def _recorded_holder_matches(
         Whether the marker's owner appears in the recorded ancestry and is
         alive.
     """
-    lineage = holder_pids(read_holder(request.lock_path))
+    status = read_holder(request.lock_path)
+    if status.state is not HolderState.RECORDED:
+        # A paused metadata writer or a skipped initial record must not
+        # deadlock a live owner's descriptor-closing descendant. A dead
+        # marker owner is still refused.
+        return hooks.is_alive(marker_pid) and not hooks.probe(request.lock_path)
+    lineage = holder_pids(status)
     if marker_pid not in lineage:
         return False
     if not hooks.is_alive(marker_pid):
