@@ -315,6 +315,32 @@ def test_a_lost_final_record_without_a_timeout_settles_callback_work(
             asyncio.run(wait_dead(worker_pid, context="no-timeout worker"))
 
 
+def _record_pipe_window(
+    real: cabc.Callable[
+        [_SubprocessExecution, _RunTaskOwnership, _DrainState],
+        tuple[float | None, bool],
+    ],
+    recorded: list[float],
+) -> cabc.Callable[
+    [_SubprocessExecution, _RunTaskOwnership, _DrainState],
+    tuple[float | None, bool],
+]:
+    """Return a drain-bound wrapper that records the first pipe window."""
+
+    def bound(
+        execution: _SubprocessExecution,
+        tasks: _RunTaskOwnership,
+        state: _DrainState,
+    ) -> tuple[float | None, bool]:
+        """Record the first pipe-window selection, then delegate."""
+        remaining, preserve = real(execution, tasks, state)
+        if preserve and not recorded:
+            recorded.append(time.monotonic())
+        return remaining, preserve
+
+    return bound
+
+
 def test_a_callback_can_start_during_the_eof_window(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -335,20 +361,11 @@ def test_a_callback_can_start_during_the_eof_window(
         kill_and_lose_final,
     )
     pipe_window_at: list[float] = []
-    real_bound = stream_deadline._drain_bound
-
-    def record_pipe_window(
-        execution: _SubprocessExecution,
-        tasks: _RunTaskOwnership,
-        state: _DrainState,
-    ) -> tuple[float | None, bool]:
-        """Record when the drain first selects the pipe window."""
-        bound, preserve = real_bound(execution, tasks, state)
-        if preserve and not pipe_window_at:
-            pipe_window_at.append(time.monotonic())
-        return bound, preserve
-
-    monkeypatch.setattr(stream_deadline, "_drain_bound", record_pipe_window)
+    monkeypatch.setattr(
+        stream_deadline,
+        "_drain_bound",
+        _record_pipe_window(stream_deadline._drain_bound, pipe_window_at),
+    )
 
     async def on_line(event: LineEvent) -> None:
         """Sleep only for the late complete line delivered after the sample."""
