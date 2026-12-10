@@ -501,9 +501,9 @@ def test_a_parked_fragment_callback_is_bounded(
             await asyncio.Event().wait()
 
     async def run_case() -> None:
-        """Require the timeout and no run-owned tasks left behind."""
+        """Require the timeout, preserved stderr, and no leftover tasks."""
         before = asyncio.all_tasks()
-        with pytest.raises(TimeoutExpired):
+        with pytest.raises(TimeoutExpired) as excinfo:
             await tree_command(pid_file, "unterminated").run(
                 context=supervised_context(cancel_grace=0.2),
                 output=RunOutputOptions(
@@ -511,6 +511,15 @@ def test_a_parked_fragment_callback_is_bounded(
                     on_line=typ.cast("LineHook", on_line),
                 ),
             )
+        stderr = excinfo.value.stderr
+        stderr_text = (
+            stderr.decode("utf-8", "replace")
+            if isinstance(stderr, bytes)
+            else (stderr or "")
+        )
+        assert "fragment-note" in stderr_text, (
+            f"the completed stderr capture must survive; got {stderr_text!r}"
+        )
         leftovers = asyncio.all_tasks() - before - {asyncio.current_task()}
         assert not leftovers, f"the run left tasks behind: {leftovers!r}"
 
