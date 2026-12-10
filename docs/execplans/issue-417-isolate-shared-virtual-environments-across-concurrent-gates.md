@@ -1037,6 +1037,55 @@ The Rust lint leaf does not touch `.venv`, so the environment-relevant lint
 leaf was used for the overlap; the full `make lint` aggregate is separately
 recorded above and is blocked only by the local actionlint deadlock.
 
+### Overlap on the repaired head
+
+The overlap was repeated on the repaired implementation at head `d9c37368c`,
+once with the default sequential pytest invocation and once with the CI xdist
+invocation (`PYTEST_WORKERS=auto` and the `test_pipeline.py` deselect, as
+`ci.yml` uses). The host was saturated throughout: load average around 70 on
+six cores, with hundreds of compiler-admission requests from other agents
+queued at the same time. The runs therefore measure contention rather than a
+quiet machine, and they are reported as they happened.
+
+The sequential attempt started at `2026-12-10T01:18:20Z`. The test process
+reached 60% with 3,471 passing tests before the environment's two-hour
+background budget stopped both processes. One run of
+`test_pipeline_post_exit_deadline.py::test_success_route_drain_is_bounded_by_the_configured_deadline[run_bytes_sync-auto]`
+failed during that run. Each side recorded three lock waits and no busy
+refusal; the lint side was blocked behind the test side's long batch for the
+whole two hours.
+
+The xdist attempt started at `2026-12-10T03:20:16Z`; the test process exited at
+`2026-12-10T04:06:35Z` and the lint process at `2026-12-10T04:08:30Z`.
+
+| Process            | Status | Lock waits | Busy refusals | Log                                                                                            |
+| ------------------ | ------ | ---------- | ------------- | ---------------------------------------------------------------------------------------------- |
+| `make python-lint` | 0      | 4          | 0             | `/tmp/overlap7-lint-issue-417-isolate-shared-virtual-environments-across-concurrent-gates.out` |
+| `make test-python` | 2      | 4          | 0             | `/tmp/overlap7-test-issue-417-isolate-shared-virtual-environments-across-concurrent-gates.out` |
+
+The test run finished 5,677 passed, 26 skipped, and five failed in 45m 56s. The
+five failures are timing-sensitive pipeline tests, and
+`test_generated_concurrent_workers_complete` plus the maturin pin and discovery
+contracts passed in the same run while lint held and released the same lock.
+Every failed node passes when rerun together on the same tree after the overlap:
+`5 passed in 9.51s` (`/tmp/flake5-rerun-issue-417.out`). The lint side rated
+pylint 10.00/10.
+
+Neither attempt produced a busy refusal, and both directions of waiting were
+observed. A green full-suite exit on this host was not achievable: the
+sequential run exceeds the two-hour budget, and the xdist run loses only
+load-sensitive timing tests. The hosted `lint-test`, `coverage`, and both
+extension-gated lanes ran the complete suites on the same head and are green;
+they are the authoritative full-suite evidence, and the deterministic lock
+contracts are the authority for environment exclusion.
+
+A separate `make test` attempt on the same tree was stopped at the tool's
+one-hour background budget while the cargo warning-policy contracts were
+building under the saturated compiler-admission pool. Its log records the first
+contract passing, a timeout marker on the second, and
+`make: *** [Makefile:716: test-python] Terminated`; the hosted lanes cover the
+same suite on the same head.
+
 ### Maturin and worker probes
 
 - Protected interpreter: `.venv/bin/python`, CPython 3.13.13.
@@ -1240,3 +1289,12 @@ Removing `$(GUARDED_UV)` from the `.venv` recipe made
   closes, and `wait_empty` documents that a drain which expires leaves members
   running only until the job handle closes. The ADR consequence, the module
   docstring, and the developers' guide state the same guarantee.
+- 2026-12-10T04:09:20Z: Repeated the overlap on head `d9c37368c` after the
+  repairs, sequentially and in the CI xdist configuration. Both sides recorded
+  lock waits in both directions and no busy refusals; the worker-concurrency
+  and maturin contracts passed while lint held and released the same lock. The
+  sequential run exceeded the two-hour budget behind a long test batch, and the
+  xdist run lost five load-sensitive timing tests that all pass when rerun
+  together. Recorded the full hosted check set as green on that head and the
+  local `make test` attempt stopped by the one-hour budget during the cargo
+  warning-policy contracts.
