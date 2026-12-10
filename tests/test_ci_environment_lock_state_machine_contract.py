@@ -10,9 +10,12 @@ hold the lock or starts a command without it.
 from __future__ import annotations
 
 import dataclasses as dc
+import functools
 import os
 import pathlib as pth
 import shutil
+import subprocess  # ruff: ignore[suspicious-subprocess-import] - fixed argv.
+import sys
 import tempfile
 
 import pytest
@@ -33,6 +36,16 @@ posix_only = pytest.mark.skipif(
     os.name == "nt",
     reason="flock contention across separate descriptors is POSIX-specific",
 )
+
+
+@functools.cache
+def _dead_pid() -> int:
+    """Return a pid that has exited and been reaped."""
+    with subprocess.Popen(
+        [sys.executable, "-c", "pass"],
+    ) as process:
+        process.wait()
+        return process.pid
 
 
 @dc.dataclass(slots=True)
@@ -125,7 +138,7 @@ class _LockMachine(RuleBasedStateMachine):
         backend.write_holder(holder, ["uv", "run", "pytest"])
         identity = os.path.normcase(str(self.lock_path))
         marker = {guard.MARKER_ENV: f"{identity}:{os.getpid()}:{holder}"}
-        stale = {guard.MARKER_ENV: f"{identity}:1:1"}
+        stale = {guard.MARKER_ENV: f"{identity}:{_dead_pid()}:1"}
         assert marker_guard._marker_matches(marker, request), (
             "the inherited marker must identify the live holder"
         )

@@ -255,14 +255,19 @@ def acquire_lock(
         If the lock is still held when the bound expires.
     """  # ruff: ignore[docstring-extraneous-exception] - _validate_timeout raises it.
     _validate_timeout(timeout)
+    wait_deadline = 0.0
+    if timeout > 0:
+        wait_deadline = (
+            hooks.clock() + timeout if hooks.deadline is None else hooks.deadline
+        )
+        if hooks.clock() >= wait_deadline:
+            hooks.report(lock_path, timeout)
+            raise LockTimeoutError
     if hooks.try_lock(fd):
         return
     if timeout <= 0:
         _report_busy(lock_path)
         raise LockTimeoutError
-    wait_deadline = (
-        hooks.clock() + timeout if hooks.deadline is None else hooks.deadline
-    )
     hooks.report(lock_path, timeout)
     _wait_for_lock(fd, hooks, deadline=wait_deadline)
 

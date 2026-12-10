@@ -20,8 +20,6 @@ import os
 import typing as typ
 
 from scripts.environment_lock_backend import (
-    HolderState,
-    HolderStatus,
     append_holder,
     holder_pids,
     read_holder,
@@ -72,13 +70,6 @@ def _live_marker_matches(
     return hooks.is_alive(marker_pid) and not hooks.probe(request.lock_path)
 
 
-def _recorded_owner_is_live(status: HolderStatus, hooks: ExecutionHooks) -> bool:
-    """Return whether the record names at least one live owner."""
-    return status.state is HolderState.RECORDED and any(
-        hooks.is_alive(pid) for pid in holder_pids(status)
-    )
-
-
 def _confirmed_owner_matches(
     marker_pid: int,
     request: LockRequest,
@@ -112,12 +103,13 @@ def _recorded_holder_matches(
         alive.
     """
     status = read_holder(request.lock_path, wait=False)
-    if not _recorded_owner_is_live(status, hooks):
-        # An unavailable or stale record cannot name this owner. Trust the
-        # live inherited marker while the lock is held; a dead marker owner is
-        # still refused. The marker is internal state, not an external input.
+    if marker_pid not in holder_pids(status):
+        # The record cannot confirm this owner: it may be unavailable, stale,
+        # skipped, or name a reused pid. Trust the live inherited marker while
+        # the lock is held; a dead marker owner is still refused. The marker is
+        # internal state, not an external input.
         return _live_marker_matches(marker_pid, request, hooks)
-    if marker_pid not in holder_pids(status) or not hooks.is_alive(marker_pid):
+    if not hooks.is_alive(marker_pid):
         return False
     if hooks.probe(request.lock_path):
         return False

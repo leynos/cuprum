@@ -323,19 +323,23 @@ def test_the_recorded_ancestry_keeps_a_live_owner_reentrant(
         os.close(fd)
 
 
-def test_a_stale_record_admits_the_live_marker_owner(tmp_path: pth.Path) -> None:
-    """An old record naming only dead owners must not lock the live owner out."""
+@pytest.mark.parametrize("recorded", ["dead", "reused"])
+def test_a_stale_record_admits_the_live_marker_owner(
+    tmp_path: pth.Path,
+    recorded: str,
+) -> None:
+    """A stale or reused recording must not lock the live owner out."""
     root = make_guard_worktree(tmp_path)
     request = guard.LockRequest(
         worktree=root, lock_path=guard.lock_path_for(root, None)
     )
     fd = backend.open_lock_file(request.lock_path)
+    older = _reaped_pid() if recorded == "dead" else os.getppid()
     try:
         backend.acquire_lock(fd, lock_path=request.lock_path, timeout=0)
-        dead = _reaped_pid()
         os.ftruncate(fd, 1)
         os.lseek(fd, 1, os.SEEK_SET)
-        os.write(fd, f"{dead} uv\n".encode())
+        os.write(fd, f"{older} uv\n".encode())
         assert marker_guard._recorded_holder_matches(
             os.getpid(), request, ExecutionHooks()
         ), "a live marker owner must re-enter past a stale record"

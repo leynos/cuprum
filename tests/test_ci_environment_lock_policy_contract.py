@@ -335,3 +335,45 @@ def test_acquire_lock_rechecks_the_deadline_after_sleeping() -> None:
     assert state.tries == 1, (
         f"a lock freed after the deadline must not be taken: {state}"
     )
+
+
+def test_acquire_lock_checks_the_deadline_before_the_first_attempt() -> None:
+    """A deadline already spent must not attempt the lock."""
+    state = _WaitState(now=2.0)
+    attempts: list[int] = []
+
+    def try_lock(fd: int) -> bool:
+        """Record the attempt and report a free lock."""
+        attempts.append(fd)
+        return True
+
+    hooks = guard.WaitHooks(
+        try_lock=try_lock,
+        clock=lambda: state.now,
+        report=lambda path, timeout: state.reports.append((path, timeout)),
+        deadline=1.9,
+    )
+    with pytest.raises(guard.LockTimeoutError):
+        guard.acquire_lock(-1, lock_path=pth.Path("lock"), timeout=0.5, hooks=hooks)
+    assert not attempts, "an expired deadline must not attempt the lock"
+    assert len(state.reports) == 1, "the expired deadline must be reported"
+
+
+def test_try_keeps_its_single_attempt_with_a_spent_deadline() -> None:
+    """A non-blocking try still makes exactly one attempt."""
+    state = _WaitState(now=2.0)
+    attempts: list[int] = []
+
+    def try_lock(fd: int) -> bool:
+        """Record the attempt and report a free lock."""
+        attempts.append(fd)
+        return True
+
+    hooks = guard.WaitHooks(
+        try_lock=try_lock,
+        clock=lambda: state.now,
+        report=lambda _path, _timeout: None,
+        deadline=1.9,
+    )
+    guard.acquire_lock(-1, lock_path=pth.Path("lock"), timeout=0.0, hooks=hooks)
+    assert attempts == [-1], "a try must still make its single attempt"

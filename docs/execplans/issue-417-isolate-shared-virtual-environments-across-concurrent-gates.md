@@ -1469,3 +1469,7 @@ checkout with another gate. A hosted mutation run cannot share this worktree's
   acquisition budget. Regressions cover a stale record, a probe that truncates
   the record, and --try/short-timeout runs with a matching stale marker against
   a paused writer.
+- 2026-12-10T20:40:00Z: A record that does not name the marker owner now falls
+  back to the live marker even when another recorded pid is alive (reused-pid
+  case). Acquisition checks the absolute deadline before the first attempt and
+  `--try` keeps its single attempt; injected-clock regressions cover both.
