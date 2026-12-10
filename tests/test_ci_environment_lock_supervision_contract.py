@@ -8,12 +8,9 @@ failure with a fake process and job on any host.
 
 from __future__ import annotations
 
-import typing as typ
+import pytest
 
 from scripts import environment_lock_supervise as supervise
-
-if typ.TYPE_CHECKING:
-    import pytest
 
 
 class _FailingJob:
@@ -354,13 +351,15 @@ def test_spawn_and_wait_reports_an_unconfirmed_termination(
     )
 
 
+@pytest.mark.parametrize("daemon", ["mspdbsrv.exe(4321)", "vctip.exe(4321)"])
 def test_spawn_and_wait_preserves_status_for_a_build_daemon(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
+    daemon: str,
 ) -> None:
     """A terminated build daemon preserves the command's status."""
     process = _NormalProcess(5)
-    job = _RecordingJob(drained=False)
+    job = _RecordingJob(drained=False, lingering=[daemon])
     assert _supervise(monkeypatch, process, job) == 5, (
         "a terminated build daemon must preserve the child's status"
     )
@@ -368,7 +367,7 @@ def test_spawn_and_wait_preserves_status_for_a_build_daemon(
         f"a normal exit must drain and terminate before release: {job.calls}"
     )
     err = capsys.readouterr().err
-    assert "mspdbsrv.exe(4321)" in err, "the terminated member must be reported"
+    assert daemon in err, "the terminated member must be reported"
     assert "build daemon" in err, "the cleanup must be described as a daemon"
 
 

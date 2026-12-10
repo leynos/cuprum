@@ -246,7 +246,13 @@ excluded from all budgets.
   and on interruption before releasing the lock. Closing every inherited
   descriptor on POSIX remains a documented limitation. A hard kill of the
   launcher is bounded on Windows by the job's kill-on-close limit, and a host
-  where the job object cannot be established never runs the child.
+  where the job object cannot be established never runs the child. When the
+  Windows drain cannot be observed as empty, the launcher fails and reports the
+  members; termination has already been requested and kill-on-close reissues it
+  when the last handle closes, so no member starts new user-mode work, but
+  Microsoft documents external termination as asynchronous, so pending I/O
+  teardown is unobserved. That unobserved teardown is the documented
+  limitation, not a reported success.
 - **Stale lock after a crash.** Advisory locks are released by the kernel when
   the owning process tree closes the descriptor; the file remains but carries
   no lock. A timeout diagnostic explains the wait. A user who deletes the lock
@@ -399,10 +405,12 @@ the worktree `.venv`. "Unguarded helper" is a documented limitation.
 
 ## Surprises & discoveries
 
-- (2026-12-05T23:23:34Z) The mutation workflow points
-  `UV_PROJECT_ENVIRONMENT=/tmp/uv-project` at a shared temporary environment
-  only under local `act` emulation; a hosted run relies on its own checkout.
-  The guard's redirection rejection must not be applied to it.
+- (2026-12-05T23:23:34Z) The mutation workflow sets
+  `UV_PROJECT_ENVIRONMENT=/tmp/uv-project` only in its `Detect changed files`
+  step under local `act` emulation; later steps use the act checkout, so a
+  local mutation run must not share a checkout with another gate, while a
+  hosted run relies on its own checkout. The guard's redirection rejection must
+  not be applied to the shared temporary project.
 - (2026-12-05T23:23:34Z) `[tool.uv]` has no `python` pin; the `python = "3.14"`
   entry belongs to `[tool.df12_skylos]`. The ticket's 3.13 reproducer must set
   `UV_PYTHON=3.13` explicitly.
@@ -585,10 +593,13 @@ is wrong.
   descriptor on POSIX, or until the supervised job drains on Windows, and a
   process that did not acquire cannot exec its command.
 - **INV-2 (reentrancy):** A descendant of the live lock holder that targets the
-  same canonical lock path runs without deadlocking. Lemma: the marker is set
-  only after acquisition and names the canonical lock path and holder process
-  identifier; a matching marker whose holder still owns the lock skips
-  acquisition, while a marker inherited from an exited owner does not.
+  same canonical lock path runs without deadlocking. Lemma: the marker names
+  the canonical lock path, the holder pid, and the inherited descriptor; a
+  retained descriptor that still names the lock file and holds its lock proves
+  ownership, and a closed descriptor falls back to the live recorded holder. A
+  marker from an exited owner does not re-enter while the descriptor is
+  retained; a descendant that closed the descriptor and outlived its owner is
+  the documented descriptor-lifetime limitation.
 - **INV-3 (independence):** Two different worktrees do not block each other.
   Lemma: the lock path is derived from the canonical worktree root and no
   global lock is used.
@@ -1365,3 +1376,24 @@ share this worktree's `.venv`.
   unknown members and unconfirmed termination fail. The serialization cases are
   grouped in `_SerializationTargets`, and the supervision fakes share one
   `_supervise` helper, which clears the local CodeScene delta.
+- 2026-12-10T07:45:04Z: Added the Visual C++ telemetry helper to the known
+  build-daemon set after the hosted Windows lane at `79a265f7b` named
+  `vctip.exe(3976)` as the lingering member and failed on it. The cleanup
+  policy, ADR, and developers' guide now name both observed daemons; any other
+  member still fails the run.
+- 2026-12-10T07:50:50Z: Bound re-entry to the inherited descriptor. The marker
+  now carries the descriptor as well as the path and pid; a retained descriptor
+  that still names the lock file and holds its lock proves ownership, and a
+  closed descriptor (Python's `close_fds` default) falls back to the live
+  recorded holder. INV-2, ADR-033, and the developers' guide state the
+  descriptor-lifetime limitation explicitly. The reverse Make handshake now
+  blocks the `ty check --python .venv` invocation. The mutation record says the
+  `ACT` export belongs to the detect step and that local `act` mutation runs
+  use the act checkout environment. The Windows unconfirmed-cleanup path is
+  reconciled in the lifetime limitation with Microsoft's asynchronous
+  termination note, and `vctip.exe` joins the known build-daemon set.
+- 2026-12-10T08:00:00Z: Split the re-entry decision into
+  `scripts/environment_lock_marker.py` when the launcher crossed the 400-line
+  cap. The module owns the marker format, the descriptor proof, and the
+  recorded-holder fallback; the bootstrap contract, the disposable-worktree
+  fixture, the ADR, and the developers' guide name it.

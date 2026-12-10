@@ -84,10 +84,11 @@ def _terminate_tree(process: subprocess.Popen[bytes]) -> None:
         )
 
 
-#: Build-tool daemons that may outlive a successful guarded command. The
-#: MSVC PDB server shuts down after ten idle minutes by default, so no drain
-#: bound that a gate can afford would see it exit.
-_BUILD_DAEMONS = frozenset({"mspdbsrv.exe"})
+#: Build-tool daemons that may outlive a successful guarded command. The MSVC
+#: PDB server shuts down after ten idle minutes by default, and the Visual C++
+#: telemetry helper likewise outlives the compiler, so no drain bound that a
+#: gate can afford would see them exit.
+_BUILD_DAEMONS = frozenset({"mspdbsrv.exe", "vctip.exe"})
 
 
 def _only_build_daemons(descriptions: list[str]) -> bool:

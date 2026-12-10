@@ -88,7 +88,7 @@ request value objects, lock backend, execution seams, Windows job binding, and
 Windows supervision path are the standard-library sibling modules
 `scripts/environment_lock_policy.py`, `scripts/environment_lock_request.py`,
 `scripts/environment_lock_backend.py`, `scripts/environment_lock_execution.py`,
-`scripts/environment_lock_windows.py`, and
+`scripts/environment_lock_marker.py`, `scripts/environment_lock_windows.py`, and
 `scripts/environment_lock_supervise.py`, so the launcher can load before the
 environment it protects is acquired. The launcher and the policy module
 re-export the names their contracts import so each definition has one owning
@@ -109,26 +109,26 @@ terminates the job and drains it, both bounded at 120 seconds. A normal exit
 whose drain expires terminates the remaining members before the lock is
 released. If every member is a known build daemon, the command's status is
 preserved, because the MSVC PDB server waits ten idle minutes before it exits
-and is not the gate's work; any other member fails the run because its work may
-have been required. The diagnostic names each member. If termination cannot be
-confirmed, the launcher fails the run and reports the members: the job has
-already been asked to terminate them, and the kill-on-close limit reissues
-termination when the last handle closes, so a member cannot continue user-mode
-work after release; the failed emptiness observation is reported, not hidden.
-The liveness of the recorded holder, not only its pid match, is required for
-re-entry. The drain reads the job's documented active-process accounting
-because a job handle does not signal merely when its processes exit. If the job
-object cannot be created or the process cannot be assigned to it, the launcher
-terminates the suspended child and exits with status 1; it does not run the
-command under a fallback supervisor. The `taskkill /T` and direct-child
-fallback applies when an interruption cannot terminate an owned job. A child
-that cannot be resumed after its suspended start is terminated the same way,
-and the launcher exits non-zero because the command did not run. A descendant
-that survives a failed `taskkill` fallback is still ended when the launcher
-closes its job handle, because the job carries the kill-on-close limit. If the
-job object cannot be established, the suspended child never runs, so no
-descendant can exist. Standard input, output, error, and exit status are the
-command's own.
+and the Visual C++ telemetry helper likewise outlives the compiler; neither is
+the gate's work; any other member fails the run because its work may have been
+required. The diagnostic names each member. If termination cannot be confirmed,
+the launcher fails the run and reports the members: the job has already been
+asked to terminate them, and the kill-on-close limit reissues termination when
+the last handle closes, so a member cannot continue user-mode work after
+release; the failed emptiness observation is reported, not hidden. The liveness
+of the recorded holder, not only its pid match, is required for re-entry. The
+drain reads the job's documented active-process accounting because a job handle
+does not signal merely when its processes exit. If the job object cannot be
+created or the process cannot be assigned to it, the launcher terminates the
+suspended child and exits with status 1; it does not run the command under a
+fallback supervisor. The `taskkill /T` and direct-child fallback applies when
+an interruption cannot terminate an owned job. A child that cannot be resumed
+after its suspended start is terminated the same way, and the launcher exits
+non-zero because the command did not run. A descendant that survives a failed
+`taskkill` fallback is still ended when the launcher closes its job handle,
+because the job carries the kill-on-close limit. If the job object cannot be
+established, the suspended child never runs, so no descendant can exist.
+Standard input, output, error, and exit status are the command's own.
 
 ### Bounded wait and diagnostics
 
@@ -153,13 +153,17 @@ record.
 ### Reentrancy
 
 The launcher exports `CUPRUM_ENVIRONMENT_LOCK_HELD` with the canonical lock
-identity and the holder's process identifier. A descendant runs without
-reacquiring only when the lock file still records that same holder and that
-holder is still alive. The marker is set only after acquisition and is
-inherited by the process tree, so a nested Make invocation driven by a test
-does not deadlock. A descendant that inherits the marker after its owner exits
-does not re-enter a lock another gate now owns; it waits for the lock instead.
-A different worktree or explicit lock file still takes its own lock.
+identity, the acquiring process identifier, and the inherited lock descriptor.
+A descendant that kept the descriptor re-enters only when the descriptor still
+names the lock file and already holds its lock, which proves it belongs to the
+owning process tree. A descendant that closed the descriptor, as Python's
+`close_fds` default does, falls back to the recorded-holder check: the record
+must name the live holder and is re-read after a failed probe. That fallback is
+the descriptor-lifetime limitation: a process that closes every inherited
+descriptor and outlives its owner is outside the guarantee. A descendant that
+inherits the marker after its owner exits and kept the descriptor cannot
+re-enter a lock another gate now owns; it waits instead. A different worktree
+or explicit lock file still takes its own lock.
 
 ### Routing
 

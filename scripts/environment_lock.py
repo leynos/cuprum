@@ -65,7 +65,6 @@ from scripts.environment_lock_backend import (  # ruff: ignore[module-import-not
     WaitHooks,
     acquire_lock,
     describe_holder,
-    holder_pid,
     read_holder,
     write_holder,
 )
@@ -75,6 +74,10 @@ from scripts.environment_lock_execution import (  # ruff: ignore[module-import-n
 from scripts.environment_lock_execution import (  # ruff: ignore[module-import-not-at-top-of-file] - bootstrap path.
     ExecutionHooks,
     RunOptions,
+)
+from scripts.environment_lock_marker import (  # ruff: ignore[module-import-not-at-top-of-file] - bootstrap path.
+    MARKER_ENV,
+    _marker_matches,
 )
 from scripts.environment_lock_policy import (  # ruff: ignore[module-import-not-at-top-of-file] - bootstrap path.
     ConfigurationError,
@@ -111,9 +114,6 @@ __all__ = (
 # The names above are imported rather than assigned so the bootstrap modules
 # remain the single definition and the DF12 re-export contract is satisfied.
 
-#: Names the worktree environment lock in the guarded child environment.
-MARKER_ENV = "CUPRUM_ENVIRONMENT_LOCK_HELD"
-
 #: Exit status for a contender that could not acquire the lock in time.
 LOCK_TIMEOUT_EXIT = 75
 
@@ -122,48 +122,6 @@ CONFIGURATION_EXIT = 78
 
 #: How long a contender waits for the lock by default, in seconds.
 DEFAULT_TIMEOUT_SECONDS = 3600.0
-
-
-def _marker_matches(
-    environ: cabc.Mapping[str, str],
-    request: LockRequest,
-    hooks: ExecutionHooks = _EXECUTION,
-) -> bool:
-    """Return whether this process descends from the current lock holder.
-
-    The marker carries the holder's pid as well as the lock identity. A
-    descendant that keeps the inherited environment after its owner exits
-    therefore cannot re-enter on a lock another gate now owns: the recorded
-    holder either no longer matches or no longer exists, so it waits for the
-    lock instead. The record is re-read after a failed probe, so an owner that
-    exits and a new one that acquires between the first read and the probe
-    cannot admit the stale descendant.
-
-    Returns
-    -------
-    bool
-        Whether the marker names the lock's current recorded holder.
-    """
-    identity = os.path.normcase(str(request.lock_path))
-    marker = environ.get(MARKER_ENV)
-    if marker is None:
-        return False
-    recorded_path, _, pid_text = marker.rpartition(":")
-    if recorded_path != identity or not pid_text.isdigit():
-        return False
-    holder = holder_pid(read_holder(request.lock_path))
-    if holder != int(pid_text):
-        return False
-    if not hooks.is_alive(holder):
-        return False
-    if hooks.probe(request.lock_path):
-        return False
-    # The probe failed, so some owner holds the lock. The record read before
-    # the probe is not authoritative: the previous owner may have exited and a
-    # new one acquired in between. Confirm the record still names the live
-    # holder before treating this process as a descendant of it.
-    confirmed = holder_pid(read_holder(request.lock_path))
-    return confirmed == holder and hooks.is_alive(confirmed)
 
 
 def _restore_signal_dispositions() -> None:
@@ -304,7 +262,7 @@ def _run_guarded(
         write_holder(fd, command)
         child_environment = dict(environ)
         marker_identity = os.path.normcase(str(request.lock_path))
-        child_environment[MARKER_ENV] = f"{marker_identity}:{os.getpid()}"
+        child_environment[MARKER_ENV] = f"{marker_identity}:{os.getpid()}:{fd}"
         os.set_inheritable(
             fd,
             True,  # ruff: ignore[boolean-positional-value-in-call] - C API flag.

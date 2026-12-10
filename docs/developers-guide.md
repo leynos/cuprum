@@ -6549,28 +6549,30 @@ The ownership model is:
   accounting, bounded at 120 seconds. If the drain expires on a normal exit,
   the launcher terminates the remaining members and releases the lock only
   after the termination. A known build daemon, such as the MSVC PDB server that
-  waits ten idle minutes, preserves the command's status; any other member
-  fails the run because its work may have been cut short. If termination cannot
-  be confirmed, the launcher fails and reports the members; the termination was
-  already requested and kill-on-close reissues it when the last handle closes,
-  so no member can continue user-mode work, but the unconfirmed drain is
-  reported rather than hidden. If the job object cannot be created or assigned,
-  the launcher terminates the suspended child and exits with status 1 without
-  running the command. The `taskkill /T` and direct-child fallback applies when
-  an interruption cannot terminate an owned job, and reports that cleanup was
-  not confirmed. A child that cannot be resumed is terminated and fails the run
-  the same way, because the command never started. A descendant that survives a
-  failed `taskkill` fallback is ended by the job's kill-on-close limit when the
-  launcher closes its handle; a host where the job cannot be established never
-  runs the child at all.
+  waits ten idle minutes or the Visual C++ telemetry helper, preserves the
+  command's status; any other member fails the run because its work may have
+  been cut short. If termination cannot be confirmed, the launcher fails and
+  reports the members; the termination was already requested and kill-on-close
+  reissues it when the last handle closes, so no member can continue user-mode
+  work, but the unconfirmed drain is reported rather than hidden. If the job
+  object cannot be created or assigned, the launcher terminates the suspended
+  child and exits with status 1 without running the command. The `taskkill /T`
+  and direct-child fallback applies when an interruption cannot terminate an
+  owned job, and reports that cleanup was not confirmed. A child that cannot be
+  resumed is terminated and fails the run the same way, because the command
+  never started. A descendant that survives a failed `taskkill` fallback is
+  ended by the job's kill-on-close limit when the launcher closes its handle; a
+  host where the job cannot be established never runs the child at all.
 - **Independent worktrees.** The lock path is derived from the worktree root,
   so two checkouts do not block each other.
 - **Reentrancy.** The launcher exports `CUPRUM_ENVIRONMENT_LOCK_HELD` with the
-  canonical lock identity and the holder's process identifier. A nested Make or
-  uv call in the same process tree runs without reacquiring while the lock file
-  still records that live holder, which keeps the existing nested-Make contract
-  tests deadlock-free. A marker inherited from an owner that has exited does
-  not re-enter a lock another gate now owns; it waits instead.
+  canonical lock identity, the holder pid, and the inherited descriptor. A
+  descendant that kept the descriptor re-enters only when it still names the
+  lock file and holds its lock; a descendant that closed it (Python's
+  `close_fds` default) falls back to the live recorded holder, which keeps the
+  nested-Make contract tests deadlock-free. A descriptor-less descendant that
+  outlives its owner is the documented descriptor-lifetime limitation; one that
+  kept the descriptor cannot enter a lock another gate owns.
 - **Fail-closed redirection.** A guarded uv command may not select another
   project environment, project, working directory, or active virtual
   environment through `UV_PROJECT_ENVIRONMENT`, `UV_PROJECT`, `UV_WORKING_DIR`,
@@ -6595,7 +6597,8 @@ The implementation is a set of standard-library modules: the launcher
 `scripts/environment_lock_policy.py`, the shared request value objects in
 `scripts/environment_lock_request.py`, the lock backend in
 `scripts/environment_lock_backend.py`, the injectable execution seams in
-`scripts/environment_lock_execution.py`, the Win32 binding in
+`scripts/environment_lock_execution.py`, the re-entry decision in
+`scripts/environment_lock_marker.py`, the Win32 binding in
 `scripts/environment_lock_win32.py`, the Windows job lifecycle in
 `scripts/environment_lock_windows.py`, and the Windows supervision path in
 `scripts/environment_lock_supervise.py`. The launcher resolves the siblings

@@ -29,6 +29,7 @@ __all__ = (
     "WaitHooks",
     "acquire_lock",
     "describe_holder",
+    "descriptor_holds_lock",
     "holder_pid",
     "open_lock_file",
     "read_holder",
@@ -153,6 +154,34 @@ def describe_holder(status: HolderStatus) -> str:
         return "holder unknown"
     suffix = f" ({status.label})" if status.label else ""
     return f"held by pid {status.pid}{suffix}"
+
+
+def descriptor_holds_lock(fd: int, lock_path: pth.Path) -> bool:
+    """Return whether *fd* is the open descriptor carrying the file lock.
+
+    The launcher marks the lock descriptor inheritable, so every descendant
+    that keeps it can prove it belongs to the owning process tree: the
+    descriptor names the same file and already holds its lock. A closed,
+    unrelated, or newly opened descriptor cannot pass, so re-entry is bound to
+    ownership rather than to a diagnostic record. Windows children do not
+    inherit the byte-range lock; the Windows path checks the live recorded
+    holder instead.
+
+    Returns
+    -------
+    bool
+        Whether the descriptor names the lock file and already holds its lock.
+    """
+    if os.name == "nt":
+        return False
+    try:
+        descriptor = os.fstat(fd)
+        named = lock_path.stat()
+    except OSError:
+        return False
+    if (descriptor.st_dev, descriptor.st_ino) != (named.st_dev, named.st_ino):
+        return False
+    return _try_lock_posix(fd)
 
 
 def try_hold_lock(lock_path: pth.Path) -> bool:

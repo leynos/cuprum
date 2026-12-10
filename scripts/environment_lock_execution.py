@@ -14,7 +14,11 @@ import os
 import time
 import typing as typ
 
-from scripts.environment_lock_backend import open_lock_file, try_hold_lock
+from scripts.environment_lock_backend import (
+    descriptor_holds_lock,
+    open_lock_file,
+    try_hold_lock,
+)
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
@@ -104,6 +108,8 @@ class ExecutionHooks:
         Attempts the lock without waiting, for the re-entry check.
     is_alive : collections.abc.Callable
         Reports whether the recorded holder still exists.
+    holds : collections.abc.Callable
+        Reports whether an inherited descriptor already carries the lock.
     """
 
     clock: cabc.Callable[[], float] = dc.field(default_factory=lambda: time.monotonic)
@@ -118,6 +124,9 @@ class ExecutionHooks:
     )
     is_alive: cabc.Callable[[int], bool] = dc.field(
         default_factory=lambda: pid_is_alive,
+    )
+    holds: cabc.Callable[[int, pth.Path], bool] = dc.field(
+        default_factory=lambda: descriptor_holds_lock,
     )
 
 

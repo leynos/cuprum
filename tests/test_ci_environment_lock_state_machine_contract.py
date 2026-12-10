@@ -27,6 +27,7 @@ from hypothesis.stateful import (
 
 from scripts import environment_lock as guard
 from scripts import environment_lock_backend as backend
+from scripts import environment_lock_marker as marker_guard
 
 posix_only = pytest.mark.skipif(
     os.name == "nt",
@@ -123,15 +124,15 @@ class _LockMachine(RuleBasedStateMachine):
         holder = self._descriptors[contender]
         backend.write_holder(holder, ["uv", "run", "pytest"])
         identity = os.path.normcase(str(self.lock_path))
-        marker = {guard.MARKER_ENV: f"{identity}:{os.getpid()}"}
-        stale = {guard.MARKER_ENV: f"{identity}:1"}
-        assert guard._marker_matches(marker, request), (
+        marker = {guard.MARKER_ENV: f"{identity}:{os.getpid()}:{holder}"}
+        stale = {guard.MARKER_ENV: f"{identity}:1:1"}
+        assert marker_guard._marker_matches(marker, request), (
             "the inherited marker must identify the live holder"
         )
-        assert not guard._marker_matches(stale, request), (
+        assert not marker_guard._marker_matches(stale, request), (
             "a marker from an exited owner must not re-enter"
         )
-        assert not guard._marker_matches({}, request), (
+        assert not marker_guard._marker_matches({}, request), (
             "an unmarked process must not look reentrant"
         )
         self.descendants[contender] = self.descendants.get(contender, 0) + 1
