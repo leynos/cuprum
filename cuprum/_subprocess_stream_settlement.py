@@ -78,19 +78,22 @@ async def _dispose_timer(timer: asyncio.Task[None]) -> None:
     The timer's own cancellation is expected and swallowed. A cancellation of
     the caller arriving during this disposal is not: letting it through keeps
     a run whose settlement already finished from returning a result after its
-    caller asked it to stop.
+    caller asked it to stop. An earlier cancellation the caller already caught
+    leaves the task's count non-zero, so only an increase across the await is
+    a new request.
 
     Raises
     ------
     asyncio.CancelledError
-        When the caller's cancellation arrived during the disposal.
+        When a new cancellation arrived during the disposal.
     """
+    task = asyncio.current_task()
+    requested = task.cancelling() if task is not None else 0
     timer.cancel()
     try:
         await timer
     except asyncio.CancelledError:
-        task = asyncio.current_task()
-        if task is not None and task.cancelling() > 0:
+        if task is not None and task.cancelling() > requested:
             raise
 
 
