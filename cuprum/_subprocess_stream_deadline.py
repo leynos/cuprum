@@ -42,6 +42,10 @@ _INCOMPLETE_CLEANUP_DRAIN_S = 1.0
 # budget, but they need a brief settle window to finish; a consumer that is
 # genuinely slow cannot finish inside it.
 _EXPIRED_DEADLINE_SETTLE_S = 1.0
+# With no run deadline, active callback or producer work gets this long to
+# settle before the synthetic EOF bound applies. It is deliberately longer
+# than the EOF window so a normal callback is not cancelled by the pipe guard.
+_INCOMPLETE_WORK_SETTLE_S = 5.0
 
 
 @dc.dataclass(slots=True)
@@ -129,6 +133,23 @@ async def _reconcile_collection_timeout(
     return None
 
 
+def _work_settled(
+    execution: _SubprocessExecution,
+    tasks: _RunTaskOwnership,
+) -> bool:
+    """Return whether line and stdin work has already finished."""
+    if tasks.stdin_task is not None and not tasks.stdin_task.done():
+        return False
+    if getattr(execution, "on_line", None) is None:
+        return True
+    activity = getattr(execution, "line_activity", None)
+    if activity is None:
+        return False
+    if activity.cancelled or activity.in_flight:
+        return False
+    return activity.last_completed is not None
+
+
 def _collection_deadline(
     process: asyncio.subprocess.Process,
     execution: _SubprocessExecution,
@@ -136,18 +157,19 @@ def _collection_deadline(
 ) -> tuple[float | None, bool]:
     """Return the collection deadline and whether it is a synthetic bound."""
     if getattr(process, "cleanup_incomplete", False):
-        if execution.timeout is None:
-            return _INCOMPLETE_CLEANUP_DRAIN_S, True
-        if execution.on_line is None and tasks.stdin_task is None:
+        if getattr(execution, "on_line", None) is None and tasks.stdin_task is None:
             # Only capture or echo: the synthetic bound protects the drain
             # from a survivor-held pipe, and no callback can be cancelled.
             return _INCOMPLETE_CLEANUP_DRAIN_S, True
-        # Active callback or producer work may need the run's own budget; the
-        # synthetic bound would cancel it early. Cancellation is recorded as
-        # incomplete work, so a late or cancelled callback still raises.
+        if _work_settled(execution, tasks):
+            # Normal work has finished, so only the EOF wait remains; bound it
+            # with the short window instead of the run's whole budget.
+            return _INCOMPLETE_CLEANUP_DRAIN_S, True
+        if execution.timeout is None:
+            return _INCOMPLETE_WORK_SETTLE_S, True
         remaining = _deadline_for_collection(execution)
         if remaining is None:
-            return _INCOMPLETE_CLEANUP_DRAIN_S, True
+            return _INCOMPLETE_WORK_SETTLE_S, True
         return max(0.0, remaining), True
     # The I/O deadline is the run's own, measured where it is used: the
     # consumers were running while the run held the budget, so cleanup time is
@@ -217,11 +239,13 @@ def _line_work_finished_late(execution: _SubprocessExecution) -> bool:
     bool
         ``True`` when a callback is running or finished after the deadline.
     """
-    if execution.timeout is None or execution.on_line is None:
+    if getattr(execution, "on_line", None) is None:
         return False
     activity = execution.line_activity
     if activity.cancelled or activity.in_flight:
         return True
+    if execution.timeout is None:
+        return False
     last = activity.last_completed
     if last is None:
         return False
@@ -239,12 +263,12 @@ def _writer_finished_late(
     bool
         ``True`` when the writer is pending or finished after the deadline.
     """
-    if execution.timeout is None:
-        return False
     if writer.cancelled:
         return True
     if writer.finished_at is None:
         return True
+    if execution.timeout is None:
+        return False
     return writer.finished_at > execution.started_at + execution.timeout
 
 

@@ -436,6 +436,17 @@ differs; injected-double tests assert the double was actually called.
   four-second deadline and asserts it finished; the spill regression exercises
   a real file-backed capture; and the unterminated case asserts the callback
   ran.
+- The tenth assessment round found two remaining drain edges: with
+  `timeout=None` an active callback could still be cancelled by the synthetic
+  one-second bound, and with a long configured timeout a settled callback could
+  hold the run for its whole budget because a survivor kept the pipe open.
+  Unproven cleanup now separates a work-settlement window (the run's remaining
+  deadline, or five seconds when no timeout exists) from a one-second EOF
+  window once the line and stdin work has settled. Cancellation is recorded as
+  incomplete work even without a timeout. New public cases cover a no-timeout
+  lost-final run whose callback starts and finishes, and an hour-long deadline
+  whose no-op callback does not hold the run open; the spill regression also
+  proves the callback ran and a spill file existed before removal.
 - The tenth round removed a quadratic membership rebuild in each cleanup round,
   retained refused signals from the discovery fallback, chained the channel or
   decoding cause when the command status is missing, and made `communicate()`
@@ -660,5 +671,6 @@ missing/empty rejection. The eighth round's synthetic-expiry ordering,
 on-time-unproven result, and capture-finalization cases are repaired and
 pinned, and the wheel jobs run an allowlisted bash coverage command. The ninth
 round's cancellation and active-callback-budget cases are repaired and pinned.
-A tenth assessment request is pending. Hosted CI, the original-issue
-assessment, the formal review loop, and the merge remain.
+The tenth round's no-timeout settlement and EOF-bound split are repaired with
+public regressions. An eleventh assessment request is pending. Hosted CI, the
+original-issue assessment, the formal review loop, and the merge remain.
