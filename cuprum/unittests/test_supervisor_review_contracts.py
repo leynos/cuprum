@@ -1009,29 +1009,40 @@ def test_a_cancelled_reconciliation_settles_its_work(
     assert consumer.cancelled(), "the run-owned consumer must be cancelled"
 
 
-def test_an_expired_reconciliation_reports_settled_capture(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A completed stream's text must survive an expired reconciliation."""
-    reported: dict[str, object] = {}
+class _RecordedTimeoutError(TimeoutError):
+    """Stop a stubbed timeout handler once it has recorded its arguments."""
 
-    class _ReportedError(TimeoutError):
-        """Carries the timeout texts out of the stubbed handler."""
 
-    def record_timeout(
+@dc.dataclass(slots=True)
+class _RecordingTimeout:
+    """A timeout handler double that records what it was given."""
+
+    stdout_text: str | bytes | None = None
+    stderr_text: str | bytes | None = None
+    timeout: float | None = None
+    called: bool = False
+
+    def __call__(
+        self,
         _exc: TimeoutError,
         *,
         stdout_text: str | bytes | None,
         stderr_text: str | bytes | None,
         timeout: float | None,
     ) -> typ.NoReturn:
-        """Record the handler's arguments instead of raising the real error."""
-        reported.update(
-            stdout_text=stdout_text,
-            stderr_text=stderr_text,
-            timeout=timeout,
-        )
-        raise _ReportedError
+        """Record the arguments, then stop the caller."""
+        self.stdout_text = stdout_text
+        self.stderr_text = stderr_text
+        self.timeout = timeout
+        self.called = True
+        raise _RecordedTimeoutError
+
+
+def test_an_expired_reconciliation_reports_settled_capture(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A completed stream's text must survive an expired reconciliation."""
+    handler = _RecordingTimeout()
 
     async def expire(*_args: object) -> _DrainPair:
         """Stand in for a reconciliation that never returns its drains."""
@@ -1059,7 +1070,7 @@ def test_an_expired_reconciliation_reports_settled_capture(
             tasks=tasks,
             pid=None,
         )
-        with pytest.raises(_ReportedError):
+        with pytest.raises(_RecordedTimeoutError):
             await _reconcile_collection_timeout(
                 ctx,
                 _CollectionExpiredError(preserve=False),
@@ -1077,16 +1088,17 @@ def test_an_expired_reconciliation_reports_settled_capture(
     )
     monkeypatch.setattr(
         "cuprum._subprocess_stream_deadline._handle_stream_timeout",
-        record_timeout,
+        handler,
     )
     asyncio.run(run_case())
 
-    assert reported["stdout_text"] == "kept", (
-        f"the settled stdout capture must survive; got {reported!r}"
+    assert handler.called, "the timeout handler must have received the expiry"
+    assert handler.stdout_text == "kept", (
+        f"the settled stdout capture must survive; got {handler.stdout_text!r}"
     )
-    assert reported["stderr_text"] is None, (
+    assert handler.stderr_text is None, (
         "the cancelled stream must contribute its empty capture; "
-        f"got {reported['stderr_text']!r}"
+        f"got {handler.stderr_text!r}"
     )
 
 
