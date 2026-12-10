@@ -38,10 +38,18 @@ if typ.TYPE_CHECKING:
 from cuprum import TimeoutExpired
 from cuprum._line_callbacks import _LineActivity
 from cuprum._subprocess_deadline import _remaining_deadline
-from cuprum._subprocess_stream_deadline import _drain_bound, _DrainState
+from cuprum._subprocess_stream_deadline import (
+    _CollectionContext,
+    _CollectionExpiredError,
+    _CollectionExpiry,
+    _drain_bound,
+    _DrainState,
+    _reconcile_collection_timeout,
+)
 from cuprum._subprocess_stream_post_exit import (
     _late_io_after_drain,
     _raise_if_io_finished_late,
+    _reconcile_bounded,
     _WriterCompletion,
 )
 from cuprum._subprocess_stream_run import _settle_supervised_cleanup
@@ -944,6 +952,141 @@ def test_an_allowance_expiry_marks_cleanup_unproven(
 
     assert process.cleanup_incomplete, (
         "forced settlement must mark the cleanup unproven for the drain"
+    )
+
+
+def test_a_cancelled_reconciliation_settles_its_work(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A caller's cancellation must not leave reconciliation behind a shield."""
+
+    async def run_case() -> tuple[bool, asyncio.Task[None]]:
+        """Cancel the reconciliation while parked and await its consumer."""
+        settled = False
+        started = asyncio.Event()
+        consumer = asyncio.ensure_future(asyncio.sleep(3600))
+
+        async def reconcile(*_args: object) -> _DrainPair:
+            """Park until cancelled, recording that the cancellation finished."""
+            nonlocal settled
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                settled = True
+            msg = "the parked reconciliation must be cancelled"
+            raise AssertionError(msg)
+
+        tasks = typ.cast(
+            "_RunTaskOwnership",
+            types.SimpleNamespace(consumers=(consumer, None), stdin_task=None),
+        )
+        ctx = _CollectionContext(
+            process=typ.cast("asyncio.subprocess.Process", None),
+            execution=typ.cast(
+                "_SubprocessExecution",
+                types.SimpleNamespace(timeout=None),
+            ),
+            tasks=tasks,
+            pid=None,
+        )
+        reconciliation = asyncio.ensure_future(_reconcile_bounded(ctx, reconcile))
+        await started.wait()
+        reconciliation.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await reconciliation
+        with contextlib.suppress(asyncio.CancelledError):
+            await consumer
+        return settled, consumer
+
+    monkeypatch.setattr(
+        "cuprum._subprocess_stream_post_exit._drain_context",
+        lambda *_args, **_kwargs: None,
+    )
+    settled, consumer = asyncio.run(run_case())
+
+    assert settled, "the settlement must be finalized before cancellation returns"
+    assert consumer.cancelled(), "the run-owned consumer must be cancelled"
+
+
+def test_an_expired_reconciliation_reports_settled_capture(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A completed stream's text must survive an expired reconciliation."""
+    reported: dict[str, object] = {}
+
+    class _ReportedError(TimeoutError):
+        """Carries the timeout texts out of the stubbed handler."""
+
+    def record_timeout(
+        _exc: TimeoutError,
+        *,
+        stdout_text: str | bytes | None,
+        stderr_text: str | bytes | None,
+        timeout: float | None,
+    ) -> typ.NoReturn:
+        """Record the handler's arguments instead of raising the real error."""
+        reported.update(
+            stdout_text=stdout_text,
+            stderr_text=stderr_text,
+            timeout=timeout,
+        )
+        raise _ReportedError
+
+    async def expire(*_args: object) -> _DrainPair:
+        """Stand in for a reconciliation that never returns its drains."""
+        await asyncio.sleep(0)
+        return typ.cast("_DrainPair", None)
+
+    async def run_case() -> None:
+        """Expire reconciliation with one stream complete and one cancelled."""
+        kept = asyncio.ensure_future(
+            asyncio.sleep(0, result=types.SimpleNamespace(payload="kept"))
+        )
+        await kept
+        gone = asyncio.ensure_future(asyncio.sleep(3600))
+        gone.cancel()
+        tasks = typ.cast(
+            "_RunTaskOwnership",
+            types.SimpleNamespace(consumers=(kept, gone), stdin_task=None),
+        )
+        ctx = _CollectionContext(
+            process=typ.cast("asyncio.subprocess.Process", None),
+            execution=typ.cast(
+                "_SubprocessExecution",
+                types.SimpleNamespace(timeout=None),
+            ),
+            tasks=tasks,
+            pid=None,
+        )
+        with pytest.raises(_ReportedError):
+            await _reconcile_collection_timeout(
+                ctx,
+                _CollectionExpiredError(preserve=False),
+                expire,
+                _CollectionExpiry(preserve=False),
+            )
+        await asyncio.gather(gone, return_exceptions=True)
+
+    monkeypatch.setattr("cuprum._subprocess_stream_deadline._reconcile_bounded", expire)
+    monkeypatch.setattr(
+        "cuprum._subprocess_stream_deadline._drain_context",
+        lambda *_args, **_kwargs: types.SimpleNamespace(
+            captures=(None, None), capture_bytes=False
+        ),
+    )
+    monkeypatch.setattr(
+        "cuprum._subprocess_stream_deadline._handle_stream_timeout",
+        record_timeout,
+    )
+    asyncio.run(run_case())
+
+    assert reported["stdout_text"] == "kept", (
+        f"the settled stdout capture must survive; got {reported!r}"
+    )
+    assert reported["stderr_text"] is None, (
+        "the cancelled stream must contribute its empty capture; "
+        f"got {reported['stderr_text']!r}"
     )
 
 

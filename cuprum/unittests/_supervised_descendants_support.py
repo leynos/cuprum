@@ -87,6 +87,7 @@ with open(pidfile + ".leader", "w") as handle:
 print("leader-ready", flush=True)
 if leader_mode == "unterminated":
     os.read(ready_r, 1)
+    print("fragment-note", file=sys.stderr, flush=True)
     sys.stdout.write("partial")
     sys.stdout.flush()
     os._exit(0)

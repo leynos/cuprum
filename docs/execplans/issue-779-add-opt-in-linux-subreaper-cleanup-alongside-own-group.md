@@ -643,6 +643,16 @@ differs; injected-double tests assert the double was actually called.
   the original modules past the 400-line cap. The structural docstrings on the
   private validators are retained because the DOC lint rules require the
   Returns and Raises sections even for private helpers.
+- 2026-12-10: Cancel the reconciliation settlement and its consumers and await
+  the settlement before propagating a caller's cancellation, so run-owned
+  readers, capture files, and transports cannot outlive the hand-off. A
+  settlement that was cancelled on its own is treated as an expired window
+  rather than as caller cancellation.
+- 2026-12-10: When the reconciliation window expires, decode the settled
+  consumer results before reporting the timeout. A stream that already
+  completed keeps its captured text, and a cancelled stream contributes the
+  empty capture its policy owed, so the completed neighbour keeps its stream
+  position.
 
 ## Outcomes & retrospective
 
@@ -706,7 +716,10 @@ The tenth round's no-timeout settlement and EOF-bound split are repaired with
 public regressions, and the eleventh round's dynamic work/EOF transitions and
 synthetic work-window reporting are repaired and pinned. The twelfth round's
 idle-wake and bounded-reconciliation cases are repaired with public
-regressions, and the thirteenth round's cancellation-finalization and
-drain-preservation cases are repaired and pinned. A fourteenth assessment
-request is pending. Hosted CI, the original-issue assessment, the formal review
-loop, and the merge remain.
+regressions. The thirteenth round's cancellation-finalization and
+drain-preservation cases are repaired and pinned: a cancellation while
+reconciliation is parked finalizes its settlement and consumers before it
+propagates, and an expired reconciliation reports the text of a stream that
+already settled rather than discarding it. A fourteenth assessment request is
+pending. Hosted CI, the original-issue assessment, the formal review loop, and
+the merge remain.

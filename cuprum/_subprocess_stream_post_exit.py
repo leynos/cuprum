@@ -318,14 +318,33 @@ async def _reconcile_bounded(
         return settle.result()
     # A cancelled reader may start a fragment callback while it unwinds;
     # cancel the consumers again so the callback cannot outlive the window.
-    _cancel_settlement(settle, ctx.tasks)
+    _cancel_consumers(ctx.tasks)
     try:
         # Give the shielded settlement the short window to hand back whatever
-        # drains it already has; a parked callback is interrupted by the
-        # second cancellation above.
+        # drains it already has; the second cancellation above interrupts a
+        # parked callback.
         return await asyncio.wait_for(settle, _INCOMPLETE_CLEANUP_DRAIN_S)
-    except (TimeoutError, asyncio.CancelledError):
+    except TimeoutError:
+        _cancel_settlement(settle, ctx.tasks)
+        with contextlib.suppress(BaseException):
+            await asyncio.shield(settle)
         return None
+    except asyncio.CancelledError:
+        task = asyncio.current_task()
+        if task is None or task.cancelling() == 0:
+            # The settlement was cancelled, not the caller.
+            return None
+        _cancel_settlement(settle, ctx.tasks)
+        with contextlib.suppress(BaseException):
+            await asyncio.shield(settle)
+        raise
+
+
+def _cancel_consumers(tasks: _RunTaskOwnership) -> None:
+    """Cancel every run-owned consumer that is still pending."""
+    for consumer in tasks.consumers:
+        if consumer is not None:
+            consumer.cancel()
 
 
 def _cancel_settlement(
@@ -334,9 +353,7 @@ def _cancel_settlement(
 ) -> None:
     """Cancel the settlement and every run-owned consumer again."""
     settle.cancel()
-    for consumer in tasks.consumers:
-        if consumer is not None:
-            consumer.cancel()
+    _cancel_consumers(tasks)
 
 
 __all__ = [

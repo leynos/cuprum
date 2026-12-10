@@ -22,6 +22,7 @@ import typing as typ
 
 from cuprum._capture_cleanup import _finalize_capture_handles
 from cuprum._process_lifecycle import _shielded_cleanup
+from cuprum._stream_drain import _decode_consumer_drains, _settle_consumers
 from cuprum._subprocess_deadline import _deadline_for_collection
 from cuprum._subprocess_stream_post_exit import (
     _INCOMPLETE_CLEANUP_DRAIN_S,
@@ -115,10 +116,14 @@ async def _reconcile_collection_timeout(
     # bounded by the work window so a fragment callback cannot hold the run.
     drains = await _reconcile_bounded(ctx, reconcile)
     if drains is None:
+        # The reconciliation window expired, but a stream that already
+        # settled still holds text the caller was promised: report it from
+        # the settled consumers instead of discarding the completed capture.
+        stdout_text, stderr_text = await _settled_consumer_payloads(ctx)
         _handle_stream_timeout(
             exc,
-            stdout_text=None,
-            stderr_text=None,
+            stdout_text=stdout_text,
+            stderr_text=stderr_text,
             timeout=_reported_timeout(ctx.execution),
         )
     stdout_drain, stderr_drain = drains
@@ -137,6 +142,28 @@ async def _reconcile_collection_timeout(
         timeout=_reported_timeout(ctx.execution),
     )
     return None
+
+
+async def _settled_consumer_payloads(
+    ctx: _CollectionContext,
+) -> tuple[str | bytes | None, str | bytes | None]:
+    """Return the payloads of streams whose consumers already settled.
+
+    A consumer that was cancelled while its callback parked contributes the
+    empty capture its stream's policy owed, so its neighbour's completed text
+    keeps its own position in the reported timeout.
+
+    Returns
+    -------
+    tuple[str | bytes | None, str | bytes | None]
+        The settled stdout and stderr payloads, in stream order.
+    """
+    results = await _settle_consumers(ctx.tasks.consumers)
+    drains = _decode_consumer_drains(
+        results,
+        context=_drain_context(ctx.execution, ctx.tasks, ctx.pid, preserve=True),
+    )
+    return drains[0].payload, drains[1].payload
 
 
 def _work_active(

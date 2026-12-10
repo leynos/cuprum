@@ -2761,7 +2761,9 @@ sequenceDiagram
   late work is judged against the run deadline. The bounded reconciliation that
   follows an expiry, including capture finalization and the fragment-callback
   guard, lives in `cuprum/_subprocess_stream_post_exit.py` beside the other
-  post-exit helpers.
+  post-exit helpers. An expired reconciliation decodes the consumers that did
+  settle, so a stream that already completed keeps its captured text in the
+  reported timeout and a cancelled stream keeps its own empty position.
 - `cuprum/_subprocess_streams.py` owns single-command stream-consumer
   *construction* and *routing*: `_create_stream_callback` composes the per-line
   callback, `_prepare_stream_spawn` resolves the config pair before any
