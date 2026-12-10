@@ -77,7 +77,7 @@ if pid == 0:
         os.close(1)
         os.close(2)
     if leader_mode == "late-worker-line":
-        time.sleep(0.5)
+        time.sleep(1.0)
         print("late-line", flush=True)
     while True:
         time.sleep(60)
@@ -154,8 +154,8 @@ def tree_command(pid_file: Path, leader_mode: str) -> SafeCmd:
         ``"close-stdio"`` also closes the worker's standard descriptors so the
         run's captured pipes reach end-of-file while cleanup continues,
         ``"unterminated"`` writes a line without a newline before exiting, and
-        ``"late-worker-line"`` has the worker print a complete line half a
-        second after the leader is armed, while the leader exits at once.
+        ``"late-worker-line"`` has the worker print a complete line a second
+        after the leader is armed, while the leader exits at once.
 
     Returns
     -------

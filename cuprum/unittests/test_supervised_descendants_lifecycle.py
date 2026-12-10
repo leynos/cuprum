@@ -25,6 +25,7 @@ import typing as typ
 
 import pytest
 
+import cuprum._subprocess_stream_deadline as stream_deadline
 from cuprum import (
     LineEvent,
     LineHook,
@@ -52,6 +53,9 @@ if typ.TYPE_CHECKING:
     import collections.abc as cabc
     from pathlib import Path
 
+    from cuprum._subprocess_execution import _SubprocessExecution
+    from cuprum._subprocess_stream_deadline import _DrainState
+    from cuprum._subprocess_wait_types import _RunTaskOwnership
     from cuprum._supervisor_process import _SupervisedProcess
     from cuprum.sh import CommandResult
 
@@ -330,6 +334,21 @@ def test_a_callback_can_start_during_the_eof_window(
         "cuprum._supervisor_process._SupervisedProcess._read_final",
         kill_and_lose_final,
     )
+    pipe_window_at: list[float] = []
+    real_bound = stream_deadline._drain_bound
+
+    def record_pipe_window(
+        execution: _SubprocessExecution,
+        tasks: _RunTaskOwnership,
+        state: _DrainState,
+    ) -> tuple[float | None, bool]:
+        """Record when the drain first selects the pipe window."""
+        bound, preserve = real_bound(execution, tasks, state)
+        if preserve and not pipe_window_at:
+            pipe_window_at.append(time.monotonic())
+        return bound, preserve
+
+    monkeypatch.setattr(stream_deadline, "_drain_bound", record_pipe_window)
 
     async def on_line(event: LineEvent) -> None:
         """Sleep only for the late complete line delivered after the sample."""
@@ -361,6 +380,11 @@ def test_a_callback_can_start_during_the_eof_window(
         assert late_start - began > 0.4, (
             "the worker line must arrive after the drain sample; "
             f"started after {late_start - began:.3f}s"
+        )
+        assert pipe_window_at, "the drain must have selected the pipe window"
+        assert late_start >= pipe_window_at[0], (
+            "the worker line must arrive after the pipe window begins; "
+            f"started {pipe_window_at[0] - late_start:.3f}s before it"
         )
         assert "late-line" in finished, (
             "the callback must finish rather than be cancelled"
