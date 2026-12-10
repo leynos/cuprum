@@ -28,10 +28,10 @@ from cuprum._subprocess_stream_post_exit import (
     _INCOMPLETE_CLEANUP_DRAIN_S,
     _INCOMPLETE_WORK_SETTLE_S,
     _io_finished_late,
-    _reconcile_bounded,
     _reported_timeout,
     _WriterCompletion,
 )
+from cuprum._subprocess_stream_settlement import _reconcile_bounded
 from cuprum._subprocess_timeout import _handle_stream_timeout
 from cuprum._subprocess_wait import _drain_context
 

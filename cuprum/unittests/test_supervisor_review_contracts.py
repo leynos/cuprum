@@ -37,6 +37,7 @@ if typ.TYPE_CHECKING:
 
 from cuprum import TimeoutExpired
 from cuprum._line_callbacks import _LineActivity
+from cuprum._process_lifecycle import _shielded_cleanup
 from cuprum._subprocess_deadline import _remaining_deadline
 from cuprum._subprocess_stream_deadline import (
     _CollectionContext,
@@ -49,10 +50,10 @@ from cuprum._subprocess_stream_deadline import (
 from cuprum._subprocess_stream_post_exit import (
     _late_io_after_drain,
     _raise_if_io_finished_late,
-    _reconcile_bounded,
     _WriterCompletion,
 )
 from cuprum._subprocess_stream_run import _settle_supervised_cleanup
+from cuprum._subprocess_stream_settlement import _reconcile_bounded
 from cuprum._subprocess_timeout import _SubprocessTimeoutError
 from cuprum._supervisor_cleanup import (
     _MAX_REAP_BATCH,
@@ -1000,13 +1001,75 @@ def test_a_cancelled_reconciliation_settles_its_work(
         return settled, consumer
 
     monkeypatch.setattr(
-        "cuprum._subprocess_stream_post_exit._drain_context",
+        "cuprum._subprocess_stream_settlement._drain_context",
         lambda *_args, **_kwargs: None,
     )
     settled, consumer = asyncio.run(run_case())
 
     assert settled, "the settlement must be finalized before cancellation returns"
     assert consumer.cancelled(), "the run-owned consumer must be cancelled"
+
+
+def test_a_twice_cancelled_reconciliation_waits_for_its_settlement(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A second cancellation must not abandon the shielded settlement."""
+
+    async def run_case() -> None:
+        """Cancel twice while the shielded settlement is parked."""
+        parked = asyncio.Event()
+        released = asyncio.Event()
+        finished = asyncio.Event()
+
+        async def settlement() -> _DrainPair:
+            """Park until released, recording that it ran to completion."""
+            parked.set()
+            try:
+                await released.wait()
+            finally:
+                finished.set()
+            return typ.cast("_DrainPair", None)
+
+        async def reconcile(*_args: object) -> _DrainPair:
+            """Run the settlement under the same shield the run uses."""
+            return await _shielded_cleanup(settlement())
+
+        tasks = typ.cast(
+            "_RunTaskOwnership",
+            types.SimpleNamespace(consumers=(None, None), stdin_task=None),
+        )
+        ctx = _CollectionContext(
+            process=typ.cast("asyncio.subprocess.Process", None),
+            execution=typ.cast(
+                "_SubprocessExecution",
+                types.SimpleNamespace(timeout=None),
+            ),
+            tasks=tasks,
+            pid=None,
+        )
+        reconciliation = asyncio.ensure_future(_reconcile_bounded(ctx, reconcile))
+        await parked.wait()
+        reconciliation.cancel()
+        for _ in range(5):
+            await asyncio.sleep(0)
+        reconciliation.cancel()
+        for _ in range(5):
+            await asyncio.sleep(0)
+        assert not reconciliation.done(), (
+            "the reconciliation must keep waiting for its shielded settlement"
+        )
+        released.set()
+        with pytest.raises(asyncio.CancelledError):
+            await reconciliation
+        assert finished.is_set(), (
+            "the shielded settlement must finish before cancellation returns"
+        )
+
+    monkeypatch.setattr(
+        "cuprum._subprocess_stream_settlement._drain_context",
+        lambda *_args, **_kwargs: None,
+    )
+    asyncio.run(run_case())
 
 
 class _RecordedTimeoutError(TimeoutError):
