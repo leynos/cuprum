@@ -17,6 +17,7 @@ import importlib
 import os
 import pathlib as pth
 import sys
+import time
 import typing as typ
 
 if typ.TYPE_CHECKING:
@@ -39,8 +40,15 @@ _HOLDER_LIMIT = 4096
 #: Longest program name written to the lock file.
 _HOLDER_LABEL_LIMIT = 200
 
-#: How many live adopting owners the holder record keeps in its lineage.
-_HOLDER_LINEAGE_LIMIT = 32
+#: How many live adopting owners the record keeps; 400 pids fit the read
+#: bound, and a deeper live tree is beyond the supported entrypoints.
+_HOLDER_LINEAGE_LIMIT = 400
+
+#: Upper bound for one metadata-lock acquisition, in seconds.
+_METADATA_LOCK_TIMEOUT = 1.0
+
+#: Interval between metadata-lock attempts, in seconds.
+_METADATA_LOCK_POLL = 0.01
 
 #: Byte zero carries the byte-range lock on Windows; metadata starts after it.
 _HOLDER_OFFSET = 1
@@ -87,11 +95,22 @@ def _metadata_lock(fd: int) -> cabc.Iterator[None]:
         yield
         return
     fcntl = importlib.import_module("fcntl")
-    try:
-        fcntl.lockf(fd, fcntl.LOCK_EX, _HOLDER_LIMIT, _HOLDER_OFFSET)
-    except OSError:
-        yield
-        return
+    deadline = time.monotonic() + _METADATA_LOCK_TIMEOUT
+    while True:
+        try:
+            fcntl.lockf(
+                fd,
+                fcntl.LOCK_EX | fcntl.LOCK_NB,
+                _HOLDER_LIMIT,
+                _HOLDER_OFFSET,
+            )
+        except OSError:
+            if time.monotonic() >= deadline:
+                yield
+                return
+            time.sleep(_METADATA_LOCK_POLL)
+            continue
+        break
     try:
         yield
     finally:
@@ -236,7 +255,7 @@ def read_holder(lock_path: pth.Path) -> HolderStatus:
             fcntl = importlib.import_module("fcntl")
             fcntl.lockf(
                 fd,
-                fcntl.LOCK_SH,
+                fcntl.LOCK_SH | fcntl.LOCK_NB,
                 _HOLDER_LIMIT,
                 _HOLDER_OFFSET,
             )

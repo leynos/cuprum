@@ -602,11 +602,11 @@ is wrong.
   the canonical lock path, the holder pid, and the inherited descriptor; a
   retained descriptor that still names the lock file and holds its lock proves
   ownership, an adopting process joins the newest-first recorded ancestry and
-  republishes its marker under a serialized metadata update, exited owners are
-  pruned, and a closed descriptor falls back to any live recorded owner. A
-  marker from an exited owner does not re-enter while the descriptor is
-  retained; a descendant that closed the descriptor and outlived its owner is
-  the documented descriptor-lifetime limitation.
+  republishes its marker under a serialized metadata update with bounded waits,
+  exited owners are pruned, and a closed descriptor falls back to any live
+  recorded owner. A marker from an exited owner does not re-enter while the
+  descriptor is retained; a descendant that closed the descriptor and outlived
+  its owner is the documented descriptor-lifetime limitation.
 - **INV-3 (independence):** Two different worktrees do not block each other.
   Lemma: the lock path is derived from the canonical worktree root and no
   global lock is used.
@@ -1446,3 +1446,8 @@ checkout with another gate. A hosted mutation run cannot share this worktree's
   split the record into `scripts/environment_lock_holder.py` to stay under the
   400-line cap. Regressions cover concurrent adopters and forty exited adopters
   ahead of a live owner.
+- 2026-12-10T13:35:00Z: Bounded the metadata lock at one second, made holder
+  reads non-blocking, and raised the live ancestry bound to 400 so more than 32
+  live adopters cannot evict the original owner. The concurrent-adopter
+  regression keeps both children alive through verification and proves a
+  guarded re-entry; a live-owner and a stopped-writer regression were added.

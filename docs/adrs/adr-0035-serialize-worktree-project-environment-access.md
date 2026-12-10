@@ -160,9 +160,11 @@ owning process tree. The holder record keeps the adopting ancestry, newest
 first, and the adopting descendant republishes its marker: a parent or sibling
 marker still matches through any live recorded owner, and the new owner's
 descriptor-closing descendants match through the newest owner. Record updates
-are serialized with a metadata byte-range lock beyond the primary lock byte,
-and exited owners are pruned before the live ancestry is capped at 32. A
-descendant that closed the descriptor, as Python's `close_fds` default does,
+are serialized with a metadata byte-range lock beyond the primary lock byte;
+exited owners are pruned, and the live ancestry is capped at 400 owners, which
+fits the 4 KiB record bound. Metadata reads are non-blocking and a writer waits
+at most one second, so a stopped writer cannot block a contender indefinitely.
+A descendant that closed the descriptor, as Python's `close_fds` default does,
 falls back to the recorded-holder check: the record must name the live holder
 and is re-read after a failed probe. That fallback is the descriptor-lifetime
 limitation: a process that closes every inherited descriptor and outlives its
