@@ -156,7 +156,9 @@ The launcher exports `CUPRUM_ENVIRONMENT_LOCK_HELD` with the canonical lock
 identity, the acquiring process identifier, and the inherited lock descriptor.
 A descendant that kept the descriptor re-enters only when the descriptor still
 names the lock file and already holds its lock, which proves it belongs to the
-owning process tree. A descendant that closed the descriptor, as Python's
+owning process tree; the adopting descendant republishes the holder record and
+the inherited marker so its own descriptor-closing descendants still find a
+live recorded holder. A descendant that closed the descriptor, as Python's
 `close_fds` default does, falls back to the recorded-holder check: the record
 must name the live holder and is re-read after a failed probe. That fallback is
 the descriptor-lifetime limitation: a process that closes every inherited

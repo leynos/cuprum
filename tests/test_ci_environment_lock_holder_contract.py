@@ -180,28 +180,106 @@ def _interleaving_hooks(lock: pth.Path, second: int) -> ExecutionHooks:
     os.name == "nt",
     reason="Windows children do not inherit the byte-range lock",
 )
-def test_a_reused_descriptor_is_retained_for_the_command(
+def test_a_reused_descriptor_is_adopted_with_fresh_metadata(
     tmp_path: pth.Path,
 ) -> None:
-    """A marker descriptor for a free lock is acquired and made inheritable."""
+    """A marker descriptor for a free lock is adopted and republished."""
     root = make_guard_worktree(tmp_path)
     request = guard.LockRequest(
         worktree=root, lock_path=guard.lock_path_for(root, None)
     )
     identity = os.path.normcase(str(request.lock_path))
     fd = backend.open_lock_file(request.lock_path)
-    marker = {guard.MARKER_ENV: f"{identity}:{os.getpid()}:{fd}"}
+    environ = {guard.MARKER_ENV: f"{identity}:{os.getpid()}:{fd}"}
     try:
         assert not os.get_inheritable(fd), "the fresh descriptor starts private"
-        assert marker_guard._marker_matches(marker, request), (
+        assert marker_guard._marker_matches(environ, request), (
             "a fresh descriptor for a free lock proves re-entry"
         )
-        marker_guard._retain_descriptor(marker, request)
+        assert marker_guard._adopt_descriptor(environ, request, ["uv"]), (
+            "the descriptor holding the lock must be adopted"
+        )
         assert os.get_inheritable(fd), (
             "the adopted descriptor must survive the command's exec"
         )
         assert not backend.try_hold_lock(request.lock_path), (
             "the adopted descriptor must keep the lock held"
         )
+        assert backend.holder_pid(backend.read_holder(request.lock_path)) == (
+            os.getpid()
+        ), "the adopted owner must republish the holder record"
+        assert environ[guard.MARKER_ENV] == (f"{identity}:{os.getpid()}:{fd}"), (
+            "the adopted owner must republish the inherited marker"
+        )
+    finally:
+        os.close(fd)
+
+
+def test_an_unrelated_descriptor_is_not_adopted(tmp_path: pth.Path) -> None:
+    """A reused number that does not hold the lock must not be inherited."""
+    root = make_guard_worktree(tmp_path)
+    request = guard.LockRequest(
+        worktree=root, lock_path=guard.lock_path_for(root, None)
+    )
+    identity = os.path.normcase(str(request.lock_path))
+    real = backend.open_lock_file(request.lock_path)
+    read_fd, write_fd = os.pipe()
+    try:
+        backend.acquire_lock(real, lock_path=request.lock_path, timeout=0)
+        backend.write_holder(real, ["uv"])
+        environ = {guard.MARKER_ENV: f"{identity}:{os.getpid()}:{write_fd}"}
+        assert marker_guard._marker_matches(environ, request), (
+            "the live recorded holder must permit the fallback"
+        )
+        assert not marker_guard._adopt_descriptor(environ, request, ["uv"]), (
+            "an unrelated descriptor must not be adopted"
+        )
+        assert not os.get_inheritable(write_fd), (
+            "the unrelated descriptor must stay private"
+        )
+    finally:
+        os.close(read_fd)
+        os.close(write_fd)
+        os.close(real)
+
+
+class _ReplacedError(Exception):
+    """A captured process replacement that ends the guarded run."""
+
+
+@pytest.mark.skipif(
+    os.name == "nt",
+    reason="Windows children do not inherit the byte-range lock",
+)
+def test_the_guarded_run_republishes_an_adopted_owner(tmp_path: pth.Path) -> None:
+    """A stale marker that adopts a free lock republishes the owner metadata."""
+    root = make_guard_worktree(tmp_path)
+    request = guard.LockRequest(
+        worktree=root, lock_path=guard.lock_path_for(root, None)
+    )
+    identity = os.path.normcase(str(request.lock_path))
+    fd = backend.open_lock_file(request.lock_path)
+    captured: dict[str, str] = {}
+
+    def replace(_argv: list[str], environ: dict[str, str]) -> typ.NoReturn:
+        """Capture the child environment and stop before a real exec."""
+        captured.update(environ)
+        raise _ReplacedError
+
+    try:
+        with pytest.raises(_ReplacedError):
+            guard.run(
+                ["--worktree", str(root), "--", "true"],
+                environ={
+                    guard.MARKER_ENV: f"{identity}:{os.getpid()}:{fd}",
+                },
+                hooks=guard.ExecutionHooks(replace=replace),
+            )
+        assert captured[guard.MARKER_ENV] == (f"{identity}:{os.getpid()}:{fd}"), (
+            "the guarded run must republish the marker for the adopted owner"
+        )
+        assert backend.holder_pid(backend.read_holder(request.lock_path)) == (
+            os.getpid()
+        ), "the guarded run must republish the holder record"
     finally:
         os.close(fd)

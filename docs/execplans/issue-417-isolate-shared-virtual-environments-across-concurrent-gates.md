@@ -601,10 +601,11 @@ is wrong.
   same canonical lock path runs without deadlocking. Lemma: the marker names
   the canonical lock path, the holder pid, and the inherited descriptor; a
   retained descriptor that still names the lock file and holds its lock proves
-  ownership, and a closed descriptor falls back to the live recorded holder. A
-  marker from an exited owner does not re-enter while the descriptor is
-  retained; a descendant that closed the descriptor and outlived its owner is
-  the documented descriptor-lifetime limitation.
+  ownership, the adopting process republishes the record and marker, and a
+  closed descriptor falls back to the live recorded holder. A marker from an
+  exited owner does not re-enter while the descriptor is retained; a descendant
+  that closed the descriptor and outlived its owner is the documented
+  descriptor-lifetime limitation.
 - **INV-3 (independence):** Two different worktrees do not block each other.
   Lemma: the lock path is derived from the canonical worktree root and no
   global lock is used.
@@ -1421,3 +1422,9 @@ checkout with another gate. A hosted mutation run cannot share this worktree's
   probe at `1e7764356`, the descriptor-adoption regression, and the explicit
   INV-1 exception. The overlap section now states why `make python-lint` is the
   environment-relevant leaf for the Coding Plan's `make lint` request.
+- 2026-12-10T10:05:00Z: Replaced descriptor retention with descriptor
+  adoption. `_adopt_descriptor` only adopts a descriptor that currently holds
+  the lock, makes it inheritable, and republishes the holder record and marker
+  for the new owner, so a descriptor-closing descendant still finds a live
+  recorded holder. An unrelated reused descriptor is left private, and a
+  guarded-run regression captures the republished environment.

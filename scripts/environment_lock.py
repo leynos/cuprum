@@ -77,8 +77,8 @@ from scripts.environment_lock_execution import (  # ruff: ignore[module-import-n
 )
 from scripts.environment_lock_marker import (  # ruff: ignore[module-import-not-at-top-of-file] - bootstrap path.
     MARKER_ENV,
+    _adopt_descriptor,
     _marker_matches,
-    _retain_descriptor,
 )
 from scripts.environment_lock_policy import (  # ruff: ignore[module-import-not-at-top-of-file] - bootstrap path.
     ConfigurationError,
@@ -322,7 +322,7 @@ def run(
             options=PolicyOptions(grouped=parsed.grouped),
         )
         if _marker_matches(child_environment, request, hooks):
-            _retain_descriptor(child_environment, request)
+            _adopt_descriptor(child_environment, request, command, hooks)
             return _supervise(command, child_environment, hooks)
         bound = parsed.timeout if timeout is None else timeout
         if parsed.nonblocking:

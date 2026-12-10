@@ -6568,11 +6568,12 @@ The ownership model is:
 - **Reentrancy.** The launcher exports `CUPRUM_ENVIRONMENT_LOCK_HELD` with the
   canonical lock identity, the holder pid, and the inherited descriptor. A
   descendant that kept the descriptor re-enters only when it still names the
-  lock file and holds its lock; a descendant that closed it (Python's
-  `close_fds` default) falls back to the live recorded holder, which keeps the
-  nested-Make contract tests deadlock-free. A descriptor-less descendant that
-  outlives its owner is the documented descriptor-lifetime limitation; one that
-  kept the descriptor cannot enter a lock another gate owns.
+  lock file and holds its lock, and it republishes the holder record and marker
+  it adopts; a descendant that closed the descriptor (Python's `close_fds`
+  default) falls back to the live recorded holder, which keeps the nested-Make
+  contract tests deadlock-free. A descriptor-less descendant that outlives its
+  owner is the documented descriptor-lifetime limitation; one that kept the
+  descriptor cannot enter a lock another gate owns.
 - **Fail-closed redirection.** A guarded uv command may not select another
   project environment, project, working directory, or active virtual
   environment through `UV_PROJECT_ENVIRONMENT`, `UV_PROJECT`, `UV_WORKING_DIR`,

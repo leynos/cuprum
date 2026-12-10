@@ -5,8 +5,10 @@ process tree, and it must not admit a stale marker after its owner exits. On
 POSIX the inherited lock descriptor is the proof: a retained descriptor that
 still names the lock file and holds its lock belongs to the owner. A
 descendant that closed the descriptor falls back to the recorded live holder,
-which is the documented descriptor-lifetime limitation. On Windows children do
-not inherit the byte-range lock, so the recorded-holder check is always used.
+which is the documented descriptor-lifetime limitation. An adopting descendant
+republishes the record and marker so its own descriptor-closing children still
+find a live holder. On Windows children do not inherit the byte-range lock, so
+the recorded-holder check is always used.
 
 The module imports only the standard library and the bootstrap siblings; it
 loads before the protected project environment exists.
@@ -17,7 +19,7 @@ from __future__ import annotations
 import os
 import typing as typ
 
-from scripts.environment_lock_backend import holder_pid, read_holder
+from scripts.environment_lock_backend import holder_pid, read_holder, write_holder
 from scripts.environment_lock_execution import (
     _DEFAULT_EXECUTION_HOOKS as _EXECUTION,
 )
@@ -113,29 +115,45 @@ def _marker_matches(
     return _recorded_holder_matches(holder, request, hooks)
 
 
-def _retain_descriptor(
-    environ: cabc.Mapping[str, str],
+def _adopt_descriptor(
+    environ: cabc.MutableMapping[str, str],
     request: LockRequest,
-) -> None:
-    """Make the marker's descriptor survive the command's process replacement.
+    command: cabc.Sequence[str],
+    hooks: ExecutionHooks = _EXECUTION,
+) -> bool:
+    """Adopt the marker descriptor as this process's lock ownership.
 
-    The POSIX proof also acquires the lock when the marker names a fresh
-    descriptor for a now-free lock file. The command must inherit that
-    descriptor, or the lock would be released at ``exec`` and the command would
-    run unprotected. A closed or unrelated descriptor cannot be retained; the
-    recorded-holder fallback covers the live owner in that case. Windows has no
-    inherited byte lock, so nothing is retained there.
+    A descriptor that currently holds the lock proves ownership; it is made
+    inheritable so the guarded command keeps it across ``exec``. The holder
+    record and the inherited marker are then republished for this process, so
+    a descendant that closes the descriptor can still re-enter through the
+    live recorded holder. A descriptor that does not hold the lock (a closed
+    or reused number, or one naming another owner's lock) is left alone, and
+    no unrelated descriptor is inherited. Windows has no inherited byte lock,
+    so nothing is adopted there.
+
+    Returns
+    -------
+    bool
+        Whether the marker descriptor currently holds the lock and was
+        retained for the command.
     """
     if os.name == "nt":
-        return
+        return False
     parts = _marker_parts(environ, request)
     if parts is None:
-        return
+        return False
     _, descriptor = parts
+    if not hooks.holds(descriptor, request.lock_path):
+        return False
     try:
         os.set_inheritable(
             descriptor,
             True,  # ruff: ignore[boolean-positional-value-in-call] - C API flag.
         )
+        write_holder(descriptor, command)
     except OSError:
-        return
+        return False
+    identity = os.path.normcase(str(request.lock_path))
+    environ[MARKER_ENV] = f"{identity}:{os.getpid()}:{descriptor}"
+    return True
