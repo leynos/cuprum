@@ -282,9 +282,9 @@ def test_a_lost_final_record_without_a_timeout_settles_callback_work(
     )
 
     async def on_line(_event: LineEvent) -> None:
-        """Finish after the EOF guard's short window has begun."""
+        """Outlast the former one-second bound but finish inside the work window."""
         started.append(time.monotonic())
-        await asyncio.sleep(0.5)
+        await asyncio.sleep(1.5)
         finished.append(time.monotonic())
 
     async def run_case() -> CommandResult:
@@ -309,6 +309,97 @@ def test_a_lost_final_record_without_a_timeout_settles_callback_work(
         if worker_pid is not None and process_is_running(worker_pid):
             os.kill(worker_pid, signal.SIGKILL)
             asyncio.run(wait_dead(worker_pid, context="no-timeout worker"))
+
+
+def test_an_unterminated_callback_can_start_during_the_eof_window(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A callback that starts during the EOF window returns to its budget."""
+    pid_file = tmp_path / "eof-start.pid"
+    ran: list[str] = []
+
+    async def kill_and_lose_final(self: object) -> None:
+        """Kill the supervisor so its worker survives holding the pipes."""
+        await asyncio.sleep(0)
+        typ.cast("_SupervisedProcess", self).hard_kill()
+
+    monkeypatch.setattr(
+        "cuprum._supervisor_process._SupervisedProcess._read_final",
+        kill_and_lose_final,
+    )
+
+    async def on_line(event: LineEvent) -> None:
+        """Sleep only for the unterminated fragment delivered at end-of-file."""
+        ran.append(event.text)
+        if event.text == "partial":
+            await asyncio.sleep(2.0)
+
+    async def run_case() -> CommandResult:
+        """Run an unterminated tree whose fragment callback outlives the EOF window."""
+        return await tree_command(pid_file, "unterminated").run(
+            context=supervised_context(cancel_grace=0.2, timeout=10.0),
+            output=RunOutputOptions(
+                capture=True,
+                on_line=typ.cast("LineHook", on_line),
+            ),
+        )
+
+    try:
+        result = asyncio.run(run_case())
+        assert "partial" in ran, "the unterminated callback must have run"
+        assert result.exit_code == 0, (
+            f"the fragment callback must finish within its budget; got {result!r}"
+        )
+    finally:
+        worker_pid = int(pid_file.read_text()) if pid_file.exists() else None
+        if worker_pid is not None and process_is_running(worker_pid):
+            os.kill(worker_pid, signal.SIGKILL)
+            asyncio.run(wait_dead(worker_pid, context="eof-start worker"))
+
+
+def test_a_no_timeout_callback_beyond_the_work_window_times_out(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An active callback past the no-timeout work window reports a timeout."""
+    pid_file = tmp_path / "work-window.pid"
+
+    async def kill_and_lose_final(self: object) -> None:
+        """Kill the supervisor so its worker survives holding the pipes."""
+        await asyncio.sleep(0)
+        typ.cast("_SupervisedProcess", self).hard_kill()
+
+    monkeypatch.setattr(
+        "cuprum._supervisor_process._SupervisedProcess._read_final",
+        kill_and_lose_final,
+    )
+
+    async def on_line(_event: LineEvent) -> None:
+        """Outlast the five-second work window."""
+        await asyncio.sleep(8.0)
+
+    async def run_case() -> None:
+        """Require the synthetic work-window timeout, not an invariant error."""
+        with pytest.raises(TimeoutExpired) as excinfo:
+            await tree_command(pid_file, "exit").run(
+                context=supervised_context(cancel_grace=0.2),
+                output=RunOutputOptions(
+                    capture=True,
+                    on_line=typ.cast("LineHook", on_line),
+                ),
+            )
+        assert excinfo.value.timeout == pytest.approx(5.0), (
+            f"the synthetic work window must be reported; got {excinfo.value.timeout!r}"
+        )
+
+    try:
+        asyncio.run(run_case())
+    finally:
+        worker_pid = int(pid_file.read_text()) if pid_file.exists() else None
+        if worker_pid is not None and process_is_running(worker_pid):
+            os.kill(worker_pid, signal.SIGKILL)
+            asyncio.run(wait_dead(worker_pid, context="work-window worker"))
 
 
 def test_finished_callbacks_do_not_hold_a_long_timeout_open(

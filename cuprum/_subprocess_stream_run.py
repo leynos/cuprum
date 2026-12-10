@@ -63,16 +63,11 @@ from cuprum._subprocess_startup_abandon import (
     _releasing_output_transports,
 )
 from cuprum._subprocess_stream_deadline import (
-    # Re-exported for the review-contract tests that reached this module first.
-    _collection_deadline as _collection_deadline,
-)
-from cuprum._subprocess_stream_deadline import (
+    _await_consumers_bounded,
     _CollectionContext,
+    _CollectionExpiredError,
     _CollectionExpiry,
-    _post_exit_drain_bound,
-    _raise_if_io_finished_late,
     _reconcile_collection_timeout,
-    _watch_writer_completion,
 )
 from cuprum._subprocess_stream_exit import (
     # Re-exported under this module's name as well as imported for use: the
@@ -89,6 +84,10 @@ from cuprum._subprocess_stream_post_exit import (
     # module's globals. Keeping them bound here is what lets the teardown
     # tests go on patching them where the production call path reads them.
     _await_stdin_writer as _await_stdin_writer,
+)
+from cuprum._subprocess_stream_post_exit import (
+    _raise_if_io_finished_late,
+    _watch_writer_completion,
 )
 from cuprum._subprocess_stream_post_exit import (
     _settle_owned_group_before_draining as _settle_owned_group_before_draining,
@@ -242,31 +241,23 @@ async def _collect_stream_output(
     """  # ruff: ignore[docstring-extraneous-exception] - TimeoutError propagates from _reconcile_collection_timeout.
     ctx = _CollectionContext(process, execution, tasks, pid)
     writer = _watch_writer_completion(tasks, execution)
-    deadline: asyncio.Timeout | None = None
-    bounded_drain = False
     try:
         # Settlement and reconciliation share one cancellation-safe scope: a
         # cancellation during settlement must still reconcile every task.
         await _settle_supervised_cleanup(process)
-        remaining, bounded_drain = _post_exit_drain_bound(
-            process,
-            execution,
-            tasks,
+        stdout_drain, stderr_drain = await _await_consumers_bounded(
+            ctx,
+            lambda: _await_stream_consumers(execution, tasks, pid),
             writer,
+            unproven=getattr(process, "cleanup_incomplete", False),
         )
-        deadline = asyncio.timeout(remaining)
-        async with deadline:
-            stdout_drain, stderr_drain = await _await_stream_consumers(
-                execution,
-                tasks,
-                pid,
-            )
     except TimeoutError as exc:
+        preserve = exc.preserve if isinstance(exc, _CollectionExpiredError) else False
         drained = await _reconcile_collection_timeout(
             ctx,
             exc,
             _settle_group_and_reconcile_consumers,
-            _CollectionExpiry(deadline=deadline, bounded_drain=bounded_drain),
+            _CollectionExpiry(preserve=preserve),
         )
         if drained is not None:
             await _raise_if_io_finished_late(
