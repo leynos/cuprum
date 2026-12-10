@@ -459,6 +459,15 @@ differs; injected-double tests assert the double was actually called.
   lasting longer than the former one-second bound. The lifecycle test module
   carries an exact-file CodeScene file-length exception alongside its
   real-process coverage.
+- The twelfth assessment round found two more drain edges: the wait did not
+  wake when active work settled, and reconciliation after the pipe window could
+  start a fragment callback with no work bound. An idle event from the line
+  activity and the stdin writer now wakes the wait, so a settled callback
+  switches to the pipe window promptly; reconciliation is raced against the
+  work window, cancels the consumers again, and reports a timeout instead of
+  waiting on a parked fragment callback. The pipe window widens to two seconds.
+  A late-line tree mode exercises a callback starting during the pipe window;
+  the no-timeout parked-callback regression asserts the synthetic timeout.
 - The tenth round removed a quadratic membership rebuild in each cleanup round,
   retained refused signals from the discovery fallback, chained the channel or
   decoding cause when the command status is missing, and made `communicate()`
@@ -685,6 +694,7 @@ pinned, and the wheel jobs run an allowlisted bash coverage command. The ninth
 round's cancellation and active-callback-budget cases are repaired and pinned.
 The tenth round's no-timeout settlement and EOF-bound split are repaired with
 public regressions, and the eleventh round's dynamic work/EOF transitions and
-synthetic work-window reporting are repaired and pinned. A twelfth assessment
-request is pending. Hosted CI, the original-issue assessment, the formal review
-loop, and the merge remain.
+synthetic work-window reporting are repaired and pinned. The twelfth round's
+idle-wake and bounded-reconciliation cases are repaired with public
+regressions. A thirteenth assessment request is pending. Hosted CI, the
+original-issue assessment, the formal review loop, and the merge remain.

@@ -558,7 +558,7 @@ def test_unproven_cleanup_uses_the_eof_window() -> None:
         state,
     )
 
-    assert bound == pytest.approx(1.0), (
+    assert bound == pytest.approx(2.0), (
         f"the EOF window must bound a settled drain; got {bound!r}"
     )
     assert preserve, "the EOF window must preserve the command's result"
@@ -693,9 +693,9 @@ class _DrainCase:
     "case",
     [
         _DrainCase(timeout=10.0, clock=103.0, busy=True, expected=7.0, preserve=False),
-        _DrainCase(timeout=10.0, clock=103.0, busy=False, expected=1.0, preserve=True),
+        _DrainCase(timeout=10.0, clock=103.0, busy=False, expected=2.0, preserve=True),
         _DrainCase(timeout=None, clock=103.0, busy=True, expected=2.0, preserve=False),
-        _DrainCase(timeout=None, clock=103.0, busy=False, expected=1.0, preserve=True),
+        _DrainCase(timeout=None, clock=103.0, busy=False, expected=2.0, preserve=True),
     ],
     ids=[
         "deadline-callback",
@@ -911,7 +911,7 @@ def test_a_missing_final_record_bounds_the_drain(
         state,
     )
 
-    assert remaining == pytest.approx(1.0), (
+    assert remaining == pytest.approx(2.0), (
         f"an unproven cleanup must use the EOF window; got {remaining!r}"
     )
     assert bounded, "an unproven cleanup's drain expiry must preserve the result"

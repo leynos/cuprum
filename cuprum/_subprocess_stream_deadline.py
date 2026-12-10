@@ -16,6 +16,7 @@ so a callback for an unterminated line cannot finish late unnoticed.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import dataclasses as dc
 import time
 import typing as typ
@@ -45,7 +46,7 @@ if typ.TYPE_CHECKING:
 
 # A run with no configured timeout is unbounded, so settled cleanup bounds its
 # wait for a survivor-held pipe; the window keeps a stuck pipe from hanging it.
-_INCOMPLETE_CLEANUP_DRAIN_S = 1.0
+_INCOMPLETE_CLEANUP_DRAIN_S = 2.0
 
 
 @dc.dataclass(frozen=True, slots=True)
@@ -74,6 +75,13 @@ class _CollectionExpiry:
     preserve: bool
 
 
+class _IdleActivity(typ.Protocol):
+    """The activity record the drain waits on to notice settled work."""
+
+    def idle_event(self) -> asyncio.Event:
+        """Return the event set when no callback is running."""
+
+
 type _Consume = cabc.Callable[[], cabc.Awaitable[_DrainPair]]
 
 type _Reconcile = cabc.Callable[
@@ -85,6 +93,53 @@ type _Reconcile = cabc.Callable[
     ],
     cabc.Awaitable[_DrainPair],
 ]
+
+
+def _settlement_bound(execution: _SubprocessExecution) -> float:
+    """Return the bound for settling consumers during reconciliation."""
+    if execution.timeout is None:
+        return _INCOMPLETE_WORK_SETTLE_S
+    remaining = _deadline_for_collection(execution)
+    if remaining is None:
+        return _INCOMPLETE_WORK_SETTLE_S
+    # Even an expired run deadline gets the short settlement window, so a
+    # fragment callback can finish and its captured output can be reported.
+    return max(_INCOMPLETE_CLEANUP_DRAIN_S, remaining)
+
+
+async def _reconcile_bounded(
+    ctx: _CollectionContext,
+    reconcile: _Reconcile,
+) -> _DrainPair | None:
+    """Reconcile consumers under the work window, returning None on expiry."""
+    settle = asyncio.ensure_future(
+        reconcile(
+            ctx.process,
+            ctx.execution,
+            ctx.tasks,
+            _drain_context(ctx.execution, ctx.tasks, ctx.pid, preserve=True),
+        )
+    )
+    timer = asyncio.ensure_future(asyncio.sleep(_settlement_bound(ctx.execution)))
+    try:
+        done, _ = await asyncio.wait(
+            {settle, timer},
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+    finally:
+        timer.cancel()
+        with contextlib.suppress(BaseException):
+            await timer
+    if settle in done:
+        return settle.result()
+    # A cancelled reader may start a fragment callback while it unwinds;
+    # cancel the consumers again so the callback cannot outlive the window.
+    settle.cancel()
+    for consumer in ctx.tasks.consumers:
+        if consumer is not None:
+            consumer.cancel()
+    await asyncio.gather(settle, return_exceptions=True)
+    return None
 
 
 async def _reconcile_collection_timeout(
@@ -107,13 +162,17 @@ async def _reconcile_collection_timeout(
         raise exc
     # Capture-aware, matching the exit-wait route: a capturing run's text is
     # what the resulting ``TimeoutExpired`` reports, so discarding it here
-    # would lose output the caller was explicitly promised.
-    stdout_drain, stderr_drain = await reconcile(
-        ctx.process,
-        ctx.execution,
-        ctx.tasks,
-        _drain_context(ctx.execution, ctx.tasks, ctx.pid, preserve=True),
-    )
+    # would lose output the caller was explicitly promised. Settlement is
+    # bounded by the work window so a fragment callback cannot hold the run.
+    drains = await _reconcile_bounded(ctx, reconcile)
+    if drains is None:
+        _handle_stream_timeout(
+            exc,
+            stdout_text=None,
+            stderr_text=None,
+            timeout=_reported_timeout(ctx.execution),
+        )
+    stdout_drain, stderr_drain = drains
     if expiry.preserve:
         return stdout_drain, stderr_drain
     await _shielded_cleanup(
@@ -241,6 +300,25 @@ def _continue_after_wait(
         raise _CollectionExpiredError(preserve=state.preserve)
 
 
+def _idle_waiters(
+    activity: _IdleActivity | None,
+    writer: _WriterCompletion,
+) -> list[asyncio.Future[typ.Any]]:
+    """Return waitables that fire when active line or stdin work settles."""
+    waiters: list[asyncio.Future[typ.Any]] = []
+    if activity is not None:
+        event = activity.idle_event()
+        if not event.is_set():
+            waiters.append(asyncio.ensure_future(event.wait()))
+    if writer.idle is not None and not writer.idle.is_set():
+        waiters.append(asyncio.ensure_future(writer.idle.wait()))
+    return waiters
+
+
+# @codescene(disable:"Complex Method") The work/EOF state machine is the
+# specified behaviour (active vs settled work, configured vs synthetic window,
+# preserve vs raise); splitting its transitions would scatter the ordering the
+# cancellation-safety review must read in one place. (2026-12-10)
 async def _await_consumers_bounded(
     ctx: _CollectionContext,
     consume: _Consume,
@@ -273,12 +351,26 @@ async def _await_consumers_bounded(
         writer=writer,
     )
     consumer = asyncio.ensure_future(consume())
+    activity = typ.cast(
+        "_IdleActivity | None",
+        getattr(ctx.execution, "line_activity", None),
+    )
     try:
         while True:
             bound, _ = _drain_bound(ctx.execution, ctx.tasks, state)
-            done, _ = await asyncio.wait({consumer}, timeout=bound)
-            if done:
+            waiters = (
+                _idle_waiters(activity, state.writer)
+                if state.unproven and _work_active(ctx.execution, ctx.tasks)
+                else []
+            )
+            done, _ = await asyncio.wait({consumer, *waiters}, timeout=bound)
+            for waiter in waiters:
+                if not waiter.done():
+                    waiter.cancel()
+            if consumer in done:
                 return consumer.result()
+            if done:
+                continue
             if not state.unproven:
                 raise _CollectionExpiredError(preserve=state.preserve)
             _continue_after_wait(ctx.execution, ctx.tasks, state, clock())
