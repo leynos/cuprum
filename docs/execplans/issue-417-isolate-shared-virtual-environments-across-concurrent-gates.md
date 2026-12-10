@@ -212,7 +212,7 @@ excluded from all budgets.
   any configuration files. Measured: 33 net lines at the final head.
 - **Documentation budget:** 500 net lines excluding this ExecPlan, across the
   ADR, developers' guide, repository layout, and documentation contents.
-  Measured: 445 net lines at the final head.
+  Measured: 448 net lines at the final head.
 - **File count:** 12 changed files excluding this ExecPlan. The first measured
   result was 24 including the four split bootstrap modules, the bootstrap
   contract, and their fixture support, and the ceiling was revised to 26. At
