@@ -64,6 +64,26 @@
           "weight": 0.0
         }
       ]
+    },
+    {
+      "matching_content_path": "cuprum/unittests/test_supervised_descendants_lifecycle.py",
+      "matching_content_path_doc": "The real-process lifecycle suite for the supervised policy. Each case pins one end-to-end arrangement: ordinary exit, timeout, cancellation, a lost final record, activity windows, and signal-immune workers. The shared scaffolding lives in _supervised_descendants_support.py and the length is deliberate coverage, not accidental complexity. The repository exempts test-only trees from its 400-line source cap for the same reason; splitting the cases by scenario would scatter the process-tree readiness and death assertions that make each regression meaningful. Scoped to this exact file so no other test module inherits the exception.",
+      "rules": [
+        {
+          "name": "Lines of Code in a Single File",
+          "weight": 0.0
+        }
+      ]
+    },
+    {
+      "matching_content_path": "cuprum/_subprocess_stream_deadline.py",
+      "matching_content_path_doc": "The post-exit drain is a small state machine: a work window and an EOF window, re-evaluated after every wait, with separate preserve and raise outcomes. The branching is the specified behaviour (active versus settled work, a configured deadline versus the synthetic window, proven versus unproven cleanup), not accidental complexity. Splitting the transitions into more helpers would scatter one ordering decision and make the cancellation-safety review harder; the run module keeps the wait loop as one readable frame. Scoped to this exact file.",
+      "rules": [
+        {
+          "name": "Overall Code Complexity",
+          "weight": 0.0
+        }
+      ]
     }
   ]
 }

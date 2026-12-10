@@ -4942,14 +4942,15 @@ capture with no line work was waiting only for pipes the cleanup released, so
 it gets a brief settle window instead. When cleanup reports survivors, ends
 without a final record, or exceeds its allowance, the drain first lets active
 line callbacks and a stdin producer settle: with `timeout=None` it allows a
-short work-settlement window, and with a configured timeout it uses what
-remains of the run's deadline. Once that work has settled, or when there is
-none, the wait for a survivor-held pipe is bounded by a one-second window, so a
-survivor cannot hold the run for the rest of its budget. Expiry of the work
-window with active work raises `TimeoutExpired`; expiry of the pipe window
-preserves the command's recorded result. Cleanup that could not be observed is
-treated as unproven, never as settled. `INHERIT` and `OWN_GROUP` keep their
-previous drain behaviour.
+five-second work window, and with a configured timeout it uses what remains of
+the run's deadline. A callback that starts during the pipe window returns to
+that work budget. Once that work has settled, or when there is none, the wait
+for a survivor-held pipe is bounded by a one-second window, so a survivor
+cannot hold the run for the rest of its budget. Expiry of the work window with
+active work raises `TimeoutExpired` (reporting the work window when no timeout
+was configured); expiry of the pipe window preserves the command's recorded
+result. Cleanup that could not be observed is treated as unproven, never as
+settled. `INHERIT` and `OWN_GROUP` keep their previous drain behaviour.
 
 Cleanup on ordinary exit is part of the contract: when the command exits,
 bounded cleanup stops and reaps its descendants before `run()` returns, because

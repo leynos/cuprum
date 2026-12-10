@@ -38,18 +38,13 @@ if typ.TYPE_CHECKING:
 from cuprum import TimeoutExpired
 from cuprum._line_callbacks import _LineActivity
 from cuprum._subprocess_deadline import _remaining_deadline
-from cuprum._subprocess_stream_deadline import (
-    _drain_bound_after_cleanup,
+from cuprum._subprocess_stream_deadline import _drain_bound, _DrainState
+from cuprum._subprocess_stream_post_exit import (
     _late_io_after_drain,
-    _post_exit_drain_bound,
-    _PostExitDrain,
     _raise_if_io_finished_late,
     _WriterCompletion,
 )
-from cuprum._subprocess_stream_run import (
-    _collection_deadline,
-    _settle_supervised_cleanup,
-)
+from cuprum._subprocess_stream_run import _settle_supervised_cleanup
 from cuprum._subprocess_timeout import _SubprocessTimeoutError
 from cuprum._supervisor_cleanup import (
     _MAX_REAP_BATCH,
@@ -543,51 +538,82 @@ def _empty_tasks() -> _RunTaskOwnership:
     )
 
 
-def test_supervised_drain_is_classified_as_synthetic() -> None:
-    """A supervised wrapper's fixed drain must not become a run timeout."""
+def test_unproven_cleanup_uses_the_eof_window() -> None:
+    """With no active work, unproven cleanup waits only the EOF window."""
+    execution = types.SimpleNamespace(
+        timeout=None,
+        started_at=100.0,
+        observation=types.SimpleNamespace(monotonic_clock=lambda: 105.0),
+    )
+    state = _DrainState(
+        unproven=True,
+        work_started=100.0,
+        clock=lambda: 105.0,
+        writer=_WriterCompletion(finished_at=0.0),
+    )
 
-    class _Wrapper:
-        """A process double with an incomplete supervised cleanup."""
-
-        cleanup_incomplete = True
-
-        def settle_cleanup(self) -> None:
-            """Mark the process as a supervised wrapper."""
-
-    remaining, bounded = _collection_deadline(
-        typ.cast("asyncio.subprocess.Process", _Wrapper()),
-        typ.cast("_SubprocessExecution", types.SimpleNamespace(timeout=None)),
+    bound, preserve = _drain_bound(
+        typ.cast("_SubprocessExecution", execution),
         _empty_tasks(),
+        state,
     )
 
-    assert remaining == pytest.approx(1.0), (
-        f"the synthetic bound must be fixed; got {remaining!r}"
+    assert bound == pytest.approx(1.0), (
+        f"the EOF window must bound a settled drain; got {bound!r}"
     )
-    assert bounded, "supervised drain expiry must preserve the result"
+    assert preserve, "the EOF window must preserve the command's result"
 
 
-def test_a_settled_cleanup_keeps_the_run_deadline_running() -> None:
-    """Cleanup time is not granted back to the collection deadline."""
-    process = types.SimpleNamespace(exit_at=103.0)
+def test_proven_cleanup_uses_the_run_deadline() -> None:
+    """A proven cleanup keeps the run's own remaining deadline."""
     execution = types.SimpleNamespace(
         timeout=10.0,
         started_at=100.0,
         observation=types.SimpleNamespace(monotonic_clock=lambda: 105.0),
     )
+    state = _DrainState(
+        unproven=False,
+        work_started=0.0,
+        clock=lambda: 105.0,
+        writer=_WriterCompletion(finished_at=0.0),
+    )
 
-    remaining, bounded = _collection_deadline(
-        typ.cast("asyncio.subprocess.Process", process),
+    bound, preserve = _drain_bound(
         typ.cast("_SubprocessExecution", execution),
         _empty_tasks(),
+        state,
     )
 
-    # The command exited after three seconds and cleanup took two more; only
-    # the five seconds left of the run's own deadline may bound the drain. An
-    # exit-anchored implementation would return seven.
-    assert remaining == pytest.approx(5.0), (
-        f"the drain must use what is left of the run deadline; got {remaining!r}"
+    assert bound == pytest.approx(5.0), (
+        f"the drain must use what is left of the run deadline; got {bound!r}"
     )
-    assert not bounded, "a settled cleanup must not use the synthetic drain bound"
+    assert not preserve, "a proven cleanup must raise on expiry"
+
+
+def test_an_expired_direct_deadline_stays_expired() -> None:
+    """INHERIT and OWN_GROUP get no supervised cleanup accommodation."""
+    execution = types.SimpleNamespace(
+        timeout=10.0,
+        started_at=100.0,
+        observation=types.SimpleNamespace(monotonic_clock=lambda: 115.0),
+    )
+    state = _DrainState(
+        unproven=False,
+        work_started=0.0,
+        clock=lambda: 115.0,
+        writer=_WriterCompletion(finished_at=0.0),
+    )
+
+    bound, preserve = _drain_bound(
+        typ.cast("_SubprocessExecution", execution),
+        _empty_tasks(),
+        state,
+    )
+
+    assert bound == pytest.approx(-5.0), (
+        f"a direct policy must keep the expired deadline; got {bound!r}"
+    )
+    assert not preserve, "an expired direct deadline must raise"
 
 
 def test_only_a_supervised_exit_wait_deducts_startup_time() -> None:
@@ -611,36 +637,6 @@ def test_only_a_supervised_exit_wait_deducts_startup_time() -> None:
     )
     assert _remaining_deadline(execution(supervised=True)) == pytest.approx(5.0), (
         "a supervised run must share its budget with interruptible startup"
-    )
-
-
-def test_direct_policies_keep_an_expired_collection_deadline_expired() -> None:
-    """INHERIT and OWN_GROUP get no supervised cleanup accommodation."""
-    execution = types.SimpleNamespace(
-        supervises_descendants=False,
-        timeout=10.0,
-        started_at=100.0,
-        on_line=None,
-        echo_stdout=False,
-        echo_stderr=False,
-    )
-    drain = _PostExitDrain(
-        remaining=-1.0,
-        bounded_drain=False,
-        tasks=typ.cast(
-            "_RunTaskOwnership",
-            types.SimpleNamespace(consumers=(None, None), stdin_task=None),
-        ),
-        writer=_WriterCompletion(finished_at=0.0),
-    )
-
-    bound = _drain_bound_after_cleanup(
-        typ.cast("_SubprocessExecution", execution),
-        drain,
-    )
-
-    assert bound == pytest.approx(-1.0), (
-        f"a direct policy must keep the expired deadline; got {bound!r}"
     )
 
 
@@ -675,109 +671,65 @@ def test_late_line_activity_after_the_drain_is_reported() -> None:
     ), "a callback finishing at 105 is not late for a deadline at 110"
 
 
-class _PendingTask:
-    """A task double that has not finished."""
-
-    def done(self) -> bool:
-        """Report that the task is still pending."""
-        return False
+def _active_activity() -> _LineActivity:
+    """Return a line-activity record with one callback in flight."""
+    activity = _LineActivity()
+    activity.begin()
+    return activity
 
 
 @dc.dataclass(frozen=True, slots=True)
-class _UnprovenCase:
-    """One arrangement of unproven cleanup's drain bound."""
+class _DrainCase:
+    """One arrangement of the work and EOF windows."""
 
-    clock: float
     timeout: float | None
-    on_line: bool
-    stdin: object | None
-    activity_state: str
+    clock: float
+    busy: bool
     expected: float
+    preserve: bool
 
 
 @pytest.mark.parametrize(
     "case",
     [
-        _UnprovenCase(
-            105.0, 10.0, on_line=False, stdin=None, activity_state="idle", expected=1.0
-        ),
-        _UnprovenCase(
-            103.0, 10.0, on_line=True, stdin=None, activity_state="idle", expected=7.0
-        ),
-        _UnprovenCase(
-            105.0,
-            10.0,
-            on_line=True,
-            stdin=None,
-            activity_state="finished",
-            expected=1.0,
-        ),
-        _UnprovenCase(
-            103.0,
-            10.0,
-            on_line=False,
-            stdin=_PendingTask(),
-            activity_state="idle",
-            expected=7.0,
-        ),
-        _UnprovenCase(
-            115.0, 10.0, on_line=True, stdin=None, activity_state="idle", expected=0.0
-        ),
-        _UnprovenCase(
-            105.0, None, on_line=True, stdin=None, activity_state="idle", expected=5.0
-        ),
-        _UnprovenCase(
-            105.0,
-            None,
-            on_line=True,
-            stdin=None,
-            activity_state="finished",
-            expected=1.0,
-        ),
+        _DrainCase(timeout=10.0, clock=103.0, busy=True, expected=7.0, preserve=False),
+        _DrainCase(timeout=10.0, clock=103.0, busy=False, expected=1.0, preserve=True),
+        _DrainCase(timeout=None, clock=103.0, busy=True, expected=2.0, preserve=False),
+        _DrainCase(timeout=None, clock=103.0, busy=False, expected=1.0, preserve=True),
     ],
     ids=[
-        "capture-only",
-        "active-callback",
-        "finished-callback",
-        "active-producer",
-        "expired-callback",
-        "no-timeout-active",
-        "no-timeout-finished",
+        "deadline-callback",
+        "deadline-eof",
+        "no-timeout-callback",
+        "no-timeout-eof",
     ],
 )
-def test_unproven_cleanup_preserves_results_with_the_right_bound(
-    case: _UnprovenCase,
-) -> None:
-    """Unproven cleanup preserves the result and separates work from EOF."""
-    process = types.SimpleNamespace(cleanup_incomplete=True)
-    activity = _LineActivity()
-    if case.activity_state == "finished":
-        activity.begin()
-        activity.end(lambda: 101.0)
+def test_drain_bound_separates_work_from_eof(case: _DrainCase) -> None:
+    """Active work keeps its window; settled work gets only the EOF window."""
     execution = types.SimpleNamespace(
         timeout=case.timeout,
         started_at=100.0,
         observation=types.SimpleNamespace(monotonic_clock=lambda: case.clock),
-        supervises_descendants=True,
-        on_line=object() if case.on_line else None,
-        line_activity=activity,
+        on_line=object() if case.busy else None,
+        line_activity=_active_activity() if case.busy else _LineActivity(),
     )
-    tasks = typ.cast(
-        "_RunTaskOwnership",
-        types.SimpleNamespace(consumers=(None, None), stdin_task=case.stdin),
+    state = _DrainState(
+        unproven=True,
+        work_started=100.0,
+        clock=lambda: case.clock,
+        writer=_WriterCompletion(finished_at=0.0),
     )
 
-    bound, bounded = _post_exit_drain_bound(
-        typ.cast("asyncio.subprocess.Process", process),
+    bound, preserve = _drain_bound(
         typ.cast("_SubprocessExecution", execution),
-        tasks,
-        _WriterCompletion(finished_at=0.0),
+        _empty_tasks(),
+        state,
     )
 
     assert bound == pytest.approx(case.expected), (
-        f"unproven cleanup must bound by the expected value; got {bound!r}"
+        f"the drain bound was wrong; got {bound!r}"
     )
-    assert bounded, "unproven cleanup must preserve the command's result"
+    assert preserve is case.preserve, "the bound's expiry classification was wrong"
 
 
 @pytest.mark.parametrize("timeout", [10.0, None], ids=["deadline", "no-deadline"])
@@ -829,7 +781,7 @@ def test_late_io_finalizes_captures_before_raising(
         finalized.append((drains_argument, captures_argument))
 
     monkeypatch.setattr(
-        "cuprum._subprocess_stream_deadline._finalize_capture_handles",
+        "cuprum._subprocess_stream_post_exit._finalize_capture_handles",
         record_finalize,
     )
 
@@ -940,14 +892,27 @@ def test_a_missing_final_record_bounds_the_drain(
     assert process.cleanup_incomplete, (
         "a supervisor without a final record leaves cleanup unproven"
     )
-    remaining, bounded = _collection_deadline(
-        typ.cast("asyncio.subprocess.Process", process),
-        typ.cast("_SubprocessExecution", types.SimpleNamespace(timeout=None)),
+    state = _DrainState(
+        unproven=True,
+        work_started=0.0,
+        clock=lambda: 5.0,
+        writer=_WriterCompletion(finished_at=0.0),
+    )
+    remaining, bounded = _drain_bound(
+        typ.cast(
+            "_SubprocessExecution",
+            types.SimpleNamespace(
+                timeout=None,
+                started_at=0.0,
+                observation=types.SimpleNamespace(monotonic_clock=lambda: 5.0),
+            ),
+        ),
         _empty_tasks(),
+        state,
     )
 
     assert remaining == pytest.approx(1.0), (
-        f"an unproven cleanup must use the synthetic drain bound; got {remaining!r}"
+        f"an unproven cleanup must use the EOF window; got {remaining!r}"
     )
     assert bounded, "an unproven cleanup's drain expiry must preserve the result"
 

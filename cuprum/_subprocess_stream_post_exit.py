@@ -33,18 +33,25 @@ it, so the re-export direction is one-way and no cycle is introduced.
 
 from __future__ import annotations
 
+import dataclasses as dc
+import time
 import typing as typ
 
-from cuprum._process_lifecycle import _terminate_all_shielded
+from cuprum._capture_cleanup import _finalize_capture_handles
+from cuprum._process_lifecycle import _shielded_cleanup, _terminate_all_shielded
 from cuprum._subprocess_stdin_reclaim import (
     _await_stdin_writer as _await_stdin_writer,
 )
+from cuprum._subprocess_timeout import _handle_stream_timeout
 from cuprum._teardown_policy import _TeardownPolicy
 
 if typ.TYPE_CHECKING:
     import asyncio
+    import collections.abc as cabc
 
+    from cuprum._capture_types import CaptureSink
     from cuprum._subprocess_execution import _SubprocessExecution
+    from cuprum._subprocess_wait_types import _DrainPair, _RunTaskOwnership
 
 
 async def _settle_owned_group_before_draining(
@@ -101,7 +108,163 @@ async def _settle_owned_group_before_draining(
     )
 
 
+# With no run deadline, active callback or producer work gets this long to
+# settle before the EOF window applies. It is deliberately longer than the EOF
+# window so a normal callback is not cancelled by the pipe guard.
+_INCOMPLETE_WORK_SETTLE_S = 5.0
+
+
+@dc.dataclass(slots=True)
+class _WriterCompletion:
+    """When the stdin writer finished, if it finished after the watch began."""
+
+    finished_at: float | None = None
+    cancelled: bool = False
+
+
+def _reported_timeout(execution: _SubprocessExecution) -> float:
+    """Return the timeout to report for a work-window expiry."""
+    if execution.timeout is not None:
+        return execution.timeout
+    return _INCOMPLETE_WORK_SETTLE_S
+
+
+def _watch_writer_completion(
+    tasks: _RunTaskOwnership,
+    execution: _SubprocessExecution,
+) -> _WriterCompletion:
+    """Record when the stdin writer finishes, from now on."""
+    completion = _WriterCompletion()
+    writer = tasks.stdin_task
+    if writer is None or writer.done():
+        # No writer, or one that finished before the watch began, so nothing
+        # it did can be late relative to a deadline checked after this point.
+        completion.finished_at = 0.0
+        return completion
+    clock: cabc.Callable[[], float] = getattr(
+        getattr(execution, "observation", None),
+        "monotonic_clock",
+        time.monotonic,
+    )
+
+    def record(task: asyncio.Future[typ.Any]) -> None:
+        """Record the writer's completion or cancellation."""
+        completion.cancelled = task.cancelled()
+        completion.finished_at = clock()
+
+    writer.add_done_callback(record)
+    return completion
+
+
+def _line_work_finished_late(execution: _SubprocessExecution) -> bool:
+    """Return whether caller line work finished after the run's deadline.
+
+    The consumer task's completion is not evidence either way: a descendant can
+    hold the pipe open after every callback has run, so the task can finish late
+    merely because cleanup released the pipe. Only the callback record shows
+    whether line work itself overran. Echo is synchronous and cannot still be
+    running once its chunk has been written.
+
+    Returns
+    -------
+    bool
+        ``True`` when a callback is running, cancelled, or finished late.
+    """
+    if getattr(execution, "on_line", None) is None:
+        return False
+    activity = execution.line_activity
+    if activity.cancelled or activity.in_flight:
+        return True
+    if execution.timeout is None:
+        return False
+    last = activity.last_completed
+    if last is None:
+        return False
+    return last > execution.started_at + execution.timeout
+
+
+def _writer_finished_late(
+    execution: _SubprocessExecution,
+    writer: _WriterCompletion,
+) -> bool:
+    """Return whether the stdin writer was still running at the deadline.
+
+    Returns
+    -------
+    bool
+        ``True`` when the writer is pending, cancelled, or finished late.
+    """
+    if writer.cancelled:
+        return True
+    if writer.finished_at is None:
+        return True
+    if execution.timeout is None:
+        return False
+    return writer.finished_at > execution.started_at + execution.timeout
+
+
+def _io_finished_late(
+    execution: _SubprocessExecution,
+    writer: _WriterCompletion,
+) -> bool:
+    """Return whether line or stdin work finished after the run deadline."""
+    return _line_work_finished_late(execution) or _writer_finished_late(
+        execution,
+        writer,
+    )
+
+
+def _late_io_after_drain(
+    execution: _SubprocessExecution,
+    writer: _WriterCompletion,
+) -> bool:
+    """Return whether line or stdin work finished after the run deadline.
+
+    The pre-drain check cannot see a callback for an unterminated line that
+    only runs when the reader reaches end-of-file, so it is repeated after the
+    drain while the allowance for a reader released by cleanup still applies
+    to the settle window.
+
+    Returns
+    -------
+    bool
+        ``True`` when supervised line or stdin work finished late.
+    """
+    if not execution.supervises_descendants:
+        return False
+    return _io_finished_late(execution, writer)
+
+
+async def _raise_if_io_finished_late(
+    execution: _SubprocessExecution,
+    writer: _WriterCompletion,
+    drains: _DrainPair,
+    captures: tuple[CaptureSink | None, CaptureSink | None],
+) -> None:
+    """Raise the run timeout for late I/O after finalizing capture handles.
+
+    A capture spill must be finalized before the timeout leaves this frame:
+    the normal finalization after a completed drain is unreachable once the
+    late-I/O check raises.
+    """
+    if not _late_io_after_drain(execution, writer):
+        return
+    await _shielded_cleanup(_finalize_capture_handles(drains, captures))
+    _handle_stream_timeout(
+        TimeoutError(),
+        stdout_text=drains[0].payload,
+        stderr_text=drains[1].payload,
+        timeout=_reported_timeout(execution),
+    )
+
+
 __all__ = [
+    "_WriterCompletion",
     "_await_stdin_writer",
+    "_io_finished_late",
+    "_late_io_after_drain",
+    "_raise_if_io_finished_late",
+    "_reported_timeout",
     "_settle_owned_group_before_draining",
+    "_watch_writer_completion",
 ]
