@@ -24,6 +24,7 @@ GUARD_REQUEST = ROOT / "scripts" / "environment_lock_request.py"
 GUARD_EXECUTION = ROOT / "scripts" / "environment_lock_execution.py"
 GUARD_WIN32 = ROOT / "scripts" / "environment_lock_win32.py"
 GUARD_MARKER = ROOT / "scripts" / "environment_lock_marker.py"
+GUARD_HOLDER = ROOT / "scripts" / "environment_lock_holder.py"
 
 _STDLIB_ROOTS = frozenset({
     "__future__",
@@ -57,12 +58,14 @@ _BOOTSTRAP_MODULES = {
     "execution": GUARD_EXECUTION,
     "win32": GUARD_WIN32,
     "marker": GUARD_MARKER,
+    "holder": GUARD_HOLDER,
 }
 
 _SIBLING_IMPORTS = frozenset({
     "scripts",
     "scripts.environment_lock_backend",
     "scripts.environment_lock_execution",
+    "scripts.environment_lock_holder",
     "scripts.environment_lock_marker",
     "scripts.environment_lock_request",
     "scripts.environment_lock_policy",
@@ -72,6 +75,7 @@ _SIBLING_IMPORTS = frozenset({
 })
 
 _SIBLING_MODULES = frozenset({
+    "backend",
     "execution",
     "launcher",
     "marker",

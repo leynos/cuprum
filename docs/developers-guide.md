@@ -6599,7 +6599,8 @@ The implementation is a set of standard-library modules: the launcher
 `scripts/environment_lock_policy.py`, the shared request value objects in
 `scripts/environment_lock_request.py`, the lock backend in
 `scripts/environment_lock_backend.py`, the injectable execution seams in
-`scripts/environment_lock_execution.py`, the re-entry decision in
+`scripts/environment_lock_execution.py`, the holder record in
+`scripts/environment_lock_holder.py`, the re-entry decision in
 `scripts/environment_lock_marker.py`, the Win32 binding in
 `scripts/environment_lock_win32.py`, the Windows job lifecycle in
 `scripts/environment_lock_windows.py`, and the Windows supervision path in

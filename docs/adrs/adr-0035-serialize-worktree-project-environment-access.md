@@ -159,15 +159,17 @@ names the lock file and already holds its lock, which proves it belongs to the
 owning process tree. The holder record keeps the adopting ancestry, newest
 first, and the adopting descendant republishes its marker: a parent or sibling
 marker still matches through any live recorded owner, and the new owner's
-descriptor-closing descendants match through the newest owner. A descendant
-that closed the descriptor, as Python's `close_fds` default does, falls back to
-the recorded-holder check: the record must name the live holder and is re-read
-after a failed probe. That fallback is the descriptor-lifetime limitation: a
-process that closes every inherited descriptor and outlives its owner is
-outside the guarantee. A descendant that inherits the marker after its owner
-exits and kept the descriptor cannot re-enter a lock another gate now owns; it
-waits instead. A different worktree or explicit lock file still takes its own
-lock.
+descriptor-closing descendants match through the newest owner. Record updates
+are serialized with a metadata byte-range lock beyond the primary lock byte,
+and exited owners are pruned before the live ancestry is capped at 32. A
+descendant that closed the descriptor, as Python's `close_fds` default does,
+falls back to the recorded-holder check: the record must name the live holder
+and is re-read after a failed probe. That fallback is the descriptor-lifetime
+limitation: a process that closes every inherited descriptor and outlives its
+owner is outside the guarantee. A descendant that inherits the marker after its
+owner exits and kept the descriptor cannot re-enter a lock another gate now
+owns; it waits instead. A different worktree or explicit lock file still takes
+its own lock.
 
 ### Routing
 

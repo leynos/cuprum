@@ -286,6 +286,7 @@ def make_worktree(directory: pth.Path) -> pth.Path:
         "environment_lock.py",
         "environment_lock_backend.py",
         "environment_lock_execution.py",
+        "environment_lock_holder.py",
         "environment_lock_marker.py",
         "environment_lock_policy.py",
         "environment_lock_request.py",

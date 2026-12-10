@@ -9,18 +9,28 @@ so it is safe to load before the protected environment is acquired.
 from __future__ import annotations
 
 import dataclasses as dc
-import enum
 import errno
 import importlib
 import math
 import os
-import pathlib as pth
 import sys
 import time
 import typing as typ
 
+from scripts.environment_lock_holder import (
+    HolderState,
+    HolderStatus,
+    append_holder,
+    describe_holder,
+    holder_pid,
+    holder_pids,
+    read_holder,
+    write_holder,
+)
+
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
+    import pathlib as pth
 
 __all__ = (
     "HolderState",
@@ -28,6 +38,7 @@ __all__ = (
     "LockTimeoutError",
     "WaitHooks",
     "acquire_lock",
+    "append_holder",
     "describe_holder",
     "descriptor_holds_lock",
     "holder_pid",
@@ -44,140 +55,9 @@ _POLL_SECONDS = 0.1
 #: Windows errors that mean the lock is held, rather than a real I/O failure.
 _LOCK_CONTENTION_ERRNOS = frozenset({errno.EACCES, errno.EDEADLK, errno.EAGAIN})
 
-#: Upper bound for the holder record read from the lock file.
-_HOLDER_LIMIT = 4096
-
-#: Longest program name written to the lock file.
-_HOLDER_LABEL_LIMIT = 200
-
-#: How many adopting owners the holder record keeps in its lineage.
-_HOLDER_LINEAGE_LIMIT = 32
-
-#: Byte zero carries the byte-range lock on Windows; metadata starts after it.
-_HOLDER_OFFSET = 1
-
 
 class LockTimeoutError(RuntimeError):
     """The worktree environment lock was not acquired within the bound."""
-
-
-def _holder_label(command: cabc.Sequence[str]) -> str:
-    """Return the guarded program's name, never its argument values."""
-    if not command:
-        return ""
-    return pth.Path(command[0]).name[:_HOLDER_LABEL_LIMIT]
-
-
-def write_holder(
-    fd: int,
-    command: cabc.Sequence[str],
-    *,
-    previous_pids: cabc.Sequence[int] = (),
-) -> None:
-    """Record the holder and its adopting ancestry, plus the program name.
-
-    The newest owner comes first. Keeping the ancestry lets a parent or
-    sibling whose marker names an earlier live owner still re-enter after a
-    descendant adopted the descriptor. The lock file is diagnostic metadata;
-    the advisory lock itself remains the exclusion mechanism. A failed write
-    warns rather than failing the command.
-    """
-    lineage = (os.getpid(), *previous_pids)
-    pid_field = "+".join(str(pid) for pid in lineage[:_HOLDER_LINEAGE_LIMIT])
-    record = f"{pid_field} {_holder_label(command)}\n".encode()
-    try:
-        os.ftruncate(fd, _HOLDER_OFFSET)
-        os.lseek(fd, _HOLDER_OFFSET, os.SEEK_SET)
-        os.write(fd, record)
-    except OSError as error:
-        print(
-            f"[cuprum env-lock] warning: could not record the lock holder: {error}",
-            file=sys.stderr,
-            flush=True,
-        )
-
-
-class HolderState(enum.Enum):
-    """The outcome of reading a lock file's holder record."""
-
-    RECORDED = "recorded"
-    ABSENT = "absent"
-    UNREADABLE = "unreadable"
-
-
-@dc.dataclass(frozen=True, slots=True)
-class HolderStatus:
-    """One read-only observation of the lock file's holder record.
-
-    Attributes
-    ----------
-    state : HolderState
-        Whether a holder was recorded, absent, or unreadable.
-    pid : int or None
-        The newest recorded process identifier, when a holder was recorded.
-    label : str
-        The recorded program name, when a holder was recorded.
-    pids : tuple of int
-        The recorded ancestry, newest first, when a holder was recorded.
-    """
-
-    state: HolderState
-    pid: int | None = None
-    label: str = ""
-    pids: tuple[int, ...] = ()
-
-
-def read_holder(lock_path: pth.Path) -> HolderStatus:
-    """Read the lock file's holder record without taking the lock.
-
-    Parameters
-    ----------
-    lock_path : pathlib.Path
-        The lock file to read.
-
-    Returns
-    -------
-    HolderStatus
-        The recorded holder, an explicit absence, or an unreadable record.
-    """
-    try:
-        fd = os.open(lock_path, os.O_RDONLY)
-    except FileNotFoundError:
-        return HolderStatus(HolderState.ABSENT)
-    except OSError:
-        return HolderStatus(HolderState.UNREADABLE)
-    try:
-        os.lseek(fd, _HOLDER_OFFSET, os.SEEK_SET)
-        data = os.read(fd, _HOLDER_LIMIT)
-    except OSError:
-        return HolderStatus(HolderState.UNREADABLE)
-    finally:
-        os.close(fd)
-    line = data.decode("utf-8", "replace").strip()
-    pid_field, _, label = line.partition(" ")
-    pid_texts = pid_field.split("+")
-    if not all(text.isdigit() for text in pid_texts):
-        return HolderStatus(HolderState.ABSENT)
-    pids = tuple(int(text) for text in pid_texts)
-    return HolderStatus(HolderState.RECORDED, pids[0], label, pids)
-
-
-def holder_pid(status: HolderStatus) -> int | None:
-    """Return the newest recorded holder pid, or ``None`` when none exists."""
-    return status.pid if status.state is HolderState.RECORDED else None
-
-
-def holder_pids(status: HolderStatus) -> tuple[int, ...]:
-    """Return the recorded holder ancestry, newest first, or an empty tuple."""
-    return status.pids if status.state is HolderState.RECORDED else ()
-
-
-def describe_holder(status: HolderStatus) -> str:
-    """Render a bounded holder description for a diagnostic."""
-    if status.state is not HolderState.RECORDED or status.pid is None:
-        return "holder unknown"
-    suffix = f" ({status.label})" if status.label else ""
-    return f"held by pid {status.pid}{suffix}"
 
 
 def descriptor_holds_lock(fd: int, lock_path: pth.Path) -> bool:

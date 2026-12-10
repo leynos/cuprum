@@ -20,9 +20,9 @@ import os
 import typing as typ
 
 from scripts.environment_lock_backend import (
+    append_holder,
     holder_pids,
     read_holder,
-    write_holder,
 )
 from scripts.environment_lock_execution import (
     _DEFAULT_EXECUTION_HOOKS as _EXECUTION,
@@ -154,13 +154,12 @@ def _adopt_descriptor(
     _, descriptor = parts
     if not hooks.holds(descriptor, request.lock_path):
         return False
-    previous = holder_pids(read_holder(request.lock_path))
     try:
         os.set_inheritable(
             descriptor,
             True,  # ruff: ignore[boolean-positional-value-in-call] - C API flag.
         )
-        write_holder(descriptor, command, previous_pids=previous)
+        append_holder(descriptor, command)
     except OSError:
         return False
     identity = os.path.normcase(str(request.lock_path))
