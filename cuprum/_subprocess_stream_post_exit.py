@@ -34,16 +34,19 @@ it, so the re-export direction is one-way and no cycle is introduced.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import dataclasses as dc
 import time
 import typing as typ
 
 from cuprum._capture_cleanup import _finalize_capture_handles
 from cuprum._process_lifecycle import _shielded_cleanup, _terminate_all_shielded
+from cuprum._subprocess_deadline import _deadline_for_collection
 from cuprum._subprocess_stdin_reclaim import (
     _await_stdin_writer as _await_stdin_writer,
 )
 from cuprum._subprocess_timeout import _handle_stream_timeout
+from cuprum._subprocess_wait import _drain_context
 from cuprum._teardown_policy import _TeardownPolicy
 
 if typ.TYPE_CHECKING:
@@ -51,6 +54,7 @@ if typ.TYPE_CHECKING:
 
     from cuprum._capture_types import CaptureSink
     from cuprum._subprocess_execution import _SubprocessExecution
+    from cuprum._subprocess_stream_deadline import _CollectionContext, _Reconcile
     from cuprum._subprocess_wait_types import _DrainPair, _RunTaskOwnership
 
 
@@ -260,6 +264,79 @@ async def _raise_if_io_finished_late(
         stderr_text=drains[1].payload,
         timeout=_reported_timeout(execution),
     )
+
+
+# A run with no configured timeout is unbounded, so settled cleanup bounds its
+# wait for a survivor-held pipe; the window keeps a stuck pipe from hanging it.
+_INCOMPLETE_CLEANUP_DRAIN_S = 2.0
+
+
+def _settlement_bound(execution: _SubprocessExecution) -> float:
+    """Return the bound for settling consumers during reconciliation."""
+    if execution.timeout is None:
+        return _INCOMPLETE_WORK_SETTLE_S
+    remaining = _deadline_for_collection(execution)
+    if remaining is None:
+        return _INCOMPLETE_WORK_SETTLE_S
+    # Even an expired run deadline gets the short settlement window, so a
+    # fragment callback can finish and its captured output can be reported.
+    return max(_INCOMPLETE_CLEANUP_DRAIN_S, remaining)
+
+
+async def _reconcile_bounded(
+    ctx: _CollectionContext,
+    reconcile: _Reconcile,
+) -> _DrainPair | None:
+    """Reconcile consumers under the work window, returning None on expiry."""
+    settle = asyncio.ensure_future(
+        reconcile(
+            ctx.process,
+            ctx.execution,
+            ctx.tasks,
+            _drain_context(ctx.execution, ctx.tasks, ctx.pid, preserve=True),
+        )
+    )
+    timer = asyncio.ensure_future(asyncio.sleep(_settlement_bound(ctx.execution)))
+    try:
+        done, _ = await asyncio.wait(
+            {settle, timer},
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+    except BaseException:
+        # A caller's cancellation must not leave the reconciliation running
+        # behind a shield. Stop it, reclaim the consumers, and let it finish
+        # before the cancellation propagates.
+        _cancel_settlement(settle, ctx.tasks)
+        with contextlib.suppress(BaseException):
+            await asyncio.shield(settle)
+        raise
+    finally:
+        timer.cancel()
+        with contextlib.suppress(BaseException):
+            await timer
+    if settle in done:
+        return settle.result()
+    # A cancelled reader may start a fragment callback while it unwinds;
+    # cancel the consumers again so the callback cannot outlive the window.
+    _cancel_settlement(settle, ctx.tasks)
+    try:
+        # Give the shielded settlement the short window to hand back whatever
+        # drains it already has; a parked callback is interrupted by the
+        # second cancellation above.
+        return await asyncio.wait_for(settle, _INCOMPLETE_CLEANUP_DRAIN_S)
+    except (TimeoutError, asyncio.CancelledError):
+        return None
+
+
+def _cancel_settlement(
+    settle: asyncio.Future[typ.Any],
+    tasks: _RunTaskOwnership,
+) -> None:
+    """Cancel the settlement and every run-owned consumer again."""
+    settle.cancel()
+    for consumer in tasks.consumers:
+        if consumer is not None:
+            consumer.cancel()
 
 
 __all__ = [

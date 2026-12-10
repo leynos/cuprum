@@ -76,23 +76,21 @@ if pid == 0:
         os.close(0)
         os.close(1)
         os.close(2)
+    if leader_mode == "late-worker-line":
+        time.sleep(0.5)
+        print("late-line", flush=True)
     while True:
         time.sleep(60)
 os.close(ready_w)
 with open(pidfile + ".leader", "w") as handle:
     handle.write(str(os.getpid()))
 print("leader-ready", flush=True)
-if leader_mode == "late-line":
-    os.read(ready_r, 1)
-    time.sleep(0.5)
-    print("late-line", flush=True)
-    os._exit(0)
 if leader_mode == "unterminated":
     os.read(ready_r, 1)
     sys.stdout.write("partial")
     sys.stdout.flush()
     os._exit(0)
-if leader_mode in {"exit", "close-stdio"}:
+if leader_mode in {"exit", "close-stdio", "late-worker-line"}:
     os.read(ready_r, 1)
     os._exit(0)
 # The read end stays open while the leader sleeps: the worker's one-byte
@@ -155,8 +153,8 @@ def tree_command(pid_file: Path, leader_mode: str) -> SafeCmd:
         ``"close-stdio"`` also closes the worker's standard descriptors so the
         run's captured pipes reach end-of-file while cleanup continues,
         ``"unterminated"`` writes a line without a newline before exiting, and
-        ``"late-line"`` prints a complete line half a second after the leader
-        is armed.
+        ``"late-worker-line"`` has the worker print a complete line half a
+        second after the leader is armed, while the leader exits at once.
 
     Returns
     -------
