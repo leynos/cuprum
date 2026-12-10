@@ -84,6 +84,15 @@ def _spawn(script: str, *args: object) -> subprocess.Popen[bytes]:
     )
 
 
+def _reaped_pid() -> int:
+    """Return the identifier of a child that has exited and been reaped."""
+    with subprocess.Popen(
+        [sys.executable, "-c", "pass"],
+    ) as process:
+        process.wait()
+        return process.pid
+
+
 def _wait_for(path: pth.Path, *, timeout: float = 10.0) -> None:
     """Wait for a fixture child to announce a state through a file."""
     deadline = time.monotonic() + timeout
@@ -143,10 +152,14 @@ def _assert_reenters(root: pth.Path, request: guard.LockRequest) -> None:
         )
 
 
-def _timed_status(argv: list[str]) -> _TimedStatus:
+def _timed_status(
+    argv: list[str],
+    *,
+    environ: dict[str, str] | None = None,
+) -> _TimedStatus:
     """Run the launcher and return its status and elapsed seconds."""
     started = time.monotonic()
-    status = guard.run(argv)
+    status = guard.run(argv, environ=environ)
     return _TimedStatus(status, time.monotonic() - started)
 
 
@@ -222,6 +235,37 @@ class _TimedStatus:
     elapsed: float
 
 
+@dc.dataclass(slots=True)
+class _Contender:
+    """One timed contender and its label."""
+
+    label: str
+    result: _TimedStatus
+
+
+def _time_contenders(root: pth.Path, stale: dict[str, str]) -> list[_Contender]:
+    """Time --try and a short timeout, with and without a stale marker."""
+    plain = ["--worktree", str(root)]
+    return [
+        _Contender("try", _timed_status([*plain, "--try", "--", "true"])),
+        _Contender(
+            "short timeout",
+            _timed_status([*plain, "--timeout", "0.5", "--", "true"]),
+        ),
+        _Contender(
+            "stale try",
+            _timed_status([*plain, "--try", "--", "true"], environ=stale),
+        ),
+        _Contender(
+            "stale short timeout",
+            _timed_status(
+                [*plain, "--timeout", "0.5", "--", "true"],
+                environ=stale,
+            ),
+        ),
+    ]
+
+
 def _record_under_paused_writer(
     request: guard.LockRequest,
     fd: int,
@@ -249,19 +293,21 @@ def test_metadata_contention_is_bounded(tmp_path: pth.Path) -> None:
         backend.write_holder(fd, ["uv"])
         record = _record_under_paused_writer(request, fd, stack, ready)
         _assert_reenters(root, request)
-        busy = _timed_status(["--worktree", str(root), "--try", "--", "true"])
-        timed = _timed_status(
-            ["--worktree", str(root), "--timeout", "0.5", "--", "true"],
-        )
+        dead = _reaped_pid()
+        identity = os.path.normcase(str(request.lock_path))
+        stale = {guard.MARKER_ENV: f"{identity}:{dead}:0"}
+        contenders = _time_contenders(root, stale)
     assert record.status.state is backend.HolderState.UNREADABLE, (
         "a record under a paused writer must not be read partially"
     )
     assert record.after == record.before, (
         "an unserialized update must be skipped, not written"
     )
-    assert busy.status == guard.LOCK_TIMEOUT_EXIT, "a try must report contention"
-    assert busy.elapsed < 2.5, f"a try must not wait for metadata: {busy.elapsed:.2f}s"
-    assert timed.status == guard.LOCK_TIMEOUT_EXIT, "a timed contender must time out"
-    assert timed.elapsed < 2.5, (
-        f"the diagnostic must fit inside the bound: {timed.elapsed:.2f}s"
-    )
+    for contender in contenders:
+        assert contender.result.status == guard.LOCK_TIMEOUT_EXIT, (
+            f"{contender.label} must report contention"
+        )
+        assert contender.result.elapsed < 2.0, (
+            f"{contender.label} must stay inside its bound: "
+            f"{contender.result.elapsed:.2f}s"
+        )

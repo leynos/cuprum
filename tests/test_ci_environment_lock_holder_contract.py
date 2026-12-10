@@ -321,3 +321,49 @@ def test_the_recorded_ancestry_keeps_a_live_owner_reentrant(
         )
     finally:
         os.close(fd)
+
+
+def test_a_stale_record_admits_the_live_marker_owner(tmp_path: pth.Path) -> None:
+    """An old record naming only dead owners must not lock the live owner out."""
+    root = make_guard_worktree(tmp_path)
+    request = guard.LockRequest(
+        worktree=root, lock_path=guard.lock_path_for(root, None)
+    )
+    fd = backend.open_lock_file(request.lock_path)
+    try:
+        backend.acquire_lock(fd, lock_path=request.lock_path, timeout=0)
+        dead = _reaped_pid()
+        os.ftruncate(fd, 1)
+        os.lseek(fd, 1, os.SEEK_SET)
+        os.write(fd, f"{dead} uv\n".encode())
+        assert marker_guard._recorded_holder_matches(
+            os.getpid(), request, ExecutionHooks()
+        ), "a live marker owner must re-enter past a stale record"
+    finally:
+        os.close(fd)
+
+
+def test_a_failed_confirmation_read_admits_the_live_marker_owner(
+    tmp_path: pth.Path,
+) -> None:
+    """A record that becomes unreadable after the probe must not deadlock."""
+    root = make_guard_worktree(tmp_path)
+    request = guard.LockRequest(
+        worktree=root, lock_path=guard.lock_path_for(root, None)
+    )
+    fd = backend.open_lock_file(request.lock_path)
+    try:
+        backend.acquire_lock(fd, lock_path=request.lock_path, timeout=0)
+        backend.write_holder(fd, ["uv"])
+
+        def probe(_path: pth.Path) -> bool:
+            """Truncate the record after the first read, then fail the probe."""
+            os.ftruncate(fd, 1)
+            return False
+
+        hooks = ExecutionHooks(probe=probe)
+        assert marker_guard._recorded_holder_matches(os.getpid(), request, hooks), (
+            "a failed confirmation read must fall back to the live marker"
+        )
+    finally:
+        os.close(fd)

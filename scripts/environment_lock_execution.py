@@ -144,7 +144,12 @@ class RunOptions:
         Lock-wait bound in seconds.
     hooks : ExecutionHooks
         Execution seams for timing, locking, replacement, and probing.
+    deadline : float, optional
+        Absolute clock value when the wait must end. The requested ``timeout``
+        is still reported; the deadline includes any work done before
+        acquisition, such as marker validation.
     """
 
     timeout: float
     hooks: ExecutionHooks = _DEFAULT_EXECUTION_HOOKS
+    deadline: float | None = None

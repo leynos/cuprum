@@ -166,14 +166,16 @@ fits the 4 KiB record bound. Metadata readers and writers each wait at most one
 second; a read that cannot take the shared lock reports the record as
 unreadable, and a write that cannot take the exclusive lock is skipped with a
 warning, so a stopped writer can neither block a contender indefinitely nor
-expose a partial or unserialized record. When the record is unreadable or
-absent, a marker whose owner is alive still re-enters while the lock is held,
-so metadata contention cannot deadlock a live owner's descriptor-closing
-descendant. Contention diagnostics use non-blocking reads and are counted
-inside the acquisition deadline. A skipped update can leave that adopter
-outside the record; its descriptor-retaining descendants are unaffected, and a
-descriptor-closing descendant of the skipped adopter is outside the guarantee
-for that pathological case. A descendant that closed the descriptor, as Python's
+expose a partial or unserialized record. When the record is unreadable, absent,
+or stale (no live recorded owner), or when the confirmation read fails, a
+marker whose owner is alive still re-enters while the lock is held, so metadata
+contention cannot deadlock a live owner's descriptor-closing descendant; the
+marker is internal inherited state, so this does not trust an external input.
+Marker validation uses non-blocking reads and is counted inside the acquisition
+deadline. A skipped update can leave that adopter outside the record; its
+descriptor-retaining descendants are unaffected, and a descriptor-closing
+descendant of the skipped adopter is outside the guarantee for that
+pathological case. A descendant that closed the descriptor, as Python's
 `close_fds` default does, falls back to the recorded-holder check: the record
 must name the live holder and is re-read after a failed probe. That fallback is
 the descriptor-lifetime limitation: a process that closes every inherited

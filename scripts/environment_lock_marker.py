@@ -21,6 +21,7 @@ import typing as typ
 
 from scripts.environment_lock_backend import (
     HolderState,
+    HolderStatus,
     append_holder,
     holder_pids,
     read_holder,
@@ -62,6 +63,34 @@ def _marker_parts(
     return int(pid_text), int(descriptor_text)
 
 
+def _live_marker_matches(
+    marker_pid: int,
+    request: LockRequest,
+    hooks: ExecutionHooks,
+) -> bool:
+    """Trust a live inherited marker while the lock is held."""
+    return hooks.is_alive(marker_pid) and not hooks.probe(request.lock_path)
+
+
+def _recorded_owner_is_live(status: HolderStatus, hooks: ExecutionHooks) -> bool:
+    """Return whether the record names at least one live owner."""
+    return status.state is HolderState.RECORDED and any(
+        hooks.is_alive(pid) for pid in holder_pids(status)
+    )
+
+
+def _confirmed_owner_matches(
+    marker_pid: int,
+    request: LockRequest,
+    hooks: ExecutionHooks,
+) -> bool:
+    """Return whether the confirmation read still admits the marker owner."""
+    confirmed = holder_pids(read_holder(request.lock_path, wait=False))
+    if not confirmed:
+        return hooks.is_alive(marker_pid)
+    return marker_pid in confirmed and hooks.is_alive(marker_pid)
+
+
 def _recorded_holder_matches(
     marker_pid: int,
     request: LockRequest,
@@ -82,21 +111,17 @@ def _recorded_holder_matches(
         Whether the marker's owner appears in the recorded ancestry and is
         alive.
     """
-    status = read_holder(request.lock_path)
-    if status.state is not HolderState.RECORDED:
-        # A paused metadata writer or a skipped initial record must not
-        # deadlock a live owner's descriptor-closing descendant. A dead
-        # marker owner is still refused.
-        return hooks.is_alive(marker_pid) and not hooks.probe(request.lock_path)
-    lineage = holder_pids(status)
-    if marker_pid not in lineage:
-        return False
-    if not hooks.is_alive(marker_pid):
+    status = read_holder(request.lock_path, wait=False)
+    if not _recorded_owner_is_live(status, hooks):
+        # An unavailable or stale record cannot name this owner. Trust the
+        # live inherited marker while the lock is held; a dead marker owner is
+        # still refused. The marker is internal state, not an external input.
+        return _live_marker_matches(marker_pid, request, hooks)
+    if marker_pid not in holder_pids(status) or not hooks.is_alive(marker_pid):
         return False
     if hooks.probe(request.lock_path):
         return False
-    confirmed = holder_pids(read_holder(request.lock_path))
-    return marker_pid in confirmed and hooks.is_alive(marker_pid)
+    return _confirmed_owner_matches(marker_pid, request, hooks)
 
 
 def _marker_matches(

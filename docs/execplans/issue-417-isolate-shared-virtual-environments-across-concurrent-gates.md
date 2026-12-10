@@ -1463,3 +1463,9 @@ checkout with another gate. A hosted mutation run cannot share this worktree's
   diagnostics use non-blocking reads and the acquisition deadline now includes
   the diagnostic; `--try` and a short timeout are timed against a paused
   metadata writer.
+- 2026-12-10T18:45:00Z: A stale record (no live recorded owner) or a failed
+  confirmation read now also admits a live marker owner while the lock is held,
+  and marker validation uses non-blocking reads and is subtracted from the
+  acquisition budget. Regressions cover a stale record, a probe that truncates
+  the record, and --try/short-timeout runs with a matching stale marker against
+  a paused writer.

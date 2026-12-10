@@ -248,7 +248,12 @@ def _run_guarded(
     with _lock_descriptor(request.lock_path, hooks) as fd:
         started = hooks.clock()
         try:
-            acquire_lock(fd, lock_path=request.lock_path, timeout=timeout)
+            acquire_lock(
+                fd,
+                lock_path=request.lock_path,
+                timeout=timeout,
+                hooks=WaitHooks(deadline=options.deadline),
+            )
         except LockTimeoutError:
             elapsed = hooks.clock() - started
             print(
@@ -321,6 +326,7 @@ def run(
             worktree,
             options=PolicyOptions(grouped=parsed.grouped),
         )
+        started = hooks.clock()
         if _marker_matches(child_environment, request, hooks):
             _adopt_descriptor(child_environment, request, command, hooks)
             return _supervise(command, child_environment, hooks)
@@ -328,11 +334,12 @@ def run(
         if parsed.nonblocking:
             bound = 0.0
         _validate_timeout(bound)
+        # Marker validation is part of the requested acquisition budget.
         return _run_guarded(
             request,
             command,
             child_environment,
-            options=RunOptions(timeout=bound, hooks=hooks),
+            options=RunOptions(timeout=bound, hooks=hooks, deadline=started + bound),
         )
     except ConfigurationError as error:
         print(f"[cuprum env-lock] {error}", file=sys.stderr, flush=True)

@@ -171,12 +171,18 @@ class WaitHooks:
         Wait function.
     report : collections.abc.Callable
         One contention diagnostic.
+    deadline : float, optional
+        Absolute clock value when the wait must end. Defaults to the clock plus
+        the requested timeout; a caller that already spent part of the bound
+        passes the original deadline so the report still names the requested
+        timeout.
     """
 
     try_lock: cabc.Callable[[int], bool] = _try_lock
     clock: cabc.Callable[[], float] = time.monotonic
     sleep: cabc.Callable[[float], None] = time.sleep
     report: cabc.Callable[[pth.Path, float], None] = _report_wait
+    deadline: float | None = None
 
 
 #: The production seams, kept as one module-level value so the default argument
@@ -237,8 +243,8 @@ def acquire_lock(
     timeout : float
         Seconds to wait. Zero attempts once and then reports contention.
     hooks : WaitHooks, optional
-        Clock, sleep, lock attempt, and diagnostic seams; production uses the
-        defaults and tests inject fakes.
+        Clock, sleep, lock attempt, diagnostic seams, and an optional absolute
+        deadline; production uses the defaults and tests inject fakes.
 
     Raises
     ------
@@ -254,9 +260,11 @@ def acquire_lock(
     if timeout <= 0:
         _report_busy(lock_path)
         raise LockTimeoutError
-    deadline = hooks.clock() + timeout
+    wait_deadline = (
+        hooks.clock() + timeout if hooks.deadline is None else hooks.deadline
+    )
     hooks.report(lock_path, timeout)
-    _wait_for_lock(fd, hooks, deadline=deadline)
+    _wait_for_lock(fd, hooks, deadline=wait_deadline)
 
 
 def open_lock_file(lock_path: pth.Path) -> int:
