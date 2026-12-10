@@ -447,6 +447,18 @@ differs; injected-double tests assert the double was actually called.
   lost-final run whose callback starts and finishes, and an hour-long deadline
   whose no-op callback does not hold the run open; the spill regression also
   proves the callback ran and a spill file existed before removal.
+- The eleventh assessment round found that sampling the work state once could
+  either hold a settled run for its whole budget or cancel a callback that
+  started during the EOF window, and that a no-timeout work-window expiry
+  reported an invariant error. The drain now re-evaluates the work and EOF
+  windows after every wait: active work keeps its budget, settled work gets the
+  one-second pipe window, and work starting during that window returns to the
+  work budget. A no-timeout work-window expiry reports the synthetic
+  five-second window instead of raising an invariant error. Public regressions
+  cover both transitions, the no-timeout work-window timeout, and a callback
+  lasting longer than the former one-second bound. The lifecycle test module
+  carries an exact-file CodeScene file-length exception alongside its
+  real-process coverage.
 - The tenth round removed a quadratic membership rebuild in each cleanup round,
   retained refused signals from the discovery fallback, chained the channel or
   decoding cause when the command status is missing, and made `communicate()`
@@ -672,5 +684,7 @@ on-time-unproven result, and capture-finalization cases are repaired and
 pinned, and the wheel jobs run an allowlisted bash coverage command. The ninth
 round's cancellation and active-callback-budget cases are repaired and pinned.
 The tenth round's no-timeout settlement and EOF-bound split are repaired with
-public regressions. An eleventh assessment request is pending. Hosted CI, the
-original-issue assessment, the formal review loop, and the merge remain.
+public regressions, and the eleventh round's dynamic work/EOF transitions and
+synthetic work-window reporting are repaired and pinned. A twelfth assessment
+request is pending. Hosted CI, the original-issue assessment, the formal review
+loop, and the merge remain.
