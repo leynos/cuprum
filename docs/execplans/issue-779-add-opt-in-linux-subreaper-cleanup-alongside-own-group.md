@@ -667,6 +667,13 @@ differs; injected-double tests assert the double was actually called.
   cancellation cannot make the timer's own cancellation look like a new
   request. The production reconciliation case now uses a real pipe-holding
   child, real readers, a primed file-backed capture, and real transports.
+- 2026-12-11: Split both added test suites into per-concern modules below the
+  400-line rule. The real-process lifecycle cases now live in five
+  `test_supervised_descendants_*` modules, and the review contracts in seven
+  `test_*_contracts` modules. The shared doubles live in
+  `_supervisor_review_support.py` and `_stream_contract_support.py`, and the
+  socket-pair fixture moved to the unit-test conftest. The CodeScene overrides
+  scoped to the former files were removed with them.
 
 ## Outcomes & retrospective
 
@@ -745,6 +752,8 @@ and releases its transports before the cancellation returns. The late-line case
 records the drain's first pipe-window selection and asserts the callback starts
 after it. The sixteenth round's timer classification is repaired and pinned,
 and the production reconciliation case checks real readers, a real capture
-spill, and real transports at return. A seventeenth assessment request is
-pending. Hosted CI, the original-issue assessment, the formal review loop, and
-the merge remain.
+spill, and real transports at return. The seventeenth round's file-size
+requirement is met by splitting both added test suites into per-concern
+modules, each below 400 lines, with the shared doubles and conftest fixture
+carried alongside. An eighteenth assessment request is pending. Hosted CI, the
+original-issue assessment, the formal review loop, and the merge remain.

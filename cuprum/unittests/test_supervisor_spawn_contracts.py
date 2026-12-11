@@ -1,0 +1,234 @@
+"""Spawn and startup contracts for the supervised-descendant policy.
+
+The cases pin the spawn-request bound, the run budget shared with the
+supervisor handshake, interpreter isolation, and the communicate()
+paths that settle status without an adapter transport.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import dataclasses as dc
+import logging
+import os
+import time
+import typing as typ
+
+import pytest
+
+if typ.TYPE_CHECKING:
+    import socket
+
+    from cuprum._supervisor_channel import _AsyncFrameReader
+
+from cuprum import TimeoutExpired
+from cuprum._supervisor_handshake import _read_first_message
+from cuprum._supervisor_process import (
+    _SupervisedProcess,
+)
+from cuprum._supervisor_protocol import _ProtocolError
+from cuprum._supervisor_runtime import _read_spawn_request
+from cuprum._supervisor_spawn import (
+    _spawn_request_payload,
+    _start_with_deadline,
+    _supervisor_argv,
+)
+from cuprum.unittests._supervisor_review_support import (
+    _COMMAND_PID,
+    _FinalReader,
+    _linux_only,
+    _SettledDelegate,
+    _SilentReader,
+    _spawn_config,
+    _Stdin,
+)
+
+
+def test_an_oversized_spawn_request_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The host refuses a request past the protocol's size limit."""
+    monkeypatch.setattr(
+        "cuprum._supervisor_spawn._MAX_SPAWN_REQUEST_BYTES",
+        8,
+    )
+
+    with pytest.raises(ValueError, match="exceeds"):
+        _spawn_request_payload(_spawn_config())
+
+
+pytestmark = _linux_only
+
+
+def test_the_supervisor_refuses_an_oversized_spawn_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The supervisor stops accumulating a request past the limit."""
+    read_fd, write_fd = os.pipe()
+    os.write(write_fd, b"{}")
+    os.close(write_fd)
+    monkeypatch.setattr(
+        "cuprum._supervisor_runtime._MAX_SPAWN_REQUEST_BYTES",
+        1,
+    )
+
+    with pytest.raises(_ProtocolError, match="size limit"):
+        _read_spawn_request(read_fd)
+
+
+def test_the_supervisor_spawn_phase_uses_the_run_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A stalled interruptible spawn expires within the run's budget."""
+
+    async def slow_spawn(_config: object) -> object:
+        """Never finish the spawn."""
+        await asyncio.sleep(3600)
+        return None
+
+    monkeypatch.setattr("cuprum._supervisor_spawn._start_supervisor", slow_spawn)
+    config = dc.replace(
+        _spawn_config(),
+        deadline=time.monotonic() + 0.01,
+        configured_timeout=0.01,
+    )
+
+    with pytest.raises(TimeoutExpired):
+        asyncio.run(_start_with_deadline(config))
+
+
+def test_the_handshake_cap_is_not_a_run_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A configured timeout longer than the cap is a startup failure."""
+    monkeypatch.setattr("cuprum._supervisor_handshake._START_TIMEOUT_S", 0.01)
+    with pytest.raises(RuntimeError, match="did not report"):
+        asyncio.run(
+            _read_first_message(
+                typ.cast("_AsyncFrameReader", _SilentReader()),
+                ("/bin/true",),
+                startup_timeout=20.0,
+                configured_timeout=20.0,
+            )
+        )
+
+
+def test_a_startup_handshake_uses_the_run_budget() -> None:
+    """A run budget shorter than the handshake cap raises TimeoutExpired."""
+    with pytest.raises(TimeoutExpired):
+        asyncio.run(
+            _read_first_message(
+                typ.cast("_AsyncFrameReader", _SilentReader()),
+                ("/bin/true",),
+                startup_timeout=0.01,
+                configured_timeout=0.01,
+            )
+        )
+
+
+def test_the_supervisor_runs_isolated_from_startup_settings() -> None:
+    """The supervisor interpreter ignores PYTHON* settings and site hooks."""
+    argv = _supervisor_argv(5, 6)
+
+    assert argv[1:3] == ("-I", "-S"), (
+        f"the supervisor must run isolated and without site; got {argv!r}"
+    )
+
+
+def test_communicate_settles_the_status_without_a_transport(
+    socket_pair: tuple[socket.socket, socket.socket],
+) -> None:
+    """``communicate()`` must not rely on the delegate's asyncio transport."""
+    parent, _child = socket_pair
+    process = _SupervisedProcess(
+        typ.cast("asyncio.subprocess.Process", _SettledDelegate()),
+        parent,
+        typ.cast("_AsyncFrameReader", _FinalReader()),
+        _COMMAND_PID,
+    )
+
+    stdout, stderr = asyncio.run(process.communicate())
+
+    assert (stdout, stderr) == (None, None), (
+        f"absent streams must read as None; got {(stdout, stderr)!r}"
+    )
+    assert process.returncode == 3, (
+        f"communicate() must settle the command's status; got {process.returncode!r}"
+    )
+
+
+def test_communicate_closes_stdin_without_input(
+    socket_pair: tuple[socket.socket, socket.socket],
+) -> None:
+    """A piped stdin is closed even when communicate() has nothing to write."""
+    stdin = _Stdin()
+    parent, _child = socket_pair
+    process = _SupervisedProcess(
+        typ.cast("asyncio.subprocess.Process", _SettledDelegate(stdin)),
+        parent,
+        typ.cast("_AsyncFrameReader", _FinalReader()),
+        _COMMAND_PID,
+    )
+
+    asyncio.run(process.communicate())
+
+    assert stdin.closed, "communicate() must close a piped stdin even without input"
+
+
+def test_communicate_forwards_non_empty_input(
+    socket_pair: tuple[socket.socket, socket.socket],
+) -> None:
+    """The supplied payload reaches stdin and the command's status survives."""
+    stdin = _Stdin()
+    parent, _child = socket_pair
+    process = _SupervisedProcess(
+        typ.cast("asyncio.subprocess.Process", _SettledDelegate(stdin)),
+        parent,
+        typ.cast("_AsyncFrameReader", _FinalReader()),
+        _COMMAND_PID,
+    )
+
+    stdout, stderr = asyncio.run(process.communicate(b"payload"))
+
+    assert stdin.written == b"payload", (
+        f"the payload must reach stdin unchanged; got {stdin.written!r}"
+    )
+    assert stdin.closed, "communicate() must close stdin after the write"
+    assert (stdout, stderr) == (None, None), (
+        f"absent streams must read as None; got {(stdout, stderr)!r}"
+    )
+    assert process.returncode == 3, (
+        f"the command's status must survive the write; got {process.returncode!r}"
+    )
+
+
+def test_communicate_settles_when_stdin_closes_early(
+    caplog: pytest.LogCaptureFixture,
+    socket_pair: tuple[socket.socket, socket.socket],
+) -> None:
+    """An early stdin close is reported, and the command's result survives."""
+    stdin = _Stdin(BrokenPipeError())
+    parent, _child = socket_pair
+    process = _SupervisedProcess(
+        typ.cast("asyncio.subprocess.Process", _SettledDelegate(stdin)),
+        parent,
+        typ.cast("_AsyncFrameReader", _FinalReader()),
+        _COMMAND_PID,
+    )
+
+    with caplog.at_level(
+        logging.WARNING,
+        logger="cuprum._supervisor_pipes",
+    ):
+        stdout, stderr = asyncio.run(process.communicate(b"payload"))
+
+    assert (stdout, stderr) == (None, None), (
+        f"absent streams must read as None; got {(stdout, stderr)!r}"
+    )
+    assert process.returncode == 3, (
+        f"an early stdin close must not replace the command's status; got "
+        f"{process.returncode!r}"
+    )
+    assert "cuprum.supervised_stdin_closed" in caplog.text, (
+        f"the early close must be reported; got {caplog.messages!r}"
+    )

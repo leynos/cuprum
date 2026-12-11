@@ -1,0 +1,188 @@
+"""Reconciliation cancellation and timer-disposal contracts.
+
+These cases pin that a cancelled reconciliation finalizes its
+settlement and consumers before the cancellation propagates, and that
+timer disposal distinguishes a new request from an earlier handled
+cancellation.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import types
+import typing as typ
+
+import pytest
+
+if typ.TYPE_CHECKING:
+    from cuprum._subprocess_execution import _SubprocessExecution
+    from cuprum._subprocess_wait_types import _DrainPair, _RunTaskOwnership
+
+from cuprum._process_lifecycle import _shielded_cleanup
+from cuprum._subprocess_stream_deadline import (
+    _CollectionContext,
+)
+from cuprum._subprocess_stream_settlement import (
+    _dispose_timer,
+    _reconcile_bounded,
+)
+from cuprum.unittests._supervisor_review_support import (
+    _linux_only,
+)
+
+
+def test_a_cancelled_reconciliation_settles_its_work(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A caller's cancellation must not leave reconciliation behind a shield."""
+
+    async def run_case() -> tuple[bool, asyncio.Task[None]]:
+        """Cancel the reconciliation while parked and await its consumer."""
+        settled = False
+        started = asyncio.Event()
+        consumer = asyncio.ensure_future(asyncio.sleep(3600))
+
+        async def reconcile(*_args: object) -> _DrainPair:
+            """Park until cancelled, recording that the cancellation finished."""
+            nonlocal settled
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                settled = True
+            msg = "the parked reconciliation must be cancelled"
+            raise AssertionError(msg)
+
+        tasks = typ.cast(
+            "_RunTaskOwnership",
+            types.SimpleNamespace(consumers=(consumer, None), stdin_task=None),
+        )
+        ctx = _CollectionContext(
+            process=typ.cast("asyncio.subprocess.Process", None),
+            execution=typ.cast(
+                "_SubprocessExecution",
+                types.SimpleNamespace(timeout=None),
+            ),
+            tasks=tasks,
+            pid=None,
+        )
+        reconciliation = asyncio.ensure_future(_reconcile_bounded(ctx, reconcile))
+        await started.wait()
+        reconciliation.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await reconciliation
+        with contextlib.suppress(asyncio.CancelledError):
+            await consumer
+        return settled, consumer
+
+    monkeypatch.setattr(
+        "cuprum._subprocess_stream_settlement._drain_context",
+        lambda *_args, **_kwargs: None,
+    )
+    settled, consumer = asyncio.run(run_case())
+
+    assert settled, "the settlement must be finalized before cancellation returns"
+    assert consumer.cancelled(), "the run-owned consumer must be cancelled"
+
+
+pytestmark = _linux_only
+
+
+def test_a_twice_cancelled_reconciliation_waits_for_its_settlement(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A second cancellation must not abandon the shielded settlement."""
+
+    async def run_case() -> None:
+        """Cancel twice while the shielded settlement is parked."""
+        parked = asyncio.Event()
+        released = asyncio.Event()
+        finished = asyncio.Event()
+
+        async def settlement() -> _DrainPair:
+            """Park until released, recording that it ran to completion."""
+            parked.set()
+            try:
+                await released.wait()
+            finally:
+                finished.set()
+            return typ.cast("_DrainPair", None)
+
+        async def reconcile(*_args: object) -> _DrainPair:
+            """Run the settlement under the same shield the run uses."""
+            return await _shielded_cleanup(settlement())
+
+        tasks = typ.cast(
+            "_RunTaskOwnership",
+            types.SimpleNamespace(consumers=(None, None), stdin_task=None),
+        )
+        ctx = _CollectionContext(
+            process=typ.cast("asyncio.subprocess.Process", None),
+            execution=typ.cast(
+                "_SubprocessExecution",
+                types.SimpleNamespace(timeout=None),
+            ),
+            tasks=tasks,
+            pid=None,
+        )
+        reconciliation = asyncio.ensure_future(_reconcile_bounded(ctx, reconcile))
+        await parked.wait()
+        reconciliation.cancel()
+        for _ in range(5):
+            await asyncio.sleep(0)
+        reconciliation.cancel()
+        for _ in range(5):
+            await asyncio.sleep(0)
+        assert not reconciliation.done(), (
+            "the reconciliation must keep waiting for its shielded settlement"
+        )
+        released.set()
+        with pytest.raises(asyncio.CancelledError):
+            await reconciliation
+        assert finished.is_set(), (
+            "the shielded settlement must finish before cancellation returns"
+        )
+
+    monkeypatch.setattr(
+        "cuprum._subprocess_stream_settlement._drain_context",
+        lambda *_args, **_kwargs: None,
+    )
+    asyncio.run(run_case())
+
+
+def test_disposing_the_timer_ignores_a_handled_cancellation() -> None:
+    """A handled cancellation must not make the timer's own cancellation raise."""
+
+    async def run_case() -> None:
+        """Catch an earlier cancellation, then dispose a timer without a new one."""
+        task = asyncio.current_task()
+        assert task is not None, "the case must run inside a task"
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.sleep(0)
+        assert task.cancelling() > 0, "the handled cancellation must stay counted"
+        timer = asyncio.ensure_future(asyncio.sleep(3600))
+        await _dispose_timer(timer)
+        await asyncio.gather(timer, return_exceptions=True)
+        assert timer.cancelled(), "the timer must still be cancelled"
+
+    asyncio.run(run_case())
+
+
+def test_disposing_the_timer_preserves_caller_cancellation() -> None:
+    """A cancellation during timer disposal must not become a result."""
+
+    async def run_case() -> None:
+        """Cancel the disposal after it has cancelled and awaited the timer."""
+        timer = asyncio.ensure_future(asyncio.sleep(3600))
+        disposal = asyncio.ensure_future(_dispose_timer(timer))
+        # Queue the cancel behind the disposal's first step, so it lands while
+        # the task is awaiting the timer it just cancelled.
+        asyncio.get_running_loop().call_soon(disposal.cancel)
+        with pytest.raises(asyncio.CancelledError):
+            await disposal
+        await asyncio.gather(timer, return_exceptions=True)
+        assert timer.cancelled(), "the timer must end cancelled either way"
+
+    asyncio.run(run_case())

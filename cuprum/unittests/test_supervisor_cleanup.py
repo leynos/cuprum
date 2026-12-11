@@ -11,7 +11,7 @@ properties that matter can be asserted without racing a real process tree:
 - a refused signal and a failed reap are reported, not swallowed.
 
 The real-process counterpart lives in
-``test_supervised_descendants_lifecycle.py``.
+the ``test_supervised_descendants_*`` modules.
 """
 
 from __future__ import annotations
