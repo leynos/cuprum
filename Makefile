@@ -948,7 +948,7 @@ log_file="$$(mktemp)"; \
 trap 'rm -f "$$log_file"' EXIT; \
 (cd "$(RUST_DIR)" && \
   CUPRUM_BOUNDARY_PYTHON="$$python_path" \
-  $(PARITY_CARGO) $(CARGO) test -p cuprum-rust --test consume_boundary_parity $(BUILD_JOBS) -- --ignored --test-threads=1 --nocapture) >"$$log_file" 2>&1; \
+  $(PARITY_CARGO) $(CARGO) test -p cuprum-rust --test consume_boundary_parity $(BUILD_JOBS) -- --ignored --nocapture) >"$$log_file" 2>&1; \
 cargo_status=$$?; \
 cat "$$log_file"; \
 if [ "$$cargo_status" -ne 0 ]; then exit "$$cargo_status"; fi; \
