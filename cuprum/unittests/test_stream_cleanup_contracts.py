@@ -1,0 +1,157 @@
+"""Post-exit cleanup-outcome contracts.
+
+The cases pin when the exit wait publishes its status, when survivors
+or a missing final record mark cleanup incomplete, and when an
+allowance expiry keeps the command's result.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import types
+import typing as typ
+
+import pytest
+
+if typ.TYPE_CHECKING:
+    import socket
+
+    from cuprum._subprocess_execution import _SubprocessExecution
+    from cuprum._supervisor_channel import _AsyncFrameReader
+
+from cuprum._subprocess_stream_deadline import (
+    _drain_bound,
+    _DrainState,
+)
+from cuprum._subprocess_stream_post_exit import (
+    _WriterCompletion,
+)
+from cuprum._supervisor_process import (
+    _SupervisedProcess,
+)
+from cuprum.unittests._stream_contract_support import (
+    _empty_tasks,
+)
+from cuprum.unittests._supervisor_review_support import (
+    _COMMAND_PID,
+    _IncompleteReader,
+    _linux_only,
+    _NoFinalReader,
+    _SettledDelegate,
+    _SplitReader,
+)
+
+
+def test_wait_for_exit_publishes_before_cleanup_settles(
+    socket_pair: tuple[socket.socket, socket.socket],
+) -> None:
+    """The exit record settles the command before the final record arrives."""
+    parent, _child = socket_pair
+    process = _SupervisedProcess(
+        typ.cast("asyncio.subprocess.Process", _SettledDelegate()),
+        parent,
+        typ.cast("_AsyncFrameReader", _SplitReader()),
+        _COMMAND_PID,
+    )
+
+    async def run_case() -> int:
+        """Wait for the exit, then for cleanup to settle."""
+        exit_code = await process.wait_for_exit()
+        await process.settle_cleanup()
+        return exit_code
+
+    assert asyncio.run(run_case()) == 3, "the exit record must publish first"
+    assert process.cleanup_incomplete, "cleanup diagnostics must follow the final"
+    assert process.cleanup_escalated, "the final record's escalation must survive"
+
+
+pytestmark = _linux_only
+
+
+def test_a_final_with_survivors_marks_cleanup_incomplete(
+    socket_pair: tuple[socket.socket, socket.socket],
+) -> None:
+    """Incomplete cleanup is visible to the stream-drain bound."""
+    parent, _child = socket_pair
+    process = _SupervisedProcess(
+        typ.cast("asyncio.subprocess.Process", _SettledDelegate()),
+        parent,
+        typ.cast("_AsyncFrameReader", _IncompleteReader()),
+        _COMMAND_PID,
+    )
+
+    assert asyncio.run(process.wait()) == 3, "the command's status must settle"
+    assert process.cleanup_incomplete, (
+        "a final record with survivors must mark the cleanup incomplete"
+    )
+
+
+def test_a_missing_final_record_bounds_the_drain(
+    socket_pair: tuple[socket.socket, socket.socket],
+) -> None:
+    """An unproven cleanup bounds a pipe a survivor could still hold open."""
+    parent, _child = socket_pair
+    process = _SupervisedProcess(
+        typ.cast("asyncio.subprocess.Process", _SettledDelegate()),
+        parent,
+        typ.cast("_AsyncFrameReader", _NoFinalReader()),
+        _COMMAND_PID,
+    )
+
+    assert asyncio.run(process.wait()) == 3, "the command's status must settle"
+    assert process.cleanup_incomplete, (
+        "a supervisor without a final record leaves cleanup unproven"
+    )
+    state = _DrainState(
+        unproven=True,
+        work_started=0.0,
+        clock=lambda: 5.0,
+        writer=_WriterCompletion(finished_at=0.0),
+    )
+    remaining, bounded = _drain_bound(
+        typ.cast(
+            "_SubprocessExecution",
+            types.SimpleNamespace(
+                timeout=None,
+                started_at=0.0,
+                observation=types.SimpleNamespace(monotonic_clock=lambda: 5.0),
+            ),
+        ),
+        _empty_tasks(),
+        state,
+    )
+
+    assert remaining == pytest.approx(2.0), (
+        f"an unproven cleanup must use the EOF window; got {remaining!r}"
+    )
+    assert bounded, "an unproven cleanup's drain expiry must preserve the result"
+
+
+def test_an_allowance_expiry_marks_cleanup_unproven(
+    monkeypatch: pytest.MonkeyPatch,
+    socket_pair: tuple[socket.socket, socket.socket],
+) -> None:
+    """A settlement that had to force the supervisor cannot claim completeness."""
+    parent, _child = socket_pair
+    process = _SupervisedProcess(
+        typ.cast("asyncio.subprocess.Process", _SettledDelegate()),
+        parent,
+        typ.cast("_AsyncFrameReader", _SplitReader()),
+        _COMMAND_PID,
+    )
+
+    async def run_case() -> None:
+        """Settle a cleanup task that never ends, under a tiny allowance."""
+        process._cleanup_task = asyncio.ensure_future(asyncio.sleep(3600))
+        process._cleanup_allowance = 0.01
+        await process.settle_cleanup()
+
+    monkeypatch.setattr(
+        "cuprum._supervisor_process._FORCED_EXIT_WAIT_S",
+        0.01,
+    )
+    asyncio.run(run_case())
+
+    assert process.cleanup_incomplete, (
+        "forced settlement must mark the cleanup unproven for the drain"
+    )
