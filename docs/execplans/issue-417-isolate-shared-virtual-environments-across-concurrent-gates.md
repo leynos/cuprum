@@ -604,9 +604,10 @@ is wrong.
   ownership, an adopting process joins the newest-first recorded ancestry and
   republishes its marker under a serialized metadata update with bounded waits,
   exited owners are pruned, and a closed descriptor falls back to any live
-  recorded owner. A marker from an exited owner does not re-enter while the
-  descriptor is retained; a descendant that closed the descriptor and outlived
-  its owner is the documented descriptor-lifetime limitation.
+  recorded owner or, when the record does not name the marker owner, to a live
+  marker owner while the lock is held. A dead marker owner is refused; a
+  descendant that closed the descriptor and outlived its owner is the
+  documented descriptor-lifetime limitation.
 - **INV-3 (independence):** Two different worktrees do not block each other.
   Lemma: the lock path is derived from the canonical worktree root and no
   global lock is used.
@@ -1473,3 +1474,18 @@ checkout with another gate. A hosted mutation run cannot share this worktree's
   back to the live marker even when another recorded pid is alive (reused-pid
   case). Acquisition checks the absolute deadline before the first attempt and
   `--try` keeps its single attempt; injected-clock regressions cover both.
+- 2026-12-11T00:00:00Z: Rebased onto `origin/main` `dcb1af0c2` (which added
+  xdist to the non-building pytest batches and benchmark-archive updates). The
+  only conflict was the repository-layout table; main's benchmark rows and this
+  branch's `.cache` and guard rows are both retained, and a follow-up commit
+  removed a diff3 base section left by the first resolution. The Windows
+  end-to-end exit assertions now poll up to ten seconds: the first hosted
+  failure asserted immediately after the job accounting reached zero, and the
+  poll distinguishes a teardown delay from a surviving process.
+- 2026-12-11T21:12:54Z: Aligned ADR-033 and INV-2 with the live-marker
+  fallback: a record that does not name the marker owner admits a live marker
+  while the lock is held, and a forged marker outside the supported entrypoints
+  is outside the documented model. Recorded the rebased full-suite run: 176
+  passed with two unrelated boundary-workspace tests timing out at 30 seconds
+  under host load (41 on six cores) and saturated compiler admission; both
+  nodes pass when rerun together (`5 passed in 29m 20s`).

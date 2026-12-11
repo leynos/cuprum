@@ -50,6 +50,26 @@ def _wait_for_file(
         time.sleep(0.02)
 
 
+def _wait_for_exit(pid: int, *, timeout: float = 10.0) -> bool:
+    """Wait up to *timeout* for a Windows process to exit.
+
+    The job accounting can reach zero before the process object's signalled
+    state is observable, so the assertion must tolerate a short teardown
+    delay without accepting a process that keeps running.
+
+    Returns
+    -------
+    bool
+        Whether the process exited within the bound.
+    """
+    deadline = time.monotonic() + timeout
+    while not _process_has_exited(pid):
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.05)
+    return True
+
+
 def _process_has_exited(pid: int) -> bool:
     """Return whether a Windows process has exited."""
     win_dll = getattr(ctypes, "WinDLL", None)
@@ -103,7 +123,7 @@ def test_windows_job_terminates_a_descendant(tmp_path: pth.Path) -> None:
             grandchild = int(pid_file.read_text(encoding="utf-8").strip())
             assert job.terminate(), "the job must terminate and empty"
             holder.wait(timeout=10)
-            assert _process_has_exited(grandchild), (
+            assert _wait_for_exit(grandchild), (
                 "the grandchild must be terminated with the job"
             )
         finally:
@@ -136,6 +156,6 @@ def test_the_launcher_drains_a_descendant_after_the_foreground_exits(
     )
     assert started.exists(), "the foreground child must have run"
     grandchild = int(pid_file.read_text(encoding="utf-8").strip())
-    assert _process_has_exited(grandchild), (
+    assert _wait_for_exit(grandchild), (
         "the launcher must drain the job before releasing the lock"
     )
