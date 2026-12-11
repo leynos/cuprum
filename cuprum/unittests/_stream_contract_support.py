@@ -1,0 +1,135 @@
+"""Shared stream-case helpers for the supervised review-contract suites.
+
+These helpers build task ownership, cancel a reconciliation twice,
+spawn a real pipe-holding child, and record timeout-handler arguments.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import dataclasses as dc
+import sys
+import types
+import typing as typ
+
+if typ.TYPE_CHECKING:
+    from cuprum._subprocess_wait_types import _RunTaskOwnership
+
+from cuprum._line_callbacks import _LineActivity
+from cuprum._stream_transport import _stream_transport
+
+
+def _empty_tasks() -> _RunTaskOwnership:
+    """Return task ownership with no consumers and no stdin writer."""
+    return typ.cast(
+        "_RunTaskOwnership",
+        types.SimpleNamespace(consumers=(None, None), stdin_task=None),
+    )
+
+
+def _active_activity() -> _LineActivity:
+    """Return a line-activity record with one callback in flight."""
+    activity = _LineActivity()
+    activity.begin()
+    return activity
+
+
+@dc.dataclass(frozen=True, slots=True)
+class _DrainCase:
+    """One arrangement of the work and EOF windows."""
+
+    timeout: float | None
+    clock: float
+    busy: bool
+    expected: float
+    preserve: bool
+
+
+def _owned_tasks(
+    consumers: tuple[asyncio.Task[typ.Any] | None, ...],
+    captures: tuple[object, object] = (None, None),
+) -> _RunTaskOwnership:
+    """Return task ownership for a reconciliation case."""
+    return typ.cast(
+        "_RunTaskOwnership",
+        types.SimpleNamespace(
+            consumers=consumers,
+            stdin_task=None,
+            idle=None,
+            captures=captures,
+            discard_on_cancel=None,
+        ),
+    )
+
+
+async def _cancel_twice(reconciliation: asyncio.Task[typ.Any]) -> None:
+    """Cancel a reconciliation twice, yielding between the requests."""
+    for round_number in range(2):
+        reconciliation.cancel()
+        for _ in range(5):
+            await asyncio.sleep(0)
+        assert not reconciliation.done(), (
+            f"cancellation round {round_number} must not abandon the reconciliation"
+        )
+
+
+async def _spawn_pipe_holder() -> asyncio.subprocess.Process:
+    """Start a real child whose output pipes stay open."""
+    return await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-c",
+        "import time; time.sleep(30)",
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+
+
+def _transport_is_closing(stream: asyncio.StreamReader | None) -> bool:
+    """Return whether the transport carrying *stream* is closing."""
+    transport = _stream_transport(stream)
+    is_closing = getattr(transport, "is_closing", None)
+    return callable(is_closing) and bool(is_closing())
+
+
+async def _cancel_resistant_reader(
+    stream: asyncio.StreamReader,
+    cancelling: asyncio.Event,
+    released: asyncio.Event,
+) -> None:
+    """Read a real stream and absorb the first cancellation until released."""
+    try:
+        await stream.read()
+    except asyncio.CancelledError:
+        cancelling.set()
+        await released.wait()
+        raise
+
+
+class _RecordedTimeoutError(TimeoutError):
+    """Stop a stubbed timeout handler once it has recorded its arguments."""
+
+
+@dc.dataclass(slots=True)
+class _RecordingTimeout:
+    """A timeout handler double that records what it was given."""
+
+    stdout_text: str | bytes | None = None
+    stderr_text: str | bytes | None = None
+    timeout: float | None = None
+    called: bool = False
+
+    def __call__(
+        self,
+        _exc: TimeoutError,
+        *,
+        stdout_text: str | bytes | None,
+        stderr_text: str | bytes | None,
+        timeout: float | None,
+    ) -> typ.NoReturn:
+        """Record the arguments, then stop the caller."""
+        self.stdout_text = stdout_text
+        self.stderr_text = stderr_text
+        self.timeout = timeout
+        self.called = True
+        raise _RecordedTimeoutError

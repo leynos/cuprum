@@ -1,0 +1,243 @@
+"""Descriptor-ownership and teardown contracts.
+
+The cases pin the teardown decisions for an unreapable supervisor, an
+attachment failure, a refused signal, and relocation failures that
+must release every descriptor they acquired.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import errno
+import logging
+import os
+import signal
+import socket
+import typing as typ
+
+import pytest
+
+if typ.TYPE_CHECKING:
+    from cuprum._supervisor_channel import _AsyncFrameReader
+
+from cuprum._supervisor_fds import above_standard
+from cuprum._supervisor_process import (
+    _SupervisedProcess,
+)
+from cuprum._supervisor_protocol import _FrameDecoder
+from cuprum._supervisor_spawn import (
+    _reclaim_supervisor,
+    _start_supervisor,
+    _SupervisedSpawnConfig,
+)
+from cuprum._wait4_spawn import _request_cleanup
+from cuprum.unittests._supervisor_review_support import (
+    _COMMAND_PID,
+    _AsyncioDelegate,
+    _linux_only,
+    _UnreapableDelegate,
+)
+
+
+def test_an_unreapable_supervisor_is_reported(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A supervisor that survives SIGKILL leaves a visible warning."""
+    monkeypatch.setattr("cuprum._supervisor_handshake._RECLAIM_TIMEOUT_S", 0.01)
+
+    with caplog.at_level(logging.WARNING, logger="cuprum._supervisor_handshake"):
+        status = asyncio.run(
+            _reclaim_supervisor(
+                typ.cast(
+                    "asyncio.subprocess.Process",
+                    _UnreapableDelegate(),
+                )
+            )
+        )
+
+    assert status is None, "an unreapable supervisor has no status"
+    assert "cuprum.supervised_reclaim_failed" in caplog.text, (
+        f"the unreapable supervisor must be reported; got {caplog.messages!r}"
+    )
+
+
+@_linux_only
+def test_attachment_failure_sends_a_forced_terminate(
+    socket_pair: tuple[socket.socket, socket.socket],
+) -> None:
+    """The attachment-failure route asks the supervisor to clean up first."""
+    writer, reader = socket_pair
+    reader.settimeout(1.0)
+
+    _request_cleanup(writer.fileno())
+    messages = _FrameDecoder().feed(reader.recv(65536))
+
+    assert messages == [{"type": "terminate", "force": True}], (
+        f"the supervisor must receive a forced terminate; got {messages!r}"
+    )
+
+
+pytestmark = _linux_only
+
+
+def test_terminate_sends_the_graceful_request(
+    socket_pair: tuple[socket.socket, socket.socket],
+) -> None:
+    """``terminate()`` asks the supervisor for the graceful phase."""
+    parent, child = socket_pair
+    process = _SupervisedProcess(
+        typ.cast("asyncio.subprocess.Process", _AsyncioDelegate()),
+        parent,
+        typ.cast("_AsyncFrameReader", None),
+        _COMMAND_PID,
+    )
+
+    process.terminate()
+
+    child.settimeout(1.0)
+    messages = _FrameDecoder().feed(child.recv(65536))
+
+    assert messages == [{"type": "terminate", "force": False}], (
+        f"the supervisor must receive a graceful terminate; got {messages!r}"
+    )
+
+
+def test_a_supervised_signal_other_than_term_or_kill_is_refused(
+    socket_pair: tuple[socket.socket, socket.socket],
+) -> None:
+    """A signal the control protocol cannot carry is refused, not misdelivered."""
+    parent, _child = socket_pair
+    process = _SupervisedProcess(
+        typ.cast("asyncio.subprocess.Process", _AsyncioDelegate()),
+        parent,
+        typ.cast("_AsyncFrameReader", None),
+        _COMMAND_PID,
+    )
+
+    with pytest.raises(ValueError, match="can deliver only"):
+        process.send_signal(signal.SIGINT)
+
+
+@_linux_only
+def test_relocation_failure_releases_acquired_descriptors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A failure before the spawn closes the memfd, socket, and duplicate."""
+    raw = os.open(os.devnull, os.O_RDONLY)
+    calls: list[int] = []
+
+    def above(fd: int) -> int:
+        """Leave the memfd in place, then refuse the socket relocation."""
+        calls.append(fd)
+        if len(calls) > 1:
+            os.close(fd)
+            raise OSError(errno.EMFILE, "too many open files")
+        return fd
+
+    def create_memfd(*_args: object, **_kwargs: object) -> int:
+        """Return the descriptor the test owns."""
+        return raw
+
+    sockets: list[socket.socket] = []
+    real_socketpair = socket.socketpair
+
+    def record_socketpair(
+        *_args: object,
+        **_kwargs: object,
+    ) -> tuple[socket.socket, socket.socket]:
+        """Return a real pair while recording both ends."""
+        parent, child = real_socketpair()
+        sockets.extend((parent, child))
+        return parent, child
+
+    monkeypatch.setattr("cuprum._supervisor_spawn.above_standard", above)
+    monkeypatch.setattr(
+        "cuprum._supervisor_spawn.os.memfd_create",
+        create_memfd,
+        raising=False,
+    )
+    monkeypatch.setattr(
+        "cuprum._supervisor_spawn.socket.socketpair",
+        record_socketpair,
+    )
+    config = _SupervisedSpawnConfig(
+        argv=("true",),
+        stdin=None,
+        stdout=None,
+        stderr=None,
+        pipes=frozenset(),
+        env=None,
+        cwd=None,
+        grace=0.1,
+    )
+
+    with pytest.raises(OSError, match="too many open files"):
+        asyncio.run(_start_supervisor(config))
+
+    with pytest.raises(OSError, match="Bad file descriptor"):
+        os.fstat(raw)
+    with pytest.raises(OSError, match="Bad file descriptor"):
+        os.fstat(calls[1])
+    assert sockets[0].fileno() == -1, (
+        "the parent control socket must be closed on a failed startup"
+    )
+
+
+def test_above_standard_leaves_high_descriptors_alone() -> None:
+    """A descriptor already above the standard streams is not duplicated."""
+    read_fd, write_fd = os.pipe()
+    try:
+        assert above_standard(read_fd) == read_fd, (
+            "a high descriptor must keep its number"
+        )
+    finally:
+        os.close(read_fd)
+        os.close(write_fd)
+
+
+@_linux_only
+def test_relocation_failure_closes_the_descriptor(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A descriptor whose relocation fails is closed by the relocation rule."""
+    read_fd, write_fd = os.pipe()
+    monkeypatch.setattr("cuprum._supervisor_fds._LAST_STANDARD_FD", read_fd)
+
+    def fail(*_args: object) -> int:
+        """Refuse the relocation."""
+        raise OSError(errno.EMFILE, "too many open files")
+
+    monkeypatch.setattr("cuprum._supervisor_fds.fcntl.fcntl", fail)
+
+    try:
+        with pytest.raises(OSError, match="too many open files"):
+            above_standard(read_fd)
+        with pytest.raises(OSError, match="Bad file descriptor"):
+            os.fstat(read_fd)
+    finally:
+        os.close(write_fd)
+
+
+@pytest.mark.parametrize("missing", ["stdout", "stderr"], ids=["stdout", "stderr"])
+def test_close_output_transports_handles_an_absent_stream(
+    missing: str,
+    socket_pair: tuple[socket.socket, socket.socket],
+) -> None:
+    """An absent fallback stream is skipped rather than raising."""
+    parent, _child = socket_pair
+    delegate = _AsyncioDelegate()
+    setattr(delegate, missing, None)
+    process = _SupervisedProcess(
+        typ.cast("asyncio.subprocess.Process", delegate),
+        parent,
+        typ.cast("_AsyncFrameReader", None),
+        _COMMAND_PID,
+    )
+
+    process.close_output_transports()
+
+    present = "stderr" if missing == "stdout" else "stdout"
+    assert getattr(delegate, present)._transport.closed, (
+        f"the present {present} transport must still close"
+    )

@@ -28,6 +28,7 @@ from cuprum import (
     Program,
     ProgramCatalogue,
     RunOutputOptions,
+    TimeoutExpired,
     sh,
 )
 from tests.helpers.timeouts import (
@@ -227,9 +228,18 @@ __all__ = [
     "_TreeRun",
     "_linux_only",
     "assert_running",
+    "captured_text",
     "python_command",
     "start_tree",
     "supervised_context",
     "tree_command",
     "wait_dead",
 ]
+
+
+def captured_text(exc: TimeoutExpired) -> str:
+    """Decode a timeout's stdout text, or the empty text when absent."""
+    stdout = exc.stdout
+    if stdout is None:
+        return ""
+    return stdout.decode("utf-8", "replace") if isinstance(stdout, bytes) else stdout

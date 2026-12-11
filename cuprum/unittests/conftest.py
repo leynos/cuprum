@@ -10,6 +10,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import socket
 import typing as typ
 
 import hypothesis_crosshair_provider  # ruff: ignore[unused-import]  # Registers CrossHair backend provider on import.
@@ -261,3 +262,11 @@ def failing_redaction_substitution(monkeypatch: pytest.MonkeyPatch) -> None:
         raise ValueError(value)
 
     monkeypatch.setattr("cuprum.redaction._pattern_match_spans", fail_match)
+
+
+@pytest.fixture
+def socket_pair() -> cabc.Iterator[tuple[socket.socket, socket.socket]]:
+    """Yield a connected socket pair that closes both ends on teardown."""
+    parent, child = socket.socketpair()
+    with parent, child:
+        yield parent, child
