@@ -1489,3 +1489,11 @@ checkout with another gate. A hosted mutation run cannot share this worktree's
   passed with two unrelated boundary-workspace tests timing out at 30 seconds
   under host load (41 on six cores) and saturated compiler admission; both
   nodes pass when rerun together (`5 passed in 29m 20s`).
+- 2026-12-11T21:43:42Z: Rebased again onto `origin/main` `7c3d607f8` (the
+  benchmark output lock and the parity `--test-threads` removal). The Makefile
+  conflicts were resolved by keeping this branch's `$(UV_GUARD)` and grouped
+  parity script and carrying main's removal of `--test-threads=1`; the
+  repository-layout replay conflict resolved to the corrected table. The parity
+  and Makefile contracts pass (72 focused tests). Range-diff differences are
+  limited to the two Makefile conflict resolutions and the dropped
+  previous-rebase repair commit.
