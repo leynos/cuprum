@@ -1490,6 +1490,8 @@ jobs:
       - name: Run benchmark artefact lock tests
         shell: bash
         run: >-
+          python scripts/environment_lock.py
+          --worktree "${GITHUB_WORKSPACE}" --
           uv run --frozen pytest -v
           cuprum/unittests/test_fetch_main_benchmark_archive_lock.py
           cuprum/unittests/test_fetch_main_benchmark_archive_contention.py

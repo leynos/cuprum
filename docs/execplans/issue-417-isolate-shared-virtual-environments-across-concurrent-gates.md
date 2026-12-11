@@ -209,7 +209,7 @@ excluded from all budgets.
   who does not accept that split should ask for a narrowed contract rather than
   treat the ceiling as met.
 - **Configuration budget:** 150 net lines across declarative workflow YAML and
-  any configuration files. Measured: 33 net lines at the final head.
+  any configuration files. Measured: 35 net lines at the final head.
 - **Documentation budget:** 500 net lines excluding this ExecPlan, across the
   ADR, developers' guide, repository layout, and documentation contents.
   Measured: 467 net lines at the final head.
@@ -1502,3 +1502,13 @@ checkout with another gate. A hosted mutation run cannot share this worktree's
   budget. This branch's ADR is renumbered to ADR-034 in its filename, title,
   contents entry, developers' guide link, and plan references; main's ADR-033
   entry and reference are retained.
+- 2026-12-11T23:10:00Z: Hosted CI on the rebased head `1db262689` failed the
+  three Python matrix jobs in "Run tests". The ownership contract reported
+  `.github/workflows/ci.yml: uv run --frozen pytest -v
+  cuprum/unittests/test_fetch_main_benchmark_archive_*.py`:
+  main's benchmark output-lock change (`af4943f88`, #802) added that
+  Windows-only step after the previous base, and the rebased full-suite run had
+  aborted at the unrelated boundary-workspace timeouts before reaching this
+  module. The step now runs through `scripts/environment_lock.py` like the
+  environment-lock Windows contract step beside it; the focused contract module
+  passes (21 tests) and the configuration total rises to 35 net lines.
