@@ -674,6 +674,14 @@ differs; injected-double tests assert the double was actually called.
   `_supervisor_review_support.py` and `_stream_contract_support.py`, and the
   socket-pair fixture moved to the unit-test conftest. The CodeScene overrides
   scoped to the former files were removed with them.
+- 2026-12-11: Restore the POSIX marker on the review-contract suites; the
+  split had changed it to a Linux-only marker and dropped the macOS coverage
+  the former module had. Classify a settlement cancelled on its own as an
+  expiry by comparing the caller's cancellation count across the wait, so an
+  earlier handled cancellation cannot turn it into a caller cancellation. Split
+  `test_supervisor_cleanup.py` and `test_supervisor_protocol.py` into
+  per-concern modules as well, with the cleanup fakes in
+  `_supervisor_cleanup_support.py`.
 
 ## Outcomes & retrospective
 
@@ -755,5 +763,8 @@ and the production reconciliation case checks real readers, a real capture
 spill, and real transports at return. The seventeenth round's file-size
 requirement is met by splitting both added test suites into per-concern
 modules, each below 400 lines, with the shared doubles and conftest fixture
-carried alongside. An eighteenth assessment request is pending. Hosted CI, the
+carried alongside. The eighteenth round splits the remaining two oversized
+suites, restores the POSIX scope the split had narrowed, and pins the
+independently cancelled settlement as an expiry after an earlier handled
+cancellation. A nineteenth assessment request is pending. Hosted CI, the
 original-issue assessment, the formal review loop, and the merge remain.
