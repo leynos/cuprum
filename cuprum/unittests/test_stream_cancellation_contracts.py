@@ -25,10 +25,12 @@ from cuprum._subprocess_stream_deadline import (
 )
 from cuprum._subprocess_stream_settlement import (
     _dispose_timer,
+    _reclaim_expired_settlement,
     _reconcile_bounded,
 )
+from cuprum.unittests._stream_contract_support import _owned_tasks
 from cuprum.unittests._supervisor_review_support import (
-    _linux_only,
+    _posix_only,
 )
 
 
@@ -86,7 +88,7 @@ def test_a_cancelled_reconciliation_settles_its_work(
     assert consumer.cancelled(), "the run-owned consumer must be cancelled"
 
 
-pytestmark = _linux_only
+pytestmark = _posix_only
 
 
 def test_a_twice_cancelled_reconciliation_waits_for_its_settlement(
@@ -148,6 +150,45 @@ def test_a_twice_cancelled_reconciliation_waits_for_its_settlement(
         "cuprum._subprocess_stream_settlement._drain_context",
         lambda *_args, **_kwargs: None,
     )
+    asyncio.run(run_case())
+
+
+def test_an_independently_cancelled_settlement_is_an_expiry() -> None:
+    """A settlement cancelled on its own expires after a handled cancel."""
+
+    async def run_case() -> None:
+        """Cancel the settlement while the caller carries an earlier cancel."""
+        task = asyncio.current_task()
+        assert task is not None, "the case must run inside a task"
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.sleep(0)
+        settle = asyncio.ensure_future(asyncio.Event().wait())
+        ctx = _CollectionContext(
+            process=typ.cast("asyncio.subprocess.Process", None),
+            execution=typ.cast(
+                "_SubprocessExecution",
+                types.SimpleNamespace(timeout=None),
+            ),
+            tasks=_owned_tasks((None, None)),
+            pid=None,
+        )
+
+        async def cancel_settle() -> None:
+            """Cancel the settlement once the caller is parked on it."""
+            await asyncio.sleep(0)
+            settle.cancel()
+
+        canceller = asyncio.ensure_future(cancel_settle())
+        result = await _reclaim_expired_settlement(
+            ctx,
+            typ.cast("asyncio.Task[_DrainPair]", settle),
+        )
+        assert result is None, (
+            "a settlement cancelled on its own must expire rather than raise"
+        )
+        await asyncio.gather(canceller, settle, return_exceptions=True)
+
     asyncio.run(run_case())
 
 

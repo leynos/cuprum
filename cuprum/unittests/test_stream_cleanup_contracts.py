@@ -35,8 +35,8 @@ from cuprum.unittests._stream_contract_support import (
 from cuprum.unittests._supervisor_review_support import (
     _COMMAND_PID,
     _IncompleteReader,
-    _linux_only,
     _NoFinalReader,
+    _posix_only,
     _SettledDelegate,
     _SplitReader,
 )
@@ -65,7 +65,7 @@ def test_wait_for_exit_publishes_before_cleanup_settles(
     assert process.cleanup_escalated, "the final record's escalation must survive"
 
 
-pytestmark = _linux_only
+pytestmark = _posix_only
 
 
 def test_a_final_with_survivors_marks_cleanup_incomplete(

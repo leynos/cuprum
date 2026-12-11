@@ -40,7 +40,7 @@ from cuprum.unittests._stream_contract_support import (
     _empty_tasks,
 )
 from cuprum.unittests._supervisor_review_support import (
-    _linux_only,
+    _posix_only,
 )
 
 
@@ -78,7 +78,7 @@ def test_supervised_settlement_survives_cancellation() -> None:
     assert completed, "cancellation must not skip the settlement it interrupted"
 
 
-pytestmark = _linux_only
+pytestmark = _posix_only
 
 
 @dc.dataclass(frozen=True, slots=True)

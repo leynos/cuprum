@@ -117,6 +117,8 @@ async def _reclaim_expired_settlement(
     asyncio.CancelledError
         When the caller's cancellation arrived before the window expired.
     """
+    task = asyncio.current_task()
+    requested = task.cancelling() if task is not None else 0
     _cancel_consumers(ctx.tasks)
     try:
         return await asyncio.wait_for(settle, _INCOMPLETE_CLEANUP_DRAIN_S)
@@ -126,9 +128,10 @@ async def _reclaim_expired_settlement(
             await asyncio.shield(settle)
         return None
     except asyncio.CancelledError:
-        task = asyncio.current_task()
-        if task is None or task.cancelling() == 0:
-            # The settlement was cancelled, not the caller.
+        if task is None or task.cancelling() == requested:
+            # The settlement was cancelled, not the caller. An earlier handled
+            # cancellation leaves the count non-zero, so only an increase
+            # across this window is a new caller request.
             return None
         _cancel_settlement(settle, ctx.tasks)
         await _await_settlement_after_cancellation(settle)
