@@ -35,6 +35,7 @@ from cuprum.unittests._supervisor_review_support import (
     _COMMAND_PID,
     _AsyncioDelegate,
     _linux_only,
+    _posix_only,
     _UnreapableDelegate,
 )
 
@@ -78,7 +79,7 @@ def test_attachment_failure_sends_a_forced_terminate(
     )
 
 
-pytestmark = _linux_only
+pytestmark = _posix_only
 
 
 def test_terminate_sends_the_graceful_request(

@@ -36,7 +36,7 @@ from cuprum._supervisor_spawn import (
 from cuprum.unittests._supervisor_review_support import (
     _COMMAND_PID,
     _FinalReader,
-    _linux_only,
+    _posix_only,
     _SettledDelegate,
     _SilentReader,
     _spawn_config,
@@ -57,7 +57,7 @@ def test_an_oversized_spawn_request_is_refused(
         _spawn_request_payload(_spawn_config())
 
 
-pytestmark = _linux_only
+pytestmark = _posix_only
 
 
 def test_the_supervisor_refuses_an_oversized_spawn_request(

@@ -34,8 +34,8 @@ from cuprum.unittests._supervisor_review_support import (
     _AsyncioDelegate,
     _Clock,
     _FakeTree,
-    _linux_only,
     _MissingStatusProcess,
+    _posix_only,
 )
 
 
@@ -61,7 +61,7 @@ def test_reap_stops_after_its_batch_bound() -> None:
     )
 
 
-pytestmark = _linux_only
+pytestmark = _posix_only
 
 
 def test_reaping_a_child_retires_its_signal_history() -> None:

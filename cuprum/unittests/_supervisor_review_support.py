@@ -27,6 +27,10 @@ _linux_only = pytest.mark.skipif(
     not sys.platform.startswith("linux"),
     reason="the supervised descriptor transport is Linux-only",
 )
+_posix_only = pytest.mark.skipif(
+    not hasattr(signal, "SIGKILL"),
+    reason="the supervisor control mechanics need POSIX signals",
+)
 
 
 class _Clock:

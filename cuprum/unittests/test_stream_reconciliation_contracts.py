@@ -46,7 +46,7 @@ from cuprum.unittests._stream_contract_support import (
     _transport_is_closing,
 )
 from cuprum.unittests._supervisor_review_support import (
-    _linux_only,
+    _posix_only,
 )
 
 
@@ -113,7 +113,7 @@ def test_the_production_reconcile_settles_captures_and_transports(
     asyncio.run(run_case())
 
 
-pytestmark = _linux_only
+pytestmark = _posix_only
 
 
 def test_the_production_reconcile_settles_readers_on_twice_cancellation() -> None:
