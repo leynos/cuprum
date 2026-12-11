@@ -763,8 +763,8 @@ six commits. The rebased final code head is `d331fdce3` (pre-rebase
 before this evidence commit is `7caefe754`; the evidence commit is
 documentation-only. The rebase found that main had already taken ADR-032
 (`owned-live-byte-streams`), so this branch's ADR and every reference to it
-were renumbered to ADR-033; the range diff shows only that renaming in the
-affected docs commits.
+were renumbered to ADR-033 (and later to ADR-034 when main took ADR-033); the
+range diff shows only that renaming in the affected docs commits.
 
 | Gate                  | Command                        | Result                                                                            | Log                                                                 |
 | --------------------- | ------------------------------ | --------------------------------------------------------------------------------- | ------------------------------------------------------------------- |
@@ -1309,9 +1309,9 @@ checkout with another gate. A hosted mutation run cannot share this worktree's
   recorded the host-wide sccache admission block that stopped the rerun at the
   maturin wheel build.
 - 2026-12-07T15:45:00Z: Rebased onto `origin/main` at `c53d17031`, renumbered
-  this branch's ADR to ADR-033 because main took ADR-032, and recorded the
-  rebased gate results, the known load-sensitive flake, and the host admission
-  block.
+  this branch's ADR to ADR-033 because main took ADR-032 (and later to
+  ADR-034), and recorded the rebased gate results, the known load-sensitive
+  flake, and the host admission block.
 - 2026-12-07T17:00:00Z: Aligned the success condition with the overlap command
   actually run, cited the Make contention module in INV-1 reverse roles and the
   focused test command, and split the Progress item so the remaining merge is
@@ -1402,7 +1402,7 @@ checkout with another gate. A hosted mutation run cannot share this worktree's
   now carries the descriptor as well as the path and pid; a retained descriptor
   that still names the lock file and holds its lock proves ownership, and a
   closed descriptor (Python's `close_fds` default) falls back to the live
-  recorded holder. INV-2, ADR-033, and the developers' guide state the
+  recorded holder. INV-2, ADR-034, and the developers' guide state the
   descriptor-lifetime limitation explicitly. The reverse Make handshake now
   blocks the `ty check --python .venv` invocation. The mutation record says the
   `ACT` export belongs to the detect step and that local `act` mutation runs
@@ -1432,7 +1432,7 @@ checkout with another gate. A hosted mutation run cannot share this worktree's
   for the new owner, so a descriptor-closing descendant still finds a live
   recorded holder. An unrelated reused descriptor is left private, and a
   guarded-run regression captures the republished environment.
-- 2026-12-10T10:20:00Z: Clarified the local mutation boundary in ADR-033 and
+- 2026-12-10T10:20:00Z: Clarified the local mutation boundary in ADR-034 and
   the developers' guide: the temporary project applies only to the
   change-detection step, and a local mutation run must use an exclusive
   checkout. The maturin probe note records that its later commits are
@@ -1482,7 +1482,7 @@ checkout with another gate. A hosted mutation run cannot share this worktree's
   end-to-end exit assertions now poll up to ten seconds: the first hosted
   failure asserted immediately after the job accounting reached zero, and the
   poll distinguishes a teardown delay from a surviving process.
-- 2026-12-11T21:12:54Z: Aligned ADR-033 and INV-2 with the live-marker
+- 2026-12-11T21:12:54Z: Aligned ADR-034 and INV-2 with the live-marker
   fallback: a record that does not name the marker owner admits a live marker
   while the lock is held, and a forged marker outside the supported entrypoints
   is outside the documented model. Recorded the rebased full-suite run: 176
@@ -1497,3 +1497,8 @@ checkout with another gate. A hosted mutation run cannot share this worktree's
   and Makefile contracts pass (72 focused tests). Range-diff differences are
   limited to the two Makefile conflict resolutions and the dropped
   previous-rebase repair commit.
+- 2026-12-11T22:30:00Z: Rebasing onto `origin/main` `70e9535ad` surfaced an
+  ADR-number collision: main's new ADR-033 owns the owned-handle lifetime
+  budget. This branch's ADR is renumbered to ADR-034 in its filename, title,
+  contents entry, developers' guide link, and plan references; main's ADR-033
+  entry and reference are retained.
