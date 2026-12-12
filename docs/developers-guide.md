@@ -2923,6 +2923,9 @@ Table 1: process-group ownership modules and their responsibilities
 | `_process_lifecycle.py`  | The two-phase escalation and the fail-fast stage selection          |
 | `_subprocess_context.py` | The policy-to-spawn-argument conversion (`_ownership_spawn_kwargs`) |
 
+For the Linux policy that reclaims a descendant which leaves the group, see
+[Supervised descendant internals](#supervised-descendant-internals).
+
 ### The liveness probe
 
 `_probe_group(pgid)` answers a null signal to the group, reporting one of
@@ -3180,6 +3183,83 @@ routes by withholding procfs from the probe. The macOS leg described under
 [GitHub Actions runners](#the-macos-process-lifecycle-leg) executes the `ps`
 route on `macos-latest`: its three `[ps]` cases are required to pass there, and
 a skip fails the leg.
+
+## Supervised descendant internals
+
+`ProcessGroupPolicy.SUPERVISE_DESCENDANTS` is the Linux-only policy that
+reclaims a descendant which leaves the command's session or group. It applies
+to collected `run()`, `run_sync()`, and their byte counterparts; `lines()`,
+pipelines, owned handles, and detached launch reject it before any spawn. The
+decision and its alternatives are recorded in
+[ADR-034](adrs/adr-0034-opt-in-supervised-descendants.md), and the public
+behaviour is described in the design document's
+[Supervised descendants](cuprum-design.md#supervised-descendants) section.
+
+A per-run supervisor is spawned as the command's parent and calls
+`prctl(PR_SET_CHILD_SUBREAPER)` before starting the command. A descendant that
+calls `setsid()` or `setpgid()` is still reparented to the supervisor when its
+parent exits, so cleanup can discover, signal, and reap it. Cleanup signals
+only unreaped direct children of the supervisor; process groups are never
+signalled, which removes the pid-reuse window a group signal would inherit. A
+child first discovered after the shared graceful window receives its own
+`SIGTERM` before `SIGKILL`.
+
+Table 1: supervised-descendant modules and their responsibilities
+
+| Module                         | Owns                                                                                |
+| ------------------------------ | ----------------------------------------------------------------------------------- |
+| `_supervise.py`                | The supervisor entry point and its stdlib-only import graph                         |
+| `_supervisor_runtime.py`       | Subreaper setup, child-list discovery, and the supervision loop                     |
+| `_supervisor_spawn.py`         | Host-side supervisor spawn through the memfd request and the startup handshake      |
+| `_supervisor_process.py`       | The host wrapper reporting the command's pid, status, usage, and cleanup settlement |
+| `_supervisor_protocol.py`      | Frame encoding/decoding and record decoding                                         |
+| `_supervisor_records.py`       | Record validation and rendering                                                     |
+| `_supervisor_channel.py`       | The async frame reader over the control socket                                      |
+| `_supervisor_cleanup.py`       | Direct-child scanning, signal delivery, and the cleanup ledger                      |
+| `_supervisor_cleanup_round.py` | One cleanup round's decisions and escalation                                        |
+| `_supervisor_teardown.py`      | Host-side teardown and the bounded allowance                                        |
+| `_supervisor_failures.py`      | Startup-failure records and their staging                                           |
+| `_supervisor_diagnostics.py`   | The final-record diagnostic fields and messages                                     |
+
+Cleanup outcomes are reported through `_group_teardown.py`, which owns the log
+record and the `group_teardown` observe event together. The supervised outcomes
+are `supervised_cleanup_incomplete`, `supervised_record_missing`,
+`supervised_allowance_expired`, and `supervised_reclaim_failed`; the metrics
+adapter counts them in `cuprum_group_teardowns_total{outcome=…}`, and the
+incomplete outcome carries the measured cleanup duration.
+`report_supervised_final` builds the outcome from the final record, and
+`_SupervisedProcess.attach_observation` supplies the execution the event
+correlates with.
+
+The routing that selects this supervisor lives in `_subprocess_spawn.py` and
+`_subprocess_spawn_config.py`; the deadline and abandonment routes reach it
+through `_subprocess_deadline.py` and `_subprocess_startup_abandon.py`, and
+`_teardown_policy.py` and `_wait4_spawn.py` carry the ownership facts the
+teardown reads. The policy refusal itself is `reject_unsupported_supervision` in
+`_subprocess_context.py`; calling it on every unsupported entry point is what
+keeps an explicit request from silently degrading to group-only cleanup.
+
+### Test seams
+
+`_CleanupHooks` injects `wait4`, `scan`, `kill`, `clock`, `sleep`, and
+`force_requested`, so a cleanup round runs against a controlled child table.
+`_scan_children` takes a `proc_root`, which lets the namespace and discovery
+tests build a synthetic `/proc`. `_SupervisedSpawnConfig.clock` injects the
+spawn deadline clock, and `_SupervisedSpawnConfig.deadline` carries what the
+run budget leaves for the handshake.
+
+The deterministic contracts live in `test_supervisor_cleanup_contracts.py`,
+`test_supervisor_cleanup_rounds.py`, `test_supervisor_cleanup_scan.py`,
+`test_supervisor_cleanup_results.py`, `test_supervisor_spawn_contracts.py`,
+`test_supervisor_descriptor_contracts.py`,
+`test_supervisor_protocol_frames.py`, and
+`test_supervisor_protocol_records.py`. The real-process cases live in the
+`test_supervised_descendants_*` modules and use the shared helpers in
+`_supervised_descendants_support.py`: the worker arms `SIGTERM` and calls
+`setsid()` before writing its pid, so readiness is not raced. The stream
+settlement and reconciliation contracts live in the `test_stream_*_contracts`
+modules, with their shared doubles in `_stream_contract_support.py` and
+`_supervisor_review_support.py`.
 
 ## Detached command launch internals
 

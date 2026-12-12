@@ -1009,6 +1009,10 @@ the users' guide teaches them from the start:
 - An opt-in shutdown guard, `cuprum.install_exit_status_guard()`, that
   preserves the exit status through a closed output pipe; see
   [Preserve the exit status through a closed pipe](users-guide.md#preserve-the-exit-status-through-a-closed-pipe).
+- An opt-in Linux supervised-descendant policy,
+  `ProcessGroupPolicy.SUPERVISE_DESCENDANTS`, that reclaims a descendant which
+  leaves the command's session or group; see
+  [Reclaim a descendant that leaves the group](users-guide.md#reclaim-a-descendant-that-leaves-the-group).
 - Live byte streams from a running child with `SafeCmd.start_bytes()`; see
   [Consume output from a running child as bytes](users-guide.md#consume-output-from-a-running-child-as-bytes).
 - Detached launch with `launch_detached()`, for a worker that must outlive the
@@ -1588,10 +1592,15 @@ behaviour change to migrate around.
 
 The guarantee is bounded, and the bound is worth stating plainly rather than
 burying: a descendant that calls `setsid()` or `setpgid()` leaves the group
-deliberately, and nothing here can reach it. Containment of that kind needs a
-supervisor, a cgroup, or a container, which belongs to the caller rather than
-to a command runner. Ancestors and siblings are outside the group for the same
-reason.
+deliberately, and `OWN_GROUP` cannot reach it. The Linux option for that case is
+`ProcessGroupPolicy.SUPERVISE_DESCENDANTS`: a dedicated per-run supervisor
+becomes the child subreaper, adopts the descendant, and stops and reaps it on
+timeout, cancellation, and ordinary exit. It is opt-in, applies to collected
+`run()`, `run_sync()`, and their byte counterparts, and is rejected for
+`lines()`, pipelines, owned handles, and detached launch. It is not a sandbox:
+a descendant reparented outside the supervisor's subtree is out of reach. See
+[Reclaim a descendant that leaves the group](users-guide.md#reclaim-a-descendant-that-leaves-the-group).
+Ancestors and siblings are outside either policy for the same reason.
 
 `OWN_GROUP` is rejected with `ValueError` at spawn on Windows, which has no
 POSIX process groups. The nearest equivalent, a Job Object, cannot be assigned

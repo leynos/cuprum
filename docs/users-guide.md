@@ -5093,7 +5093,7 @@ to a Cuprum logger at `WARNING`:
   descendants still present, signals the kernel refused, or reaps that did not
   complete. The message carries the survivor pids, the refused and failed
   reaps, whether the forced window expired, and how long cleanup ran. Recorded
-  by the `cuprum._supervisor_process` logger for a run using
+  by the `cuprum._group_teardown` logger for a run using
   `SUPERVISE_DESCENDANTS`.
 - `cuprum.supervised_record_missing` — a supervisor ended without sending its
   final record, so descendant cleanup and the command's reported usage are
@@ -5127,12 +5127,18 @@ observe event when the run has an observation to report against, so an adapter
 can count a failed teardown rather than leave it in a log. The event carries a
 bounded outcome category, not the record's prose — the metrics adapter turns
 that into `cuprum_group_teardowns_total{outcome=…}`, plus a
-`cuprum_group_settle_seconds` observation on the settlement timeout alone,
-which is the only outcome that measured a wait. The `cuprum.supervised_*`
-records come from the supervisor's process wrapper rather than the group
-teardown path, so they are log-only and reach no such event or metric. A run
-that reaches teardown with no execution to report against — a spawn failure, or
-a run already abandoned — keeps the log record alone; see
+`cuprum_group_settle_seconds` observation on the outcomes that measured a wait.
+The supervised cleanup records — `cuprum.supervised_cleanup_incomplete`,
+`cuprum.supervised_record_missing`,
+`cuprum.supervised_cleanup_allowance_expired`, and the startup
+`cuprum.supervised_reclaim_failed` — publish through the same event and
+counter, with the bounded values `supervised_cleanup_incomplete`,
+`supervised_record_missing`, `supervised_allowance_expired`, and
+`supervised_reclaim_failed`. A supervised cleanup that outlived its run is
+therefore countable without parsing log text; the measured cleanup duration
+rides on the incomplete outcome. A run that reaches teardown with no execution
+to report against — a spawn failure, or a run already abandoned — keeps the log
+record alone; see
 [Observability of group teardown](developers-guide.md#observability-of-group-teardown)
 in the developers' guide for why.
 
@@ -5602,10 +5608,10 @@ The hook collects:
   down early because a non-final stage was the first to fail
 - `cuprum_group_teardowns_total`: Counter incremented for each
   `group_teardown` event, labelled by `outcome`, including direct-child signal
-  refusals and owning group teardowns
+  refusals, owning group teardowns, and the supervised cleanup outcomes
 - `cuprum_group_settle_seconds`: Histogram of how long the capped
-  post-`SIGKILL` group wait had run when it expired, observed only on the
-  `settlement_timeout` outcome
+  post-`SIGKILL` group wait had run when it expired, observed on the
+  `settlement_timeout` and `supervised_cleanup_incomplete` outcomes
 - `cuprum_resource_usage_measurements_total`: Counter incremented once per
   terminal `exit` event that recorded a `resource_usage_mode`, including
   `unavailable`

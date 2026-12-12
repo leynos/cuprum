@@ -205,6 +205,16 @@ silence.
 A command the supervisor cannot create keeps its kernel error: a missing
 executable is still `FileNotFoundError`.
 
+### Reporting
+
+Each cleanup outcome is published through the existing `group_teardown`
+execution event with a bounded value: `supervised_cleanup_incomplete`,
+`supervised_record_missing`, `supervised_allowance_expired`, or
+`supervised_reclaim_failed`. The metrics adapter counts them in
+`cuprum_group_teardowns_total{outcome=…}`, and the measured cleanup duration
+rides on the incomplete outcome's settle histogram. The bounded vocabulary
+keeps pids, survivor lists, and free-form error text out of metric labels.
+
 ## Goals and non-goals
 
 ### Goals
