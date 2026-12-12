@@ -33,7 +33,7 @@ dev = [
     "astroid==4.0.4",
     "pytest",
     "pytest-benchmark",
-    "pytest-bdd",
+    "pytest-bdd>=9.0.1",
     # This group is the single authoritative declaration of the ruff, ty and
     # maturin versions. `make sync-tool-pins` derives the Makefile defaults,
     # the ci.yml env pins and the wheel workflow/action literals from it, and
