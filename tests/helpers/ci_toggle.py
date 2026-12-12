@@ -17,7 +17,24 @@ _TOGGLE_TERM = re.compile(r"vars\.UBICLOUD_RUNNERS\s*==\s*'off'\s*\|\|\s*")
 
 
 def without_toggle(text: str) -> str:
-    """Return the runner declaration with the estate toggle read through."""
+    """Return the runner declaration with the estate toggle read through.
+
+    A declaration holding a line break is returned untouched, so the reader's
+    own refusal of it still sees the break: rewriting first could delete a
+    break that sits inside the toggle term and let the declaration through.
+
+    Parameters
+    ----------
+    text
+        The job's `runs-on` text.
+
+    Returns
+    -------
+    str
+        The text without the toggle, or the lone toggle's owned label.
+    """
+    if "\n" in text:
+        return text
     alone = _TOGGLE_ALONE.match(text)
     if alone is not None:
         return alone.group("owned")

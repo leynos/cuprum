@@ -7,12 +7,9 @@ with or without it.
 
 from __future__ import annotations
 
-import typing as typ
+import pytest
 
 from tests.helpers import ci_placement as reader
-
-if typ.TYPE_CHECKING:
-    import pytest
 
 OWNED = "ubicloud-standard-2"
 HOSTED = "ubuntu-latest"
@@ -55,3 +52,31 @@ def _read(monkeypatch: pytest.MonkeyPatch, declared: str) -> reader.Placement:
     """Return the reading of one synthetic declaration."""
     _declare(monkeypatch, {"runs-on": declared, "steps": []})
     return reader.placement("w.yml", "j")
+
+
+@pytest.mark.parametrize(
+    "declared",
+    [
+        pytest.param(
+            f"${{{{ (vars.UBICLOUD_RUNNERS == 'off'\n|| {reader.FORK_FIELD}) "
+            f"&& '{HOSTED}' || '{OWNED}' }}}}",
+            id="break-after-the-toggle-comparison",
+        ),
+        pytest.param(
+            f"${{{{ (vars.UBICLOUD_RUNNERS == 'off' ||\n{reader.FORK_FIELD}) "
+            f"&& '{HOSTED}' || '{OWNED}' }}}}",
+            id="break-after-the-toggle-operator",
+        ),
+        pytest.param(
+            f"${{{{ vars.UBICLOUD_RUNNERS == 'off'\n&& '{HOSTED}' || '{OWNED}' }}}}",
+            id="break-inside-the-lone-toggle",
+        ),
+    ],
+)
+def test_a_line_break_around_the_toggle_is_still_refused(
+    monkeypatch: pytest.MonkeyPatch, declared: str
+) -> None:
+    """Refuse a break that the toggle rewrite could otherwise have removed."""
+    _declare(monkeypatch, {"runs-on": declared, "steps": []})
+    with pytest.raises(AssertionError, match="line break"):
+        reader.placement("w.yml", "j")
