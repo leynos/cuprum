@@ -128,7 +128,7 @@ rather than in `project.optional-dependencies`. Add them with `uv add --dev`
 ```toml
 [dependency-groups]
 dev = [
-  "pytest<9.1",
+  "pytest",
   "ruff",
   "ty",
 ]

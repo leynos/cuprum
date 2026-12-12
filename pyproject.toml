@@ -31,11 +31,7 @@ dev = [
     # supported 4.0.4 pin is retained rather than forcing Astroid 4.3.1.
     "pylint==4.0.9",
     "astroid==4.0.4",
-    # Constrained below pytest 9.1 until pytest-bdd supports its node-based
-    # fixture-registration API; 9.1 deprecates the nodeid/baseid path that
-    # pytest-bdd 8.1.0 uses, raising PytestRemovedIn10Warning.
-    # Track: https://github.com/pytest-dev/pytest-bdd/issues/823
-    "pytest<9.1",
+    "pytest",
     "pytest-benchmark",
     "pytest-bdd",
     # This group is the single authoritative declaration of the ruff, ty and
