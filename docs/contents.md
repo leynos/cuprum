@@ -27,6 +27,13 @@ open each document.
 - [BufferSize audition evidence](buffer-size-representation-audition-evidence.md)
   - the trial adapters, compiled Python matrix, exact-message test, clamp
   probe, and reproduction commands for the audition.
+- [Bounded-integer audition: frame-length clamping](bounded-integer-audition.md)
+  - comparison of Deranged, Bounded Integer, and Nutype against Wireframe's
+  frame-length clamp and Cuprum's rejecting `BufferSize` boundary, with the
+  decision to retain the handwritten policies.
+- [Bounded-integer audition evidence](bounded-integer-audition-evidence.md)
+  - the adapter crate, boundary and arithmetic tests, Wireframe integration
+  harness, dependency setup, measured results, and reproduction commands.
 - [Documentation style guide](documentation-style-guide.md) - documentation
   spelling, structure, Markdown, roadmap, RFC, and ADR rules.
 - [Scripting standards](scripting-standards.md) - conventions for project helper
@@ -165,8 +172,10 @@ and the content boundary.
   compiler admission unchanged.
 - [ADR-030: The pytest session layout is deferred, not consolidated][adr-030] -
   proposed decision to keep the serial one-process-per-entry suite, ship an
-  opt-in layout runner and session-evidence plugin, and adopt consolidation or
-  selective `pytest-xdist` only on matched CI evidence.
+  opt-in layout runner and session-evidence plugin, and adopt consolidation
+  only on matched CI evidence. Its 2026-12-10 addendum records that the three
+  batches (unit, workflow-contract and behaviour) now run under `pytest-xdist`
+  by default (`PYTEST_PURE_WORKERS=4`, `--dist loadfile`).
 - [ADR-032: Expose bounded live byte streams through an owned handle][adr-032] -
   accepted decision to add `SafeCmd.start_bytes()` and a separately typed
   `RunningBytesCommand`, with independent per-stream readers fed from the
@@ -176,6 +185,10 @@ and the content boundary.
   keep nextest's default ordering, grouping, and concurrency, closing #606 as
   superseded because ADR-027 removed the `compile_tests` binaries it proposed
   to re-order.
+- [ADR-033: Bound an owned handle's lifetime independently of wait][adr-033] -
+  accepted decision to compose a caller-owned, spawn-inclusive watchdog from
+  `RunningCommand.wait(timeout=...)`, preserving the wait-relative timeout
+  contract and adding no runtime API.
 
 ## Requests for comments
 
@@ -267,6 +280,7 @@ and the content boundary.
 [adr-030]: adrs/adr-0030-pytest-session-layout-is-deferred.md
 [adr-031]: adrs/adr-0031-retain-default-nextest-scheduling.md
 [adr-032]: adrs/adr-0032-owned-live-byte-streams.md
+[adr-033]: adrs/adr-0033-owned-handle-lifetime-budget.md
 [execplan-777]: execplans/issue-777-audition-validated-integer-crates-at-the-buffersize-boundary.md
 [local-validation]: local-validation-of-github-actions-with-act-and-pytest.md
 [migration-020]: v0-2-0-migration-guide.md

@@ -1160,14 +1160,34 @@ workflow) and reports each defect, and
 `tests/test_ci_test_coverage_overlap.py::test_the_coverage_thread_budget_is_the_billed_vcpu_count`
 enforces the rule for both workflows.
 
-The coverage gate's pytest stays serial. `PYTEST_WORKERS` defaults to `0` and
-the coverage action runs with `pytest-workers: ''`, because the batches compile
-and reuse the same Cargo target directory and xdist workers would contend on
-one build lock rather than overlap. `-n auto` is rejected there: it reads the
-host's core count, not the two cores the job is billed for. The hosted
-`typecheck-test` matrix is different: it runs `make develop` once, so the build
-is finished before any worker starts, and then
-`make test-python PYTEST_WORKERS=auto`.
+The coverage gate's pytest stays serial, with no parallel batches.
+`PYTEST_WORKERS` defaults to `0` and the coverage action runs with
+`pytest-workers: ''`, because the batches compile and reuse the same Cargo
+target directory and xdist workers would contend on one build lock rather than
+overlap. `PYTEST_PURE_WORKERS` does not reach the coverage action. Three
+batches that build nothing are the exception, and only on the
+`make test-python` path: the `cuprum/unittests` batch (waiting on timeouts and
+child processes), the `tests/test_ci_*` workflow contracts and the
+`tests/behaviour` modules run there with `PYTEST_PURE_WORKERS` (default `4`) and
+`--dist $(PYTEST_PURE_DIST)` (default `loadfile`, which keeps each module's
+fixtures on one worker). Measured on the same two cores: the unit batch took
+561 s serial, 268 s under `-n 2 loadfile` (`load` 281 s, `worksteal` 261 s with
+one timing-sensitive failure) and 148 s under `-n 4 loadfile` (the one
+timing-sensitive `rusage` assertion it exposed now spins the child past a
+scheduler tick); the workflow contracts took 123 s serial, 66 s at two workers
+and 72 s at four; the first behaviour batch 58 s and 32 s at two. Four workers
+win on the unit batch because it waits on timeouts and children rather than the
+CPU, and the contracts gain nothing past two, so four is a compromise that
+never loses by more than about ten percent. The `scripts/tests` batches gained
+nothing and stay serial. `-n auto` is rejected for the coverage configuration:
+it reads the host's core count, not the two cores that job is billed for. The
+hosted matrix is the exception: `.github/workflows/ci.yml` sets
+`PYTEST_WORKERS=auto` for the supported non-pure batches and grouped modules,
+after `make develop` has built once. The pure batches keep their own worker
+count there. `tests/test_ci_pure_batch_routing_contract.py` drives the
+`test-python` recipe with a stubbed `uv` and asserts the recorded worker count
+and `--dist` option for each batch, including the `PYTEST_PURE_WORKERS=0`
+opt-out.
 
 Codegen selection stays per job. Every gate uses the LLVM backend unless an
 invocation opts in to Cranelift. The coverage gate cannot use Cranelift,
@@ -4293,14 +4313,16 @@ telemetry architecture and its design rationale are recorded in the
 
 ### Build and test worker controls
 
-`make test` runs pytest serially by default. Set `PYTEST_WORKERS` to a positive
-worker count to enable xdist explicitly. The grouped branch, which runs the
-modules in `PYTEST_GROUPED_TARGETS`, always passes `--dist loadgroup`: those
-modules share session-scoped distribution builds and carry an `xdist_group`
-marker, so a positive worker count keeps every consumer of one shared build on
-a single worker instead of repeating the build once per worker. Set
-`CARGO_BUILD_JOBS=N` to bound Cargo's build parallelism; `make` passes it
-through unchanged, and Cargo uses every core when it is unset. Set
+`make test` runs pytest serially by default, apart from the `cuprum/unittests`,
+`tests/test_ci_*` and `tests/behaviour` batches, which `PYTEST_PURE_WORKERS`
+runs under xdist (`0` makes them serial). Set `PYTEST_WORKERS` to a positive
+worker count to enable xdist for every other batch explicitly. The grouped
+branch, which runs the modules in `PYTEST_GROUPED_TARGETS`, always passes
+`--dist loadgroup`: those modules share session-scoped distribution builds and
+carry an `xdist_group` marker, so a positive worker count keeps every consumer
+of one shared build on a single worker instead of repeating the build once per
+worker. Set `CARGO_BUILD_JOBS=N` to bound Cargo's build parallelism; `make`
+passes it through unchanged, and Cargo uses every core when it is unset. Set
 `TEST_JOBS=N` for the test-thread count, which nextest takes as
 `--test-threads` and the `cargo test` fallback takes after `--`.
 `BUILD_JOBS=-jN` is appended verbatim to the Rust test commands and no longer
@@ -4712,33 +4734,83 @@ layouts and oversized central directories before constructing `ZipFile`, and
 streams DEFLATE through bounded zlib output chunks. Declared sizes and CRCs are
 validated; understated, truncated, encrypted, and corrupt members are rejected;
 and nothing is published until every member has been staged in a directory
-inside the output root, which is removed on failure. Module ownership for these
-paths is recorded in the [repository layout](repository-layout.md).
+inside the output root, which is removed on failure. Extraction ownership moved
+from `benchmarks/fetch_main_benchmark_baseline.py` to
+`benchmarks/_artefact_archive.py`; the fetcher keeps the
+`extract_artefact_archive` import and remains the download-side caller. The
+module bullets below record that ownership; the
+[repository layout](repository-layout.md) lists the same modules alongside the
+rest of the tree.
 
-Publication is transactional. Each staged payload is copied beside its
-destination, an existing destination is hard-linked (or copied where hard links
-are unsupported) into a backup, and every destination is replaced atomically. A
-backup whose content identity does not match the version observed during
-preparation is rejected, so rollback cannot restore a version that slipped in
-while the backup was taken. A failure restores every destination this run still
-owns and removes the prepared temporaries, backups, and directories the run
-actually created. Ownership is checked with an inode, size, modification-time,
-and permission-mode signature, so rollback refuses to overwrite a foreign
-writer, a mode change, or a symlink. Prepared payloads, copied backups, the
-recovery manifests, replacements, and rollback changes are flushed and their
-directories synced. This is the strongest durability the platform file API
-offers: directory syncing is skipped on Windows, and macOS `fsync` does not
-flush the drive cache, so it is not an absolute power-loss guarantee. A
-restored destination keeps its backup until the restore's directory sync
-succeeds, so an incomplete restore still has a separate recovery copy. When
-rollback cannot finish, the staging directory is retained with
+Cooperating extractions of one output directory are serialized by an exclusive
+operating-system lock held from destination resolution through staging, every
+publication move, staging cleanup, and every rollback write. On POSIX the lock
+is an advisory `flock(LOCK_EX)` on the output directory itself, so it creates
+no entry. On Windows it is a blocking exclusive `LockFileEx` byte-range lock on
+the persistent file `.cuprum-benchmark-artefact.lock` in the output root;
+Windows releases the lock when the owning process exits, and the file is never
+deleted so waiters always open the same object. A symbolic link or other
+reparse point at that Windows path is rejected rather than followed. The lock
+is advisory: it coordinates extractors that use
+`benchmarks/_artefact_archive.py`, not arbitrary readers or other writers.
+Every platform reserves the lock filename so an archive member cannot claim it,
+including through lexical normalization, resolved symlink aliases, and Windows
+case, trailing-character, alternate-stream, and short-name aliases.
+
+Publication inside that lock is transactional. Each staged payload is copied
+beside its destination, an existing destination is hard-linked (or copied where
+hard links are unsupported) into a backup, and every destination is replaced
+atomically. A backup whose content identity does not match the version observed
+during preparation is rejected, so rollback cannot restore a version that
+slipped in while the backup was taken. A failure restores every destination
+this run still owns and removes the prepared temporaries, backups, and
+directories the run actually created. Ownership is checked with an inode, size,
+modification-time, and permission-mode signature, so rollback refuses to
+overwrite a foreign writer, a mode change, or a symlink. Prepared payloads,
+copied backups, the recovery manifests, replacements, and rollback changes are
+flushed and their directories synced. This is the strongest durability the
+platform file API offers: directory syncing is skipped on Windows, and macOS
+`fsync` does not flush the drive cache, so it is not an absolute power-loss
+guarantee. A restored destination keeps its backup until the restore's
+directory sync succeeds, so an incomplete restore still has a separate recovery
+copy. When rollback cannot finish, the staging directory is retained with
 `backup/manifest.json` mapping each backup to its destination and
 `backup/unresolved.json` listing outputs left pending, uninspectable, or still
 awaiting removal; a partial restore rewrites the backup manifest to the backups
-that remain, and the error says when no manifest could be written. Output
-locking, concurrent path containment, and additional ZIP header invariants
-remain follow-up work in issues #786, #787, and #788.
+that remain, and the error says when no manifest could be written. Concurrent
+path containment and additional ZIP header invariants remain follow-up work in
+issues #787 and #788.
 
+- `benchmarks/_archive_cleanup.py` — payload, backup, and created-directory
+  cleanup, plus the directory syncs publication and recovery rely on.
+- `benchmarks/_artefact_archive.py` — the single extraction orchestration
+  point: expanded-size policy, the staging lifecycle, locking, and publication.
+  `extract_artefact_archive` runs the central-directory preflight, holds the
+  output lock, stages every member, and publishes only after all members
+  validate.
+- `benchmarks/_archive_limits.py` — `ArchiveLimits` per-member, whole-archive,
+  and member-count ceilings, plus the `ExpansionBudget` counters charged by the
+  streaming reader.
+- `benchmarks/_archive_manifests.py` — durable backup and unresolved-removal
+  manifests for publication recovery.
+- `benchmarks/_archive_members.py` — per-member local-header validation and the
+  bounded compressed-data view. Extended header invariants are tracked in
+  [#788](https://github.com/leynos/cuprum/issues/788).
+- `benchmarks/_archive_paths.py` — member-path containment and lock-path
+  reservation for extraction.
+- `benchmarks/_archive_preflight.py` — central-directory walking and member
+  counting before `ZipFile` allocates records; ZIP64 layouts are rejected.
+- `benchmarks/_archive_preparation.py` — destination-local payload and backup
+  preparation, exclusive temporary creation, and bounded copies.
+- `benchmarks/_archive_publication.py` — atomic destination replacement,
+  ownership-checked rollback, and retained recovery state.
+- `benchmarks/_archive_state.py` — publication progress, rollback state, and
+  file identity signatures.
+- `benchmarks/_archive_stream.py` — bounded STORED/DEFLATE decompression into a
+  sink, declared-size and CRC validation, and zlib-error translation. Each
+  decompression call requests at most one 64 KiB output chunk.
+- `benchmarks/_artefact_lock.py` — the cross-platform output-directory lock
+  that serializes cooperating extractors.
 - `benchmarks/_github_http.py` — authenticated GitHub request construction,
   bounded response reads, retries, and cross-origin redirect policy for
   benchmark baseline discovery and downloads. `_load_bounded_response_bytes`
@@ -8044,22 +8116,24 @@ The short version is:
   Pylint with `--from 'pylint==$(PYLINT_VERSION)'` and Astroid with
   `--with 'astroid==$(ASTROID_VERSION)'`, currently 4.0.9 and 4.0.4, and
   verifies PyPy 8.0.0, Python 3.12, and both package versions before analysing
-  source. Pylint takes every available core, so the pass finishes sooner on the
-  billed runner.
+  source. Every available core is used (`--jobs=0`). The pinned
+  df12-python-lints commit emits each message once per run, so the output
+  matches a single worker.
 - `$(DF12_PYLINT)` keeps its own `PYLINTHOME` under CPython 3.14, so the two
   Pylint passes never share cache state.
 - `$(DF12_PYLINT)` enables every message shipped by
-  `df12-python-lints` v0.3.0 under CPython 3.14 while retaining Cuprum's
-  `py-version = "3.12"` semantic baseline.
+  the pinned `df12-python-lints` commit (`DF12_PYTHON_LINTS_REF`) under CPython
+  3.14 while retaining Cuprum's `py-version = "3.12"` semantic baseline.
 - `$(AMBRLEAKS)` scans `cuprum/unittests`, `scripts/tests`, and `tests`; exact
   deterministic fixture values that resemble secrets belong in `ambrleaks.toml`.
 - `$(SKYLOS)` runs the installed `df12-skylos` command from
   [df12-python-lints](https://github.com/leynos/df12-python-lints) in its own
   `uv tool` environment with Python 3.14, pinned by `DF12_GATES_SHA` (a pin
-  separate from the Pylint plugin's tag). The package's `skylos` extra carries
-  the one Skylos pin. Skylos parses source with that interpreter's AST, so the
-  interpreter prevents phantom dead-code findings from newer syntax, and the
-  detector's dependencies stay out of Cuprum's application dependency closure.
+  separate from the Pylint plugin's commit pin). The package's `skylos` extra
+  carries the one Skylos pin. Skylos parses source with that interpreter's AST,
+  so the interpreter prevents phantom dead-code findings from newer syntax, and
+  the detector's dependencies stay out of Cuprum's application dependency
+  closure.
 - `$(DUPLICATION)` runs the installed `df12-duplication` command from the same
   pin over the roots in `[tool.nose]` and fails while any family is
   unsuppressed. See "Code-duplication gate" below.
@@ -8504,9 +8578,9 @@ Table: Lint-related Makefile variables and their defaults.
 | `PYLINT_CACHE`          | `.cache/pylint/pypy312`                                                     | Worktree-local cache for the classic PyPy Pylint pass.                                                                      |
 | `DF12_PYLINT_CACHE`     | `.cache/pylint/cpython314`                                                  | Worktree-local cache for the DF12 CPython Pylint pass, kept separate.                                                       |
 | `PYLINT`                | Derived command                                                             | Full PyPy-backed Pylint command used by `make lint`.                                                                        |
-| `DF12_PYTHON_LINTS_REF` | `v0.3.0`                                                                    | Controlled release tag selected for DF12 lint tooling.                                                                      |
+| `DF12_PYTHON_LINTS_REF` | `390ab091…` (full SHA)                                                      | Commit pinned for DF12 lint tooling; no tag carries the fix.                                                                |
 | `DF12_PYTHON`           | `3.14`                                                                      | CPython runtime used for df12 Pylint and `ambrleaks`.                                                                       |
-| `DF12_PYLINT_MESSAGES`  | All v0.3.0 message IDs, including `R9112`                                   | Explicit allowlist for the df12 Pylint pass.                                                                                |
+| `DF12_PYLINT_MESSAGES`  | All pinned-commit message IDs, incl. `R9112`                                | Explicit allowlist for the df12 Pylint pass.                                                                                |
 | `DF12_PYLINT`           | Derived command                                                             | CPython 3.14 Pylint command loading `df12_python_lints`.                                                                    |
 | `AMBRLEAKS`             | Derived command                                                             | Lock-backed snapshot-scanner command used by `make lint`.                                                                   |
 | `DF12_GATES_SHA`        | `56ad71721c3f1f2164ec84b69150582488f1a927`                                  | Pinned df12-python-lints commit providing the Skylos and duplication gates.                                                 |
@@ -8535,8 +8609,10 @@ identities are part of the lint contract, `verify-classic-pylint` and
 change lint behaviour without any repository change, so treat the whole trio
 like any other toolchain update. Update the `df12-python-lints` development
 dependency and `DF12_PYTHON_LINTS_REF` together so the Pylint plugin and
-standalone scanner select the same controlled release tag. When adopting a new
-release, update both references to that tag.
+standalone scanner select the same full commit SHA. The pin is a commit because
+no release tag carries the fix that stops `--jobs` from repeating each message
+once per worker. When a tag carries it, both references may return to that tag;
+until then, update both references to the new commit together.
 
 ### Episodic lint policy
 
@@ -8551,8 +8627,8 @@ a separate house style. The imported policy consists of:
   enables only the selected messages that complement Ruff.
 - A PyPy-backed vanilla Pylint invocation in an isolated tool environment,
   pinned to specific PyPy, Pylint, and Astroid releases.
-- Every `df12-python-lints` v0.3.0 message, including `R9112`, executed under
-  CPython 3.14.
+- Every message shipped by the pinned `df12-python-lints` commit, including
+  `R9112`, executed under CPython 3.14.
 - `ambrleaks` coverage for unit, script, and behavioural Syrupy snapshots.
 
 This means new code should prefer:
@@ -8612,9 +8688,9 @@ The canonical lint configuration lives in `pyproject.toml`:
   [Docstring consistency gate](#docstring-consistency-gate) below.
 - `[tool.pylint.main]`, `[tool.pylint.design]`, and
   `[tool.pylint."messages control"]` configure the second-tier Pylint pass.
-- `[dependency-groups].dev` selects the controlled `df12-python-lints` v0.3.0
-  release tag, matching the standalone scanner. The enabled message list
-  includes `R9112` (`prefer-type-statement`).
+- `[dependency-groups].dev` selects the pinned `df12-python-lints` commit
+  (`DF12_PYTHON_LINTS_REF`), matching the standalone scanner. The enabled
+  message list includes `R9112` (`prefer-type-statement`).
 - `ambrleaks.toml` contains narrow value allowlists for deterministic public
   fixture data that matches a scanner pattern.
 
@@ -11092,10 +11168,83 @@ command: `_build_handle_result` calls `resource_usage_for(run.process, None)`
 with no before-spawn snapshot, which selects the child's own figure and leaves
 the aggregate fallback unreachable rather than measuring it late.
 
-See [Cuprum design](cuprum-design.md) §13.10 for the accepted rationale, and
+**The published lifetime-budget recipe depends on four handle guarantees.** The
+recipe is a caller-owned watchdog that calls `wait(timeout=remaining)` against
+a deadline sampled before `start()`; it is stated in
+[ADR-033](adrs/adr-0033-owned-handle-lifetime-budget.md) and tested in
+`cuprum/unittests/test_running_command_lifetime_budget.py`. Because it adds no
+runtime API, changing any of the four below can break a documented contract
+without changing a public signature:
+
+1. **One settlement serves every waiter.** The watchdog must share the same
+   settlement as a foreground or later `wait()`, so the two observe one
+   `CommandResult` rather than two outcomes.
+2. **A deadline belongs to the caller that named it.** The watchdog's expiry
+   must stop the child and raise only to the watchdog task; a concurrent
+   unbounded `wait()` must receive the recorded result. Moving the deadline
+   into the shared settlement would impose it on every waiter.
+3. **A cancelled waiter must not cancel the settlement.** The recipe joins
+   the watchdog after the ownership context exits, so the settlement has to
+   survive both the watchdog's own cancellation and any cancellation that
+   reaches the joining caller. This is the shield in `_Settlement`, not a
+   property of the watchdog.
+4. **Expiry leaves a readable result and an idempotent teardown.** The
+   recorded `CommandResult` must remain readable after `TimeoutExpired`, and
+   `__aexit__` after expiry must report that result rather than signalling
+   again or raising. The expiry's captured output depends on capture being
+   forced on for every handle.
+
+The recipe's tests are split by responsibility; the
+[repository layout](repository-layout.md#owned-handle-lifetime-budget-recipe-modules)
+maps each support module and case file. The process-level guard requires
+identity-safe pidfds: it refuses to start without them, and it fails while
+recording a live child whose handle cannot be opened, so the started child is
+settled through its ownership context rather than left to a body that may never
+reach a context exit. The real-child cases skip where pidfds are absent. A
+parent whose descendant can be reclaimed only through the guard is recorded with
+`reclaim_ack=...`, so an expiry waits for that acknowledgement and refuses to
+signal a parent whose reclaim is still unconfirmed. A run that leaves a reader,
+writer, or watchdog task pending, or an unretrieved task failure, fails
+owned-cleanup assertion.
+
+`tests/helpers/pipe_holding_child_support.py` owns the fixture sources that
+make the reclaim barriers real: `PIPE_HOLDING_PARENT_SOURCE` spawns
+`PIPE_HOLDING_GRANDCHILD_SOURCE`, which inherits the run's pipes and ignores
+`SIGTERM`. The parent reclaims through `SIGUSR1` or by polling
+`<pid_file>.reclaim`, waits `CUPRUM_RECLAIM_DELAY` seconds when set, kills and
+reaps the grandchild, and only then writes `<pid_file>.reclaimed`; that
+acknowledgement is what `reclaim_ack=...` waits for before the guard may signal
+the parent. `pipe_holding_child_argv` in `tests/helpers/timeouts.py` assembles
+this argv for the cases that need a descendant holding the pipes.
+
+The launch boundary samples two things before anything can observe it.
+`_run_bounded` reads the spawn-inclusive deadline before `start()`, so
+admission, spawn, the start event, and task attachment all spend the budget.
+`_start_launch_with_baseline` reads `Task.cancelling()` after `start()` returns
+and before the start observer runs, so a cancellation the observer requests is
+recognized as the caller's rather than mistaken for history. If the observer
+raises, `_settle_observer_failure` settles the started handle through
+`__aexit__` and joins that teardown through cancellation with the same
+baseline; a cancellation delivered during teardown outranks the observer's
+failure.
+
+The composition's properties are tested at two levels. `_raise_for_outcome` is
+enumerated with Hypothesis over cancellation, expiry, block, teardown, and
+watchdog outcomes; `_select_teardown_error` and
+`_select_independent_cancellation` have their own property module. A stateful
+machine draws the orderings of arming, completion, failure, self-cancellation,
+watchdog expiry, and caller cancellation, and checks the ranked outcome, a
+single composition cancellation, a settled child, and no pending tasks. The
+case files are listed in the
+[repository layout](repository-layout.md#owned-handle-lifetime-budget-recipe-modules).
+
+See [Cuprum design](cuprum-design.md) §13.10, including §13.10.8 for the
+composition, and
 [ADR-007](adrs/adr-0007-subprocess-execution-module-boundaries.md) — including
 its addenda of 2026-10-11 and 2026-10-13 — for the module boundaries and the
 private-import compatibility rules the handle's split preserves.
+
+See [Cuprum design](cuprum-design.md) §8.1.3 for the accepted rationale.
 
 ## Subprocess timeout observability
 

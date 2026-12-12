@@ -2,10 +2,11 @@
 
 ## Status
 
-Accepted on 2026-05-15 and amended on 2026-07-31. Cuprum adopts Ruff as the
-first lint tier, PyPy-backed Pylint for selected built-in checks, and a
-`df12-python-lints` pass under CPython 3.14. The companion `ambrleaks` scanner
-covers Syrupy snapshots.
+Accepted on 2026-05-15 and amended on 2026-07-31 and 2026-12-07 (the Amendment
+of 2026-12-07 supersedes the release-tag requirement of the 2026-09-04
+addendum). Cuprum adopts Ruff as the first lint tier, PyPy-backed Pylint for
+selected built-in checks, and a `df12-python-lints` pass under CPython 3.14.
+The companion `ambrleaks` scanner covers Syrupy snapshots.
 
 ## Date
 
@@ -351,3 +352,16 @@ provisioning, and exception policy.
 
 [ADR-022: Adopt a nose code-duplication gate]:
   adr-0022-adopt-nose-duplication-gate.md
+
+## Amendment (2026-12-07): Pylint runs multi-process on a commit pin
+
+Both Pylint passes now run with `--jobs=0`, using every available core. The
+df12-python-lints plugin used to repeat each message once per worker under
+`--jobs > 1`; that is fixed by
+[df12-python-lints#65](https://github.com/leynos/df12-python-lints/pull/65). No
+release tag carries the fix yet, so `DF12_PYTHON_LINTS_REF` and the
+`pyproject.toml` dev dependency both pin commit
+`390ab091270cc3f70ac013deee8ed16f5180d802`. The requirement of the 2026-09-04
+addendum, that both references select the controlled `v0.3.0` release tag, is
+kept above as history and is superseded until a release tag carries the fix.
+The tag test is replaced by a test that both references are full commit SHAs.

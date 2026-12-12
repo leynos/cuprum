@@ -1509,6 +1509,17 @@ jobs:
         shell: bash
         run: make test-extension
 
+      # These cases exercise real Windows byte-range locks, reparse-point
+      # rejection, and TEMP/TMP independence, which no Linux lane can validate.
+      - name: Run benchmark artefact lock tests
+        shell: bash
+        run: >-
+          uv run --frozen pytest -v
+          cuprum/unittests/test_fetch_main_benchmark_archive_lock.py
+          cuprum/unittests/test_fetch_main_benchmark_archive_contention.py
+          cuprum/unittests/test_fetch_main_benchmark_archive_reservation.py
+          cuprum/unittests/test_fetch_main_benchmark_archive_publication.py
+
   coverage:
     # Pull requests only. coverage-main.yml publishes main's report and the
     # ratchet baseline, so this lane only compares its coverage locally

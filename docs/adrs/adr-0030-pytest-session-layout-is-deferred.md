@@ -152,6 +152,48 @@ ordinary default-branch run after either arm is enabled, whichever comes first.
 At review, either the criteria above are met and this record is superseded by
 an adoption ADR, or the apparatus is removed and this record is marked Rejected.
 
+## Addendum, 2026-12-10: selective xdist for three batches
+
+Pull request #784 enables `pytest-xdist` by default for three `PYTEST_TARGETS`
+batches: `cuprum/unittests`, `tests/test_ci_*` and `tests/behaviour/*`. Two
+variables control them: `PYTEST_PURE_WORKERS` (default `4`; `0` runs them
+serially) and `PYTEST_PURE_DIST` (default `loadfile`, which keeps each module's
+tests and fixtures on one worker). Every other batch keeps its serial process.
+
+`tests/test_ci_*` and `tests/behaviour/*` build nothing. `cuprum/unittests` is
+not entirely build-free. Three of its modules invoke a compiler when the Rust
+toolchain is present (see `tests/helpers/suite_classification.py`):
+`test_maturin_build.py` and `test_rust_pump_debug_abort.py` call `maturin`
+builds directly from their tests, and `test_cargo_build_warnings_contract.py`
+runs Cargo builds in separate target directories. Under `loadfile` each of
+these modules runs whole on a single worker, but that worker may also run other
+modules, and builds on different workers can overlap. The decision driver that
+compiler-invoking modules run in a fresh process is therefore relaxed for these
+three modules. If their builds prove to contend, move them to their own serial
+entry in `PYTEST_TARGETS`.
+
+This change follows the estate-wide rule of 4 December 2026 that CI pytest runs
+under xdist unless a named reason keeps a batch serial. It does not rest on the
+adoption criteria above, and this record does not claim they are met:
+
+- **Saving.** One CI pair against the serial base on Python 3.14 shows the
+  `Run tests` step falling from 531 s to 397 s (134 s, 25 per cent). That is
+  well above the 20 s and 1.5 per cent thresholds, but it is one pair, not five
+  per interpreter.
+- **Local measurements** (two cores, `taskset`): the unit batch fell from
+  561 s to 148 s at four workers, the workflow contracts from 123 s to 72 s,
+  and the first behaviour batch from 58 s to 32 s at two workers.
+  `scripts/tests` was slower under xdist (91 s to 104 s), so it stays serial.
+- **Paid runner-seconds** fall, because the job's runner size is unchanged and
+  the step is shorter. There is no new cache or artefact charge.
+- **Still pending:** five matched warm pairs per interpreter, and a recorded
+  comparison of collected node IDs, skips and xfails between the serial and
+  parallel layouts. The unit batch passed with the same counts in two parallel
+  runs (5427 passed, 301 skipped).
+
+The consolidation question this record defers is unchanged. Rollback is
+`PYTEST_PURE_WORKERS=0`.
+
 ## References
 
 - Issue #607, "Experiment: reduce pytest session churn and qualify selective

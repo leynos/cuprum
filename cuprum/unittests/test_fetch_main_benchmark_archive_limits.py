@@ -264,7 +264,10 @@ def test_staging_cleanup_failure_is_reported(
         msg = "busy"
         raise OSError(msg)
 
-    monkeypatch.setattr("benchmarks._artefact_archive.shutil.rmtree", fail_rmtree)
+    monkeypatch.setattr(
+        "benchmarks._artefact_archive._remove_staging_directory",
+        fail_rmtree,
+    )
 
     with pytest.raises(OSError, match="busy"):
         extract_artefact_archive(
@@ -275,4 +278,36 @@ def test_staging_cleanup_failure_is_reported(
 
     assert (output_dir / "baseline.json").exists(), (
         "publication should have completed before cleanup failed"
+    )
+
+
+def test_staging_cleanup_failure_preserves_the_extraction_error(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: pth.Path,
+) -> None:
+    """A cleanup failure after rejected extraction reports both failures."""
+    output_dir = tmp_path / "output"
+
+    def fail_rmtree(*_args: object, **_kwargs: object) -> None:
+        """Fail the staging cleanup."""
+        msg = "busy"
+        raise OSError(msg)
+
+    monkeypatch.setattr(
+        "benchmarks._artefact_archive._remove_staging_directory",
+        fail_rmtree,
+    )
+
+    with pytest.raises(OSError, match="busy") as excinfo:
+        extract_artefact_archive(
+            archive_bytes=_zip_bytes({"../escape.json": b"{}"}),
+            output_dir=output_dir,
+            limits=_limits(),
+        )
+
+    assert isinstance(excinfo.value.__cause__, ValueError), (
+        "the cleanup failure must preserve the extraction error as its cause"
+    )
+    assert "archive member path" in str(excinfo.value.__cause__), (
+        "the preserved cause should identify the rejected member path"
     )

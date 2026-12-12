@@ -52,6 +52,7 @@ __all__ = [
     "_SigtermImmuneProcess",
     "_StubProcess",
     "_StubRunConfig",
+    "_blocked",
     "_handle",
     "_observe",
     "_probe_of",
@@ -125,6 +126,11 @@ class _StubProcess:
         if self.returncode is None:
             self.returncode = code
         self.exited.set()
+
+
+async def _blocked() -> None:
+    """Block until the composition reaps this interaction."""
+    await asyncio.Event().wait()
 
 
 def _observe() -> tuple[list[ExecEvent], cabc.Callable[[ExecEvent], None]]:

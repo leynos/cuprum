@@ -118,6 +118,11 @@ def test_records_direct_child_resource_usage(
         (
             f"allocation = bytearray({allocation_bytes}); "
             "allocation[::4096] = b'x' * len(allocation[::4096]); "
+            # CPU time is charged in scheduler ticks, so a child that finishes
+            # inside one tick reports 0.0 on a loaded host; spin until the
+            # child's own clock has passed several ticks.
+            "import time; "
+            "[None for _ in iter(lambda: time.process_time() < 0.05, False)]; "
             "print('resource-probe')"
         ),
     )

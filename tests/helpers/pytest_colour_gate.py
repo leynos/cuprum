@@ -298,3 +298,47 @@ def assert_policy(observed: dict[str, str | None], *, subject: str) -> None:
             f"{observed.get(SENTINEL_NAME)!r}. Report: {observed!r}"
         ),
     )
+
+
+def drive_batches(
+    tmp_path: Path, targets: list[str], *, overrides: tuple[str, ...] = ()
+) -> list[list[str]]:
+    """Drive `test-python` over repository-relative selectors; return each argv.
+
+    The recipe routes a batch by matching its first selector path, so the
+    selectors must be real files relative to the repository root rather than
+    the temporary files `drive_gate` declares. The grouped list is emptied so
+    only the individual loop runs, and the bootstrap session that
+    `test-selection` records first is dropped.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        The test's temporary directory; the stub and its transcript live here.
+    targets : list[str]
+        Selector paths relative to the repository root, run in order.
+    overrides : tuple[str, ...]
+        Further `make` assignments, such as `PYTEST_PURE_WORKERS=0`.
+
+    Returns
+    -------
+    list[list[str]]
+        The pytest arguments of each individual session, in call order.
+    """
+    bin_directory = tmp_path / "bin"
+    bin_directory.mkdir()
+    write_stub(bin_directory)
+    log = tmp_path / "uv-calls.jsonl"
+    log.write_text("", encoding="utf-8")
+    home = tmp_path / "home"
+    home.mkdir()
+    tool_path = f"{bin_directory}{os.pathsep}{os.environ.get('PATH', '')}"
+    selections = [
+        f"LOCAL_TOOL_PATH={tool_path}",
+        f"PYTEST_TARGETS={' '.join(targets)}",
+        "PYTEST_GROUPED_TARGETS=",
+        "PYTEST_WORKERS=0",
+        *overrides,
+    ]
+    _run_gate(selections, _gate_environment(log, home))
+    return [record["argv"] for record in read_calls(log)[1:]]

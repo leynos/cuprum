@@ -14,6 +14,7 @@ import zlib
 import pytest
 
 from benchmarks._artefact_archive import ArchiveLimits, extract_artefact_archive
+from benchmarks._artefact_lock import LOCK_FILENAME
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
@@ -51,7 +52,7 @@ def assert_rejected_before_zip(
         msg = "the preflight rejection must precede ZipFile construction"
         raise AssertionError(msg)
 
-    monkeypatch.setattr(zipfile, "ZipFile", fail_zip)
+    monkeypatch.setattr("benchmarks._artefact_archive._open_zip", fail_zip)
     with pytest.raises(case.error, match=case.match):
         extract_artefact_archive(
             archive_bytes=case.archive_bytes,
@@ -132,8 +133,19 @@ def archive_limits(
 
 
 def published_names(directory: pth.Path) -> list[str]:
-    """Return the sorted entry names in *directory*."""
-    return sorted(path.name for path in directory.iterdir())
+    """Return the sorted payload entry names in *directory*.
+
+    The persistent Windows lock file is not payload: it survives every
+    extraction by design, so payload assertions compare the remaining entries.
+
+    Returns
+    -------
+    list[str]
+        Sorted entry names excluding the persistent lock file.
+    """
+    return sorted(
+        path.name for path in directory.iterdir() if path.name != LOCK_FILENAME
+    )
 
 
 def assert_extraction_rejected(

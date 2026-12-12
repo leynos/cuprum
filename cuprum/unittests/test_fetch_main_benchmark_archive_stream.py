@@ -6,6 +6,7 @@ trailing compressed data, and the translation of zlib failures.
 
 from __future__ import annotations
 
+import io
 import typing as typ
 import zipfile
 import zlib
@@ -13,7 +14,7 @@ import zlib
 import pytest
 
 from benchmarks._archive_limits import ExpansionBudget
-from benchmarks._archive_stream import _MemberWrite
+from benchmarks._archive_stream import _MemberWrite, stream_member_to_disk
 from benchmarks._artefact_archive import ArchiveLimits, extract_artefact_archive
 from cuprum.unittests._artefact_archive_support import (
     archive_limits as _limits,
@@ -228,3 +229,41 @@ def test_member_write_rejects_a_stalled_sink() -> None:
 
     with pytest.raises(zipfile.BadZipFile, match="accepted no data"):
         write.write(b"a")
+
+
+def test_stream_member_to_disk_charges_observed_bytes() -> None:
+    """A streamed member is rejected once the archive budget is spent."""
+    payload = b"a" * 70_000
+    sink = io.BytesIO()
+    budget = ExpansionBudget(
+        limits=_limits(max_member_bytes=1_000_000, max_total_bytes=70_000),
+        total_bytes=10,
+    )
+
+    with pytest.raises(ValueError, match="expanded size exceeds 70000 bytes"):
+        stream_member_to_disk(memoryview(payload), _member_for(payload), sink, budget)
+
+    assert len(sink.getvalue()) == 64 * 1024, (
+        "only chunks accepted before the overrun may reach the sink"
+    )
+    assert budget.total_bytes == 64 * 1024 + 10, (
+        "accepted bytes must be charged to the archive budget"
+    )
+
+
+def test_stream_member_to_disk_rejects_a_member_above_its_own_ceiling() -> None:
+    """The streamed charge rejects a member declared over its own ceiling."""
+    payload = b"abcd"
+    budget = ExpansionBudget(limits=_limits(max_member_bytes=2, max_total_bytes=100))
+
+    with pytest.raises(ValueError, match="exceeds 2 expanded bytes"):
+        stream_member_to_disk(
+            memoryview(payload),
+            _member_for(payload),
+            io.BytesIO(),
+            budget,
+        )
+
+    assert budget.total_bytes == 0, (
+        "a rejected member charge must not advance the archive budget"
+    )

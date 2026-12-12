@@ -72,7 +72,11 @@ def test_boundary_target_selects_all_ignored_parity_cases() -> None:
     )
     command = cargo_lines[0]
     assert "--test consume_boundary_parity" in command
-    assert "-- --ignored --test-threads=1" in command
+    assert "-- --ignored --nocapture" in command
+    assert "--test-threads" not in command, (
+        "the parity cases are independent child processes and must not be"
+        " forced onto one thread"
+    )
     assert "--workspace" not in command
     assert "--all-targets" not in command, (
         "the target must select only the boundary integration-test binary"

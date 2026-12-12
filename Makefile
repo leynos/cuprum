@@ -177,6 +177,15 @@ PYTEST_RUSTFLAGS ?= -C codegen-units=1
 # CI runs `make develop` once first and then passes `PYTEST_WORKERS=auto`, and
 # a contributor can do the same after building the extension.
 PYTEST_WORKERS ?= 0
+# Three batches run under xdist: the in-package unit tests, the
+# `tests/test_ci_*` workflow contracts and the pytest-bdd behaviour modules.
+# They spend most of their time waiting on timeouts and child processes rather
+# than on the CPU, so four workers beat two even on two vCPUs. Three unit
+# modules do build when the toolchain is present; ADR-0030's 2026-12-10
+# addendum names them. `loadfile` keeps each module's
+# fixtures on one worker. Set `PYTEST_PURE_WORKERS=0` to run them serially.
+PYTEST_PURE_WORKERS ?= 4
+PYTEST_PURE_DIST ?= loadfile
 # The parser half of the workflow integration harness. Deliberately separate
 # from ACT_SCENARIO_TARGETS: this half is pure string handling over recorded
 # `act` output, so it runs in the default suite on every machine. Only the
@@ -381,16 +390,17 @@ TYPOS_CONFIG_BUILDER_VERSION ?= v0.1.3
 TYPOS_CONFIG_BUILDER = $(UV_RUN_ENV) uv tool run --python 3.14 --from \
   "git+https://github.com/leynos/typos-config-builder.git@$(TYPOS_CONFIG_BUILDER_VERSION)" \
   typos-config-builder
-# Use the controlled v0.3.0 release tag. Keep in step with the
+# Pin the commit that fixes duplicated messages under `--jobs` (no release tag
+# carries it yet). Keep in step with the
 # df12-python-lints dev dependency in pyproject.toml.
-DF12_PYTHON_LINTS_REF ?= v0.3.0
+DF12_PYTHON_LINTS_REF ?= 390ab091270cc3f70ac013deee8ed16f5180d802
 DF12_PYTHON_LINTS = git+https://github.com/leynos/df12-python-lints.git@$(DF12_PYTHON_LINTS_REF)
 DF12_PYTHON ?= 3.14
 DF12_PYLINT_MESSAGES = R9101,C9102,R9103,R9104,C9105,C9106,C9107,R9108,R9109,R9110,R9111,C9112,R9112
 DF12_PYLINT = $(DF12_PYLINT_ENV) $(UV_RUN_ENV) uv tool run \
   --python $(DF12_PYTHON) --from 'pylint==$(PYLINT_VERSION)' \
   --with 'astroid==$(ASTROID_VERSION)' --with '$(DF12_PYTHON_LINTS)' \
-  python -m pylint --jobs=1 \
+  python -m pylint --jobs=0 \
   --disable=all --load-plugins=df12_python_lints \
   --enable=syntax-error,$(DF12_PYLINT_MESSAGES)
 # Snapshot leak scanning is a CPython 3.14 tool pass. Keep it out of the
@@ -678,7 +688,9 @@ test: test-selection test-python test-rust ## Run the Python and Rust suites seq
 test-python: test-selection build uv $(VENV_TOOLS) makeutil ## Run the Python suite
 	@$(PYTEST_COLOUR_COMMAND); for pattern in $(foreach target,$(PYTEST_INDIVIDUAL_TARGETS),$(call shell_quote,$(target))); do \
 	  set -- $$pattern; [ -e "$$1" ] || continue; \
-	  RUSTFLAGS="$(PYTEST_RUSTFLAGS)" $(PYTEST) -v -n $(PYTEST_WORKERS) $(PYTEST_GROUPED_DESELECT) $(PYTEST_EXTRA_DESELECT) "$$@" || exit $$?; \
+	  workers=$(PYTEST_WORKERS); dist=; \
+	  case "$$1" in cuprum/unittests/*|tests/test_ci_*|tests/behaviour/*) workers=$(PYTEST_PURE_WORKERS); dist="--dist $(PYTEST_PURE_DIST)";; esac; \
+	  RUSTFLAGS="$(PYTEST_RUSTFLAGS)" $(PYTEST) -v -n $$workers $$dist $(PYTEST_GROUPED_DESELECT) $(PYTEST_EXTRA_DESELECT) "$$@" || exit $$?; \
 	done
 	@$(PYTEST_COLOUR_COMMAND); set -- $(filter $(PYTEST_GROUPED_TARGETS),$(PYTEST_SELECTED_TARGETS)); \
 	if [ "$$#" -gt 0 ]; then \
@@ -885,6 +897,11 @@ test-extension: build uv $(VENV_TOOLS) ## Run the extension-gated tests, requiri
 # under modern stable is not new coverage — `modern-stable-test` already builds
 # every target on that toolchain — but *running* the ignored parity cases there
 # was previously done on the default toolchain.
+#
+# The cases run on the default test-thread count. Each one launches its own
+# child interpreter and shares no environment, working directory, port or
+# temporary path with the others, so nothing needs them one at a time. A
+# stored proptest failure is only written when a case fails.
 PARITY_CARGO =
 test-boundary-parity: ## Check consume parity through the compiled Python extension
 	python_path="$$($(UV_RUN_ENV) uv run --no-sync python -c 'import sys; print(sys.executable)')" || exit $$?; \
@@ -893,7 +910,7 @@ test-boundary-parity: ## Check consume parity through the compiled Python extens
 	trap 'rm -f "$$log_file"' EXIT; \
 	(cd "$(RUST_DIR)" && \
 	  CUPRUM_BOUNDARY_PYTHON="$$python_path" \
-	  $(PARITY_CARGO) $(CARGO) test -p cuprum-rust --test consume_boundary_parity $(BUILD_JOBS) -- --ignored --test-threads=1 --nocapture) >"$$log_file" 2>&1; \
+	  $(PARITY_CARGO) $(CARGO) test -p cuprum-rust --test consume_boundary_parity $(BUILD_JOBS) -- --ignored --nocapture) >"$$log_file" 2>&1; \
 	cargo_status=$$?; \
 	cat "$$log_file"; \
 	if [ "$$cargo_status" -ne 0 ]; then exit "$$cargo_status"; fi; \

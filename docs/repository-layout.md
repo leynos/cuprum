@@ -35,11 +35,14 @@ _Figure 1: Simplified repository tree for contributor orientation._
 | `benchmarks/_archive_limits.py`      | Expanded-size and member-count ceilings shared by the streaming reader and the extraction preflight.                                             |
 | `benchmarks/_archive_manifests.py`   | Backup and unresolved-removal manifests for publication recovery.                                                                                |
 | `benchmarks/_archive_members.py`     | Local-header and bounded member-range validation; extended header invariants are tracked in [#788](https://github.com/leynos/cuprum/issues/788). |
+| `benchmarks/_archive_paths.py`       | Member-path containment, lock-path reservation, and `OutputTarget` (resolved root plus its reservation).                                         |
+| `benchmarks/_archive_preflight.py`   | End- and central-directory parsing and member counting; rejects ZIP64 and oversized directories before `ZipFile`.                                |
 | `benchmarks/_archive_preparation.py` | Destination-local payload and backup preparation, exclusive temporary creation, and bounded copies.                                              |
 | `benchmarks/_archive_publication.py` | Atomic destination replacement, ownership-checked rollback, and retained recovery state.                                                         |
 | `benchmarks/_archive_state.py`       | Publication progress, rollback state, and file identity signatures.                                                                              |
 | `benchmarks/_archive_stream.py`      | Bounded STORED/DEFLATE member decompression, declared-size and CRC validation, and zlib-error translation.                                       |
-| `benchmarks/_artefact_archive.py`    | Archive preflight, bounded member staging, and extraction orchestration.                                                                         |
+| `benchmarks/_artefact_archive.py`    | Bounded member staging and extraction orchestration; composes preflight, paths, streaming, publication, and the output lock.                     |
+| `benchmarks/_artefact_lock.py`       | POSIX `flock` and Windows `LockFileEx` locking, reserved lock-filename matching, and reparse-point rejection at the persistent lock file.        |
 | `cuprum/`                            | Python package source for the command catalogue, safe command builders, execution runtime, streams, and Rust backend adapter.                    |
 | `docs/`                              | User, maintainer, design, decision, roadmap, and reference documentation.                                                                        |
 | `docs/execplans/`                    | Durable execution plans for non-trivial implementation work.                                                                                     |
@@ -80,6 +83,34 @@ _Table 1: Major repository paths and their ownership boundaries._
 
 _Table 2: modules that implement the owned running-command handles._
 
+## Owned-handle lifetime-budget recipe modules
+
+The published recipe and the cases that prove it are split by responsibility:
+
+| Module                                                | Responsibility                                                                                                                                                                  |
+| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `cuprum/unittests/_lifetime_budget_support.py`        | The published composition: `_bounded`, `_Budget`, the watchdog's remaining-budget, wait, and arming helpers, `_run_watchdog`, and the shared `_watchdog_expiry` classification. |
+| `cuprum/unittests/_lifetime_budget_launch_support.py` | The start path and `_run_bounded`: observer announcement, cancellation-count sampling, and observer-failure settlement.                                                         |
+| `cuprum/unittests/_lifetime_budget_join.py`           | Shield-retry joins and cancellation accounting.                                                                                                                                 |
+| `cuprum/unittests/_lifetime_budget_cancellation.py`   | Cancellation policy: whether to request interaction cancellation, never request it twice, and how an interaction that ended cancelled is classified.                            |
+| `cuprum/unittests/_lifetime_budget_precedence.py`     | ADR-033's outcome ranking and the teardown and independent-cancellation selection.                                                                                              |
+| `cuprum/unittests/_lifetime_budget_race.py`           | Race orchestration inside the owned context.                                                                                                                                    |
+| `tests/helpers/lifetime_cleanup.py`                   | `ExternalWatchdog` and the process-level guard's reclaim expectation.                                                                                                           |
+| `tests/helpers/task_cleanup.py`                       | `assert_owned_cleanup` and `loop_task_exception_recorder`.                                                                                                                      |
+
+The cases are split the same way: `test_running_command_lifetime_budget.py`
+(real-child recipe and compatibility), `..._doubles.py` (deterministic race
+outcomes), `..._cancellation.py` (cancellation orderings), `..._failures.py`
+(injected stop and settlement failures), `..._clock.py` (deadline origin),
+`..._descendants.py` and `..._registration.py` (`INHERIT` and `OWN_GROUP`
+descendants), `..._reclaim_cancellation.py` (reclaim barriers),
+`..._precedence.py` and `..._selection.py` (Hypothesis properties), and
+`..._stateful.py` (the composition's orderings). `test_lifetime_cleanup.py`
+covers the guard itself, and `test_async_timeout_docs.py` pins the published
+wording.
+
+_Table 3: modules and cases for the owned-handle lifetime-budget recipe._
+
 ## Owned live byte-stream seams
 
 The shared seams the byte path builds on are deliberately small:
@@ -119,7 +150,7 @@ by job:
 | `_observe_hook_dispatch_compare.py` | `mismatch`, which runs one dispatch and returns its first departure                                       |
 | `_observe_hook_dispatch_logs.py`    | the record comparison: each dispatch record's logger, level, message, fields, and `exc_info` type         |
 
-_Table 3: The observe-hook dispatch harness modules and their jobs._
+_Table 4: The observe-hook dispatch harness modules and their jobs._
 
 The specification these modules verify, and the procedure for comparing a
 dispatcher against it, are described under
@@ -139,7 +170,7 @@ dispatcher against it, are described under
 | `tests/helpers/live_byte_orphan_scenario.py`      | Windows orphan-pipe rescue regression.                                |
 | `tests/helpers/live_byte_support.py`              | Shared probes the scenario modules use.                               |
 
-_Table 4: The supervised live-byte scenario modules and their jobs._
+_Table 5: The supervised live-byte scenario modules and their jobs._
 
 `CUPRUM_LIVE_SCENARIO_WAIT_ROUTE=fallback` makes the dispatcher select the
 asyncio reaping route instead of `wait4`, which is how the POSIX scenarios run

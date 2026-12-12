@@ -21,7 +21,8 @@ this module.
 
 The df12-python-lints git ref is selected twice — ``DF12_PYTHON_LINTS_REF``
 in the Makefile and the git URL in the pyproject dev group — and gets the
-same parity treatment. Both must use the controlled ``v0.3.0`` release tag.
+same parity treatment. Both must be a full commit SHA: the multi-process fix has
+no release tag yet.
 """
 
 from __future__ import annotations
@@ -513,12 +514,11 @@ def test_df12_python_lints_refs_are_synchronized() -> None:
     _assert_pins_agree(_read_df12_refs(repo_root()), "df12-python-lints")
 
 
-def test_df12_python_lints_refs_use_the_controlled_release_tag() -> None:
-    """Both df12-python-lints refs select the controlled v0.3.0 tag."""
+def test_df12_python_lints_refs_are_full_commit_shas() -> None:
+    """Both df12-python-lints refs are full commit SHAs, which cannot move."""
     for site, ref in _read_df12_refs(repo_root()).items():
-        assert ref == "v0.3.0", (
-            f"{site} selects df12-python-lints at {ref!r}, not the controlled "
-            "v0.3.0 release tag"
+        assert re.fullmatch(r"[0-9a-f]{40}", ref), (
+            f"{site} selects df12-python-lints at {ref!r}, not a full commit SHA"
         )
 
 

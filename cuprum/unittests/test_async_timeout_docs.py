@@ -17,6 +17,7 @@ from tests.helpers.docs import assert_documents
 
 _DEV_GUIDE = "docs/developers-guide.md"
 _ADR_007 = "docs/adrs/adr-0007-subprocess-execution-module-boundaries.md"
+_ADR_033 = "docs/adrs/adr-0033-owned-handle-lifetime-budget.md"
 
 _ASYNC_POLICY_HEADING = "Ruff `ASYNC` (flake8-async) policy"
 _TIMEOUT_OBSERVABILITY_HEADING = "Subprocess timeout observability"
@@ -24,6 +25,7 @@ _USERS_TIMEOUTS_HEADING = "Timeouts"
 _USERS_EVENTS_HEADING = "Structured execution events"
 _USERS_METRICS_HEADING = "Metrics adapter"
 _USERS_TRACING_HEADING = "Tracing adapter"
+_USERS_LIFETIME_HEADING = "Bound a held handle's lifetime"
 
 
 # -- Fixtures -----------------------------------------------------------------
@@ -92,6 +94,14 @@ def users_tracing_section(users_guide: str) -> str:
     """Extract the users' guide tracing adapter section."""
     return extract_markdown_subsection(
         users_guide, heading=_USERS_TRACING_HEADING, level=3
+    )
+
+
+@pytest.fixture(scope="module")
+def users_lifetime_section(users_guide: str) -> str:
+    """Extract the owned-handle lifetime-budget recipe section."""
+    return extract_markdown_subsection(
+        users_guide, heading=_USERS_LIFETIME_HEADING, level=4
     )
 
 
@@ -267,6 +277,106 @@ def test_users_guide_documents_timeout_metrics(
 ) -> None:
     """The users' guide must list the timeout and teardown counters."""
     assert_documents(users_metrics_section, term)
+
+
+# -- Owned-handle lifetime budget ---------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "term",
+    [
+        "spawn-inclusive",
+        "time.monotonic",
+        "FIRST_COMPLETED",
+        "owned-handle-lifetime-watchdog",
+        "keep_interaction",
+        "interaction_cancelled",
+        "_independent_cancel",
+        "not a caller cancellation",
+        "_cancellation_count",
+        "cancelling()",
+        "baseline",
+        "asyncio.shield",
+        "TimeoutExpired",
+        "terminal_outcome",
+        "no ancillary `timeout` event",
+        "cuprum.timeout",
+        "INHERIT",
+        "OWN_GROUP",
+        "cancel_grace",
+        "end-of-file",
+        "wall-clock promise",
+        "asyncio.timeout",
+        "[ADR-033](adrs/adr-0033-owned-handle-lifetime-budget.md)",
+    ],
+)
+def test_users_guide_documents_owned_handle_lifetime_budget(
+    users_lifetime_section: str, term: str
+) -> None:
+    """The recipe's wording must name its deadline origin, observation, limits.
+
+    This is wording-only coverage: a listed term can remain while the claim it
+    stands for becomes false. The executable recipe in
+    `test_running_command_lifetime_budget_observers.py` proves the published
+    code runs; this case only checks that the guide names each term.
+    """
+    assert_documents(users_lifetime_section, term)
+
+
+@pytest.mark.parametrize(
+    "term",
+    [
+        "spawn-inclusive",
+        "authoritative expiry signal",
+        "Overshoot and containment",
+        "hard wall-clock bound",
+        "cancel_grace",
+        "EOF",
+        "INHERIT",
+        "OWN_GROUP",
+        "PGID",
+        "Rejected options",
+        "start(lifetime=...)",
+    ],
+)
+def test_adr_033_documents_the_lifetime_budget_contract(term: str) -> None:
+    """ADR-033's wording must name the deadline, limits, and rejections.
+
+    This is wording-only coverage. The structure and accepted status are
+    checked separately by `test_adr_033_keeps_its_decision_structure`.
+    """
+    assert_documents(read_doc(_ADR_033), term)
+
+
+def test_adr_033_keeps_its_decision_structure() -> None:
+    """ADR-033 must keep its decision sections, their order, and its status."""
+    document = read_doc(_ADR_033)
+    headings = [
+        line.lstrip("#").strip()
+        for line in document.splitlines()
+        if line.startswith("##")
+    ]
+    required = [
+        "Status",
+        "Context and problem statement",
+        "Decision",
+        "Deadline origin",
+        "The watchdog",
+        "Observation rules",
+        "Precedence",
+        "Overshoot and containment",
+        "Consequences",
+        "Rejected options",
+    ]
+    missing = [heading for heading in required if heading not in headings]
+    assert not missing, f"ADR-033 must keep its decision structure; missing {missing}"
+    positions = [headings.index(heading) for heading in required]
+    assert positions == sorted(positions), (
+        "ADR-033's decision sections must keep their documented order"
+    )
+    assert "Accepted on 2026-12-04" in document, (
+        "ADR-033 must record its accepted status"
+    )
 
 
 @pytest.mark.parametrize(

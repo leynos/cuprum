@@ -6,6 +6,12 @@ preflight counts central-directory records before ``ZipFile`` allocates them,
 and per-member, whole-archive, and member-count ceilings bound the rest.
 Members are streamed into staging with bounded zlib chunks, and published only
 after every member validates, so a rejected archive leaves outputs untouched.
+Central-directory parsing lives in :mod:`benchmarks._archive_preflight`, and
+member-path containment and lock-path reservation in
+:mod:`benchmarks._archive_paths`; this module is the single orchestration point
+that composes them with staging and publication. An exclusive output-directory
+lock serializes cooperating extractors across destination resolution, staging,
+publication, and cleanup.
 """
 
 from __future__ import annotations
@@ -21,24 +27,24 @@ from contextlib import contextmanager
 from benchmarks._archive_cleanup import create_output_root
 from benchmarks._archive_limits import ArchiveLimits, ExpansionBudget
 from benchmarks._archive_members import member_data, require_supported_compression
+from benchmarks._archive_paths import (
+    OutputTarget,
+    artefact_member_path,
+    require_directory_contained,
+)
+from benchmarks._archive_preflight import (
+    central_directory_start,
+    require_directory_entry_count,
+)
 from benchmarks._archive_publication import (
     RollbackIncompleteError,
     publish_staged_outputs,
 )
 from benchmarks._archive_stream import stream_member_to_disk
+from benchmarks._artefact_lock import output_directory_lock
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
-
-
-_EOCD_SIGNATURE = b"PK\x05\x06"
-_CENTRAL_DIRECTORY_SIGNATURE = b"PK\x01\x02"
-_EOCD_MIN_BYTES = 22
-_EOCD_MAX_COMMENT_BYTES = 0xFFFF
-_CENTRAL_DIRECTORY_RECORD_BYTES = 46
-_ZIP64_SENTINEL_32 = 0xFFFFFFFF
-_ZIP64_LOCATOR_SIGNATURE = b"PK\x06\x07"
-_ZIP64_LOCATOR_BYTES = 20
 
 
 def _open_zip(source: typ.IO[bytes]) -> zipfile.ZipFile:
@@ -47,31 +53,6 @@ def _open_zip(source: typ.IO[bytes]) -> zipfile.ZipFile:
 
 
 _DEFAULT_ARCHIVE_LIMITS = ArchiveLimits()
-
-
-def _artefact_member_path(*, output_dir: pth.Path, archive_name: str) -> pth.Path:
-    """Return the normalized extraction path for an archive member."""
-    destination = (output_dir / archive_name).resolve()
-    output_root = output_dir.resolve()
-    # A member must name a file strictly inside the output directory; a name
-    # that resolves to the directory itself would open it for writing.
-    if output_root not in destination.parents:
-        msg = f"archive member path escapes output directory: {archive_name!r}"
-        raise ValueError(msg)
-    return destination
-
-
-def _require_directory_contained(
-    *,
-    output_dir: pth.Path,
-    archive_name: str,
-) -> None:
-    """Reject a directory member that resolves outside the output directory."""
-    destination = (output_dir / archive_name).resolve()
-    output_root = output_dir.resolve()
-    if destination != output_root and output_root not in destination.parents:
-        msg = f"archive member path escapes output directory: {archive_name!r}"
-        raise ValueError(msg)
 
 
 def _require_archive_member_count(
@@ -86,114 +67,6 @@ def _require_archive_member_count(
             f"the limit of {limits.max_members}"
         )
         raise ValueError(msg)
-
-
-def _locate_eocd(archive_bytes: bytes) -> int:
-    """Return the offset of the archive's end-of-central-directory record."""
-    search_start = max(
-        0,
-        len(archive_bytes) - (_EOCD_MIN_BYTES + _EOCD_MAX_COMMENT_BYTES),
-    )
-    offset = archive_bytes.rfind(_EOCD_SIGNATURE, search_start)
-    if offset < 0:
-        msg = "archive has no end-of-central-directory record"
-        raise zipfile.BadZipFile(msg)
-    if offset + _EOCD_MIN_BYTES > len(archive_bytes):
-        msg = "archive end-of-central-directory record is truncated"
-        raise zipfile.BadZipFile(msg)
-    comment_length = int.from_bytes(
-        archive_bytes[offset + 20 : offset + 22],
-        "little",
-    )
-    if offset + _EOCD_MIN_BYTES + comment_length != len(archive_bytes):
-        # ZipFile follows the final signature, so falling back to an earlier
-        # record would count a directory the reader never uses.
-        msg = "archive end-of-central-directory records are ambiguous"
-        raise zipfile.BadZipFile(msg)
-    return offset
-
-
-def _has_zip64_locator(archive_bytes: bytes, eocd_offset: int) -> bool:
-    """Return whether a ZIP64 locator precedes the end record.
-
-    CPython selects the ZIP64 directory on the signature alone.
-
-    TODO(#788): distinguish a locator from a central-directory file comment.
-
-    Returns
-    -------
-    bool
-        Whether the locator signature is present.
-    """
-    locator_offset = eocd_offset - _ZIP64_LOCATOR_BYTES
-    if locator_offset < 0:
-        return False
-    return (
-        archive_bytes[locator_offset : locator_offset + 4] == _ZIP64_LOCATOR_SIGNATURE
-    )
-
-
-def _directory_bounds(archive_bytes: bytes, eocd_offset: int) -> tuple[int, int]:
-    """Return the central directory's size and effective start offset."""
-    directory_size = int.from_bytes(
-        archive_bytes[eocd_offset + 12 : eocd_offset + 16],
-        "little",
-    )
-    directory_offset = int.from_bytes(
-        archive_bytes[eocd_offset + 16 : eocd_offset + 20],
-        "little",
-    )
-    if _ZIP64_SENTINEL_32 in {directory_size, directory_offset} or _has_zip64_locator(
-        archive_bytes, eocd_offset
-    ):
-        msg = "ZIP64 archives are not supported"
-        raise ValueError(msg)
-    # ZipFile tolerates data prepended before an otherwise valid archive by
-    # shifting the recorded directory offset; mirror that layout adjustment.
-    concat = eocd_offset - directory_size - directory_offset
-    if concat < 0:
-        msg = "archive central directory extends past its end record"
-        raise zipfile.BadZipFile(msg)
-    return directory_size, directory_offset + concat
-
-
-def _require_directory_record(archive_bytes: bytes, cursor: int, end: int) -> None:
-    """Reject a truncated or malformed central-directory record."""
-    if archive_bytes[cursor : cursor + 4] != _CENTRAL_DIRECTORY_SIGNATURE:
-        msg = "archive central directory is malformed"
-        raise zipfile.BadZipFile(msg)
-    if cursor + _CENTRAL_DIRECTORY_RECORD_BYTES > end:
-        msg = "archive central directory is truncated"
-        raise zipfile.BadZipFile(msg)
-
-
-def _directory_record_length(archive_bytes: bytes, cursor: int) -> int:
-    """Return the on-disk length of the directory record at *cursor*."""
-    name_length = int.from_bytes(archive_bytes[cursor + 28 : cursor + 30], "little")
-    extra_length = int.from_bytes(archive_bytes[cursor + 30 : cursor + 32], "little")
-    comment_length = int.from_bytes(archive_bytes[cursor + 32 : cursor + 34], "little")
-    return _CENTRAL_DIRECTORY_RECORD_BYTES + name_length + extra_length + comment_length
-
-
-def _require_directory_entry_count(archive_bytes: bytes, *, max_members: int) -> None:
-    """Reject an oversized central directory before ZipFile allocates it."""
-    eocd_offset = _locate_eocd(archive_bytes)
-    directory_size, cursor = _directory_bounds(archive_bytes, eocd_offset)
-    end = cursor + directory_size
-    count = 0
-    while cursor < end:
-        _require_directory_record(archive_bytes, cursor, end)
-        count += 1
-        if count > max_members:
-            msg = (
-                f"archive declares {count} members, exceeding "
-                f"the limit of {max_members}"
-            )
-            raise ValueError(msg)
-        cursor += _directory_record_length(archive_bytes, cursor)
-    if cursor != end:
-        msg = "archive central directory is malformed"
-        raise zipfile.BadZipFile(msg)
 
 
 def _require_declared_expanded_size(
@@ -225,34 +98,54 @@ def _require_declared_expanded_size(
         raise ValueError(msg)
 
 
+def _make_staging_directory(output_root: pth.Path) -> pth.Path:
+    """Create the staging directory through the extractor's filesystem seam."""
+    return pth.Path(tempfile.mkdtemp(dir=output_root, prefix=".artefact-"))
+
+
+def _remove_staging_directory(staging_dir: pth.Path) -> None:
+    """Remove the staging directory through the extractor's filesystem seam."""
+    shutil.rmtree(staging_dir)
+
+
 @contextmanager
 def _staging_directory(output_root: pth.Path) -> cabc.Iterator[pth.Path]:
-    """Create a staging directory, retaining it after an incomplete rollback."""
-    staging_dir = pth.Path(
-        tempfile.mkdtemp(dir=output_root, prefix=".artefact-"),
-    )
-    retained = failed = False
+    """Create a staging directory and remove it unless recovery retains it.
+
+    A removal failure is always reported. When extraction already failed, the
+    extraction error is preserved as the cleanup failure's cause so both
+    problems remain diagnosable. An incomplete publication rollback retains
+    the staging directory and its recovery manifests.
+
+    Yields
+    ------
+    pathlib.Path
+        The staging directory, removed when the context exits unless an
+        incomplete rollback retains it.
+
+    Raises
+    ------
+    OSError
+        If removing the staging directory fails.
+    RollbackIncompleteError
+        Re-raised so an incomplete rollback retains the staging directory.
+    """
+    staging_dir = _make_staging_directory(output_root)
     try:
         yield staging_dir
     except RollbackIncompleteError:
-        retained = True
         raise
-    except BaseException:
-        failed = True
+    except BaseException as extraction_error:
+        try:
+            _remove_staging_directory(staging_dir)
+        except OSError as cleanup_error:
+            cleanup_error.add_note(
+                f"staging directory {staging_dir} could not be removed after "
+                "extraction failed"
+            )
+            raise cleanup_error from extraction_error
         raise
-    finally:
-        if not retained:
-            if failed:
-                shutil.rmtree(staging_dir, ignore_errors=True)
-            else:
-                shutil.rmtree(staging_dir)
-
-
-def _central_directory_start(archive_bytes: bytes) -> int:
-    """Return the offset where the central directory begins."""
-    eocd_offset = _locate_eocd(archive_bytes)
-    _, start = _directory_bounds(archive_bytes, eocd_offset)
-    return start
+    _remove_staging_directory(staging_dir)
 
 
 def _member_data_end(
@@ -270,12 +163,12 @@ def _member_data_end(
     return min((directory_start, *later_offsets))
 
 
-def _staging_member_path(
+def _create_staging_member_path(
     payload_dir: pth.Path,
     *,
     relative: pth.Path,
 ) -> pth.Path:
-    """Return the staging path for a member, creating its parent.
+    """Create a member's staging parent directory and return its path.
 
     TODO(#787): reject duplicate, case-colliding, and file-versus-directory
     prefix collisions before writing.
@@ -294,13 +187,13 @@ def _stage_artefact_members(
     archive_bytes: bytes,
     *,
     staging_dir: pth.Path,
-    output_root: pth.Path,
+    target: OutputTarget,
     limits: ArchiveLimits,
 ) -> dict[pth.Path, pth.Path]:
     """Extract every member into *staging_dir*, keyed by final destination."""
     payload_dir = staging_dir / "payload"
     payload_dir.mkdir()
-    directory_start = _central_directory_start(archive_bytes)
+    directory_start = central_directory_start(archive_bytes)
     outputs: dict[pth.Path, pth.Path] = {}
     try:
         archive = _open_zip(io.BytesIO(archive_bytes))
@@ -323,19 +216,19 @@ def _stage_artefact_members(
                 ),
             )
             if member.is_dir():
-                _require_directory_contained(
-                    output_dir=output_root,
+                require_directory_contained(
+                    target=target,
                     archive_name=member.filename,
                 )
                 # TODO(#788): validate directory payloads and descriptors.
                 continue
-            destination = _artefact_member_path(
-                output_dir=output_root,
+            destination = artefact_member_path(
+                target=target,
                 archive_name=member.filename,
             )
-            staged = _staging_member_path(
+            staged = _create_staging_member_path(
                 payload_dir,
-                relative=destination.relative_to(output_root),
+                relative=destination.relative_to(target.root),
             )
             with staged.open("wb") as sink:
                 stream_member_to_disk(compressed, member, sink, budget)
@@ -368,11 +261,14 @@ def extract_artefact_archive(
     Raises
     ------
     ValueError
-        If a member path escapes *output_dir* or the archive exceeds a
-        member-count or expanded-byte ceiling. Nothing is published until
-        every member has been extracted and validated.
+        If a member path escapes *output_dir*, claims the reserved lock entry,
+        or the archive exceeds a member-count or expanded-byte ceiling.
+        Nothing is published until every member has been extracted and
+        validated.
     zipfile.BadZipFile
         If *archive_bytes* is not a valid ZIP archive. Nothing is published.
+    OSError
+        If the output-directory lock cannot be acquired. Nothing is staged.
     RollbackIncompleteError
         If rollback cannot restore an original destination, remove a newly
         published file, establish ownership because another writer intervened,
@@ -380,14 +276,19 @@ def extract_artefact_archive(
         staging directory and its recovery manifests are retained, with the
         backups that remain.
     """  # ruff: ignore[docstring-extraneous-exception] - helpers raise these for the public contract.
-    _require_directory_entry_count(archive_bytes, max_members=limits.max_members)
+    require_directory_entry_count(archive_bytes, max_members=limits.max_members)
     output_root = create_output_root(output_dir)
-    # TODO(#786): serialize publication with an output-directory lock.
-    with _staging_directory(output_root) as staging_dir:
+    # Hold the lock across destination resolution, staging, every publication
+    # move, and staging cleanup so cooperating extractors cannot interleave.
+    with (
+        output_directory_lock(output_root) as reservation,
+        _staging_directory(output_root) as staging_dir,
+    ):
+        target = OutputTarget(root=output_root, reservation=reservation)
         outputs = _stage_artefact_members(
             archive_bytes,
             staging_dir=staging_dir,
-            output_root=output_root,
+            target=target,
             limits=limits,
         )
         publish_staged_outputs(

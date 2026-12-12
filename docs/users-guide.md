@@ -1896,13 +1896,16 @@ wait whose clock ran out and no other, so a later `wait()`, `terminate()`,
 re-raising an error about a child that is already gone. A `timeout` passed to
 `start()` is instead the default deadline for every `wait()` on that handle,
 because the clock a timeout is measured against starts at the wait that asks
-for one. Capture is always on for a handle, so a stopped child still reports
-its output on the result. A per-stream `False` value inherits the forced-on
-shorthand; an explicit capture policy still controls how that stream is
-retained. Because `start()` reads both streams through parent-side pipes, it
-raises `ValueError` for redirected stdout or stderr targets even when that
-stream's capture field is `False`. Use `run()` or `run_sync()` when redirecting
-output.
+for one. Neither bounds a child while the handle is merely held: a caller that
+never waits has not armed the timeout.
+[Bound a held handle's lifetime](#bound-a-held-handles-lifetime) composes a
+spawn-inclusive bound from the same wait. Capture is always on for a handle, so
+a stopped child still reports its output on the result. A per-stream `False`
+value inherits the forced-on shorthand; an explicit capture policy still
+controls how that stream is retained. Because `start()` reads both streams
+through parent-side pipes, it raises `ValueError` for redirected stdout or
+stderr targets even when that stream's capture field is `False`. Use `run()` or
+`run_sync()` when redirecting output.
 
 `terminate(grace=...)` overrides the cancel grace for one call. The example's
 exit code of `-15` is the POSIX convention for a child ended by `SIGTERM`; one
@@ -1914,7 +1917,392 @@ are separate errors because the remedy differs: `SignalAfterExitError` (a
 means the platform has no route to a caller-named signal, so `terminate()` or
 `kill()` is the only option there. Stopping an already-exited child is not an
 error: `terminate()` and `kill()` are no-ops that report the recorded outcome,
-so both are safe to call twice or from two places at once.
+so both are safe to call twice or from two places at once. That describes an
+`INHERIT` run; an `OWN_GROUP` run whose child has exited still tears down the
+group its child led, as
+[process-group ownership](#reclaim-a-descendant-with-process-group-ownership)
+explains.
+
+#### Bound a held handle's lifetime
+
+`start(timeout=...)` is a default for waits, not a watchdog: a caller that
+holds a handle and does something other than wait has not armed any deadline.
+To bound the child's total lifetime independently of waiting, compose a
+watchdog from `wait()` itself. Sample an absolute monotonic deadline before
+`start()`, so admission and spawn are included, then run one named background
+wait while the interaction proceeds. The example drives a child that announces
+itself and then blocks; the handshake after the announcement never arrives, so
+only the budget can end it.
+
+<!-- tested-example: owned-handle-lifetime-budget -->
+
+```python
+import asyncio
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+from cuprum import (
+    ExecutionContext,
+    Program,
+    ProgramCatalogue,
+    TimeoutExpired,
+    observe,
+    sh,
+)
+from cuprum.events import ExecEvent, TerminalOutcome
+
+catalogue = ProgramCatalogue.from_programs(sys.executable, name="lifetime")
+python = sh.make(Program(sys.executable), catalogue=catalogue)
+BUDGET_S = 0.3
+
+
+async def _wait_for_marker(marker: Path, deadline: float) -> None:
+    while time.monotonic() < deadline:
+        if marker.exists():
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError("the child never became ready")
+
+
+async def _join(task, cancellation):
+    """Wait for *task* through cancellation, returning its failure."""
+    while not task.done():
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError as exc:
+            if task.cancelled():
+                break
+            cancellation = cancellation or exc
+        except BaseException:
+            break
+    if task.cancelled():
+        return cancellation, asyncio.CancelledError()
+    return cancellation, task.exception()
+
+
+def _cancellation_count():
+    """Return this task's outstanding cancellation count."""
+    current = asyncio.current_task()
+    return 0 if current is None else current.cancelling()
+
+
+async def _reap(task, cancellation):
+    """Join an already-cancelled task, returning any unwinding failure."""
+    baseline = _cancellation_count()
+    while not task.done():
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError as exc:
+            if _cancellation_count() > baseline:
+                cancellation = cancellation or exc
+            if task.cancelled():
+                break
+        except BaseException:
+            break
+    if task.cancelled():
+        return cancellation, None
+    return cancellation, task.exception()
+
+
+def _cancel_pending(interaction):
+    """Cancel the interaction only when it has no cancellation pending."""
+    if (
+        interaction is not None
+        and not interaction.done()
+        and interaction.cancelling() == 0
+    ):
+        interaction.cancel()
+
+
+async def _bounded(handle, deadline, interact):
+    """Run *interact* until it ends, the budget expires, or the caller cancels."""
+
+    async def watchdog_wait():
+        return await handle.wait(timeout=max(0.0, deadline - time.monotonic()))
+
+    watchdog = asyncio.create_task(
+        watchdog_wait(), name="owned-handle-lifetime-watchdog"
+    )
+    cancellation = None
+    block_error = None
+    interaction = None
+    value = None
+    keep_interaction = False
+    interaction_cancelled = False
+    baseline = _cancellation_count()
+    try:
+        async with handle:
+            interaction = asyncio.create_task(interact())
+            try:
+                done, _ = await asyncio.wait(
+                    {interaction, watchdog}, return_when=asyncio.FIRST_COMPLETED
+                )
+                if interaction in done:
+                    try:
+                        value = interaction.result()
+                    except BaseException as exc:
+                        # The interaction's own outcome is its block error,
+                        # whether it failed or cancelled itself. It is captured
+                        # before the context exit can replace it.
+                        block_error = exc
+                elif (
+                    watchdog.done()
+                    and not watchdog.cancelled()
+                    and watchdog.exception() is None
+                ):
+                    # The child settled without the watchdog expiring. The
+                    # interaction is joined, not reaped, so a foreground wait
+                    # can still deliver its own outcome.
+                    keep_interaction = True
+            finally:
+                if (
+                    interaction is not None
+                    and not interaction.done()
+                    and not keep_interaction
+                    and interaction.cancelling() == 0
+                ):
+                    interaction.cancel()
+                    interaction_cancelled = True
+    except asyncio.CancelledError as exc:
+        if _cancellation_count() > baseline:
+            cancellation = cancellation or exc
+        elif block_error is None:
+            # A context exit's CancelledError is a teardown outcome, not a
+            # caller request. It must not replace an interaction error.
+            block_error = exc
+        if not interaction_cancelled:
+            _cancel_pending(interaction)
+            interaction_cancelled = True
+    except BaseException as exc:
+        # A teardown failure outranks an interaction that ended as cancelled.
+        block_error = exc
+        if not interaction_cancelled:
+            _cancel_pending(interaction)
+            interaction_cancelled = True
+    if interaction is not None:
+        cancellation, reaped = await _reap(interaction, cancellation)
+        if reaped is not None and (
+            block_error is None
+            or (
+                cancellation is None and isinstance(block_error, asyncio.CancelledError)
+            )
+        ):
+            # A teardown CancelledError is not a caller request. A failure the
+            # interaction raised while unwinding outranks it.
+            block_error = reaped
+        if (
+            keep_interaction
+            and not interaction_cancelled
+            and interaction.cancelled()
+            and block_error is None
+        ):
+            # Kept, yet ended on its own as cancelled: an outcome, not success.
+            # It becomes the block error so precedence ranks it; it cannot
+            # displace a caller cancellation or a context-exit failure.
+            block_error = asyncio.CancelledError()
+        if (
+            value is None
+            and interaction.done()
+            and not interaction.cancelled()
+            and interaction.exception() is None
+        ):
+            value = interaction.result()
+    cancellation, expiry = await _join(watchdog, cancellation)
+    if cancellation is not None:
+        raise cancellation
+    if isinstance(expiry, TimeoutExpired):
+        if block_error is not None:
+            raise expiry from block_error
+        raise expiry
+    if block_error is not None:
+        raise block_error
+    if expiry is not None:
+        raise expiry
+    return value
+
+
+def _blocking_child(marker: Path):
+    """Return a child that announces readiness and then blocks."""
+    return python(
+        "-c",
+        "; ".join((
+            "import pathlib, sys, time",
+            "sys.stdout.write('ready\\n')",
+            "sys.stdout.flush()",
+            "pathlib.Path(sys.argv[1]).write_text('ready')",
+            "time.sleep(30)",
+        )),
+        str(marker),
+    )
+
+
+async def _independent_cancel(marker: Path) -> None:
+    """Expire a zero budget beside an interaction that cancels itself."""
+    handle = await _blocking_child(marker).start(
+        context=ExecutionContext(cancel_grace=1.0)
+    )
+
+    async def interact() -> None:
+        await asyncio.sleep(0)
+        raise asyncio.CancelledError
+
+    try:
+        await _bounded(handle, time.monotonic(), interact)
+    except TimeoutExpired as expired:
+        assert isinstance(expired.__cause__, asyncio.CancelledError), expired
+    else:
+        raise AssertionError("the watchdog expiry must outrank the interaction")
+    assert handle.result is not None
+
+
+async def _cancel_owner(marker: Path) -> None:
+    """Run a second child whose owner is cancelled while it waits."""
+    handle = await _blocking_child(marker).start(
+        context=ExecutionContext(cancel_grace=1.0)
+    )
+    started = asyncio.Event()
+
+    async def interact() -> None:
+        started.set()
+        await asyncio.Event().wait()
+
+    task = asyncio.create_task(_bounded(handle, time.monotonic() + 30.0, interact))
+    await started.wait()
+    task.cancel()
+    try:
+        await task
+    except asyncio.CancelledError:
+        pass
+    else:
+        raise AssertionError("the caller's cancellation must reach it")
+    assert handle.result is not None
+    assert handle.result.exit_code in (-15, -9, 1), handle.result
+
+
+async def main() -> None:
+    with tempfile.TemporaryDirectory() as directory:
+        marker = Path(directory) / "ready"
+        child = _blocking_child(marker)
+
+        ready = False
+
+        async def interact() -> None:
+            nonlocal ready
+            await _wait_for_marker(marker, time.monotonic() + 10.0)
+            ready = True
+            await asyncio.Event().wait()  # the next handshake never arrives
+
+        events: list[ExecEvent] = []
+        with observe(events.append):
+            deadline = time.monotonic() + BUDGET_S
+            handle = await child.start(context=ExecutionContext(cancel_grace=1.0))
+            try:
+                await _bounded(handle, deadline, interact)
+            except TimeoutExpired as expired:
+                # A start that consumed the whole budget can stop the child
+                # before its readiness line is written. The capture is empty
+                # then, and it is the readiness line once the child has
+                # flushed one. Observation of the marker can lag the flush, so
+                # both captures are permitted; observing readiness narrows it.
+                assert expired.output in ("", "ready\n"), expired
+                if ready:
+                    assert expired.output == "ready\n", expired
+            else:
+                raise AssertionError("the spawn-inclusive budget must expire")
+
+        result = handle.result
+        assert result is not None and result.exit_code in (-15, -9, 1), result
+        assert (await handle.wait()).exit_code in (-15, -9, 1), (
+            "a late wait reads the result"
+        )
+        settled = [event for event in events if event.phase == "settled"][-1]
+        assert settled.terminal_outcome is TerminalOutcome.TIMEOUT, settled
+        assert not any(event.phase == "timeout" for event in events), events
+
+        await _independent_cancel(Path(directory) / "independent-ready")
+        await _cancel_owner(Path(directory) / "cancel-ready")
+
+
+asyncio.run(main())
+```
+
+The budget covers everything from the sample before `start()`: admission,
+process creation, the `start` event, task attachment, and the interaction. It
+does not bound `start()` itself. A `start()` slower than the budget returns a
+handle whose watchdog wait has already elapsed, and the expiry then happens
+deterministically as soon as the watchdog runs.
+
+The watchdog is an ordinary `wait(timeout=...)`: its expiry stops the child
+down the same `SIGTERM`, cancel-grace, `SIGKILL` path, drains the streams,
+records the `CommandResult`, and raises `TimeoutExpired` to the watchdog task.
+Capture is forced on for a handle, so that error carries the output the child
+had written. The example accepts either the empty capture or the readiness
+line, and insists on the line when the interaction observed readiness. The
+marker can be observed slightly after the line was flushed, so observation
+alone is not a reliable test of what the capture contains.
+
+Expiry is visible in two places, and in neither of the streamed paths' timeout
+diagnostics. The recorded result carries the real exit code (`-15` when the
+child took the `SIGTERM`, `-9` when the host's scheduling forced the
+escalation, and `1` for the Windows termination status) and the drained output,
+and the `settled` event carries `terminal_outcome` of `timeout`; the `exit`
+event is retained. The handle path emits no ancillary `timeout` event and
+writes no `cuprum.timeout` record for an expiry. A later `wait()`,
+`terminate()`, `kill()`, or context exit reads the recorded result, and a
+concurrent unbounded `wait()` receives that same result rather than the expiry.
+
+Cancelling the watchdog must not be used to end the scope. Cancelling it
+cancels only that caller's await of the shared settlement; the settlement is
+shielded and keeps the child running. When the watchdog expires or the caller
+cancels, the example cancels the interaction before leaving the context and
+joins it afterwards, so a cleanup that awaits the child's settlement cannot
+keep the child alive until the deadline. When the watchdog completes without
+expiring, the child has already settled; the interaction is joined rather than
+reaped, so a foreground `wait(timeout=...)` that expired first still delivers
+its own `TimeoutExpired`. The interaction must finish once the child has
+settled: the join is cancellation-resistant, so a caller that cannot guarantee
+that must bound the interaction itself. Neither the context exit nor the outer
+cancellation handler cancels the interaction a second time. When the caller's
+cancellation coincides with the interaction finishing as cancelled, a
+cancellation count sampled before the join distinguishes them, so a
+cancellation delivered during the join is still the one raised, and a count the
+caller already kept is not mistaken for a new one. A caller that catches
+`CancelledError` and continues must clear the count with `Task.uncancel()`;
+otherwise the count it kept is history, not a new request. A kept interaction
+that ends on its own as cancelled is an outcome, not a successful value. The
+example joins the watchdog through cancellation, retrying `asyncio.shield`
+until the task is done, and applies this precedence: the caller's cancellation,
+then the lifetime `TimeoutExpired` (with a block error chained as its cause),
+then the block error, then any other watchdog failure. Within the block
+outcomes, a context-exit failure outranks an interaction that ended as
+cancelled. A context exit's own `CancelledError` with no new caller request is
+a teardown outcome, not a caller cancellation, and a failure the interaction
+raises while unwinding outranks that teardown cancellation. Leaving the
+`async with` block remains the cleanup guarantee; the watchdog is merely one
+more caller of the same settlement.
+
+The budget is a stop deadline for a child that is still running, not a minimum
+lifetime: early completion can stop the child sooner, and cleanup can finish
+later. It is not a wall-clock promise. Expiry begins cleanup, which can
+overshoot by the cancel grace, the direct reap after `SIGKILL`, the one-second
+cap on owned-group settlement, the 0.25 s capture end-of-file grace, the stdin
+writer's reclaim budget, and loop scheduling. Under the default `INHERIT`
+policy no process group is signalled, so a descendant that inherited the pipes
+can survive the expiry and hold them open; only the EOF grace bounds the wait.
+Under `OWN_GROUP` the group is signalled and descendants that stayed in it are
+reclaimed, subject to the identifier-reuse residual described under
+[process-group ownership](#reclaim-a-descendant-with-process-group-ownership),
+and a descendant that leaves the group is beyond reach. An outer
+`asyncio.timeout` is not a substitute: it cancels the whole interaction rather
+than only stopping the child, losing the interaction's partial state and the
+distinction between expiry and interaction failure.
+
+The composition is recorded in
+[ADR-033](adrs/adr-0033-owned-handle-lifetime-budget.md). It is a documented
+use of the existing wait, not a new lifetime option on `start()`; the
+wait-relative contract above is unchanged.
 
 ### Consume output from a running child as bytes
 
@@ -2834,10 +3222,13 @@ exit. A child that has exited still counts against the deadline if something
 else keeps the run's pipes open — a descendant that inherited them, which is
 the same situation
 [process-group ownership](#reclaim-a-descendant-with-process-group-ownership)
-addresses. In that case the timeout expires as normal, settling the process
-group rather than merely giving up on the readers, so the descendant is
-reclaimed and the run reports `TimeoutExpired` just as it would have if the
-child itself had overrun.
+addresses. Under `OWN_GROUP` the timeout expires as normal, settling the
+process group rather than merely giving up on the readers, so a descendant that
+stayed in the group is reclaimed and the run reports `TimeoutExpired` just as
+it would have if the child itself had overrun. Under `INHERIT` only the direct
+child is signalled: the run still reports `TimeoutExpired` when the deadline
+passes, but a descendant that holds the pipes can outlive the run, and only the
+fixed end-of-file window bounds how long the readers wait for it.
 
 This holds for all three ways of running a command: `run()` / `run_sync()`,
 `lines()`, and `Pipeline.run()`. In every case, the deadline is a single budget
@@ -2989,12 +3380,18 @@ about the policy keeps the child in the caller's group, so no existing run is
 affected. Only a caller that names `OWN_GROUP` gets a new group.
 
 Under `OWN_GROUP` the child's process-group identifier equals its PID, because
-the spawn made it a session and process-group leader. Teardown signals exactly
-that group — never the caller's — so an unrelated process or an outer group is
-untouched. The two-phase grace is unchanged: `SIGTERM`, wait for
-`cancel_grace`, then `SIGKILL` on the same group. A descendant that ignores
-`SIGTERM` and keeps a pipe open is therefore reached by the escalation, and the
-run settles instead of waiting out the EOF window.
+the spawn made it a session and process-group leader. Teardown addresses that
+group, never the caller's. The identifier is reserved only while the group has
+a member, so the kernel may recycle it once the last member is reaped. Teardown
+probes the group before signalling and treats an absent name as conclusive, but
+a live answer cannot prove the group is this run's: reuse before the probe, and
+between the probe and the signal, remain possible. Those windows are the
+residual recorded in [ADR-021](adrs/adr-0021-process-group-ownership.md); an
+unrelated process group is therefore not signalled in the ordinary case, but
+the guarantee is bounded rather than absolute. The two-phase grace is unchanged:
+`SIGTERM`, wait for `cancel_grace`, then `SIGKILL` on the same group. A
+descendant that ignores `SIGTERM` and keeps a pipe open is therefore reached by
+the escalation, and the run settles instead of waiting out the EOF window.
 
 For an owning run, settlement is decided by the group rather than by the direct
 child. A run whose child has already exited — even one already reaped — is
@@ -3137,8 +3534,9 @@ in the developers' guide for why.
 
 #### Timeout diagnostics
 
-Every expiry writes a structured `WARNING` record to the `cuprum.timeout`
-logger, even when no observe hook is registered. The
+Every expiry on the streamed `run()` / `run_sync()`, `lines()`, and pipeline
+paths writes a structured `WARNING` record to the `cuprum.timeout` logger, even
+when no observe hook is registered. The
 `subprocess_timeout_expired pid=… timeout=… mode=…` record carries:
 
 - `cuprum_operation`: `"wait"`
@@ -3160,6 +3558,13 @@ whether or not the run has an observation.
 The drain failure is absorbed so it cannot displace `TimeoutExpired` or
 `CancelledError`. Logging is best-effort; the same values are emitted as
 `timeout` and `teardown_error` events, so the two channels cannot disagree.
+
+An owned handle's `wait(timeout=...)` expiry is the exception. It stops and
+reaps the child and records the result, and the `settled` event reports
+`terminal_outcome` of `timeout`, but it emits no ancillary `timeout` event and
+writes no `cuprum.timeout` record.
+[Bound a held handle's lifetime](#bound-a-held-handles-lifetime) shows the
+composition and its observations.
 
 A stream callback that raises and ends the run is reported through these same
 diagnostics: the child is terminated and reaped, the records and event above
@@ -3231,8 +3636,11 @@ hooks receive `ExecEvent` values describing:
   a failing observe hook cannot mask it. No `exit` event follows, but `settled`
   does.
 
-- `timeout` — the run exceeded its deadline (ancillary; emitted before the
-  preserved `exit` event and the public `TimeoutExpired`).
+- `timeout` — a streamed `run()` / `run_sync()`, `lines()`, or pipeline run
+  exceeded its deadline (ancillary; emitted before the preserved `exit` event
+  and the public `TimeoutExpired`). An owned handle's wait expiry records
+  `terminal_outcome` of `timeout` on `settled` instead; it emits no `timeout`
+  event.
 
 - `teardown_error` — a cleanup step failed and its error was absorbed to
   preserve the primary exception (ancillary). The bounded `operation` names the
@@ -3296,9 +3704,11 @@ event itself carries no captured stdout or stderr payload.
 
 Catalogue lookup failures (`UnknownProgramError`) and allowlist rejection
 happen before an `exec_id` is minted. They emit neither `plan` nor `settled`
-and are outside the observed-execution contract. A timeout retains its
-`timeout` and `exit` events before `settled`; spawn failure and external
-cancellation can settle without an `exit` event.
+and are outside the observed-execution contract. A timeout on a streamed run
+retains its `timeout` and `exit` events before `settled`; an owned handle's
+wait expiry retains `exit` and `settled` with `terminal_outcome` of `timeout`,
+and emits no `timeout` event. Spawn failure and external cancellation can
+settle without an `exit` event.
 
 These ancillary events preserve the public outcome: `start` and `exit` are
 unchanged, and synchronous hook failures handling `timeout`, `teardown_error`,

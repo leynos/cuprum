@@ -79,6 +79,10 @@ class _MemberWrite:
                 f"declared {self.member.file_size} bytes"
             )
             raise zipfile.BadZipFile(msg)
+        # Extraction pre-checks bound declared sizes by the same ceilings, so
+        # these charges normally accept every chunk there. Keeping them makes
+        # direct users of the streaming API bounded even when declarations are
+        # bypassed, and they reject an understated expansion before publication.
         self.budget.consume(
             member_name=self.member.filename,
             member_bytes=new_size,

@@ -17,9 +17,9 @@ Repository = "https://github.com/leynos/cuprum"
 [dependency-groups]
 dev = [
     "crosshair-tool",
-    # Use the controlled v0.3.0 release tag; keep in step with
+    # Pin the commit that fixes duplicated messages under pylint --jobs; keep in step with
     # DF12_PYTHON_LINTS_REF in the Makefile.
-    "df12-python-lints @ git+https://github.com/leynos/df12-python-lints.git@v0.3.0",
+    "df12-python-lints @ git+https://github.com/leynos/df12-python-lints.git@390ab091270cc3f70ac013deee8ed16f5180d802",
     "hypothesis>=6.163.0,<7.0",
     "hypothesis-crosshair",
     "interrogate",

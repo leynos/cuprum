@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import typing as typ
 import zipfile
+import zlib
 
 import pytest
 
@@ -14,6 +15,10 @@ from benchmarks.fetch_main_benchmark_baseline import (
     ArtefactQuery,
     _parse_args,
     main,
+)
+from cuprum.unittests._artefact_archive_support import (
+    deflate_member_archive,
+    published_names,
 )
 from cuprum.unittests._fetch_baseline_cli_support import ARTEFACT_NAME, main_cli_args
 
@@ -79,6 +84,22 @@ def _pin_plain_help(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("PYTHON_COLORS", "0")
     monkeypatch.setenv("NO_COLOR", "1")
     monkeypatch.delenv("FORCE_COLOR", raising=False)
+
+
+def _stub_baseline_download(
+    monkeypatch: pytest.MonkeyPatch,
+    archive_bytes: bytes,
+) -> None:
+    """Point the CLI at a stub artefact download returning *archive_bytes*."""
+    monkeypatch.setenv(GITHUB_TOKEN_ENV_VAR, "token")
+    monkeypatch.setattr(
+        "benchmarks.fetch_main_benchmark_baseline.find_latest_artefact_download_url",
+        lambda **_: "https://example.invalid/baseline.zip",
+    )
+    monkeypatch.setattr(
+        "benchmarks.fetch_main_benchmark_baseline._download_bytes",
+        lambda **_: archive_bytes,
+    )
 
 
 @pytest.mark.parametrize("ambient_colour", _AMBIENT_COLOUR_ENVIRONMENTS)
@@ -258,3 +279,48 @@ def test_main_downloads_and_extracts_latest_baseline(
     assert (tmp_path / "main-throughput.json").read_text(encoding="utf-8") == (
         '{"results": []}'
     ), "main-throughput.json must be extracted verbatim from the downloaded archive"
+
+
+def test_main_rejects_a_member_over_the_default_expansion_limit(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: pth.Path,
+) -> None:
+    """The CLI rejects an over-limit declaration and publishes nothing."""
+    archive_bytes = deflate_member_archive(
+        name=b"oversized.json",
+        compressed=b"",
+        content_size=64 * 1024 * 1024 + 1,
+        checksum=0,
+    )
+    _stub_baseline_download(monkeypatch, archive_bytes)
+
+    with pytest.raises(ValueError, match="exceeding the limit of 67108864"):
+        main(main_cli_args(tmp_path))
+
+    assert published_names(tmp_path) == [], (
+        "a rejected over-limit archive must not publish any output"
+    )
+
+
+def test_main_rejects_a_corrupt_member_without_publishing(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: pth.Path,
+) -> None:
+    """The CLI surfaces a bad member CRC and leaves no partial output."""
+    payload = b'{"results": []}'
+    compressor = zlib.compressobj(9, zlib.DEFLATED, -zlib.MAX_WBITS)
+    compressed = compressor.compress(payload) + compressor.flush()
+    archive_bytes = deflate_member_archive(
+        name=b"main-throughput.json",
+        compressed=compressed,
+        content_size=len(payload),
+        checksum=0,
+    )
+    _stub_baseline_download(monkeypatch, archive_bytes)
+
+    with pytest.raises(zipfile.BadZipFile, match="bad CRC"):
+        main(main_cli_args(tmp_path))
+
+    assert published_names(tmp_path) == [], (
+        "a corrupt archive must not leave a staged or published file"
+    )

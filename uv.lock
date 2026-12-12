@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.12"
 
 [[package]]
@@ -128,7 +128,7 @@ dev = [
     { name = "astroid", specifier = "==4.0.4" },
     { name = "crosshair-tool" },
     { name = "cyclopts", specifier = ">=4.0" },
-    { name = "df12-python-lints", git = "https://github.com/leynos/df12-python-lints.git?rev=v0.3.0" },
+    { name = "df12-python-lints", git = "https://github.com/leynos/df12-python-lints.git?rev=390ab091270cc3f70ac013deee8ed16f5180d802" },
     { name = "hypothesis", specifier = ">=6.163.0,<7.0" },
     { name = "hypothesis-crosshair" },
     { name = "interrogate" },
@@ -164,8 +164,8 @@ wheels = [
 
 [[package]]
 name = "df12-python-lints"
-version = "0.3.0"
-source = { git = "https://github.com/leynos/df12-python-lints.git?rev=v0.3.0#4cf41736cce2f7ba2778882a5c629c044568a0e5" }
+version = "0.4.0"
+source = { git = "https://github.com/leynos/df12-python-lints.git?rev=390ab091270cc3f70ac013deee8ed16f5180d802#390ab091270cc3f70ac013deee8ed16f5180d802" }
 dependencies = [
     { name = "pylint" },
 ]
