@@ -85,6 +85,19 @@ def _require_success(
     return out, err
 
 
+def _with_fake_python(
+    fake: FakeUv,
+    environment: dict[str, str],
+) -> dict[str, str]:
+    """Expose the coordination double as ``python`` ahead of the host PATH."""
+    alias = fake.executable.with_name("python")
+    alias.write_bytes(fake.executable.read_bytes())
+    alias.chmod(0o755)
+    updated = dict(environment)
+    updated["PATH"] = f"{alias.parent}{os.pathsep}{updated.get('PATH', '')}"
+    return updated
+
+
 def _assert_clean_waits_for_holder(
     tmp_path: pth.Path,
     *,
@@ -127,16 +140,28 @@ def _assert_clean_waits_for_holder(
 
 
 @posix_only
-def test_make_writer_blocks_a_clean_until_release(tmp_path: pth.Path) -> None:
+@pytest.mark.parametrize(
+    ("target", "prepare"),
+    [
+        pytest.param("build", None, id="build"),
+        pytest.param("build-release", _with_fake_python, id="build-release"),
+    ],
+)
+def test_a_writer_blocks_a_clean_until_release(
+    tmp_path: pth.Path,
+    target: str,
+    prepare: cabc.Callable[[FakeUv, dict[str, str]], dict[str, str]] | None,
+) -> None:
     """A second direct Make invocation waits and leaves .venv untouched."""
     _assert_clean_waits_for_holder(
         tmp_path,
         holder=lambda root, fake, environment: start_make(
             root,
-            ["build"],
+            [target],
             options=MakeOptions(fake_uv=fake, env=environment),
         ),
-        label="make build",
+        label=f"make {target}",
+        prepare=prepare,
     )
 
 
@@ -331,34 +356,6 @@ def test_make_failure_status_propagates(tmp_path: pth.Path) -> None:
     status, _out, err = wait_process(holder, kill_group=True)
     assert status != 0, "a failed environment operation must fail make"
     assert "Error 7" in err, f"the fake uv's status must reach make's diagnostic: {err}"
-
-
-def _with_fake_python(
-    fake: FakeUv,
-    environment: dict[str, str],
-) -> dict[str, str]:
-    """Expose the coordination double as ``python`` ahead of the host PATH."""
-    alias = fake.executable.with_name("python")
-    alias.write_bytes(fake.executable.read_bytes())
-    alias.chmod(0o755)
-    updated = dict(environment)
-    updated["PATH"] = f"{alias.parent}{os.pathsep}{updated.get('PATH', '')}"
-    return updated
-
-
-@posix_only
-def test_build_release_blocks_a_clean_until_release(tmp_path: pth.Path) -> None:
-    """The release build owns the interpreter it runs from the project env."""
-    _assert_clean_waits_for_holder(
-        tmp_path,
-        holder=lambda root, fake, environment: start_make(
-            root,
-            ["build-release"],
-            options=MakeOptions(fake_uv=fake, env=environment),
-        ),
-        label="make build-release",
-        prepare=_with_fake_python,
-    )
 
 
 @posix_only

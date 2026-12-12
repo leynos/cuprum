@@ -1207,15 +1207,15 @@ The ExecPlan and original-issue assessments at `3ceab7d80` both returned
 `python -m build` outside the guard, so an activated `.venv` supplied the
 interpreter without owning the lock; the recipe now runs under `$(UV_GUARD)`,
 the Make ownership contract asserts that form, the inventory records the row,
-and `test_build_release_blocks_a_clean_until_release` holds a blocking fake
-`python` inside the recipe while a direct `make clean` waits. Second, the
-Windows end-to-end contract checked only that a sleeping grandchild had exited
-after the guard returned, which a launcher that closed the job early could also
-satisfy. The rewritten contract keeps the grandchild alive behind a release
-file, proves the foreground child has exited while the launcher still runs,
-requires a `--try` contender to be refused at the same moment, then releases
-the grandchild and checks that its completion file exists before the guard
-returns.
+and `test_a_writer_blocks_a_clean_until_release[build-release]` holds a
+blocking fake `python` inside the recipe while a direct `make clean` waits.
+Second, the Windows end-to-end contract checked only that a sleeping grandchild
+had exited after the guard returned, which a launcher that closed the job early
+could also satisfy. The rewritten contract keeps the grandchild alive behind a
+release file, proves the foreground child has exited while the launcher still
+runs, requires a `--try` contender to be refused at the same moment, then
+releases the grandchild and checks that its completion file exists before the
+guard returns.
 
 Overlapping runs after the repairs: run 3 (the `2bd638fd9` tree) stopped at the
 two-hour tool budget while queued on compiler admission; run 4 (the rebased
@@ -1537,3 +1537,7 @@ checkout with another gate. A hosted mutation run cannot share this worktree's
   while the launcher still runs, requires a contender to be refused, then
   releases the grandchild and checks its completed work before the guard
   returns.
+- 2026-12-13T00:20:00Z: The hosted CodeScene delta at `05f9223dc` reported a
+  duplicated writer test pair after the release-build case was added. The two
+  thin tests are now one `pytest.mark.parametrize` case over `build` and
+  `build-release`; `cs delta origin/main` reports no findings locally.
