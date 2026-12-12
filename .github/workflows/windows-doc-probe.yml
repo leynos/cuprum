@@ -13,6 +13,10 @@ jobs:
     name: Observe documented Windows behaviour
     runs-on: windows-2022
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.12', '3.13', '3.14']
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -22,11 +26,11 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
         with:
-          python-version: '3.13'
+          python-version: ${{ matrix.python }}
 
       - name: Run the probe against the pure Python package
         shell: bash
         env:
           PYTHONPATH: ${{ github.workspace }}
           PYTHONUTF8: '1'
-        run: python scratch-probe/windows_doc_probe.py
+        run: python scratch-probe/windows_close_probe.py
