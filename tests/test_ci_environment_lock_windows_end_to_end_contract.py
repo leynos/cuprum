@@ -8,6 +8,7 @@ Windows because it starts real processes and inspects their exit state.
 from __future__ import annotations
 
 import ctypes
+import dataclasses as dc
 import os
 import subprocess  # ruff: ignore[suspicious-subprocess-import] - fixed argv.
 import sys
@@ -16,13 +17,17 @@ import typing as typ
 
 import pytest
 
+from scripts import environment_lock as guard
 from scripts import environment_lock_windows as guard_windows
 from tests.helpers.environment_lock_fixture import (
     base_environment,
     make_guard_worktree,
 )
 from tests.helpers.environment_lock_support import (
+    GuardOptions,
+    owned_process,
     run_guard,
+    spawn_guard,
     terminate_process,
     wait_process,
 )
@@ -131,31 +136,101 @@ def test_windows_job_terminates_a_descendant(tmp_path: pth.Path) -> None:
             terminate_process(holder)
 
 
+@dc.dataclass(frozen=True, slots=True)
+class _CoordinatedFiles:
+    """Paths that coordinate the foreground exit and grandchild lifetime."""
+
+    pid: pth.Path
+    foreground: pth.Path
+    release: pth.Path
+    completed: pth.Path
+    grandchild_script: pth.Path
+    holder_script: pth.Path
+
+
+def _write_coordinated_scripts(tmp_path: pth.Path) -> _CoordinatedFiles:
+    """Write the foreground and grandchild scripts and their handshake paths."""
+    files = _CoordinatedFiles(
+        pid=tmp_path / "grandchild.pid",
+        foreground=tmp_path / "foreground.pid",
+        release=tmp_path / "release",
+        completed=tmp_path / "completed",
+        grandchild_script=tmp_path / "grandchild.py",
+        holder_script=tmp_path / "holder.py",
+    )
+    files.grandchild_script.write_text(
+        "import pathlib, sys, time\n"
+        "release, completed = map(pathlib.Path, sys.argv[1:3])\n"
+        "deadline = time.monotonic() + 120\n"
+        "while not release.exists():\n"
+        "    if time.monotonic() > deadline:\n"
+        "        raise SystemExit(9)\n"
+        "    time.sleep(0.02)\n"
+        "completed.write_text('done', encoding='utf-8')\n",
+        encoding="utf-8",
+    )
+    files.holder_script.write_text(
+        "import os, pathlib, subprocess, sys\n"
+        "pid_file, foreground, script, release, completed = "
+        "map(pathlib.Path, sys.argv[1:6])\n"
+        "child = subprocess.Popen(\n"
+        "    [sys.executable, str(script), str(release), str(completed)]\n"
+        ")\n"
+        "pid_file.write_text(str(child.pid), encoding='utf-8')\n"
+        "foreground.write_text(str(os.getpid()), encoding='utf-8')\n",
+        encoding="utf-8",
+    )
+    return files
+
+
 @pytest.mark.skipif(os.name != "nt", reason="the real Windows launcher path")
-def test_the_launcher_drains_a_descendant_after_the_foreground_exits(
+def test_the_launcher_holds_the_lock_until_a_descendant_stops(
     tmp_path: pth.Path,
 ) -> None:
     """The suspended launcher keeps the lock until a job descendant stops."""
     root = make_guard_worktree(tmp_path)
-    pid_file = tmp_path / "grandchild.pid"
-    started = tmp_path / "started"
-    holder_code = (
-        "import pathlib, subprocess, sys\n"
-        "pid_file, started = map(pathlib.Path, sys.argv[1:3])\n"
-        "child = subprocess.Popen([sys.executable, '-c', "
-        "'import time; time.sleep(10)'])\n"
-        "pid_file.write_text(str(child.pid), encoding='utf-8')\n"
-        "started.write_text('ok', encoding='utf-8')\n"
-    )
-    completed = run_guard(
+    files = _write_coordinated_scripts(tmp_path)
+    process = spawn_guard(
         root,
-        [sys.executable, "-c", holder_code, str(pid_file), str(started)],
+        [
+            sys.executable,
+            str(files.holder_script),
+            str(files.pid),
+            str(files.foreground),
+            str(files.grandchild_script),
+            str(files.release),
+            str(files.completed),
+        ],
     )
-    assert completed.returncode == 0, (
-        f"the launcher must run the child: {completed.stderr}"
-    )
-    assert started.exists(), "the foreground child must have run"
-    grandchild = int(pid_file.read_text(encoding="utf-8").strip())
-    assert _wait_for_exit(grandchild), (
-        "the launcher must drain the job before releasing the lock"
-    )
+    with owned_process(process, kill_group=False) as guarded:
+        _wait_for_file(files.pid, guarded, "the grandchild pid")
+        _wait_for_file(files.foreground, guarded, "the foreground exit")
+        foreground = int(files.foreground.read_text(encoding="utf-8").strip())
+        assert _wait_for_exit(foreground), (
+            "the foreground child must have exited before the lock is probed"
+        )
+        assert guarded.poll() is None, (
+            "the launcher must still be draining the active grandchild"
+        )
+        contender = run_guard(
+            root,
+            [sys.executable, "-c", "pass"],
+            options=GuardOptions(nonblocking=True),
+        )
+        assert contender.returncode == guard.LOCK_TIMEOUT_EXIT, (
+            "a contender must be refused while the grandchild keeps the job "
+            f"alive: {contender.stderr}"
+        )
+        assert "busy" in contender.stderr, (
+            f"the refusal must name the held lock: {contender.stderr}"
+        )
+        files.release.write_text("release", encoding="utf-8")
+        outcome = wait_process(guarded, timeout=60)
+        assert outcome[0] == 0, f"the launcher must drain the job: {outcome[2]}"
+        assert files.completed.exists(), (
+            "the grandchild must finish its work before the guard returns"
+        )
+        grandchild = int(files.pid.read_text(encoding="utf-8").strip())
+        assert _wait_for_exit(grandchild), (
+            "the launcher must drain the job before releasing the lock"
+        )

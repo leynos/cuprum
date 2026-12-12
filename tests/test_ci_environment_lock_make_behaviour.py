@@ -90,6 +90,7 @@ def _assert_clean_waits_for_holder(
     *,
     holder: HolderFactory,
     label: str,
+    prepare: cabc.Callable[[FakeUv, dict[str, str]], dict[str, str]] | None = None,
 ) -> None:
     """Require clean to wait for the supplied environment owner."""
     root = make_worktree(tmp_path)
@@ -97,6 +98,8 @@ def _assert_clean_waits_for_holder(
     fake = FakeUv.create(tmp_path)
     with fake.event, fake.release:
         environment = _environment(fake, block_first=True)
+        if prepare is not None:
+            environment = prepare(fake, environment)
         process = holder(root, fake, environment)
         with owned_process(process, kill_group=True):
             fake.event.read_until("started")
@@ -328,6 +331,34 @@ def test_make_failure_status_propagates(tmp_path: pth.Path) -> None:
     status, _out, err = wait_process(holder, kill_group=True)
     assert status != 0, "a failed environment operation must fail make"
     assert "Error 7" in err, f"the fake uv's status must reach make's diagnostic: {err}"
+
+
+def _with_fake_python(
+    fake: FakeUv,
+    environment: dict[str, str],
+) -> dict[str, str]:
+    """Expose the coordination double as ``python`` ahead of the host PATH."""
+    alias = fake.executable.with_name("python")
+    alias.write_bytes(fake.executable.read_bytes())
+    alias.chmod(0o755)
+    updated = dict(environment)
+    updated["PATH"] = f"{alias.parent}{os.pathsep}{updated.get('PATH', '')}"
+    return updated
+
+
+@posix_only
+def test_build_release_blocks_a_clean_until_release(tmp_path: pth.Path) -> None:
+    """The release build owns the interpreter it runs from the project env."""
+    _assert_clean_waits_for_holder(
+        tmp_path,
+        holder=lambda root, fake, environment: start_make(
+            root,
+            ["build-release"],
+            options=MakeOptions(fake_uv=fake, env=environment),
+        ),
+        label="make build-release",
+        prepare=_with_fake_python,
+    )
 
 
 @posix_only

@@ -93,6 +93,11 @@ def _bare_uv_commands(document: dict[str, typ.Any]) -> list[str]:
     ]
 
 
+def _recipe_for(document: dict[str, typ.Any], target: str) -> list[str]:
+    """Return every recipe entry declared for one Make target."""
+    return [recipe for targets, recipe in _steps(document) if target in targets]
+
+
 def _bare_uv_variables(document: dict[str, typ.Any]) -> list[str]:
     """Return command variables that invoke uv without the guard."""
     found: list[str] = []
@@ -127,6 +132,15 @@ def test_every_recipe_uv_command_uses_the_guard() -> None:
     """A recipe cannot reach uv without first taking the worktree lock."""
     bare = _bare_uv_commands(makeutil_document())
     assert not bare, "unguarded uv commands in Make recipes:\n" + "\n".join(bare)
+
+
+def test_the_release_build_runs_the_project_interpreter_under_the_guard() -> None:
+    """A release build with an activated .venv must hold the worktree lock."""
+    recipes = _recipe_for(makeutil_document(), "build-release")
+    assert recipes, "the Makefile must declare a build-release recipe"
+    assert recipes[0].startswith(f"{GUARD_REFERENCE} python -m build"), (
+        f"build-release must run python -m build under the guard: {recipes[0]!r}"
+    )
 
 
 def test_every_command_variable_uses_the_guard() -> None:

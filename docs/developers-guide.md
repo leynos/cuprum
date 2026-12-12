@@ -6617,11 +6617,13 @@ because they load before the protected environment is available.
 Run repository gates through Make. `GUARDED_UV` expands to the launcher plus
 `$(UV)`, and every command-position uv operation in the `Makefile` uses it,
 including `.venv`, `build`, `develop`, `typecheck`, the test and benchmark
-routes, the tool routes, and `clean`'s removal of `.venv`. Do not bypass
-`$(GUARDED_UV)` by invoking `uv`, `.venv/bin/python`, or a uv-shebang helper
-directly while a gate is running; those operations are outside the guarantee.
-If a helper must run directly, make the worktree importable and run it under
-the launcher:
+routes, the tool routes, and `clean`'s removal of `.venv`. `build-release` runs
+`python -m build` under `$(UV_GUARD)` as well, because an activated `.venv`
+would otherwise supply the interpreter that consumes the environment. Do not
+bypass `$(GUARDED_UV)` by invoking `uv`, `.venv/bin/python`, or a uv-shebang
+helper directly while a gate is running; those operations are outside the
+guarantee. If a helper must run directly, make the worktree importable and run
+it under the launcher:
 
 ```sh
 PYTHONPATH="$PWD" python3 scripts/environment_lock.py --worktree "$PWD" -- \

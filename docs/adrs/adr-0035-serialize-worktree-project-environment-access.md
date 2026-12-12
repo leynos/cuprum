@@ -193,7 +193,10 @@ Every command-position `uv` in the `Makefile` now expands through
 `GUARDED_UV = $(UV_GUARD) $(UV)`. That includes the `.venv` creation, `build`,
 `typecheck`, `develop`, the Python and Rust test routes, every tool route,
 `clean`'s environment removal, and the `VENV_TOOLS` probes. The `uv` tool check
-remains unguarded because it does not touch `.venv`.
+remains unguarded because it does not touch `.venv`. The release build is not a
+uv command, but `python -m build` resolves to the project interpreter when
+`.venv` is active, so `build-release` runs that command under `$(UV_GUARD)` as
+well.
 
 Operations that must agree share one ownership period rather than taking the
 lock separately. `typecheck` runs its sync, the ty version probe, and the ty
@@ -260,10 +263,12 @@ bootstrap-import, and wheel-environment contracts.
 `tests/test_ci_environment_lock_behaviour.py` drives real processes with FIFO
 handshakes for exclusion, reentrancy, independent worktrees, redirection
 rejection, bounded wait, failure propagation, and child lifetime.
-`tests/test_ci_environment_lock_make_behaviour.py` drives direct `make build`
-and `make clean` invocations in a disposable worktree with a blocking fake
-`uv`. The overlapping lint and test evidence and the maturin and
-generated-worker probes are recorded in
+`tests/test_ci_environment_lock_make_behaviour.py` drives direct `make build`,
+`make build-release`, and `make clean` invocations in a disposable worktree
+with blocking `uv` and `python` doubles. The Windows end-to-end contract keeps
+a grandchild active after the foreground exits and requires a contender to be
+refused before the launcher drains it. The overlapping lint and test evidence
+and the maturin and generated-worker probes are recorded in
 `docs/execplans/issue-417-isolate-shared-virtual-environments-across-concurrent-gates.md`.
 
 ## References

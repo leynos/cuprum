@@ -198,7 +198,7 @@ excluded from all budgets.
   Make fixtures plus the additional benchmark consumers the inventory found. At
   the assessed head `fbc466fb5` the measured result was 5,412 net lines
   excluding documentation, the Makefile, and workflow YAML; at the final head
-  it is 7,727, because the post-review remediation added the Hypothesis
+  it is 7,847, because the post-review remediation added the Hypothesis
   property and state-machine contracts, the Windows job-object integration
   test, the Windows suspended-start supervision, the lock-byte separation, the
   kill-on-close job limit, and the named lingering-process diagnostic with its
@@ -212,7 +212,7 @@ excluded from all budgets.
   any configuration files. Measured: 35 net lines at the final head.
 - **Documentation budget:** 500 net lines excluding this ExecPlan, across the
   ADR, developers' guide, repository layout, and documentation contents.
-  Measured: 467 net lines at the final head.
+  Measured: 474 net lines at the final head.
 - **File count:** 12 changed files excluding this ExecPlan. The first measured
   result was 24 including the four split bootstrap modules, the bootstrap
   contract, and their fixture support, and the ceiling was revised to 26. At
@@ -289,6 +289,7 @@ the worktree `.venv`. "Unguarded helper" is a documented limitation.
 | ----------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
 | `make .venv`                                                                                    | uv default or `UV_PYTHON`                                                                                | `uv venv --clear`                                                                | Worktree `.venv`; guard (writer)                                                                                     |
 | `make build`                                                                                    | uv default or `UV_PYTHON`                                                                                | `uv sync --group dev`                                                            | Worktree `.venv`; guard (writer)                                                                                     |
+| `make build-release`                                                                            | ambient `python`, which is the project interpreter when `.venv` is active                                | none; `python -m build`                                                          | Worktree `.venv` when activated; guard (consumer)                                                                    |
 | `make develop`                                                                                  | uv default or `UV_PYTHON`                                                                                | `uv run python -m ensurepip`, `uv run maturin develop`                           | Worktree `.venv` and installed extension; guard (writer)                                                             |
 | `make typecheck`                                                                                | uv default or `UV_PYTHON`; ty tool env                                                                   | `uv sync --group dev`; `uv tool run ty --python .venv`                           | Worktree `.venv`; guard (writer and consumer)                                                                        |
 | `make test-selection`                                                                           | project environment                                                                                      | `uv run pytest`                                                                  | Worktree `.venv`; guard (consumer)                                                                                   |
@@ -1201,6 +1202,21 @@ The branch was then rebased onto live `main` `238aac795`. The only conflict was
 branch's `adr-033` link; `range-diff` shows every other commit replaying
 identically.
 
+The ExecPlan and original-issue assessments at `3ceab7d80` both returned
+`not complete` with the same two findings. First, `build-release` ran
+`python -m build` outside the guard, so an activated `.venv` supplied the
+interpreter without owning the lock; the recipe now runs under `$(UV_GUARD)`,
+the Make ownership contract asserts that form, the inventory records the row,
+and `test_build_release_blocks_a_clean_until_release` holds a blocking fake
+`python` inside the recipe while a direct `make clean` waits. Second, the
+Windows end-to-end contract checked only that a sleeping grandchild had exited
+after the guard returned, which a launcher that closed the job early could also
+satisfy. The rewritten contract keeps the grandchild alive behind a release
+file, proves the foreground child has exited while the launcher still runs,
+requires a `--try` contender to be refused at the same moment, then releases
+the grandchild and checks that its completion file exists before the guard
+returns.
+
 Overlapping runs after the repairs: run 3 (the `2bd638fd9` tree) stopped at the
 two-hour tool budget while queued on compiler admission; run 4 (the rebased
 tree) had lint exit 75 after a one-hour lock wait behind a long test batch, and
@@ -1512,3 +1528,12 @@ checkout with another gate. A hosted mutation run cannot share this worktree's
   module. The step now runs through `scripts/environment_lock.py` like the
   environment-lock Windows contract step beside it; the focused contract module
   passes (21 tests) and the configuration total rises to 35 net lines.
+- 2026-12-12T22:50:00Z: Repaired the two findings both hosted assessments
+  returned at `3ceab7d80`. `build-release` now runs `python -m build` under
+  `$(UV_GUARD)`, with a Make ownership contract, a direct-Make contention test
+  against a blocking fake `python`, and an inventory row. The Windows
+  end-to-end contract now proves the lock outlives the foreground child: it
+  keeps the grandchild behind a release file, checks the foreground has exited
+  while the launcher still runs, requires a contender to be refused, then
+  releases the grandchild and checks its completed work before the guard
+  returns.

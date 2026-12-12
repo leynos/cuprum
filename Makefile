@@ -510,7 +510,7 @@ develop: build $(DEVELOP_DEV_FAST_PREREQUISITE) ## Build the native extension in
 	$(UV_RUN_ENV) $(UV_GROUP_GUARD) sh -c $(call shell_quote,$(DEVELOP_SCRIPT))
 
 build-release: ## Build artefacts (sdist & wheel)
-	python -m build --sdist --wheel
+	$(UV_GUARD) python -m build --sdist --wheel
 
 # `clean` also removes the boundary harnesses' per-run evidence. Each
 # `boundary-contract` and `boundary-faults` invocation keeps a copied workspace
