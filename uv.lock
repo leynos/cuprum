@@ -137,7 +137,7 @@ dev = [
     { name = "pylint", specifier = "==4.0.9" },
     { name = "pyright" },
     { name = "pytest" },
-    { name = "pytest-bdd" },
+    { name = "pytest-bdd", specifier = ">=9.0.1" },
     { name = "pytest-benchmark" },
     { name = "pytest-timeout" },
     { name = "pytest-xdist" },
