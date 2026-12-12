@@ -119,6 +119,7 @@ def supervised_spawn_config(
         deadline=deadline,
         clock=execution.observation.monotonic_clock,
         configured_timeout=execution.timeout,
+        observation=execution.observation,
     )
 
 

@@ -685,6 +685,11 @@ differs; injected-double tests assert the double was actually called.
 - 2026-12-12: Renumber the supervised-descendants ADR from 033 to 034. Main
   adopted ADR-033 for the owned-handle lifetime budget (#774), so the contents
   entry, its link target, and the design reference now name ADR-034.
+- 2026-12-12: Publish the supervised cleanup outcomes through the same
+  `group_teardown` execution event and `cuprum_group_teardowns_total` counter
+  as the group teardowns, superseding the earlier log-only decision. The
+  outcome values are closed and bounded, and the measured cleanup duration
+  rides on the incomplete outcome.
 
 ## Outcomes & retrospective
 
@@ -769,5 +774,10 @@ modules, each below 400 lines, with the shared doubles and conftest fixture
 carried alongside. The eighteenth round splits the remaining two oversized
 suites, restores the POSIX scope the split had narrowed, and pins the
 independently cancelled settlement as an expiry after an earlier handled
-cancellation. A nineteenth assessment request is pending. Hosted CI, the
-original-issue assessment, the formal review loop, and the merge remain.
+cancellation. The pre-merge checks' warnings are also repaired: the migration
+guide signposts the policy, the developers' guide documents the supervisor
+internals, the frame decoder and its size bound have Hypothesis properties, and
+the supervised cleanup outcomes publish through the `group_teardown` event and
+`cuprum_group_teardowns_total` counter. A nineteenth assessment request is
+pending. Hosted CI, the original-issue assessment, the formal review loop, and
+the merge remain.

@@ -46,6 +46,10 @@ _OUTCOMES = (
     (GroupTeardownOutcome.SIGNAL_REFUSED, None),
     (GroupTeardownOutcome.UNSIGNALABLE, None),
     (GroupTeardownOutcome.SETTLEMENT_TIMEOUT, _MEASURED_SETTLE_S),
+    (GroupTeardownOutcome.SUPERVISED_CLEANUP_INCOMPLETE, _MEASURED_SETTLE_S),
+    (GroupTeardownOutcome.SUPERVISED_RECORD_MISSING, None),
+    (GroupTeardownOutcome.SUPERVISED_ALLOWANCE_EXPIRED, None),
+    (GroupTeardownOutcome.SUPERVISED_RECLAIM_FAILED, None),
 )
 
 
