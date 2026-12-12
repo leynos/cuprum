@@ -3157,7 +3157,7 @@ launcher belongs on `launch_detached()`. The policy is Linux-only and is
 refused on `lines()`, pipelines, owned handles, and detached launch before a
 child exists. The accepted rationale, the rejected alternatives, and the
 residual limits are recorded in
-[ADR-033](adrs/adr-0033-opt-in-supervised-descendants.md).
+[ADR-034](adrs/adr-0034-opt-in-supervised-descendants.md).
 
 ### 8.1.6 Detached command launch
 

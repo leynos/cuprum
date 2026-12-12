@@ -1,4 +1,6 @@
-# Architectural decision record (ADR) 033: Opt-in supervised descendants
+# Architectural decision record (ADR) 034: Opt-in supervised descendants
+
+Renumbered from 0033 on 2026-12-12 (duplicate number).
 
 ## Status
 
