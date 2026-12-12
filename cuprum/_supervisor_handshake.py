@@ -12,10 +12,13 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import logging
 import typing as typ
 
 from cuprum._subprocess_timeout import _raise_timeout_expired, _TimeoutContext
+from cuprum._supervised_cleanup_report import (
+    SupervisedCleanupReport,
+    report_supervised_cleanup,
+)
 from cuprum._supervisor_channel import _AsyncFrameReader, send_terminate_request
 from cuprum._supervisor_failures import _raise_failure
 from cuprum._supervisor_protocol import (
@@ -28,7 +31,7 @@ from cuprum._supervisor_protocol import (
 if typ.TYPE_CHECKING:
     import socket
 
-_LOGGER = logging.getLogger(__name__)
+    from cuprum._pipeline_types import _StageObservation
 
 # The supervisor is a fresh interpreter that imports two small stdlib-only
 # modules. Ten seconds admits a loaded host without hanging a broken one.
@@ -50,6 +53,8 @@ def _request_termination(control: socket.socket) -> None:
 async def _reclaim_supervisor(
     delegate: asyncio.subprocess.Process,
     control: socket.socket | None = None,
+    *,
+    observation: _StageObservation | None = None,
 ) -> int | None:
     """Stop and reap a supervisor whose startup did not produce a command.
 
@@ -73,11 +78,9 @@ async def _reclaim_supervisor(
         try:
             return await asyncio.wait_for(delegate.wait(), _RECLAIM_TIMEOUT_S)
         except TimeoutError:
-            _LOGGER.warning(
-                "cuprum.supervised_reclaim_failed pid=%s; the supervisor did "
-                "not exit after SIGKILL, so a command it created may still be "
-                "running",
-                delegate.pid,
+            report_supervised_cleanup(
+                observation,
+                SupervisedCleanupReport.reclaim_failed(delegate.pid),
             )
             return None
 

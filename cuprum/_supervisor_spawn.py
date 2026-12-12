@@ -41,6 +41,7 @@ if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
     from cuprum._constants import PipeStream
+    from cuprum._pipeline_types import _StageObservation
     from cuprum._supervisor_process import _SupervisedProcess
 
 # The supervisor is a fresh interpreter that imports two small stdlib-only
@@ -67,6 +68,7 @@ class _SupervisedSpawnConfig:
     deadline: float | None = None
     clock: cabc.Callable[[], float] = time.monotonic
     configured_timeout: float | None = None
+    observation: _StageObservation | None = None
 
 
 def _spawn_request_payload(config: _SupervisedSpawnConfig) -> bytes:
@@ -211,7 +213,11 @@ async def _spawn_attached_supervisor(
         )
     except BaseException:
         if delegate is not None:
-            await _reclaim_supervisor(delegate, parent_sock)
+            await _reclaim_supervisor(
+                delegate,
+                parent_sock,
+                observation=config.observation,
+            )
         parent_sock.close()
         raise
     return delegate
@@ -327,6 +333,7 @@ async def spawn_supervised_process(
             reader,
             started.pid,
         )
+        process.attach_observation(config.observation)
         process.set_cleanup_grace(config.grace)
         return process
     finally:
@@ -336,7 +343,13 @@ async def spawn_supervised_process(
             # the reclaim wait pending past the supervisor's exit.
             _release_failed_startup(delegate)
             try:
-                await _shielded_cleanup(_reclaim_supervisor(delegate, parent_sock))
+                await _shielded_cleanup(
+                    _reclaim_supervisor(
+                        delegate,
+                        parent_sock,
+                        observation=config.observation,
+                    )
+                )
             finally:
                 parent_sock.close()
 

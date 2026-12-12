@@ -228,7 +228,8 @@ class ExecEvent:
         :class:`~cuprum.events.GroupTeardownOutcome`. It is this field, rather
         than ``note`` or ``error_type``, that a bounded metric is labelled
         from, so no pid, path, or error string can reach a metric label.
-        ``None`` for other phases.
+        Supervised cleanup outcomes share this event and category so their
+        counters need no second metric name. ``None`` for other phases.
     settle_s:
         How long the group-settlement wait had run when it expired, carried by
         a ``settlement_timeout`` event. ``None`` on the other outcomes, so an

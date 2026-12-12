@@ -21,8 +21,16 @@ import time
 import typing as typ
 
 from cuprum._rusage import ChildResourceUsage
+from cuprum._supervised_cleanup_report import (
+    SupervisedCleanupReport,
+    report_supervised_cleanup,
+    report_supervised_final,
+)
 from cuprum._supervisor_channel import send_terminate_request
-from cuprum._supervisor_diagnostics import _has_cleanup_diagnostics, _log_final
+from cuprum._supervisor_diagnostics import (
+    _has_cleanup_diagnostics,
+    _log_supervisor_failed,
+)
 from cuprum._supervisor_errors import (
     _FORCED_EXIT_WAIT_S,
     _SUPERVISED_CLEANUP_ALLOWANCE_S,
@@ -46,6 +54,7 @@ from cuprum._supervisor_teardown import terminate_supervised_process
 if typ.TYPE_CHECKING:
     import socket
 
+    from cuprum._pipeline_types import _StageObservation
     from cuprum._supervisor_channel import _AsyncFrameReader
 
 _LOGGER = logging.getLogger(__name__)
@@ -68,6 +77,7 @@ class _SupervisedProcess(asyncio.subprocess.Process):
     ) -> None:
         """Wrap a started supervisor and the command it reported."""
         self._delegate = delegate
+        self.observation: _StageObservation | None = None
         self._transport = delegate
         self._control = control
         self._reader = reader
@@ -106,6 +116,13 @@ class _SupervisedProcess(asyncio.subprocess.Process):
     def exit_at(self) -> float | None:
         """The monotonic reading when the command's exit record arrived."""
         return self._exit_at
+
+    def attach_observation(
+        self,
+        observation: _StageObservation | None,
+    ) -> None:
+        """Attach the execution observation cleanup reports against."""
+        self.observation = observation
 
     @property
     def cleanup_escalated(self) -> bool:
@@ -238,7 +255,12 @@ class _SupervisedProcess(asyncio.subprocess.Process):
             if final is None:
                 final = await self._read_final()
             supervisor_status = await self._delegate.wait()
-            _log_final(self.pid, final, supervisor_status)
+            report_supervised_final(
+                self.observation,
+                self.pid,
+                final,
+                supervisor_status,
+            )
             # A missing final record leaves cleanup unproven, not settled; once
             # settlement has forced the supervisor, that stays true even if a
             # late record arrives.
@@ -280,12 +302,12 @@ class _SupervisedProcess(asyncio.subprocess.Process):
                         asyncio.shield(self._cleanup_task),
                         _FORCED_EXIT_WAIT_S,
                     )
-                _LOGGER.warning(
-                    "cuprum.supervised_cleanup_allowance_expired pid=%s "
-                    "allowance_s=%.3f; the supervisor did not settle after "
-                    "the command exited",
-                    self.pid,
-                    self._cleanup_allowance,
+                report_supervised_cleanup(
+                    self.observation,
+                    SupervisedCleanupReport.allowance_expired(
+                        self.pid,
+                        allowance_s=self._cleanup_allowance,
+                    ),
                 )
 
     async def _next_record(
@@ -305,13 +327,11 @@ class _SupervisedProcess(asyncio.subprocess.Process):
             self._final_error = error
             return None
         if isinstance(record, _Failure):
-            _LOGGER.warning(
-                "cuprum.supervised_supervisor_failed pid=%s stage=%s errno=%r "
-                "message=%s; the supervisor ended without a final record",
+            _log_supervisor_failed(
                 self.pid,
-                record.stage,
-                record.errno,
-                record.message,
+                stage=record.stage,
+                errno=record.errno,
+                message=record.message,
             )
         return record
 

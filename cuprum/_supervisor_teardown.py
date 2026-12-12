@@ -11,15 +11,16 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import logging
 
+from cuprum._supervised_cleanup_report import (
+    SupervisedCleanupReport,
+    report_supervised_cleanup,
+)
 from cuprum._supervisor_errors import (
     _FORCED_EXIT_WAIT_S,
     _SUPERVISED_CLEANUP_ALLOWANCE_S,
     _SupervisedStatusMissingError,
 )
-
-_LOGGER = logging.getLogger(__name__)
 
 
 async def _settle_cleanup(process: asyncio.subprocess.Process) -> None:
@@ -71,12 +72,12 @@ async def terminate_supervised_process(
                 hard_kill()
             with contextlib.suppress(TimeoutError, _SupervisedStatusMissingError):
                 await asyncio.wait_for(process.wait(), _FORCED_EXIT_WAIT_S)
-            _LOGGER.warning(
-                "cuprum.supervised_cleanup_allowance_expired pid=%s "
-                "allowance_s=%.3f; the supervisor did not settle and was "
-                "force-killed, so its subtree may have outlived the run",
-                process.pid,
-                allowance,
+            report_supervised_cleanup(
+                getattr(process, "observation", None),
+                SupervisedCleanupReport.allowance_expired(
+                    process.pid,
+                    allowance_s=allowance,
+                ),
             )
             return False
         return False

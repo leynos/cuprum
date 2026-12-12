@@ -18,9 +18,6 @@ import signal
 import typing as typ
 
 from cuprum._cleanup_reporting import _report_discarded_cleanup
-from cuprum._group_teardown import (
-    signal_target_or_report,
-)
 from cuprum._process_exit import _await_process_exit
 from cuprum._process_signal import (
     _escalate_after_grace,
@@ -28,6 +25,7 @@ from cuprum._process_signal import (
     _settlement,
     _SettlementTarget,
 )
+from cuprum._signal_reporting import signal_target_or_report
 from cuprum._supervisor_process import terminate_supervised_process
 
 if typ.TYPE_CHECKING:
@@ -141,7 +139,7 @@ async def _terminate_process_with_wait(
     not: the first phase asks every member of the target to exit, the second
     compels whichever of them outlived the grace period. Only the target of
     those signals, and of the settlement they wait on, differs.
-    :func:`~cuprum._group_teardown.signal_target_or_report` delivers to it and
+    :func:`~cuprum._signal_reporting.signal_target_or_report` delivers to it and
     :func:`~cuprum._process_signal._settlement` waits on it, so those are the
     two places that decide which target this run has.
 
