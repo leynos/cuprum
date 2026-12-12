@@ -3741,8 +3741,10 @@ writes a structured `WARNING` record to the `cuprum.timeout` logger, even when
 no observe hook is registered. One route is quieter: a `run()` whose child had
 already exited, and whose deadline then passed while its output was still being
 collected, raises `TimeoutExpired` without this record and without the
-`timeout` event. The `subprocess_timeout_expired pid=… timeout=… mode=…` record
-carries:
+`timeout` event, so `cuprum_timeouts_total` does not count it either. Its
+`settled` event still reports a `terminal_outcome` of `timeout`, which is the
+signal to count where every expiry matters. The
+`subprocess_timeout_expired pid=… timeout=… mode=…` record carries:
 
 - `cuprum_operation`: `"wait"`
 - `cuprum_pid`: the subprocess process ID (PID), or `None` when no process was
@@ -3761,8 +3763,9 @@ also emits a `DEBUG` `stream_consumer_failed` record on the
 whether or not the run has an observation.
 
 The drain failure is absorbed so it cannot displace `TimeoutExpired` or
-`CancelledError`. Logging is best-effort; the same values are emitted as
-`timeout` and `teardown_error` events, so the two channels cannot disagree.
+`CancelledError`. Logging is best-effort; whenever a record is written, the
+same values are emitted as `timeout` and `teardown_error` events, so the two
+channels cannot disagree.
 
 An owned handle's `wait(timeout=...)` expiry is the exception. It stops and
 reaps the child and records the result, and the `settled` event reports
