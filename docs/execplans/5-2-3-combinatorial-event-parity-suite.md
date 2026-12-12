@@ -5,7 +5,9 @@ This ExecPlan (execution plan) is a living document. The sections `Constraints`,
 `Outcomes & retrospective`, `Conformance basis`, and `Verification plan` must
 be kept up to date as work proceeds.
 
-Status: DRAFT (expert review applied; awaiting user approval)
+Status: DRAFT (expert review applied; scope decisions settled by the user on
+2026-12-12; rebased onto `main` at `70e9535ad`; awaiting explicit approval to
+implement)
 
 Branch: `5-2-3-combinatorial-event-parity-suite`
 
@@ -48,10 +50,10 @@ both fields the roadmap item names.
 
 After this change:
 
-1. `make test` runs a matrix of 64 cells, one real command or two-stage pipeline
-   per cell: four hook kinds, by eight output modes, by two subjects. Twenty
-   further items cover `SafeCmd.lines()`, byte mode, and overlapping concurrent
-   runs (D12).
+1. `make test` runs a matrix of 96 cells, one real run per cell: four hook
+   kinds, by eight output modes, by three subjects — a command, a two-stage
+   pipeline, and `SafeCmd.lines()`. Sixteen further items cover byte mode and
+   overlapping concurrent runs (D12).
 2. Each cell is checked against a specification of the payload — programme,
    argv, cwd, env, pid, line, and timestamp semantics — so a failure names the
    field and the event that broke.
@@ -211,10 +213,11 @@ Other triggers:
   until all `exit` events have been seen and then yields 200 loop turns. With
   that shape the no-op drain loses every line record on all three trees
   (`Artefacts`).
-- R9. Child-process cost. One pass over the matrix is 96 children (32 commands
-  and 32 two-stage pipelines), and the D12 items add about 28. Each item runs
-  once. Faults add about 120 children and the feature about 12, about 260 in
-  all. Measured cost was 17–30 ms per cell idle and 65–125 ms loaded.
+- R9. Child-process cost. One pass over the matrix is 128 children (32 commands,
+  32 two-stage pipelines, and 32 `lines()` runs), and the D12 items add about
+  20. Each item runs once. Faults add about 120 children and the feature about
+  14, about 280 in all. Measured cost was 17–30 ms per cell idle and 65–125 ms
+  loaded.
 - R10. Hosts whose interpreter is a launcher stub report a different pid
   (Windows virtual environments). Likelihood: low; the Python suite runs on
   Linux in CI. Mitigation: the matrix modules skip on Windows with that reason.
@@ -231,6 +234,9 @@ Other triggers:
 - [x] (2026-12-03) User decision on D2: validate the specification against the
   old trees once and commit nothing. Isolation re-verified; a prototype checker
   run on all four historical trees and on `origin/main` (`b35537bad`).
+- [x] (2026-12-12) User decisions: D12 accepted; "line-callback mode" read by
+  least surprise, so `SafeCmd.lines()` is a full subject (D4). Rebased onto
+  `main` at `70e9535ad` with no conflict; prototype re-run there.
 - [ ] Plan approved by the user.
 - [ ] `EP-M1` Line-event parity stops comparing `None` with `None`.
 - [ ] `EP-M2` Every cell meets the specification and every fault is rejected.
@@ -301,17 +307,17 @@ take effect when the user approves the plan.
 
 - D1. Decision: the core matrix is the full Cartesian product of hook kind
   (`sync`, `async`, `awaitable`, `mixed`), `capture`, `echo`, and `on_line`
-  (each on or off), and subject (`command`, `pipeline`): 4 × 8 × 2 = 64 cells.
-  Rationale: the roadmap says "every combination", and the product is cheap, so
-  no covering-array argument about which combinations matter is needed. The
-  kinds follow the three branches of `_emit_observe_hook`: `sync` returns
-  `None`; `async` is an `async def`, a native coroutine; `awaitable` is a plain
-  callable returning an object with `__await__`, which reaches
-  `inspect.isawaitable`, and it parks as R8 describes; `mixed` registers `sync`
-  and `awaitable` together. `pipeline` is a subject because pipelines build
-  their observations elsewhere. Three specification-only groups sit beside the
-  product (D12). Rejected as axes: per-stream overrides and the stream backend
-  (D11).
+  (each on or off), and subject (`command`, `pipeline`, `lines`): 4 × 8 × 3 =
+  96 cells. `lines` is `SafeCmd.lines()` (D4). Rationale: the roadmap says
+  "every combination", and the product is cheap, so no covering-array argument
+  about which combinations matter is needed. The kinds follow the three
+  branches of `_emit_observe_hook`: `sync` returns `None`; `async` is an
+  `async def`, a native coroutine; `awaitable` is a plain callable returning an
+  object with `__await__`, which reaches `inspect.isawaitable`, and it parks as
+  R8 describes; `mixed` registers `sync` and `awaitable` together. `pipeline`
+  is a subject because pipelines build their observations elsewhere. Two
+  specification-only groups sit beside the product (D12). Rejected as axes:
+  per-stream overrides and the stream backend (D11).
 - D2. Decision (user, 2026-12-03): validate the specification against the old
   trees once and commit nothing. The "before and after" for each optimization
   is a pair of trees that differ by exactly that optimization's commit:
@@ -332,18 +338,19 @@ take effect when the user approves the plan.
 - D3. Decision: no projection or trace type. Rationale: D2 removed the only
   consumer. A prototype digest of projected fields matched within each pair
   during planning; it is evidence, not a deliverable.
-- D4. Decision: "line-callback mode" means `RunOutputOptions.on_line`, and the
-  plan also covers the two other plausible readings. Rationale: three readings
-  exist. (a) `on_line`, the caller's callback, which is composed into the same
-  per-line closure as observe-hook emission and is the only reading that adds a
-  distinct axis. (b) The profiling baseline's "line-callback" scenario
-  (`--line-callbacks`), which installs an _observe hook_ that counts line
-  events; under that reading the axis is the hook axis already crossed, and
-  "mode" collapses to whether any consumer reads the stream, which capture and
-  echo already vary. (c) `SafeCmd.lines()`, which many users would call
-  line-callback mode: it installs its own awaitable-returning sink as
-  `on_line`. It is covered by four specification-only items (D12), and EP-M4's
-  property draws an awaitable-returning callback, the shape it installs.
+- D4. Decision (user, 2026-12-12: "go with the principle of least surprise"):
+  "line-callback mode" covers both things a user would call by that name, and
+  both are crossed in full. Three readings exist. (a)
+  `RunOutputOptions.on_line`, the caller's callback, composed into the same
+  per-line closure as observe-hook emission: it is the `on_line` axis. (b)
+  `SafeCmd.lines()`, the reading most users would mean: it is a subject,
+  crossed with every hook kind, capture, echo, and a caller `on_line`, 32
+  cells. It installs its own awaitable-returning sink, so none of its cells is
+  silent, and it has its own spawn and finalization path. (c) The profiling
+  baseline's "line-callback" scenario (`--line-callbacks`), which installs an
+  _observe hook_ that counts line events: that is the hook axis, already
+  crossed. A planning probe ran all 32 `lines()` cells on the four historical
+  trees and on `main`, on Python 3.12 and 3.14, with no violation.
 - D5. Decision: the in-run oracle for a line event's invariant fields is its own
   stage's `start` event, plus literals. Rationale: `start` is built by the
   generic `_StageObservation.emit`, which neither optimization changed, so no
@@ -383,20 +390,20 @@ take effect when the user approves the plan.
   only the pump between stages and never a line-observed stream, and CI's
   ordinary jobs skip extension tests, so a backend slice would report success
   for not running unless added to `EXTENSION_TEST_TARGETS`.
-- D12. Decision (recommended to the user 2026-12-03; drop on request): three
-  specification-only groups beside the product. (1) `SafeCmd.lines()`, one item
-  per hook kind with capture on, on every tree: it is reading (c) of D4. (2)
-  Byte mode, `run_bytes_sync` with each hook kind and `capture`, `echo`, or
-  both (12 cells; `on_line` is refused in byte mode). It is the only path on
-  which every line event carries `capture_mode` `BYTES`, and on which
-  undecodable bytes reach line events as replacement characters. `run_bytes`
-  first appears after 5.2.1, so it is validated on the 5.2.2 pair and HEAD
-  only; a planning probe found its line events equal to its `start` event on
-  all three. (3) `run_concurrent`, one item per hook kind: two commands with
-  distinct scripts under shared hooks, whose children rendezvous through their
-  witness files so the runs provably overlap. The hoist bound per-stream state,
-  and state shared across streams is exactly the defect overlap would expose.
-  In all, 20 items and about 28 children.
+- D12. Decision (recommended 2026-12-03; accepted by the user 2026-12-12): two
+  specification-only groups beside the product. (1) Byte mode, `run_bytes_sync`
+  with each hook kind and `capture`, `echo`, or both (12 cells; `on_line` is
+  refused in byte mode). It is the only path on which every line event carries
+  `capture_mode` `BYTES`, and on which undecodable bytes reach line events as
+  replacement characters. `run_bytes` first appears after 5.2.1, so it is
+  validated on the 5.2.2 pair and HEAD only; a planning probe found its line
+  events equal to its `start` event on all three. (2) `run_concurrent`, one
+  item per hook kind: two commands with distinct scripts under shared hooks,
+  whose children rendezvous through their witness files so the runs provably
+  overlap. The hoist bound per-stream state, and state shared across streams is
+  exactly the defect overlap would expose. In all, 16 items and about 20
+  children. `SafeCmd.lines()`, first recommended here as four items, is now a
+  full subject of the matrix (D4).
 
 ## Outcomes & retrospective
 
@@ -404,8 +411,10 @@ To be completed during implementation.
 
 ## Context and orientation
 
-Facts in this section were read at `c966dbf14` (`main`, 2026-11-25). Relocate a
-symbol with `git grep -n "def <name>\|class <name>" -- cuprum tests`.
+Facts in this section were read at `c966dbf14` (`main`, 2026-11-25) and
+re-checked at `70e9535ad` (`main`, 2026-12-12) after the rebase; every seam,
+helper, and fixture this plan names still exists there. Relocate a symbol with
+`git grep -n "def <name>\|class <name>" -- cuprum tests`.
 
 ### How a line event is made
 
@@ -535,7 +544,8 @@ Documentation: developers' guide 75, design 30, repository layout 25, roadmap
 
 ## Conformance basis
 
-There is no Terms of Reference. Upstream artefacts, all at `c966dbf14`:
+There is no Terms of Reference. Upstream artefacts, all unchanged between
+`c966dbf14` and `70e9535ad` in the parts cited:
 
 - `docs/roadmap.md` item 5.2.3, with its prerequisites 5.2.1 and 5.2.2, both
   marked done.
@@ -650,7 +660,7 @@ behavioural feature (EP-M5) observes the same semantics with the real clock.
 | L3     | A final unterminated line is still emitted.                                                                                           | LINES   |
 | L4     | UTF-8 text is decoded; in byte mode (D12) an undecodable byte arrives as U+FFFD.                                                      | LINES   |
 | L5     | Lines of one (stage, stream) arrive in write order, exactly once; nothing is assumed across streams.                                  | LINES   |
-| L6     | A pipeline's interior stdout produces no line event; a silent cell produces none at all.                                              | LINES   |
+| L6     | A pipeline's interior stdout produces no line event; a silent cell produces none at all; a `lines()` cell is never silent.            | LINES   |
 | L7     | With a synchronous hook and a callback, each line reaches the hook, then the callback, with the same text.                            | ORDER   |
 | T1     | Every `timestamp` is a reading of the wall clock, not of the monotonic clock.                                                         | TIME    |
 | T2     | Each emission takes one fresh reading: distinct events carry distinct readings, and every hook of one emission sees the same event.   | TIME    |
@@ -728,7 +738,7 @@ Finite obligations use exhaustive parametrization; `INV-GEN` uses Hypothesis.
 | no emission when `on_line` is set                  | `_line_event_emitter`, `async` cells      | `line`        | LINES, FIELD count |
 | no emission when capture is off; when echo is on   | `_line_event_emitter`, `async` cells      | `line`        | LINES, FIELD count |
 | awaitable result dropped and closed                | `_observability._emit_observe_hook`       | `line`        | LINES, HOOK        |
-| final drain skipped                                | both `_wait_for_exec_hook_tasks` imports  | `line`        | LINES, HOOK        |
+| final drain skipped                                | the `_wait_for_exec_hook_tasks` imports   | `line`        | LINES, HOOK        |
 | callback before hook                               | `_line_callbacks._compose_line_callbacks` | `order`       | ORDER              |
 | stage pids swapped in a pipeline                   | emitter field, by stage                   | `pid`         | FIELD, LITERAL     |
 | `\r` kept on a CRLF line                           | `emit_event` wrapper                      | `line`        | LINES              |
@@ -736,11 +746,12 @@ Finite obligations use exhaustive parametrization; `INV-GEN` uses Hypothesis.
 _Table 3: Seeded faults, the seam each uses, and the predicted rejection._
 
 "FIELD count" means the rule reports zero examined items where `applies` says
-it should have some. "Both imports" means the two names production calls:
-`cuprum._command_finalization` and `cuprum._pipeline_finalize`. The "every
-phase" tag fault is the one the `start` comparison cannot see, which is why the
-literals exist. Where a fault wraps a coroutine it must close what it drops, so
-no "never awaited" warning masks the result.
+it should have some. "The imports" means the three names production calls, in
+`cuprum._command_finalization`, `cuprum._pipeline_finalize`, and
+`cuprum._line_stream_finalization`; the last exists only on trees that have it.
+The "every phase" tag fault is the one the `start` comparison cannot see, which
+is why the literals exist. Where a fault wraps a coroutine it must close what
+it drops, so no "never awaited" warning masks the result.
 
 ### Formal verification decision
 
@@ -748,10 +759,12 @@ None; see D6. Residual gaps, stated so they are not rediscovered as omissions:
 `resolved_path` is `None` in the process-level matrix because the historical
 trees have no executable binding (EP-M1 and EP-M4 populate it in process);
 per-stream overrides, the stream backend, and the deferred path at 256 tasks
-keep their existing tests; byte mode has no "before" for 5.2.1; failing hooks
-are covered by V1 and `test_line_event_emission_hook_contract.py`;
-early-closing and broken-pipe pipelines keep theirs; lines longer than
-`max_line_chars` keep theirs; Windows is skipped.
+keep their existing tests; `SafeCmd.start_bytes()`, added on `main` after this
+plan was drafted (ADR-032), keeps its own; byte mode has no "before" for 5.2.1;
+failing hooks are covered by V1 and
+`test_line_event_emission_hook_contract.py`; early-closing and broken-pipe
+pipelines keep theirs; lines longer than `max_line_chars` keep theirs; Windows
+is skipped.
 
 ### Suggested BDD features
 
@@ -950,7 +963,7 @@ everything added is test-only.
 - `EP-M1`: existing parity tests discriminate on every hoisted field.
   Acceptance: five mutants flip from passing to failing. Recovery: revert the
   commit. Remaining: modes, real runs, history.
-- `EP-M2`: 64 cells and the D12 items meet the specification; every fault is
+- `EP-M2`: 96 cells and the D12 items meet the specification; every fault is
   rejected as predicted. Acceptance: no `xfail` remains, the snapshot is
   stored, and the stability runs are clean. Recovery: delete the new files; no
   existing file depends on them. Remaining: history, generated inputs.
@@ -1051,12 +1064,12 @@ for rev in 71aaf3ebe c0e871fc5; do
 done 2>&1 | tee /tmp/history-faults-cuprum-5-2-3-combinatorial-event-parity-suite.out
 ```
 
-Expected: every summary line of the first log ends `0 with violations`, with 72
-items on the 5.2.1 pair (64 cells, four `lines()` items, and four concurrent
-items) and 84 on the 5.2.2 pair (adding 12 byte-mode cells); within each pair
-the per-cell examined counts are identical. Every fault run ends with a
-non-zero violation count in each non-silent cell. Copy the summaries into
-`Artefacts and notes`, then remove `$SCRATCH`.
+Expected: every summary line of the first log ends `0 with violations`, with
+100 items on the 5.2.1 pair (96 cells and four concurrent items) and 112 on the
+5.2.2 pair (adding 12 byte-mode cells); within each pair the per-cell examined
+counts are identical. Every fault run ends with a non-zero violation count in
+each non-silent cell. Copy the summaries into `Artefacts and notes`, then remove
+`$SCRATCH`.
 
 Focused loops:
 
@@ -1098,8 +1111,8 @@ make nixie          # when Markdown changed
 
 Acceptance, as behaviour:
 
-1. `uv run pytest -q cuprum/unittests/test_event_parity_matrix.py` reports 64
-   cell items and the 20 D12 items passing, plus its guards.
+1. `uv run pytest -q cuprum/unittests/test_event_parity_matrix.py` reports 96
+   cell items and the 16 D12 items passing, plus its guards.
 2. Editing `_LineEventEmitter.emit_line` to pass `env=None` fails
    `make test-python` with a report naming `env`; before this work nothing
    failed.
@@ -1155,6 +1168,26 @@ tree       role           Python 3.12          Python 3.14          examined lin
 c0e871fc5  after 5.2.2    0 violations x3      0 violations x3      455
 b35537bad  origin/main    0 violations x3      0 violations x3      455
 with a CRLF line added: 0 violations on all five trees (3.14), 490 lines
+```
+
+Re-run on 2026-12-12 at `70e9535ad` (`main` after the rebase), with the CRLF
+line: 0 violations in 64 cells, three repetitions each on Python 3.12 and 3.14,
+490 line events examined per run, on a heavily loaded host (5 s to 60 s per
+run). The `cwd`, `env`, `pid`, line, clock, and skipped-drain faults were
+rejected as before.
+
+`SafeCmd.lines()` probe of 2026-12-12 (`lines_probe.py` in scratch): hook kind
+by capture, echo, and caller `on_line`, 32 cells, checking line order and text,
+pid, `cwd`, equality with `start`, one `exit`, and the iterator's and the
+caller's deliveries:
+
+```plaintext
+tree       Python 3.12            Python 3.14
+7b86b904   0 violations of 32     0 violations of 32
+71aaf3ebe  0 violations of 32     0 violations of 32
+4419c7c6   0 violations of 32     0 violations of 32
+c0e871fc5  0 violations of 32     0 violations of 32
+70e9535ad  0 violations of 32     0 violations of 32
 ```
 
 Seeded faults against the prototype; each fault rejected in the 56 non-silent
@@ -1276,8 +1309,8 @@ class Cell:
     def is_byte_mode(self) -> bool: ...
 
 
-MATRIX: tuple[Cell, ...]  # 64 cells; COMMAND and PIPELINE only
-D12_ITEMS: tuple[Cell, ...]  # 4 LINES, 12 BYTES, 4 CONCURRENT
+MATRIX: tuple[Cell, ...]  # 96 cells; COMMAND, PIPELINE, and LINES
+D12_ITEMS: tuple[Cell, ...]  # 12 BYTES, 4 CONCURRENT
 ALL_ITEMS: tuple[Cell, ...]  # MATRIX + D12_ITEMS
 
 
@@ -1405,3 +1438,14 @@ specification; tests of retention extend `test_line_observe_support.py`.
   `lines()`, byte-mode, and concurrent items, pending the user's confirmation.
   The fault module moved under `tests/helpers/event_parity/` so EP-M3 can run
   it against old trees. Milestone order is unchanged; EP-M3 adds no file.
+- 2026-12-12: user decisions and rebase. The D12 recommendations are accepted.
+  "Line-callback mode" is read by the principle of least surprise: both
+  `on_line` and `SafeCmd.lines()` are crossed in full, so `lines` became a
+  third subject and the matrix grew from 64 to 96 cells, with byte mode and
+  concurrent runs as the 16 remaining D12 items. A probe ran all 32 `lines()`
+  cells on the four historical trees and on `main` without violation. The
+  branch was rebased onto `main` at `70e9535ad` without conflict; every seam,
+  helper, and fixture the plan names was re-checked there, the prototype passed
+  again, and the skipped-drain fault gained the `lines()` finalization binding
+  that `main` now has. `SafeCmd.start_bytes()`, new on `main`, is recorded as a
+  residual gap with its own tests. Milestones are unchanged.
