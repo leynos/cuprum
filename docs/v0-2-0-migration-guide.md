@@ -1,7 +1,7 @@
 # Cuprum 0.2.0 migration guide
 
 This guide helps an application that already uses Cuprum 0.1 move to Cuprum
-0.2.0. It also has short sections for anyone who tested the 0.2.0-beta1 or
+0.2.0. It also has sections for anyone who tested the 0.2.0-beta1 or
 0.2.0-beta2 prerelease. Readers who are new to Cuprum need none of this: start
 with the [users' guide](users-guide.md) instead.
 
@@ -21,11 +21,17 @@ bring further breaking changes, is a deliberate choice:
 <!-- shell-example: migration-install -->
 
 ```shell
-python -m pip install "cuprum==0.2.0b2"
+python -m pip install "cuprum==0.2.0b3"
 ```
 
-Then work through Table 1. Each row names a change, the code it affects, and
-where to find the fix. A row that does not match the application can be skipped.
+Then start from the release the application uses today:
+
+- **Cuprum 0.1:** work through Table 1 below. Each row names a change, the
+  code it affects, and where to find the fix. A row that does not match the
+  application can be skipped. The two beta sections can be ignored.
+- **0.2.0-beta1:** read [Upgrading from 0.2.0-beta1](#upgrading-from-020-beta1),
+  then continue with the beta2 section.
+- **0.2.0-beta2:** read [Upgrading from 0.2.0-beta2](#upgrading-from-020-beta2).
 
 | Change                                                                                            | Affects code that…                                                                                                  |
 | ------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
@@ -35,44 +41,38 @@ where to find the fix. A row that does not match the application can be skipped.
 | [Disjoint nested scopes deny](#disjoint-nested-scopes-now-deny-everything)                        | nests scopes whose allowlists share no program                                                                      |
 | [Scope managers derive policy on entry](#scope-managers-derive-policy-on-entry)                   | constructs a manager before entering under a restriction                                                            |
 | [Execution options are not child flags](#execution-options-are-no-longer-child-flags)             | passes `cwd=`, `env=`, `timeout=`, and similar to a builder                                                         |
-| [Configured timeouts include post-exit work](#configured-timeouts-include-post-exit-work)         | uses `timeout=` where post-exit stdin or pipe work now counts                                                       |
 | [Builder arguments are typed](#builder-arguments-are-a-typed-contract)                            | passes `bytes`, lists, or other objects to a builder                                                                |
-| [`rsync_sync()` takes local operands only](#rsync_sync-takes-local-operands-only)                 | passes a remote `host:path` or `rsync://` operand to `rsync_sync()`                                                 |
 | [`sh.make` uses the scoped catalogue](#shmake-resolves-the-scoped-catalogue)                      | calls `sh.make()` inside `scoped(catalogue=...)`                                                                    |
 | [Construct `ExecutionContext` by keyword](#construct-executioncontext-by-keyword)                 | passes four or more positional arguments to `ExecutionContext`                                                      |
 | [New execution event phases](#observe-hooks-see-new-event-phases)                                 | has an observe hook that rejects unknown `ExecEvent.phase` values                                                   |
 | [Metrics move to the settled event](#metrics-count-failures-from-the-settled-event)               | builds dashboards on `cuprum_failures_total` or durations                                                           |
 | [`ExecHook` moved](#import-exechook-from-cuprum)                                                  | imports `ExecHook` from `cuprum.context`                                                                            |
 | [Echo is bounded and fails soft](#echo-is-bounded-and-no-longer-fails-on-encoding)                | echoes very long lines, or relied on `UnicodeEncodeError`                                                           |
-| [Environment overlays resolve at spawn](#environment-overlays-resolve-at-spawn)                   | relied on an overlay snapshotting `os.environ`                                                                      |
 | [Smaller changes](#smaller-changes)                                                               | uses `visible_settings()`, `IOOptions`, or internal module paths                                                    |
 
 _Table 1: Upgrade checklist for applications using Cuprum 0.1._
 
 ## Upgrading from 0.2.0-beta1
 
-Beta testers already have most of 0.2.0. These changes arrived after beta1; the
-first eight can need an edit:
+Beta1 testers already have most of 0.2.0. Two releases have followed it, so the
+upgrade has two parts: the changes that arrived in beta2, listed here, and then
+everything under [Upgrading from 0.2.0-beta2](#upgrading-from-020-beta2).
+
+These beta2 changes can need an edit:
 
 - [Execution options are no longer child flags](#execution-options-are-no-longer-child-flags).
-- [Configured timeouts include post-exit work](#configured-timeouts-include-post-exit-work):
-  existing `timeout=` calls now also bound direct stdin reconciliation,
-  `SafeCmd.lines()` output and backpressure, and pipeline output collection.
+  The reserved builder keywords include `env_mode` and `process_group`, which
+  are `ExecutionContext` fields that beta2 added.
 - [Builder arguments are a typed contract](#builder-arguments-are-a-typed-contract):
   `bytes` and other non-`ArgValue` values are rejected.
 - [`sh.make` resolves the scoped catalogue](#shmake-resolves-the-scoped-catalogue).
 - [Observe hooks see new event phases](#observe-hooks-see-new-event-phases):
   `settled`, `group_teardown`, and `stdio_error` are new since beta1.
 - [Metrics count failures from the settled event](#metrics-count-failures-from-the-settled-event).
-- The reserved builder keywords include `env_mode` and `process_group`, which
-  are new `ExecutionContext` fields.
-- [Building the native extension now requires Rust 1.87](#building-the-native-extension-now-requires-rust-187):
-  source builds on Rust 1.85 or earlier must upgrade their toolchain.
-- [Captured single-command results](#captured-single-command-results) now use
-  `CapturedResult` for default text capture; explicit `RunOutputOptions` calls
-  keep the broader `CommandResult` type.
+- [Smaller changes](#smaller-changes): `CommandResult` and `Pipeline` moved to
+  their own modules, although both remain importable from `cuprum`.
 
-The rest is additive:
+The rest of beta2 is additive:
 
 - [environment policies](#environment-policies);
 - [executable bindings](#executable-bindings);
@@ -86,41 +86,219 @@ The rest is additive:
 - [redaction for telemetry](#opt-in-redaction-for-telemetry-projections); and
 - the `py.typed` marker.
 
-### Building the native extension now requires Rust 1.87
-
-> **Later change:** the workspace floor moved to Rust 1.88.0 when
-> `encoding_rs` was adopted for incremental UTF-8 decoding. The 1.87
-> requirement below records the beta2 migration; current build prerequisites
-> are in the
-> [users' guide](users-guide.md#build-prerequisites-for-native-extensions).
-
-The optional Rust extension now creates its anonymous pipes with
-`std::io::pipe`, which stabilized in Rust 1.87. The crates therefore declare
-`rust-version = "1.87.0"`, and a source build of the extension needs that
-toolchain or later. Users on Rust 1.85 or earlier must upgrade before building
-from source.
-
-This affects only builds that compile the extension. Pure-Python installations
-and the pre-built wheels are unaffected: they contain no Rust compilation step,
-so they keep working on the same Python versions as before. See
-[build prerequisites for native extensions](users-guide.md#build-prerequisites-for-native-extensions)
-for the full toolchain requirements.
-
 ## Upgrading from 0.2.0-beta2
 
-### Live byte streams are not in 0.2.0-beta2
+0.2.0-beta3 is a larger step than its name suggests: it changes several
+behaviours that beta2 shipped, as well as adding features. Work through Table 2
+first. As in Table 1, each row names a change and the code it affects, and a
+row that does not match the application can be skipped.
 
-`SafeCmd.start_bytes()` and the `RunningBytesCommand`, `ByteStreamReader`,
-`ByteChunk`, `StreamClosure`, and `LiveStreamError` types are unreleased. They
-are absent from `0.2.0-beta2`, so an application pinned to that prerelease
-cannot use them and needs no migration for them. See
-[Consume output from a running child as bytes](users-guide.md#consume-output-from-a-running-child-as-bytes)
-for the contract an unreleased build provides.
+| Change                                                                                                          | Affects code that…                                                                                                |
+| --------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| [Captured results are `CapturedResult`](#captured-single-command-results)                                       | coalesces result streams with `or ""`, checks a result's exact type, or compares results for equality             |
+| [Scope managers derive policy on entry](#scope-managers-derive-policy-on-entry)                                 | constructs a `scoped()` manager before entering it under a restriction                                            |
+| [Configured timeouts include post-exit work](#configured-timeouts-include-post-exit-work)                       | relied on a `lines()` or pipeline `timeout=` bounding only the wait for the children to exit                      |
+| [A failing line callback ends the run](#a-failing-or-cancelled-line-callback-ends-the-run)                      | passes an `on_line` callback that can raise, or runs under `errors="strict"`                                      |
+| [Long lines arrive as fragments](#line-level-output-observation)                                                | assumes one line event per line for lines longer than 64 Ki characters                                            |
+| [A prepared line stream is authorized when pulled](#a-prepared-line-stream-is-authorized-when-it-is-pulled)     | builds a `lines()` stream in one scope and iterates it in another                                                 |
+| [Awaitable observe hooks are bounded](#awaitable-observe-hooks-are-bounded)                                     | registers an observe hook that returns an awaitable                                                               |
+| [`rsync_sync()` takes local operands only](#rsync_sync-takes-local-operands-only)                               | passes a remote `host:path` or `rsync://` operand to `rsync_sync()`                                               |
+| [Builders separate operands from options](#builders-separate-operands-from-options)                             | passes a tracked path to `git_checkout()`, or an operand starting with `-` to `tar_create()` or `rsync_sync()`    |
+| [An early-closing pipeline stage releases its producer](#an-early-closing-pipeline-stage-releases-its-producer) | runs a pipeline whose later stage exits before an earlier one stops writing                                       |
+| [Group titles no longer include arguments](#github-actions-group-titles-no-longer-include-arguments)            | reads or matches the titles of GitHub Actions log groups                                                          |
+| [`lines()` output is framed on GitHub Actions](#lines-output-is-framed-on-github-actions)                       | passes `group=True`, `annotate_failure=True`, or a sink to `lines()`                                              |
+| [Overlapping grouped sessions share one lease](#overlapping-grouped-actions-sessions-share-one-lease)           | runs grouped commands concurrently on GitHub Actions                                                              |
+| [Teardown-error metrics gain an `operation` label](#startup-reclaim-diagnostics)                                | builds dashboards or alerts on `cuprum_teardown_errors_total`, or expected a child to survive a failed start hook |
+| [New pump hand-off outcomes](#pump-hand-off-hold-events-and-settlement-outcomes)                                | matches exhaustively on `PumpPhase` or `RustPumpHandoffOutcome`                                                   |
+| [Consume validates the buffer first](#consume-now-validates-the-buffer-before-the-reader)                       | calls `rust_consume_stream` and branches on which argument was rejected                                           |
+| [The native extension needs Rust 1.88](#building-the-native-extension-requires-rust-188)                        | builds the optional Rust extension from source                                                                    |
 
-Beta2 testers have everything above. Three changes since beta2 can need an
-edit: awaitable observe hooks are now bounded, overlapping grouped Actions
-sessions share one lease, and `rust_consume_stream` now validates its buffer
-size before the reader descriptor.
+_Table 2: Upgrade checklist for applications using 0.2.0-beta2._
+
+One change needs no edit but is worth knowing. Calling `run_sync()` or
+`run_bytes_sync()`, on a command or a pipeline, from inside a coroutine now
+raises `RunningEventLoopError`, whose message names the asynchronous method to
+await instead. It subclasses `RuntimeError`, which is what the call raised
+before, so an existing `except RuntimeError` keeps working.
+
+The rest of beta3 is additive, and absent from beta2:
+
+- [per-stream capture policies](#per-stream-capture-policies), with
+  `BoundedCapture`, `FileBackedCapture`, and the `captures` records;
+- bounded delivery of echoed output off the run's loop, with `BoundedDelivery`;
+  see [Idle heartbeat for quiet children](#idle-heartbeat-for-quiet-children);
+- `RunOutputOptions.max_line_chars`; see
+  [Line-level output observation](#line-level-output-observation);
+- live byte streams from a running child, with `SafeCmd.start_bytes()` and the
+  `RunningBytesCommand`, `ByteStreamReader`, `ByteChunk`, `StreamClosure`, and
+  `LiveStreamError` types; see
+  [Consume output from a running child as bytes](users-guide.md#consume-output-from-a-running-child-as-bytes);
+- detached launch, with `launch_detached()` and `launch_detached_sync()`; see
+  [Launch a detached command](users-guide.md#launch-a-detached-command);
+- the shutdown guard `cuprum.install_exit_status_guard()`; see
+  [Preserve the exit status through a closed pipe](users-guide.md#preserve-the-exit-status-through-a-closed-pipe);
+- capture observation, with `observe_capture()` and `CaptureEvent`; see
+  [Other observation channels](users-guide.md#other-observation-channels); and
+- the `handoff_hold` pump events and the held-pairs gauge; see
+  [Pump hand-off hold events and settlement outcomes](#pump-hand-off-hold-events-and-settlement-outcomes).
+
+The subsections below cover the beta3 changes that have no section of their own
+elsewhere in this guide.
+
+### A failing or cancelled line callback ends the run
+
+In beta2, a single command's `run()` or `lines()` noticed a failed output
+consumer only after the child had exited. A child that kept writing to the pipe
+nobody was draining filled it and never exited, so a run without a `timeout=`
+could wait for ever.
+
+A stdout or stderr consumer that fails now ends that run at once. This covers an
+`on_line` callback that raises, and the decoder rejecting a byte under
+`ExecutionContext(errors="strict")`. Cuprum terminates and reaps the child, and
+its owned process group when one was requested, and then re-raises the
+consumer's own error unchanged. A callback that previously raised late, after
+the child had finished its work, now stops that work part-way: make a callback
+that must not interrupt the command catch its own exceptions.
+
+A consumer that ends _cancelled_ is treated the same way, and is reported as
+the new `ConsumerCancelledError`, which names the stream in its `stream`
+attribute. It is deliberately not an `asyncio.CancelledError`, so code that
+cancels the run itself still receives `CancelledError`, and neither
+`except asyncio.CancelledError` nor `asyncio.timeout` mistakes the consumer's
+ending for its own.
+
+Pipelines and running-command handles are unchanged: they settle their readers
+after every process has exited, so a consumer failure there is still reported
+at the end, and `timeout=` remains the bound. See
+[When a line callback fails](users-guide.md#when-a-line-callback-fails) for the
+full contract, including which error wins when the stdin source failed too.
+
+### A prepared line stream is authorized when it is pulled
+
+`SafeCmd.lines()` builds its stream eagerly and starts the child lazily, when
+the first event is requested. In beta2 the allowlist was checked, and the
+timeout resolved, only when the stream was built. A stream built in a
+permissive scope could therefore run a program that the scope iterating it
+forbade, or outlive that scope's deadline.
+
+Both are now decided again in the task that pulls the first event. A program
+the consuming scope forbids raises `ForbiddenProgramError` at that point, with
+no child started. An inherited timeout comes from the consuming scope; an
+explicit `lines(timeout=...)` still wins. The executable binding, the
+environment policy, and the registered hooks are likewise the consuming
+scope's. Code that builds and iterates a stream in the same scope sees no
+change. See
+[Stream lines as they arrive](users-guide.md#stream-lines-as-they-arrive).
+
+### `rsync_sync()` takes local operands only
+
+`rsync_sync()` rejects rsync's remote operand syntax for both the source and
+the destination. A colon before the first `/` makes an operand remote, so
+`host:path`, `host:/path`, `user@host:path`, `host::module/path`, and
+`[::1]:path` are all refused, as is any `rsync://` prefix in either letter
+case. The check runs in addition to `safe_path()`, and it applies whether or not
+`allow_relative=True` is set: that option widens which _local_ spellings are
+accepted, such as `dir/file` or a Windows MSYS mount like `/cygdrive/c/data`,
+and never admits a remote endpoint.
+
+A call that previously reached the network this way now raises `ValueError`
+before any command is constructed. The message identifies whether the source or
+the destination was rejected, but does not repeat the operand value; an operand
+that fails the generic check first is rejected without that role-specific
+wording. Remote transfers are an explicit extension point: build the command
+yourself with `sh.make(RSYNC)` under a scope that allows `RSYNC`. A
+destination-only remote operand is rejected for the same reason as a source
+one, so a push and a pull both need that custom builder.
+
+A local path that contains a colon still works when a directory separator
+precedes it, as in `dir/name:part`, because rsync reads a colon before the first
+`/` as the remote marker. On Windows, spell operands the way the rsync port
+expects — `/cygdrive/c/...` with `allow_relative=True` — rather than `C:/...`,
+which rsync itself reads as a remote endpoint. The
+[users' guide](users-guide.md#wrap-commands-in-project-builders) describes the
+accepted forms in full.
+
+### Builders separate operands from options
+
+Three builders in `cuprum.builders` now emit a `--` separator, so that an
+operand can no longer be read as an option or as a different kind of operand:
+
+- `git_checkout()` emits a trailing `--` in its switch modes: the default,
+  `force=True`, and `detach=True`. Git must then resolve the operand as a
+  branch, tag, remote-tracking ref, or commit. In beta2, a name that matched
+  only a tracked path made Git restore that path, discarding uncommitted edits;
+  that call is now refused and leaves the worktree unchanged.
+  `create_branch=True` is unchanged.
+- `tar_create()` emits `--` after the archive value, and `rsync_sync()` after
+  its generated flags, so a source or destination that begins with `-` is
+  archived or copied as a file rather than parsed as an option.
+
+`tar_extract()` is unchanged. Code that relied on passing an option through an
+operand position must build the command with `sh.make()` instead. `safe_path()`
+also decides absoluteness with the running host's rules now, so a Windows drive
+spelling such as `C:/file` is a relative path on POSIX and is rejected unless
+`allow_relative=True` is passed. The
+[users' guide](users-guide.md#wrap-commands-in-project-builders) describes the
+argument vectors each builder produces.
+
+### An early-closing pipeline stage releases its producer
+
+When a later pipeline stage exits before an earlier stage has finished writing,
+Cuprum keeps draining the earlier stage's output for a bounded window. In
+beta2, once that window expired the output was left unread, and a producer that
+kept writing blocked on a full pipe until the pipeline's timeout, or for ever
+without one.
+
+Cuprum now attempts to close its end of that pipe when the window expires. A
+producer that is still writing then receives a broken pipe and normally exits
+non-zero, so the pipeline settles promptly. The consequence to check for is
+that such a pipeline can now report `ok == False`, with the producer as its
+`failure_index`, where beta2 would have kept waiting. The release is
+best-effort, so a pipeline that must end whatever its producer does still needs
+a `timeout=`. See
+[When a stage stops reading early](users-guide.md#when-a-stage-stops-reading-early).
+
+### GitHub Actions group titles no longer include arguments
+
+In beta2, a single command's log group was titled with its program and every
+argument. The group header is written before the child starts, whatever the
+echo and capture settings, so a secret passed as an argument reached the
+workflow log. The default title is now the bounded run label,
+`"<project>: <program>"`; pipelines still use `pipeline`.
+
+Pass `GitHubActionsSink(argv_title=True)` to restore the argument-bearing title
+deliberately, or `title=` to choose one. See
+[Opt-in presentation sink](#opt-in-presentation-sink).
+
+### `lines()` output is framed on GitHub Actions
+
+In beta2, `SafeCmd.lines()` never opened the presentation sink its options
+named, so `RunOutputOptions(group=True)` framed nothing there and child output
+reached the job log as live workflow commands. The sink now opens when
+iteration begins and closes on exhaustion, early close, and cancellation, so a
+`lines()` run is grouped, shielded by the stop-commands lease, and annotated on
+failure exactly as a `run()` is. A workflow that scraped the unframed output of
+a `lines()` run will see the group markers appear.
+
+### Overlapping grouped Actions sessions share one lease
+
+Overlapping grouped `GitHubActionsSink` sessions, or runs using
+`RunOutputOptions(group=True)`, that write to the same destination object now
+share one stop-commands lease. The first session opens the group and stop
+command; later sessions join without writing; the final close writes the resume
+token and `::endgroup::`. Failure annotations are deferred until that release
+and published in close order, and the session's `stop_token` reports the shared
+lease's active token.
+
+Hand every overlapping run the same destination object, such as the parent's
+stderr, and the same `leases` registry (the process-wide default when none is
+injected). Separate wrappers over one stream, or two registries over the same
+stream, do not share a lease, so child output can be interpreted as workflow
+commands while another session is still open. The earlier advice to run
+overlapping grouped commands sequentially no longer applies.
+`GitHubActionsSink` and `GitHubActionsSession` also accept an internal `leases`
+registry, and lease records use the `cuprum.sinks.github_actions` logger; see
+the [users' guide](users-guide.md#diagnose-a-shielded-destination).
 
 ### Awaitable observe hooks are bounded
 
@@ -160,26 +338,6 @@ no command text or decoded line. The adapters expose the same decisions:
 events. The [users' guide](users-guide.md#metrics-adapter) lists every metric
 and the span events' attributes.
 
-### Overlapping grouped Actions sessions share one lease
-
-Overlapping grouped `GitHubActionsSink` sessions, or runs using
-`RunOutputOptions(group=True)`, that write to the same destination object now
-share one stop-commands lease. The first session opens the group and stop
-command; later sessions join without writing; the final close writes the resume
-token and `::endgroup::`. Failure annotations are deferred until that release
-and published in close order, and the session's `stop_token` reports the shared
-lease's active token.
-
-Hand every overlapping run the same destination object, such as the parent's
-stderr, and the same `leases` registry (the process-wide default when none is
-injected). Separate wrappers over one stream, or two registries over the same
-stream, do not share a lease, so child output can be interpreted as workflow
-commands while another session is still open. The earlier advice to run
-overlapping grouped commands sequentially no longer applies.
-`GitHubActionsSink` and `GitHubActionsSession` also accept an internal `leases`
-registry, and lease records use the `cuprum.sinks.github_actions` logger; see
-the [users' guide](users-guide.md#diagnose-a-shielded-destination).
-
 ### Consume now validates the buffer before the reader
 
 `rust_consume_stream` validates `buffer_size` in Python before it inspects the
@@ -198,6 +356,20 @@ produces now wins over a reader failure.
 Callers that branch on the descriptor failure should validate or check
 `buffer_size` first. No successful call changes behaviour, and the buffer
 bounds themselves are unchanged.
+
+### Building the native extension requires Rust 1.88
+
+The optional Rust extension now creates its anonymous pipes with
+`std::io::pipe`, which stabilized in Rust 1.87, and decodes UTF-8 with
+`encoding_rs`, whose manifest requires Rust 1.88. The crates therefore declare
+`rust-version = "1.88.0"`, where beta2 declared `1.85.0`. A source build of the
+extension needs Rust 1.88 or later.
+
+This affects only builds that compile the extension. Pure Python installations
+and the pre-built wheels are unaffected: they contain no Rust compilation step,
+so they keep working on the same Python versions as before. See
+[build prerequisites for native extensions](users-guide.md#build-prerequisites-for-native-extensions)
+for the full toolchain requirements.
 
 ## Breaking changes
 
@@ -235,25 +407,29 @@ else:
 ```
 
 `Pipeline.run()` and `run_sync()` still accept the old keywords for now, but
-emit a `DeprecationWarning`; move them to `output=` as well. `IOOptions` is a
-deprecated alias of `RunOutputOptions` and also warns.
+emit a `DeprecationWarning`; move them to `output=` as well. `IOOptions`, an
+earlier 0.2.0 name for these options, is a deprecated subclass of
+`RunOutputOptions` that warns when it is constructed.
 
 ### Captured single-command results
 
 Default `SafeCmd.run()` and `run_sync()` calls, including explicit
 `output=None`, now return `CapturedResult`, whose decoded streams are always
-strings. An empty stream is `""`. Calls with explicit `RunOutputOptions` keep
-the `CommandResult` type because those options can disable capture, even when
-their particular value enables it.
+strings. An empty stream is `""`. A type checker still sees `CommandResult` for
+a call with explicit `RunOutputOptions`, because those options can disable
+capture. At runtime such a call also returns a `CapturedResult` whenever both
+text streams were captured in full.
 
 Replace `result.stdout or ""` and `result.stderr or ""` with
 `result.require_captured().stdout` and `.stderr`. Checked narrowing raises
 `ValueError` when either text stream is unavailable, such as when capture was
 disabled or when checking an interior pipeline stage. This preserves the
 missing diagnostic instead of turning it into an empty string. `CapturedResult`
-is a distinct dataclass, so exact type checks and cross-class equality checks
-may also need updating; use `isinstance(result, CommandResult)` for base-result
-checks.
+is a distinct dataclass, and a `CapturedResult` never compares equal to a
+`CommandResult` with the same fields. Exact type checks and equality checks
+against a hand-built `CommandResult` may therefore need updating, for explicit
+`RunOutputOptions` callers too; use `isinstance(result, CommandResult)` for
+base-result checks.
 
 ### Scopes take a `ScopeConfig`
 
@@ -293,14 +469,19 @@ scope now always narrows: when the intersection is empty, nothing may run.
 <!-- tested-example: migration-disjoint-scopes -->
 
 ```python
-from cuprum import Program, ScopeConfig, current_context, scoped
+from cuprum import ForbiddenProgramError, Program, ScopeConfig, current_context, scoped
 
 GIT, TAR = Program("git"), Program("tar")
+refused = []
 with scoped(ScopeConfig(allowlist=frozenset([GIT]))):
     with scoped(ScopeConfig(allowlist=frozenset([TAR]))):
-        # 0.1 allowed both here; 0.2.0 allows neither.
-        assert not current_context().is_allowed(GIT)
-        assert not current_context().is_allowed(TAR)
+        # 0.1 would have run either program here; 0.2.0 refuses both.
+        for program in (GIT, TAR):
+            try:
+                current_context().check_allowed(program)
+            except ForbiddenProgramError:
+                refused.append(program)
+assert refused == [GIT, TAR]
 ```
 
 The default context, outside any scope, still permits every program. Code that
@@ -413,34 +594,6 @@ accepted: a class defining `__fspath__` that returns text is converted with
 `os.fspath()`, so it behaves exactly as a `pathlib.Path` does. Only a
 `__fspath__` returning `bytes` is rejected.
 
-### `rsync_sync()` takes local operands only
-
-`rsync_sync()` rejects rsync's remote operand syntax for both the source and
-the destination. A colon before the first `/` makes an operand remote, so
-`host:path`, `host:/path`, `user@host:path`, `host::module/path`, and
-`[::1]:path` are all refused, as is any `rsync://` prefix in either letter
-case. The check runs in addition to `safe_path()`, and it applies whether or not
-`allow_relative=True` is set: that option widens which _local_ spellings are
-accepted, such as `dir/file` or a Windows MSYS mount like `/cygdrive/c/data`,
-and never admits a remote endpoint.
-
-A call that previously reached the network this way now raises `ValueError`
-before any command is constructed. The message identifies whether the source or
-the destination was rejected, but does not repeat the operand value; an operand
-that fails the generic check first is rejected without that role-specific
-wording. Remote transfers are an explicit extension point: build the command
-yourself with `sh.make(RSYNC)` under a scope that allows `RSYNC`. A
-destination-only remote operand is rejected for the same reason as a source
-one, so a push and a pull both need that custom builder.
-
-A local path that contains a colon still works when a directory separator
-precedes it, as in `dir/name:part`, because rsync reads a colon before the first
-`/` as the remote marker. On Windows, spell operands the way the rsync port
-expects — `/cygdrive/c/...` with `allow_relative=True` — rather than `C:/...`,
-which rsync itself reads as a remote endpoint. The
-[users' guide](users-guide.md#wrap-commands-in-project-builders) describes the
-accepted forms in full.
-
 ### `sh.make` resolves the scoped catalogue
 
 `scoped(catalogue=catalogue)` derives the scope's allowlist from the
@@ -551,13 +704,6 @@ Two echo behaviours changed. Captured output is unaffected by either.
   and the result records the fallback; see
   [Echo-fallback diagnostics](#echo-fallback-diagnostics).
 
-### Environment overlays resolve at spawn
-
-Scoped `env(...)` overlays resolve against the live `os.environ` when each
-child is spawned, not against a snapshot taken when the scope began. Code that
-relied on a snapshot should pass explicit values through the overlay or
-`ExecutionContext.env` instead.
-
 ### Smaller changes
 
 - `ProgramCatalogue.visible_settings` is now a property. The callable spelling
@@ -573,9 +719,10 @@ relied on a snapshot should pass explicit values through the overlay or
 
 ## New in 0.2.0
 
-The features below are opt-in: an application that does not use them behaves as
-it did. Several are large enough that the users' guide teaches them from the
-start:
+The features below are opt-in for an application coming from 0.1: one that does
+not use them behaves as it did. A few of them changed a default between betas;
+the two beta sections above list those. Several features are large enough that
+the users' guide teaches them from the start:
 
 - Deadlines with `timeout=` and input with `StdinInput`; see
   [Supply input, environment, and a deadline](users-guide.md#supply-input-environment-and-a-deadline).
@@ -586,6 +733,11 @@ start:
 - An opt-in shutdown guard, `cuprum.install_exit_status_guard()`, that
   preserves the exit status through a closed output pipe; see
   [Preserve the exit status through a closed pipe](users-guide.md#preserve-the-exit-status-through-a-closed-pipe).
+- Live byte streams from a running child with `SafeCmd.start_bytes()`; see
+  [Consume output from a running child as bytes](users-guide.md#consume-output-from-a-running-child-as-bytes).
+- Detached launch with `launch_detached()`, for a worker that must outlive the
+  script that started it; see
+  [Launch a detached command](users-guide.md#launch-a-detached-command).
 
 The sections that follow cover the remaining additions.
 
@@ -817,6 +969,11 @@ receive an explicitly supplied environment, and use `UNSET` to remove an
 inherited variable from an overlay. See
 [Choose how a child environment is composed](users-guide.md#choose-how-a-child-environment-is-composed).
 
+Scoped `env(...)` overlays, which are also new in 0.2.0, resolve against the
+live `os.environ` when each child is spawned, not against a snapshot taken when
+the scope began. Pass an explicit value through the overlay or
+`ExecutionContext.env` where a child must not see a later change.
+
 ### `CommandResult` execution measurements
 
 `CommandResult` now exposes `started_at` as a wall-clock timestamp and
@@ -843,10 +1000,12 @@ Consumers that serialize or display these optional fields should preserve
 
 `CommandResult` exposes handled text-sink echo failures through its
 `relay_fallbacks` tuple. Each `RelayFallback` contains the affected stream and
-the closed error category, `unicode_encode` or `broken_pipe`, so consumers can
-count or report per-command fallbacks without parsing log messages. Pipeline
-stage results expose the records owned by that stage, with stdout records
-before stderr records.
+a closed error category, so consumers can count or report per-command fallbacks
+without parsing log messages. The category is `unicode_encode` or `broken_pipe`
+for a sink that failed, and `dropped`, `undelivered`, or `delivery_error` for
+output that a `BoundedDelivery` could not hand over. Pipeline stage results
+expose the records owned by that stage, with stdout records before stderr
+records.
 
 The field is trailing and defaults to `()`, so existing six-argument positional
 construction and existing keyword construction remain compatible. Commands that
@@ -1511,7 +1670,8 @@ caller's own timeout or cancellation.
 `BoundedCapture`, `FileBackedCapture`, `FullCapture`, `CapturedStream`, and
 `CapturePolicyKind` are exported from the package root and from `cuprum.sh`, as
 well as from `cuprum.capture_policy`. The full field list of a capture record
-is in [Control output](users-guide.md#control-output).
+is in
+[Reading a stream's capture metadata](users-guide.md#reading-a-streams-capture-metadata).
 
 ## For contributors: benchmark and profiling changes
 
