@@ -39,7 +39,7 @@ as a default.
   starts the interpreter directly and, as observed with uv 0.13.2, does not
   install the script's inline dependencies.
 - External processes are invoked via
-  [`cuprum` v0.2.0-beta2][cuprum-guide] to provide typed, allowlist-based
+  [`cuprum` v0.2.0-beta3][cuprum-guide] to provide typed, allowlist-based
   command execution rather than ad‑hoc shell strings. Cuprum's catalogue system
   reduces accidental invocation of unregistered executables, but registering an
   interpreter such as `sh`, `bash` or `python` still permits arbitrary code
@@ -92,7 +92,7 @@ Employ Cyclopts when a script requires parameters, particularly under CI with
 #!/usr/bin/env -S uv run --script
 # /// script
 # requires-python = ">=3.14"
-# dependencies = ["cyclopts>=4.0", "cuprum==0.2.0b2"]
+# dependencies = ["cyclopts>=4.0", "cuprum==0.2.0b3"]
 # ///
 from __future__ import annotations
 
@@ -201,9 +201,9 @@ Guidance:
 ## cuprum: typed command execution
 
 All new and updated scripts that launch external processes must use cuprum
-v0.2.0-beta2. Pin `cuprum==0.2.0b2` in the script's PEP 723 dependency block or
-the project's dependencies. `0.2.0b2` is the Python packaging spelling of
-v0.2.0-beta2. Do not add plumbum or direct `subprocess` calls for command
+v0.2.0-beta3. Pin `cuprum==0.2.0b3` in the script's PEP 723 dependency block or
+the project's dependencies. `0.2.0b3` is the Python packaging spelling of
+v0.2.0-beta3. Do not add plumbum or direct `subprocess` calls for command
 execution. These rules and examples follow the
 [tagged users' guide][cuprum-guide].
 
@@ -578,7 +578,7 @@ assert all(path.suffix == ".md" for path in md_files)
 #!/usr/bin/env -S uv run --script
 # /// script
 # requires-python = ">=3.14"
-# dependencies = ["cyclopts>=4.0", "cuprum==0.2.0b2"]
+# dependencies = ["cyclopts>=4.0", "cuprum==0.2.0b3"]
 # ///
 
 from __future__ import annotations
@@ -813,7 +813,7 @@ Plumbum's default non-zero-exit exception becomes an explicit result check.
 Preserve the original command's success criteria and test both failed child
 results and exceptions that prevent completion.
 
-1. Replace `plumbum` with the exact `cuprum==0.2.0b2` dependency pin.
+1. Replace `plumbum` with the exact `cuprum==0.2.0b3` dependency pin.
 2. Declare each executable as a `Program` and construct the shared or local
    `ProgramCatalogue` with `from_programs()`.
 3. Activate `scoped(catalogue=CATALOGUE)` and use `sh.make(GIT)` or explicitly
@@ -892,4 +892,4 @@ language and runtime section requires.
 This document should be referenced when introducing or updating automation
 scripts to maintain a consistent developer experience across projects.
 
-[cuprum-guide]: https://github.com/leynos/cuprum/blob/v0.2.0-beta2/docs/users-guide.md
+[cuprum-guide]: https://github.com/leynos/cuprum/blob/v0.2.0-beta3/docs/users-guide.md
