@@ -329,6 +329,7 @@ one responsibility each:
 | `cuprum/_supervisor_failures.py`       | Startup-failure records and their staging                                           |
 | `cuprum/_supervisor_diagnostics.py`    | The final-record diagnostic predicate and the supervisor-failure record             |
 | `cuprum/_supervised_cleanup_report.py` | The supervised cleanup records and their bounded `group_teardown` outcomes          |
+| `cuprum/_subprocess_stream_direct.py`  | The direct reconciliation routes, their cleanup allowance, and the release they owe |
 | `cuprum/_group_teardown.py`            | The unsettled-teardown reports and the `group_teardown` execution event             |
 | `cuprum/_signal_reporting.py`          | The signal-target wrapper `signal_target_or_report` and its refusal report          |
 

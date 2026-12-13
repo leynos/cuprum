@@ -11143,7 +11143,7 @@ The subprocess execution implementation is split by lifecycle concern across
 `cuprum/_subprocess_stdin_write.py`, `cuprum/_subprocess_stream_exit.py`,
 `cuprum/_subprocess_stream_deadline.py`, `cuprum/_subprocess_stream_wait.py`,
 `cuprum/_subprocess_stream_settlement.py`, `cuprum/_subprocess_stdin_hold.py`,
-`cuprum/_stdio_binding_guards.py`, `cuprum/_stdio_diagnostics.py`,
+`cuprum/_subprocess_stream_direct.py`, `cuprum/_idle_heartbeat.py`, `cuprum/_idle_diagnostic.py`, `cuprum/_stdio_binding_guards.py`, `cuprum/_stdio_diagnostics.py`,
 `cuprum/stdio_events.py`, `cuprum/_subprocess_timeout.py`,
 `cuprum/_subprocess_deadline.py`, `cuprum/_subprocess_rendezvous.py`,
 `cuprum/_subprocess_task_outcomes.py`, `cuprum/_stream_consumer_errors.py`,

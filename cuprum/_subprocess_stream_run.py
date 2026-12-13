@@ -67,6 +67,7 @@ from cuprum._subprocess_stream_deadline import (
     _CollectionExpiry,
     _reconcile_collection_timeout,
 )
+from cuprum._subprocess_stream_direct import _reconcile_within_allowance
 from cuprum._subprocess_stream_exit import (
     # Re-exported under this module's name as well as imported for use: the
     # module is where the repository's commentary points for the exit wait, and
@@ -90,7 +91,6 @@ from cuprum._subprocess_stream_post_exit import (
 from cuprum._subprocess_stream_post_exit import (
     _settle_owned_group_before_draining as _settle_owned_group_before_draining,
 )
-from cuprum._subprocess_stream_settlement import _reconcile_within_allowance
 from cuprum._subprocess_stream_wait import _await_consumers_bounded
 from cuprum._subprocess_wait import (
     _consumer_awaitable,
