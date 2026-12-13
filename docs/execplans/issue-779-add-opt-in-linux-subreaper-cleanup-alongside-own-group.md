@@ -715,6 +715,12 @@ differs; injected-double tests assert the double was actually called.
   that an adopted child appears only after its parent stops. A probe shows 82
   of 100 generated cases exercise adoption, and removing the adoption makes the
   property fail.
+- 2026-12-13: Repair the formal review's fourteen threads, covered by the
+  commit "Repair the formal review's supervised-lifecycle findings". The
+  reclaim is now an observing wait, so a settlement that ignores cancellation
+  cannot hold the run; the shielded settlement moved into the teardown module,
+  and the drain wait and stdin hold became their own modules so every file
+  stays under the source ceiling.
 
 ## Outcomes & retrospective
 
