@@ -9,8 +9,6 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses as dc
-import os
-import signal
 import time
 import typing as typ
 
@@ -27,6 +25,7 @@ from cuprum.capture_policy import FileBackedCapture
 from cuprum.unittests._supervised_descendants_support import (
     _linux_only,
     captured_text,
+    os_kill_and_wait,
     python_command,
     supervised_context,
     tree_command,
@@ -324,10 +323,7 @@ def test_a_callback_that_starts_in_the_pipe_window_keeps_its_budget(
     try:
         result = asyncio.run(run_case())
     finally:
-        worker_pid = int(pid_file.read_text()) if pid_file.exists() else None
-        if worker_pid is not None and process_is_running(worker_pid):
-            os.kill(worker_pid, signal.SIGKILL)
-            asyncio.run(wait_dead(worker_pid, context="late-producer worker"))
+        os_kill_and_wait(pid_file, context="late-producer worker")
 
     assert started, "the producer must have started"
     assert finished, "the producer must finish inside the work budget"
