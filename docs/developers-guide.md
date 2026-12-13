@@ -10625,6 +10625,14 @@ rather than holding the caller's cancellation indefinitely. Abandonment also
 runs `_release_abandoned_run`, which closes the spill files and the parent-side
 output pipes itself, because the settlement's own teardown — the only other
 place those are closed — never runs once the settlement is abandoned.
+
+Every allowance in that module applies only to `SUPERVISE_DESCENDANTS`. The
+direct exit and post-exit routes reach `_reconcile_shielded`, whose supervised
+branch uses `_reconcile_within_allowance` and whose other branch calls
+`_reconcile_unbounded`; `lines()`, pipelines, and owned handles never reach
+either. `INHERIT` and `OWN_GROUP` therefore keep the unbounded shield they have
+always had, which issue #779 requires and
+`test_an_unsupervised_run_keeps_its_unbounded_reconcile` pins.
 `_subprocess_stdin_hold.py` holds an unproven supervised run's stdin writer to
 the drain's own work window instead of the fixed writer settle, so a producer
 the enclosing window still has time for is not cancelled early.
