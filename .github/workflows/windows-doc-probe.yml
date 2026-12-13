@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python: ['3.12', '3.13', '3.14']
+        python: ['3.13', '3.14']
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -33,4 +33,12 @@ jobs:
         env:
           PYTHONPATH: ${{ github.workspace }}
           PYTHONUTF8: '1'
-        run: python scratch-probe/windows_close_probe.py
+        run: |
+          for scenario in independent_eof terminate_releases_a_blocked_trailer; do
+            for attempt in 1 2 3; do
+              echo "=== scenario $scenario attempt $attempt"
+              timeout 90 python tests/helpers/live_byte_scenarios.py "$scenario" \
+                && echo "SCENARIO-RESULT $scenario attempt $attempt: passed" \
+                || echo "SCENARIO-RESULT $scenario attempt $attempt: FAILED status $?"
+            done
+          done
