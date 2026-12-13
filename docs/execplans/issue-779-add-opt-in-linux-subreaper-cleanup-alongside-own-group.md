@@ -695,6 +695,11 @@ differs; injected-double tests assert the double was actually called.
   incomplete-cleanup test. Add the split review-contract modules to the macOS
   lifecycle manifest and its pull-request path filter, deselecting the three
   Linux-only descriptor cases with the existing supervision reason.
+- 2026-12-13: Extend the macOS workflow's path filter to the supervisor and
+  signal-reporting production modules and cover them in the workflow contract
+  test, so a change to those modules starts the advisory leg. Correct the
+  developers' guide to distinguish the supervised reporter that emits the
+  record from the `cuprum._group_teardown` logger name it uses.
 
 ## Outcomes & retrospective
 
@@ -785,6 +790,8 @@ internals, the frame decoder and its size bound have Hypothesis properties, and
 the supervised cleanup outcomes publish through the `group_teardown` event and
 `cuprum_group_teardowns_total` counter. The twentieth round routes the
 supervised records through the documented teardown logger and extends the macOS
-lifecycle manifest and its path filter to the split contract modules. A
-twenty-first assessment request is pending. Hosted CI, the original-issue
-assessment, the formal review loop, and the merge remain.
+lifecycle manifest and its path filter to the split contract modules. The
+twenty-first round extends that filter to the supervisor production modules and
+corrects the developer guide's logger wording. A twenty-second assessment
+request is pending. Hosted CI, the original-issue assessment, the formal review
+loop, and the merge remain.
