@@ -448,6 +448,42 @@ def test_a_parked_stream_keeps_its_neighbours_completed_capture() -> None:
     )
 
 
+def _park_a_reader_that_never_stops() -> tuple[
+    asyncio.Task[_DrainPair], asyncio.Event, asyncio.Event
+]:
+    """Return a cancel-resistant reader, its cancel signal, and its release."""
+    handling = asyncio.Event()
+    release = asyncio.Event()
+
+    async def never_stops() -> _DrainPair:
+        """Absorb every cancellation until the case releases it."""
+        while not release.is_set():
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                handling.set()
+        msg = "the released reader owes no capture"
+        raise AssertionError(msg)
+
+    return asyncio.ensure_future(never_stops()), handling, release
+
+
+async def _assert_abandonment_released(
+    process: asyncio.subprocess.Process,
+    directory: Path,
+) -> None:
+    """Require both output pipes closed and no spill file left behind."""
+    assert _transport_is_closing(process.stdout), (
+        "the abandoned run's stdout transport must be released"
+    )
+    assert _transport_is_closing(process.stderr), (
+        "the abandoned run's stderr transport must be released"
+    )
+    assert not await asyncio.to_thread(os.listdir, directory), (
+        "the abandoned run's capture spill must be removed"
+    )
+
+
 def test_an_abandoned_settlement_releases_captures_and_transports(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -467,7 +503,7 @@ def test_an_abandoned_settlement_releases_captures_and_transports(
     )
 
     async def run_case() -> None:
-        """Prime a real spill, then park a reader that ignores cancellation."""
+        """Prime a real spill, then abandon a settlement on a parked reader."""
         process = await _spawn_pipe_holder()
         sink = build_accumulator(policy, stream="stdout", settings=settings)
         assert sink is not None, "the file-backed policy must build a sink"
@@ -475,24 +511,12 @@ def test_an_abandoned_settlement_releases_captures_and_transports(
         assert await asyncio.to_thread(os.listdir, tmp_path), (
             "the primed capture must create a spill"
         )
-        handling = asyncio.Event()
-        release = asyncio.Event()
-
-        async def never_stops() -> _DrainPair:
-            """Absorb every cancellation until the case releases it."""
-            while not release.is_set():
-                try:
-                    await asyncio.Event().wait()
-                except asyncio.CancelledError:
-                    handling.set()
-            msg = "the released reader owes no capture"
-            raise AssertionError(msg)
-
-        reader = asyncio.ensure_future(never_stops())
+        reader, handling, release = _park_a_reader_that_never_stops()
         tasks = _owned_tasks((reader, None), (sink, None))
+        execution = _execution(policy)
         ctx = _CollectionContext(
             process=process,
-            execution=_execution(policy),
+            execution=execution,
             tasks=tasks,
             pid=None,
         )
@@ -500,9 +524,9 @@ def test_an_abandoned_settlement_releases_captures_and_transports(
             settlement = asyncio.ensure_future(
                 _settle_group_and_reconcile_consumers(
                     process,
-                    ctx.execution,
+                    execution,
                     tasks,
-                    _drain_context(ctx.execution, tasks, None, preserve=True),
+                    _drain_context(execution, tasks, None, preserve=True),
                 )
             )
             await handling.wait()
@@ -510,15 +534,7 @@ def test_an_abandoned_settlement_releases_captures_and_transports(
             assert result is None, (
                 "a settlement that never finishes must report an expiry"
             )
-            assert _transport_is_closing(process.stdout), (
-                "the abandoned run's stdout transport must be released"
-            )
-            assert _transport_is_closing(process.stderr), (
-                "the abandoned run's stderr transport must be released"
-            )
-            assert not await asyncio.to_thread(os.listdir, tmp_path), (
-                "the abandoned run's capture spill must be removed"
-            )
+            await _assert_abandonment_released(process, tmp_path)
         finally:
             release.set()
             await asyncio.wait({reader}, timeout=2.0)
