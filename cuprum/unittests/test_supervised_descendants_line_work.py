@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses as dc
+import os
+import signal
 import time
 import typing as typ
 
@@ -36,6 +38,7 @@ if typ.TYPE_CHECKING:
     import collections.abc as cabc
     from pathlib import Path
 
+    from cuprum._supervisor_process import _SupervisedProcess
     from cuprum.sh import CommandResult
 
 pytestmark = _linux_only
@@ -282,3 +285,52 @@ def test_slow_cleanup_does_not_consume_the_command_timeout(
     )
     worker_pid = int(pid_file.read_text())
     asyncio.run(wait_dead(worker_pid, context="slow-cleanup worker"))
+
+
+def test_a_callback_that_starts_in_the_pipe_window_keeps_its_budget(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A producer that starts during the pipe window returns to its budget."""
+    pid_file = tmp_path / "late-producer-window.pid"
+    started: list[float] = []
+    finished: list[float] = []
+
+    async def kill_and_lose_final(self: object) -> None:
+        """Kill the supervisor so cleanup is unproven."""
+        await asyncio.sleep(0)
+        typ.cast("_SupervisedProcess", self).hard_kill()
+
+    monkeypatch.setattr(
+        "cuprum._supervisor_process._SupervisedProcess._read_final",
+        kill_and_lose_final,
+    )
+
+    async def producer() -> cabc.AsyncIterator[bytes]:
+        """Sleep longer than the pipe window, then yield one chunk."""
+        await asyncio.sleep(2.0)
+        started.append(time.monotonic())
+        yield b"x"
+        finished.append(time.monotonic())
+
+    async def run_case() -> CommandResult:
+        """Run under a long deadline so the work window can absorb the wait."""
+        return await tree_command(pid_file, "exit").run(
+            context=supervised_context(cancel_grace=0.2, timeout=10.0),
+            output=RunOutputOptions(capture=True),
+            stdin=StdinStream(producer()),
+        )
+
+    try:
+        result = asyncio.run(run_case())
+    finally:
+        worker_pid = int(pid_file.read_text()) if pid_file.exists() else None
+        if worker_pid is not None and process_is_running(worker_pid):
+            os.kill(worker_pid, signal.SIGKILL)
+            asyncio.run(wait_dead(worker_pid, context="late-producer worker"))
+
+    assert started, "the producer must have started"
+    assert finished, "the producer must finish inside the work budget"
+    assert result.exit_code == 0, (
+        f"a producer within the work window must keep the result; got {result!r}"
+    )

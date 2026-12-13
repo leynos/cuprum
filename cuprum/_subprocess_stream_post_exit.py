@@ -143,10 +143,16 @@ def _watch_writer_completion(
     idle = asyncio.Event()
     completion = _WriterCompletion(idle=idle)
     writer = tasks.stdin_task
-    if writer is None or writer.done():
-        # No writer, or one that finished before the watch began, so nothing
-        # it did can be late relative to a deadline checked after this point.
+    if writer is None:
         completion.finished_at = 0.0
+        idle.set()
+        return completion
+    if writer.done():
+        # A writer that finished before the watch began cannot be late, but a
+        # cancelled one still has to be reported as cancelled: the drain's
+        # late-work check reads that fact, not only the timestamp.
+        completion.finished_at = _recorded_completion(tasks) or 0.0
+        completion.cancelled = writer.cancelled()
         idle.set()
         return completion
     clock: cabc.Callable[[], float] = getattr(

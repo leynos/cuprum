@@ -73,10 +73,13 @@ class _CollectionExpiry:
 
 
 class _IdleActivity(typ.Protocol):
-    """The activity record the drain waits on to notice settled work."""
+    """The activity record the drain waits on to notice work change."""
 
     def idle_event(self) -> asyncio.Event:
         """Return the event set when no callback is running."""
+
+    def started_event(self) -> asyncio.Event:
+        """Return an event that fires when the next callback starts."""
 
 
 type _Consume = cabc.Callable[[], cabc.Awaitable[_DrainPair]]
@@ -151,14 +154,23 @@ async def _settled_consumer_payloads(
 
     A consumer that was cancelled while its callback parked contributes the
     empty capture its stream's policy owed, so its neighbour's completed text
-    keeps its own position in the reported timeout.
+    keeps its own position in the reported timeout. The settlement is bounded
+    by the cleanup window: a reader that suppresses cancellation must not hold
+    the run past the timeout it is being reported for.
 
     Returns
     -------
     tuple[str | bytes | None, str | bytes | None]
         The settled stdout and stderr payloads, in stream order.
     """
-    results = await _settle_consumers(ctx.tasks.consumers)
+    settle = asyncio.ensure_future(_settle_consumers(ctx.tasks.consumers))
+    done, _ = await asyncio.wait({settle}, timeout=_INCOMPLETE_CLEANUP_DRAIN_S)
+    if settle not in done:
+        settle.cancel()
+        # A consumer still parked contributes the empty capture its policy
+        # owed, which is the same result a cancelled reader gets.
+        return None, None
+    results = settle.result()
     drains = _decode_consumer_drains(
         results,
         context=_drain_context(ctx.execution, ctx.tasks, ctx.pid, preserve=True),
