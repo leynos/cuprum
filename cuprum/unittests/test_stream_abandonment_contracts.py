@@ -203,6 +203,16 @@ def test_a_cancelled_production_reconcile_releases_the_run(
         0.05,
     )
 
+    def _reject_expiry(*_args: object, **_kwargs: object) -> None:
+        """Fail the case if the expiry branch is what released the run."""
+        msg = "the expiry branch ran; this case must exercise the cancellation one"
+        raise AssertionError(msg)
+
+    monkeypatch.setattr(
+        "cuprum._subprocess_stream_settlement._reclaim_expired_settlement",
+        _reject_expiry,
+    )
+
     async def run_case() -> None:
         """Cancel the caller early and read what the run left behind."""
         process = await _spawn_pipe_holder()
@@ -279,3 +289,48 @@ def test_cancelling_during_the_close_still_removes_the_spill(
     assert asyncio.run(run_case()) == [], (
         "a cancellation during the close must still remove the spill"
     )
+
+
+def test_an_expiry_reclaims_a_parked_stdin_writer_before_it_releases(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A writer that absorbs cancellation cannot hold up the abandonment.
+
+    `_reconcile_run_tasks` cancels the stdin writer before it drains, and the
+    write end a parked producer holds is released by that cancellation. The
+    reclaim is bounded, so a producer that swallows the cancellation cannot
+    keep the run open; this pins the bound rather than the ordering alone.
+    """
+    from cuprum._subprocess_stdin_reclaim import _cancel_stdin_writer
+
+    monkeypatch.setattr(
+        "cuprum._subprocess_stdin_reclaim._STDIN_RECLAIM_BUDGET_S",
+        0.05,
+    )
+
+    async def run_case() -> None:
+        """Cancel a writer that never stops and require the reclaim to return."""
+        handling = asyncio.Event()
+        release = asyncio.Event()
+
+        async def parked_producer() -> None:
+            """Absorb every cancellation until the case releases it."""
+            while not release.is_set():
+                try:
+                    await asyncio.Event().wait()
+                except asyncio.CancelledError:
+                    handling.set()
+            msg = "the released writer owes nothing"
+            raise AssertionError(msg)
+
+        writer = asyncio.ensure_future(parked_producer())
+        await asyncio.sleep(0)
+        reclaim = asyncio.ensure_future(_cancel_stdin_writer(writer, budget=0.05))
+        try:
+            await asyncio.wait_for(handling.wait(), 5.0)
+            await asyncio.wait_for(reclaim, 5.0)
+        finally:
+            release.set()
+            await asyncio.wait({writer}, timeout=2.0)
+
+    asyncio.run(run_case())
