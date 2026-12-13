@@ -845,10 +845,7 @@ reconciliation now cancels and observes each consumer independently, so a
 stream parked past the cleanup window contributes its own empty capture instead
 of discarding its neighbour's completed one; and the pipe window's start
 notification is pinned by a drain-level regression that fails if the round
-never wakes on a callback starting inside the EOF window. A twenty-seventh
-assessment request is pending on `4f2fe88c3`, and hosted CI is running for that
-head. The original-issue assessment, the formal review loop, and the merge
-remain.
+never wakes on a callback starting inside the EOF window.
 
 The formal review's remaining unresolved threads named five defects, all
 repaired on `4f2fe88c3` and each pinned by a regression checked against a
@@ -913,3 +910,14 @@ and the reconciliation cancellation probe is bounded by the cleanup window, so
 a regression reports its assertion in a second or two. The failed-reader case
 on the timeout route also pins that a consumer's own exception must not replace
 the `TimeoutExpired` the caller is owed.
+
+Delivery state as of `0d303c16a`: the implementation, tests, and documentation
+are complete, every local gate passes (`make check-fmt`, `make markdownlint`,
+`make typecheck`, `make github-actions-lint`, `make python-lint`), all fifteen
+directly impacted test modules pass (95 tests, 1 skipped), and hosted CI runs
+the full suite for that head. What remains is external: the CodeRabbit
+original-issue and ExecPlan assessments for this base/head, the formal review
+pass through `comenq`, and the squash merge. The prepared assessment requests
+are round-32 (`cuprum-779-original-issue-2026-12-08-32` and
+`cuprum-779-execplan-2026-12-08-32`) on plan blob
+`a421ead51f6c3f6c6696aa8f8c5646e4e9a604fa`.
