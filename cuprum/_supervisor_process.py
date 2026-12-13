@@ -148,10 +148,17 @@ class _SupervisedProcess(asyncio.subprocess.Process):
         """
         return self._cleanup_incomplete
 
-    @cleanup_incomplete.setter
-    def cleanup_incomplete(self, incomplete: bool) -> None:
-        """Record that cleanup is unproven."""
-        self._cleanup_incomplete = incomplete
+    def mark_cleanup(
+        self,
+        *,
+        incomplete: bool = False,
+        allowance_expired: bool = False,
+    ) -> None:
+        """Record how cleanup ended, so the drain stays bounded."""
+        if incomplete:
+            self._cleanup_incomplete = True
+        if allowance_expired:
+            self._allowance_expired = True
 
     @property
     def cleanup_task(self) -> asyncio.Task[None] | None:
@@ -167,11 +174,6 @@ class _SupervisedProcess(asyncio.subprocess.Process):
     def allowance_expired(self) -> bool:
         """Whether an earlier settlement had to force the supervisor."""
         return self._allowance_expired
-
-    @allowance_expired.setter
-    def allowance_expired(self, expired: bool) -> None:
-        """Record that the allowance has been spent."""
-        self._allowance_expired = expired
 
     def close_output_transports(self) -> None:
         """Release this run's parent-side output descriptors.

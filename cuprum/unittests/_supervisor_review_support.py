@@ -131,7 +131,6 @@ class _MissingStatusProcess:
         self.settled = False
         self.cleanup_allowance = 1.0
         self.allowance_expired = False
-        self.cleanup_incomplete = False
         self.observation = None
 
     def settled_task(self) -> _SettlementTask:
@@ -146,6 +145,14 @@ class _MissingStatusProcess:
 
     def hard_kill(self) -> None:
         """Accept the last-resort kill."""
+
+    def mark_cleanup(
+        self,
+        *,
+        incomplete: bool = False,
+        allowance_expired: bool = False,
+    ) -> None:
+        """Accept the cleanup marks."""
 
     async def wait(self) -> int:
         """Raise the missing-status failure immediately."""

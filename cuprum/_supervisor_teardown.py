@@ -39,11 +39,18 @@ class _SupervisedView(typ.Protocol):
     cleanup_task: asyncio.Task[None] | None
     cleanup_allowance: float
     allowance_expired: bool
-    cleanup_incomplete: bool
     observation: _StageObservation | None
 
     def hard_kill(self) -> None:
         """Kill the supervisor as a last resort."""
+
+    def mark_cleanup(
+        self,
+        *,
+        incomplete: bool = False,
+        allowance_expired: bool = False,
+    ) -> None:
+        """Record how cleanup ended."""
 
 
 def _supervised(process: asyncio.subprocess.Process) -> _SupervisedView:
@@ -73,7 +80,7 @@ async def settle_cleanup(process: asyncio.subprocess.Process) -> None:
         # Settlement outlived its allowance, so whether the supervisor
         # finished cannot be assumed. Mark it unproven before forcing it,
         # because a guarded drain must bound a pipe a survivor may hold.
-        supervised.cleanup_incomplete = True
+        supervised.mark_cleanup(incomplete=True)
         with contextlib.suppress(OSError):
             process.send_signal(signal.SIGKILL)
         try:
@@ -85,7 +92,7 @@ async def settle_cleanup(process: asyncio.subprocess.Process) -> None:
                     asyncio.shield(task),
                     _FORCED_EXIT_WAIT_S,
                 )
-            supervised.allowance_expired = True
+            supervised.mark_cleanup(allowance_expired=True)
             report_supervised_cleanup(
                 supervised.observation,
                 SupervisedCleanupReport.allowance_expired(
