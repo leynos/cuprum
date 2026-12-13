@@ -212,7 +212,7 @@ def test_a_cancelled_production_reconcile_releases_the_run(
         assert await asyncio.to_thread(os.listdir, tmp_path), (
             "the primed capture must create a spill"
         )
-        reader, _handling, release = _park_a_reader_that_never_stops()
+        reader, handling, release = _park_a_reader_that_never_stops()
         tasks = _owned_tasks((reader, None), (sink, None))
         execution = _execution(policy)
         ctx = _CollectionContext(
@@ -225,7 +225,10 @@ def test_a_cancelled_production_reconcile_releases_the_run(
             reconciliation = asyncio.ensure_future(
                 _reconcile_bounded(ctx, _settle_group_and_reconcile_consumers)
             )
-            await asyncio.sleep(0.01)
+            # Wait until the reader has actually absorbed a cancellation: that
+            # proves the reconciliation is inside its shielded gather, which is
+            # the state this case is about. A sleep would only usually get here.
+            await asyncio.wait_for(handling.wait(), 5.0)
             reconciliation.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await reconciliation
