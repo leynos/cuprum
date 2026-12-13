@@ -55,6 +55,7 @@ def _owned_tasks(
         types.SimpleNamespace(
             consumers=consumers,
             stdin_task=None,
+            stdin_log=None,
             idle=None,
             captures=captures,
             discard_on_cancel=None,
