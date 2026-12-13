@@ -63,6 +63,10 @@ class _StdinWriterLog:
     """
 
     error: BaseException | None = None
+    #: The monotonic reading taken when the writer's task settled. ``None``
+    #: until then, so the drain's watch falls back to its own clock rather than
+    #: reading an absent figure as an instant completion.
+    completed_at: float | None = None
 
     def publish(self, error: BaseException) -> None:
         """Publish *error* as this writer's failure before it unwinds."""

@@ -121,12 +121,7 @@ async def _reclaim_expired_settlement(
     requested = task.cancelling() if task is not None else 0
     _cancel_consumers(ctx.tasks)
     try:
-        return await asyncio.wait_for(settle, _INCOMPLETE_CLEANUP_DRAIN_S)
-    except TimeoutError:
-        _cancel_settlement(settle, ctx.tasks)
-        with contextlib.suppress(BaseException):
-            await asyncio.shield(settle)
-        return None
+        return await _settle_within_window(settle)
     except asyncio.CancelledError:
         if task is None or task.cancelling() == requested:
             # The settlement was cancelled, not the caller. An earlier handled
@@ -136,6 +131,37 @@ async def _reclaim_expired_settlement(
         _cancel_settlement(settle, ctx.tasks)
         await _await_settlement_after_cancellation(settle)
         raise
+    finally:
+        if not settle.done():
+            # The window expired with the settlement still parked. Abandon it
+            # and let the run report an incomplete cleanup; `wait_for` would
+            # instead wait for the cancelled settlement to finish, which a
+            # reader that ignores cancellation never does.
+            _cancel_settlement(settle, ctx.tasks)
+
+
+async def _settle_within_window(
+    settle: asyncio.Task[_DrainPair],
+) -> _DrainPair | None:
+    """Observe the settlement for one window; return ``None`` when it expired.
+
+    ``asyncio.wait`` observes the task without cancelling it or waiting for it,
+    so the window is a real bound even when a cancelled reader keeps running.
+    A settlement that finished inside it hands back its drains; one that was
+    cancelled on its own reports an expiry.
+
+    Returns
+    -------
+    _DrainPair | None
+        The settlement's drains, or ``None`` when the window expired.
+    """
+    done, _ = await asyncio.wait(
+        {settle},
+        timeout=_INCOMPLETE_CLEANUP_DRAIN_S,
+    )
+    if settle not in done or settle.cancelled():
+        return None
+    return settle.result()
 
 
 async def _await_settlement_after_cancellation(
