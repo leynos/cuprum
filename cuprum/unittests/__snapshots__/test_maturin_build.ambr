@@ -168,6 +168,7 @@
       'cuprum/_subprocess_stdin_stream.py',
       'cuprum/_subprocess_stdin_write.py',
       'cuprum/_subprocess_stream_deadline.py',
+      'cuprum/_subprocess_stream_direct.py',
       'cuprum/_subprocess_stream_exit.py',
       'cuprum/_subprocess_stream_post_exit.py',
       'cuprum/_subprocess_stream_run.py',
