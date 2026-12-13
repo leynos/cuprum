@@ -9,6 +9,7 @@ real file-backed capture and real pipes with a reader that never stops.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
 import sys
 import types
@@ -532,50 +533,86 @@ def test_a_cancellation_during_the_stdin_close_is_not_swallowed(
     asyncio.run(run_case())
 
 
-def test_an_in_progress_stdin_close_is_forced_before_the_run_returns(
+#: A child whose stdin read end is held by a grandchild that never reads it.
+#: The graceful close therefore cannot flush, and only an abort releases the
+#: parent's descriptor — the state the abandonment path exists for.
+_HELD_STDIN_CHILD = """
+import os, time
+read_fd, write_fd = os.pipe()
+pid = os.fork()
+if pid == 0:
+    os.close(write_fd)
+    time.sleep(30)
+    os._exit(0)
+os.close(read_fd)
+os.dup2(write_fd, 0)
+os.close(write_fd)
+time.sleep(30)
+"""
+
+
+def _stdin_descriptor_is_open(transport: object) -> bool:
+    """Return whether the transport's pipe descriptor is still open."""
+    pipe = getattr(transport, "_pipe", None)
+    return pipe is not None and not pipe.closed
+
+
+def test_an_in_progress_stdin_close_releases_the_real_descriptor(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A close already under way is forced, not skipped, on abandonment.
+    """The abandonment path releases a real descriptor a close left open.
 
-    The shielded close `_release_after_drain` runs can still be waiting for
-    buffered bytes when the allowance expires, leaving the stream marked as
-    closing while the descriptor is still open. Skipping that state would hand
-    the descriptor to a frame that may never run again. The case records the
-    abort rather than reading `is_closing()`, which the graceful close has
-    already set and so cannot distinguish the two behaviours.
+    A descendant that holds the read end without draining it means the graceful
+    close cannot flush, so the stream is marked closing while the parent's
+    descriptor stays open. `_close_child_stdin` must force that release rather
+    than skip the stream. `is_closing()` is already true here and proves
+    nothing, so the case reads the transport's real pipe.
     """
     from cuprum._subprocess_stream_settlement import _close_child_stdin
 
-    aborted: list[bool] = []
+    async def run_case() -> bool:
+        """Start a close that cannot flush and read the descriptor.
 
-    class _Transport:
-        """The stream's transport, which is what the abort is asked of."""
+        Returns
+        -------
+        bool
+            Whether the pipe descriptor is still open afterwards.
+        """
+        process = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-c",
+            _HELD_STDIN_CHILD,
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+        stdin = process.stdin
+        assert stdin is not None, "the case needs a real stdin pipe"
+        transport = stdin.transport
+        try:
+            stdin.write(b"x" * (1 << 20))
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(stdin.drain(), 0.5)
+            stdin.close()
+            await asyncio.sleep(0)
+            assert _stdin_descriptor_is_open(transport), (
+                "the descendant must hold the read end, so the close cannot flush"
+            )
+            await _close_child_stdin(
+                _CollectionContext(
+                    process=process,
+                    execution=_supervised_execution(),
+                    tasks=_owned_tasks((None, None)),
+                    pid=None,
+                )
+            )
+            # ``abort`` schedules the release on the next loop iteration.
+            await asyncio.sleep(0)
+            return _stdin_descriptor_is_open(transport)
+        finally:
+            process.kill()
+            await process.wait()
 
-        def abort(self) -> None:
-            """Record the forced release."""
-            aborted.append(True)
-
-    class _StartedClose:
-        """A stdin stand-in already marked as closing."""
-
-        def __init__(self) -> None:
-            """Own a transport that records the abort."""
-            self.transport = _Transport()
-
-        def is_closing(self) -> bool:
-            """Report the in-progress close."""
-            return True
-
-    ctx = _CollectionContext(
-        process=typ.cast(
-            "asyncio.subprocess.Process",
-            types.SimpleNamespace(stdin=_StartedClose(), pid=4242),
-        ),
-        execution=_supervised_execution(),
-        tasks=_owned_tasks((None, None)),
-        pid=None,
+    assert not asyncio.run(run_case()), (
+        "the forced release must close the real stdin descriptor before return"
     )
-
-    asyncio.run(_close_child_stdin(ctx))
-
-    assert aborted, "an in-progress stdin close must be forced before the run returns"
