@@ -11174,7 +11174,10 @@ that ignores cancellation the cleanup window before the run abandons it.
 `_subprocess_stream_settlement.py` owns the reconciliation that follows a
 collection expiry, including the bounded caller-cancellation wait: a settlement
 that suppresses cancellation is abandoned after `_INCOMPLETE_CLEANUP_DRAIN_S`
-rather than holding the caller's cancellation indefinitely.
+rather than holding the caller's cancellation indefinitely. Abandonment also
+runs `_release_abandoned_run`, which closes the spill files and the parent-side
+output pipes itself, because the settlement's own teardown — the only other
+place those are closed — never runs once the settlement is abandoned.
 `_subprocess_stdin_hold.py` holds an unproven supervised run's stdin writer to
 the drain's own work window instead of the fixed writer settle, so a producer
 the enclosing window still has time for is not cancelled early.

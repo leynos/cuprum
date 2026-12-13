@@ -869,6 +869,15 @@ deliberately wrong implementation:
    unreaped zombie of a worker the test does not own no longer reads as
    running, and an unobservable host skips instead of failing.
 
+The bounded-join thread's follow-up named one further defect: a settlement
+abandoned at the cleanup window never reaches its own teardown, so the run's
+spill files and parent-side output pipes stayed open. `_release_abandoned_run`
+now closes both in the abandonment path, and
+`test_stream_reconciliation_contracts.py::test_an_abandoned_settlement_releases_captures_and_transports`
+checks the real spill file and the real transports with the reader parked
+throughout. Neither half of the release is load-bearing on its own: removing
+either makes that case fail on its own assertion.
+
 A nineteenth lesson: a regression that awaits a cancellation which may never
 arrive hangs the suite instead of failing it. The caller-cancellation and
 settlement regressions observe their task with `asyncio.wait` under a timeout,
