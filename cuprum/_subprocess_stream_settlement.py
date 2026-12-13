@@ -86,8 +86,29 @@ async def _reconcile_bounded(
     finally:
         await _dispose_timer(timer)
     if settle in done:
+        await _release_parked_stdin(ctx)
         return settle.result()
     return await _reclaim_expired_settlement(ctx, settle)
+
+
+async def _release_parked_stdin(ctx: _CollectionContext) -> None:
+    """Close stdin when the reconciliation finished but its writer did not.
+
+    `_cancel_stdin_writer` returns once its bounded wait expires even though the
+    writer is still parked inside the producer, so the writer's own stdin close
+    — which lives in the frame that finishes the write — never runs. The
+    reconciliation can then finish on its consumers alone and report a clean
+    drain while the parent-side pipe stays open to a descendant.
+
+    Only the supervised policy is affected: the other policies keep the
+    contract they have always had, and issue #779 requires that.
+    """
+    if not getattr(ctx.execution, "supervises_descendants", False):
+        return
+    writer = getattr(ctx.tasks, "stdin_task", None)
+    if writer is None or writer.done():
+        return
+    await _run_release(lambda: _close_child_stdin(ctx))
 
 
 async def _dispose_timer(timer: asyncio.Task[None]) -> None:
