@@ -886,7 +886,13 @@ The round-29 assessments named three further defects, all now settled:
    the run's capture sinks — so a callback that suppresses cancellation cannot
    hold the caller.
    `test_the_exit_route_abandons_a_reconciliation_that_never_finishes` fails
-   with "must return within the allowance" when the bound is removed.
+   with "must return within the allowance" when the bound is removed. The bound
+   must keep the shield as well: the first form replaced it with a plain
+   observing wait, and
+   `test_a_second_cancel_during_teardown_still_reconciles_the_consumers` caught
+   the second cancellation ending the helper before the drain. The wait now
+   absorbs cancellation, hands it back, and the helper settles or abandons and
+   releases before re-raising it.
 2. The initial-cancellation branch does not need a separate release: the
    cancellation reaches the reconcile coroutine, whose shielded `finally`
    closes the captures and transports before it settles. That is pinned by

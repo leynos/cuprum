@@ -51,13 +51,17 @@ async def _reconcile_within_allowance(
 ) -> _DrainPair | None:
     """Reconcile a run's tasks within one cleanup allowance.
 
-    The exit-wait and post-exit cancellation routes shield their reconciliation
-    so a caller's cancellation cannot abandon the readers mid-drain. That shield
-    is a guarantee only while the reconciliation can finish: a callback that
-    suppresses cancellation would otherwise hold the caller indefinitely. The
-    work gets the allowance, and a reconciliation still running at its end is
-    abandoned to the loop — its readers are already cancelled — so the caller's
-    cancellation or timeout can return.
+    The exit-wait and post-exit cancellation routes reconcile under a shield so
+    a caller's cancellation cannot abandon the readers mid-drain, and a second
+    cancellation arriving during that work must not end the helper before the
+    drain is reached either. That shield is a guarantee only while the
+    reconciliation can finish: a callback that suppresses cancellation would
+    otherwise hold the caller indefinitely.
+
+    So a cancellation is absorbed while the work runs, the work gets the
+    allowance, and a reconciliation still running at its end is abandoned — its
+    readers are already cancelled — before the caller's cancellation
+    propagates.
 
     Returns
     -------
@@ -73,19 +77,51 @@ async def _reconcile_within_allowance(
             _drain_context(ctx.execution, ctx.tasks, ctx.pid, preserve=False),
         )
     )
-    done, _ = await asyncio.wait(
-        {settle},
-        timeout=_INCOMPLETE_CLEANUP_DRAIN_S,
-    )
-    if settle in done and not settle.cancelled():
+    cancelled = await _await_bounded_work(settle)
+    if settle.done() and not settle.cancelled():
+        if cancelled is not None:
+            settle.result()
+            raise cancelled
         return settle.result()
-    # The run-owned consumers are cancelled and then abandoned; only the
-    # captures the run created are released here, because an output transport
-    # belongs to the process rather than to this reconciliation and the routes
-    # that own one release it themselves.
+    # The reconciliation was abandoned: cancel the consumers again, then close
+    # the capture sinks the run created. An output transport belongs to the
+    # process rather than to this reconciliation, so the routes that own one
+    # release it themselves.
     _cancel_settlement(settle, ctx.tasks)
     await _release_captures(ctx)
+    if cancelled is not None:
+        raise cancelled
     return None
+
+
+async def _await_bounded_work(
+    settle: asyncio.Task[_DrainPair],
+) -> asyncio.CancelledError | None:
+    """Wait one cleanup allowance for *settle*, absorbing a cancellation.
+
+    A cancellation of this wait is handed back rather than raised, so the
+    caller can still abandon and release the work before it propagates. A
+    further cancellation is absorbed the same way; the allowance is what keeps
+    the absorption finite.
+
+    Returns
+    -------
+    asyncio.CancelledError | None
+        The first cancellation the wait absorbed, or ``None`` when it was not
+        cancelled.
+    """
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + _INCOMPLETE_CLEANUP_DRAIN_S
+    cancelled: asyncio.CancelledError | None = None
+    while not settle.done():
+        remaining = deadline - loop.time()
+        if remaining <= 0:
+            break
+        try:
+            await asyncio.wait({settle}, timeout=remaining)
+        except asyncio.CancelledError as error:
+            cancelled = cancelled or error
+    return cancelled
 
 
 async def _release_captures(ctx: _CollectionContext) -> None:
