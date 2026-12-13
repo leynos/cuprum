@@ -145,10 +145,7 @@ async def _write_stdin(
         _LOGGER.debug("stdin_writer_skipped pid=%s reason=no_pipe", process.pid)
         return
     _LOGGER.debug(
-        "stdin_writer_write_start pid=%s bytes=%s",
-        process.pid,
-        len(stdin_data),
-        extra={"cuprum_pid": process.pid, "cuprum_stdin_bytes": len(stdin_data)},
+        "stdin_writer_write_start pid=%s bytes=%s", process.pid, len(stdin_data)
     )
     try:
         try:
@@ -169,6 +166,9 @@ async def _write_stdin(
         raise
     finally:
         await _close_stdin(process, stdin, observation)
+        # Recorded here, not from a done callback: the drain's late-work check
+        # must see when the writer finished, not when the loop ran the callback.
+        log.completed_at = observation.monotonic_clock()
     _LOGGER.debug("stdin_writer_finished pid=%s", process.pid)
 
 
