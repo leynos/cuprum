@@ -36,9 +36,11 @@ from cuprum._subprocess_stream_run import (
     _settle_group_and_reconcile_consumers,
 )
 from cuprum._subprocess_stream_settlement import (
+    _reclaim_expired_settlement,
     _reconcile_bounded,
 )
 from cuprum._subprocess_stream_wait import _await_consumers_bounded
+from cuprum._subprocess_wait import _drain_context
 from cuprum.capture_policy import FileBackedCapture, FullCapture
 from cuprum.unittests._startup_abandon_support import _execution
 from cuprum.unittests._stream_contract_support import (
@@ -444,3 +446,83 @@ def test_a_parked_stream_keeps_its_neighbours_completed_capture() -> None:
     assert not stderr_text, (
         f"the parked stream must contribute its empty capture; got {stderr_text!r}"
     )
+
+
+def test_an_abandoned_settlement_releases_captures_and_transports(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A reader that never stops cannot hold a spill file or an output pipe.
+
+    The settlement is abandoned at the cleanup window, so its own teardown
+    never runs. The spill file and the parent-side descriptors are closed by
+    the abandonment path instead, and this case checks the real file and the
+    real transports rather than a double.
+    """
+    policy = FileBackedCapture(spill_threshold_bytes=None, directory=tmp_path)
+    settings = _DecodeSettings("utf-8", "strict", capture_bytes=False)
+    monkeypatch.setattr(
+        "cuprum._subprocess_stream_settlement._INCOMPLETE_CLEANUP_DRAIN_S",
+        0.05,
+    )
+
+    async def run_case() -> None:
+        """Prime a real spill, then park a reader that ignores cancellation."""
+        process = await _spawn_pipe_holder()
+        sink = build_accumulator(policy, stream="stdout", settings=settings)
+        assert sink is not None, "the file-backed policy must build a sink"
+        await sink.absorb(b"spilled")
+        assert await asyncio.to_thread(os.listdir, tmp_path), (
+            "the primed capture must create a spill"
+        )
+        handling = asyncio.Event()
+        release = asyncio.Event()
+
+        async def never_stops() -> _DrainPair:
+            """Absorb every cancellation until the case releases it."""
+            while not release.is_set():
+                try:
+                    await asyncio.Event().wait()
+                except asyncio.CancelledError:
+                    handling.set()
+            msg = "the released reader owes no capture"
+            raise AssertionError(msg)
+
+        reader = asyncio.ensure_future(never_stops())
+        tasks = _owned_tasks((reader, None), (sink, None))
+        ctx = _CollectionContext(
+            process=process,
+            execution=_execution(policy),
+            tasks=tasks,
+            pid=None,
+        )
+        try:
+            settlement = asyncio.ensure_future(
+                _settle_group_and_reconcile_consumers(
+                    process,
+                    ctx.execution,
+                    tasks,
+                    _drain_context(ctx.execution, tasks, None, preserve=True),
+                )
+            )
+            await handling.wait()
+            result = await _reclaim_expired_settlement(ctx, settlement)
+            assert result is None, (
+                "a settlement that never finishes must report an expiry"
+            )
+            assert _transport_is_closing(process.stdout), (
+                "the abandoned run's stdout transport must be released"
+            )
+            assert _transport_is_closing(process.stderr), (
+                "the abandoned run's stderr transport must be released"
+            )
+            assert not await asyncio.to_thread(os.listdir, tmp_path), (
+                "the abandoned run's capture spill must be removed"
+            )
+        finally:
+            release.set()
+            await asyncio.wait({reader}, timeout=2.0)
+            process.kill()
+            await process.wait()
+
+    asyncio.run(run_case())
