@@ -846,5 +846,14 @@ stream parked past the cleanup window contributes its own empty capture instead
 of discarding its neighbour's completed one; and the pipe window's start
 notification is pinned by a drain-level regression that fails if the round
 never wakes on a callback starting inside the EOF window. A twenty-seventh
-assessment request is pending. Hosted CI, the original-issue assessment, the
-formal review loop, and the merge remain.
+assessment request is pending on `20bd5e0b2`, and hosted CI is running for that
+head. The original-issue assessment, the formal review loop, and the merge
+remain.
+
+A nineteenth lesson: a regression that awaits a cancellation which may never
+arrive hangs the suite instead of failing it. The caller-cancellation and
+settlement regressions observe their task with `asyncio.wait` under a timeout,
+and the reconciliation cancellation probe is bounded by the cleanup window, so
+a regression reports its assertion in a second or two. The failed-reader case
+on the timeout route also pins that a consumer's own exception must not replace
+the `TimeoutExpired` the caller is owed.
