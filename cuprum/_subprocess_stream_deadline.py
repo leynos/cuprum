@@ -211,6 +211,11 @@ def _settled_result(consumer: _Consumer) -> _CapturedDrain | None:
         # A cancelled reader contributes no capture; the decode step supplies
         # the empty capture its stream's policy owed.
         return None
+    if consumer.exception() is not None:
+        # A reader that failed contributes no capture either. Its failure is
+        # already reported on the run's own path; this route exists to report
+        # the timeout the caller is owed.
+        return None
     return consumer.result()
 
 
