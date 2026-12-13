@@ -348,4 +348,5 @@ __all__ = [
     "_first_early_failure",
     "_is_early_failure",
     "_stdin_writer_failure",
+    "_writer_failure",
 ]
