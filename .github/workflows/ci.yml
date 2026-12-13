@@ -67,7 +67,8 @@ jobs:
     # repository). The author is tested, not the actor, which changes when
     # someone else pushes to the branch.
     runs-on: >-
-      ${{ (github.event.pull_request.head.repo.fork
+      ${{ (vars.UBICLOUD_RUNNERS == 'off'
+      || github.event.pull_request.head.repo.fork
       || github.event.pull_request.user.login == 'dependabot[bot]')
       && 'ubuntu-latest' || 'ubicloud-standard-2' }}
     # Compile-bound on two toolchains plus a Windows cross-target check,
@@ -917,7 +918,8 @@ jobs:
     # GitHub evaluates the broken value regardless, so a green run is not
     # evidence; `test_placement_expressions_parse_to_one_line` is.
     runs-on: >-
-      ${{ (github.event.pull_request.head.repo.fork
+      ${{ (vars.UBICLOUD_RUNNERS == 'off'
+      || github.event.pull_request.head.repo.fork
       || github.event.pull_request.user.login == 'dependabot[bot]')
       && 'ubuntu-latest' || 'ubicloud-standard-2' }}
     timeout-minutes: 45
@@ -1253,7 +1255,8 @@ jobs:
     # can obtain on a public repository. The author field is stable when a
     # different user pushes to the pull request branch.
     runs-on: >-
-      ${{ (github.event.pull_request.head.repo.fork
+      ${{ (vars.UBICLOUD_RUNNERS == 'off'
+      || github.event.pull_request.head.repo.fork
       || github.event.pull_request.user.login == 'dependabot[bot]')
       && 'ubuntu-latest' || 'ubicloud-standard-2' }}
     timeout-minutes: 90
@@ -1532,7 +1535,8 @@ jobs:
     # GitHub evaluates the broken value regardless, so a green run is not
     # evidence; `test_placement_expressions_parse_to_one_line` is.
     runs-on: >-
-      ${{ (github.event.pull_request.head.repo.fork
+      ${{ (vars.UBICLOUD_RUNNERS == 'off'
+      || github.event.pull_request.head.repo.fork
       || github.event.pull_request.user.login == 'dependabot[bot]')
       && 'ubuntu-latest' || 'ubicloud-standard-2' }}
     # Above the 3,300 s cargo watchdog set below plus the work either side
@@ -1659,7 +1663,8 @@ jobs:
         # GitHub-hosted fork arm, where there is no proxy and the action fails
         # closed, so the step runs on the owned arm only.
         if: >-
-          ${{ !(github.event.pull_request.head.repo.fork
+          ${{ !(vars.UBICLOUD_RUNNERS == 'off'
+          || github.event.pull_request.head.repo.fork
           || github.event.pull_request.user.login == 'dependabot[bot]') }}
         uses: "leynos/shared-actions/.github/actions/export-ubicloud-cache-credentials@a9e83dc3b9692e13912aeef001968007f99d232f"
 
@@ -1674,7 +1679,8 @@ jobs:
           # directory backend and compiles cold, as every fork arm does. The
           # arms are read by position, like the runner's.
           backend: >-
-            ${{ (github.event.pull_request.head.repo.fork
+            ${{ (vars.UBICLOUD_RUNNERS == 'off'
+            || github.event.pull_request.head.repo.fork
             || github.event.pull_request.user.login == 'dependabot[bot]')
             && 'local' || 'gha' }}
 
@@ -1841,7 +1847,8 @@ jobs:
     # more-indented continuation in a folded scalar keeps its line break and
     # puts a newline inside the expression.
     runs-on: >-
-      ${{ (github.event.pull_request.head.repo.fork
+      ${{ (vars.UBICLOUD_RUNNERS == 'off'
+      || github.event.pull_request.head.repo.fork
       || github.event.pull_request.user.login == 'dependabot[bot]')
       && 'ubuntu-latest' || 'ubicloud-standard-2' }}
     timeout-minutes: 10
@@ -2169,7 +2176,8 @@ jobs:
     # GitHub evaluates the broken value regardless, so a green run is not
     # evidence; `test_placement_expressions_parse_to_one_line` is.
     runs-on: >-
-      ${{ (github.event.pull_request.head.repo.fork
+      ${{ (vars.UBICLOUD_RUNNERS == 'off'
+      || github.event.pull_request.head.repo.fork
       || github.event.pull_request.user.login == 'dependabot[bot]')
       && 'ubuntu-latest' || 'ubicloud-standard-2' }}
     timeout-minutes: 60

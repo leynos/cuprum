@@ -136,6 +136,17 @@ Everything else runs on GitHub-hosted runners. Ubicloud offers Linux only, and
 a job that sleeps, calls an API, or publishes an artefact somebody else built
 gains nothing from a metered build slot.
 
+The `UBICLOUD_RUNNERS` repository Actions variable switches the Ubicloud lanes.
+Unset or `on` changes nothing. `off` sends every lane in Table 1 to its
+GitHub-hosted arm. The toggle is the first term of the lane's guard
+(`vars.UBICLOUD_RUNNERS == 'off' || <fork or Dependabot test>`), so the fork
+and Dependabot terms still decide those pull requests. `coverage` takes the
+same term in its sccache backend and its credentials step, so a lane that lands
+hosted does not demand a proxy it does not have.
+`tests/helpers/ci_placement.py` reads the toggle through, so the placement
+contracts describe the owned arm. This repository's PR CI does not exercise
+`off`.
+
 Table 1: GitHub Actions jobs, workflows, and runners
 
 | Job                       | Workflow                     | Owned arm                                       | Fork arm        | Ceiling |

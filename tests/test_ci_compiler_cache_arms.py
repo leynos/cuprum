@@ -45,6 +45,11 @@ HOSTED_LABEL = "ubuntu-latest"
 OWNED_LABEL = "ubicloud-standard-2"
 
 
+#: The estate toggle: `off` sends the lane hosted, so the backend and the
+#: credentials step must follow it or the hosted lane fails closed.
+TOGGLE: typ.Final = "vars.UBICLOUD_RUNNERS"
+
+
 class Scenario(typ.NamedTuple):
     """One truth assignment and the three values it must produce.
 
@@ -74,24 +79,31 @@ class Scenario(typ.NamedTuple):
 SCENARIOS: typ.Final = (
     Scenario(
         "fork",
-        {FORK_FIELD: True, AUTHOR_FIELD: ""},
+        {FORK_FIELD: True, AUTHOR_FIELD: "", TOGGLE: ""},
         HOSTED_LABEL,
         "local",
         credentials=False,
     ),
     Scenario(
         "dependabot",
-        {FORK_FIELD: False, AUTHOR_FIELD: "dependabot[bot]"},
+        {FORK_FIELD: False, AUTHOR_FIELD: "dependabot[bot]", TOGGLE: ""},
         HOSTED_LABEL,
         "local",
         credentials=False,
     ),
     Scenario(
         "owned",
-        {FORK_FIELD: False, AUTHOR_FIELD: "leynos"},
+        {FORK_FIELD: False, AUTHOR_FIELD: "leynos", TOGGLE: ""},
         OWNED_LABEL,
         "gha",
         credentials=True,
+    ),
+    Scenario(
+        "toggled-off",
+        {FORK_FIELD: False, AUTHOR_FIELD: "leynos", TOGGLE: "off"},
+        HOSTED_LABEL,
+        "local",
+        credentials=False,
     ),
 )
 

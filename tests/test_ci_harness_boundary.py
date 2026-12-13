@@ -52,7 +52,7 @@ def test_projection_preserves_the_detector_and_admission_contract(
     declared = str(job(projected, "changes")["runs-on"])
     # The author test compares against the literal `dependabot[bot]`, an
     # operand and not a runner label, so it is not one of the selectable arms.
-    quoted = set(re.findall(r"'([^']+)'", declared)) - {"dependabot[bot]"}
+    quoted = set(re.findall(r"'([^']+)'", declared)) - {"dependabot[bot]", "off"}
     selectable = quoted if "${{" in declared else {declared}
     assert selectable, "the changes job must name the labels it can select"
     assert selectable <= set(MAPPED_RUNNER_LABELS), (
