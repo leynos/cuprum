@@ -949,3 +949,31 @@ The allowance cases moved to
 `cuprum/unittests/test_stream_allowance_contracts.py` to keep both modules
 under the source ceiling and at a 10.00 code-health score; both are registered
 in the macOS lifecycle manifest and workflow filter.
+
+The round-34 assessments named three further cleanup defects and the wheel
+snapshot omission. The snapshot was fixed first, in `613fae5ba`. Of the three:
+
+1. An abandoned supervised reconciliation releases the child's output
+   transports. The reconciler closes them from inside shielded work, which a
+   parked reader can outlive, so `_reconcile_within_allowance` now calls
+   `_release_transports` on its abandonment path. That keeps the run module
+   under the source ceiling and gives both direct routes the release rather
+   than only the post-exit one; closing is idempotent, so a route that also
+   releases its own pipes is unaffected.
+2. A cancellation recorded while the work is then abandoned is re-raised after
+   the release, rather than being replaced by the task's own error.
+   `test_a_cancelled_abandonment_still_raises_the_cancellation` fails without
+   it.
+3. `test_the_post_exit_route_releases_transports_when_it_abandons` drives
+   `_collect_stream_output`'s cancellation path and fails when the branch's
+   release is removed. The first form of that case re-implemented the context
+   instead of calling the route and passed under the mutant; it was replaced
+   rather than kept as evidence.
+
+The assessment's first finding — releasing on the initial-cancellation branch —
+remains disputed and answered in the PR thread: that branch's cancellation
+reaches the reconcile coroutine, whose shielded `finally` releases transports
+and drains before the settlement settles, so
+`_await_settlement_after_cancellation` always observes a finished settlement.
+`test_an_initial_cancellation_releases_through_the_teardown` drives it with a
+real spill, real pipes, and a parked reader.

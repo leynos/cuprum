@@ -12,6 +12,8 @@ import asyncio
 import types
 import typing as typ
 
+import pytest
+
 from cuprum._stream_drain_finish import _CapturedDrain
 from cuprum._subprocess_stream_deadline import (
     _CollectionContext,
@@ -22,8 +24,6 @@ from cuprum.unittests._supervisor_review_support import _posix_only
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
-
-    import pytest
 
     from cuprum._subprocess_execution import _SubprocessExecution
     from cuprum._subprocess_wait_types import _DrainPair
@@ -281,4 +281,149 @@ def test_an_abandoned_exit_reconcile_keeps_the_settled_stream(
 
     assert asyncio.run(run_case()) == "settled-text", (
         "the exit route must keep the settled stream's capture"
+    )
+
+
+def test_a_cancelled_abandonment_still_raises_the_cancellation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A cancellation is preserved even when the work is then abandoned.
+
+    The allowance absorbs a caller's cancellation so the drain can finish. When
+    the work outlives the allowance instead, the release runs and the recorded
+    cancellation must still reach the caller rather than being replaced by the
+    task's own error.
+    """
+    monkeypatch.setattr(
+        "cuprum._subprocess_stream_direct._INCOMPLETE_CLEANUP_DRAIN_S",
+        0.05,
+    )
+
+    async def run_case() -> None:
+        """Cancel the wait, keep the work parked, and require cancellation."""
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def reconcile(*_args: object) -> _DrainPair:
+            """Park past cancellation so only the allowance ends the wait."""
+            started.set()
+            while not release.is_set():
+                try:
+                    await asyncio.Event().wait()
+                except asyncio.CancelledError:
+                    continue
+            msg = "the released reconcile owes no drains"
+            raise AssertionError(msg)
+
+        ctx = _CollectionContext(
+            process=typ.cast("asyncio.subprocess.Process", None),
+            execution=_bare_execution(),
+            tasks=_owned_tasks((None, None)),
+            pid=None,
+        )
+        reconciliation = asyncio.ensure_future(
+            _reconcile_within_allowance(ctx, reconcile)
+        )
+        await started.wait()
+        reconciliation.cancel()
+        try:
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(reconciliation, 5.0)
+        finally:
+            release.set()
+            await asyncio.wait({reconciliation}, timeout=2.0)
+
+    asyncio.run(run_case())
+
+
+def test_the_post_exit_route_releases_transports_when_it_abandons(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The post-exit cancellation branch releases the child's transports.
+
+    The reconciler's own release lives inside shielded work a parked reader can
+    outlive, so the branch wraps the call in `_releasing_output_transports`.
+    This drives `_collect_stream_output`'s cancellation path with a process
+    double and a reconciler that parks past the allowance, then lets the
+    parked work go so the case ends cleanly.
+    """
+    from cuprum._subprocess_stream_run import _collect_stream_output
+
+    monkeypatch.setattr(
+        "cuprum._subprocess_stream_direct._INCOMPLETE_CLEANUP_DRAIN_S",
+        0.05,
+    )
+    released: list[bool] = []
+    release = asyncio.Event()
+    parked = asyncio.Event()
+
+    class _Process:
+        """A process double that records its transport release."""
+
+        def __init__(self) -> None:
+            """Start with no streams of its own."""
+            self.idle = None
+            self.stdout = None
+            self.stderr = None
+            self.returncode = 0
+
+        def close_output_transports(self) -> None:
+            """Record the release."""
+            released.append(True)
+
+        async def wait(self) -> int:
+            """Report the child's exit at once."""
+            return 0
+
+    async def parked_reconcile(*_args: object) -> _DrainPair:
+        """Park past the allowance, then report that nothing was drained."""
+        parked.set()
+        await release.wait()
+        return typ.cast("_DrainPair", (None, None))
+
+    async def run_case() -> None:
+        """Cancel the collection and require the transports to be released."""
+        execution = typ.cast(
+            "_SubprocessExecution",
+            types.SimpleNamespace(
+                idle=None,
+                supervises_descendants=True,
+                captures=(None, None),
+                relay_diagnostics=(),
+                capture_stdout=None,
+                capture_stderr=None,
+                capture_bytes=False,
+                observation=None,
+                timeout=None,
+            ),
+        )
+        cancellation = asyncio.ensure_future(
+            _collect_stream_output(
+                typ.cast("asyncio.subprocess.Process", _Process()),
+                execution,
+                _owned_tasks((None, None), (None, None)),
+                None,
+            )
+        )
+        await asyncio.sleep(0.02)
+        cancellation.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(cancellation, 5.0)
+
+    monkeypatch.setattr(
+        "cuprum._subprocess_stream_run._settle_group_and_reconcile_consumers",
+        parked_reconcile,
+    )
+    monkeypatch.setattr(
+        "cuprum._subprocess_stream_run.settle_supervised_cleanup",
+        lambda _process: asyncio.sleep(0),
+    )
+    try:
+        asyncio.run(run_case())
+    finally:
+        release.set()
+
+    assert parked.is_set(), "the route must have reached its reconciliation"
+    assert released, (
+        "the post-exit cancellation branch must release the child's transports"
     )
