@@ -70,14 +70,18 @@ async def _reconcile_bounded(
         # behind a shield. Stop it, reclaim the consumers, and let it finish
         # before the cancellation propagates, even if the caller cancels again.
         #
-        # No release is owed here. The cancellation reaches the reconcile
-        # coroutine, whose shielded ``finally`` closes the captures and the
-        # transports *before* the task settles, so the wait below always
-        # observes a finished settlement — asserting `not settle.done()` here
-        # never fires. Abandonment without a teardown is the expiry branch's
-        # case, and only that path releases.
+        # The reconciliation runs under a shield, and that shield waits for its
+        # inner task without a bound. A reader that suppresses cancellation
+        # keeps that task in the consumer gather, so it never reaches capture
+        # finalization or leaves the transport-release context — and the
+        # caller's cancellation must not wait for it. The allowance bounds the
+        # wait: once it expires with the settlement still running, the run is
+        # abandoned exactly as an expired one is, and its captures and
+        # transports are released before the cancellation propagates.
         _cancel_settlement(settle, ctx.tasks)
         await _await_settlement_after_cancellation(settle)
+        if not settle.done():
+            await _release_abandoned_run(ctx)
         raise
     finally:
         await _dispose_timer(timer)

@@ -184,17 +184,17 @@ def test_a_cancellation_during_release_still_propagates(
     )
 
 
-def test_an_initial_cancellation_releases_through_the_teardown(
+def test_a_cancelled_production_reconcile_releases_the_run(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A cancelled reconciliation releases its run through its own teardown.
+    """Caller cancellation before the window expires releases the run.
 
-    The cancellation reaches the reconcile coroutine, whose shielded
-    ``finally`` closes the spill and the pipes before the task settles, so the
-    cancellation branch itself needs no release. This pins that the caller's
-    cancellation still returns with a real spill removed and the real pipes
-    released, however the settlement is parked.
+    The reconciliation runs under a shield that waits for its inner task with
+    no bound, and a reader that suppresses cancellation keeps that task in the
+    consumer gather. The cancellation allowance bounds that wait, and the run
+    is abandoned with its real spill removed and its real pipes released while
+    the reader stays parked.
     """
     policy = FileBackedCapture(spill_threshold_bytes=None, directory=tmp_path)
     settings = _DecodeSettings("utf-8", "strict", capture_bytes=False)
@@ -204,7 +204,7 @@ def test_an_initial_cancellation_releases_through_the_teardown(
     )
 
     async def run_case() -> None:
-        """Cancel the reconciliation while its reader absorbs the request."""
+        """Cancel the caller early and read what the run left behind."""
         process = await _spawn_pipe_holder()
         sink = build_accumulator(policy, stream="stdout", settings=settings)
         assert sink is not None, "the file-backed policy must build a sink"
@@ -212,7 +212,7 @@ def test_an_initial_cancellation_releases_through_the_teardown(
         assert await asyncio.to_thread(os.listdir, tmp_path), (
             "the primed capture must create a spill"
         )
-        reader, handling, release = _park_a_reader_that_never_stops()
+        reader, _handling, release = _park_a_reader_that_never_stops()
         tasks = _owned_tasks((reader, None), (sink, None))
         execution = _execution(policy)
         ctx = _CollectionContext(
@@ -221,24 +221,11 @@ def test_an_initial_cancellation_releases_through_the_teardown(
             tasks=tasks,
             pid=None,
         )
-
-        cancelled_settlement = asyncio.Event()
-
-        async def reconcile(*_args: object) -> _DrainPair:
-            """Park past the allowance, so only the expiry branch can end it."""
-            cancelled_settlement.set()
-            while not release.is_set():
-                try:
-                    await asyncio.Event().wait()
-                except asyncio.CancelledError:
-                    continue
-            msg = "the released reconcile owes no drains"
-            raise AssertionError(msg)
-
         try:
-            reconciliation = asyncio.ensure_future(_reconcile_bounded(ctx, reconcile))
-            await cancelled_settlement.wait()
-            await handling.wait()
+            reconciliation = asyncio.ensure_future(
+                _reconcile_bounded(ctx, _settle_group_and_reconcile_consumers)
+            )
+            await asyncio.sleep(0.01)
             reconciliation.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await reconciliation

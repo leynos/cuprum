@@ -987,13 +987,20 @@ cancelling `_release_abandoned_run` during the close left `tmp0ub22te9` behind
 without the shield and nothing with it. The close is now shielded and
 `test_cancelling_during_the_close_still_removes_the_spill` fails when it is not.
 
-The disproved premise is the initial-cancellation release. A release was added
-behind `if not settle.done()`, then probed: with a reconcile that parks for
-ever and a caller cancelled mid-window, the cancellation reaches the reconcile
-coroutine and its shielded `finally` completes before the task settles, so the
-branch never fires. A temporary `raise AssertionError` inside it was reached by
-no test, and the release was removed as dead code with the reasoning recorded
-at the call site.
+The initial-cancellation release was first reported unreachable by me and
+removed. That was wrong, and the third assessment round named the interleaving
+I had missed: the reconciliation runs under a shield that waits for its inner
+task *without a bound*, so a reader that suppresses cancellation keeps that
+task in the consumer gather and it never reaches capture finalization. My probe
+had used a plain coroutine as the reconcile, which has no shield, so it always
+settled — the test was measuring the wrong thing. Re-probed with the production
+reconciliation, a real spill and real pipes: the spill survived and the stdout
+transport was still open at return. The cancellation branch releases the run
+once the allowance expires with the settlement still running, and
+`test_a_cancelled_production_reconcile_releases_the_run` fails without it.
+
+The lesson is recorded because it cost two rounds: a probe must exercise the
+production object, not a stand-in that omits the very mechanism under test.
 
 Four tests also patched the cleanup-window binding of the wrong module; each
 now patches the binding its wait reads, and the abandonment cases' reconcile
