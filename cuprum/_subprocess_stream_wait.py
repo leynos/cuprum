@@ -111,6 +111,22 @@ async def _wait_one_round(
     return done
 
 
+async def _abandon_suppressed(consumer: asyncio.Task[_DrainPair]) -> None:
+    """Cancel a consumer and give it the cleanup window to finish.
+
+    A callback that suppresses cancellation would otherwise hold the caller's
+    gather for ever. The run must report its timeout rather than wait out a
+    reader that was asked to stop and will not, so a consumer still pending
+    after the window is abandoned to the loop.
+    """
+    if consumer.done():
+        return
+    consumer.cancel()
+    await asyncio.wait({consumer}, timeout=_INCOMPLETE_CLEANUP_DRAIN_S)
+    if consumer.done():
+        await asyncio.gather(consumer, return_exceptions=True)
+
+
 async def _await_consumers_bounded(
     ctx: _CollectionContext,
     consume: _Consume,
@@ -163,18 +179,7 @@ async def _await_consumers_bounded(
                 raise _CollectionExpiredError(preserve=state.preserve)
             _continue_after_wait(ctx.execution, ctx.tasks, state, clock())
     finally:
-        if not consumer.done():
-            # A callback that suppresses cancellation would otherwise hold this
-            # gather for ever. Give the cancelled consumer the cleanup window,
-            # then abandon it: the run must report its timeout, not wait out a
-            # reader that has been asked to stop and will not.
-            consumer.cancel()
-            await asyncio.wait(
-                {consumer},
-                timeout=_INCOMPLETE_CLEANUP_DRAIN_S,
-            )
-            if consumer.done():
-                await asyncio.gather(consumer, return_exceptions=True)
+        await _abandon_suppressed(consumer)
 
 
 __all__ = [
