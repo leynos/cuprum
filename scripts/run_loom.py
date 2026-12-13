@@ -1,7 +1,7 @@
 #!/usr/bin/env -S uv run --script
 # /// script
 # requires-python = ">=3.13"
-# dependencies = ["cyclopts>=4.0", "cuprum==0.2.0b2"]
+# dependencies = ["cyclopts>=4.0", "cuprum==0.2.0b3"]
 # ///
 # The 3.13 floor is the integration exception allowed by
 # docs/scripting-standards.md: the Loom CI jobs in ci.yml and loom.yml
