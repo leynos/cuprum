@@ -90,6 +90,7 @@ from cuprum._subprocess_stream_post_exit import (
 from cuprum._subprocess_stream_post_exit import (
     _settle_owned_group_before_draining as _settle_owned_group_before_draining,
 )
+from cuprum._subprocess_stream_settlement import _reconcile_within_allowance
 from cuprum._subprocess_stream_wait import _await_consumers_bounded
 from cuprum._subprocess_wait import (
     _consumer_awaitable,
@@ -278,11 +279,9 @@ async def _collect_stream_output(
             )
             return drained
     except BaseException:
-        await _settle_group_and_reconcile_consumers(
-            process,
-            execution,
-            tasks,
-            _drain_context(execution, tasks, pid, preserve=False),
+        await _reconcile_within_allowance(
+            ctx,
+            _settle_group_and_reconcile_consumers,
         )
         raise
     await _raise_if_io_finished_late(
