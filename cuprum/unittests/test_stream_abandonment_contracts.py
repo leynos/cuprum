@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import types
 import typing as typ
 
 import pytest
@@ -27,6 +28,7 @@ from cuprum._subprocess_stream_run import _settle_group_and_reconcile_consumers
 from cuprum._subprocess_stream_settlement import (
     _reclaim_expired_settlement,
     _reconcile_bounded,
+    _reconcile_within_allowance,
     _release_abandoned_run,
 )
 from cuprum._subprocess_wait import _drain_context
@@ -234,3 +236,95 @@ def test_an_initial_cancellation_releases_through_the_teardown(
             await process.wait()
 
     asyncio.run(run_case())
+
+
+def _bare_execution() -> _SubprocessExecution:
+    """Return an execution bundle with no capture configured."""
+    return typ.cast(
+        "_SubprocessExecution",
+        types.SimpleNamespace(
+            capture_stdout=None,
+            capture_stderr=None,
+            capture_bytes=False,
+            observation=None,
+            timeout=None,
+        ),
+    )
+
+
+def test_the_exit_route_abandons_a_reconciliation_that_never_finishes() -> None:
+    """The exit route's shielded reconcile returns and releases its captures.
+
+    The exit wait reconciles under a shield so a caller's cancellation cannot
+    abandon the readers. A callback that suppresses cancellation must not make
+    that shield unbounded: the reconciliation gets the allowance and is
+    abandoned, with the run's capture sinks closed, so the caller's error can
+    propagate.
+    """
+
+    async def run_case() -> None:
+        """Park the reconcile past the allowance and require it to return."""
+        started = asyncio.Event()
+        release = asyncio.Event()
+        closed: list[bool] = []
+
+        class _Sink:
+            """A capture accumulator that records its own cleanup."""
+
+            async def cleanup(self) -> None:
+                """Record that the abandonment closed this sink."""
+                closed.append(True)
+
+            def close(self) -> None:
+                """Accept the synchronous close this path never asks for."""
+
+        async def reconcile(*_args: object) -> _DrainPair:
+            """Park past cancellation, so only the allowance can end the wait."""
+            started.set()
+            while not release.is_set():
+                try:
+                    await asyncio.Event().wait()
+                except asyncio.CancelledError:
+                    continue
+            msg = "the released reconciliation owes no drains"
+            raise AssertionError(msg)
+
+        ctx = _CollectionContext(
+            process=typ.cast("asyncio.subprocess.Process", None),
+            execution=_bare_execution(),
+            tasks=_owned_tasks((None, None), (typ.cast("object", _Sink()), None)),
+            pid=None,
+        )
+        allowance_before = _allowance()
+        try:
+            reconciliation = asyncio.ensure_future(
+                _reconcile_within_allowance(ctx, reconcile)
+            )
+            await started.wait()
+            done, _ = await asyncio.wait(
+                {reconciliation},
+                timeout=allowance_before + 5.0,
+            )
+            assert reconciliation in done, (
+                "an abandoned reconciliation must return within the allowance"
+            )
+            assert reconciliation.result() is None, (
+                "an abandoned reconciliation reports no drains"
+            )
+            assert closed, "the abandoned reconciliation must close its sinks"
+        finally:
+            release.set()
+            # Bounded teardown: the reconciliation is still parked behind its
+            # own absorb loop, and the case must fail promptly when it does.
+            await asyncio.wait({reconciliation}, timeout=2.0)
+
+    asyncio.run(run_case())
+
+
+def _allowance() -> float:
+    """Return the cleanup window the abandonment is bounded by."""
+    from cuprum._subprocess_stream_settlement import (
+        _INCOMPLETE_CLEANUP_DRAIN_S,
+    )
+
+    return _INCOMPLETE_CLEANUP_DRAIN_S

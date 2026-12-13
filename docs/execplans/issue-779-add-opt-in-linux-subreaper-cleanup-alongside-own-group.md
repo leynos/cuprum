@@ -880,14 +880,21 @@ either makes that case fail on its own assertion.
 
 The round-29 assessments named three further defects, all now settled:
 
-1. The initial-cancellation branch does not need a separate release: the
+1. The direct routes are bounded too. `_reconcile_shielded` and the post-exit
+   cancellation route now call `_reconcile_within_allowance`, which gives a
+   shielded reconciliation the same cleanup window and abandons it — closing
+   the run's capture sinks — so a callback that suppresses cancellation cannot
+   hold the caller.
+   `test_the_exit_route_abandons_a_reconciliation_that_never_finishes` fails
+   with "must return within the allowance" when the bound is removed.
+2. The initial-cancellation branch does not need a separate release: the
    cancellation reaches the reconcile coroutine, whose shielded `finally`
    closes the captures and transports before it settles. That is pinned by
    `test_an_initial_cancellation_releases_through_the_teardown`, which drives
    the cancellation branch with a real spill and real pipes. Only a settlement
    abandoned while still *running* outlives its own teardown, and that is the
    expiry branch's release.
-2. `_release_abandoned_run` no longer suppresses a caller cancellation: each
+3. `_release_abandoned_run` no longer suppresses a caller cancellation: each
    step is attempted, an ordinary failure is logged and deferred, and the first
    cancellation is re-raised once both steps have run.
    `test_a_cancellation_during_release_still_propagates` fails with
