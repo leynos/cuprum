@@ -839,6 +839,12 @@ new internal boundaries — `_subprocess_stream_wait.py`,
 `_subprocess_stdin_hold.py`, `settle_cleanup` and `settle_supervised_cleanup` in
 `_supervisor_teardown.py`, `_LineActivity`'s started event, and
 `mark_cleanup` — in the developers' guide's module-boundary and supervised
-internals sections, with the design document's drain description. A
-twenty-seventh assessment request is pending. Hosted CI, the original-issue
-assessment, the formal review loop, and the merge remain.
+internals sections, with the design document's drain description. The
+twenty-sixth assessment's two remaining defects are repaired: an expired
+reconciliation now cancels and observes each consumer independently, so a
+stream parked past the cleanup window contributes its own empty capture instead
+of discarding its neighbour's completed one; and the pipe window's start
+notification is pinned by a drain-level regression that fails if the round
+never wakes on a callback starting inside the EOF window. A twenty-seventh
+assessment request is pending. Hosted CI, the original-issue assessment, the
+formal review loop, and the merge remain.
