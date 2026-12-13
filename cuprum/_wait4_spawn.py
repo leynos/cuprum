@@ -151,10 +151,12 @@ async def spawn_wait4_process(
     except BaseException:
         if config.cleanup_control_fd is not None:
             _request_cleanup(config.cleanup_control_fd)
+        supervised = config.cleanup_control_fd is not None
         await _settle_spawned_child(
             process,
-            owns_group=config.start_new_session,
+            owns_group=config.start_new_session and not supervised,
             grace=config.failure_grace_s,
+            supervised=supervised,
         )
         raise
     return process
@@ -181,6 +183,7 @@ async def _settle_spawned_child(
     *,
     owns_group: bool,
     grace: float = _SPAWN_FAILURE_GRACE_S,
+    supervised: bool = False,
 ) -> None:
     """Terminate and reap a child whose pipe attachment failed.
 
@@ -188,10 +191,19 @@ async def _settle_spawned_child(
     owns one — escalates, and awaits the direct child's exit, so reaping stays
     with this path's single ``wait4`` owner rather than being left to whatever
     collects a zombie later.
+
+    A supervised child is settled through the supervisor's own cleanup request
+    instead: a group kill could end the supervisor before it handled the
+    request, leaving descendants that left its group running. The host then
+    waits within the cleanup allowance before it escalates.
     """
     await _terminate_all_shielded(
         (process,),
-        _TeardownPolicy(grace, owns_group=owns_group),
+        _TeardownPolicy(
+            grace,
+            owns_group=owns_group,
+            supervised=supervised,
+        ),
     )
 
 

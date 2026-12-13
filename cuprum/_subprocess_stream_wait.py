@@ -1,0 +1,171 @@
+"""The drain's round wait: auxiliary waiters and one bounded round.
+
+The drain re-evaluates its work and pipe windows after every wait, so each
+round has to wake on three things: the consumers finishing, active line or
+stdin work settling, and — while the pipe window runs — a callback starting,
+which returns the round to its work budget. This module owns those waiters and
+the bounded wait that cancels and settles them, so the state machine in
+``cuprum._subprocess_stream_deadline`` reads as the decision it is.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import typing as typ
+
+from cuprum._subprocess_stream_deadline import (
+    _CollectionContext,
+    _CollectionExpiredError,
+    _continue_after_wait,
+    _drain_bound,
+    _drain_clock,
+    _DrainState,
+    _IdleActivity,
+    _work_active,
+)
+
+if typ.TYPE_CHECKING:
+    from cuprum._subprocess_stream_deadline import _Consume
+    from cuprum._subprocess_stream_post_exit import _WriterCompletion
+    from cuprum._subprocess_wait_types import _DrainPair
+
+
+def _idle_waiters(
+    activity: _IdleActivity | None,
+    writer: _WriterCompletion,
+) -> list[asyncio.Future[typ.Any]]:
+    """Return waitables that fire when active line or stdin work settles."""
+    waiters: list[asyncio.Future[typ.Any]] = []
+    if activity is not None:
+        event = activity.idle_event()
+        if not event.is_set():
+            waiters.append(asyncio.ensure_future(event.wait()))
+    if writer.idle is not None and not writer.idle.is_set():
+        waiters.append(asyncio.ensure_future(writer.idle.wait()))
+    return waiters
+
+
+def _round_waiters(
+    activity: _IdleActivity | None,
+    state: _DrainState,
+    ctx: _CollectionContext,
+) -> list[asyncio.Future[typ.Any]]:
+    """Return the auxiliary waits one round of the drain needs.
+
+    While work is active the idle events are the ones that wake the round when
+    it settles. While the pipe window runs with no work, the line activity's
+    own idle event is cleared by ``begin()``, so waiting on it as well wakes
+    the round at the moment a callback starts and lets it return to the work
+    budget instead of running out the pipe allowance.
+
+    Returns
+    -------
+    list[asyncio.Future[typ.Any]]
+        The waitables that should wake this round, empty when nothing is
+        outstanding to wake on.
+    """
+    if not state.unproven:
+        return []
+    if _work_active(ctx.execution, ctx.tasks):
+        return _idle_waiters(activity, state.writer)
+    if activity is None:
+        return []
+    event = activity.idle_event()
+    return [] if event.is_set() else [asyncio.ensure_future(event.wait())]
+
+
+async def _wait_one_round(
+    consumer: asyncio.Task[_DrainPair],
+    waiters: list[asyncio.Future[typ.Any]],
+    *,
+    bound: float | None,
+) -> set[asyncio.Future[typ.Any]]:
+    """Wait one bound on the consumer and its auxiliary waits.
+
+    The round's waiters are cancelled and settled in a ``finally`` so none is
+    left pending when the collection wait is cancelled; a waiter that outlived
+    the cancellation would keep an event-wait task behind the ended run.
+
+    Returns
+    -------
+    set[asyncio.Future[typ.Any]]
+        The waitables that were done when this round returned.
+    """
+    try:
+        done, _ = await asyncio.wait(
+            {consumer, *waiters},
+            timeout=bound,
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+    finally:
+        for waiter in waiters:
+            if not waiter.done():
+                waiter.cancel()
+        if waiters:
+            await asyncio.gather(*waiters, return_exceptions=True)
+    return done
+
+
+async def _await_consumers_bounded(
+    ctx: _CollectionContext,
+    consume: _Consume,
+    writer: _WriterCompletion,
+    *,
+    unproven: bool,
+) -> _DrainPair:
+    """Await consumers, switching between the work and EOF windows.
+
+    Unproven cleanup has two waits: active callbacks and the stdin writer use
+    the work window, and once they settle the survivor-held pipe gets only the
+    short EOF window. The decision is re-evaluated whenever a window expires,
+    so work that starts during the EOF window returns to its own budget.
+
+    Returns
+    -------
+    _DrainPair
+        The decoded stdout and stderr drains.
+
+    Raises
+    ------
+    _CollectionExpiredError
+        When the work window or the EOF window expires.
+    """
+    clock = _drain_clock(ctx.execution)
+    state = _DrainState(
+        unproven=unproven,
+        work_started=clock(),
+        clock=clock,
+        writer=writer,
+    )
+    activity = typ.cast(
+        "_IdleActivity | None",
+        getattr(ctx.execution, "line_activity", None),
+    )
+    consumer = asyncio.ensure_future(consume())
+    try:
+        while True:
+            bound, _ = _drain_bound(ctx.execution, ctx.tasks, state)
+            done = await _wait_one_round(
+                consumer,
+                _round_waiters(activity, state, ctx),
+                bound=bound,
+            )
+            if consumer in done:
+                return consumer.result()
+            if done:
+                continue
+            if not state.unproven:
+                raise _CollectionExpiredError(preserve=state.preserve)
+            _continue_after_wait(ctx.execution, ctx.tasks, state, clock())
+    finally:
+        if not consumer.done():
+            consumer.cancel()
+            await asyncio.gather(consumer, return_exceptions=True)
+
+
+__all__ = [
+    "_await_consumers_bounded",
+    "_idle_waiters",
+    "_round_waiters",
+    "_wait_one_round",
+]

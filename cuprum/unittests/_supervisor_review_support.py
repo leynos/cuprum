@@ -11,6 +11,7 @@ import dataclasses as dc
 import signal
 import sys
 import types
+import typing as typ
 
 import pytest
 
@@ -20,6 +21,9 @@ from cuprum._supervisor_process import (
 from cuprum._supervisor_spawn import (
     _SupervisedSpawnConfig,
 )
+
+if typ.TYPE_CHECKING:
+    import collections.abc as cabc
 
 _COMMAND_PID = 4_100_001
 _WORKER_PID = 4_100_002
@@ -123,8 +127,16 @@ class _MissingStatusProcess:
     returncode: int | None = None
 
     def __init__(self) -> None:
-        """Start unsettled."""
+        """Start unsettled, with a cleanup task the teardown can await."""
         self.settled = False
+        self.cleanup_allowance = 1.0
+        self.allowance_expired = False
+        self.cleanup_incomplete = False
+        self.observation = None
+
+    def settled_task(self) -> _SettlementTask:
+        """Return a cleanup task that records its settlement when awaited."""
+        return _SettlementTask(self)
 
     def terminate(self) -> None:
         """Accept the graceful request."""
@@ -132,14 +144,26 @@ class _MissingStatusProcess:
     def kill(self) -> None:
         """Accept the forced request."""
 
-    async def settle_cleanup(self) -> None:
-        """Record that the teardown awaited cleanup."""
-        self.settled = True
+    def hard_kill(self) -> None:
+        """Accept the last-resort kill."""
 
     async def wait(self) -> int:
         """Raise the missing-status failure immediately."""
         await asyncio.sleep(0)
         raise _SupervisedStatusMissingError
+
+
+class _SettlementTask:
+    """A cleanup task that records the settlement as soon as it is awaited."""
+
+    def __init__(self, process: _MissingStatusProcess) -> None:
+        """Remember the process this task settles."""
+        self._process = process
+
+    def __await__(self) -> cabc.Generator[typ.Any, None, None]:
+        """Record the settlement and return at once."""
+        self._process.settled = True
+        return asyncio.sleep(0).__await__()
 
 
 class _SettledDelegate:
@@ -223,6 +247,44 @@ class _SilentReader:
         """Wait for a record that never arrives."""
         await asyncio.sleep(3600)
         return {}
+
+
+class _HeldFinalReader:
+    """A control reader that holds the final record until released.
+
+    The exit record is delivered at once, so a test can prove that
+    ``wait_for_exit()`` returns before cleanup settlement. The final record is
+    released only when the test opens the gate.
+    """
+
+    def __init__(self, release: asyncio.Event) -> None:
+        """Start before the exit record, gated on *release*."""
+        self._release = release
+        self._sent_exit = False
+
+    async def next_message(self) -> dict[str, object] | None:
+        """Return the exit record, then the final record once released."""
+        if not self._sent_exit:
+            self._sent_exit = True
+            return {
+                "type": "exited",
+                "status": 0,
+                "exit_code": 3,
+                "usage": None,
+            }
+        await self._release.wait()
+        return {
+            "type": "final",
+            "status": 0,
+            "exit_code": 3,
+            "usage": None,
+            "survivors": [9_001],
+            "signals_failed": [],
+            "reap_failures": [],
+            "budget_expired": False,
+            "escalated": True,
+            "elapsed_s": 0.1,
+        }
 
 
 class _IncompleteReader(_FinalReader):

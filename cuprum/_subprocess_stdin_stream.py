@@ -39,6 +39,7 @@ import asyncio
 import codecs
 import dataclasses as dc
 import logging
+import time
 import typing as typ
 
 from cuprum import _subprocess_stdin_write as _write
@@ -139,7 +140,18 @@ async def _write_stdin_stream(
         codec=context.codec,
         observation=context.observation,
     )
-    await _drain_source_into_pipe(stream, sink, process, context)
+    try:
+        await _drain_source_into_pipe(stream, sink, process, context)
+    finally:
+        # Taken in the writer's own frame, at the moment it finishes, rather
+        # than from a done callback that the loop may schedule later. The
+        # drain's late-work check reads this figure against the run deadline.
+        clock: cabc.Callable[[], float] = getattr(
+            context.observation,
+            "monotonic_clock",
+            time.monotonic,
+        )
+        context.log.completed_at = clock()
     _LOGGER.debug("stdin_writer_finished pid=%s", process.pid)
 
 

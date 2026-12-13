@@ -6,9 +6,9 @@ record, and result field that reports a pid then reports the process the caller
 asked for, without a second identity threaded through the execution layer.
 
 Signals a teardown sends are requests on the control channel, not signals to
-the supervisor, until the cleanup allowance expires. Only then does the last
-resort ``SIGKILL`` target the supervisor process itself. The supervisor remains
-the host's direct child and is reaped by the ordinary ``wait4`` owner.
+the supervisor, until the cleanup allowance expires; only then does the last
+resort ``SIGKILL`` target the supervisor itself, which the ordinary ``wait4``
+owner still reaps.
 """
 
 from __future__ import annotations
@@ -22,8 +22,6 @@ import typing as typ
 
 from cuprum._rusage import ChildResourceUsage
 from cuprum._supervised_cleanup_report import (
-    SupervisedCleanupReport,
-    report_supervised_cleanup,
     report_supervised_final,
 )
 from cuprum._supervisor_channel import send_terminate_request
@@ -32,7 +30,6 @@ from cuprum._supervisor_diagnostics import (
     _log_supervisor_failed,
 )
 from cuprum._supervisor_errors import (
-    _FORCED_EXIT_WAIT_S,
     _SUPERVISED_CLEANUP_ALLOWANCE_S,
     _SupervisedStatusMissingError,
 )
@@ -49,7 +46,10 @@ from cuprum._supervisor_protocol import (
     _Started,
     decode_record,
 )
-from cuprum._supervisor_teardown import terminate_supervised_process
+from cuprum._supervisor_teardown import (
+    settle_cleanup,
+    terminate_supervised_process,
+)
 
 if typ.TYPE_CHECKING:
     import socket
@@ -84,6 +84,10 @@ class _SupervisedProcess(asyncio.subprocess.Process):
         self._exit_task: asyncio.Task[int] | None = None
         self._cleanup_task: asyncio.Task[None] | None = None
         self._cleanup_allowance = _SUPERVISED_CLEANUP_ALLOWANCE_S
+        # Once the allowance has expired the supervisor was force-killed, so a
+        # later settlement in the same run must not start a second allowance.
+        # Repeating it would spend roughly twice the documented overshoot.
+        self._allowance_expired = False
         self._returncode: int | None = None
         self._usage: ChildResourceUsage | None = None
         self._escalated = False
@@ -144,6 +148,31 @@ class _SupervisedProcess(asyncio.subprocess.Process):
         """
         return self._cleanup_incomplete
 
+    @cleanup_incomplete.setter
+    def cleanup_incomplete(self, incomplete: bool) -> None:
+        """Record that cleanup is unproven."""
+        self._cleanup_incomplete = incomplete
+
+    @property
+    def cleanup_task(self) -> asyncio.Task[None] | None:
+        """The task that reads the final record and reaps the supervisor."""
+        return self._cleanup_task
+
+    @property
+    def cleanup_allowance(self) -> float:
+        """How long the host waits for cleanup before forcing it."""
+        return self._cleanup_allowance
+
+    @property
+    def allowance_expired(self) -> bool:
+        """Whether an earlier settlement had to force the supervisor."""
+        return self._allowance_expired
+
+    @allowance_expired.setter
+    def allowance_expired(self, expired: bool) -> None:
+        """Record that the allowance has been spent."""
+        self._allowance_expired = expired
+
     def close_output_transports(self) -> None:
         """Release this run's parent-side output descriptors.
 
@@ -166,7 +195,7 @@ class _SupervisedProcess(asyncio.subprocess.Process):
     async def wait(self) -> int:
         """Await the command's exit and the supervisor's cleanup."""
         exit_code = await self.wait_for_exit()
-        await self.settle_cleanup()
+        await settle_cleanup(self)
         return exit_code
 
     @typ.override
@@ -273,42 +302,6 @@ class _SupervisedProcess(asyncio.subprocess.Process):
                 self._escalated = final.escalated
         finally:
             self._control.close()
-
-    async def settle_cleanup(self) -> None:
-        """Await cleanup outside the run's deadline, bounded by its allowance."""
-        if self._cleanup_task is None:
-            return
-        try:
-            await asyncio.wait_for(
-                asyncio.shield(self._cleanup_task),
-                self._cleanup_allowance,
-            )
-        except TimeoutError:
-            # Settlement outlived its allowance, so whether the supervisor
-            # finished cannot be assumed. Mark it unproven before forcing it,
-            # because a guarded drain must bound a pipe a survivor may hold.
-            self._cleanup_incomplete = True
-            with contextlib.suppress(OSError):
-                self.send_signal(signal_module.SIGKILL)
-            try:
-                await asyncio.wait_for(
-                    asyncio.shield(self._cleanup_task),
-                    _FORCED_EXIT_WAIT_S,
-                )
-            except TimeoutError:
-                self.hard_kill()
-                with contextlib.suppress(TimeoutError):
-                    await asyncio.wait_for(
-                        asyncio.shield(self._cleanup_task),
-                        _FORCED_EXIT_WAIT_S,
-                    )
-                report_supervised_cleanup(
-                    self.observation,
-                    SupervisedCleanupReport.allowance_expired(
-                        self.pid,
-                        allowance_s=self._cleanup_allowance,
-                    ),
-                )
 
     async def _next_record(
         self,

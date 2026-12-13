@@ -276,96 +276,11 @@ def _continue_after_wait(
         raise _CollectionExpiredError(preserve=state.preserve)
 
 
-def _idle_waiters(
-    activity: _IdleActivity | None,
-    writer: _WriterCompletion,
-) -> list[asyncio.Future[typ.Any]]:
-    """Return waitables that fire when active line or stdin work settles."""
-    waiters: list[asyncio.Future[typ.Any]] = []
-    if activity is not None:
-        event = activity.idle_event()
-        if not event.is_set():
-            waiters.append(asyncio.ensure_future(event.wait()))
-    if writer.idle is not None and not writer.idle.is_set():
-        waiters.append(asyncio.ensure_future(writer.idle.wait()))
-    return waiters
-
-
-# @codescene(disable:"Complex Method") The work/EOF state machine is the
-# specified behaviour (active vs settled work, configured vs synthetic window,
-# preserve vs raise); splitting its transitions would scatter the ordering the
-# cancellation-safety review must read in one place. (2026-12-10)
-async def _await_consumers_bounded(
-    ctx: _CollectionContext,
-    consume: _Consume,
-    writer: _WriterCompletion,
-    *,
-    unproven: bool,
-) -> _DrainPair:
-    """Await consumers, switching between the work and EOF windows.
-
-    Unproven cleanup has two waits: active callbacks and the stdin writer use
-    the work window, and once they settle the survivor-held pipe gets only the
-    short EOF window. The decision is re-evaluated whenever a window expires,
-    so work that starts during the EOF window returns to its own budget.
-
-    Returns
-    -------
-    _DrainPair
-        The decoded stdout and stderr drains.
-
-    Raises
-    ------
-    _CollectionExpiredError
-        When the work window or the EOF window expires.
-    """
-    clock = _drain_clock(ctx.execution)
-    state = _DrainState(
-        unproven=unproven,
-        work_started=clock(),
-        clock=clock,
-        writer=writer,
-    )
-    consumer = asyncio.ensure_future(consume())
-    activity = typ.cast(
-        "_IdleActivity | None",
-        getattr(ctx.execution, "line_activity", None),
-    )
-    try:
-        while True:
-            bound, _ = _drain_bound(ctx.execution, ctx.tasks, state)
-            waiters = (
-                _idle_waiters(activity, state.writer)
-                if state.unproven and _work_active(ctx.execution, ctx.tasks)
-                else []
-            )
-            done, _ = await asyncio.wait(
-                {consumer, *waiters},
-                timeout=bound,
-                return_when=asyncio.FIRST_COMPLETED,
-            )
-            for waiter in waiters:
-                if not waiter.done():
-                    waiter.cancel()
-            if consumer in done:
-                return consumer.result()
-            if done:
-                continue
-            if not state.unproven:
-                raise _CollectionExpiredError(preserve=state.preserve)
-            _continue_after_wait(ctx.execution, ctx.tasks, state, clock())
-    finally:
-        if not consumer.done():
-            consumer.cancel()
-            await asyncio.gather(consumer, return_exceptions=True)
-
-
 __all__ = [
     "_INCOMPLETE_CLEANUP_DRAIN_S",
     "_CollectionContext",
     "_CollectionExpiredError",
     "_CollectionExpiry",
-    "_await_consumers_bounded",
     "_reconcile_collection_timeout",
     "_work_active",
     "_work_remaining",

@@ -15,7 +15,7 @@ import typing as typ
 
 import pytest
 
-from cuprum import _supervisor_process
+from cuprum import _supervisor_process, _supervisor_teardown
 from cuprum._supervised_cleanup_report import (
     SupervisedCleanupReport,
     report_supervised_cleanup,
@@ -214,7 +214,7 @@ def test_an_allowance_expiry_is_reported(
         )
 
     monkeypatch.setattr(_supervisor_process, "_SUPERVISED_CLEANUP_ALLOWANCE_S", 0.01)
-    monkeypatch.setattr(_supervisor_process, "_FORCED_EXIT_WAIT_S", 0.01)
+    monkeypatch.setattr(_supervisor_teardown, "_FORCED_EXIT_WAIT_S", 0.01)
     with caplog.at_level(logging.WARNING, logger="cuprum._supervisor_process"):
         settled = asyncio.run(run_case())
 
