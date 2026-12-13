@@ -705,6 +705,11 @@ differs; injected-double tests assert the double was actually called.
   `_LineActivity` in the developers' guide. Add generated-sequence properties
   for the unproven drain windows, the cleanup rounds, the record validators,
   and the spawn-grace clamp.
+- 2026-12-13: Model the stdin writer's pending and completed transitions in the
+  drain property and assert the active-work window's bound. Check every cleanup
+  signal against the live scan at the moment of delivery and generate a child
+  adopted after its parent leaves the table. Correct the design module boundary
+  and the `_LineActivity` role in the developers' guide.
 
 ## Outcomes & retrospective
 
@@ -800,5 +805,7 @@ twenty-first round extends that filter to the supervisor production modules and
 corrects the developer guide's logger wording. The twenty-second round
 completes the developer documentation's module boundaries and adds generated
 properties for the drain transitions, cleanup rounds, validators, and grace
-clamp. A twenty-third assessment request is pending. Hosted CI, the
+clamp. The twenty-third round models the writer's transitions and the per-scan
+signal check with generated adoption, and corrects the module-boundary
+documentation. A twenty-fourth assessment request is pending. Hosted CI, the
 original-issue assessment, the formal review loop, and the merge remain.

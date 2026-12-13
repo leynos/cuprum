@@ -37,7 +37,6 @@ from cuprum._subprocess_stream_post_exit import (
     _INCOMPLETE_WORK_SETTLE_S,
     _WriterCompletion,
 )
-from cuprum.unittests._stream_contract_support import _empty_tasks
 
 if typ.TYPE_CHECKING:
     from cuprum._subprocess_execution import _SubprocessExecution
@@ -49,6 +48,17 @@ class _Activity:
 
     in_flight: int = 0
     last_completed: float | None = None
+
+
+@dc.dataclass(slots=True)
+class _StdinTask:
+    """A stdin writer that can still be pending or already finished."""
+
+    finished: bool = False
+
+    def done(self) -> bool:
+        """Return whether the writer has finished."""
+        return self.finished
 
 
 @dc.dataclass(slots=True)
@@ -100,6 +110,7 @@ def _apply_step(case: _Case, step: str, delta: float) -> None:
             case.clock.now += delta
         case _:
             case.writer.finished_at = case.clock.now
+            case.stdin.finished = True
 
 
 def _assert_bound(
@@ -110,11 +121,15 @@ def _assert_bound(
     preserve: bool,
 ) -> None:
     """Assert the bound and classification one generated state selects."""
-    if case.activity.in_flight:
+    work_active = case.activity.in_flight > 0 or not case.stdin.done()
+    if work_active:
         assert case.state.settled_since is None, (
             "active work must clear the settlement sample"
         )
         assert preserve is False, "active work must not preserve the result"
+        assert bound == pytest.approx(_INCOMPLETE_WORK_SETTLE_S - case.clock.now), (
+            f"active work must report its remaining work window; got {bound!r}"
+        )
         return
     assert preserve is True, "settled work must preserve the result"
     if not was_settled:
@@ -130,7 +145,7 @@ def _assert_bound(
 def _assert_expiry(
     *,
     raised: _CollectionExpiredError | None,
-    activity: _Activity,
+    work_active: bool,
     expired: bool,
     work_expired: bool,
 ) -> None:
@@ -140,7 +155,7 @@ def _assert_expiry(
         assert raised is not None, (
             "the drain must expire once its applicable window elapsed"
         )
-        expected_preserve = not activity.in_flight
+        expected_preserve = not work_active
         assert raised.preserve is expected_preserve, (
             "only a settled drain preserves the command's result"
         )
@@ -154,6 +169,7 @@ class _Case:
 
     clock: _Clock
     activity: _Activity
+    stdin: _StdinTask
     writer: _WriterCompletion
     state: _DrainState
     execution: _SubprocessExecution
@@ -175,7 +191,8 @@ def _run_step(case: _Case, step: str, delta: float) -> None:
     expired = case.state.settled_since is not None and case.clock.now >= (
         case.state.settled_since + _INCOMPLETE_CLEANUP_DRAIN_S
     )
-    work_expired = case.activity.in_flight > 0 and (
+    work_active = case.activity.in_flight > 0 or not case.stdin.done()
+    work_expired = work_active and (
         case.clock.now >= case.state.work_started + _INCOMPLETE_WORK_SETTLE_S
     )
     raised: _CollectionExpiredError | None = None
@@ -185,7 +202,7 @@ def _run_step(case: _Case, step: str, delta: float) -> None:
         raised = error
     _assert_expiry(
         raised=raised,
-        activity=case.activity,
+        work_active=work_active,
         expired=expired,
         work_expired=work_expired,
     )
@@ -198,10 +215,18 @@ def test_the_unproven_drain_bound_obeys_its_windows(
     """Every generated work/EOF sequence keeps the drain's invariants."""
     clock = _Clock()
     activity = _Activity()
+    stdin = _StdinTask()
     writer = _WriterCompletion(finished_at=None)
+    tasks = types.SimpleNamespace(
+        consumers=(None, None),
+        stdin_task=stdin,
+        captures=(None, None),
+        discard_on_cancel=None,
+    )
     case = _Case(
         clock=clock,
         activity=activity,
+        stdin=stdin,
         writer=writer,
         state=_DrainState(
             unproven=True,
@@ -210,7 +235,7 @@ def test_the_unproven_drain_bound_obeys_its_windows(
             writer=writer,
         ),
         execution=_execution(clock, activity),
-        tasks=_empty_tasks(),
+        tasks=tasks,
     )
 
     for step, delta in steps:
