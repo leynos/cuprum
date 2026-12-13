@@ -312,6 +312,64 @@ def test_a_cancelled_consumer_is_abandoned_within_the_cleanup_window() -> None:
     assert task.done(), "the wait must be settled when the caller receives it"
 
 
+def test_a_failed_stream_does_not_hide_its_neighbours_capture() -> None:
+    """A reader that raised contributes no capture, and is not a failure here.
+
+    The timeout this route reports must still carry the stream that settled;
+    a consumer's own failure is reported on the run's normal path, so reading
+    it here would replace the caller's timeout with that error.
+    """
+
+    async def run_case() -> tuple[str | bytes | None, str | bytes | None]:
+        """Settle stdout, then give stderr a failed consumer."""
+
+        async def finished() -> _CapturedDrain:
+            """Settle after one turn with the text this stream captured."""
+            await asyncio.sleep(0)
+            return _CapturedDrain(payload="stdout-text", reached_eof=True)
+
+        async def failing() -> _CapturedDrain:
+            """Fail the way a reader whose capture broke would."""
+            await asyncio.sleep(0)
+            msg = "the reader failed"
+            raise RuntimeError(msg)
+
+        stdout_task = asyncio.ensure_future(finished())
+        stderr_task = asyncio.ensure_future(failing())
+        await stdout_task
+        await asyncio.gather(stderr_task, return_exceptions=True)
+        ctx = _CollectionContext(
+            process=typ.cast("asyncio.subprocess.Process", None),
+            execution=typ.cast(
+                "_SubprocessExecution",
+                types.SimpleNamespace(
+                    capture_stdout=FullCapture(),
+                    capture_stderr=FullCapture(),
+                    capture_bytes=False,
+                    timeout=None,
+                    observation=types.SimpleNamespace(
+                        monotonic_clock=time.monotonic,
+                    ),
+                ),
+            ),
+            tasks=_owned_tasks((stdout_task, stderr_task)),
+            pid=None,
+        )
+        return await _settled_consumer_payloads(ctx)
+
+    stdout_text, stderr_text = asyncio.run(run_case())
+
+    assert stdout_text == "stdout-text", (
+        f"the settled stream must keep its capture; got {stdout_text!r}"
+    )
+    assert stderr_text is not None, (
+        "the failed stream must contribute its policy's empty capture"
+    )
+    assert not stderr_text, (
+        f"the failed stream must contribute its empty capture; got {stderr_text!r}"
+    )
+
+
 def test_a_parked_stream_keeps_its_neighbours_completed_capture() -> None:
     """A reader that suppresses cancellation cannot discard the other stream."""
 
