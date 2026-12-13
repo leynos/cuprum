@@ -22,7 +22,7 @@ import typing as typ
 
 from cuprum._capture_cleanup import _finalize_capture_handles
 from cuprum._process_lifecycle import _shielded_cleanup
-from cuprum._stream_drain import _decode_consumer_drains, _settle_consumers
+from cuprum._stream_drain import _decode_consumer_drains
 from cuprum._subprocess_deadline import _deadline_for_collection
 from cuprum._subprocess_stream_post_exit import (
     _INCOMPLETE_CLEANUP_DRAIN_S,
@@ -38,8 +38,11 @@ from cuprum._subprocess_wait import _drain_context
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
+    from cuprum._stream_drain_finish import _CapturedDrain
     from cuprum._subprocess_execution import _SubprocessExecution
     from cuprum._subprocess_wait_types import (
+        _Consumer,
+        _ConsumerPair,
         _DrainContext,
         _DrainPair,
         _RunTaskOwnership,
@@ -154,28 +157,61 @@ async def _settled_consumer_payloads(
 
     A consumer that was cancelled while its callback parked contributes the
     empty capture its stream's policy owed, so its neighbour's completed text
-    keeps its own position in the reported timeout. The settlement is bounded
-    by the cleanup window: a reader that suppresses cancellation must not hold
-    the run past the timeout it is being reported for.
+    keeps its own position in the reported timeout. Each stream settles
+    independently: a reader that suppresses cancellation must not hold the run
+    past the timeout it is being reported for, and must not discard the other
+    stream's completed capture either.
 
     Returns
     -------
     tuple[str | bytes | None, str | bytes | None]
         The settled stdout and stderr payloads, in stream order.
     """
-    settle = asyncio.ensure_future(_settle_consumers(ctx.tasks.consumers))
-    done, _ = await asyncio.wait({settle}, timeout=_INCOMPLETE_CLEANUP_DRAIN_S)
-    if settle not in done:
-        settle.cancel()
-        # A consumer still parked contributes the empty capture its policy
-        # owed, which is the same result a cancelled reader gets.
-        return None, None
-    results = settle.result()
+    await _cancel_and_bound_consumers(ctx.tasks.consumers)
+    results = _settled_results(ctx.tasks.consumers)
     drains = _decode_consumer_drains(
         results,
         context=_drain_context(ctx.execution, ctx.tasks, ctx.pid, preserve=True),
     )
     return drains[0].payload, drains[1].payload
+
+
+async def _cancel_and_bound_consumers(consumers: _ConsumerPair) -> None:
+    """Cancel unfinished consumers and observe them for the cleanup window."""
+    for consumer in consumers:
+        if consumer is not None and not consumer.done():
+            consumer.cancel()
+    pending = {consumer for consumer in consumers if consumer is not None}
+    if pending:
+        await asyncio.wait(pending, timeout=_INCOMPLETE_CLEANUP_DRAIN_S)
+
+
+def _settled_results(
+    consumers: _ConsumerPair,
+) -> tuple[_CapturedDrain | None, _CapturedDrain | None]:
+    """Return each consumer's capture, or ``None`` where it did not settle.
+
+    The bound and the read are separate so a stream parked past the cleanup
+    window reads as unsettled without hiding the neighbour that did finish.
+
+    Returns
+    -------
+    tuple[_CapturedDrain | None, _CapturedDrain | None]
+        The stdout and stderr captures, in stream order.
+    """
+    stdout, stderr = consumers
+    return _settled_result(stdout), _settled_result(stderr)
+
+
+def _settled_result(consumer: _Consumer) -> _CapturedDrain | None:
+    """Return one consumer's capture, or ``None`` when it did not settle."""
+    if consumer is None or not consumer.done():
+        return None
+    if consumer.cancelled():
+        # A cancelled reader contributes no capture; the decode step supplies
+        # the empty capture its stream's policy owed.
+        return None
+    return consumer.result()
 
 
 def _work_active(

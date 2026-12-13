@@ -23,11 +23,13 @@ if typ.TYPE_CHECKING:
 
 from cuprum._capture_accumulators import build_accumulator
 from cuprum._capture_decode import _DecodeSettings
+from cuprum._stream_drain_finish import _CapturedDrain
 from cuprum._subprocess_stream_deadline import (
     _CollectionContext,
     _CollectionExpiredError,
     _CollectionExpiry,
     _reconcile_collection_timeout,
+    _settled_consumer_payloads,
 )
 from cuprum._subprocess_stream_post_exit import _WriterCompletion
 from cuprum._subprocess_stream_run import (
@@ -37,7 +39,7 @@ from cuprum._subprocess_stream_settlement import (
     _reconcile_bounded,
 )
 from cuprum._subprocess_stream_wait import _await_consumers_bounded
-from cuprum.capture_policy import FileBackedCapture
+from cuprum.capture_policy import FileBackedCapture, FullCapture
 from cuprum.unittests._startup_abandon_support import _execution
 from cuprum.unittests._stream_contract_support import (
     _cancel_resistant_reader,
@@ -308,3 +310,76 @@ def test_a_cancelled_consumer_is_abandoned_within_the_cleanup_window() -> None:
         f"the cancelled consumer must be abandoned, not awaited; took {elapsed:.3f}s"
     )
     assert task.done(), "the wait must be settled when the caller receives it"
+
+
+def test_a_parked_stream_keeps_its_neighbours_completed_capture() -> None:
+    """A reader that suppresses cancellation cannot discard the other stream."""
+
+    async def run_case() -> tuple[str | bytes | None, str | bytes | None]:
+        """Settle stdout, then leave stderr parked past the cleanup window."""
+
+        async def finished() -> _CapturedDrain:
+            """Settle after one turn with the text this stream captured."""
+            await asyncio.sleep(0)
+            return _CapturedDrain(payload="stdout-text", reached_eof=True)
+
+        release = asyncio.Event()
+
+        async def parked() -> _CapturedDrain:
+            """Ignore cancellation so only the window can end the wait."""
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                # Absorbing the cancellation is what makes this stream outlast
+                # the cleanup window; *release* lets the case end cleanly.
+                await release.wait()
+            msg = "the parked reader must never settle"
+            raise AssertionError(msg)
+
+        stdout_task = asyncio.ensure_future(finished())
+        stderr_task = asyncio.ensure_future(parked())
+        # Let stdout settle before the collection begins: this case is about a
+        # capture that already completed when its neighbour was still parked.
+        await stdout_task
+        ctx = _CollectionContext(
+            process=typ.cast("asyncio.subprocess.Process", None),
+            execution=typ.cast(
+                "_SubprocessExecution",
+                types.SimpleNamespace(
+                    capture_stdout=FullCapture(),
+                    capture_stderr=FullCapture(),
+                    capture_bytes=False,
+                    timeout=None,
+                    observation=types.SimpleNamespace(
+                        monotonic_clock=time.monotonic,
+                    ),
+                ),
+            ),
+            tasks=_owned_tasks((stdout_task, stderr_task)),
+            pid=None,
+        )
+        collection = asyncio.ensure_future(_settled_consumer_payloads(ctx))
+        try:
+            # Observe rather than ``wait_for``: a regression must fail here, not
+            # hang the case waiting for the cancelled collection to finish.
+            done, _ = await asyncio.wait({collection}, timeout=10.0)
+            assert collection in done, (
+                "the collection must return within its own cleanup window"
+            )
+            return collection.result()
+        finally:
+            collection.cancel()
+            release.set()
+            # A bounded teardown: the regression path leaves a cancelled
+            # collection behind, and the case must still fail promptly rather
+            # than wait for it.
+            await asyncio.wait({collection, stderr_task}, timeout=2.0)
+
+    stdout_text, stderr_text = asyncio.run(run_case())
+
+    assert stdout_text == "stdout-text", (
+        f"the settled stream must keep its capture; got {stdout_text!r}"
+    )
+    assert stderr_text == "", (
+        f"the parked stream must contribute its empty capture; got {stderr_text!r}"
+    )
