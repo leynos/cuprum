@@ -92,7 +92,7 @@ def test_an_abandoned_settlement_releases_captures_and_transports(
     policy = FileBackedCapture(spill_threshold_bytes=None, directory=tmp_path)
     settings = _DecodeSettings("utf-8", "strict", capture_bytes=False)
     monkeypatch.setattr(
-        "cuprum._subprocess_stream_settlement._INCOMPLETE_CLEANUP_DRAIN_S",
+        "cuprum._subprocess_stream_direct._INCOMPLETE_CLEANUP_DRAIN_S",
         0.05,
     )
 
@@ -193,7 +193,7 @@ def test_an_initial_cancellation_releases_through_the_teardown(
     policy = FileBackedCapture(spill_threshold_bytes=None, directory=tmp_path)
     settings = _DecodeSettings("utf-8", "strict", capture_bytes=False)
     monkeypatch.setattr(
-        "cuprum._subprocess_stream_settlement._INCOMPLETE_CLEANUP_DRAIN_S",
+        "cuprum._subprocess_stream_direct._INCOMPLETE_CLEANUP_DRAIN_S",
         0.05,
     )
 

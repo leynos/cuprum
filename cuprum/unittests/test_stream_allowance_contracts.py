@@ -336,16 +336,60 @@ def test_a_cancelled_abandonment_still_raises_the_cancellation(
     asyncio.run(run_case())
 
 
+class _ReleasingProcess:
+    """A process double that records its transport release."""
+
+    def __init__(self, released: list[bool]) -> None:
+        """Start with no streams of its own."""
+        self.released = released
+        self.idle = None
+        self.stdout = None
+        self.stderr = None
+        self.returncode = 0
+
+    def close_output_transports(self) -> None:
+        """Record the release."""
+        self.released.append(True)
+
+    async def wait(self) -> int:
+        """Report the child's exit at once."""
+        return 0
+
+
+def _route_execution() -> _SubprocessExecution:
+    """Return the execution bundle `_collect_stream_output` reads.
+
+    Returns
+    -------
+    _SubprocessExecution
+        A supervised bundle with no capture and no relay diagnostics.
+    """
+    return typ.cast(
+        "_SubprocessExecution",
+        types.SimpleNamespace(
+            idle=None,
+            supervises_descendants=True,
+            captures=(None, None),
+            relay_diagnostics=(),
+            capture_stdout=None,
+            capture_stderr=None,
+            capture_bytes=False,
+            observation=None,
+            timeout=None,
+        ),
+    )
+
+
 def test_the_post_exit_route_releases_transports_when_it_abandons(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The post-exit cancellation branch releases the child's transports.
 
     The reconciler's own release lives inside shielded work a parked reader can
-    outlive, so the branch wraps the call in `_releasing_output_transports`.
-    This drives `_collect_stream_output`'s cancellation path with a process
-    double and a reconciler that parks past the allowance, then lets the
-    parked work go so the case ends cleanly.
+    outlive, so the abandonment path releases the pipes itself. This drives
+    `_collect_stream_output`'s cancellation branch with a process double and a
+    reconciler that parks past the allowance, then lets the parked work go so
+    the case ends cleanly.
     """
     from cuprum._subprocess_stream_run import _collect_stream_output
 
@@ -357,24 +401,6 @@ def test_the_post_exit_route_releases_transports_when_it_abandons(
     release = asyncio.Event()
     parked = asyncio.Event()
 
-    class _Process:
-        """A process double that records its transport release."""
-
-        def __init__(self) -> None:
-            """Start with no streams of its own."""
-            self.idle = None
-            self.stdout = None
-            self.stderr = None
-            self.returncode = 0
-
-        def close_output_transports(self) -> None:
-            """Record the release."""
-            released.append(True)
-
-        async def wait(self) -> int:
-            """Report the child's exit at once."""
-            return 0
-
     async def parked_reconcile(*_args: object) -> _DrainPair:
         """Park past the allowance, then report that nothing was drained."""
         parked.set()
@@ -383,24 +409,10 @@ def test_the_post_exit_route_releases_transports_when_it_abandons(
 
     async def run_case() -> None:
         """Cancel the collection and require the transports to be released."""
-        execution = typ.cast(
-            "_SubprocessExecution",
-            types.SimpleNamespace(
-                idle=None,
-                supervises_descendants=True,
-                captures=(None, None),
-                relay_diagnostics=(),
-                capture_stdout=None,
-                capture_stderr=None,
-                capture_bytes=False,
-                observation=None,
-                timeout=None,
-            ),
-        )
         cancellation = asyncio.ensure_future(
             _collect_stream_output(
-                typ.cast("asyncio.subprocess.Process", _Process()),
-                execution,
+                typ.cast("asyncio.subprocess.Process", _ReleasingProcess(released)),
+                _route_execution(),
                 _owned_tasks((None, None), (None, None)),
                 None,
             )

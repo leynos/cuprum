@@ -14,11 +14,12 @@ import asyncio
 import logging
 import typing as typ
 
-from cuprum._capture_cleanup import _finalize_capture_handles
-from cuprum._subprocess_startup_abandon import _release_output_transports
 from cuprum._subprocess_stdin_reclaim import _retrieve_task_outcome
 from cuprum._subprocess_stream_post_exit import _INCOMPLETE_CLEANUP_DRAIN_S
-from cuprum._subprocess_stream_settlement import _cancel_settlement, _run_release
+from cuprum._subprocess_stream_settlement import (
+    _cancel_settlement,
+    _release_abandoned_run,
+)
 from cuprum._subprocess_wait import _drain_context
 
 if typ.TYPE_CHECKING:
@@ -112,24 +113,10 @@ async def _reconcile_within_allowance(
     # Closing is idempotent, so a route that also releases its own pipes is
     # unaffected.
     _cancel_settlement(settle, ctx.tasks)
-    await _release_captures(ctx)
-    await _release_transports(ctx)
+    await _release_abandoned_run(ctx)
     if cancelled is not None:
         raise cancelled
     return None
-
-
-async def _release_transports(ctx: _CollectionContext) -> None:
-    """Ask the process to release the pipes the abandoned run stopped reading.
-
-    A cancellation arriving during the close is re-raised once it has been
-    attempted, so the caller's request is never replaced by the release.
-    """
-    cancelled = await _run_release(
-        lambda: _release_output_transports(ctx.process, ctx.execution)
-    )
-    if cancelled is not None:
-        raise cancelled
 
 
 async def _reconcile_unbounded(
@@ -206,16 +193,3 @@ async def _await_bounded_work(
         except asyncio.CancelledError as error:
             cancelled = cancelled or error
     return cancelled
-
-
-async def _release_captures(ctx: _CollectionContext) -> None:
-    """Close the capture sinks an abandoned reconciliation left open.
-
-    A cancellation arriving during the close is re-raised once the close has
-    been attempted, so the caller's request is never replaced by the release.
-    """
-    cancelled = await _run_release(
-        lambda: _finalize_capture_handles((), ctx.tasks.captures)
-    )
-    if cancelled is not None:
-        raise cancelled
