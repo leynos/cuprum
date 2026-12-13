@@ -3223,10 +3223,28 @@ recorded no ownership cannot silently acquire group teardown.
 `_line_callbacks.py` owns `_LineActivity`, the in-flight callback tracker the
 post-exit drain reads. A consumer task that is still pending cannot say whether
 a callback is running or a reader is waiting for end-of-file, so the record
-reports whether line work is in flight. The drain's work and pipe windows are
-measured from the work-start and settlement samples; when the run deadline has
-already expired, the record's last-completion time also classifies line work
-that finished late.
+reports whether line work is in flight. The record also publishes a started
+event that fires when a callback begins while the pipe window runs, so the
+drain returns to its work budget instead of spending the pipe allowance on work
+that has only just started. The drain's work and pipe windows are measured from
+the work-start and settlement samples; when the run deadline has already
+expired, the record's last-completion time also classifies line work that
+finished late.
+
+The host side of that settlement is split so each decision has one home.
+`_supervisor_teardown.py` owns the allowance: `settle_cleanup` waits for the
+wrapper's cleanup task up to `cleanup_allowance`, then records through
+`mark_cleanup` whether the cleanup is incomplete or the allowance expired, and
+returns at once when an earlier settlement already spent the allowance.
+`settle_supervised_cleanup` wraps that in the shared `_shielded_cleanup` so a
+caller's cancellation cannot abandon the wait, and
+`terminate_supervised_process` stops a supervised run through the same request
+rather than a group signal. `_SupervisedProcess` exposes `cleanup_task`,
+`cleanup_allowance`, `allowance_expired`, `cleanup_incomplete`,
+`attach_observation`, and `mark_cleanup`; the drain reads those, so a run's
+result is not published until its cleanup has been settled or abandoned. The
+wrapper takes its clock from the observation it is attached to, so tests can
+inject time instead of waiting on `time.monotonic`.
 
 [layout-supervised]: repository-layout.md#supervised-descendant-modules
 
@@ -11123,30 +11141,43 @@ The subprocess execution implementation is split by lifecycle concern across
 `cuprum/_subprocess_stdin.py`, `cuprum/_subprocess_stdin_stream.py`,
 `cuprum/_subprocess_stdin_errors.py`, `cuprum/_subprocess_stdin_reclaim.py`,
 `cuprum/_subprocess_stdin_write.py`, `cuprum/_subprocess_stream_exit.py`,
-`cuprum/_subprocess_stream_deadline.py`,
-`cuprum/_subprocess_stream_settlement.py`, `cuprum/_stdio_binding_guards.py`,
-`cuprum/_stdio_diagnostics.py`, `cuprum/stdio_events.py`,
-`cuprum/_subprocess_timeout.py`, `cuprum/_subprocess_deadline.py`,
-`cuprum/_subprocess_rendezvous.py`, `cuprum/_subprocess_task_outcomes.py`,
-`cuprum/_stream_consumer_errors.py`, `cuprum/_subprocess_wait.py`,
-`cuprum/_stream_drain.py`, `cuprum/_subprocess_direct_run.py`,
-`cuprum/_command_finalization.py`, and `cuprum/_pipeline_settlement.py`.
-`cuprum/_subprocess_task_outcomes.py` owns the classification of a settled
-stdin writer or stream consumer — the `_StdinWriterLog` publication, the writer
-and consumer outcome queries, and the completion-ordered post-exit wait
-`_await_consumer_outcomes` — while `cuprum/_stream_consumer_errors.py` is the
-leaf that owns `ConsumerCancelledError` and `ConsumerStreamName`. Pipeline
-startup has its own boundary in `cuprum/_pipeline_spawn.py`, which starts the
-stages and tears down a partial spawn; `cuprum/_process_lifecycle.py` keeps
-termination and the shared `_shielded_cleanup` primitive, while
-`cuprum/_process_signal.py` owns the two decisions teardown makes about a
-single process — what a signal is delivered to, and what a completed teardown
-waits for. Keep the public observer API
+`cuprum/_subprocess_stream_deadline.py`, `cuprum/_subprocess_stream_wait.py`,
+`cuprum/_subprocess_stream_settlement.py`, `cuprum/_subprocess_stdin_hold.py`,
+`cuprum/_stdio_binding_guards.py`, `cuprum/_stdio_diagnostics.py`,
+`cuprum/stdio_events.py`, `cuprum/_subprocess_timeout.py`,
+`cuprum/_subprocess_deadline.py`, `cuprum/_subprocess_rendezvous.py`,
+`cuprum/_subprocess_task_outcomes.py`, `cuprum/_stream_consumer_errors.py`,
+`cuprum/_subprocess_wait.py`, `cuprum/_stream_drain.py`,
+`cuprum/_subprocess_direct_run.py`, `cuprum/_command_finalization.py`, and
+`cuprum/_pipeline_settlement.py`. `cuprum/_subprocess_task_outcomes.py` owns
+the classification of a settled stdin writer or stream consumer — the
+`_StdinWriterLog` publication, the writer and consumer outcome queries, and the
+completion-ordered post-exit wait `_await_consumer_outcomes` — while
+`cuprum/_stream_consumer_errors.py` is the leaf that owns
+`ConsumerCancelledError` and `ConsumerStreamName`. Pipeline startup has its own
+boundary in `cuprum/_pipeline_spawn.py`, which starts the stages and tears down
+a partial spawn; `cuprum/_process_lifecycle.py` keeps termination and the shared
+`_shielded_cleanup` primitive, while `cuprum/_process_signal.py` owns the two
+decisions teardown makes about a single process — what a signal is delivered
+to, and what a completed teardown waits for. Keep the public observer API
 separate from private heartbeat timing and rendering. The
 [repository layout](repository-layout.md#idle-heartbeat-modules) records the
 dependency direction. See [Cuprum design](cuprum-design.md) §8.1.5 and
 [ADR-007](adrs/adr-0007-subprocess-execution-module-boundaries.md) for the
 accepted rationale and compatibility constraints.
+
+`_subprocess_stream_wait.py` owns one round of the post-exit drain: the
+auxiliary waiters a round needs (the line activity's idle and started events,
+and the stdin writer's idle event), the bounded `asyncio.wait` that cancels and
+settles them in a `finally`, and `_abandon_suppressed`, which gives a consumer
+that ignores cancellation the cleanup window before the run abandons it.
+`_subprocess_stream_settlement.py` owns the reconciliation that follows a
+collection expiry, including the bounded caller-cancellation wait: a settlement
+that suppresses cancellation is abandoned after `_INCOMPLETE_CLEANUP_DRAIN_S`
+rather than holding the caller's cancellation indefinitely.
+`_subprocess_stdin_hold.py` holds an unproven supervised run's stdin writer to
+the drain's own work window instead of the fixed writer settle, so a producer
+the enclosing window still has time for is not cancelled early.
 
 Bounded output has a parallel ownership seam: `_bounded_delivery.py` owns the
 shared byte-bounded FIFO and its daemon worker; `_command_execution_config.py`
