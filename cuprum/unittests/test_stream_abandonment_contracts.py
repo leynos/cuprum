@@ -530,3 +530,52 @@ def test_a_cancellation_during_the_stdin_close_is_not_swallowed(
         await asyncio.wait({writer}, timeout=1.0)
 
     asyncio.run(run_case())
+
+
+def test_an_in_progress_stdin_close_is_forced_before_the_run_returns(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A close already under way is forced, not skipped, on abandonment.
+
+    The shielded close `_release_after_drain` runs can still be waiting for
+    buffered bytes when the allowance expires, leaving the stream marked as
+    closing while the descriptor is still open. Skipping that state would hand
+    the descriptor to a frame that may never run again. The case records the
+    abort rather than reading `is_closing()`, which the graceful close has
+    already set and so cannot distinguish the two behaviours.
+    """
+    from cuprum._subprocess_stream_settlement import _close_child_stdin
+
+    aborted: list[bool] = []
+
+    class _Transport:
+        """The stream's transport, which is what the abort is asked of."""
+
+        def abort(self) -> None:
+            """Record the forced release."""
+            aborted.append(True)
+
+    class _StartedClose:
+        """A stdin stand-in already marked as closing."""
+
+        def __init__(self) -> None:
+            """Own a transport that records the abort."""
+            self.transport = _Transport()
+
+        def is_closing(self) -> bool:
+            """Report the in-progress close."""
+            return True
+
+    ctx = _CollectionContext(
+        process=typ.cast(
+            "asyncio.subprocess.Process",
+            types.SimpleNamespace(stdin=_StartedClose(), pid=4242),
+        ),
+        execution=_supervised_execution(),
+        tasks=_owned_tasks((None, None)),
+        pid=None,
+    )
+
+    asyncio.run(_close_child_stdin(ctx))
+
+    assert aborted, "an in-progress stdin close must be forced before the run returns"

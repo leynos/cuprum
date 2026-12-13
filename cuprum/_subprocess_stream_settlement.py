@@ -279,15 +279,24 @@ def _release_steps(
 async def _close_child_stdin(ctx: _CollectionContext) -> None:
     """Close the child's stdin, releasing the pipe if the close stalls.
 
-    A writer that was cancelled has already closed the pipe in its own
-    ``finally``; asking again would report the second close as a pipe error, so
-    a closing stream is skipped. The close itself aborts the transport when the
-    reader end never drains, which is the state a surviving descendant leaves.
+    A stream that is already closing is *forced* rather than skipped. That
+    state is an in-progress close owned by another frame — the shielded one
+    `_release_after_drain` runs — and a graceful close can still be waiting for
+    buffered bytes to reach a reader end that never drains. Skipping it would
+    leave the descriptor to that other frame, which may not run again before
+    the run returns.
+
+    A writer that finished cleanly has already released its transport, so the
+    forced release there is the same best-effort abort a completed close makes
+    of an already-closed pipe.
     """
-    from cuprum._subprocess_stdin import _close_stdin
+    from cuprum._subprocess_stdin import _abort_stdin_transport, _close_stdin
 
     stdin = getattr(ctx.process, "stdin", None)
-    if stdin is None or stdin.is_closing():
+    if stdin is None:
+        return
+    if stdin.is_closing():
+        _abort_stdin_transport(ctx.process, stdin)
         return
     await _close_stdin(ctx.process, stdin, ctx.execution.observation)
 

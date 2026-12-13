@@ -1034,3 +1034,12 @@ cleanup window, and the direct routes' allowance — so the release moved into
 arriving during the close; it now re-raises it, and
 `test_a_cancellation_during_the_stdin_close_is_not_swallowed` fails without
 that.
+
+Round 42 found the race the wrapper introduced. The close is shielded, so it
+can still be waiting for buffered bytes when the allowance expires — and the
+abandonment path then found a stream already marked `is_closing()` and skipped
+it, leaving the descriptor to a frame that might not run again. A stream in
+that state is now forced with `_abort_stdin_transport` rather than skipped, and
+`test_an_in_progress_stdin_close_is_forced_before_the_run_returns` records the
+abort, because `is_closing()` alone is set by the graceful close and cannot
+distinguish the two behaviours.
