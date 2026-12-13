@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import logging
 import typing as typ
 
 from cuprum._capture_cleanup import _finalize_capture_handles
@@ -22,7 +23,11 @@ from cuprum._subprocess_stream_post_exit import (
 )
 from cuprum._subprocess_wait import _drain_context
 
+_LOGGER = logging.getLogger(__name__)
+
 if typ.TYPE_CHECKING:
+    import collections.abc as cabc
+
     from cuprum._subprocess_execution import _SubprocessExecution
     from cuprum._subprocess_stream_deadline import _CollectionContext, _Reconcile
     from cuprum._subprocess_wait_types import _DrainPair, _RunTaskOwnership
@@ -63,6 +68,10 @@ async def _reconcile_bounded(
         # A caller's cancellation must not leave the reconciliation running
         # behind a shield. Stop it, reclaim the consumers, and let it finish
         # before the cancellation propagates, even if the caller cancels again.
+        # No release is needed here: the cancellation reaches the reconcile
+        # coroutine, whose shielded finally closes the captures and transports
+        # before it settles. Only a settlement abandoned while still running
+        # outlives that teardown, and that case is the expiry branch's.
         _cancel_settlement(settle, ctx.tasks)
         await _await_settlement_after_cancellation(settle)
         raise
@@ -152,12 +161,43 @@ async def _release_abandoned_run(ctx: _CollectionContext) -> None:
     suppressed: the caller is already owed the timeout this route reports, and
     a cleanup failure must not replace it.
     """
+    # Both releases are attempted even when the first fails, and neither is
+    # allowed to swallow the caller's cancellation: an ordinary release failure
+    # defers to the timeout this route reports, but a cancellation is a request
+    # that the task stop and must still reach the caller.
+    cancelled: asyncio.CancelledError | None = None
+    for release in _release_steps(ctx):
+        error = await _run_release(release)
+        cancelled = cancelled or error
+    if cancelled is not None:
+        raise cancelled
+
+
+async def _run_release(
+    release: cabc.Callable[[], cabc.Awaitable[object]],
+) -> asyncio.CancelledError | None:
+    """Run one release step; report a cancellation without abandoning the rest."""
+    try:
+        await release()
+    except asyncio.CancelledError as error:
+        return error
+    except Exception as error:
+        # An ordinary release failure defers to the timeout this route reports,
+        # but it is still recorded rather than vanishing.
+        _LOGGER.debug("abandoned-run release failed", exc_info=error)
+    return None
+
+
+def _release_steps(
+    ctx: _CollectionContext,
+) -> tuple[cabc.Callable[[], cabc.Awaitable[object]], ...]:
+    """Return the abandonment's release steps, captures then transports."""
     from cuprum._subprocess_startup_abandon import _release_output_transports
 
-    with contextlib.suppress(BaseException):
-        await _finalize_capture_handles((), ctx.tasks.captures)
-    with contextlib.suppress(BaseException):
-        await _release_output_transports(ctx.process, ctx.execution)
+    return (
+        lambda: _finalize_capture_handles((), ctx.tasks.captures),
+        lambda: _release_output_transports(ctx.process, ctx.execution),
+    )
 
 
 async def _settle_within_window(
