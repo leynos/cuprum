@@ -380,6 +380,9 @@ def test_a_parked_stream_keeps_its_neighbours_completed_capture() -> None:
     assert stdout_text == "stdout-text", (
         f"the settled stream must keep its capture; got {stdout_text!r}"
     )
-    assert stderr_text == "", (
+    assert stderr_text is not None, (
+        "the parked stream must contribute its policy's empty capture, not None"
+    )
+    assert not stderr_text, (
         f"the parked stream must contribute its empty capture; got {stderr_text!r}"
     )
