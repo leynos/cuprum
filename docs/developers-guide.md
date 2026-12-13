@@ -3127,15 +3127,17 @@ Table 1: supervised-descendant modules and their responsibilities
 | `_supervisor_failures.py`      | Startup-failure records and their staging                                           |
 | `_supervisor_diagnostics.py`   | The final-record diagnostic fields and messages                                     |
 
-Cleanup outcomes are reported through `_group_teardown.py`, which owns the log
-record and the `group_teardown` observe event together. The supervised outcomes
-are `supervised_cleanup_incomplete`, `supervised_record_missing`,
-`supervised_allowance_expired`, and `supervised_reclaim_failed`; the metrics
-adapter counts them in `cuprum_group_teardowns_total{outcome=…}`, and the
-incomplete outcome carries the measured cleanup duration.
-`report_supervised_final` builds the outcome from the final record, and
-`_SupervisedProcess.attach_observation` supplies the execution the event
-correlates with.
+Cleanup outcomes are logged by `_supervised_cleanup_report.py`, which emits
+through the `cuprum._group_teardown` logger and delegates event publication to
+`_group_teardown.py`; the emitting module and the logger name differ, but the
+record and the `group_teardown` observe event still travel together. The
+supervised outcomes are `supervised_cleanup_incomplete`,
+`supervised_record_missing`, `supervised_allowance_expired`, and
+`supervised_reclaim_failed`; the metrics adapter counts them in
+`cuprum_group_teardowns_total{outcome=…}`, and the incomplete outcome carries
+the measured cleanup duration. `report_supervised_final` builds the outcome
+from the final record, and `_SupervisedProcess.attach_observation` supplies the
+execution the event correlates with.
 
 The routing that selects this supervisor lives in `_subprocess_spawn.py` and
 `_subprocess_spawn_config.py`; the deadline and abandonment routes reach it
