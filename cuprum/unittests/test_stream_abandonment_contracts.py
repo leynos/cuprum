@@ -485,3 +485,48 @@ def test_a_finished_reconcile_closes_a_parked_writers_stdin() -> None:
     assert asyncio.run(run_case()), (
         "a finished reconciliation must still close a parked writer's stdin"
     )
+
+
+def test_a_cancellation_during_the_stdin_close_is_not_swallowed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A cancellation that lands inside the stdin close still propagates.
+
+    `_release_parked_stdin` runs after the drain, whose result the caller is
+    owed — but a cancellation is a request that the task stop, so it must reach
+    the caller rather than being replaced by that result.
+    """
+    from cuprum._subprocess_stream_settlement import _release_parked_stdin
+
+    async def run_case() -> None:
+        """Cancel the release while its stdin close is parked."""
+        closing = asyncio.Event()
+        parked = asyncio.Event()
+        writer = asyncio.ensure_future(asyncio.Event().wait())
+
+        async def slow_close(_ctx: _CollectionContext) -> None:
+            """Park inside the close until the test releases it."""
+            closing.set()
+            await parked.wait()
+
+        monkeypatch.setattr(
+            "cuprum._subprocess_stream_settlement._close_child_stdin",
+            slow_close,
+        )
+        ctx = _CollectionContext(
+            process=typ.cast("asyncio.subprocess.Process", None),
+            execution=_supervised_execution(),
+            tasks=_owned_tasks((None, None)),
+            pid=None,
+        )
+        typ.cast("object", ctx.tasks).__dict__["stdin_task"] = writer
+        release = asyncio.ensure_future(_release_parked_stdin(ctx))
+        await closing.wait()
+        release.cancel()
+        await asyncio.sleep(0)
+        parked.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(release, 5.0)
+        await asyncio.wait({writer}, timeout=1.0)
+
+    asyncio.run(run_case())
