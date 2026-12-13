@@ -971,12 +971,9 @@ snapshot omission. The snapshot was fixed first, in `613fae5ba`. Of the three:
    rather than kept as evidence.
 
 The assessment's first finding — releasing on the initial-cancellation branch —
-remains disputed and answered in the PR thread: that branch's cancellation
-reaches the reconcile coroutine, whose shielded `finally` releases transports
-and drains before the settlement settles, so
-`_await_settlement_after_cancellation` always observes a finished settlement.
-`test_an_initial_cancellation_releases_through_the_teardown` drives it with a
-real spill, real pipes, and a parked reader.
+was disputed at the time and is now **overturned**; see the round-36 correction
+below. The record is kept rather than rewritten, because the reasoning that
+made the wrong answer look sound is the useful part.
 
 Round 36 produced one confirmed defect and one disproved premise.
 
@@ -1006,3 +1003,13 @@ Four tests also patched the cleanup-window binding of the wrong module; each
 now patches the binding its wait reads, and the abandonment cases' reconcile
 parks past the window itself rather than behind the reader, which had been
 masking which branch ran.
+
+Round 39 named the last cleanup gap: stdin. The writer's close lives in the
+frame that finishes the write, so a producer parked inside `__anext__` never
+reaches it, and `_cancel_stdin_writer` stops waiting when its budget expires.
+The abandonment release now closes stdin too — skipping a stream that is
+already closing, so the writer's own close is not reported as a pipe error — and
+`test_an_abandoned_run_closes_stdin` checks a real pipe while the producer
+stays parked. The documented cleanup contract in the users' guide, which
+promises stdin is closed on every exit path, is what makes this a defect rather
+than a preference.
