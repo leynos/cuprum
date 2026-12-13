@@ -870,7 +870,7 @@ The bounded-join thread's follow-up named one further defect: a settlement
 abandoned at the cleanup window never reaches its own teardown, so the run's
 spill files and parent-side output pipes stayed open. `_release_abandoned_run`
 now closes both in the abandonment path, and
-`test_stream_reconciliation_contracts.py::test_an_abandoned_settlement_releases_captures_and_transports`
+`test_stream_abandonment_contracts.py::test_an_abandoned_settlement_releases_captures_and_transports`
 checks the real spill file and the real transports with the reader parked
 throughout. Neither half of the release is load-bearing on its own: removing
 either makes that case fail on its own assertion.
@@ -921,3 +921,31 @@ pass through `comenq`, and the squash merge. The prepared assessment requests
 are round-32 (`cuprum-779-original-issue-2026-12-08-32` and
 `cuprum-779-execplan-2026-12-08-32`) on plan blob
 `a421ead51f6c3f6c6696aa8f8c5646e4e9a604fa`.
+
+The round-32 assessment named five further defects and one scope violation. The
+scope violation was the important one: the new allowance applied to every
+policy, and issue #779 requires `INHERIT` and `OWN_GROUP` to stay unchanged.
+The allowance is now gated on `supervises_descendants`, with
+`_reconcile_unbounded` keeping the historical shield for every other policy and
+for `lines()`, pipelines, and owned handles;
+`test_an_unsupervised_run_keeps_its_unbounded_reconcile` fails when the gate is
+removed.
+
+The other repairs:
+
+1. `_release_captures` re-raises the cancellation that `_run_release` reports,
+   so a cancellation arriving during the capture close is preserved.
+2. A settlement that finishes while the caller's cancellation is outstanding is
+   retrieved with `_retrieve_outcome` rather than re-raised, so its failure
+   cannot replace the cancellation the caller is owed.
+3. The exit route reads each settled stream through
+   `_settled_consumer_results` when its reconciliation is abandoned, so a
+   stream that finished before the allowance keeps the text its
+   `TimeoutExpired` will carry.
+   `test_an_abandoned_exit_reconcile_keeps_the_settled_stream` drives
+   `_reconcile_shielded` and fails when the fallback returns an empty pair.
+
+The allowance cases moved to
+`cuprum/unittests/test_stream_allowance_contracts.py` to keep both modules
+under the source ceiling and at a 10.00 code-health score; both are registered
+in the macOS lifecycle manifest and workflow filter.

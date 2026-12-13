@@ -168,7 +168,7 @@ async def _settled_consumer_payloads(
         The settled stdout and stderr payloads, in stream order.
     """
     await _cancel_and_bound_consumers(ctx.tasks.consumers)
-    results = _settled_results(ctx.tasks.consumers)
+    results = _settled_consumer_results(ctx.tasks.consumers)
     drains = _decode_consumer_drains(
         results,
         context=_drain_context(ctx.execution, ctx.tasks, ctx.pid, preserve=True),
@@ -186,7 +186,7 @@ async def _cancel_and_bound_consumers(consumers: _ConsumerPair) -> None:
         await asyncio.wait(pending, timeout=_INCOMPLETE_CLEANUP_DRAIN_S)
 
 
-def _settled_results(
+def _settled_consumer_results(
     consumers: _ConsumerPair,
 ) -> tuple[_CapturedDrain | None, _CapturedDrain | None]:
     """Return each consumer's capture, or ``None`` where it did not settle.
