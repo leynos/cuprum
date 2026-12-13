@@ -16,7 +16,7 @@ from cuprum._stream_drain_finish import _CapturedDrain
 from cuprum._subprocess_stream_deadline import (
     _CollectionContext,
 )
-from cuprum._subprocess_stream_settlement import _reconcile_within_allowance
+from cuprum._subprocess_stream_direct import _reconcile_within_allowance
 from cuprum.unittests._stream_contract_support import _owned_tasks
 from cuprum.unittests._supervisor_review_support import _posix_only
 

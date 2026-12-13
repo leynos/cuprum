@@ -24,6 +24,7 @@ from cuprum._capture_cleanup import _finalize_capture_handles
 from cuprum._process_lifecycle import _shielded_cleanup
 from cuprum._stream_drain import _decode_consumer_drains
 from cuprum._subprocess_deadline import _deadline_for_collection
+from cuprum._subprocess_stream_direct import _reconcile_within_allowance
 from cuprum._subprocess_stream_post_exit import (
     _INCOMPLETE_CLEANUP_DRAIN_S,
     _INCOMPLETE_WORK_SETTLE_S,
@@ -108,13 +109,11 @@ async def _reconcile_collection_timeout(
     if not isinstance(exc, _CollectionExpiredError):
         # Not this scope's expiry, so an ordinary failure wearing a
         # ``TimeoutError``. Reconcile without capturing, then re-raise it
-        # unchanged for the same reason every other failure route does.
-        await reconcile(
-            ctx.process,
-            ctx.execution,
-            ctx.tasks,
-            _drain_context(ctx.execution, ctx.tasks, ctx.pid, preserve=False),
-        )
+        # unchanged for the same reason every other failure route does. The
+        # reconciliation is bounded for a supervised run: a consumer that
+        # suppresses cancellation must not replace the task's own error with an
+        # endless wait.
+        await _reconcile_within_allowance(ctx, reconcile)
         raise exc
     # Capture-aware, matching the exit-wait route: a capturing run's text is
     # what the resulting ``TimeoutExpired`` reports, so discarding it here
