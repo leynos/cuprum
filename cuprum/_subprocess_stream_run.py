@@ -55,7 +55,7 @@ from cuprum._capture_cleanup import _finalize_capture_handles
 from cuprum._idle_heartbeat import _stop_idle_monitor
 from cuprum._process_lifecycle import _shielded_cleanup
 from cuprum._stream_drain import _decode_consumer_drains
-from cuprum._subprocess_rendezvous import _await_consumer_outcomes
+from cuprum._subprocess_rendezvous import _await_consumer_outcomes, _writer_failure
 from cuprum._subprocess_startup_abandon import (
     _abandon_started_process,
     _releasing_output_transports,
@@ -204,10 +204,14 @@ async def _await_stream_consumers(
         The decoded stdout and stderr drains.
     """
     await _stop_idle_monitor(execution.idle)
-    if unproven and execution.supervises_descendants:
-        await _hold_stdin_writer(tasks.stdin_task)
+    held = unproven and execution.supervises_descendants
+    if held:
+        await _hold_stdin_writer(tasks.stdin_task, tasks.stdin_log)
     else:
         await _await_stdin_writer(tasks)
+    writer_failure = _writer_failure(tasks.stdin_task, tasks.stdin_log)
+    if writer_failure is not None:
+        _raise_consumer_failure(writer_failure)
     # A cancelled consumer or short-stopped drain is a failure even though
     # the task is settled; gather only once every consumer ended quietly.
     failure = await _await_consumer_outcomes(tasks.consumers)

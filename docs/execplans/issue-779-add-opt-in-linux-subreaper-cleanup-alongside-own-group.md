@@ -846,9 +846,28 @@ stream parked past the cleanup window contributes its own empty capture instead
 of discarding its neighbour's completed one; and the pipe window's start
 notification is pinned by a drain-level regression that fails if the round
 never wakes on a callback starting inside the EOF window. A twenty-seventh
-assessment request is pending on `20bd5e0b2`, and hosted CI is running for that
+assessment request is pending on `4f2fe88c3`, and hosted CI is running for that
 head. The original-issue assessment, the formal review loop, and the merge
 remain.
+
+The formal review's remaining unresolved threads named five defects, all
+repaired on `4f2fe88c3` and each pinned by a regression checked against a
+deliberately wrong implementation:
+
+1. An unproven supervised run swallowed a producer that failed after the
+   command exited; the drain now reads the held writer's outcome and raises it
+   before handing back the streams.
+2. A teardown that escalated to the last-resort kill left the wrapper's
+   allowance unspent, so the execution finalizer could start a second one; the
+   outer expiry now records the wrapper incomplete with its allowance spent.
+3. The bounded-reconciliation fallback is pinned per stream, so a parked reader
+   no longer discards its settled neighbour's capture, and a failed reader no
+   longer replaces the caller's `TimeoutExpired`.
+4. The `late-worker-line` fixture is released by the test once the drain records
+   its pipe window, replacing a fixed delay that raced the selection.
+5. `wait_dead` asks the scheduler state through the shared exit probe, so an
+   unreaped zombie of a worker the test does not own no longer reads as
+   running, and an unobservable host skips instead of failing.
 
 A nineteenth lesson: a regression that awaits a cancellation which may never
 arrive hangs the suite instead of failing it. The caller-cancellation and

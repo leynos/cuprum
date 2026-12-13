@@ -16,8 +16,12 @@ happened to kill an unarmed child would pass for the wrong reason.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import dataclasses as dc
+import os
+import signal
 import sys
+import time
 import typing as typ
 
 import pytest
@@ -31,10 +35,10 @@ from cuprum import (
     TimeoutExpired,
     sh,
 )
+from tests.helpers.process_exit import ExitObservation, observe_exit
 from tests.helpers.timeouts import (
     process_is_running,
     wait_for_pid_file,
-    wait_for_process_death,
 )
 
 if typ.TYPE_CHECKING:
@@ -47,6 +51,10 @@ _linux_only = pytest.mark.skipif(
     not sys.platform.startswith("linux"),
     reason="child subreaping is available only on Linux",
 )
+
+# Kernel scheduling, not a bounded computation, decides when a worker exits;
+# this is the window a loaded host gets before the case fails.
+_EXIT_WINDOW_S = 5.0
 
 _CATALOGUE = ProgramCatalogue.from_programs(sys.executable, name="supervised")
 _PYTHON = sh.make(Program(sys.executable), catalogue=_CATALOGUE)
@@ -78,7 +86,14 @@ if pid == 0:
         os.close(1)
         os.close(2)
     if leader_mode == "late-worker-line":
-        time.sleep(1.0)
+        # Wait for the test to release this line, which it does only once it
+        # has seen the drain select its pipe window. A fixed sleep here would
+        # race that selection on a loaded host and make the ordering assertion
+        # fail for a reason that has nothing to do with stream handling.
+        release = pidfile + ".release"
+        release_deadline = time.monotonic() + 10.0
+        while not os.path.exists(release) and time.monotonic() < release_deadline:
+            time.sleep(0.01)
         print("late-line", flush=True)
     while True:
         time.sleep(60)
@@ -216,12 +231,47 @@ def assert_running(pid: int, *, context: str) -> None:
 
 
 async def wait_dead(pid: int, *, context: str) -> None:
-    """Fail unless *pid* has gone within the helper's window."""
-    await asyncio.to_thread(
-        wait_for_process_death,
-        pid,
-        context=context,
+    """Fail unless *pid* has gone within the helper's window.
+
+    A supervised worker is not a child these tests reap: the supervisor, or
+    whichever process adopted the worker, reaps it on its own schedule. An
+    unreaped zombie still answers ``kill(pid, 0)``, so the router asks the
+    scheduler state instead, through the same probe the descendant-tree tests
+    use. A host that can answer neither way says nothing about the worker, so
+    the case is skipped rather than failed.
+    """
+    observed = await asyncio.to_thread(_observe_exit_within, pid, _EXIT_WINDOW_S)
+    if observed is ExitObservation.UNOBSERVABLE:
+        pytest.skip(f"{context}: the host cannot observe whether pid {pid} exited")
+    assert observed is ExitObservation.EXITED, (
+        f"{context}: process {pid} must have exited; observed {observed.name}"
     )
+
+
+def _observe_exit_within(pid: int, seconds: float) -> ExitObservation:
+    """Poll *pid* until it stops running or *seconds* elapse; return the answer."""
+    deadline = time.monotonic() + seconds
+    while (observed := observe_exit(pid)) is ExitObservation.RUNNING:
+        if time.monotonic() >= deadline:
+            break
+        time.sleep(0.05)
+    return observed
+
+
+def os_kill_and_wait(pid_file: Path, *, context: str) -> None:
+    """Kill the worker recorded in *pid_file*, then require it to exit.
+
+    Readiness is the pid file itself, so an absent file means the worker never
+    armed and there is nothing to clean up. The kill is best-effort: the run
+    under test may already have removed the worker.
+    """
+    if not pid_file.exists():
+        return
+    pid = int(pid_file.read_text())
+    if observe_exit(pid) is ExitObservation.RUNNING:
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(pid, signal.SIGKILL)
+    asyncio.run(wait_dead(pid, context=context))
 
 
 __all__ = [
@@ -229,6 +279,7 @@ __all__ = [
     "_linux_only",
     "assert_running",
     "captured_text",
+    "os_kill_and_wait",
     "python_command",
     "start_tree",
     "supervised_context",

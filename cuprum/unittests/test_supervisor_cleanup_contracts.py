@@ -15,6 +15,8 @@ import typing as typ
 if typ.TYPE_CHECKING:
     import socket
 
+    import pytest
+
     from cuprum._supervisor_channel import _AsyncFrameReader
 
 from cuprum._supervisor_cleanup import (
@@ -163,3 +165,72 @@ def test_a_missing_status_ends_the_teardown_without_success() -> None:
         "a missing status must not be treated as a settled teardown"
     )
     assert process.settled, "the teardown must still await cleanup settlement"
+
+
+class _UnreapableProcess:
+    """A process double whose exit wait never returns."""
+
+    pid = _COMMAND_PID
+    returncode: int | None = None
+    observation = None
+
+    def __init__(self) -> None:
+        """Start with no cleanup marks recorded."""
+        self.marks: list[tuple[bool, bool]] = []
+        self.killed = False
+
+    def terminate(self) -> None:
+        """Accept the graceful request."""
+
+    def kill(self) -> None:
+        """Accept the forced request."""
+
+    def hard_kill(self) -> None:
+        """Record the last-resort kill."""
+        self.killed = True
+
+    def mark_cleanup(
+        self,
+        *,
+        incomplete: bool = False,
+        allowance_expired: bool = False,
+    ) -> None:
+        """Record the marks the teardown applies."""
+        self.marks.append((incomplete, allowance_expired))
+
+    async def wait(self) -> int:
+        """Never settle: the supervisor stays unreaped."""
+        await asyncio.Event().wait()
+        return 0
+
+
+def test_an_outer_expiry_records_that_the_allowance_is_spent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A teardown that escalated must not let finalization start over.
+
+    The outer waits expire before any inner settlement records the expiry, so
+    the wrapper itself has to carry the mark; otherwise the execution
+    finalizer calls `settle_cleanup` again and waits a second allowance.
+    """
+    process = _UnreapableProcess()
+    monkeypatch.setattr(
+        "cuprum._supervisor_teardown._FORCED_EXIT_WAIT_S",
+        0.01,
+    )
+
+    async def run_case() -> bool:
+        """Run the teardown against a supervisor that never exits."""
+        return await terminate_supervised_process(
+            typ.cast("asyncio.subprocess.Process", process),
+            0.0,
+        )
+
+    assert not asyncio.run(run_case()), (
+        "an unreapable supervisor must not be reported as a settled teardown"
+    )
+    assert process.killed, "the teardown must escalate to the last-resort kill"
+    assert (True, True) in process.marks, (
+        "the outer expiry must record the cleanup incomplete and the allowance "
+        f"spent; got {process.marks!r}"
+    )

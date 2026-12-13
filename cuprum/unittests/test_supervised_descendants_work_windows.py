@@ -8,10 +8,9 @@ without a configured timeout uses.
 from __future__ import annotations
 
 import asyncio
-import os
-import signal
 import time
 import typing as typ
+from pathlib import Path
 
 import cuprum._subprocess_stream_wait as stream_wait
 from cuprum import (
@@ -21,15 +20,13 @@ from cuprum import (
 )
 from cuprum.unittests._supervised_descendants_support import (
     _linux_only,
+    os_kill_and_wait,
     supervised_context,
     tree_command,
-    wait_dead,
 )
-from tests.helpers.timeouts import process_is_running
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
-    from pathlib import Path
 
     import pytest
 
@@ -90,10 +87,7 @@ def test_a_lost_final_record_keeps_on_time_work(
             f"on-time work must survive an unproven cleanup; got {result!r}"
         )
     finally:
-        worker_pid = int(pid_file.read_text()) if pid_file.exists() else None
-        if worker_pid is not None and process_is_running(worker_pid):
-            os.kill(worker_pid, signal.SIGKILL)
-            asyncio.run(wait_dead(worker_pid, context="lost-final on-time worker"))
+        os_kill_and_wait(pid_file, context="lost-final on-time worker")
 
 
 def test_a_lost_final_record_without_a_timeout_settles_callback_work(
@@ -139,10 +133,7 @@ def test_a_lost_final_record_without_a_timeout_settles_callback_work(
             f"the command's result must survive the callback work; got {result!r}"
         )
     finally:
-        worker_pid = int(pid_file.read_text()) if pid_file.exists() else None
-        if worker_pid is not None and process_is_running(worker_pid):
-            os.kill(worker_pid, signal.SIGKILL)
-            asyncio.run(wait_dead(worker_pid, context="no-timeout worker"))
+        os_kill_and_wait(pid_file, context="no-timeout worker")
 
 
 def _record_pipe_window(
@@ -151,11 +142,22 @@ def _record_pipe_window(
         tuple[float | None, bool],
     ],
     recorded: list[float],
+    release: Path | None = None,
 ) -> cabc.Callable[
     [_SubprocessExecution, _RunTaskOwnership, _DrainState],
     tuple[float | None, bool],
 ]:
-    """Return a drain-bound wrapper that records the first pipe window."""
+    """Return a drain-bound wrapper that records the first pipe window.
+
+    When *release* is given, the wrapper creates it as the window is recorded,
+    which is how a case ties a worker's late line to the drain's own selection
+    instead of to a delay that only usually lands after it.
+
+    Returns
+    -------
+    collections.abc.Callable
+        The wrapper that records the selection and then delegates.
+    """
 
     def bound(
         execution: _SubprocessExecution,
@@ -166,6 +168,8 @@ def _record_pipe_window(
         remaining, preserve = real(execution, tasks, state)
         if preserve and not recorded:
             recorded.append(time.monotonic())
+            if release is not None:
+                release.write_text("released")
         return remaining, preserve
 
     return bound
@@ -196,7 +200,11 @@ def test_a_callback_can_start_during_the_eof_window(
     monkeypatch.setattr(
         stream_wait,
         "_drain_bound",
-        _record_pipe_window(stream_wait._drain_bound, pipe_window_at),
+        _record_pipe_window(
+            stream_wait._drain_bound,
+            pipe_window_at,
+            Path(f"{pid_file}.release"),
+        ),
     )
 
     async def on_line(event: LineEvent) -> None:
@@ -217,7 +225,6 @@ def test_a_callback_can_start_during_the_eof_window(
             ),
         )
 
-    began = time.monotonic()
     try:
         result = asyncio.run(run_case())
         assert "late-line" in ran, "the late line callback must have run"
@@ -225,10 +232,6 @@ def test_a_callback_can_start_during_the_eof_window(
             start
             for start, text in zip(started, ran, strict=True)
             if text == "late-line"
-        )
-        assert late_start - began > 0.4, (
-            "the worker line must arrive after the drain sample; "
-            f"started after {late_start - began:.3f}s"
         )
         assert pipe_window_at, "the drain must have selected the pipe window"
         assert late_start >= pipe_window_at[0], (
@@ -242,7 +245,4 @@ def test_a_callback_can_start_during_the_eof_window(
             f"the callback must finish within its budget; got {result!r}"
         )
     finally:
-        worker_pid = int(pid_file.read_text()) if pid_file.exists() else None
-        if worker_pid is not None and process_is_running(worker_pid):
-            os.kill(worker_pid, signal.SIGKILL)
-            asyncio.run(wait_dead(worker_pid, context="eof-start worker"))
+        os_kill_and_wait(pid_file, context="eof-start worker")

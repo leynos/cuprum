@@ -144,6 +144,12 @@ async def terminate_supervised_process(
                 hard_kill()
             with contextlib.suppress(TimeoutError, _SupervisedStatusMissingError):
                 await asyncio.wait_for(process.wait(), _FORCED_EXIT_WAIT_S)
+            # The host has now spent this run's allowance, so a later
+            # settlement in the same run must not start another one. Raw
+            # supervisor handles have no flags to record it on.
+            mark_cleanup = getattr(process, "mark_cleanup", None)
+            if callable(mark_cleanup):
+                mark_cleanup(incomplete=True, allowance_expired=True)
             report_supervised_cleanup(
                 getattr(process, "observation", None),
                 SupervisedCleanupReport.allowance_expired(
