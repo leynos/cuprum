@@ -86,6 +86,7 @@ async def _reconcile_shielded(
     """
     # Imported here: the settlement module imports the drain records this file
     # also re-exports, and a module-level import would close that cycle.
+    from cuprum._subprocess_stream_deadline import _settled_consumer_results
     from cuprum._subprocess_stream_settlement import _reconcile_within_allowance
 
     drains = await _reconcile_within_allowance(
@@ -97,8 +98,12 @@ async def _reconcile_shielded(
     )
     if drains is not None:
         return drains
+    # The reconciliation was abandoned at its allowance. A stream whose reader
+    # finished before that still holds the text the caller was promised, so
+    # each settled stream is read on its own; a stream that did not settle
+    # contributes the empty result its policy owed.
     return _decode_consumer_drains(
-        (None, None),
+        _settled_consumer_results(ctx.tasks.consumers),
         context=_drain_context(ctx.execution, ctx.tasks, ctx.pid, preserve=preserve),
     )
 
