@@ -403,13 +403,22 @@ jobs:
           mode: mark
           marker: save
 
-      # This job restores the Cargo registry and no longer saves it. On the
-      # owned arm it now runs on the Ubicloud lane, where `runner.environment`
-      # renders `self-hosted` and the key it would publish is the very family
-      # `extension-tests` writes. Two writers of one family is the collision
-      # `test_each_cache_family_has_exactly_one_writer` exists to refuse, and
-      # the registry holds the resolved dependency graph, which is the same
-      # content either job would archive.
+      # The Ubicloud-lane Cargo registry family's writer. `extension-tests`
+      # moved to the GitHub-hosted lane, where `runner.environment` renders
+      # `github-hosted`, so this job's owned arm is the only one that renders
+      # `self-hosted`. The same main-only, miss-only guard as every registry
+      # save, so pull requests never race for a key they cannot publish.
+      - name: Save the Cargo registry
+        if: >-
+          github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+          steps.cargo-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ${{ env.CARGO_CACHE_KEY }}
+
       - name: Save the compiler cache
         # The `lint` build shape is produced by no other job, so this remains
         # the sole writer of its compiler-cache family. Only the lane in the
@@ -911,17 +920,8 @@ jobs:
 
   extension-tests:
     name: Extension-gated tests (Python/Rust boundary)
-    # A pull request from a fork cannot obtain an Ubicloud runner, so the fork
-    # arm falls back to a GitHub-hosted label and only forks take it. Keep the
-    # continuation at this indent: a more-indented continuation in a folded
-    # scalar keeps its line break and puts a newline inside the expression.
-    # GitHub evaluates the broken value regardless, so a green run is not
-    # evidence; `test_placement_expressions_parse_to_one_line` is.
-    runs-on: >-
-      ${{ (vars.UBICLOUD_RUNNERS == 'off'
-      || github.event.pull_request.head.repo.fork
-      || github.event.pull_request.user.login == 'dependabot[bot]')
-      && 'ubuntu-latest' || 'ubicloud-standard-2' }}
+    # GitHub-hosted for every event, by the repository owner's decision.
+    runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
       # The evidence record names the toolchain this job's Rust steps use.
@@ -1143,25 +1143,6 @@ jobs:
             printf '%s\n' "${fence}"
           } >> "${GITHUB_STEP_SUMMARY}"
 
-      # The Ubicloud-lane 3.13 tool family's writer; the matrix's 3.13 leg is
-      # on the hosted lane and writes a different archive. The
-      # same main-only, miss-only guard as the matrix's own save, so pull
-      # requests never race for a key they are not trusted to publish.
-      - name: Save the installed tools
-        if: >-
-          github.event_name == 'push' && github.ref == 'refs/heads/main' &&
-          steps.tool-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
-        with:
-          path: |
-            ~/.cargo/bin
-            ~/.local/bin
-            ~/.cache/uv
-            ~/.local/share/uv
-            .uv-cache
-            .uv-tools
-          key: ${{ env.TOOL_CACHE_KEY }}
-
       # This is the heaviest Rust gate that runs on `main`: it resolves the
       # locked graph and compiles the extension. It therefore owns the Cargo
       # registry key. Every other job restores it.
@@ -1183,25 +1164,9 @@ jobs:
           mode: mark
           marker: save
 
-      - name: Save the compiler cache
-        # This job is the only one that builds the unoptimized extension
-        # against Python 3.13, so it owns the `py3.13-debug` compiler-cache
-        # family. Before this step existed the family had no writer at all
-        # and every reader of it was permanently cold.
-        #
-        # The entry is a rolling generation named after the run, so there is
-        # no cache-hit guard to skip: the key is new every time, and a run
-        # that restored the previous generation republishes it with whatever
-        # it added. The event guard is what keeps a pull request, or a
-        # dispatch measuring warm caches, from publishing into a family it is
-        # not trusted to own.
-        if: >-
-          github.event_name == 'push' && github.ref == 'refs/heads/main'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
-        with:
-          path: ~/.cache/sccache
-          key: ${{ env.SCCACHE_CACHE_KEY }}
-
+      # The tool and compiler families this job restores are written by the
+      # `typecheck-test` 3.13 leg, which renders the same `github-hosted` lane,
+      # so this job saves neither: one writer per rendered family.
       - name: Stop the compiler-cache save timer
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: ./.github/actions/compiler-cache-evidence
@@ -1251,14 +1216,8 @@ jobs:
     if: >-
       github.event_name != 'pull_request'
       || needs.changes.outputs.modern == 'true'
-    # Fork and Dependabot pull requests use GitHub-hosted runners, which they
-    # can obtain on a public repository. The author field is stable when a
-    # different user pushes to the pull request branch.
-    runs-on: >-
-      ${{ (vars.UBICLOUD_RUNNERS == 'off'
-      || github.event.pull_request.head.repo.fork
-      || github.event.pull_request.user.login == 'dependabot[bot]')
-      && 'ubuntu-latest' || 'ubicloud-standard-2' }}
+    # GitHub-hosted for every event, by the repository owner's decision.
+    runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
       MODERN_STABLE_TOOLCHAIN: '1.99.1'
