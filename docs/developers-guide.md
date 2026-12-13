@@ -2820,14 +2820,15 @@ copy of the keyword.
 
 Table 1: process-group ownership modules and their responsibilities
 
-| Module                   | Owns                                                                |
-| ------------------------ | ------------------------------------------------------------------- |
-| `_process_group.py`      | The liveness probe, the backoff poll, and the capped wait           |
-| `_process_signal.py`     | The signal target and the settlement decision                       |
-| `_group_teardown.py`     | Signal delivery refusal and the unsettled-teardown reports          |
-| `_teardown_policy.py`    | The grace period and the per-process ownership record               |
-| `_process_lifecycle.py`  | The two-phase escalation and the fail-fast stage selection          |
-| `_subprocess_context.py` | The policy-to-spawn-argument conversion (`_ownership_spawn_kwargs`) |
+| Module                   | Owns                                                                          |
+| ------------------------ | ----------------------------------------------------------------------------- |
+| `_process_group.py`      | The liveness probe, the backoff poll, and the capped wait                     |
+| `_process_signal.py`     | The signal target and the settlement decision                                 |
+| `_group_teardown.py`     | The unsettled-teardown reports and the `group_teardown` event                 |
+| `_signal_reporting.py`   | The signal-target wrapper `signal_target_or_report` and its refusal reporting |
+| `_teardown_policy.py`    | The grace period and the per-process ownership record                         |
+| `_process_lifecycle.py`  | The two-phase escalation and the fail-fast stage selection                    |
+| `_subprocess_context.py` | The policy-to-spawn-argument conversion (`_ownership_spawn_kwargs`)           |
 
 For the Linux policy that reclaims a descendant which leaves the group, see
 [Supervised descendant internals](#supervised-descendant-internals).
@@ -3112,20 +3113,30 @@ child first discovered after the shared graceful window receives its own
 
 Table 1: supervised-descendant modules and their responsibilities
 
-| Module                         | Owns                                                                                |
-| ------------------------------ | ----------------------------------------------------------------------------------- |
-| `_supervise.py`                | The supervisor entry point and its stdlib-only import graph                         |
-| `_supervisor_runtime.py`       | Subreaper setup, child-list discovery, and the supervision loop                     |
-| `_supervisor_spawn.py`         | Host-side supervisor spawn through the memfd request and the startup handshake      |
-| `_supervisor_process.py`       | The host wrapper reporting the command's pid, status, usage, and cleanup settlement |
-| `_supervisor_protocol.py`      | Frame encoding/decoding and record decoding                                         |
-| `_supervisor_records.py`       | Record validation and rendering                                                     |
-| `_supervisor_channel.py`       | The async frame reader over the control socket                                      |
-| `_supervisor_cleanup.py`       | Direct-child scanning, signal delivery, and the cleanup ledger                      |
-| `_supervisor_cleanup_round.py` | One cleanup round's decisions and escalation                                        |
-| `_supervisor_teardown.py`      | Host-side teardown and the bounded allowance                                        |
-| `_supervisor_failures.py`      | Startup-failure records and their staging                                           |
-| `_supervisor_diagnostics.py`   | The final-record diagnostic fields and messages                                     |
+| Module                          | Owns                                                                                |
+| ------------------------------- | ----------------------------------------------------------------------------------- |
+| `_supervise.py`                 | The supervisor entry point and its stdlib-only import graph                         |
+| `_supervisor_runtime.py`        | Subreaper setup, child-list discovery, and the supervision loop                     |
+| `_supervisor_spawn.py`          | Host-side supervisor spawn through the memfd request and the startup handshake      |
+| `_supervisor_process.py`        | The host wrapper reporting the command's pid, status, usage, and cleanup settlement |
+| `_supervisor_protocol.py`       | Frame encoding/decoding and record decoding                                         |
+| `_supervisor_records.py`        | Record validation and rendering                                                     |
+| `_supervisor_channel.py`        | The async frame reader over the control socket                                      |
+| `_supervisor_cleanup.py`        | Direct-child scanning, signal delivery, and the cleanup ledger                      |
+| `_supervisor_cleanup_round.py`  | One cleanup round's decisions and escalation                                        |
+| `_supervisor_teardown.py`       | Host-side teardown and the bounded allowance                                        |
+| `_supervisor_failures.py`       | Startup-failure records and their staging                                           |
+| `_supervisor_diagnostics.py`    | The final-record diagnostic predicate and the supervisor-failure record             |
+| `_supervisor_control.py`        | The control-channel wait, its selector, and the incremental request decoder         |
+| `_supervisor_handshake.py`      | The bounded startup handshake and the reclaim of a supervisor that never started    |
+| `_supervisor_messages.py`       | The exit and final wire messages the supervisor sends                               |
+| `_supervisor_payload.py`        | The compound environment and resource-usage validators                              |
+| `_supervisor_validation.py`     | The scalar and list validators for every control record                             |
+| `_supervisor_fds.py`            | Descriptor relocation, so supervisor internals stay out of 0, 1, and 2              |
+| `_supervisor_errors.py`         | The constants and errors shared by the wrapper and its teardown                     |
+| `_supervisor_pipes.py`          | The host-side stdio helpers behind `communicate()`                                  |
+| `_supervised_cleanup_report.py` | The supervised cleanup records and their bounded `group_teardown` outcomes          |
+| `_signal_reporting.py`          | The signal-target wrapper and its refusal report                                    |
 
 Cleanup outcomes are logged by `_supervised_cleanup_report.py`, which emits
 through the `cuprum._group_teardown` logger and delegates event publication to
@@ -3138,6 +3149,20 @@ supervised outcomes are `supervised_cleanup_incomplete`,
 the measured cleanup duration. `report_supervised_final` builds the outcome
 from the final record, and `_SupervisedProcess.attach_observation` supplies the
 execution the event correlates with.
+
+`_teardown_policy.py` owns the two ownership inputs a teardown reads: the
+per-spawn `_OwnershipFacts` record (whether the run owns its group and whether
+it is supervised) and `teardown_policy_for`, which derives a `_TeardownPolicy`
+from it. `_wait_for_exit_code` and `_stop_child` read that policy rather than
+re-deriving ownership from the `ProcessGroupPolicy` value, so a spawn path that
+recorded no ownership cannot silently acquire group teardown.
+
+`_line_callbacks.py` owns `_LineActivity`, the in-flight callback tracker the
+post-exit drain reads. A consumer task that is still pending cannot say whether
+a callback is running or a reader is waiting for end-of-file, so the drain asks
+this record instead: it reports whether line work is in flight and when the
+last callback finished, which is what the work and pipe windows are measured
+against.
 
 The routing that selects this supervisor lives in `_subprocess_spawn.py` and
 `_subprocess_spawn_config.py`; the deadline and abandonment routes reach it
@@ -10670,8 +10695,8 @@ startup left running — belongs in `_pipeline_spawn`, while terminating stages
 that are already running belongs in `_process_lifecycle` alongside
 `_shielded_cleanup`. Deciding *when* to signal — the two-phase grace and its
 escalation — is `_process_lifecycle`'s; deciding *what* the signal reaches
-(`signal_target_or_report`, which lives in `_group_teardown` and is called from
-`_process_signal`), and what a completed teardown waits for (`_settlement`,
+(`signal_target_or_report`, which lives in `_signal_reporting` and is called
+from `_process_signal`), and what a completed teardown waits for (`_settlement`,
 `_terminate_process_with_wait`, `_settle_after_escalation`), belongs in
 `_process_signal`.
 
