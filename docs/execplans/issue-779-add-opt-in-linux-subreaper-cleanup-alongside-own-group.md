@@ -700,6 +700,11 @@ differs; injected-double tests assert the double was actually called.
   test, so a change to those modules starts the advisory leg. Correct the
   developers' guide to distinguish the supervised reporter that emits the
   record from the `cuprum._group_teardown` logger name it uses.
+- 2026-12-13: Document the signal-reporting module boundary, the remaining
+  supervisor modules, `_OwnershipFacts`/`teardown_policy_for`, and
+  `_LineActivity` in the developers' guide. Add generated-sequence properties
+  for the unproven drain windows, the cleanup rounds, the record validators,
+  and the spawn-grace clamp.
 
 ## Outcomes & retrospective
 
@@ -792,6 +797,8 @@ the supervised cleanup outcomes publish through the `group_teardown` event and
 supervised records through the documented teardown logger and extends the macOS
 lifecycle manifest and its path filter to the split contract modules. The
 twenty-first round extends that filter to the supervisor production modules and
-corrects the developer guide's logger wording. A twenty-second assessment
-request is pending. Hosted CI, the original-issue assessment, the formal review
-loop, and the merge remain.
+corrects the developer guide's logger wording. The twenty-second round
+completes the developer documentation's module boundaries and adds generated
+properties for the drain transitions, cleanup rounds, validators, and grace
+clamp. A twenty-third assessment request is pending. Hosted CI, the
+original-issue assessment, the formal review loop, and the merge remain.
