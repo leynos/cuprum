@@ -152,16 +152,6 @@ def test_relocation_failure_releases_acquired_descriptors(
         sockets.extend((parent, child))
         return parent, child
 
-    monkeypatch.setattr("cuprum._supervisor_spawn.above_standard", above)
-    monkeypatch.setattr(
-        "cuprum._supervisor_spawn.os.memfd_create",
-        create_memfd,
-        raising=False,
-    )
-    monkeypatch.setattr(
-        "cuprum._supervisor_spawn.socket.socketpair",
-        record_socketpair,
-    )
     config = _SupervisedSpawnConfig(
         argv=("true",),
         stdin=None,
@@ -172,16 +162,40 @@ def test_relocation_failure_releases_acquired_descriptors(
         cwd=None,
         grace=0.1,
     )
-
-    with pytest.raises(OSError, match="too many open files"):
-        asyncio.run(_start_supervisor(config))
+    # Create the loop before recording socketpairs. asyncio's selector loop
+    # makes its own wake-up pair when the loop runs, and recording that pair
+    # first would let the assertion below pass on the loop's socket rather than
+    # the supervisor's control socket.
+    loop = asyncio.new_event_loop()
+    monkeypatch.setattr("cuprum._supervisor_spawn.above_standard", above)
+    monkeypatch.setattr(
+        "cuprum._supervisor_spawn.os.memfd_create",
+        create_memfd,
+        raising=False,
+    )
+    monkeypatch.setattr(
+        "cuprum._supervisor_spawn.socket.socketpair",
+        record_socketpair,
+    )
+    try:
+        with pytest.raises(OSError, match="too many open files"):
+            loop.run_until_complete(_start_supervisor(config))
+    finally:
+        loop.close()
 
     with pytest.raises(OSError, match="Bad file descriptor"):
         os.fstat(raw)
     with pytest.raises(OSError, match="Bad file descriptor"):
         os.fstat(calls[1])
-    assert sockets[0].fileno() == -1, (
+    assert len(sockets) >= 2, (
+        f"the supervisor must create a control pair; got {len(sockets)} sockets"
+    )
+    parent, child = sockets[0], sockets[1]
+    assert parent.fileno() == -1, (
         "the parent control socket must be closed on a failed startup"
+    )
+    assert child.fileno() == -1, (
+        "the child control socket must be closed or detached on a failed startup"
     )
 
 

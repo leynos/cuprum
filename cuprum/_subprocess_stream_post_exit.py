@@ -130,6 +130,11 @@ def _reported_timeout(execution: _SubprocessExecution) -> float:
     return _INCOMPLETE_WORK_SETTLE_S
 
 
+def _recorded_completion(tasks: _RunTaskOwnership) -> float | None:
+    """Return the writer's own completion reading, when it recorded one."""
+    return getattr(tasks.stdin_log, "completed_at", None)
+
+
 def _watch_writer_completion(
     tasks: _RunTaskOwnership,
     execution: _SubprocessExecution,
@@ -151,9 +156,23 @@ def _watch_writer_completion(
     )
 
     def record(task: asyncio.Future[typ.Any]) -> None:
-        """Record the writer's completion or cancellation."""
+        """Record the writer's completion, taken when the task settled.
+
+        The task's completion point is not the callback's run point: a done
+        callback is scheduled, not called at completion. The writer records
+        its own completion time when it finishes, so a writer that finished
+        inside the deadline is not judged late because the loop ran the
+        callback a moment afterwards. The callback only fills in the value
+        when the writer did not record one and wakes the idle waiters.
+        """
         completion.cancelled = task.cancelled()
-        completion.finished_at = clock()
+        # The writer records its own completion in the frame that finishes, so
+        # a writer that finished inside the deadline is not judged late by a
+        # callback the loop ran after it. The clock here is only the fallback
+        # for a writer that never reached its own timestamp, such as one
+        # cancelled before it started.
+        if completion.finished_at is None:
+            completion.finished_at = _recorded_completion(tasks) or clock()
         idle.set()
 
     writer.add_done_callback(record)

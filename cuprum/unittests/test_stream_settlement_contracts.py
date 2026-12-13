@@ -8,7 +8,6 @@ performs before reporting its timeout.
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import dataclasses as dc
 import types
 import typing as typ
@@ -30,10 +29,8 @@ from cuprum._subprocess_stream_post_exit import (
     _raise_if_io_finished_late,
     _WriterCompletion,
 )
-from cuprum._subprocess_stream_run import (
-    _settle_supervised_cleanup,
-)
 from cuprum._subprocess_timeout import _SubprocessTimeoutError
+from cuprum._supervisor_teardown import settle_supervised_cleanup
 from cuprum.unittests._stream_contract_support import (
     _active_activity,
     _DrainCase,
@@ -44,35 +41,55 @@ from cuprum.unittests._supervisor_review_support import (
 )
 
 
-def test_supervised_settlement_survives_cancellation() -> None:
+def test_supervised_settlement_survives_cancellation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """A cancellation waits for settlement instead of interrupting it."""
     started = asyncio.Event()
     release = asyncio.Event()
     completed: list[bool] = []
 
     class _Process:
-        """A process double whose settlement waits for the test."""
+        """A supervised wrapper double whose settlement waits for the test."""
 
-        async def settle_cleanup(self) -> None:
-            """Hold settlement until the test releases it."""
-            started.set()
+        cleanup_task = None
+        cleanup_allowance = 30.0
+        allowance_expired = False
+        cleanup_incomplete = False
+        observation = None
+
+        def hard_kill(self) -> None:
+            """Accept the last-resort kill, which this case never needs."""
+
+    async def settle_parked(_process: object) -> None:
+        """Park the settlement, absorbing the cancellation the shield holds."""
+        started.set()
+        try:
             await release.wait()
+        finally:
             completed.append(True)
 
     async def run_case() -> None:
         """Cancel the waiter while its settlement is in flight."""
         task = asyncio.create_task(
-            _settle_supervised_cleanup(
+            settle_supervised_cleanup(
                 typ.cast("asyncio.subprocess.Process", _Process())
             )
         )
         await started.wait()
         task.cancel()
         await asyncio.sleep(0)
+        assert not task.done(), (
+            "the shield must keep the settlement running after a cancellation"
+        )
         release.set()
-        with contextlib.suppress(asyncio.CancelledError):
+        with pytest.raises(asyncio.CancelledError):
             await task
 
+    monkeypatch.setattr(
+        "cuprum._supervisor_teardown.settle_cleanup",
+        settle_parked,
+    )
     asyncio.run(run_case())
 
     assert completed, "cancellation must not skip the settlement it interrupted"

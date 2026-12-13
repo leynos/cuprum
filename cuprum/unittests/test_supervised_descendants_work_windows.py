@@ -13,7 +13,7 @@ import signal
 import time
 import typing as typ
 
-import cuprum._subprocess_stream_deadline as stream_deadline
+import cuprum._subprocess_stream_wait as stream_wait
 from cuprum import (
     LineEvent,
     LineHook,
@@ -191,10 +191,12 @@ def test_a_callback_can_start_during_the_eof_window(
         kill_and_lose_final,
     )
     pipe_window_at: list[float] = []
+    # The round wait is where ``_drain_bound`` is called, so the recorder is
+    # installed on the module that reads it.
     monkeypatch.setattr(
-        stream_deadline,
+        stream_wait,
         "_drain_bound",
-        _record_pipe_window(stream_deadline._drain_bound, pipe_window_at),
+        _record_pipe_window(stream_wait._drain_bound, pipe_window_at),
     )
 
     async def on_line(event: LineEvent) -> None:

@@ -11,6 +11,11 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import signal
+import typing as typ
+
+if typ.TYPE_CHECKING:
+    from cuprum._pipeline_types import _StageObservation
 
 from cuprum._supervised_cleanup_report import (
     SupervisedCleanupReport,
@@ -24,10 +29,70 @@ from cuprum._supervisor_errors import (
 
 
 async def _settle_cleanup(process: asyncio.subprocess.Process) -> None:
-    """Await a supervised wrapper's cleanup settlement when it exposes one."""
-    settle = getattr(process, "settle_cleanup", None)
-    if callable(settle):
-        await settle()
+    """Await the supervised wrapper's cleanup settlement."""
+    await settle_cleanup(process)
+
+
+class _SupervisedView(typ.Protocol):
+    """The wrapper members this module's settlement reads and records."""
+
+    cleanup_task: asyncio.Task[None] | None
+    cleanup_allowance: float
+    allowance_expired: bool
+    cleanup_incomplete: bool
+    observation: _StageObservation | None
+
+    def hard_kill(self) -> None:
+        """Kill the supervisor as a last resort."""
+
+
+def _supervised(process: asyncio.subprocess.Process) -> _SupervisedView:
+    """Return the supervised wrapper hidden behind the process protocol."""
+    return typ.cast("_SupervisedView", process)
+
+
+async def settle_cleanup(process: asyncio.subprocess.Process) -> None:
+    """Await cleanup outside the run's deadline, bounded by its allowance.
+
+    Once the allowance has expired the supervisor was force-killed, so a later
+    settlement in the same run must not start a second allowance: repeating it
+    would spend roughly twice the documented overshoot. The wrapper keeps the
+    state this reads and the report it emits; the bound lives here with the
+    rest of the allowance policy.
+    """
+    supervised = _supervised(process)
+    task = getattr(supervised, "cleanup_task", None)
+    allowance = getattr(supervised, "cleanup_allowance", None)
+    if task is None or allowance is None:
+        return
+    if getattr(supervised, "allowance_expired", False):
+        return
+    try:
+        await asyncio.wait_for(asyncio.shield(task), allowance)
+    except TimeoutError:
+        # Settlement outlived its allowance, so whether the supervisor
+        # finished cannot be assumed. Mark it unproven before forcing it,
+        # because a guarded drain must bound a pipe a survivor may hold.
+        supervised.cleanup_incomplete = True
+        with contextlib.suppress(OSError):
+            process.send_signal(signal.SIGKILL)
+        try:
+            await asyncio.wait_for(asyncio.shield(task), _FORCED_EXIT_WAIT_S)
+        except TimeoutError:
+            supervised.hard_kill()
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(
+                    asyncio.shield(task),
+                    _FORCED_EXIT_WAIT_S,
+                )
+            supervised.allowance_expired = True
+            report_supervised_cleanup(
+                supervised.observation,
+                SupervisedCleanupReport.allowance_expired(
+                    process.pid,
+                    allowance_s=allowance,
+                ),
+            )
 
 
 async def terminate_supervised_process(
@@ -84,4 +149,22 @@ async def terminate_supervised_process(
     return True
 
 
-__all__ = ["terminate_supervised_process"]
+__all__ = [
+    "settle_cleanup",
+    "settle_supervised_cleanup",
+    "terminate_supervised_process",
+]
+
+
+async def settle_supervised_cleanup(
+    process: asyncio.subprocess.Process,
+) -> None:
+    """Await a supervised wrapper's cleanup, shielded from cancellation.
+
+    The import is deferred because the lifecycle module imports the signal
+    reporting that this package's group teardown exposes; a module-level import
+    would close that cycle at load time.
+    """
+    from cuprum._process_lifecycle import _shielded_cleanup
+
+    await _shielded_cleanup(settle_cleanup(process))

@@ -213,21 +213,29 @@ def _restore_signal_handlers(wake_fd: int) -> None:
 def _supervise(
     awaiting: _Awaiting,
     request: _SpawnRequest,
-    command: subprocess.Popen[bytes],
+    ledger: _Ledger,
 ) -> _Final:
     """Wait for the command, then clean up its subtree and report the result.
+
+    *ledger* is created once by :func:`main` and shared with its exception
+    handler, so a recovery after the command has been reaped can see that
+    reap rather than treating the command as still running.
 
     Returns
     -------
     _Final
         The record describing the command and the cleanup.
     """
-    ledger = _Ledger(command_pid=command.pid)
     received = _Received()
     _await_command(awaiting, ledger, received)
-    # Publish the command's own result before cleanup, so a cleanup grace
-    # cannot displace the command's exit from the run's deadline.
-    _send(awaiting.control, _exited_message(ledger))
+    if ledger.status is not None:
+        # Publish the command's own result before cleanup, so a cleanup grace
+        # cannot displace the command's exit from the run's deadline. A
+        # termination signal can end the wait before the command exits, and a
+        # null exit record would make the host reject the status the final
+        # record is about to carry; the final record resolves that wait
+        # instead.
+        _send(awaiting.control, _exited_message(ledger))
     poller = select.poll()
     poller.register(awaiting.control, select.POLLIN)
 
@@ -347,20 +355,23 @@ def main(argv: cabc.Sequence[str] | None = None) -> int:
     flags = {"terminate": False}
     wake_fd = _install_signal_handlers(flags)
     command: subprocess.Popen[bytes] | None = None
+    ledger: _Ledger | None = None
     try:
         try:
             command = _spawn_command(request)
         except OSError as error:
             _send(control, _failure("spawn", error))
             return 70
+        ledger = _Ledger(command_pid=command.pid)
         _send(control, {"type": "started", "pid": command.pid})
         _close_standard_streams(control.fileno())
-        final = _supervise(_Awaiting(control, wake_fd, flags), request, command)
+        final = _supervise(_Awaiting(control, wake_fd, flags), request, ledger)
     except BaseException as error:  # ruff: ignore[blind-except] - the host must receive a terminal record before this process exits
-        if command is not None:
+        if command is not None and ledger is not None:
             # A supervision failure must not leave a command that was already
-            # created running unsupervised.
-            ledger = _Ledger(command_pid=command.pid)
+            # created running unsupervised. The ledger is the one supervision
+            # used, so a command it already reaped is visible here and is
+            # neither signalled again nor assumed alive.
             with contextlib.suppress(Exception):
                 _cleanup(ledger, grace=request.grace, force=True)
             if ledger.status is None:

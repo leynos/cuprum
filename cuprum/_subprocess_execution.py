@@ -69,6 +69,7 @@ from cuprum._subprocess_timeout import (
 from cuprum._subprocess_wait import (
     _wait_for_exit_code_within_timeout as _wait_for_exit_code_within_timeout,
 )
+from cuprum._supervisor_teardown import settle_cleanup
 
 if typ.TYPE_CHECKING:
     import asyncio
@@ -120,9 +121,11 @@ async def _settle_run_watchdogs(
     settlement that stops and reaps a supervised command's descendants.
     """
     await _stop_idle_monitor(execution.idle)
-    settle_cleanup = getattr(process, "settle_cleanup", None)
-    if callable(settle_cleanup):
-        await settle_cleanup()
+    if getattr(process, "cleanup_task", None) is not None or hasattr(
+        process,
+        "cleanup_allowance",
+    ):
+        await settle_cleanup(process)
 
 
 async def _await_direct_completion(

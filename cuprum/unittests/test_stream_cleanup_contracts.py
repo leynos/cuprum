@@ -29,11 +29,13 @@ from cuprum._subprocess_stream_post_exit import (
 from cuprum._supervisor_process import (
     _SupervisedProcess,
 )
+from cuprum._supervisor_teardown import settle_cleanup
 from cuprum.unittests._stream_contract_support import (
     _empty_tasks,
 )
 from cuprum.unittests._supervisor_review_support import (
     _COMMAND_PID,
+    _HeldFinalReader,
     _IncompleteReader,
     _NoFinalReader,
     _posix_only,
@@ -47,20 +49,28 @@ def test_wait_for_exit_publishes_before_cleanup_settles(
 ) -> None:
     """The exit record settles the command before the final record arrives."""
     parent, _child = socket_pair
-    process = _SupervisedProcess(
-        typ.cast("asyncio.subprocess.Process", _SettledDelegate()),
-        parent,
-        typ.cast("_AsyncFrameReader", _SplitReader()),
-        _COMMAND_PID,
-    )
 
-    async def run_case() -> int:
-        """Wait for the exit, then for cleanup to settle."""
-        exit_code = await process.wait_for_exit()
-        await process.settle_cleanup()
-        return exit_code
+    async def run_case() -> tuple[int, _SupervisedProcess]:
+        """Hold the final record until the exit has been published."""
+        release = asyncio.Event()
+        process = _SupervisedProcess(
+            typ.cast("asyncio.subprocess.Process", _SettledDelegate()),
+            parent,
+            typ.cast("_AsyncFrameReader", _HeldFinalReader(release)),
+            _COMMAND_PID,
+        )
+        try:
+            exit_code = await process.wait_for_exit()
+            assert not process.cleanup_incomplete, (
+                "the exit must publish before the held final record settles"
+            )
+        finally:
+            release.set()
+        await settle_cleanup(process)
+        return exit_code, process
 
-    assert asyncio.run(run_case()) == 3, "the exit record must publish first"
+    exit_code, process = asyncio.run(run_case())
+    assert exit_code == 3, "the exit record must publish first"
     assert process.cleanup_incomplete, "cleanup diagnostics must follow the final"
     assert process.cleanup_escalated, "the final record's escalation must survive"
 
@@ -144,10 +154,10 @@ def test_an_allowance_expiry_marks_cleanup_unproven(
         """Settle a cleanup task that never ends, under a tiny allowance."""
         process._cleanup_task = asyncio.ensure_future(asyncio.sleep(3600))
         process._cleanup_allowance = 0.01
-        await process.settle_cleanup()
+        await settle_cleanup(process)
 
     monkeypatch.setattr(
-        "cuprum._supervisor_process._FORCED_EXIT_WAIT_S",
+        "cuprum._supervisor_teardown._FORCED_EXIT_WAIT_S",
         0.01,
     )
     asyncio.run(run_case())

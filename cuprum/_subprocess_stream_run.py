@@ -4,9 +4,7 @@ Split from ``cuprum._subprocess_execution`` so the orchestration module stays
 about spawning and result assembly, and split *from* the direct run at
 ``cuprum._subprocess_direct_run`` because the two owe different debts. This
 module's post-exit phase is a boundary: one deadline over three awaits that all
-share an aftermath. The direct run has no such boundary — one await, then a
-cleanup — and the shape of the code is what tells a reader which of the two they
-are looking at.
+share an aftermath; the direct run has one await, then a cleanup.
 
 The streamed run's post-exit phase has a shape that is not obvious from the
 code, and it is load-bearing:
@@ -62,8 +60,8 @@ from cuprum._subprocess_startup_abandon import (
     _abandon_started_process,
     _releasing_output_transports,
 )
+from cuprum._subprocess_stdin_hold import _hold_stdin_writer
 from cuprum._subprocess_stream_deadline import (
-    _await_consumers_bounded,
     _CollectionContext,
     _CollectionExpiredError,
     _CollectionExpiry,
@@ -92,11 +90,13 @@ from cuprum._subprocess_stream_post_exit import (
 from cuprum._subprocess_stream_post_exit import (
     _settle_owned_group_before_draining as _settle_owned_group_before_draining,
 )
+from cuprum._subprocess_stream_wait import _await_consumers_bounded
 from cuprum._subprocess_wait import (
     _consumer_awaitable,
     _drain_context,
     _reconcile_run_tasks,
 )
+from cuprum._supervisor_teardown import settle_supervised_cleanup
 
 if typ.TYPE_CHECKING:
     from cuprum._capture_types import CaptureSink
@@ -184,21 +184,19 @@ def _raise_consumer_failure(failure: BaseException) -> typ.NoReturn:
     raise failure
 
 
-async def _settle_supervised_cleanup(
-    process: asyncio.subprocess.Process,
-) -> None:
-    """Await a supervised wrapper's cleanup, shielded from cancellation."""
-    settle = getattr(process, "settle_cleanup", None)
-    if callable(settle):
-        await _shielded_cleanup(settle())
-
-
 async def _await_stream_consumers(
     execution: _SubprocessExecution,
     tasks: _RunTaskOwnership,
     pid: int | None,
+    *,
+    unproven: bool = False,
 ) -> _DrainPair:
     """Stop the idle monitor, settle the writer, and gather the consumers.
+
+    An unproven supervised drain bounds the writer with its work window, so it
+    waits for the writer rather than applying the fixed settle that would
+    cancel a producer the window still has time for. Every other route keeps
+    the bounded settle.
 
     Returns
     -------
@@ -206,7 +204,10 @@ async def _await_stream_consumers(
         The decoded stdout and stderr drains.
     """
     await _stop_idle_monitor(execution.idle)
-    await _await_stdin_writer(tasks)
+    if unproven and execution.supervises_descendants:
+        await _hold_stdin_writer(tasks.stdin_task)
+    else:
+        await _await_stdin_writer(tasks)
     # A cancelled consumer or short-stopped drain is a failure even though
     # the task is settled; gather only once every consumer ended quietly.
     failure = await _await_consumer_outcomes(tasks.consumers)
@@ -244,10 +245,15 @@ async def _collect_stream_output(
     try:
         # Settlement and reconciliation share one cancellation-safe scope: a
         # cancellation during settlement must still reconcile every task.
-        await _settle_supervised_cleanup(process)
+        await settle_supervised_cleanup(process)
         stdout_drain, stderr_drain = await _await_consumers_bounded(
             ctx,
-            lambda: _await_stream_consumers(execution, tasks, pid),
+            lambda: _await_stream_consumers(
+                execution,
+                tasks,
+                pid,
+                unproven=getattr(process, "cleanup_incomplete", False),
+            ),
             writer,
             unproven=getattr(process, "cleanup_incomplete", False),
         )

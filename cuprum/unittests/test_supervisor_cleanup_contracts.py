@@ -153,6 +153,7 @@ def test_a_missing_status_ends_the_teardown_without_success() -> None:
 
     async def run_case() -> bool:
         """Run the teardown against a missing-status process."""
+        typ.cast("typ.Any", process).cleanup_task = process.settled_task()
         return await terminate_supervised_process(
             typ.cast("asyncio.subprocess.Process", process),
             0.0,
