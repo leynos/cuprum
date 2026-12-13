@@ -499,8 +499,12 @@ Three more facts are worth knowing before relying on a callback:
   [When a line callback fails](#when-a-line-callback-fails).
 - **A very long line arrives in pieces.** A line with no terminator is
   delivered in fragments of at most `max_line_chars` characters (64 Ki by
-  default), so a child cannot grow the parent's memory with one endless line.
-  See [Lines that never end](#lines-that-never-end).
+  default), so no single callback argument grows without limit. See
+  [Lines that never end](#lines-that-never-end). The bound covers what a
+  callback receives, not what the run keeps: with capture on, the whole output
+  is still held in the parent's memory. To limit that, turn capture off or
+  choose a [bounded](#bounded-capture) or [file-backed](#file-backed-capture)
+  policy.
 - **A pipeline observes its outward-facing streams.** `on_line` on a pipeline
   run sees final-stage stdout and every stage's stderr; interior stdout feeds
   the next stage instead.
@@ -2290,6 +2294,8 @@ with scoped(ScopeConfig(allowlist=frozenset({python}))):
             command.launch_detached_sync()
         except ValueError as error:
             assert "POSIX process groups" in str(error)
+        else:
+            raise AssertionError("a detached launch must be refused without POSIX")
     else:
         receipt = command.launch_detached_sync()
         assert receipt.program == python

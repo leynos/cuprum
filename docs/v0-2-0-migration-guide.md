@@ -33,22 +33,28 @@ Then start from the release the application uses today:
   then continue with the beta2 section.
 - **0.2.0-beta2:** read [Upgrading from 0.2.0-beta2](#upgrading-from-020-beta2).
 
-| Change                                                                                            | Affects code that…                                                                                                  |
-| ------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| [`run(capture=, echo=)` moved to `RunOutputOptions`](#capture-and-echo-moved-to-runoutputoptions) | passes `capture=` or `echo=` to `run()` or `run_sync()`                                                             |
-| [Captured single-command streams are non-optional](#captured-single-command-results)              | coalesces result streams with `or ""` or checks the exact type                                                      |
-| [Scopes take a `ScopeConfig`](#scopes-take-a-scopeconfig)                                         | passes retired keywords such as `allowlist=` or `before_hooks=` to `scoped()`, or calls `CuprumContext.narrow(...)` |
-| [Disjoint nested scopes deny](#disjoint-nested-scopes-now-deny-everything)                        | nests scopes whose allowlists share no program                                                                      |
-| [Scope managers derive policy on entry](#scope-managers-derive-policy-on-entry)                   | constructs a manager before entering under a restriction                                                            |
-| [Execution options are not child flags](#execution-options-are-no-longer-child-flags)             | passes `cwd=`, `env=`, `timeout=`, and similar to a builder                                                         |
-| [Builder arguments are typed](#builder-arguments-are-a-typed-contract)                            | passes `bytes`, lists, or other objects to a builder                                                                |
-| [`sh.make` uses the scoped catalogue](#shmake-resolves-the-scoped-catalogue)                      | calls `sh.make()` inside `scoped(catalogue=...)`                                                                    |
-| [Construct `ExecutionContext` by keyword](#construct-executioncontext-by-keyword)                 | passes four or more positional arguments to `ExecutionContext`                                                      |
-| [New execution event phases](#observe-hooks-see-new-event-phases)                                 | has an observe hook that rejects unknown `ExecEvent.phase` values                                                   |
-| [Metrics move to the settled event](#metrics-count-failures-from-the-settled-event)               | builds dashboards on `cuprum_failures_total` or durations                                                           |
-| [`ExecHook` moved](#import-exechook-from-cuprum)                                                  | imports `ExecHook` from `cuprum.context`                                                                            |
-| [Echo is bounded and fails soft](#echo-is-bounded-and-no-longer-fails-on-encoding)                | echoes very long lines, or relied on `UnicodeEncodeError`                                                           |
-| [Smaller changes](#smaller-changes)                                                               | uses `visible_settings()`, `IOOptions`, or internal module paths                                                    |
+Both checklists class each row by obligation. _Required if called_ means that
+code matching the row must be edited, because it now fails or does the wrong
+thing. _Review if enabled_ means that such code still runs but may behave
+differently, so check it against the linked section. Nothing in either table is
+optional; the opt-in features are listed separately.
+
+| Obligation         | Change                                                                                            | Affects code that…                                                                                                  |
+| ------------------ | ------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| Required if called | [`run(capture=, echo=)` moved to `RunOutputOptions`](#capture-and-echo-moved-to-runoutputoptions) | passes `capture=` or `echo=` to `run()` or `run_sync()`                                                             |
+| Required if called | [Scopes take a `ScopeConfig`](#scopes-take-a-scopeconfig)                                         | passes retired keywords such as `allowlist=` or `before_hooks=` to `scoped()`, or calls `CuprumContext.narrow(...)` |
+| Required if called | [Execution options are not child flags](#execution-options-are-no-longer-child-flags)             | passes `cwd=`, `env=`, `timeout=`, and similar to a builder                                                         |
+| Required if called | [Builder arguments are typed](#builder-arguments-are-a-typed-contract)                            | passes `bytes`, lists, or other objects to a builder                                                                |
+| Required if called | [Construct `ExecutionContext` by keyword](#construct-executioncontext-by-keyword)                 | passes four or more positional arguments to `ExecutionContext`                                                      |
+| Required if called | [`ExecHook` moved](#import-exechook-from-cuprum)                                                  | imports `ExecHook` from `cuprum.context`                                                                            |
+| Review if enabled  | [Captured single-command streams are non-optional](#captured-single-command-results)              | coalesces result streams with `or ""` or checks the exact type                                                      |
+| Review if enabled  | [Disjoint nested scopes deny](#disjoint-nested-scopes-now-deny-everything)                        | nests scopes whose allowlists share no program                                                                      |
+| Review if enabled  | [Scope managers derive policy on entry](#scope-managers-derive-policy-on-entry)                   | constructs a manager before entering under a restriction                                                            |
+| Review if enabled  | [`sh.make` uses the scoped catalogue](#shmake-resolves-the-scoped-catalogue)                      | calls `sh.make()` inside `scoped(catalogue=...)`                                                                    |
+| Review if enabled  | [New execution event phases](#observe-hooks-see-new-event-phases)                                 | has an observe hook that rejects unknown `ExecEvent.phase` values                                                   |
+| Review if enabled  | [Metrics move to the settled event](#metrics-count-failures-from-the-settled-event)               | builds dashboards on `cuprum_failures_total` or durations                                                           |
+| Review if enabled  | [Echo is bounded and fails soft](#echo-is-bounded-and-no-longer-fails-on-encoding)                | echoes very long lines, or relied on `UnicodeEncodeError`                                                           |
+| Review if enabled  | [Smaller changes](#smaller-changes)                                                               | uses `visible_settings()`, `IOOptions`, or internal module paths                                                    |
 
 _Table 1: Upgrade checklist for applications using Cuprum 0.1._
 
@@ -93,25 +99,25 @@ behaviours that beta2 shipped, as well as adding features. Work through Table 2
 first. As in Table 1, each row names a change and the code it affects, and a
 row that does not match the application can be skipped.
 
-| Change                                                                                                          | Affects code that…                                                                                                |
-| --------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| [Captured results are `CapturedResult`](#captured-single-command-results)                                       | coalesces result streams with `or ""`, checks a result's exact type, or compares results for equality             |
-| [Scope managers derive policy on entry](#scope-managers-derive-policy-on-entry)                                 | constructs a `scoped()` manager before entering it under a restriction                                            |
-| [Configured timeouts include post-exit work](#configured-timeouts-include-post-exit-work)                       | relied on a `lines()` or pipeline `timeout=` bounding only the wait for the children to exit                      |
-| [A failing line callback ends the run](#a-failing-or-cancelled-line-callback-ends-the-run)                      | passes an `on_line` callback that can raise, or runs under `errors="strict"`                                      |
-| [Long lines arrive as fragments](#line-level-output-observation)                                                | assumes one line event per line for lines longer than 64 Ki characters                                            |
-| [A prepared line stream is authorized when pulled](#a-prepared-line-stream-is-authorized-when-it-is-pulled)     | builds a `lines()` stream in one scope and iterates it in another                                                 |
-| [Awaitable observe hooks are bounded](#awaitable-observe-hooks-are-bounded)                                     | registers an observe hook that returns an awaitable                                                               |
-| [`rsync_sync()` takes local operands only](#rsync_sync-takes-local-operands-only)                               | passes a remote `host:path` or `rsync://` operand to `rsync_sync()`                                               |
-| [Builders separate operands from options](#builders-separate-operands-from-options)                             | passes a tracked path to `git_checkout()`, or an operand starting with `-` to `tar_create()` or `rsync_sync()`    |
-| [An early-closing pipeline stage releases its producer](#an-early-closing-pipeline-stage-releases-its-producer) | runs a pipeline whose later stage exits before an earlier one stops writing                                       |
-| [Group titles no longer include arguments](#github-actions-group-titles-no-longer-include-arguments)            | reads or matches the titles of GitHub Actions log groups                                                          |
-| [`lines()` output is framed on GitHub Actions](#lines-output-is-framed-on-github-actions)                       | passes `group=True`, `annotate_failure=True`, or a sink to `lines()`                                              |
-| [Overlapping grouped sessions share one lease](#overlapping-grouped-actions-sessions-share-one-lease)           | runs grouped commands concurrently on GitHub Actions                                                              |
-| [Teardown-error metrics gain an `operation` label](#startup-reclaim-diagnostics)                                | builds dashboards or alerts on `cuprum_teardown_errors_total`, or expected a child to survive a failed start hook |
-| [New pump hand-off outcomes](#pump-hand-off-hold-events-and-settlement-outcomes)                                | matches exhaustively on `PumpPhase` or `RustPumpHandoffOutcome`                                                   |
-| [Consume validates the buffer first](#consume-now-validates-the-buffer-before-the-reader)                       | calls `rust_consume_stream` and branches on which argument was rejected                                           |
-| [The native extension needs Rust 1.88](#building-the-native-extension-requires-rust-188)                        | builds the optional Rust extension from source                                                                    |
+| Obligation         | Change                                                                                                          | Affects code that…                                                                                                |
+| ------------------ | --------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| Required if called | [`rsync_sync()` takes local operands only](#rsync_sync-takes-local-operands-only)                               | passes a remote `host:path` or `rsync://` operand to `rsync_sync()`                                               |
+| Required if called | [The native extension needs Rust 1.88](#building-the-native-extension-requires-rust-188)                        | builds the optional Rust extension from source                                                                    |
+| Review if enabled  | [Captured results are `CapturedResult`](#captured-single-command-results)                                       | coalesces result streams with `or ""`, checks a result's exact type, or compares results for equality             |
+| Review if enabled  | [Scope managers derive policy on entry](#scope-managers-derive-policy-on-entry)                                 | constructs a `scoped()` manager before entering it under a restriction                                            |
+| Review if enabled  | [Configured timeouts include post-exit work](#configured-timeouts-include-post-exit-work)                       | relied on a `lines()` or pipeline `timeout=` bounding only the wait for the children to exit                      |
+| Review if enabled  | [A failing line callback ends the run](#a-failing-or-cancelled-line-callback-ends-the-run)                      | passes an `on_line` callback that can raise, or runs under `errors="strict"`                                      |
+| Review if enabled  | [Long lines arrive as fragments](#line-level-output-observation)                                                | assumes one line event per line for lines longer than 64 Ki characters                                            |
+| Review if enabled  | [A prepared line stream is authorized when pulled](#a-prepared-line-stream-is-authorized-when-it-is-pulled)     | builds a `lines()` stream in one scope and iterates it in another                                                 |
+| Review if enabled  | [Awaitable observe hooks are bounded](#awaitable-observe-hooks-are-bounded)                                     | registers an observe hook that returns an awaitable                                                               |
+| Review if enabled  | [Builders separate operands from options](#builders-separate-operands-from-options)                             | passes a tracked path to `git_checkout()`, or an operand starting with `-` to `tar_create()` or `rsync_sync()`    |
+| Review if enabled  | [An early-closing pipeline stage releases its producer](#an-early-closing-pipeline-stage-releases-its-producer) | runs a pipeline whose later stage exits before an earlier one stops writing                                       |
+| Review if enabled  | [Group titles no longer include arguments](#github-actions-group-titles-no-longer-include-arguments)            | reads or matches the titles of GitHub Actions log groups                                                          |
+| Review if enabled  | [`lines()` output is framed on GitHub Actions](#lines-output-is-framed-on-github-actions)                       | passes `group=True`, `annotate_failure=True`, or a sink to `lines()`                                              |
+| Review if enabled  | [Overlapping grouped sessions share one lease](#overlapping-grouped-actions-sessions-share-one-lease)           | runs grouped commands concurrently on GitHub Actions                                                              |
+| Review if enabled  | [Teardown-error metrics gain an `operation` label](#startup-reclaim-diagnostics)                                | builds dashboards or alerts on `cuprum_teardown_errors_total`, or expected a child to survive a failed start hook |
+| Review if enabled  | [New pump hand-off outcomes](#pump-hand-off-hold-events-and-settlement-outcomes)                                | matches exhaustively on `PumpPhase` or `RustPumpHandoffOutcome`                                                   |
+| Review if enabled  | [Consume validates the buffer first](#consume-now-validates-the-buffer-before-the-reader)                       | calls `rust_consume_stream` and branches on which argument was rejected                                           |
 
 _Table 2: Upgrade checklist for applications using 0.2.0-beta2._
 
