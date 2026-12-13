@@ -1,0 +1,217 @@
+"""Generated work/EOF transition properties for the post-exit drain.
+
+The drain state machine has two windows and re-evaluates them after every
+wait, so its correctness depends on orderings an example table cannot cover.
+These properties generate sequences of work start, work settle, clock advance,
+and writer-completion events and assert the invariants the state machine
+promises:
+
+- a settled drain's bound never exceeds the cleanup window;
+- ``settled_since`` is reset only when work becomes active again;
+- ``_CollectionExpiredError`` is raised only after the applicable window has
+  elapsed; and
+- ``preserve`` is set only for settled work.
+
+Strategies: the steps are drawn from a four-way choice with clock advances in
+``[0, 6]`` seconds. The default Hypothesis example budget is used.
+"""
+
+from __future__ import annotations
+
+import dataclasses as dc
+import types
+import typing as typ
+
+import pytest
+from hypothesis import given
+from hypothesis import strategies as st
+
+from cuprum._subprocess_stream_deadline import (
+    _CollectionExpiredError,
+    _continue_after_wait,
+    _drain_bound,
+    _DrainState,
+)
+from cuprum._subprocess_stream_post_exit import (
+    _INCOMPLETE_CLEANUP_DRAIN_S,
+    _INCOMPLETE_WORK_SETTLE_S,
+    _WriterCompletion,
+)
+from cuprum.unittests._stream_contract_support import _empty_tasks
+
+if typ.TYPE_CHECKING:
+    from cuprum._subprocess_execution import _SubprocessExecution
+
+
+@dc.dataclass(slots=True)
+class _Activity:
+    """The line-activity record the drain reads."""
+
+    in_flight: int = 0
+    last_completed: float | None = None
+
+
+@dc.dataclass(slots=True)
+class _Clock:
+    """A monotonic substitute advanced only by the generated steps."""
+
+    now: float = 0.0
+
+    def __call__(self) -> float:
+        """Return the current reading."""
+        return self.now
+
+
+def _execution(clock: _Clock, activity: _Activity) -> _SubprocessExecution:
+    """Return the execution bundle the drain reads."""
+    return typ.cast(
+        "_SubprocessExecution",
+        types.SimpleNamespace(
+            timeout=None,
+            started_at=0.0,
+            on_line=object(),
+            line_activity=activity,
+            observation=types.SimpleNamespace(monotonic_clock=clock),
+        ),
+    )
+
+
+_DELTAS = st.floats(
+    min_value=0.0,
+    max_value=6.0,
+    allow_nan=False,
+    allow_infinity=False,
+)
+_STEPS = st.lists(
+    st.tuples(st.sampled_from(("begin", "end", "advance", "writer")), _DELTAS),
+    max_size=25,
+)
+
+
+def _apply_step(case: _Case, step: str, delta: float) -> None:
+    """Apply one generated work, clock, or writer event."""
+    match step:
+        case "begin":
+            case.activity.in_flight = 1
+        case "end":
+            case.activity.in_flight = 0
+            case.activity.last_completed = case.clock.now
+        case "advance":
+            case.clock.now += delta
+        case _:
+            case.writer.finished_at = case.clock.now
+
+
+def _assert_bound(
+    case: _Case,
+    *,
+    was_settled: bool,
+    bound: float | None,
+    preserve: bool,
+) -> None:
+    """Assert the bound and classification one generated state selects."""
+    if case.activity.in_flight:
+        assert case.state.settled_since is None, (
+            "active work must clear the settlement sample"
+        )
+        assert preserve is False, "active work must not preserve the result"
+        return
+    assert preserve is True, "settled work must preserve the result"
+    if not was_settled:
+        assert case.state.settled_since == pytest.approx(case.clock.now), (
+            "the first settlement must sample the current clock"
+        )
+    assert bound is not None, "a settled drain must report a finite bound"
+    assert bound <= _INCOMPLETE_CLEANUP_DRAIN_S + 1e-9, (
+        f"a settled drain's bound must fit its window; got {bound!r}"
+    )
+
+
+def _assert_expiry(
+    *,
+    raised: _CollectionExpiredError | None,
+    activity: _Activity,
+    expired: bool,
+    work_expired: bool,
+) -> None:
+    """Assert the drain expires exactly when its applicable window elapsed."""
+    window_elapsed = expired or work_expired
+    if window_elapsed:
+        assert raised is not None, (
+            "the drain must expire once its applicable window elapsed"
+        )
+        expected_preserve = not activity.in_flight
+        assert raised.preserve is expected_preserve, (
+            "only a settled drain preserves the command's result"
+        )
+        return
+    assert raised is None, "the drain expired before its window elapsed"
+
+
+@dc.dataclass(slots=True)
+class _Case:
+    """The mutable drain state one generated sequence runs against."""
+
+    clock: _Clock
+    activity: _Activity
+    writer: _WriterCompletion
+    state: _DrainState
+    execution: _SubprocessExecution
+    tasks: typ.Any
+
+
+def _run_step(case: _Case, step: str, delta: float) -> None:
+    """Apply one step and assert the drain's invariants for the new state."""
+    _apply_step(case, step, delta)
+    was_settled = case.state.settled_since is not None
+    bound, preserve = _drain_bound(case.execution, case.tasks, case.state)
+    _assert_bound(
+        case,
+        was_settled=was_settled,
+        bound=bound,
+        preserve=preserve,
+    )
+
+    expired = case.state.settled_since is not None and case.clock.now >= (
+        case.state.settled_since + _INCOMPLETE_CLEANUP_DRAIN_S
+    )
+    work_expired = case.activity.in_flight > 0 and (
+        case.clock.now >= case.state.work_started + _INCOMPLETE_WORK_SETTLE_S
+    )
+    raised: _CollectionExpiredError | None = None
+    try:
+        _continue_after_wait(case.execution, case.tasks, case.state, case.clock.now)
+    except _CollectionExpiredError as error:
+        raised = error
+    _assert_expiry(
+        raised=raised,
+        activity=case.activity,
+        expired=expired,
+        work_expired=work_expired,
+    )
+
+
+@given(steps=_STEPS)
+def test_the_unproven_drain_bound_obeys_its_windows(
+    steps: list[tuple[str, float]],
+) -> None:
+    """Every generated work/EOF sequence keeps the drain's invariants."""
+    clock = _Clock()
+    activity = _Activity()
+    writer = _WriterCompletion(finished_at=None)
+    case = _Case(
+        clock=clock,
+        activity=activity,
+        writer=writer,
+        state=_DrainState(
+            unproven=True,
+            work_started=0.0,
+            clock=clock,
+            writer=writer,
+        ),
+        execution=_execution(clock, activity),
+        tasks=_empty_tasks(),
+    )
+
+    for step, delta in steps:
+        _run_step(case, step, delta)
