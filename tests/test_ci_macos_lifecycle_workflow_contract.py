@@ -55,9 +55,15 @@ SUPPORT_PATHS = frozenset({
     "cuprum/unittests/_start_ownership_support.py",
     "cuprum/unittests/_startup_abandon_support.py",
     "cuprum/unittests/_wait4_process_support.py",
+    "cuprum/unittests/_supervisor_review_support.py",
+    "cuprum/unittests/_stream_contract_support.py",
+    "cuprum/unittests/_supervisor_cleanup_support.py",
 })
 PRODUCTION_PATHS = frozenset({
     "cuprum/_process*.py",
+    "cuprum/_supervise*.py",
+    "cuprum/_supervisor*.py",
+    "cuprum/_signal_reporting.py",
     "cuprum/_group_teardown.py",
     "cuprum/_detached*.py",
     "cuprum/_subprocess*.py",
