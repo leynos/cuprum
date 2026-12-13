@@ -2,16 +2,18 @@
 
 The cleanup loop rescans after every round, shares one graceful window, and
 escalates compelled children after it. These properties generate process trees
-whose members independently honour or ignore ``SIGTERM`` and assert the
-invariants a round loop must keep:
+whose members independently honour or ignore ``SIGTERM``, including a child
+adopted only after its parent is stopped, and assert the invariants a round
+loop must keep:
 
-- every signalled identifier came from the scanned child set;
+- every signalled identifier was in the scan that preceded the signal;
 - no child receives ``SIGKILL`` without an earlier ``SIGTERM``; and
-- the loop settles every child the fake table can end.
+- the loop settles every child the fake table can end, adopted children
+  included.
 
-Strategies: up to six child identifiers, one graceful flag per child, a grace
-in ``[0, 2]`` seconds, and a forced-request flag. The default Hypothesis
-example budget is used.
+Strategies: up to three parent identifiers, one adopted child per parent, a
+graceful flag per process, a grace in ``[0, 2]`` seconds, and a forced-request
+flag. The default Hypothesis example budget is used.
 """
 
 from __future__ import annotations
@@ -30,24 +32,61 @@ from cuprum.unittests._supervisor_cleanup_support import (
 )
 
 
+class _CheckedTree(_FakeTree):
+    """A fake tree that checks each signal against its current scan.
+
+    ``_FakeTree`` records the live set the loop scans. A signal for a child
+    that is not in that set is recorded in ``outside``; a checked tree also
+    adopts a configured child when its parent leaves the table, which exercises
+    the loop's rescan.
+    """
+
+    def __init__(
+        self,
+        *,
+        live: set[int],
+        statuses: dict[int, int],
+        graceful: dict[int, bool],
+        adoptions: dict[int, int],
+    ) -> None:
+        """Build the tree and remember the adoptions it performs."""
+        super().__init__(live=live, statuses=statuses, graceful=graceful)
+        self.adoptions = adoptions
+        self.outside: list[int] = []
+
+    def kill(self, pid: int, number: int) -> None:
+        """Check the target against the scan, then apply the signal."""
+        if pid not in self.live:
+            self.outside.append(pid)
+        super().kill(pid, number)
+        child = self.adoptions.get(pid)
+        if child is not None and pid not in self.live:
+            self.live.add(child)
+
+
 @st.composite
 def _trees(
     draw: st.DrawFn,
-) -> tuple[frozenset[int], dict[int, bool]]:
-    """Draw a child set and one graceful flag per child."""
-    pids = draw(st.sets(st.integers(min_value=1, max_value=32), max_size=6))
+) -> tuple[frozenset[int], dict[int, bool], dict[int, int]]:
+    """Draw a child table with one adopted child per parent."""
+    parents = draw(st.sets(st.integers(min_value=1, max_value=16), max_size=3))
+    adoptions = {parent: parent + 1_000 for parent in parents}
+    pids = sorted(set(parents) | set(adoptions.values()))
     flags = draw(st.lists(st.booleans(), min_size=len(pids), max_size=len(pids)))
-    return frozenset(pids), dict(zip(sorted(pids), flags, strict=True))
+    return frozenset(pids), dict(zip(pids, flags, strict=True)), adoptions
 
 
-def _assert_signals(name_only: _FakeTree, pids: frozenset[int]) -> None:
-    """Assert every signal names a generated child and escalates in order."""
-    signalled = {pid for pid, _ in name_only.kills}
+def _assert_signals(tree: _CheckedTree, pids: frozenset[int]) -> None:
+    """Assert signals name scanned children and escalate in order."""
+    assert tree.outside == [], (
+        f"cleanup signalled a process outside its current scan; got {tree.outside!r}"
+    )
+    signalled = {pid for pid, _ in tree.kills}
     assert signalled <= pids, (
-        f"cleanup signalled a process outside the scan; got {signalled - pids!r}"
+        f"cleanup signalled a process outside the tree; got {signalled - pids!r}"
     )
     for pid in pids:
-        signals = [number for target, number in name_only.kills if target == pid]
+        signals = [number for target, number in tree.kills if target == pid]
         if signal.SIGKILL not in signals:
             continue
         first_kill = signals.index(signal.SIGKILL)
@@ -67,13 +106,18 @@ def _assert_signals(name_only: _FakeTree, pids: frozenset[int]) -> None:
     force=st.booleans(),
 )
 def test_each_generated_tree_is_signalled_and_settled(
-    tree: tuple[frozenset[int], dict[int, bool]],
+    tree: tuple[frozenset[int], dict[int, bool], dict[int, int]],
     grace: float,
     force: bool,
 ) -> None:
-    """Every generated tree is settled without signalling outside the scan."""
-    pids, graceful = tree
-    fake = _FakeTree(live=set(pids), statuses={}, graceful=graceful)
+    """Every generated tree, adoptions included, is settled within its scan."""
+    pids, graceful, adoptions = tree
+    fake = _CheckedTree(
+        live=set(pids),
+        statuses={},
+        graceful=graceful,
+        adoptions=adoptions,
+    )
     cleanup = _run_cleanup(
         _Ledger(command_pid=-1),
         grace=grace,
@@ -82,6 +126,11 @@ def test_each_generated_tree_is_signalled_and_settled(
     )
 
     _assert_signals(fake, pids)
+    adopted = frozenset(adoptions.values())
+    signalled = {pid for pid, _ in fake.kills}
+    assert adopted <= signalled, (
+        f"an adopted child was never signalled; got {adopted - signalled!r}"
+    )
     assert not fake.live, f"the fake table still holds children: {fake.live!r}"
     assert cleanup.survivors == (), (
         f"a removable tree must settle without survivors; got {cleanup.survivors!r}"

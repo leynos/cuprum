@@ -3115,10 +3115,12 @@ child exists. The accepted rationale, the rejected alternatives, and the
 residual limits are recorded in
 [ADR-034](adrs/adr-0034-opt-in-supervised-descendants.md).
 
-The supervised and group teardowns share `cuprum/_group_teardown.py`, which
-owns the unsettled-teardown reports and the `group_teardown` execution event,
-and `cuprum/_signal_reporting.py`, which owns the signal-target wrapper and its
-refusal report.
+The group teardown path uses `cuprum/_group_teardown.py`, which owns the
+unsettled-teardown reports and the `group_teardown` execution event, and
+`cuprum/_signal_reporting.py`, which owns the direct-child signal-target
+wrapper and its refusal report. The supervised path delegates to the
+supervisor's own cleanup loop; its outcomes reach the same event through
+`cuprum/_supervised_cleanup_report.py`.
 
 ### 8.1.6 Detached command launch
 

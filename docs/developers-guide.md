@@ -3159,10 +3159,11 @@ recorded no ownership cannot silently acquire group teardown.
 
 `_line_callbacks.py` owns `_LineActivity`, the in-flight callback tracker the
 post-exit drain reads. A consumer task that is still pending cannot say whether
-a callback is running or a reader is waiting for end-of-file, so the drain asks
-this record instead: it reports whether line work is in flight and when the
-last callback finished, which is what the work and pipe windows are measured
-against.
+a callback is running or a reader is waiting for end-of-file, so the record
+reports whether line work is in flight. The drain's work and pipe windows are
+measured from the work-start and settlement samples; when the run deadline has
+already expired, the record's last-completion time also classifies line work
+that finished late.
 
 The routing that selects this supervisor lives in `_subprocess_spawn.py` and
 `_subprocess_spawn_config.py`; the deadline and abandonment routes reach it
