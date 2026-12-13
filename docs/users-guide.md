@@ -2151,15 +2151,18 @@ Normal terminal states drain queued chunks before iteration stops. `FAILED`
 outranks pending chunks, so a protocol consumer sees the failure rather than a
 silently shortened stream.
 
-One platform limit applies to early closure. On Windows, asyncio's named-pipe
-transport did not report, in the probe, a pipe closed by a still-running child
-as `EOF`, so stdout reaches `EOF` when the last process holding the pipe exits;
-a descendant that retains it can delay that past the direct child's exit. The
-probe saw a live child close its own stdout without an `EOF`; it did not
-separately establish that no other handle to the pipe remained open, so the
-restriction describes the observed transport behaviour rather than a proved
-guarantee about half-closed pipes. The POSIX early-close scenario is skipped
-there; stderr's independence and every other reader guarantee are unchanged.
+A stream ends when every handle to its pipe is closed, not when the Python
+stream object is. `sys.stdout.close()` in a Python child leaves descriptor 1
+open on every platform, so the reader sees `EOF` only when that child exits; a
+child that wants to end stdout early must close the descriptor itself, with
+`os.close(1)` or by redirecting it with `os.dup2()`. A descendant that
+inherited the pipe keeps it open in the same way, and can delay `EOF` past the
+direct child's exit.
+
+Early closure works on Windows as it does on POSIX. A running child that closed
+descriptor 1 produced `EOF` at once there, about three seconds before it
+exited, on CPython 3.12, 3.13, and 3.14 on a Windows Server 2022 runner, and
+stderr stayed live throughout.
 
 While a reader is live, delivery is lossless: a consumer that stops reading
 applies backpressure to the child rather than losing a byte. This is the
@@ -2176,11 +2179,13 @@ and counted, and a blocked producer is woken. `terminate()`, `kill()`, and the
 `async with` teardown release both queues before the child is stopped, so a
 child that writes a shutdown trailer from its signal handler is not blocked
 behind a full queue; the trailer reaches the capture, when that stream is
-captured, and the live reader may report truncation. The reader reports `EOF`
-only when the drain observed the stream's end, finalized its capture
-successfully, and discarded no byte. A reader that never reaches an end before
-reconciliation finishes, one whose drain fails finalization, or one whose
-discarded remainder was non-empty, reports `FAILED` or
+captured, and the live reader may report truncation. That trailer is a POSIX
+behaviour: on Windows `terminate()` ends the process outright, so no handler
+runs, no trailer is written, and the child's exit code is `1`. The reader
+reports `EOF` only when the drain observed the stream's end, finalized its
+capture successfully, and discarded no byte. A reader that never reaches an end
+before reconciliation finishes, one whose drain fails finalization, or one
+whose discarded remainder was non-empty, reports `FAILED` or
 `TRUNCATED_BY_SETTLEMENT` as appropriate. Queue release does not change
 capture, so the settled `BytesCommandResult` reports whatever the active
 capture policy retained: `FullCapture` keeps every byte, while a bounded or
@@ -2663,12 +2668,14 @@ current `sys.stdout` and `sys.stderr`. It observes CPython's finalization
 order, and `os._exit` skips finalization, so neither a different interpreter
 nor an immediate exit is protected.
 
-The guard's closed-pipe behaviour has been verified on POSIX only. The
-behavioural scenarios depend on a write to a closed pipe raising
-`BrokenPipeError`, and that has not been observed on Windows. The guard itself
-uses only `os.open`, `os.dup2`, and `os.close`, which are documented on Windows
-as well, so it is not restricted to POSIX; the Windows outcome is unverified
-rather than refused, and the scenarios are skipped there until it is observed.
+The guard preserves the exit status on POSIX only. On Windows it installs
+without error but has no effect on the outcome: a write to a pipe whose reader
+has gone fails there with `OSError: [Errno 22] Invalid argument` rather than
+`BrokenPipeError`, so the guard does not recognize the closed pipe. It reports
+`cuprum exit-status guard: could not inspect stdout` on stderr, and the
+interpreter still exits with status `120`. This was observed on CPython 3.12,
+3.13, and 3.14 on a Windows Server 2022 runner, with the same tool as the
+example above; the behavioural scenarios are skipped on Windows for that reason.
 
 ### Restrict a block of code to specific programs
 

@@ -1,6 +1,6 @@
 # Changelog
 
-## [0.2.0-beta3] - 2026-12-12
+## [0.2.0-beta3] - 2026-12-13
 
 _Applications upgrading from 0.2.0-beta2 should follow
 [Upgrading from 0.2.0-beta2](docs/v0-2-0-migration-guide.md#upgrading-from-020-beta2)._
