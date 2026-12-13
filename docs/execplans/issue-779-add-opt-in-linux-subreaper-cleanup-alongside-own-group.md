@@ -710,6 +710,11 @@ differs; injected-double tests assert the double was actually called.
   signal against the live scan at the moment of delivery and generate a child
   adopted after its parent leaves the table. Correct the design module boundary
   and the `_LineActivity` role in the developers' guide.
+- 2026-12-13: Record every scan in the cleanup property, start with only the
+  parents live, and assert each signal's target was in the preceding scan and
+  that an adopted child appears only after its parent stops. A probe shows 82
+  of 100 generated cases exercise adoption, and removing the adoption makes the
+  property fail.
 
 ## Outcomes & retrospective
 
@@ -807,5 +812,7 @@ completes the developer documentation's module boundaries and adds generated
 properties for the drain transitions, cleanup rounds, validators, and grace
 clamp. The twenty-third round models the writer's transitions and the per-scan
 signal check with generated adoption, and corrects the module-boundary
-documentation. A twenty-fourth assessment request is pending. Hosted CI, the
-original-issue assessment, the formal review loop, and the merge remain.
+documentation. The twenty-fourth round records every cleanup scan and asserts
+each signal belongs to the scan that preceded it, with adoption verified for 82
+of 100 generated cases. A twenty-fifth assessment request is pending. Hosted
+CI, the original-issue assessment, the formal review loop, and the merge remain.
