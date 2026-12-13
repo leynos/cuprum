@@ -971,9 +971,10 @@ snapshot omission. The snapshot was fixed first, in `613fae5ba`. Of the three:
    rather than kept as evidence.
 
 The assessment's first finding — releasing on the initial-cancellation branch —
-was disputed at the time and is now **overturned**; see the round-36 correction
-below. The record is kept rather than rewritten, because the reasoning that
-made the wrong answer look sound is the useful part.
+was disputed at the time. That dispute was **wrong**: the finding stands, and
+the round-36 correction below explains why my rebuttal was unsound. The record
+is kept rather than rewritten, because the reasoning that made the wrong answer
+look convincing is the useful part.
 
 Round 36 produced one confirmed defect and one disproved premise.
 
@@ -1013,3 +1014,13 @@ already closing, so the writer's own close is not reported as a pipe error — a
 stays parked. The documented cleanup contract in the users' guide, which
 promises stdin is closed on every exit path, is what makes this a defect rather
 than a preference.
+
+Round 40 found the remaining stdin gap. Closing stdin on abandonment only
+covers a settlement that never finishes: when the consumers settle and the
+reconciliation completes, `_reconcile_bounded` returns without abandoning, and
+the writer — whose reclaim budget is shorter than the reconciliation window —
+is still parked. A surviving descendant then keeps the parent-side pipe open.
+`_release_parked_stdin` closes stdin on that success path for the supervised
+policy only, and `test_a_finished_reconcile_closes_a_parked_writers_stdin`
+drives it with a real pipe and a parked producer, failing when the release is
+removed.

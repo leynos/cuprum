@@ -384,3 +384,104 @@ def test_an_abandoned_run_closes_stdin(
     assert asyncio.run(run_case()), (
         "the abandonment must close the child's stdin transport"
     )
+
+
+def _parked_writer_case() -> tuple[asyncio.Task[None], asyncio.Event, asyncio.Event]:
+    """Return a writer parked inside its producer, plus its release and signal."""
+    handling = asyncio.Event()
+    release = asyncio.Event()
+
+    async def parked_writer() -> None:
+        """Park inside the producer, absorbing every cancellation."""
+        while not release.is_set():
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                handling.set()
+
+    return asyncio.ensure_future(parked_writer()), handling, release
+
+
+def _supervised_execution() -> _SubprocessExecution:
+    """Return a supervised bundle with no capture and no deadline.
+
+    Returns
+    -------
+    _SubprocessExecution
+        The bundle `_reconcile_bounded` reads for this case.
+    """
+    return typ.cast(
+        "_SubprocessExecution",
+        types.SimpleNamespace(
+            observation=None,
+            timeout=None,
+            supervises_descendants=True,
+            capture_stdout=None,
+            capture_stderr=None,
+            capture_bytes=False,
+        ),
+    )
+
+
+def test_a_finished_reconcile_closes_a_parked_writers_stdin() -> None:
+    """A writer parked past its reclaim budget cannot leave stdin open.
+
+    `_cancel_stdin_writer` returns when its budget expires even though the
+    writer is still inside the producer, so the writer's own close never runs.
+    The reconciliation then finishes on its consumers alone. This drives
+    `_reconcile_bounded` with settled consumers and a parked writer, and checks
+    the real pipe before the producer is released.
+    """
+    from cuprum._subprocess_stream_settlement import _reconcile_bounded
+
+    async def run_case() -> bool:
+        """Settle the consumers, park the writer, and read stdin.
+
+        Returns
+        -------
+        bool
+            Whether the child's stdin transport was released.
+        """
+        process = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-c",
+            "import time; time.sleep(30)",
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+        stdin = process.stdin
+        assert stdin is not None, "the case needs a real stdin pipe"
+        writer, _handling, release = _parked_writer_case()
+        tasks = _owned_tasks((None, None))
+        typ.cast("object", tasks).__dict__["stdin_task"] = writer
+        ctx = _CollectionContext(
+            process=process,
+            execution=_supervised_execution(),
+            tasks=tasks,
+            pid=None,
+        )
+
+        async def settled_reconcile(*_args: object) -> _DrainPair:
+            """Settle on the consumers alone, leaving the writer parked.
+
+            Returns
+            -------
+            _DrainPair
+                An empty pair, as a non-capturing drain would report.
+            """
+            await asyncio.sleep(0)
+            return typ.cast("_DrainPair", (None, None))
+
+        try:
+            await _reconcile_bounded(ctx, settled_reconcile)
+            return stdin.is_closing()
+        finally:
+            release.set()
+            await asyncio.wait({writer}, timeout=2.0)
+            process.kill()
+            await process.wait()
+
+    assert asyncio.run(run_case()), (
+        "a finished reconciliation must still close a parked writer's stdin"
+    )
