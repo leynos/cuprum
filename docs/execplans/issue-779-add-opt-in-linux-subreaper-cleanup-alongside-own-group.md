@@ -878,6 +878,21 @@ checks the real spill file and the real transports with the reader parked
 throughout. Neither half of the release is load-bearing on its own: removing
 either makes that case fail on its own assertion.
 
+The round-29 assessments named three further defects, all now settled:
+
+1. The initial-cancellation branch does not need a separate release: the
+   cancellation reaches the reconcile coroutine, whose shielded `finally`
+   closes the captures and transports before it settles. That is pinned by
+   `test_an_initial_cancellation_releases_through_the_teardown`, which drives
+   the cancellation branch with a real spill and real pipes. Only a settlement
+   abandoned while still *running* outlives its own teardown, and that is the
+   expiry branch's release.
+2. `_release_abandoned_run` no longer suppresses a caller cancellation: each
+   step is attempted, an ordinary failure is logged and deferred, and the first
+   cancellation is re-raised once both steps have run.
+   `test_a_cancellation_during_release_still_propagates` fails with
+   `DID NOT RAISE CancelledError` when the suppression returns.
+
 A nineteenth lesson: a regression that awaits a cancellation which may never
 arrive hangs the suite instead of failing it. The caller-cancellation and
 settlement regressions observe their task with `asyncio.wait` under a timeout,
