@@ -14,6 +14,7 @@ import asyncio
 import contextlib
 import typing as typ
 
+from cuprum._capture_cleanup import _finalize_capture_handles
 from cuprum._subprocess_deadline import _deadline_for_collection
 from cuprum._subprocess_stream_post_exit import (
     _INCOMPLETE_CLEANUP_DRAIN_S,
@@ -138,6 +139,25 @@ async def _reclaim_expired_settlement(
             # instead wait for the cancelled settlement to finish, which a
             # reader that ignores cancellation never does.
             _cancel_settlement(settle, ctx.tasks)
+            await _release_abandoned_run(ctx)
+
+
+async def _release_abandoned_run(ctx: _CollectionContext) -> None:
+    """Release an abandoned run's captures and parent-side output pipes.
+
+    A settlement abandoned at the cleanup window never reaches its own
+    teardown, which is where the spill files and output descriptors are
+    normally closed. Neither close depends on the readers, so both run here
+    rather than waiting for a reader that will not stop. Their failures are
+    suppressed: the caller is already owed the timeout this route reports, and
+    a cleanup failure must not replace it.
+    """
+    from cuprum._subprocess_startup_abandon import _release_output_transports
+
+    with contextlib.suppress(BaseException):
+        await _finalize_capture_handles((), ctx.tasks.captures)
+    with contextlib.suppress(BaseException):
+        await _release_output_transports(ctx.process, ctx.execution)
 
 
 async def _settle_within_window(

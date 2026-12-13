@@ -58,6 +58,7 @@ def _owned_tasks(
             idle=None,
             captures=captures,
             discard_on_cancel=None,
+            relay_diagnostics=(),
         ),
     )
 
