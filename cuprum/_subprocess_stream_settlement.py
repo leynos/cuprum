@@ -52,11 +52,14 @@ async def _reconcile_bounded(
 ) -> _DrainPair | None:
     """Reconcile consumers under the work window, returning None on expiry."""
     settle = asyncio.ensure_future(
-        reconcile(
-            ctx.process,
-            ctx.execution,
-            ctx.tasks,
-            _drain_context(ctx.execution, ctx.tasks, ctx.pid, preserve=True),
+        _release_after_drain(
+            reconcile(
+                ctx.process,
+                ctx.execution,
+                ctx.tasks,
+                _drain_context(ctx.execution, ctx.tasks, ctx.pid, preserve=True),
+            ),
+            ctx,
         )
     )
     timer = asyncio.ensure_future(asyncio.sleep(_settlement_bound(ctx.execution)))
@@ -86,9 +89,32 @@ async def _reconcile_bounded(
     finally:
         await _dispose_timer(timer)
     if settle in done:
-        await _release_parked_stdin(ctx)
         return settle.result()
     return await _reclaim_expired_settlement(ctx, settle)
+
+
+async def _release_after_drain(
+    drains: cabc.Awaitable[_DrainPair],
+    ctx: _CollectionContext,
+) -> _DrainPair:
+    """Return a reconciliation's drains, releasing a parked writer first.
+
+    Every completed-reconciliation route ends here, because each of them can
+    finish while `_cancel_stdin_writer` has already spent its budget on a
+    producer that is still parked: the first bounded wait, a settlement that
+    finishes during the cleanup window, and the direct routes' allowance. The
+    release is shielded and bounded so it cannot replace the drains the caller
+    is owed.
+
+    Returns
+    -------
+    _DrainPair
+        The drains the reconciliation produced.
+    """
+    try:
+        return await drains
+    finally:
+        await _shielded_cleanup(_release_parked_stdin(ctx))
 
 
 async def _release_parked_stdin(ctx: _CollectionContext) -> None:
@@ -102,13 +128,18 @@ async def _release_parked_stdin(ctx: _CollectionContext) -> None:
 
     Only the supervised policy is affected: the other policies keep the
     contract they have always had, and issue #779 requires that.
+
+    A cancellation arriving during the close is re-raised once the close has
+    been attempted, so the caller's request is never replaced by the drain.
     """
     if not getattr(ctx.execution, "supervises_descendants", False):
         return
     writer = getattr(ctx.tasks, "stdin_task", None)
     if writer is None or writer.done():
         return
-    await _run_release(lambda: _close_child_stdin(ctx))
+    cancelled = await _run_release(lambda: _close_child_stdin(ctx))
+    if cancelled is not None:
+        raise cancelled
 
 
 async def _dispose_timer(timer: asyncio.Task[None]) -> None:
