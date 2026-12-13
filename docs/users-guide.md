@@ -3390,10 +3390,12 @@ retain the exact event and configuration names used by telemetry. Nothing here
 is needed to run commands: this part is written to be searched and consulted,
 not read through. It covers three areas:
 
-- **Deadlines and teardown:** [Timeouts](#timeouts), including
-  [where a timeout comes from](#where-a-timeout-comes-from), [process-group ownership](#reclaim-a-descendant-with-process-group-ownership),
-  and the [cleanup](#cleanup-diagnostics), [timeout](#timeout-diagnostics), and
-  [startup reclaim](#startup-reclaim-diagnostics) diagnostics.
+- **Deadlines and teardown:**
+  - [Timeouts](#timeouts), including
+    [where a timeout comes from](#where-a-timeout-comes-from).
+  - [Process groups](#reclaim-a-descendant-with-process-group-ownership).
+  - The [cleanup](#cleanup-diagnostics), [timeout](#timeout-diagnostics), and
+    [startup reclaim](#startup-reclaim-diagnostics) diagnostics.
 - **Events and adapters:**
   [Structured execution events](#structured-execution-events), the
   [Metrics adapter](#metrics-adapter), the [Tracing adapter](#tracing-adapter),
