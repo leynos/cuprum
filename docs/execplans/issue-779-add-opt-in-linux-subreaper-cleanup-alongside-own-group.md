@@ -721,6 +721,14 @@ differs; injected-double tests assert the double was actually called.
   cannot hold the run; the shielded settlement moved into the teardown module,
   and the drain wait and stdin hold became their own modules so every file
   stays under the source ceiling.
+- 2026-12-13: Repair the four defects CodeRabbit named when it assessed
+  `dd742cd64`: bound the consumer reconciliation and the payload read-back so a
+  reader that suppresses cancellation cannot hold the run; bound the
+  stdin-writer reclaim the same way; wake the pipe window on a callback start
+  through `_LineActivity.started_event`; and record the payload writer's
+  completion time and an already-done writer's cancellation state. New
+  regressions cover the suppressed-cancellation wait and a producer that starts
+  inside the pipe window.
 
 ## Outcomes & retrospective
 

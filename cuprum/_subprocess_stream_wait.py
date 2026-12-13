@@ -23,10 +23,13 @@ from cuprum._subprocess_stream_deadline import (
     _IdleActivity,
     _work_active,
 )
+from cuprum._subprocess_stream_post_exit import (
+    _INCOMPLETE_CLEANUP_DRAIN_S,
+    _WriterCompletion,
+)
 
 if typ.TYPE_CHECKING:
     from cuprum._subprocess_stream_deadline import _Consume
-    from cuprum._subprocess_stream_post_exit import _WriterCompletion
     from cuprum._subprocess_wait_types import _DrainPair
 
 
@@ -70,8 +73,10 @@ def _round_waiters(
         return _idle_waiters(activity, state.writer)
     if activity is None:
         return []
-    event = activity.idle_event()
-    return [] if event.is_set() else [asyncio.ensure_future(event.wait())]
+    # Wait for the *start* of work, not for idle: an idle event that is already
+    # set would not wake us again, and a cleared one only fires once the work is
+    # over. ``started_event`` fires at the transition the round needs.
+    return [asyncio.ensure_future(activity.started_event().wait())]
 
 
 async def _wait_one_round(
@@ -159,8 +164,17 @@ async def _await_consumers_bounded(
             _continue_after_wait(ctx.execution, ctx.tasks, state, clock())
     finally:
         if not consumer.done():
+            # A callback that suppresses cancellation would otherwise hold this
+            # gather for ever. Give the cancelled consumer the cleanup window,
+            # then abandon it: the run must report its timeout, not wait out a
+            # reader that has been asked to stop and will not.
             consumer.cancel()
-            await asyncio.gather(consumer, return_exceptions=True)
+            await asyncio.wait(
+                {consumer},
+                timeout=_INCOMPLETE_CLEANUP_DRAIN_S,
+            )
+            if consumer.done():
+                await asyncio.gather(consumer, return_exceptions=True)
 
 
 __all__ = [

@@ -60,12 +60,26 @@ class _LineActivity:
     last_completed: float | None = None
     cancelled: bool = False
     _idle: asyncio.Event | None = None
+    _started: asyncio.Event | None = None
 
     def begin(self) -> None:
         """Record that one line callback is running."""
         self.in_flight += 1
         if self._idle is not None:
             self._idle.clear()
+        if self._started is not None:
+            # A drain sleeping in the pipe window wakes on this and returns to
+            # its work budget, so a callback that starts late is judged there.
+            self._started.set()
+            self._started = None
+
+    def started_event(self) -> asyncio.Event:
+        """Return an event that fires when the next callback starts."""
+        if self._started is None:
+            self._started = asyncio.Event()
+            if self.in_flight > 0:
+                self._started.set()
+        return self._started
 
     def idle_event(self) -> asyncio.Event:
         """Return the event set when no callback is running."""

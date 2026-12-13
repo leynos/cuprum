@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import time
 import types
 import typing as typ
 
@@ -28,12 +29,14 @@ from cuprum._subprocess_stream_deadline import (
     _CollectionExpiry,
     _reconcile_collection_timeout,
 )
+from cuprum._subprocess_stream_post_exit import _WriterCompletion
 from cuprum._subprocess_stream_run import (
     _settle_group_and_reconcile_consumers,
 )
 from cuprum._subprocess_stream_settlement import (
     _reconcile_bounded,
 )
+from cuprum._subprocess_stream_wait import _await_consumers_bounded
 from cuprum.capture_policy import FileBackedCapture
 from cuprum.unittests._startup_abandon_support import _execution
 from cuprum.unittests._stream_contract_support import (
@@ -248,3 +251,60 @@ def test_an_expired_reconciliation_reports_settled_capture(
         "the cancelled stream must contribute its empty capture; "
         f"got {handler.stderr_text!r}"
     )
+
+
+def test_a_cancelled_consumer_is_abandoned_within_the_cleanup_window() -> None:
+    """A reader that suppresses cancellation cannot hold the run open."""
+
+    async def run_case() -> tuple[bool, asyncio.Task[_DrainPair]]:
+        """Cancel the wait, then leave the reader parked past the window."""
+        started = asyncio.Event()
+
+        async def consume() -> _DrainPair:
+            """Park for ever, ignoring the cancellation the drain sends."""
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                await asyncio.Event().wait()
+            msg = "the reader must be cancelled"
+            raise AssertionError(msg)
+
+        ctx = _CollectionContext(
+            process=typ.cast("asyncio.subprocess.Process", None),
+            execution=typ.cast(
+                "_SubprocessExecution",
+                types.SimpleNamespace(
+                    timeout=None,
+                    started_at=0.0,
+                    observation=types.SimpleNamespace(
+                        monotonic_clock=time.monotonic,
+                    ),
+                ),
+            ),
+            tasks=_owned_tasks((None, None)),
+            pid=None,
+        )
+        task = asyncio.ensure_future(
+            _await_consumers_bounded(
+                ctx,
+                consume,
+                _WriterCompletion(finished_at=0.0),
+                unproven=False,
+            )
+        )
+        await started.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 10.0)
+        return True, task
+
+    started_at = time.monotonic()
+    finished, task = asyncio.run(run_case())
+    elapsed = time.monotonic() - started_at
+
+    assert finished, "the cancelled wait must return rather than hang"
+    assert elapsed < 10.0, (
+        f"the cancelled consumer must be abandoned, not awaited; took {elapsed:.3f}s"
+    )
+    assert task.done(), "the wait must be settled when the caller receives it"
