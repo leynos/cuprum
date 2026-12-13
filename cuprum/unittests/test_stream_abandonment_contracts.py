@@ -92,7 +92,7 @@ def test_an_abandoned_settlement_releases_captures_and_transports(
     policy = FileBackedCapture(spill_threshold_bytes=None, directory=tmp_path)
     settings = _DecodeSettings("utf-8", "strict", capture_bytes=False)
     monkeypatch.setattr(
-        "cuprum._subprocess_stream_direct._INCOMPLETE_CLEANUP_DRAIN_S",
+        "cuprum._subprocess_stream_settlement._INCOMPLETE_CLEANUP_DRAIN_S",
         0.05,
     )
 
@@ -144,12 +144,12 @@ def test_a_cancellation_during_release_still_propagates(
     """A release that is cancelled must not swallow the caller's cancellation."""
 
     async def run_case() -> bool:
-        """Cancel the release while its first step is parked."""
+        """Cancel the release while its capture close is parked."""
         releasing = asyncio.Event()
         parked = asyncio.Event()
 
         class _SlowSink:
-            """A capture accumulator whose cleanup never finishes."""
+            """A capture accumulator whose cleanup finishes only when told."""
 
             async def cleanup(self) -> None:
                 """Park until the test releases it."""
@@ -168,9 +168,15 @@ def test_a_cancellation_during_release_still_propagates(
         release = asyncio.ensure_future(_release_abandoned_run(ctx))
         await releasing.wait()
         release.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await release
+        await asyncio.sleep(0)
+        # The capture close is shielded, so the caller's cancellation cannot
+        # interrupt it: the release finishes the close first.
+        assert not release.done(), (
+            "the shielded capture close must complete before the cancellation lands"
+        )
         parked.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(release, 5.0)
         return release.cancelled() or release.done()
 
     assert asyncio.run(run_case()), (
@@ -184,16 +190,16 @@ def test_an_initial_cancellation_releases_through_the_teardown(
 ) -> None:
     """A cancelled reconciliation releases its run through its own teardown.
 
-    The cancellation reaches the reconcile coroutine, which closes the captures
-    and transports in a shielded ``finally`` before the settlement finishes, so
-    the cancellation branch itself needs no extra release. This pins that the
-    caller's cancellation still returns with a real spill removed and the real
-    pipes released, however the settlement is parked.
+    The cancellation reaches the reconcile coroutine, whose shielded
+    ``finally`` closes the spill and the pipes before the task settles, so the
+    cancellation branch itself needs no release. This pins that the caller's
+    cancellation still returns with a real spill removed and the real pipes
+    released, however the settlement is parked.
     """
     policy = FileBackedCapture(spill_threshold_bytes=None, directory=tmp_path)
     settings = _DecodeSettings("utf-8", "strict", capture_bytes=False)
     monkeypatch.setattr(
-        "cuprum._subprocess_stream_direct._INCOMPLETE_CLEANUP_DRAIN_S",
+        "cuprum._subprocess_stream_settlement._INCOMPLETE_CLEANUP_DRAIN_S",
         0.05,
     )
 
@@ -216,12 +222,22 @@ def test_an_initial_cancellation_releases_through_the_teardown(
             pid=None,
         )
 
+        cancelled_settlement = asyncio.Event()
+
         async def reconcile(*_args: object) -> _DrainPair:
-            """Park the settlement behind the cancel-resistant reader."""
-            return await reader
+            """Park past the allowance, so only the expiry branch can end it."""
+            cancelled_settlement.set()
+            while not release.is_set():
+                try:
+                    await asyncio.Event().wait()
+                except asyncio.CancelledError:
+                    continue
+            msg = "the released reconcile owes no drains"
+            raise AssertionError(msg)
 
         try:
             reconciliation = asyncio.ensure_future(_reconcile_bounded(ctx, reconcile))
+            await cancelled_settlement.wait()
             await handling.wait()
             reconciliation.cancel()
             with pytest.raises(asyncio.CancelledError):
@@ -234,3 +250,42 @@ def test_an_initial_cancellation_releases_through_the_teardown(
             await process.wait()
 
     asyncio.run(run_case())
+
+
+def test_cancelling_during_the_close_still_removes_the_spill(
+    tmp_path: Path,
+) -> None:
+    """A cancellation mid-close must not leave the spill file behind.
+
+    A spill handle marks itself closed before it awaits the file close, so a
+    cancellation landing inside that await would skip the unlink and leave a
+    retry that is already a no-op. The capture close is therefore shielded: the
+    file is removed first, and the caller's cancellation lands afterwards.
+    """
+    policy = FileBackedCapture(spill_threshold_bytes=None, directory=tmp_path)
+    settings = _DecodeSettings("utf-8", "strict", capture_bytes=False)
+
+    async def run_case() -> list[str]:
+        """Cancel the release during its close and report what remains."""
+        sink = build_accumulator(policy, stream="stdout", settings=settings)
+        assert sink is not None, "the file-backed policy must build a sink"
+        await sink.absorb(b"spilled")
+        assert await asyncio.to_thread(os.listdir, tmp_path), (
+            "the primed capture must create a spill"
+        )
+        ctx = _CollectionContext(
+            process=typ.cast("asyncio.subprocess.Process", None),
+            execution=_execution(policy),
+            tasks=_owned_tasks((None, None), (sink, None)),
+            pid=None,
+        )
+        release = asyncio.ensure_future(_release_abandoned_run(ctx))
+        await asyncio.sleep(0)
+        release.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(release, 5.0)
+        return typ.cast("list[str]", await asyncio.to_thread(os.listdir, tmp_path))
+
+    assert asyncio.run(run_case()) == [], (
+        "a cancellation during the close must still remove the spill"
+    )

@@ -244,7 +244,7 @@ def test_an_abandoned_exit_reconcile_keeps_the_settled_stream(
     from cuprum._subprocess_stream_exit import _reconcile_shielded
 
     monkeypatch.setattr(
-        "cuprum._subprocess_stream_settlement._INCOMPLETE_CLEANUP_DRAIN_S",
+        "cuprum._subprocess_stream_direct._INCOMPLETE_CLEANUP_DRAIN_S",
         0.05,
     )
 

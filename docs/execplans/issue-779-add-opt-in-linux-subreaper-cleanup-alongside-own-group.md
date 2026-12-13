@@ -977,3 +977,25 @@ and drains before the settlement settles, so
 `_await_settlement_after_cancellation` always observes a finished settlement.
 `test_an_initial_cancellation_releases_through_the_teardown` drives it with a
 real spill, real pipes, and a parked reader.
+
+Round 36 produced one confirmed defect and one disproved premise.
+
+The confirmed defect is the capture close: a spill handle sets `closed` before
+it awaits `file.close`, so a cancellation landing inside that await skipped the
+unlink and left a file whose retry was already a no-op. Measured directly —
+cancelling `_release_abandoned_run` during the close left `tmp0ub22te9` behind
+without the shield and nothing with it. The close is now shielded and
+`test_cancelling_during_the_close_still_removes_the_spill` fails when it is not.
+
+The disproved premise is the initial-cancellation release. A release was added
+behind `if not settle.done()`, then probed: with a reconcile that parks for
+ever and a caller cancelled mid-window, the cancellation reaches the reconcile
+coroutine and its shielded `finally` completes before the task settles, so the
+branch never fires. A temporary `raise AssertionError` inside it was reached by
+no test, and the release was removed as dead code with the reasoning recorded
+at the call site.
+
+Four tests also patched the cleanup-window binding of the wrong module; each
+now patches the binding its wait reads, and the abandonment cases' reconcile
+parks past the window itself rather than behind the reader, which had been
+masking which branch ran.

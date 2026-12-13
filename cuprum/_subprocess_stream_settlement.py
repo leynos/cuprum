@@ -16,6 +16,7 @@ import logging
 import typing as typ
 
 from cuprum._capture_cleanup import _finalize_capture_handles
+from cuprum._process_lifecycle import _shielded_cleanup
 from cuprum._subprocess_deadline import _deadline_for_collection
 from cuprum._subprocess_stream_post_exit import (
     _INCOMPLETE_CLEANUP_DRAIN_S,
@@ -68,10 +69,13 @@ async def _reconcile_bounded(
         # A caller's cancellation must not leave the reconciliation running
         # behind a shield. Stop it, reclaim the consumers, and let it finish
         # before the cancellation propagates, even if the caller cancels again.
-        # No release is needed here: the cancellation reaches the reconcile
-        # coroutine, whose shielded finally closes the captures and transports
-        # before it settles. Only a settlement abandoned while still running
-        # outlives that teardown, and that case is the expiry branch's.
+        #
+        # No release is owed here. The cancellation reaches the reconcile
+        # coroutine, whose shielded ``finally`` closes the captures and the
+        # transports *before* the task settles, so the wait below always
+        # observes a finished settlement — asserting `not settle.done()` here
+        # never fires. Abandonment without a teardown is the expiry branch's
+        # case, and only that path releases.
         _cancel_settlement(settle, ctx.tasks)
         await _await_settlement_after_cancellation(settle)
         raise
@@ -165,10 +169,19 @@ async def _release_abandoned_run(ctx: _CollectionContext) -> None:
     # allowed to swallow the caller's cancellation: an ordinary release failure
     # defers to the timeout this route reports, but a cancellation is a request
     # that the task stop and must still reach the caller.
+    #
+    # The capture close is shielded because it is not restartable: a spill
+    # handle marks itself closed before it awaits the file close, so a
+    # cancellation landing inside that await would skip the unlink and leave
+    # the file behind with no retry left. The transport close needs no shield —
+    # closing a descriptor twice is a no-op — so it is attempted afterwards
+    # either way.
     cancelled: asyncio.CancelledError | None = None
-    for release in _release_steps(ctx):
-        error = await _run_release(release)
-        cancelled = cancelled or error
+    captures, transports = _release_steps(ctx)
+    error = await _run_release(lambda: _shielded_cleanup(captures()))
+    cancelled = cancelled or error
+    error = await _run_release(transports)
+    cancelled = cancelled or error
     if cancelled is not None:
         raise cancelled
 
@@ -190,7 +203,9 @@ async def _run_release(
 
 def _release_steps(
     ctx: _CollectionContext,
-) -> tuple[cabc.Callable[[], cabc.Awaitable[object]], ...]:
+) -> tuple[
+    cabc.Callable[[], cabc.Awaitable[object]], cabc.Callable[[], cabc.Awaitable[object]]
+]:
     """Return the abandonment's release steps, captures then transports."""
     from cuprum._subprocess_startup_abandon import _release_output_transports
 
