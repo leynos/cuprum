@@ -135,9 +135,13 @@ def test_an_incomplete_cleanup_is_reported(
         elapsed_s=1.25,
     )
 
-    with caplog.at_level(logging.WARNING, logger="cuprum._supervisor_process"):
+    with caplog.at_level(logging.WARNING, logger="cuprum._group_teardown"):
         report_supervised_final(None, 4_000_004, final, 0)
 
+    assert "cuprum._group_teardown" in {record.name for record in caplog.records}, (
+        "the incomplete-cleanup record must use the documented teardown logger; "
+        f"got {[record.name for record in caplog.records]!r}"
+    )
     assert "cuprum.supervised_cleanup_incomplete" in caplog.text, (
         f"a cleanup that left descendants must be reported; got {caplog.messages!r}"
     )

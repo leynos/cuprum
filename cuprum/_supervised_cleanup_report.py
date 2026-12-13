@@ -27,7 +27,10 @@ if typ.TYPE_CHECKING:
     from cuprum._pipeline_types import _StageObservation
     from cuprum._supervisor_records import _Final
 
-_LOGGER = logging.getLogger(__name__)
+# The supervised cleanup records share the group teardown channel: the
+# users' guide names one logger for every teardown diagnostic, and an
+# application that attaches a handler there must see these records too.
+_LOGGER = logging.getLogger("cuprum._group_teardown")
 
 _MESSAGES: cabc.Mapping[GroupTeardownOutcome, str] = types.MappingProxyType({
     GroupTeardownOutcome.SUPERVISED_CLEANUP_INCOMPLETE: (
