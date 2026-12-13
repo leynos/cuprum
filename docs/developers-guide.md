@@ -4740,13 +4740,22 @@ importing the private modules directly.
 
 Benchmarks (`benchmarks/`):
 
-Artefact extraction accepts only STORED and DEFLATE members, rejects ZIP64
-layouts and oversized central directories before constructing `ZipFile`, and
-streams DEFLATE through bounded zlib output chunks. Declared sizes and CRCs are
-validated; understated, truncated, encrypted, and corrupt members are rejected;
-and nothing is published until every member has been staged in a directory
-inside the output root, which is removed on failure. Extraction ownership moved
-from `benchmarks/fetch_main_benchmark_baseline.py` to
+Artefact extraction accepts only STORED and DEFLATE members, rejects
+archive-level ZIP64 layouts and oversized central directories before
+constructing `ZipFile`, and streams DEFLATE through bounded zlib output chunks.
+`benchmarks/_archive_preflight.py` returns one `ArchiveLayout` that both gates
+parser construction and bounds every member region. Each local header must
+agree with its central record on the name, compression method, and descriptor
+flag. For a member whose descriptor flag is clear, the local CRC and sizes must
+also agree with the central record; a member that sets the flag must carry a
+data descriptor whose CRC and sizes repeat the central record. ZIP64 local size
+fields are resolved through the local ZIP64 extra field. For streamed file
+members, declared sizes and CRCs are validated; directory entries are validated
+from their headers, and their payloads are not streamed. Understated,
+truncated, encrypted, inconsistent, and corrupt file members are rejected; and
+nothing is published until every member has been staged in a directory inside
+the output root, which is removed on failure. Extraction ownership moved from
+`benchmarks/fetch_main_benchmark_baseline.py` to
 `benchmarks/_artefact_archive.py`; the fetcher keeps the
 `extract_artefact_archive` import and remains the download-side caller. The
 module bullets below record that ownership; the
@@ -4768,29 +4777,35 @@ so an archive member cannot claim it, including through lexical normalization,
 resolved symlink aliases, and Windows case, trailing-character,
 alternate-stream, and short-name aliases.
 
-Transactional publication (backups, rollback, recovery manifests), concurrent
-path containment, and additional ZIP header invariants are tracked as follow-up
-work in issues #785, #787, and #788.
+Transactional publication (backups, rollback, recovery manifests) and
+concurrent path containment are tracked as follow-up work in
+[#785](https://github.com/leynos/cuprum/issues/785) and
+[#787](https://github.com/leynos/cuprum/issues/787).
 
-- `benchmarks/_artefact_archive.py` — the single extraction orchestration
-  point: expanded-size policy, the staging lifecycle, locking, and publication.
-  `extract_artefact_archive` runs the central-directory preflight, holds the
-  output lock, stages every member, and publishes only after all members
-  validate.
-- `benchmarks/_archive_limits.py` — `ArchiveLimits` per-member, whole-archive,
-  and member-count ceilings, plus the `ExpansionBudget` counters charged by the
-  streaming reader.
-- `benchmarks/_archive_stream.py` — bounded STORED/DEFLATE decompression into a
-  sink, declared-size and CRC validation, and zlib-error translation. Each
-  decompression call requests at most one 64 KiB output chunk.
-- `benchmarks/_archive_members.py` — per-member local-header validation and the
-  bounded compressed-data view. Extended header invariants are tracked in
-  [#788](https://github.com/leynos/cuprum/issues/788).
-- `benchmarks/_archive_publication.py` — moves validated staged members to
-  their destinations. Transactional backups and rollback are tracked in
+The [repository layout](repository-layout.md) records module ownership and path
+responsibilities for these components. The behavioural contracts that matter
+when changing extraction are:
+
+- `ArchiveLimits` bounds each member, the whole archive, and the member count;
+  `ExpansionBudget` charges those counters while the streaming reader runs.
+- Decompression reads at most one 64 KiB output chunk per zlib call and
+  validates declared sizes and CRCs against the bytes produced.
+- Data descriptors are validated for presence, truncation, signature, and
+  agreement with the central record, including the eight-byte ZIP64 form.
+- A member's local header must agree with its central record, and a ZIP64 local
+  size is resolved through the local extra field.
+- `ArchiveLayout` is the single preflight result shared by parser construction
+  and member-region bounds. The preflight counts records before `ZipFile`
+  allocates them, enforces the member ceiling, and rejects archive-level ZIP64
+  layouts.
+- A genuine archive-level ZIP64 end record and locator are distinguished from
+  locator-shaped central file comments. A verified locator signature inside a
+  comment is neutralized before `ZipFile` reads the archive.
+- Member paths are contained under the output root, and the lock filename is
+  reserved on every platform.
+- Staged members are published only after every member validates.
+  Transactional backups and rollback are tracked in
   [#785](https://github.com/leynos/cuprum/issues/785).
-- `benchmarks/_archive_preflight.py` — central-directory walking and member
-  counting before `ZipFile` allocates records; ZIP64 layouts are rejected.
 - `benchmarks/_github_http.py` — authenticated GitHub request construction,
   bounded response reads, retries, and cross-origin redirect policy for
   benchmark baseline discovery and downloads. `_load_bounded_response_bytes`

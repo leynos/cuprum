@@ -26,38 +26,41 @@ _Figure 1: Simplified repository tree for contributor orientation._
 
 ## Path responsibilities
 
-| Path                                 | Responsibility                                                                                                                                   |
-| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `.github/`                           | GitHub Actions workflows, Dependabot configuration, and reusable workflow actions.                                                               |
-| `.rules/`                            | Python coding rules referenced by `AGENTS.md` and maintainer guidance.                                                                           |
-| `benchmarks/`                        | Benchmark drivers, profiling helpers, deterministic fixtures, and benchmark validation code.                                                     |
-| `benchmarks/_archive_limits.py`      | Expanded-size and member-count ceilings shared by the streaming reader and the extraction preflight.                                             |
-| `benchmarks/_archive_stream.py`      | Bounded STORED/DEFLATE member decompression, declared-size and CRC validation, and zlib-error translation.                                       |
-| `benchmarks/_archive_members.py`     | Local-header and bounded member-range validation; extended header invariants are tracked in [#788](https://github.com/leynos/cuprum/issues/788). |
-| `benchmarks/_archive_paths.py`       | Member-path containment, lock-path reservation, and `OutputTarget` (resolved root plus its reservation).                                         |
-| `benchmarks/_archive_publication.py` | Staged-member publication; transactional backups and rollback are tracked in [#785](https://github.com/leynos/cuprum/issues/785).                |
-| `benchmarks/_archive_preflight.py`   | End- and central-directory parsing and member counting; rejects ZIP64 and oversized directories before `ZipFile`.                                |
-| `benchmarks/_artefact_archive.py`    | Bounded member staging and extraction orchestration; composes preflight, paths, streaming, publication, and the output lock.                     |
-| `benchmarks/_artefact_lock.py`       | POSIX `flock` and Windows `LockFileEx` locking, reserved lock-filename matching, and reparse-point rejection at the persistent lock file.        |
-| `cuprum/`                            | Python package source for the command catalogue, safe command builders, execution runtime, streams, and Rust backend adapter.                    |
-| `docs/`                              | User, maintainer, design, decision, roadmap, and reference documentation.                                                                        |
-| `docs/execplans/`                    | Durable execution plans for non-trivial implementation work.                                                                                     |
-| `scripts/`                           | Isolated maintenance tooling (`scripts.` namespace package) and its tests under `scripts/tests/`.                                                |
-| `.tools/`                            | Gitignored install root for pinned external tools; `.tools/nose` holds the duplication detector provisioned by `make duplication`.               |
-| `rust/`                              | Cargo workspace for Rust extension code and Rust-specific build/test targets.                                                                    |
-| `rust/.config/`                      | nextest repository configuration, resolved from the Cargo workspace root.                                                                        |
-| `rust/clippy.toml`                   | Shared Clippy thresholds and environment-access policy used by every workspace member.                                                           |
-| `rust/cuprum-rust/`                  | Thin PyO3/maturin integration crate for the optional native backend; raw Python resource hand-off lives here.                                    |
-| `rust/cuprum-streams/`               | Safe stream orchestration, pump policy, state machine, errors, and `encoding_rs`-backed UTF-8 replacement decoding; unsafe Rust is forbidden.    |
-| `rust/cuprum-native-io/`             | Audited native descriptor/handle ownership, single-call I/O, progress kernels, and platform test fixtures.                                       |
-| `test-wheelhouse/`                   | Local wheel artefacts used by validation workflows and compatibility tests.                                                                      |
-| `tests/`                             | Behavioural, integration, and regression tests for the Python package and user-visible workflows.                                                |
-| `tools/dev-fast/`                    | Linux-only explicit Cargo adapter and approved dev-fast configuration for debug work.                                                            |
-| `tools/mold/`                        | Pinned checksums for the prebuilt Linux linker used by the dev-fast route.                                                                       |
-| `AGENTS.md`                          | Repository-specific assistant and contributor instructions.                                                                                      |
-| `Makefile`                           | Canonical entry point for build, format, lint, typecheck, test, documentation lint, and diagram validation gates.                                |
-| `pyproject.toml`                     | Python project metadata, dependency declarations, and tool configuration.                                                                        |
-| `uv.lock`                            | Locked Python dependency graph for reproducible `uv` environments.                                                                               |
+| Path                                  | Responsibility                                                                                                                                |
+| ------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `.github/`                            | GitHub Actions workflows, Dependabot configuration, and reusable workflow actions.                                                            |
+| `.rules/`                             | Python coding rules referenced by `AGENTS.md` and maintainer guidance.                                                                        |
+| `benchmarks/`                         | Benchmark drivers, profiling helpers, deterministic fixtures, and benchmark validation code.                                                  |
+| `benchmarks/_archive_limits.py`       | Expanded-size and member-count ceilings shared by the streaming reader and the extraction preflight.                                          |
+| `benchmarks/_archive_stream.py`       | Bounded STORED/DEFLATE member decompression, declared-size and CRC validation, and zlib-error translation.                                    |
+| `benchmarks/_archive_descriptor.py`   | Data-descriptor presence, truncation, signature, and central-record consistency checks for streamed members.                                  |
+| `benchmarks/_archive_members.py`      | Local-header, metadata, ZIP64 local-size, and bounded member-range validation.                                                                |
+| `benchmarks/_archive_zip64.py`        | ZIP64 local-size resolution and local extra-field validation.                                                                                 |
+| `benchmarks/_archive_zip64_layout.py` | Structural ZIP64 end-record and locator classification, including comment-content and extensible-record handling.                             |
+| `benchmarks/_archive_paths.py`        | Member-path containment, lock-path reservation, and `OutputTarget` (resolved root plus its reservation).                                      |
+| `benchmarks/_archive_publication.py`  | Staged-member publication; transactional backups and rollback are tracked in [#785](https://github.com/leynos/cuprum/issues/785).             |
+| `benchmarks/_archive_preflight.py`    | End- and central-directory parsing, member counting, and the shared `ArchiveLayout`.                                                          |
+| `benchmarks/_artefact_archive.py`     | Bounded member staging and extraction orchestration; composes preflight, paths, streaming, publication, and the output lock.                  |
+| `benchmarks/_artefact_lock.py`        | POSIX `flock` and Windows `LockFileEx` locking, reserved lock-filename matching, and reparse-point rejection at the persistent lock file.     |
+| `cuprum/`                             | Python package source for the command catalogue, safe command builders, execution runtime, streams, and Rust backend adapter.                 |
+| `docs/`                               | User, maintainer, design, decision, roadmap, and reference documentation.                                                                     |
+| `docs/execplans/`                     | Durable execution plans for non-trivial implementation work.                                                                                  |
+| `scripts/`                            | Isolated maintenance tooling (`scripts.` namespace package) and its tests under `scripts/tests/`.                                             |
+| `.tools/`                             | Gitignored install root for pinned external tools; `.tools/nose` holds the duplication detector provisioned by `make duplication`.            |
+| `rust/`                               | Cargo workspace for Rust extension code and Rust-specific build/test targets.                                                                 |
+| `rust/.config/`                       | nextest repository configuration, resolved from the Cargo workspace root.                                                                     |
+| `rust/clippy.toml`                    | Shared Clippy thresholds and environment-access policy used by every workspace member.                                                        |
+| `rust/cuprum-rust/`                   | Thin PyO3/maturin integration crate for the optional native backend; raw Python resource hand-off lives here.                                 |
+| `rust/cuprum-streams/`                | Safe stream orchestration, pump policy, state machine, errors, and `encoding_rs`-backed UTF-8 replacement decoding; unsafe Rust is forbidden. |
+| `rust/cuprum-native-io/`              | Audited native descriptor/handle ownership, single-call I/O, progress kernels, and platform test fixtures.                                    |
+| `test-wheelhouse/`                    | Local wheel artefacts used by validation workflows and compatibility tests.                                                                   |
+| `tests/`                              | Behavioural, integration, and regression tests for the Python package and user-visible workflows.                                             |
+| `tools/dev-fast/`                     | Linux-only explicit Cargo adapter and approved dev-fast configuration for debug work.                                                         |
+| `tools/mold/`                         | Pinned checksums for the prebuilt Linux linker used by the dev-fast route.                                                                    |
+| `AGENTS.md`                           | Repository-specific assistant and contributor instructions.                                                                                   |
+| `Makefile`                            | Canonical entry point for build, format, lint, typecheck, test, documentation lint, and diagram validation gates.                             |
+| `pyproject.toml`                      | Python project metadata, dependency declarations, and tool configuration.                                                                     |
+| `uv.lock`                             | Locked Python dependency graph for reproducible `uv` environments.                                                                            |
 
 _Table 1: Major repository paths and their ownership boundaries._
 
