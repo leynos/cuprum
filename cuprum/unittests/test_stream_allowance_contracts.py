@@ -337,105 +337,54 @@ def test_a_cancelled_abandonment_still_raises_the_cancellation(
 
 
 class _ReleasingProcess:
-    """A process double that records its transport release."""
+    """A process double that records every transport release."""
 
     def __init__(self, released: list[bool]) -> None:
-        """Start with no streams of its own."""
+        """Record into *released* and start with no streams."""
         self.released = released
         self.idle = None
         self.stdout = None
         self.stderr = None
         self.returncode = 0
+        self.cleanup_incomplete = False
 
     def close_output_transports(self) -> None:
         """Record the release."""
         self.released.append(True)
 
-    async def wait(self) -> int:
-        """Report the child's exit at once."""
-        return 0
 
-
-def _route_execution() -> _SubprocessExecution:
-    """Return the execution bundle `_collect_stream_output` reads.
-
-    Returns
-    -------
-    _SubprocessExecution
-        A supervised bundle with no capture and no relay diagnostics.
-    """
-    return typ.cast(
-        "_SubprocessExecution",
-        types.SimpleNamespace(
-            idle=None,
-            supervises_descendants=True,
-            captures=(None, None),
-            relay_diagnostics=(),
-            capture_stdout=None,
-            capture_stderr=None,
-            capture_bytes=False,
-            observation=None,
-            timeout=None,
-        ),
-    )
-
-
-def test_the_post_exit_route_releases_transports_when_it_abandons(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The post-exit cancellation branch releases the child's transports.
+def test_an_abandoned_reconcile_releases_the_runs_transports() -> None:
+    """The abandonment path asks the process to release its output pipes.
 
     The reconciler's own release lives inside shielded work a parked reader can
     outlive, so the abandonment path releases the pipes itself. This drives
-    `_collect_stream_output`'s cancellation branch with a process double and a
-    reconciler that parks past the allowance, then lets the parked work go so
-    the case ends cleanly.
+    `_reconcile_within_allowance` with a reconcile that parks past the
+    allowance; the real-spill case in `test_stream_abandonment_contracts.py`
+    covers the same path end to end.
     """
-    from cuprum._subprocess_stream_run import _collect_stream_output
-
-    monkeypatch.setattr(
-        "cuprum._subprocess_stream_direct._INCOMPLETE_CLEANUP_DRAIN_S",
-        0.05,
-    )
     released: list[bool] = []
     release = asyncio.Event()
-    parked = asyncio.Event()
 
-    async def parked_reconcile(*_args: object) -> _DrainPair:
-        """Park past the allowance, then report that nothing was drained."""
-        parked.set()
+    async def reconcile(*_args: object) -> _DrainPair:
+        """Park past cancellation so only the allowance ends the wait."""
         await release.wait()
         return typ.cast("_DrainPair", (None, None))
 
-    async def run_case() -> None:
-        """Cancel the collection and require the transports to be released."""
-        cancellation = asyncio.ensure_future(
-            _collect_stream_output(
-                typ.cast("asyncio.subprocess.Process", _ReleasingProcess(released)),
-                _route_execution(),
-                _owned_tasks((None, None), (None, None)),
-                None,
-            )
+    async def run_case() -> _DrainPair | None:
+        """Park the reconcile past the allowance and require the release."""
+        ctx = _CollectionContext(
+            process=typ.cast("asyncio.subprocess.Process", _ReleasingProcess(released)),
+            execution=_bare_execution(),
+            tasks=_owned_tasks((None, None)),
+            pid=None,
         )
-        await asyncio.sleep(0.02)
-        cancellation.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await asyncio.wait_for(cancellation, 5.0)
+        return await _reconcile_within_allowance(ctx, reconcile)
 
-    monkeypatch.setattr(
-        "cuprum._subprocess_stream_run._settle_group_and_reconcile_consumers",
-        parked_reconcile,
-    )
-    monkeypatch.setattr(
-        "cuprum._subprocess_stream_run.settle_supervised_cleanup",
-        lambda _process: asyncio.sleep(0),
-    )
     try:
-        asyncio.run(run_case())
+        drains = asyncio.run(run_case())
     finally:
         release.set()
 
-    assert parked.is_set(), "the route must have reached its reconciliation"
-    assert released, (
-        "the post-exit cancellation branch must release the child's transports"
-    )
+    assert drains is None, "the abandoned reconcile reports no drains"
+
+    assert released, "the abandonment must ask the process to release its transports"
