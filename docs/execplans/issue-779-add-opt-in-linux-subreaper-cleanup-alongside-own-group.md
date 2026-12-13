@@ -1010,17 +1010,27 @@ frame that finishes the write, so a producer parked inside `__anext__` never
 reaches it, and `_cancel_stdin_writer` stops waiting when its budget expires.
 The abandonment release now closes stdin too — skipping a stream that is
 already closing, so the writer's own close is not reported as a pipe error — and
-`test_an_abandoned_run_closes_stdin` checks a real pipe while the producer
-stays parked. The documented cleanup contract in the users' guide, which
-promises stdin is closed on every exit path, is what makes this a defect rather
-than a preference.
+`test_an_abandoned_run_closes_stdin` checks a real pipe belonging to a spawned
+child; the producer itself is not simulated, because what that case tests is
+the release step, not the reclamation. The documented cleanup contract in the
+users' guide, which promises stdin is closed on every exit path, is what makes
+this a defect rather than a preference.
 
 Round 40 found the remaining stdin gap. Closing stdin on abandonment only
 covers a settlement that never finishes: when the consumers settle and the
 reconciliation completes, `_reconcile_bounded` returns without abandoning, and
 the writer — whose reclaim budget is shorter than the reconciliation window —
 is still parked. A surviving descendant then keeps the parent-side pipe open.
-`_release_parked_stdin` closes stdin on that success path for the supervised
-policy only, and `test_a_finished_reconcile_closes_a_parked_writers_stdin`
-drives it with a real pipe and a parked producer, failing when the release is
-removed.
+`_release_parked_stdin` closes stdin for the supervised policy only, and
+`test_a_finished_reconcile_closes_a_parked_writers_stdin` drives it with a real
+pipe and a parked task, failing when the release is removed.
+
+Round 41 then showed the release belonged in neither of those two places
+individually. Every completed-reconciliation route can finish while the writer
+is parked — the first bounded wait, a settlement that finishes during the
+cleanup window, and the direct routes' allowance — so the release moved into
+`_release_after_drain`, which wraps the reconciliation coroutine and runs in a
+`finally`. The same round found that the release swallowed a cancellation
+arriving during the close; it now re-raises it, and
+`test_a_cancellation_during_the_stdin_close_is_not_swallowed` fails without
+that.

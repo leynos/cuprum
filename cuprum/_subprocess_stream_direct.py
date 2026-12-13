@@ -19,6 +19,7 @@ from cuprum._subprocess_stream_post_exit import _INCOMPLETE_CLEANUP_DRAIN_S
 from cuprum._subprocess_stream_settlement import (
     _cancel_settlement,
     _release_abandoned_run,
+    _release_after_drain,
 )
 from cuprum._subprocess_wait import _drain_context
 
@@ -33,13 +34,29 @@ def _start_settle(
     ctx: _CollectionContext,
     reconcile: _Reconcile,
 ) -> asyncio.Task[_DrainPair]:
-    """Start the reconciliation as a task this module can observe."""
+    """Start the reconciliation, closing a parked writer's stdin when it ends.
+
+    The release lives here rather than at each return site because there are
+    several — a settlement that completes on the first wait, one that finishes
+    during the cleanup window, and one that is abandoned — and every one of them
+    can finish while `_cancel_stdin_writer` has already spent its budget on a
+    producer that is still parked. Wrapping the coroutine covers them once.
+
+    Returns
+    -------
+    asyncio.Task[_DrainPair]
+        The reconciliation task, which releases a parked writer before it
+        settles.
+    """
     return asyncio.ensure_future(
-        reconcile(
-            ctx.process,
-            ctx.execution,
-            ctx.tasks,
-            _drain_context(ctx.execution, ctx.tasks, ctx.pid, preserve=False),
+        _release_after_drain(
+            reconcile(
+                ctx.process,
+                ctx.execution,
+                ctx.tasks,
+                _drain_context(ctx.execution, ctx.tasks, ctx.pid, preserve=False),
+            ),
+            ctx,
         )
     )
 
