@@ -57,6 +57,7 @@ on:
       - 'cuprum/unittests/test_stream_cleanup_contracts.py'
       - 'cuprum/unittests/test_stream_cancellation_contracts.py'
       - 'cuprum/unittests/test_stream_reconciliation_contracts.py'
+      - 'cuprum/unittests/test_stream_pipe_window_contracts.py'
       - 'cuprum/unittests/_supervisor_review_support.py'
       - 'cuprum/unittests/_stream_contract_support.py'
       - 'cuprum/unittests/_supervisor_cleanup_support.py'

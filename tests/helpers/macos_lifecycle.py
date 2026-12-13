@@ -90,6 +90,7 @@ TARGETS: typ.Final[tuple[str, ...]] = (
     "cuprum/unittests/test_stream_cleanup_contracts.py",
     "cuprum/unittests/test_stream_cancellation_contracts.py",
     "cuprum/unittests/test_stream_reconciliation_contracts.py",
+    "cuprum/unittests/test_stream_pipe_window_contracts.py",
 )
 
 _PROBE_MODULE = "cuprum/unittests/test_process_exit_probe.py"
