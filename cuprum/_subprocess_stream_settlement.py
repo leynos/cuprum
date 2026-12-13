@@ -167,16 +167,23 @@ async def _settle_within_window(
 async def _await_settlement_after_cancellation(
     settle: asyncio.Task[_DrainPair],
 ) -> None:
-    """Wait for a cancelled settlement despite any further cancellation.
+    """Wait for a cancelled settlement, bounded by the cleanup allowance.
 
-    A second cancellation arriving while the caller waits must not abandon the
-    run-owned readers, captures, and transports the settlement still holds. The
-    settlement is shielded, so keep waiting until it finishes and then let the
-    caller's original cancellation propagate.
+    A further cancellation is absorbed rather than abandoning the run-owned
+    readers, captures, and transports the settlement holds. The wait is still
+    bounded: a reader that suppresses cancellation must not hold the caller's
+    cancellation for ever, so the settlement gets the cleanup window and is
+    abandoned when that expires. The caller's cancellation then propagates.
     """
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + _INCOMPLETE_CLEANUP_DRAIN_S
     while not settle.done():
+        remaining = deadline - loop.time()
+        if remaining <= 0:
+            settle.cancel()
+            break
         try:
-            await asyncio.wait({settle})
+            await asyncio.wait({settle}, timeout=remaining)
         except asyncio.CancelledError:
             # A further cancellation of the caller is absorbed: cleanup runs
             # to completion before the first cancellation returns.

@@ -52,6 +52,7 @@ from cuprum._supervisor_teardown import (
 )
 
 if typ.TYPE_CHECKING:
+    import collections.abc as cabc
     import socket
 
     from cuprum._pipeline_types import _StageObservation
@@ -78,6 +79,7 @@ class _SupervisedProcess(asyncio.subprocess.Process):
         """Wrap a started supervisor and the command it reported."""
         self._delegate = delegate
         self.observation: _StageObservation | None = None
+        self._clock: cabc.Callable[[], float] = time.monotonic
         self._transport = delegate
         self._control = control
         self._reader = reader
@@ -107,13 +109,7 @@ class _SupervisedProcess(asyncio.subprocess.Process):
 
     @property
     def resource_usage(self) -> ChildResourceUsage | None:
-        """The command's own ``wait4`` usage, when reported.
-
-        Returns
-        -------
-        ChildResourceUsage | None
-            The command's usage, or ``None`` until the final record arrives.
-        """
+        """The command's own ``wait4`` usage, or ``None`` until reported."""
         return self._usage
 
     @property
@@ -125,8 +121,15 @@ class _SupervisedProcess(asyncio.subprocess.Process):
         self,
         observation: _StageObservation | None,
     ) -> None:
-        """Attach the execution observation cleanup reports against."""
+        """Attach the execution observation cleanup reports against.
+
+        The observation also supplies the monotonic clock, so the exit stamp is
+        measured on the same clock the run's deadline is.
+        """
         self.observation = observation
+        clock = getattr(observation, "monotonic_clock", None)
+        if callable(clock):
+            self._clock = clock
 
     @property
     def cleanup_escalated(self) -> bool:
@@ -178,8 +181,7 @@ class _SupervisedProcess(asyncio.subprocess.Process):
     def close_output_transports(self) -> None:
         """Release this run's parent-side output descriptors.
 
-        The ``wait4`` owner closes its own; the asyncio delegate's streams own
-        the transports, which must be asked to close explicitly.
+        The ``wait4`` owner closes its own; the asyncio streams are asked.
         """
         close = getattr(self._delegate, "close_output_transports", None)
         if callable(close):
@@ -255,7 +257,7 @@ class _SupervisedProcess(asyncio.subprocess.Process):
             If the supervisor did not record the command's exit status.
         """
         record = await self._next_record()
-        self._exit_at = time.monotonic()
+        self._exit_at = self._clock()
         match record:
             case _Final():
                 self._publish_exit(record)

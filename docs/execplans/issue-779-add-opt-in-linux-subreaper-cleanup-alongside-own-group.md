@@ -828,5 +828,17 @@ clamp. The twenty-third round models the writer's transitions and the per-scan
 signal check with generated adoption, and corrects the module-boundary
 documentation. The twenty-fourth round records every cleanup scan and asserts
 each signal belongs to the scan that preceded it, with adoption verified for 82
-of 100 generated cases. A twenty-fifth assessment request is pending. Hosted
-CI, the original-issue assessment, the formal review loop, and the merge remain.
+of 100 generated cases. The pre-merge checks on the twenty-sixth head added two
+warnings and one error, all repaired here: the caller-cancellation wait in the
+reconciliation is now bounded by the cleanup window, so a settlement that
+suppresses cancellation cannot hold a run's cancellation, and it is pinned by a
+self-bounding regression that fails rather than hangs without the bound; the
+supervised wrapper takes its clock from the attached observation instead of
+calling `time.monotonic` directly; and the developers' guide now describes the
+new internal boundaries — `_subprocess_stream_wait.py`,
+`_subprocess_stdin_hold.py`, `settle_cleanup` and `settle_supervised_cleanup` in
+`_supervisor_teardown.py`, `_LineActivity`'s started event, and
+`mark_cleanup` — in the developers' guide's module-boundary and supervised
+internals sections, with the design document's drain description. A
+twenty-seventh assessment request is pending. Hosted CI, the original-issue
+assessment, the formal review loop, and the merge remain.

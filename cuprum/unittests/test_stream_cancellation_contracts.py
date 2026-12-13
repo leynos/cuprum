@@ -153,6 +153,66 @@ def test_a_twice_cancelled_reconciliation_waits_for_its_settlement(
     asyncio.run(run_case())
 
 
+def test_a_settlement_that_ignores_cancellation_is_abandoned(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A reader that suppresses cancellation must not hold the caller's cancel."""
+
+    async def run_case() -> bool:
+        """Cancel a reconciliation whose settlement never finishes."""
+        started = asyncio.Event()
+        # A reader that swallows cancellation leaves the shielded settlement
+        # pending; without a bound the caller's cancellation never returns.
+        swallow = asyncio.Event()
+
+        async def reconcile(*_args: object) -> _DrainPair:
+            """Park past cancellation so only the cleanup window can end it."""
+            started.set()
+            while not swallow.is_set():
+                try:
+                    await asyncio.wait_for(swallow.wait(), 3600)
+                except asyncio.CancelledError:
+                    continue
+            return typ.cast("_DrainPair", None)
+
+        ctx = _CollectionContext(
+            process=typ.cast("asyncio.subprocess.Process", None),
+            execution=typ.cast(
+                "_SubprocessExecution",
+                types.SimpleNamespace(timeout=None),
+            ),
+            tasks=_owned_tasks((None, None)),
+            pid=None,
+        )
+        reconciliation = asyncio.ensure_future(_reconcile_bounded(ctx, reconcile))
+        await started.wait()
+        reconciliation.cancel()
+        # Observe the cancellation rather than awaiting it: an unbounded wait
+        # never finishes, and the case must fail instead of hanging the suite.
+        done, _ = await asyncio.wait({reconciliation}, timeout=2.0)
+        returned = reconciliation in done
+        # Release the parked settlement so the loop can shut down cleanly even
+        # when the case is about to fail.
+        swallow.set()
+        await asyncio.gather(reconciliation, return_exceptions=True)
+        return returned
+
+    monkeypatch.setattr(
+        "cuprum._subprocess_stream_settlement._drain_context",
+        lambda *_args, **_kwargs: None,
+    )
+    monkeypatch.setattr(
+        "cuprum._subprocess_stream_settlement._INCOMPLETE_CLEANUP_DRAIN_S",
+        0.05,
+    )
+    returned = asyncio.run(run_case())
+
+    assert returned, (
+        "the cancellation must return within the cleanup allowance rather than "
+        "waiting for a settlement that suppresses cancellation"
+    )
+
+
 def test_an_independently_cancelled_settlement_is_an_expiry() -> None:
     """A settlement cancelled on its own expires after a handled cancel."""
 
