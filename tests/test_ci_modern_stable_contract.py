@@ -20,19 +20,16 @@ def _named_step(name: str) -> Step:
 
 
 def test_modern_stable_job_is_one_bounded_linux_lane() -> None:
-    """Keep the compiler experiment to one fork-reachable Linux job."""
+    """Keep the compiler experiment to one hosted Linux job."""
     selected_job = job("ci.yml", "modern-stable")
     assert "strategy" not in selected_job, "modern-stable must not add a CI matrix"
     assert selected_job.get("timeout-minutes") == 90, (
         "the bounded modern-stable lane must retain its 90-minute limit"
     )
     selected_runner = placement("ci.yml", "modern-stable")
-    assert selected_runner.kind == "fork", "modern stable must use the fork runner"
-    assert selected_runner.owned == "ubicloud-standard-2", (
-        "modern stable must use the provisioned two-vCPU runner"
-    )
-    assert selected_runner.fork == "ubuntu-latest", (
-        "fork PRs must retain the GitHub-hosted Linux fallback"
+    assert selected_runner.kind == "literal", "modern stable must use one hosted runner"
+    assert selected_runner.owned == "ubuntu-latest", (
+        "modern stable must run on the GitHub-hosted Linux runner"
     )
 
     environment = selected_job.get("env")

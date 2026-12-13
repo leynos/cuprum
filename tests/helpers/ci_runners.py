@@ -276,11 +276,10 @@ FORBIDDEN_CACHE_PATHS: typ.Final = ("target", "rust/target", "target/debug")
 #: the GitHub-hosted lane and the Ubicloud lane render different values and
 #: read different cache services; a key with two writers has one on each side.
 CACHE_WRITERS: typ.Final[cabc.Mapping[str, tuple[tuple[str, str], ...]]] = {
-    # `lint-test` restores this key and no longer saves it. On its owned arm
-    # it renders the `self-hosted` lane, which is the family `extension-tests`
-    # writes, and the registry holds the resolved dependency graph either job
-    # would have archived.
-    "CARGO_CACHE_KEY": (("ci.yml", "extension-tests"),),
+    # `extension-tests` runs on the hosted pool and writes the `github-hosted`
+    # lane's registry; `lint-test` renders the `self-hosted` lane on its owned
+    # arm and writes that one. Each archive has one owner.
+    "CARGO_CACHE_KEY": (("ci.yml", "extension-tests"), ("ci.yml", "lint-test")),
     # The compiler cache is written by whichever job actually compiles, and
     # each compile shape is its own family. See CACHE_FAMILY_WRITERS: this
     # mapping only says which jobs hold a save step, not which archive each
@@ -292,17 +291,15 @@ CACHE_WRITERS: typ.Final[cabc.Mapping[str, tuple[tuple[str, str], ...]]] = {
     # Ubicloud's default protection; see docs/ci-cache-ownership.md.
     "SCCACHE_CACHE_KEY": (
         ("ci.yml", "benchmark-ratchet"),
-        ("ci.yml", "extension-tests"),
         ("ci.yml", "modern-stable"),
         ("ci.yml", "lint-test"),
         ("ci.yml", "typecheck-test"),
         ("loom.yml", "loom"),
     ),
-    # The matrix writes its interpreters' hosted-lane archives,
-    # `extension-tests` the Ubicloud lane's 3.13 one, and `coverage-upload` its
-    # 3.12 one, since the matrix has no 3.12 leg.
+    # The matrix writes its interpreters' hosted-lane archives, and
+    # `coverage-upload` the Ubicloud lane's 3.12 one, since the matrix has no
+    # 3.12 leg. `extension-tests` restores the hosted 3.13 archive.
     "TOOL_CACHE_KEY": (
-        ("ci.yml", "extension-tests"),
         ("ci.yml", "typecheck-test"),
         ("coverage-main.yml", "coverage-upload"),
     ),
@@ -329,12 +326,12 @@ CACHE_WRITERS: typ.Final[cabc.Mapping[str, tuple[tuple[str, str], ...]]] = {
 CACHE_FAMILY_WRITERS: typ.Final[
     cabc.Mapping[tuple[str, str, tuple[str, ...]], tuple[str, str]]
 ] = {
-    ("CARGO_CACHE_KEY", "self-hosted", ()): ("ci.yml", "extension-tests"),
+    ("CARGO_CACHE_KEY", "self-hosted", ()): ("ci.yml", "lint-test"),
+    ("CARGO_CACHE_KEY", "github-hosted", ()): ("ci.yml", "extension-tests"),
     ("TOOL_CACHE_KEY", "self-hosted", ("3.12",)): (
         "coverage-main.yml",
         "coverage-upload",
     ),
-    ("TOOL_CACHE_KEY", "self-hosted", ("3.13",)): ("ci.yml", "extension-tests"),
     ("TOOL_CACHE_KEY", "github-hosted", ("3.13",)): ("ci.yml", "typecheck-test"),
     ("TOOL_CACHE_KEY", "github-hosted", ("3.14",)): ("ci.yml", "typecheck-test"),
     ("TOOL_CACHE_KEY", "github-hosted", ("3.15",)): ("ci.yml", "typecheck-test"),
@@ -346,11 +343,7 @@ CACHE_FAMILY_WRITERS: typ.Final[
         "ci.yml",
         "typecheck-test",
     ),
-    ("SCCACHE_CACHE_KEY", "self-hosted", ("3.13", "debug")): (
-        "ci.yml",
-        "extension-tests",
-    ),
-    ("SCCACHE_CACHE_KEY", "self-hosted", ("3.13", "modern-stable", "1.99.1")): (
+    ("SCCACHE_CACHE_KEY", "github-hosted", ("3.13", "modern-stable", "1.99.1")): (
         "ci.yml",
         "modern-stable",
     ),
