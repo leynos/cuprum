@@ -15,6 +15,7 @@ import logging
 import typing as typ
 
 from cuprum._capture_cleanup import _finalize_capture_handles
+from cuprum._subprocess_startup_abandon import _release_output_transports
 from cuprum._subprocess_stdin_reclaim import _retrieve_task_outcome
 from cuprum._subprocess_stream_post_exit import _INCOMPLETE_CLEANUP_DRAIN_S
 from cuprum._subprocess_stream_settlement import _cancel_settlement, _run_release
@@ -100,16 +101,35 @@ async def _reconcile_within_allowance(
     if not getattr(ctx.execution, "supervises_descendants", False):
         return await _reconcile_unbounded(ctx, reconcile)
     settle = _start_settle(ctx, reconcile)
-    settled = _settled_or_cancelled(settle, await _await_bounded_work(settle))
+    cancelled = await _await_bounded_work(settle)
+    settled = _settled_or_cancelled(settle, cancelled)
     if settled is not None:
         return settled
-    # The reconciliation was abandoned: cancel the consumers again, then close
-    # the capture sinks the run created. An output transport belongs to the
-    # process rather than to this reconciliation, so the routes that own one
-    # release it themselves.
+    # The reconciliation was abandoned. Its own shielded teardown — the only
+    # other place the pipes and spill files are closed — never runs, so both
+    # are released here: the consumers are cancelled again, the capture sinks
+    # are closed, and the process is asked to release its output transports.
+    # Closing is idempotent, so a route that also releases its own pipes is
+    # unaffected.
     _cancel_settlement(settle, ctx.tasks)
     await _release_captures(ctx)
+    await _release_transports(ctx)
+    if cancelled is not None:
+        raise cancelled
     return None
+
+
+async def _release_transports(ctx: _CollectionContext) -> None:
+    """Ask the process to release the pipes the abandoned run stopped reading.
+
+    A cancellation arriving during the close is re-raised once it has been
+    attempted, so the caller's request is never replaced by the release.
+    """
+    cancelled = await _run_release(
+        lambda: _release_output_transports(ctx.process, ctx.execution)
+    )
+    if cancelled is not None:
+        raise cancelled
 
 
 async def _reconcile_unbounded(
