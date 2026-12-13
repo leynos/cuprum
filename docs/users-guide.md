@@ -7,9 +7,16 @@ pipelines, policy, and production use. Each section builds on the ones before
 it, so reading from the top is the gentlest route; each section also stands
 alone for readers arriving from a search or a link.
 
+The guide assumes working Python and some experience of running programs from a
+terminal. It does not assume `subprocess` or `asyncio`: everything up to
+[Going further](#going-further) uses the synchronous `run_sync()`.
+
 Every Python example in this guide is executed by the project's test suite, so
 it runs as printed. Copy any of them into a file and run it with `python` to
-experiment. The examples that launch a child use the current Python interpreter
+experiment. Each example checks its own outcome with `assert`, so most print
+nothing: silence means the example behaved as described, and a failed check
+raises `AssertionError`. Add a `print()` wherever a value is worth seeing. The
+examples that launch a child use the current Python interpreter
 (`sys.executable`), which avoids assuming that an optional executable such as
 git is installed. The [glossary](#glossary) at the end defines recurring terms.
 
@@ -28,15 +35,17 @@ _Table 1: The three parts of this guide._
 Or jump straight to a task:
 
 - **Run a first command:** [Run a command](#run-a-command).
-- **Replace `subprocess` calls:** [Migrate a caller](#migrate-a-caller), then
-  the [0.2.0 migration guide](v0-2-0-migration-guide.md) when upgrading from
-  Cuprum 0.1.
+- **Replace `subprocess` calls:** [Migrate a caller](#migrate-a-caller).
+- **Upgrade from Cuprum 0.1 or a 0.2.0 beta:** the
+  [0.2.0 migration guide](v0-2-0-migration-guide.md).
 - **Make a script dependable:** [handle failure](#handle-failure),
   [control output](#control-output), and
   [supply input and a deadline](#supply-input-environment-and-a-deadline).
 - **Write output to a file, or feed in large input:**
   [send a stream to a file](#send-a-stream-to-a-file-or-the-parent) or
   [stream input from a producer](#stream-input-from-a-producer).
+- **Keep a large output out of memory:**
+  [capture policies](#capture-policies).
 - **Run several commands:** [connect a pipeline](#connect-a-pipeline) or
   [run commands concurrently](#run-commands-concurrently).
 - **Start a process that outlives the launcher:**
@@ -48,6 +57,7 @@ Or jump straight to a task:
 - **Watch runs in production:**
   [observe production runs](#observe-production-runs).
 - **Something went wrong:** [troubleshoot a run](#troubleshoot-a-run).
+- **An unfamiliar word:** the [glossary](#glossary).
 
 ## Install Cuprum
 
@@ -59,7 +69,7 @@ this guide describes. Name the beta explicitly when installing with pip:
 <!-- shell-example: install-pip -->
 
 ```shell
-python -m pip install "cuprum>=0.2.0b2"
+python -m pip install "cuprum>=0.2.0b3"
 ```
 
 Or add it to a uv project:
@@ -67,11 +77,21 @@ Or add it to a uv project:
 <!-- shell-example: install-uv -->
 
 ```shell
-uv add "cuprum>=0.2.0b2"
+uv add "cuprum>=0.2.0b3"
 ```
 
 The same requirement keeps working once 0.2.0 itself is released. To confirm
 which version is installed, check `importlib.metadata.version("cuprum")`.
+
+This guide describes 0.2.0-beta3. An application still on an earlier beta lacks
+some of what follows, so an `ImportError` or `AttributeError` for a name in
+this guide usually means an older Cuprum is installed; the
+[0.2.0 migration guide](v0-2-0-migration-guide.md) lists what each beta added.
+
+That is everything needed to continue to [Run a command](#run-a-command). The
+rest of this section is for readers who care which distribution was installed.
+
+### Wheels, source distributions, and type information
 
 The pure Python installation has no runtime dependencies. On glibc-based Linux
 (x86_64 and aarch64, glibc 2.28 or newer), macOS (x86_64 and arm64), and
@@ -130,10 +150,16 @@ catalogue = ProgramCatalogue.from_programs(sys.executable, name="my-script")
 python = sh.make(Program(sys.executable), catalogue=catalogue)
 command = python("-c", "print('hello, cuprum!')")
 result = command.run_sync()
+print(result.stdout, end="")
 assert result.ok
 assert result.stdout == "hello, cuprum!\n"
 assert result.stderr == ""
 ```
+
+Run it and `hello, cuprum!` appears. Note who printed it: the child's output
+did not reach the terminal by itself. Cuprum captured it on the result, and the
+script's own `print()` showed it. [Control output](#control-output) explains
+that default and how to change it.
 
 `run_sync()` suits a synchronous script. In an async application, use
 `await command.run()` inside an async function. Both return `CommandResult`.
@@ -150,13 +176,25 @@ quoting and pipes in a string are not interpreted.
 
 ## Handle failure
 
-`UnknownProgramError` means `sh.make()` could not find a program in its
-catalogue — the explicit argument, the innermost `scoped(catalogue=...)`, or
-`DEFAULT_CATALOGUE`. That is a policy or configuration error, raised while
-building rather than running. A registered executable that is absent from the
-operating system raises `FileNotFoundError` at launch. A child that exits
-non-zero returns a result with `ok == False` and an `exit_code`; it does not
-automatically raise.
+A command can go wrong at several points, and Cuprum reports each one
+differently. Table 2 lists them in the order they can happen.
+
+| What went wrong                      | When it is noticed                  | What the caller sees                           |
+| ------------------------------------ | ----------------------------------- | ---------------------------------------------- |
+| The program is not in the catalogue  | Building, in `sh.make()`            | `UnknownProgramError`                          |
+| The active scope forbids the program | Running, before a process starts    | `ForbiddenProgramError`                        |
+| The executable is not installed      | Running, at launch                  | `FileNotFoundError`                            |
+| The child overran its deadline       | Running, when the `timeout` expires | `TimeoutExpired`                               |
+| The child ran and exited non-zero    | After the run                       | A result with `ok == False` and an `exit_code` |
+
+_Table 2: Where a command can fail, and how each failure is reported._
+
+The first and last rows are the ones every script meets. `UnknownProgramError`
+means `sh.make()` could not find a program in its catalogue — the explicit
+argument, the innermost `scoped(catalogue=...)`, or `DEFAULT_CATALOGUE`. That
+is a policy or configuration error, raised while building rather than running.
+A child that exits non-zero is not an exception at all: the run returns a
+result, and the caller decides what the exit code means.
 
 <!-- tested-example: failures -->
 
@@ -183,6 +221,14 @@ Treat a non-zero result according to the called tool's exit-code contract.
 Inspect `stderr` for diagnostics, but do not parse it to decide whether
 Cuprum's catalogue accepted the program. For a missing executable, check the
 path or the child's inherited `PATH`.
+
+Readers used to `subprocess.run(..., check=True)` should note the difference:
+Cuprum never raises for a non-zero exit, so a script that must stop on failure
+tests `result.ok` and raises its own error, as
+[Migrate a caller](#migrate-a-caller) shows. The middle rows of Table 2 are
+covered where they arise: scopes in [Apply a policy](#apply-a-policy), and
+deadlines in
+[Supply input, environment, and a deadline](#supply-input-environment-and-a-deadline).
 
 ## Build arguments deliberately
 
@@ -337,7 +383,47 @@ By default Cuprum captures a child's output and keeps it quiet: `stdout` and
 terminal. _Echo_ mirrors output to the parent's streams as it arrives, which
 suits progress a person is watching. The two are independent, so a run can
 capture, echo, do both, or do neither. When capture is off, `stdout` and
-`stderr` are `None`.
+`stderr` are `None`. All of this is chosen with one `RunOutputOptions` value,
+passed as `output=`:
+
+<!-- tested-example: capture-and-echo -->
+
+```python
+import io
+import sys
+
+from cuprum import ExecutionContext, Program, ProgramCatalogue, RunOutputOptions, sh
+
+catalogue = ProgramCatalogue.from_programs(sys.executable, name="capture-and-echo")
+python = sh.make(Program(sys.executable), catalogue=catalogue)
+command = python("-c", "import sys; print('out'); print('err', file=sys.stderr)")
+
+captured = command.run_sync()
+assert captured.stdout == "out\n" and captured.stderr == "err\n"
+
+# Echo to a sink of our choosing, without keeping a copy.
+terminal = io.StringIO()
+echoed = command.run_sync(
+    output=RunOutputOptions(capture=False, echo=True),
+    context=ExecutionContext(stdout_sink=terminal, stderr_sink=terminal),
+)
+assert echoed.stdout is None and echoed.stderr is None
+assert sorted(terminal.getvalue().splitlines()) == ["err", "out"]
+```
+
+`echo=True` mirrors both streams to `sys.stdout` and `sys.stderr` unless the
+`ExecutionContext` names other sinks. `echo_stdout` and `echo_stderr` choose
+each stream separately; either overrides `echo` for its own stream.
+
+Echo normally limits each mirrored line to 64 KiB, including its truncation
+marker and terminator; captured output remains complete. Set
+`max_echo_line_bytes=None` only when unbounded mirroring is appropriate.
+
+### Captured results and type checkers
+
+This subsection matters to code that is type-checked, or that tests the exact
+class of a result; other readers can skip to
+[Line-level output](#line-level-output).
 
 A captured single-command text run returns `CapturedResult`, whose `stdout` and
 `stderr` are always strings; an empty stream is `""`. Calling `run()` or
@@ -375,39 +461,6 @@ reporting an empty string, because an absent payload and an empty stream are
 different facts. See
 [ADR-026](adrs/adr-0026-narrowed-results-only-for-complete-text-capture.md).
 
-<!-- tested-example: capture-and-echo -->
-
-```python
-import io
-import sys
-
-from cuprum import ExecutionContext, Program, ProgramCatalogue, RunOutputOptions, sh
-
-catalogue = ProgramCatalogue.from_programs(sys.executable, name="capture-and-echo")
-python = sh.make(Program(sys.executable), catalogue=catalogue)
-command = python("-c", "import sys; print('out'); print('err', file=sys.stderr)")
-
-captured = command.run_sync()
-assert captured.stdout == "out\n" and captured.stderr == "err\n"
-
-# Echo to a sink of our choosing, without keeping a copy.
-terminal = io.StringIO()
-echoed = command.run_sync(
-    output=RunOutputOptions(capture=False, echo=True),
-    context=ExecutionContext(stdout_sink=terminal, stderr_sink=terminal),
-)
-assert echoed.stdout is None and echoed.stderr is None
-assert sorted(terminal.getvalue().splitlines()) == ["err", "out"]
-```
-
-`echo=True` mirrors both streams to `sys.stdout` and `sys.stderr` unless the
-`ExecutionContext` names other sinks. `echo_stdout` and `echo_stderr` choose
-each stream separately; either overrides `echo` for its own stream.
-
-Echo normally limits each mirrored line to 64 KiB, including its truncation
-marker and terminator; captured output remains complete. Set
-`max_echo_line_bytes=None` only when unbounded mirroring is appropriate.
-
 ### Line-level output
 
 To react to each line as it arrives, pass a callback as `on_line`. It receives a
@@ -436,86 +489,30 @@ assert [(line.stream, line.text) for line in lines] == [
 ```
 
 The callback runs synchronously and should return promptly. Line order is
-guaranteed within each stream, not across streams. An awaitable observe hook
-observing the same lines is retained and bounded differently; see
-[Awaitable hooks and line backpressure](#awaitable-hooks-and-line-backpressure).
+guaranteed within each stream, not across streams.
 
-For a single command — `SafeCmd.run()` and `SafeCmd.lines()` — a callback that
-raises ends the run at that point rather than after the child's exit. The error
-reaches the caller unchanged, and is not reported as this run's timeout even
-when the callback raised `TimeoutError` itself. Cuprum then terminates and
-reaps the child — and its owned process group, when one was requested — cancels
-the other stream's consumer, and discards any captured output, because no
-result is returned to carry it. Output the callback was never given is lost,
-including lines `SafeCmd.lines()` had read but not yet yielded: iteration ends
-by raising the callback's error. The one exception is an exit wait that has
-already settled with its own timeout when the callback's failure is observed:
-that timeout is then the run's outcome, so the caller does not receive the
-callback's error. An expiry that has merely elapsed while the exit wait is
-still pending changes nothing — precedence follows that settlement, not the
-clock. Awaitable observe hooks follow a different contract: each is a delivery
-task whose earliest failure is reported when the run finalizes, so one failing
-hook does not by itself end the run.
+Three more facts are worth knowing before relying on a callback:
 
-If the stdin source failed as well, the run reports that failure instead,
-because it is what stopped the input the child was waiting on: a producer's own
-error, raised as `StdinSourceError` with the original chained, or whatever
-escaped a supplied payload's write. The writer publishes its failure before its
-own teardown runs — for a payload, before the pipe close that can leave that
-teardown waiting — so a run that ends during the teardown still reports it
-rather than the callback's error; the callback's error is then not reported.
+- **A callback that raises ends the run.** For a single command, Cuprum stops
+  the child and the callback's error reaches the caller. A pipeline reports the
+  error only once every stage has exited. See
+  [When a line callback fails](#when-a-line-callback-fails).
+- **A very long line arrives in pieces.** A line with no terminator is
+  delivered in fragments of at most `max_line_chars` characters (64 Ki by
+  default), so no single callback argument grows without limit. See
+  [Lines that never end](#lines-that-never-end). The bound covers what a
+  callback receives, not what the run keeps: with capture on, the whole output
+  is still held in the parent's memory. To limit that, turn capture off or
+  choose a [bounded](#bounded-capture) or [file-backed](#file-backed-capture)
+  policy.
+- **A pipeline observes its outward-facing streams.** `on_line` on a pipeline
+  run sees final-stage stdout and every stage's stderr; interior stdout feeds
+  the next stage instead.
 
-A consumer can also end **cancelled** rather than failed: an output callback
-may raise `asyncio.CancelledError`, or something may cancel the consumer task
-while the run is still live. That ending leaves the child's pipe undrained
-exactly as a failure does, so the run ends there too. It reports
-`ConsumerCancelledError`, which carries the affected stream in its `stream`
-attribute and is deliberately not an `asyncio.CancelledError`: a caller
-cancelling the run itself still receives `CancelledError`, and neither
-`except asyncio.CancelledError` nor `asyncio.timeout` can mistake the
-consumer's ending for its own. Cuprum terminates and reaps the child on this
-route as well. Pipelines and running-command handles differ: they settle their
-readers only after the process, or every stage, has exited, so a consumer
-cancellation there is reported at finalization rather than ending the run early.
-
-A child that never terminates a line would otherwise grow the retained text
-without limit, and rescan it for every read. Observation therefore keeps at most
-`max_line_chars` decoded characters (64 Ki by default) for one line, and
-publishes anything longer through the same callback as fragments of exactly
-that many characters. The count covers line content only; terminators are not
-counted, so a line of exactly the bound with a terminator is still one event. A
-fragment is not a line in the grammatical sense: it can split a grapheme
-cluster, and the same fragmenting applies to `SafeCmd.lines()` and pipeline
-`on_line` callbacks. The bound is independent of `capture` and `echo` — a run
-with capture off retains no more than a capturing one — and it is distinct from
-`max_echo_line_bytes`, which bounds the mirrored copy in bytes only. Set
-`max_line_chars=None` only when retaining one unbounded line is appropriate.
-Both bounds accept a positive integer or `None`. A non-integer, including
-`bool`, raises `TypeError`; zero or a negative integer raises `ValueError`.
-
-For async consumers needing backpressure, `SafeCmd.lines()` returns a
-`LineStream`: an async iterator of `LineEvent(stream, at, text)` whose `result`
-is available after iteration finishes.
+Async code that wants to pull lines at its own pace, rather than be called
+back, uses `SafeCmd.lines()` instead: an async iterator of the same `LineEvent`
+values, with backpressure.
 [Stream lines as they arrive](#stream-lines-as-they-arrive) shows it in use.
-Breaking out of the loop does not stop the child: close the stream with
-`async with cmd.lines() as stream:` or `await stream.aclose()` to guarantee
-teardown. The stream is prepared eagerly and run lazily, so leaving the
-creating task does not by itself authorize the run: the allowlist, the timeout,
-the executable binding, and the environment policy in force when the first
-event is pulled govern it. Pipelines have no `lines()` method; `on_line` on a
-pipeline run observes final-stage stdout and every stage's stderr. Interior
-stdout feeds the next stage instead. That is also where the early end above
-stops applying: a pipeline run waits for every stage to exit before it settles
-its readers, so a callback that raises there is reported when the run
-finalizes, and a final stage that keeps writing into an undrained pipe is not
-stopped by it. Set `timeout=` on a pipeline run whose lines you observe.
-
-Line observation decodes for display, so an undecodable byte in text mode
-raises under `ExecutionContext(errors="strict")`, exactly as it always has.
-That failure ends the run on the same terms as a raising callback, because the
-consumer task carrying it is what failed. The [byte-exact mode](#binary-output)
-is the one place observation replaces such bytes instead, so that the bytes
-returned to the caller are not decided by a decode the caller never asked for.
 
 ### When an echo destination fails
 
@@ -542,69 +539,6 @@ needs `BrokenPipePolicy` added to it. Echo policy covers only cuprum's own
 writes during a run;
 [Preserve the exit status through a closed pipe](#preserve-the-exit-status-through-a-closed-pipe)
 covers the interpreter's final flush at shutdown.
-
-### Preserve the exit status through a closed pipe
-
-`BrokenPipePolicy` governs cuprum's own echo writes while a run is in progress.
-A command-line tool has a second, later opportunity to lose its status: CPython
-flushes `sys.stdout` and `sys.stderr` after every `atexit` callback has run, so
-a reader that has gone away by then makes that final flush fail, and the
-interpreter reports status 120 in place of the status the application asked for.
-[When an echo destination fails](#when-an-echo-destination-fails) cannot help
-here, because the run is already over.
-
-`cuprum.install_exit_status_guard()` arms a process-level guard. It registers
-one `atexit` callback; the callback flushes each of `sys.stdout` and
-`sys.stderr`, and when — and only when — a flush raises `BrokenPipeError` it
-points that stream's descriptor at the null device, so the interpreter's own
-final flush succeeds harmlessly. A dead stream that yields no usable descriptor
-— because it has no callable `fileno()`, raises from it, or reports a value the
-redirection rejects — is replaced by a sink that discards writes. When the
-descriptor is redirected successfully the stream object keeps its identity, so
-later writes and `fileno()` calls still address the same stream; if the null
-device cannot be opened or duplicated, the stream is replaced by the same sink
-instead. A stream that is `None`, healthy, or deliberately closed (which raises
-`ValueError` rather than `BrokenPipeError`) is left untouched, and the callback
-never raises. A flush that fails for any other reason — including that
-deliberate close — is reported, best effort, on `sys.stderr` and the stream is
-left alone, so a defect other than a closed reader is not silently masked.
-
-The guard is opt-in and per process, and calling it more than once is harmless.
-Importing `cuprum` does not install it. `atexit` runs handlers in reverse
-registration order, so the guard protects only output still buffered when its
-callback runs. A handler registered after the guard runs before it and must
-handle its own `BrokenPipeError` if it flushes a closed stream. A handler
-registered before the guard runs after it, so a later write it makes through
-`sys.stdout` or `sys.stderr` meets the repaired stream: after a descriptor
-redirection that handler can still use the same descriptor, which now names the
-null device, and its write is discarded; after a stream replacement the module
-attribute names the discarding sink.
-
-Whether that helps a handler that captured the stream depends on the repair
-that ran. A captured reference to a redirected stream is safe, because the
-repair changed the descriptor behind the object both references name. A
-captured reference to a replaced stream object is not: the replacement rebinds
-`sys.stdout` or `sys.stderr`, so the handler's own reference still writes
-through the old object and still fails. The guard repairs only the current
-standard streams; it does not touch any other stream object or file that writes
-to the same closed destination. Install the guard at the entry point rather
-than in a library, since only the entry point chooses the process's exit status.
-
-The guard does not repair writes that fail while the application runs. Those
-remain the province of `BrokenPipePolicy` and of the application itself; in
-particular, a write to an unbuffered stream fails at the write itself, before
-any shutdown callback runs, and needs write-time handling. The guard's
-protection begins at finalization, when it repairs the descriptor behind the
-current `sys.stdout` and `sys.stderr`. It observes CPython's finalization
-order, and `os._exit` skips finalization, so neither a different interpreter
-nor an immediate exit is protected.
-
-The guard's closed-pipe behaviour has been verified on POSIX only. The
-behavioural scenarios depend on a write to a closed pipe raising
-`BrokenPipeError`, and that has not been observed on Windows. The guard itself
-uses only `os.dup2`, which is documented on Windows as well, so it is not
-restricted to POSIX; the Windows outcome is unverified rather than refused, and
-the scenarios are skipped there until it is observed.
 
 ### Quiet children
 
@@ -695,7 +629,7 @@ empty. Choose a bound at least as large as the largest expected output chunk.
 Capture keeps output in memory for the caller to read. When output should land
 somewhere else, such as a log file or the parent's own terminal, redirect the
 stream instead. `RunOutputOptions.stdout` and `.stderr` accept a `StdioTarget`,
-and the four kinds differ in who owns the destination (Table 2).
+and the four kinds differ in who owns the destination (Table 3).
 
 | Target                  | The child's stream goes to                                                | Owned by |
 | ----------------------- | ------------------------------------------------------------------------- | -------- |
@@ -704,7 +638,7 @@ and the four kinds differ in who owns the destination (Table 2).
 | `StdioTarget.path(p)`   | The file at `p`, opened just before the spawn and closed just after.      | Cuprum   |
 | `StdioTarget.fd(f)`     | A descriptor or open file object; flushed before the spawn, never closed. | Caller   |
 
-_Table 2: Standard-stream targets._
+_Table 3: Standard-stream targets._
 
 When a stream is left unset, Cuprum uses a pipe if something needs to read it
 and discards the output otherwise. `inherit()` is therefore the way to let an
@@ -758,220 +692,6 @@ only `pipe()` and `inherit()`: the input itself is passed to the run call's
 `stdin=` argument, as it has always been; see
 [Stream input from a producer](#stream-input-from-a-producer).
 
-### Capture policies
-
-Capture is configured per stream, and a stream's policy decides where its bytes
-are kept. `capture=True` and `capture=False` are the shorthands for the
-whole-run switch, and each stream can name its own policy with `capture_stdout`
-and `capture_stderr`:
-
-| Policy                        | What the run reports                                     |
-| ----------------------------- | -------------------------------------------------------- |
-| `True`                        | Complete text, held in the parent's memory. The default. |
-| `False`                       | Nothing: `None` for that stream, and no record.          |
-| `FullCapture()`               | The same as `True`, stated explicitly.                   |
-| `BoundedCapture(max_bytes=N)` | The last `N` bytes, held in memory.                      |
-| `FileBackedCapture(...)`      | Text in memory until the threshold, then a named file.   |
-
-_Table 3: Capture policies and what each stream reports._
-
-For `run()` and pipelines, a per-stream field left at `None` inherits
-`capture`, and a per-stream value always wins for its own stream:
-`capture=True, capture_stderr=False` captures stdout in full and nothing on
-stderr. `SafeCmd.start()` is the handle-specific exception: it forces both
-streams on, while retaining any explicit capture policy. Mixing `capture=` with
-`capture_stdout=` is allowed and well defined, not an error. A value that is
-neither a policy nor a `bool` is refused with `ValueError` before the child is
-spawned.
-
-A stdout or stderr target other than `pipe` is refused while that stream's
-resolved capture policy or echo is enabled, because the parent has no pipe to
-read. Redirection never disables capture or echo automatically. Set the matching
-`capture_stdout`/`capture_stderr` field to `False` (or use `capture=False`
-while leaving that field unset), and set the matching
-`echo_stdout`/`echo_stderr` field to `False` (or use `echo=False` while leaving
-that field unset). An explicit per-stream field still overrides its shorthand.
-
-### Bounded capture
-
-`BoundedCapture` keeps the tail of a stream in memory and reports what it
-dropped. The bound counts **bytes, not characters**, so a multi-byte character
-is never split _in text capture_; a text run's retained tail is always
-decodable on its own. A byte-exact run (`run_bytes()`) asks for the child's own
-bytes, so it is handed the exact byte tail instead: trimming it to a code-point
-boundary would discard data the caller asked for, and that tail need not be
-independently decodable.
-
-<!-- tested-example: users-guide-bounded-capture -->
-
-```python
-import sys
-
-from cuprum import Program, ProgramCatalogue, sh
-from cuprum.capture_policy import BoundedCapture
-from cuprum.sh import RunOutputOptions
-
-catalogue = ProgramCatalogue.from_programs(sys.executable, name="bounded-capture")
-command = sh.make(Program(sys.executable), catalogue=catalogue)(
-    "-c", "import sys; sys.stdout.write('abcdefghij')"
-)
-options = RunOutputOptions(
-    capture_stdout=BoundedCapture(max_bytes=4), capture_stderr=False
-)
-result = command.run_sync(output=options)
-assert result.stdout == "ghij"
-
-# The record says how much of the stream the result does not show.
-(record,) = result.captures
-assert record.stream == "stdout"
-assert record.policy == "bounded"
-assert record.total_bytes == 10
-assert record.dropped_bytes == 6
-assert record.truncated is True
-```
-
-A bound is a decision about what the _result_ keeps. It never shortens what a
-pipeline stage hands to the stage after it, and it never shortens the mirrored
-copy an echo sink receives; those read the child's own pipe.
-
-Because the head of the stream is gone, a bounded _text_ capture can only be
-trimmed back to a character boundary for encodings whose boundaries survive
-that loss. UTF-8, the fixed-width UTF-16 and UTF-32 codecs, and single-byte
-encodings such as Latin-1 or CP1252 all qualify. A multi-byte East Asian codec
-— Shift-JIS, EUC-JP, GBK, Big5, and their relatives — does not: once the lead
-byte is dropped, its trail byte is indistinguishable from a character of its
-own. A run that pairs `BoundedCapture` with such an encoding is refused with
-`ValueError` before the child is spawned, rather than returning text the child
-never wrote. Use `FullCapture` or `FileBackedCapture` for those encodings, or
-capture the stream as bytes, where nothing is decoded and no cut can be misread.
-
-### File-backed capture
-
-`FileBackedCapture` keeps the stream on the parent's heap until it passes
-`spill_threshold_bytes`, then moves it to a file and appends there. Past the
-threshold the parent's memory stops tracking the child's output, so a long or
-noisy command no longer costs memory proportional to what it wrote:
-
-<!-- tested-example: users-guide-file-backed-capture -->
-
-```python
-import sys
-import tempfile
-
-from cuprum import Program, ProgramCatalogue, sh
-from cuprum.capture_policy import FileBackedCapture
-from cuprum.sh import RunOutputOptions
-
-catalogue = ProgramCatalogue.from_programs(sys.executable, name="file-backed")
-command = sh.make(Program(sys.executable), catalogue=catalogue)(
-    "-c", "import sys; sys.stdout.write('z' * 4096)"
-)
-with tempfile.TemporaryDirectory() as directory:
-    options = RunOutputOptions(
-        capture_stdout=FileBackedCapture(spill_threshold_bytes=64, directory=directory),
-        capture_stderr=False,
-    )
-    result = command.run_sync(output=options)
-    (record,) = result.captures
-    assert record.storage == "file"
-    # Text mode reports the spill as a file rather than reading it back, so
-    # the result carries no text for a stream the parent did not retain.
-    assert result.stdout is None
-    assert record.path is not None
-    # The run removes its own file before returning; the record is a statement
-    # that the spill happened, not a promise the file is still there.
-    assert not record.path.exists()
-```
-
-In byte mode (`run_bytes()`) a spilled capture is read back, because a caller
-who asked for the child's own bytes cannot be handed anything less. That read
-is O(stream size), so byte mode does not carry the bounded-memory guarantee
-that text mode does.
-
-`directory` defaults to the system temporary directory, and the file's name is a
-`NamedTemporaryFile` name. Pass `keep_file=True` to keep it: the file then
-survives the run, `record.owned` is `False`, and removing it is the caller's
-job. Without it, `record.owned` is `True` and the run removes the file before
-returning the result — on the success path, on a non-zero exit, on a timeout,
-and on cancellation alike. One cancellation is the exception: if the run stops
-before the initial spill's prefix is written, the file has not become the
-caller's yet and cleanup removes it even under `keep_file=True`.
-
-Spill I/O runs off the event loop but is shielded, so a write already handed to
-a worker is never abandoned mid-flight. The operational cost is that a stalled
-spill filesystem — a hung NFS mount, a frozen FUSE filesystem — stalls the run
-with it: the child's deadline may terminate the process, but the run cannot
-settle until the blocked write returns. Put `directory` on a local, responsive
-filesystem when the timeout and cancellation guarantees matter.
-
-A failure on any of the spill file's routes — create, append, read back in byte
-mode, or remove at the end of the run — is absorbed rather than raised: a
-failure of the storage is not a failure of the command that produced it. When
-the run otherwise returns, the caller still receives a result and the three
-retention failures set `storage_failed=True` on the record. Read that flag
-together with `storage`, because the pair distinguishes the cases:
-
-- The file could not be created. The stream never left memory, so `storage`
-  stays `"memory"`, `path` is `None`, and the capture is _complete_ — the
-  caller has the whole stream and only lost the spill.
-- An append failed after the spill began. `storage` is `"file"` and `path`
-  names the file; no further writes are accepted, but the bytes accepted before
-  the failure are offered in a final flush. If that flush and byte-mode
-  read-back succeed, the returned payload includes those bytes. If the flush
-  also fails, the earlier append-failure event remains authoritative, and
-  buffered bytes are not guaranteed in the payload. `storage_failed=True` is
-  what tells the difference between a short capture and an incomplete one.
-- Byte-mode read-back failed. `storage` is `"file"` but no text or bytes are
-  reported, because the bytes could not be recovered. The file follows the
-  policy rather than the failure: it is left in place only under
-  `keep_file=True`, so retrying the read at `record.path` requires that
-  setting. Under the default, cleanup removes the file before the run returns.
-
-A failed removal sets nothing: it is housekeeping, and cleanup runs on the way
-out of every run, including one already carrying the caller's own timeout or
-cancellation. An error about a temporary file must not replace either, so that
-route absorbs its own failure silently: it sets no flag and emits no
-`CaptureEvent`, and the surviving file is the only trace. A storage failure
-never turns a timeout or cancellation into an ordinary result; it is absorbed
-so the run's own outcome stands.
-
-### Reading a stream's capture metadata
-
-Every captured stream contributes one `CapturedStream` to `result.captures`, in
-stdout-then-stderr order, and a stream that was not captured contributes none.
-The record is how a caller learns that a result is a tail rather than the whole
-stream, or that the payload is a file rather than text:
-
-| Field            | Meaning                                       |
-| ---------------- | --------------------------------------------- |
-| `stream`         | `"stdout"` or `"stderr"`.                     |
-| `policy`         | `"full"`, `"bounded"`, or `"file_backed"`.    |
-| `total_bytes`    | What the drain received, not what was kept.   |
-| `dropped_bytes`  | What the bound discarded. `0` for the others. |
-| `storage`        | `"memory"` or `"file"`.                       |
-| `path`           | The spill file, when the storage is a file.   |
-| `owned`          | Whether this run still must remove that file. |
-| `storage_failed` | Whether the spill failed, as above.           |
-| `truncated`      | Derived: `dropped_bytes > 0`.                 |
-
-_Table 4: Fields of a captured stream record._
-
-For a kept spill, `record.read_text()` reads the path synchronously and may
-block. A memory-backed record raises `ValueError`; a missing or unreadable path
-raises `OSError`. Unknown encodings or error handlers raise `LookupError`, and
-strict decoding can raise `UnicodeError`. Callers that need to avoid blocking
-can offload the read to a worker thread.
-
-`truncated` is derived rather than stored, so it cannot disagree with the count
-beside it. Spill transitions and storage failures are also published as
-`CaptureEvent`s; see [Observe production runs](#observe-production-runs).
-
-On a pipeline, `PipelineResult.captures` reports the final stage alone: an
-interior stage relays its stdout to the next stage rather than capturing it, so
-those bytes have no record anywhere. An interior stage's stderr, when that
-stage captures it, is recorded on that stage's own `stages[i].captures`; a
-stage that captured neither stream has an empty `captures`.
-
 ### Binary output
 
 Capture decodes by default, so `stdout` and `stderr` are strings and bytes the
@@ -1005,6 +725,8 @@ The same command through `run_sync()` reports `stdout` as text: a `str` of the
 same length whose invalid bytes have each become `U+FFFD`, which is why the
 comparison above can only pass in binary mode.
 
+#### What byte mode changes, and what it leaves alone
+
 The byte-mode entry points take the same `output`, `timeout`, `context`, and
 (for a single command) `stdin` arguments, and return `BytesCommandResult` or
 `BytesPipelineResult` instead of their text-mode counterparts. Those two
@@ -1036,8 +758,8 @@ be a second, contradictory contract for the same stream.
 `run_bytes(output=RunOutputOptions(on_line=lines.append))` is rejected with
 `ValueError` before the child is spawned. Echoing, sinks, and idle heartbeats
 are unaffected, since they mirror output rather than report it; a sink that
-cannot encode the child's bytes records a `relay_fallback` exactly as it does
-in text mode.
+cannot encode the child's bytes records a `RelayFallback` exactly as it does in
+text mode.
 
 The refusal applies only to a caller-supplied `on_line`. Structured observation
 registered with `sh.observe()` still fires in byte mode: those hooks receive
@@ -1057,6 +779,16 @@ stdout is captured, interior stdout feeds the next stage and is reported as
 `None`, and each stage reports its own `stderr`.
 [Byte-exact runs in telemetry](#byte-exact-runs-in-telemetry) describes how
 logs, metrics, and traces tell the two modes apart.
+
+### Keep less output in memory
+
+Capture holds a child's whole output in the parent's memory. That is the right
+default for the short output most commands produce, and the wrong one for a
+command that can write far more than the caller will read. A capture policy
+bounds what the result keeps: `BoundedCapture` retains only the tail of a
+stream, and `FileBackedCapture` moves a long stream to a file. Each stream can
+have its own policy, and the result says what was dropped or moved. See
+[Capture policies](#capture-policies).
 
 ## Supply input, environment, and a deadline
 
@@ -1160,9 +892,13 @@ size when peak memory matters.
 
 ## Connect a pipeline
 
-Use `|` between command objects. Only final-stage stdout is captured; each
-stage has an exit result. Inspect `PipelineResult.ok` or `failure_index`, since
-the final stage can succeed after an earlier failure.
+Join commands with `|`, as a shell does, to feed each command's stdout to the
+next command's stdin. No shell is involved: Cuprum starts every stage and
+connects them itself. Running the pipeline returns a `PipelineResult`. Its
+`stdout` is the final stage's output, since only that stage's stdout is
+captured, and `stages` holds one result per command. Check `ok`, or
+`failure_index` for the stage that failed first, rather than the final stage's
+exit code alone: the final stage can succeed after an earlier one failed.
 
 <!-- tested-example: pipeline -->
 
@@ -1196,6 +932,12 @@ near-simultaneous completions may use stage order as a tie-break. Interior
 stdout is consumed by the next stage and appears as `None` in that stage's
 result.
 
+### When a stage stops reading early
+
+This subsection describes what happens when a later stage exits before an
+earlier one has finished writing, as `head` does. It matters for pipelines
+whose producers write without limit; others can skip it.
+
 An interior stage's stdout is pumped into the next stage's stdin. If a
 downstream stage exits before the upstream producer has finished, Cuprum keeps
 draining the upstream output for a bounded window, so a producer that writes a
@@ -1227,11 +969,13 @@ for as long as it writes.
 
 ## Run commands concurrently
 
-`run_concurrent()` is async; `run_concurrent_sync()` is for synchronous
-callers. Set `ConcurrentConfig.concurrency` to bound simultaneous children.
-Results follow submission order. `failures` indexes the returned result tuple;
-`failure_submission_indices` maps failures to the original commands when
-fail-fast cancellation omitted some results.
+To run independent commands at the same time, pass them to
+`run_concurrent_sync()`, or await `run_concurrent()` from async code. Each
+command still runs as its own child with its own result; nothing connects them,
+unlike a pipeline. Set `ConcurrentConfig.concurrency` to limit how many
+children run at once. Results follow submission order. `failures` indexes the
+returned result tuple; `failure_submission_indices` maps failures to the
+original commands when fail-fast cancellation omitted some results.
 
 <!-- tested-example: concurrent -->
 
@@ -1254,98 +998,17 @@ non-zero exit. A command that already finished can still appear in results. Use
 `submission_indices` rather than assuming a compacted result position equals
 its original submission index.
 
-## Launch a detached command
-
-`launch_detached()` is async; `launch_detached_sync()` is for synchronous
-callers. Either starts a command whose lifetime leaves Cuprum's ownership. The
-allowlist, executable binding, argument vector, environment, and working
-directory are resolved exactly as for a managed run; then the child is placed
-in its own POSIX session and process group, all three standard streams are
-connected to `/dev/null`, and the call returns a `DetachedLaunch` receipt.
-
-<!-- tested-example: detached-launch -->
-
-```python
-import os
-import signal
-import sys
-
-from cuprum import Program, ProgramCatalogue, ScopeConfig, scoped, sh
-
-python = Program(sys.executable)
-catalogue = ProgramCatalogue.from_programs(python, name="detached")
-build = sh.make(python, catalogue=catalogue)
-
-with scoped(ScopeConfig(allowlist=frozenset({python}))):
-    command = build("-c", "import time; time.sleep(60)")
-    if os.name != "posix":
-        try:
-            command.launch_detached_sync()
-        except ValueError as error:
-            assert "POSIX process groups" in str(error)
-    else:
-        receipt = command.launch_detached_sync()
-        assert receipt.program == python
-        assert receipt.executable == str(python)
-        assert os.getsid(receipt.pid) == receipt.pid
-        os.killpg(receipt.pid, signal.SIGKILL)
-        os.waitpid(receipt.pid, 0)  # The caller reaps the worker it detached.
-```
-
-The receipt has three fields: `pid`, the worker's process identifier;
-`program`, the catalogued program the command named; and `executable`, the file
-that ran. On POSIX the worker leads a new session and process group, so
-`os.getsid` and `os.getpgid` both report the receipt's PID.
-
-A receipt means the worker's `exec` succeeded. It does not mean the worker is
-ready, or even still running: a command that exits immediately after starting
-still produces one. Readiness is the caller's contract with the worker.
-
-From the receipt onward, stopping and reaping the worker belong to the caller.
-Signal `receipt.pid`, or its group with `os.killpg`, which also reaches
-descendants that stayed in the group; a descendant that calls `setsid()` or
-`setpgid()` leaves it and survives the signal. A PID is meaningful only while
-the process it names is alive and unreaped; once the worker has been reaped the
-number may be reused, so confirm that a stored receipt still names the original
-worker before signalling it. While the launcher lives, a worker that exits
-stays a zombie until the launcher exits, because reaping it would be the
-ownership the launch gave away. A long-lived process that detaches workers
-should reap them itself.
-
-Detachment is POSIX-only. A platform without POSIX process groups receives
-`ValueError` before any child is created. A program outside the allowlist raises
-`ForbiddenProgramError`, and an executable that cannot be started raises the
-error `Popen` reports, such as `FileNotFoundError`; neither leaves a child
-behind.
-
-Cancellation follows the same boundary. A cancellation requested while the
-launch is running is not silently swallowed: if it arrives after the worker
-started but before the caller holds the receipt, Cuprum stops the worker and
-re-raises the cancellation. The caller therefore ends up with either a receipt
-or no child.
-
-Dropping a `RunningCommand` or leaving its `async with` block never detaches
-anything. Leaving the block settles the child and stops it; dropping the handle
-runs no Cuprum settlement, so Cuprum does not stop that child either. No option
-on `run()` or `start()` turns a managed run into a detached one. Only these
-entry points transfer lifetime. Capture, echo, timeouts, and `process_group`
-have no effect on a detached launch: it never captures, never streams, and
-never supervises the child. Registered `before()`, `after()`, and `observe()`
-hooks do not run, and no `ExecEvent` is emitted, so logging, metrics, and
-tracing adapters see nothing for a detached launch. Pass an `ExecutionContext`
-for its `env`, `env_mode`, and `cwd` when the worker needs an environment
-overlay or a different working directory.
-
-Survival of the launcher is not survival of the host. Job cleanup, container
-shutdown, and external termination still end the worker.
-
 ## Apply a policy
 
-A catalogue controls builder creation. A scope additionally narrows which
-commands may run. Nested scopes cannot widen their parent's allowlist.
-Registrations such as `env()`, `before()`, `after()`, and `observe()` are
-context-local and are removed when their context manager exits. They do not
-change global environment variables.
+Policy answers "what is this part of the application allowed to run?". Two
+tools express it. A catalogue controls which programs can be built into
+commands at all. A _scope_, a `with scoped(...)` block, additionally narrows
+which commands may run while the block is active, so a deployment helper can be
+held to `git` and `rsync` even though the application as a whole also runs
+other tools. Nested scopes cannot widen their parent's allowlist. Registrations
+such as `env()`, `before()`, `after()`, and `observe()` are context-local and
+are removed when their context manager exits. They do not change global
+environment variables.
 
 `scoped(catalogue=catalogue)` activates a catalogue for the block, so
 `sh.make()` inside it resolves the program from that catalogue without being
@@ -1522,7 +1185,7 @@ assert result.stdout == before.stdout == f"{Path(workdir).name}\n"
 Path(workdir).rmdir()
 ```
 
-Table 5 maps the other common `subprocess` arguments.
+Table 4 maps the other common `subprocess` arguments.
 
 | `subprocess`                             | Cuprum                                                                                            |
 | ---------------------------------------- | ------------------------------------------------------------------------------------------------- |
@@ -1537,7 +1200,7 @@ Table 5 maps the other common `subprocess` arguments.
 | `stdout=None` (inherit the terminal)     | `output=RunOutputOptions(capture=False, echo=True)`                                               |
 | `subprocess.Popen` and `.terminate()`    | `await cmd.start()`; see [Hold a running child](#hold-a-running-child-and-decide-when-to-stop-it) |
 
-_Table 5: Where each `subprocess` argument goes in Cuprum._
+_Table 4: Where each `subprocess` argument goes in Cuprum._
 
 Note the environment row: `subprocess` replaces the child's environment with
 `env=`, whereas Cuprum layers `ExecutionContext.env` over the parent's unless
@@ -1562,6 +1225,8 @@ upgrading from Cuprum 0.1 should also read the
 | `StdinSourceError`                                         | The stdin producer failed; its own exception is chained as `__cause__`.                                                   |
 | `ConsumerCancelledError`                                   | An output consumer ended cancelled before end of stream; inspect `.stream`, and do not treat it as your own cancellation. |
 | `RedactionError`                                           | A redaction rule failed; nothing was exported unredacted. Check the rule it names.                                        |
+| `RunningEventLoopError`                                    | A `*_sync()` method was called from a coroutine; await `run()` or `run_bytes()` there instead.                            |
+| `LiveStreamError`                                          | A live byte reader's drain failed; the original error is chained as `__cause__`.                                          |
 | `SignalAfterExitError`                                     | The child has already exited; treat the recorded outcome as the command's ending.                                         |
 | `UnsupportedSignalError`                                   | Use `terminate()` or `kill()`, which use the platform's own signals.                                                      |
 | Non-zero `exit_code`                                       | Use captured stderr and the tool's documented exit codes.                                                                 |
@@ -1570,7 +1235,7 @@ upgrading from Cuprum 0.1 should also read the
 | Descendant processes outlive a timeout                     | Opt in to [process-group ownership](#reclaim-a-descendant-with-process-group-ownership) on POSIX.                         |
 | No native speed-up                                         | The optional extension may be unavailable or this operation may use Python.                                               |
 
-_Table 6: First checks for common execution outcomes._
+_Table 5: First checks for common execution outcomes._
 
 For the optional native extension, see
 [Choosing a stream backend](#choosing-a-stream-backend) and
@@ -1584,7 +1249,23 @@ commands.
 ## Going further
 
 These recipes build on the sections above for tasks that come up once an
-application relies on Cuprum. Each one is a complete, executed example.
+application relies on Cuprum. Each stands alone and includes an executed
+example, so read only the ones a task calls for. Several use `asyncio`, because
+they keep a child running while other code works; where a recipe has a
+synchronous form, it says so. Table 6 groups them by task.
+
+| To…                                            | Read                                                                                                                                                                                                                                                                                                  |
+| ---------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Describe an application's programs             | [Define an application catalogue](#define-an-application-catalogue), [Wrap commands in project builders](#wrap-commands-in-project-builders)                                                                                                                                                          |
+| React to output while a command runs           | [Stream lines as they arrive](#stream-lines-as-they-arrive), [Consume output from a running child as bytes](#consume-output-from-a-running-child-as-bytes)                                                                                                                                            |
+| Bound or stop a command                        | [Handle a slow command](#handle-a-slow-command), [Hold a running child and decide when to stop it](#hold-a-running-child-and-decide-when-to-stop-it), [Bound a held handle's lifetime](#bound-a-held-handles-lifetime)                                                                                |
+| Start a process that outlives the launcher     | [Launch a detached command](#launch-a-detached-command)                                                                                                                                                                                                                                               |
+| Limit how much output is kept                  | [Capture policies](#capture-policies), [Bounded capture](#bounded-capture), [File-backed capture](#file-backed-capture), [Reading a stream's capture metadata](#reading-a-streams-capture-metadata)                                                                                                   |
+| Keep a tool's exit status when its reader goes | [Preserve the exit status through a closed pipe](#preserve-the-exit-status-through-a-closed-pipe)                                                                                                                                                                                                     |
+| Constrain what runs, and with what environment | [Restrict a block of code to specific programs](#restrict-a-block-of-code-to-specific-programs), [Bind a catalogued program to a specific executable](#bind-a-catalogued-program-to-a-specific-executable), [Choose how a child environment is composed](#choose-how-a-child-environment-is-composed) |
+| Hook into runs and report on them              | [Run code around every command](#run-code-around-every-command), [Log, measure, and trace runs](#log-measure-and-trace-runs), [Other observation channels](#other-observation-channels), [Present output in GitHub Actions](#present-output-in-github-actions)                                        |
+
+_Table 6: Recipes in this part, grouped by task._
 
 ### Define an application catalogue
 
@@ -1723,9 +1404,15 @@ archive value is `-`.
 ### Stream lines as they arrive
 
 Use `lines()` when a caller should react to output before the command finishes.
-Use it as an async context manager whenever the loop can exit early: leaving
-the block closes the stream, which terminates the child in the same way as a
-cancelled `run()`.
+It returns a `LineStream`: an async iterator of `LineEvent(stream, at, text)`
+values, bounded so that a slow consumer slows the child rather than piling
+output up in memory. Pipelines have no `lines()` method; use `on_line` there, as
+[Line-level output](#line-level-output) describes.
+
+Breaking out of the loop does not stop the child. Use the stream as an async
+context manager whenever the loop can exit early: leaving the block closes the
+stream, which terminates the child in the same way as a cancelled `run()`.
+`await stream.aclose()` does the same by hand.
 
 <!-- tested-example: stream-lines -->
 
@@ -1816,6 +1503,83 @@ at the deadline, and the exception arrives on the next `async for` step, not
 from the line it has already received. Consuming promptly is therefore what
 makes the timeout prompt.
 
+#### When a line callback fails
+
+These rules cover both `RunOutputOptions.on_line` and the callbacks behind
+`SafeCmd.lines()`.
+
+For a single command — `SafeCmd.run()` and `SafeCmd.lines()` — a callback that
+raises ends the run at that point rather than after the child's exit. The error
+reaches the caller unchanged, and is not reported as this run's timeout even
+when the callback raised `TimeoutError` itself. Cuprum then terminates and
+reaps the child — and its owned process group, when one was requested — cancels
+the other stream's consumer, and discards any captured output, because no
+result is returned to carry it. Output the callback was never given is lost,
+including lines `SafeCmd.lines()` had read but not yet yielded: iteration ends
+by raising the callback's error. The one exception is an exit wait that has
+already settled with its own timeout when the callback's failure is observed:
+that timeout is then the run's outcome, so the caller does not receive the
+callback's error. An expiry that has merely elapsed while the exit wait is
+still pending changes nothing — precedence follows that settlement, not the
+clock. Awaitable observe hooks follow a different contract: each is a delivery
+task whose earliest failure is reported when the run finalizes, so one failing
+hook does not by itself end the run.
+
+If the stdin source failed as well, the run reports that failure instead,
+because it is what stopped the input the child was waiting on: a producer's own
+error, raised as `StdinSourceError` with the original chained, or whatever
+escaped a supplied payload's write. The writer publishes its failure before its
+own teardown runs — for a payload, before the pipe close that can leave that
+teardown waiting — so a run that ends during the teardown still reports it
+rather than the callback's error; the callback's error is then not reported.
+
+A consumer can also end **cancelled** rather than failed: an output callback
+may raise `asyncio.CancelledError`, or something may cancel the consumer task
+while the run is still live. That ending leaves the child's pipe undrained
+exactly as a failure does, so the run ends there too. It reports
+`ConsumerCancelledError`, which carries the affected stream in its `stream`
+attribute and is deliberately not an `asyncio.CancelledError`: a caller
+cancelling the run itself still receives `CancelledError`, and neither
+`except asyncio.CancelledError` nor `asyncio.timeout` can mistake the
+consumer's ending for its own. Cuprum terminates and reaps the child on this
+route as well. Pipelines and running-command handles differ: they settle their
+readers only after the process, or every stage, has exited, so a consumer
+cancellation there is reported at finalization rather than ending the run early.
+
+A pipeline is where that early end stops applying: a pipeline run waits for
+every stage to exit before it settles its readers, so a callback that raises
+there is reported when the run finalizes, and a final stage that keeps writing
+into an undrained pipe is not stopped by it. Set `timeout=` on a pipeline run
+whose lines are observed.
+
+Line observation decodes for display, so an undecodable byte in text mode
+raises under `ExecutionContext(errors="strict")`, exactly as it always has.
+That failure ends the run on the same terms as a raising callback, because the
+consumer task carrying it is what failed. The [byte-exact mode](#binary-output)
+is the one place observation replaces such bytes instead, so that the bytes
+returned to the caller are not decided by a decode the caller never asked for.
+
+An awaitable observe hook observing the same lines is retained and bounded
+differently; see
+[Awaitable hooks and line backpressure](#awaitable-hooks-and-line-backpressure).
+
+#### Lines that never end
+
+A child that never terminates a line would otherwise grow the retained text
+without limit, and rescan it for every read. Observation therefore keeps at most
+`max_line_chars` decoded characters (64 Ki by default) for one line, and
+publishes anything longer through the same callback as fragments of exactly
+that many characters. The count covers line content only; terminators are not
+counted, so a line of exactly the bound with a terminator is still one event. A
+fragment is not a line in the grammatical sense: it can split a grapheme
+cluster, and the same fragmenting applies to `SafeCmd.lines()` and pipeline
+`on_line` callbacks. The bound is independent of `capture` and `echo` — a run
+with capture off retains no more than a capturing one — and it is distinct from
+`max_echo_line_bytes`, which bounds the mirrored copy in bytes only. Set
+`max_line_chars=None` only when retaining one unbounded line is appropriate.
+Both bounds accept a positive integer or `None`. A non-integer, including
+`bool`, raises `TypeError`; zero or a negative integer raises `ValueError`.
+
 ### Handle a slow command
 
 Pass `timeout` to `run()` or `run_sync()` and catch `TimeoutExpired`, which
@@ -1889,15 +1653,18 @@ assert asyncio.run(stop_a_child()) == -15
 
 `wait(timeout=...)` bounds one call: its expiry stops the child the way a
 timed-out `run()` does and raises `TimeoutExpired` with whatever the child had
-written before it. Because the child is stopped and reaped before that error
-arrives, the outcome it produced is recorded as well — the expiry reaches the
-wait whose clock ran out and no other, so a later `wait()`, `terminate()`,
-`kill()`, or teardown on the same handle reports the exit code instead of
-re-raising an error about a child that is already gone. A `timeout` passed to
-`start()` is instead the default deadline for every `wait()` on that handle,
-because the clock a timeout is measured against starts at the wait that asks
-for one. Neither bounds a child while the handle is merely held: a caller that
-never waits has not armed the timeout.
+written before it. The deadline is a stop deadline for a child that is still
+running: if the child has already exited when it fires, there is nothing to
+stop, so the wait returns the ordinary result once the output has been
+collected, a moment later, rather than raising. Because the child is stopped
+and reaped before that error arrives, the outcome it produced is recorded as
+well — the expiry reaches the wait whose clock ran out and no other, so a later
+`wait()`, `terminate()`, `kill()`, or teardown on the same handle reports the
+exit code instead of re-raising an error about a child that is already gone. A
+`timeout` passed to `start()` is instead the default deadline for every
+`wait()` on that handle, because the clock a timeout is measured against starts
+at the wait that asks for one. Neither bounds a child while the handle is
+merely held: a caller that never waits has not armed the timeout.
 [Bound a held handle's lifetime](#bound-a-held-handles-lifetime) composes a
 spawn-inclusive bound from the same wait. Capture is always on for a handle, so
 a stopped child still reports its output on the result. A per-stream `False`
@@ -2312,8 +2079,7 @@ returns an owned `RunningBytesCommand`, and exposes the child's `stdout` and
 `ByteChunk` values — the stream name, the child's bytes untouched, and a
 per-stream sequence number — while the child is still running.
 
-This interface is **Unreleased**. It is not part of `0.2.0-beta2`, and no
-released wheel provides `start_bytes()`.
+`start_bytes()` is new in 0.2.0-beta3; earlier prereleases do not provide it.
 
 <!-- tested-example: live-byte-streams -->
 
@@ -2381,7 +2147,7 @@ frees space, not when the notified producer resumes.
   and later live bytes are dropped from the reader while capture continues.
 - `TRUNCATED_BY_SETTLEMENT` — settlement began before the reader reached a
   clean end. Bytes that did not fit the queue afterwards exist only in the
-  run's capture.
+  run's capture, and nowhere at all when that stream's capture is off.
 - `FAILED` — the drain or the supervisor failed. Iteration and `wait_eof()`
   raise `LiveStreamError`, chained to the original cause.
 
@@ -2389,15 +2155,18 @@ Normal terminal states drain queued chunks before iteration stops. `FAILED`
 outranks pending chunks, so a protocol consumer sees the failure rather than a
 silently shortened stream.
 
-One platform limit applies to early closure. On Windows, asyncio's named-pipe
-transport did not report, in the probe, a pipe closed by a still-running child
-as `EOF`, so stdout reaches `EOF` when the last process holding the pipe exits;
-a descendant that retains it can delay that past the direct child's exit. The
-probe saw a live child close its own stdout without an `EOF`; it did not
-separately establish that no other handle to the pipe remained open, so the
-restriction describes the observed transport behaviour rather than a proved
-guarantee about half-closed pipes. The POSIX early-close scenario is skipped
-there; stderr's independence and every other reader guarantee are unchanged.
+A stream ends when every handle to its pipe is closed, not when the Python
+stream object is. `sys.stdout.close()` in a Python child leaves descriptor 1
+open on every platform, so the reader sees `EOF` only when that child exits; a
+child that wants to end stdout early must close the descriptor itself, with
+`os.close(1)` or by redirecting it with `os.dup2()`. A descendant that
+inherited the pipe keeps it open in the same way, and can delay `EOF` past the
+direct child's exit.
+
+Early closure works on Windows as it does on POSIX. A running child that closed
+descriptor 1 produced `EOF` at once there, about three seconds before it
+exited, on CPython 3.12, 3.13, and 3.14 on a Windows Server 2022 runner, and
+stderr stayed live throughout.
 
 While a reader is live, delivery is lossless: a consumer that stops reading
 applies backpressure to the child rather than losing a byte. This is the
@@ -2413,18 +2182,20 @@ for capacity: a chunk that still fits is enqueued, the remainder is discarded
 and counted, and a blocked producer is woken. `terminate()`, `kill()`, and the
 `async with` teardown release both queues before the child is stopped, so a
 child that writes a shutdown trailer from its signal handler is not blocked
-behind a full queue; the trailer reaches the capture, and the live reader may
-report truncation. The reader reports `EOF` only when the drain observed the
-stream's end, finalized its capture successfully, and discarded no byte. A
-reader that never reaches an end before reconciliation finishes, one whose
-drain fails finalization, or one whose discarded remainder was non-empty,
-reports `FAILED` or `TRUNCATED_BY_SETTLEMENT` as appropriate. Queue release
-does not change capture, so the settled `BytesCommandResult` reports whatever
-the active capture policy retained: `FullCapture` keeps every byte, while a
-bounded or file-backed policy may discard or spill and records that on its
-capture record. Consume to end-of-stream before awaiting the result when the
-live stream and the capture must agree; a `wait()` that starts first is already
-a settlement.
+behind a full queue; the trailer reaches the capture, when that stream is
+captured, and the live reader may report truncation. That trailer is a POSIX
+behaviour: on Windows `terminate()` ends the process outright, so no handler
+runs, no trailer is written, and the child's exit code is `1`. The reader
+reports `EOF` only when the drain observed the stream's end, finalized its
+capture successfully, and discarded no byte. A reader that never reaches an end
+before reconciliation finishes, one whose drain fails finalization, or one
+whose discarded remainder was non-empty, reports `FAILED` or
+`TRUNCATED_BY_SETTLEMENT` as appropriate. Queue release does not change
+capture, so the settled `BytesCommandResult` reports whatever the active
+capture policy retained: `FullCapture` keeps every byte, while a bounded or
+file-backed policy may discard or spill and records that on its capture record.
+Consume to end-of-stream before awaiting the result when the live stream and
+the capture must agree; a `wait()` that starts first is already a settlement.
 
 Settlement that discarded live bytes writes one `cuprum.stream` warning per
 affected stream, naming the execution, the stream, and the discarded byte
@@ -2489,15 +2260,441 @@ descendant that stays in the child's group; a descendant that leaves the group
 is outside the guarantee. On Windows, a timed-out live-byte run can stop the
 direct child but cannot reap a descendant that inherited a pipe.
 
+### Launch a detached command
+
+Every other way of running a command keeps the child under Cuprum's care until
+it exits. A detached launch is the deliberate exception, for a worker that must
+keep running after the script that started it has finished. Both entry points
+are new in 0.2.0-beta3.
+
+`launch_detached()` is async; `launch_detached_sync()` is for synchronous
+callers. Either starts a command whose lifetime leaves Cuprum's ownership. The
+allowlist, executable binding, argument vector, environment, and working
+directory are resolved exactly as for a managed run; then the child is placed
+in its own POSIX session and process group, all three standard streams are
+connected to `/dev/null`, and the call returns a `DetachedLaunch` receipt.
+
+<!-- tested-example: detached-launch -->
+
+```python
+import os
+import signal
+import sys
+
+from cuprum import Program, ProgramCatalogue, ScopeConfig, scoped, sh
+
+python = Program(sys.executable)
+catalogue = ProgramCatalogue.from_programs(python, name="detached")
+build = sh.make(python, catalogue=catalogue)
+
+with scoped(ScopeConfig(allowlist=frozenset({python}))):
+    command = build("-c", "import time; time.sleep(60)")
+    if os.name != "posix":
+        try:
+            command.launch_detached_sync()
+        except ValueError as error:
+            assert "POSIX process groups" in str(error)
+        else:
+            raise AssertionError("a detached launch must be refused without POSIX")
+    else:
+        receipt = command.launch_detached_sync()
+        assert receipt.program == python
+        assert receipt.executable == str(python)
+        assert os.getsid(receipt.pid) == receipt.pid
+        os.killpg(receipt.pid, signal.SIGKILL)
+        os.waitpid(receipt.pid, 0)  # The caller reaps the worker it detached.
+```
+
+The receipt has three fields: `pid`, the worker's process identifier;
+`program`, the catalogued program the command named; and `executable`, the file
+that ran. On POSIX the worker leads a new session and process group, so
+`os.getsid` and `os.getpgid` both report the receipt's PID.
+
+A receipt means the worker's `exec` succeeded. It does not mean the worker is
+ready, or even still running: a command that exits immediately after starting
+still produces one. Readiness is the caller's contract with the worker.
+
+From the receipt onward, stopping and reaping the worker belong to the caller.
+Signal `receipt.pid`, or its group with `os.killpg`, which also reaches
+descendants that stayed in the group; a descendant that calls `setsid()` or
+`setpgid()` leaves it and survives the signal. A PID is meaningful only while
+the process it names is alive and unreaped; once the worker has been reaped the
+number may be reused, so confirm that a stored receipt still names the original
+worker before signalling it. While the launcher lives, a worker that exits
+stays a zombie until the launcher exits, because reaping it would be the
+ownership the launch gave away. A long-lived process that detaches workers
+should reap them itself.
+
+Detachment is POSIX-only. A platform without POSIX process groups receives
+`ValueError` before any child is created. A program outside the allowlist raises
+`ForbiddenProgramError`, and an executable that cannot be started raises the
+error `Popen` reports, such as `FileNotFoundError`; neither leaves a child
+behind.
+
+Cancellation follows the same boundary. A cancellation requested while the
+launch is running is not silently swallowed: if it arrives after the worker
+started but before the caller holds the receipt, Cuprum stops the worker and
+re-raises the cancellation. The caller therefore ends up with either a receipt
+or no child.
+
+Dropping a `RunningCommand` or leaving its `async with` block never detaches
+anything. Leaving the block settles the child and stops it; dropping the handle
+runs no Cuprum settlement, so Cuprum does not stop that child either. No option
+on `run()` or `start()` turns a managed run into a detached one. Only these
+entry points transfer lifetime. Capture, echo, timeouts, and `process_group`
+have no effect on a detached launch: it never captures, never streams, and
+never supervises the child. Registered `before()`, `after()`, and `observe()`
+hooks do not run, and no `ExecEvent` is emitted, so logging, metrics, and
+tracing adapters see nothing for a detached launch. Pass an `ExecutionContext`
+for its `env`, `env_mode`, and `cwd` when the worker needs an environment
+overlay or a different working directory.
+
+Survival of the launcher is not survival of the host. Job cleanup, container
+shutdown, and external termination still end the worker.
+
+### Capture policies
+
+By default a run keeps all of a child's output in memory, as
+[Capture and echo](#capture-and-echo) describes. This recipe and the three
+after it are for commands whose output is too large for that.
+
+Capture is configured per stream, and a stream's policy decides where its bytes
+are kept. `capture=True` and `capture=False` are the shorthands for the
+whole-run switch, and each stream can name its own policy with `capture_stdout`
+and `capture_stderr`:
+
+| Policy                        | What the run reports                                     |
+| ----------------------------- | -------------------------------------------------------- |
+| `True`                        | Complete text, held in the parent's memory. The default. |
+| `False`                       | Nothing: `None` for that stream, and no record.          |
+| `FullCapture()`               | The same as `True`, stated explicitly.                   |
+| `BoundedCapture(max_bytes=N)` | The last `N` bytes, held in memory.                      |
+| `FileBackedCapture(...)`      | Text in memory until the threshold, then a named file.   |
+
+_Table 7: Capture policies and what each stream reports._
+
+For `run()` and pipelines, a per-stream field left at `None` inherits
+`capture`, and a per-stream value always wins for its own stream:
+`capture=True, capture_stderr=False` captures stdout in full and nothing on
+stderr. `SafeCmd.start()` is the handle-specific exception: it forces both
+streams on, while retaining any explicit capture policy. Mixing `capture=` with
+`capture_stdout=` is allowed and well defined, not an error. A value that is
+neither a policy nor a `bool` is refused with `ValueError` before the child is
+spawned.
+
+A stdout or stderr target other than `pipe` is refused while that stream's
+resolved capture policy or echo is enabled, because the parent has no pipe to
+read. Redirection never disables capture or echo automatically. Set the matching
+`capture_stdout`/`capture_stderr` field to `False` (or use `capture=False`
+while leaving that field unset), and set the matching
+`echo_stdout`/`echo_stderr` field to `False` (or use `echo=False` while leaving
+that field unset). An explicit per-stream field still overrides its shorthand.
+
+### Bounded capture
+
+`BoundedCapture` keeps the tail of a stream in memory and reports what it
+dropped. The bound counts **bytes, not characters**, so a multi-byte character
+is never split _in text capture_; a text run's retained tail is always
+decodable on its own. A byte-exact run (`run_bytes()`) asks for the child's own
+bytes, so it is handed the exact byte tail instead: trimming it to a code-point
+boundary would discard data the caller asked for, and that tail need not be
+independently decodable.
+
+<!-- tested-example: users-guide-bounded-capture -->
+
+```python
+import sys
+
+from cuprum import BoundedCapture, Program, ProgramCatalogue, RunOutputOptions, sh
+
+catalogue = ProgramCatalogue.from_programs(sys.executable, name="bounded-capture")
+command = sh.make(Program(sys.executable), catalogue=catalogue)(
+    "-c", "import sys; sys.stdout.write('abcdefghij')"
+)
+options = RunOutputOptions(
+    capture_stdout=BoundedCapture(max_bytes=4), capture_stderr=False
+)
+result = command.run_sync(output=options)
+assert result.stdout == "ghij"
+
+# The record says how much of the stream the result does not show.
+(record,) = result.captures
+assert record.stream == "stdout"
+assert record.policy == "bounded"
+assert record.total_bytes == 10
+assert record.dropped_bytes == 6
+assert record.truncated is True
+```
+
+A bound is a decision about what the _result_ keeps. It never shortens what a
+pipeline stage hands to the stage after it, and it never shortens the mirrored
+copy an echo sink receives; those read the child's own pipe.
+
+Because the head of the stream is gone, a bounded _text_ capture can only be
+trimmed back to a character boundary for encodings whose boundaries survive
+that loss. UTF-8, the fixed-width UTF-16 and UTF-32 codecs, and single-byte
+encodings such as Latin-1 or CP1252 all qualify. A multi-byte East Asian codec
+— Shift-JIS, EUC-JP, GBK, Big5, and their relatives — does not: once the lead
+byte is dropped, its trail byte is indistinguishable from a character of its
+own. A run that pairs `BoundedCapture` with such an encoding is refused with
+`ValueError` before the child is spawned, rather than returning text the child
+never wrote. Use `FullCapture` or `FileBackedCapture` for those encodings, or
+capture the stream as bytes, where nothing is decoded and no cut can be misread.
+
+### File-backed capture
+
+`FileBackedCapture` keeps the stream on the parent's heap until it passes
+`spill_threshold_bytes`, then moves it to a file and appends there. Past the
+threshold the parent's memory stops tracking the child's output, so a long or
+noisy command no longer costs memory proportional to what it wrote:
+
+<!-- tested-example: users-guide-file-backed-capture -->
+
+```python
+import sys
+import tempfile
+
+from cuprum import FileBackedCapture, Program, ProgramCatalogue, RunOutputOptions, sh
+
+catalogue = ProgramCatalogue.from_programs(sys.executable, name="file-backed")
+command = sh.make(Program(sys.executable), catalogue=catalogue)(
+    "-c", "import sys; sys.stdout.write('z' * 4096)"
+)
+with tempfile.TemporaryDirectory() as directory:
+    options = RunOutputOptions(
+        capture_stdout=FileBackedCapture(spill_threshold_bytes=64, directory=directory),
+        capture_stderr=False,
+    )
+    result = command.run_sync(output=options)
+    (record,) = result.captures
+    assert record.storage == "file"
+    # Text mode reports the spill as a file rather than reading it back, so
+    # the result carries no text for a stream the parent did not retain.
+    assert result.stdout is None
+    assert record.path is not None
+    # The run removes its own file before returning; the record is a statement
+    # that the spill happened, not a promise the file is still there.
+    assert not record.path.exists()
+```
+
+In byte mode (`run_bytes()`) a spilled capture is read back, because a caller
+who asked for the child's own bytes cannot be handed anything less. That read
+is O(stream size), so byte mode does not carry the bounded-memory guarantee
+that text mode does.
+
+`directory` defaults to the system temporary directory, and the file's name is a
+`NamedTemporaryFile` name. Pass `keep_file=True` to keep it: the file then
+survives the run, `record.owned` is `False`, and removing it is the caller's
+job. Without it, `record.owned` is `True` and the run removes the file before
+returning the result — on the success path, on a non-zero exit, on a timeout,
+and on cancellation alike. One cancellation is the exception: if the run stops
+before the initial spill's prefix is written, the file has not become the
+caller's yet and cleanup removes it even under `keep_file=True`.
+
+Spill I/O runs off the event loop but is shielded, so a write already handed to
+a worker is never abandoned mid-flight. The operational cost is that a stalled
+spill filesystem — a hung NFS mount, a frozen FUSE filesystem — stalls the run
+with it: the child's deadline may terminate the process, but the run cannot
+settle until the blocked write returns. Put `directory` on a local, responsive
+filesystem when the timeout and cancellation guarantees matter.
+
+A failure on any of the spill file's routes — create, append, read back in byte
+mode, or remove at the end of the run — is absorbed rather than raised: a
+failure of the storage is not a failure of the command that produced it. When
+the run otherwise returns, the caller still receives a result and the three
+retention failures set `storage_failed=True` on the record. Read that flag
+together with `storage`, because the pair distinguishes the cases:
+
+- The file could not be created. The stream never left memory, so `storage`
+  stays `"memory"`, `path` is `None`, and the capture is _complete_ — the
+  caller has the whole stream and only lost the spill.
+- An append failed after the spill began. `storage` is `"file"` and `path`
+  names the file; no further writes are accepted, but the bytes accepted before
+  the failure are offered in a final flush. If that flush and byte-mode
+  read-back succeed, the returned payload includes those bytes. If the flush
+  also fails, the earlier append-failure event remains authoritative, and
+  buffered bytes are not guaranteed in the payload. `storage_failed=True` is
+  what tells the difference between a short capture and an incomplete one.
+- Byte-mode read-back failed. `storage` is `"file"` but no text or bytes are
+  reported, because the bytes could not be recovered. The file follows the
+  policy rather than the failure: it is left in place only under
+  `keep_file=True`, so retrying the read at `record.path` requires that
+  setting. Under the default, cleanup removes the file before the run returns.
+
+A failed removal sets nothing: it is housekeeping, and cleanup runs on the way
+out of every run, including one already carrying the caller's own timeout or
+cancellation. An error about a temporary file must not replace either, so that
+route absorbs its own failure silently: it sets no flag and emits no
+`CaptureEvent`, and the surviving file is the only trace. A storage failure
+never turns a timeout or cancellation into an ordinary result; it is absorbed
+so the run's own outcome stands.
+
+### Reading a stream's capture metadata
+
+Every captured stream contributes one `CapturedStream` to `result.captures`, in
+stdout-then-stderr order, and a stream that was not captured contributes none.
+The record is how a caller learns that a result is a tail rather than the whole
+stream, or that the payload is a file rather than text:
+
+| Field            | Meaning                                       |
+| ---------------- | --------------------------------------------- |
+| `stream`         | `"stdout"` or `"stderr"`.                     |
+| `policy`         | `"full"`, `"bounded"`, or `"file_backed"`.    |
+| `total_bytes`    | What the drain received, not what was kept.   |
+| `dropped_bytes`  | What the bound discarded. `0` for the others. |
+| `storage`        | `"memory"` or `"file"`.                       |
+| `path`           | The spill file, when the storage is a file.   |
+| `owned`          | Whether this run still must remove that file. |
+| `storage_failed` | Whether the spill failed, as above.           |
+| `truncated`      | Derived: `dropped_bytes > 0`.                 |
+
+_Table 8: Fields of a captured stream record._
+
+For a kept spill, `record.read_text()` reads the path synchronously and may
+block. A memory-backed record raises `ValueError`; a missing or unreadable path
+raises `OSError`. Unknown encodings or error handlers raise `LookupError`, and
+strict decoding can raise `UnicodeError`. Callers that need to avoid blocking
+can offload the read to a worker thread.
+
+`truncated` is derived rather than stored, so it cannot disagree with the count
+beside it. Spill transitions and storage failures are also published as
+`CaptureEvent`s; see [Observe production runs](#observe-production-runs).
+
+On a pipeline, `PipelineResult.captures` reports the final stage alone: an
+interior stage relays its stdout to the next stage rather than capturing it, so
+those bytes have no record anywhere. An interior stage's stderr, when that
+stage captures it, is recorded on that stage's own `stages[i].captures`; a
+stage that captured neither stream has an empty `captures`.
+
+### Preserve the exit status through a closed pipe
+
+`BrokenPipePolicy` governs cuprum's own echo writes while a run is in progress.
+A command-line tool has a second, later opportunity to lose its status: CPython
+flushes `sys.stdout` and `sys.stderr` after every `atexit` callback has run, so
+a reader that has gone away by then makes that final flush fail, and the
+interpreter reports status 120 in place of the status the application asked for.
+[When an echo destination fails](#when-an-echo-destination-fails) cannot help
+here, because the run is already over.
+
+`cuprum.install_exit_status_guard()`, new in 0.2.0-beta3, closes that gap. Call
+it once at the entry point of a command-line tool, before the tool writes any
+output. The example runs a small tool twice, closing its stdout before it exits
+each time, and compares the status each run reports. It uses `subprocess`
+directly because it needs to close the reading end of the tool's pipe by hand:
+
+<!-- tested-example: exit-status-guard -->
+
+```python
+import os
+import subprocess
+import sys
+
+# A stand-in command-line tool: it buffers a report, waits until its reader has
+# gone away, and then asks to exit with status 3.
+TOOL = """
+import sys
+import cuprum
+
+if sys.argv[1] == "guarded":
+    cuprum.install_exit_status_guard()
+print("report")
+sys.stdin.readline()
+sys.exit(3)
+"""
+
+
+def exit_status(mode: str) -> int:
+    tool = subprocess.Popen(
+        [sys.executable, "-c", TOOL, mode],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    )
+    assert tool.stdin is not None and tool.stdout is not None
+    tool.stdout.close()  # The reader leaves, as `tool | head -0` would.
+    tool.stdin.write(b"\n")
+    tool.stdin.close()
+    return tool.wait()
+
+
+if os.name == "posix":
+    assert exit_status("unguarded") == 120, "CPython reports the failed flush"
+    assert exit_status("guarded") == 3, "the guard preserves the requested status"
+```
+
+Without the guard the tool's requested status is lost; with it, the caller sees
+the `3` the tool asked for. The rest of this section states exactly what the
+guard repairs and what it leaves alone.
+
+#### What the guard does at shutdown
+
+`cuprum.install_exit_status_guard()` arms a process-level guard. It registers
+one `atexit` callback; the callback flushes each of `sys.stdout` and
+`sys.stderr`, and when — and only when — a flush raises `BrokenPipeError` it
+points that stream's descriptor at the null device, so the interpreter's own
+final flush succeeds harmlessly. A dead stream that yields no usable descriptor
+— because it has no callable `fileno()`, raises from it, or reports a value the
+redirection rejects — is replaced by a sink that discards writes. When the
+descriptor is redirected successfully the stream object keeps its identity, so
+later writes and `fileno()` calls still address the same stream; if the null
+device cannot be opened or duplicated, the stream is replaced by the same sink
+instead. A stream that is `None`, healthy, or deliberately closed (which raises
+`ValueError` rather than `BrokenPipeError`) is left untouched, and the callback
+never raises. A flush that fails for any other reason — including that
+deliberate close — is reported, best effort, on `sys.stderr` and the stream is
+left alone, so a defect other than a closed reader is not silently masked.
+
+The guard is opt-in and per process, and calling it more than once is harmless.
+Importing `cuprum` does not install it. `atexit` runs handlers in reverse
+registration order, so the guard protects only output still buffered when its
+callback runs. A handler registered after the guard runs before it and must
+handle its own `BrokenPipeError` if it flushes a closed stream. A handler
+registered before the guard runs after it, so a later write it makes through
+`sys.stdout` or `sys.stderr` meets the repaired stream: after a descriptor
+redirection that handler can still use the same descriptor, which now names the
+null device, and its write is discarded; after a stream replacement the module
+attribute names the discarding sink.
+
+Whether that helps a handler that captured the stream depends on the repair
+that ran. A captured reference to a redirected stream is safe, because the
+repair changed the descriptor behind the object both references name. A
+captured reference to a replaced stream object is not: the replacement rebinds
+`sys.stdout` or `sys.stderr`, so the handler's own reference still writes
+through the old object and still fails. The guard repairs only the current
+standard streams; it does not touch any other stream object or file that writes
+to the same closed destination. Install the guard at the entry point rather
+than in a library, since only the entry point chooses the process's exit status.
+
+The guard does not repair writes that fail while the application runs. Those
+remain the province of `BrokenPipePolicy` and of the application itself; in
+particular, a write to an unbuffered stream fails at the write itself, before
+any shutdown callback runs, and needs write-time handling. The guard's
+protection begins at finalization, when it repairs the descriptor behind the
+current `sys.stdout` and `sys.stderr`. It observes CPython's finalization
+order, and `os._exit` skips finalization, so neither a different interpreter
+nor an immediate exit is protected.
+
+The guard preserves the exit status on POSIX only. On Windows it installs
+without error but has no effect on the outcome: a write to a pipe whose reader
+has gone fails there with `OSError: [Errno 22] Invalid argument` rather than
+`BrokenPipeError`, so the guard does not recognize the closed pipe. It reports
+`cuprum exit-status guard: could not inspect stdout` on stderr, and the
+interpreter still exits with status `120`. This was observed on CPython 3.12,
+3.13, and 3.14 on a Windows Server 2022 runner, with the same tool as the
+example above; the behavioural scenarios are skipped on Windows for that reason.
+
 ### Restrict a block of code to specific programs
 
 A scope narrows which catalogued programs may run inside a `with` block.
 Running anything else raises `ForbiddenProgramError`, a `PermissionError`
-subclass, before a process starts. `current_context().is_allowed()` checks a
-program without running it. A `scoped(catalogue=...)` block narrows the
-allowlist to the catalogue's programs _and_ supplies that catalogue to
-`sh.make()`; a `scoped(ScopeConfig(allowlist=...))` block narrows only the
-allowlist and leaves the active catalogue alone. See
+subclass, before a process starts. Inside a restricted scope,
+`current_context().is_allowed()` checks a program without running it. It tests
+membership of the allowlist, so in the default, unrestricted context, whose
+allowlist is empty, it returns `False` for a program that would still run. A
+`scoped(catalogue=...)` block narrows the allowlist to the catalogue's programs
+_and_ supplies that catalogue to `sh.make()`; a
+`scoped(ScopeConfig(allowlist=...))` block narrows only the allowlist and
+leaves the active catalogue alone. See
 [Two enforcement points](#two-enforcement-points).
 
 Each entry derives its policy from the context active at that moment. A scope
@@ -2864,7 +3061,7 @@ Registrations are context-local, like the policy registrations in
 | Rust-pump routing     | `observe_pump(hook)`             | A `PumpEvent` per routing decision; see [Counting pump routing decisions](#counting-pump-routing-decisions)                                         | `PumpMetricsHook` in `cuprum.adapters.pump_metrics`                 |
 | Rust-pump hop spans   | `observe_pump_span(tracer)`      | A span per native hop; see [Rust-pump executor-hop spans](#rust-pump-executor-hop-spans)                                                            | Not applicable                                                      |
 
-_Table 7: Observation channels and their metrics adapters._
+_Table 9: Observation channels and their metrics adapters._
 
 Echo and stream-operation hooks are synchronous and should return `None`.
 Cuprum closes a returned native coroutine without awaiting it; it does not
@@ -2882,9 +3079,8 @@ undelivered source bytes to `cuprum_echo_delivery_bytes_total` with the same
 labels. The adapter never uses sink metadata or output content as a metric
 label.
 
-The `observe_*` functions are importable from `cuprum`, except
-`observe_capture` and `observe_stream_operation`. They live in
-`cuprum.capture_observation` and `cuprum.stream_observation`, respectively. For
+The `observe_*` functions are importable from `cuprum`, with one exception:
+`observe_stream_operation` lives in `cuprum.stream_observation` only. For
 example, a supervisor can record how each stop request went:
 
 <!-- tested-example: control-observation -->
@@ -2921,8 +3117,9 @@ refusals described under
 [Hold a running child](#hold-a-running-child-and-decide-when-to-stop-it).
 
 Only `sh.observe()` hooks can fail a run. Every other channel is fail-open: a
-hook that raises an ordinary exception is logged at `WARNING` with its
-traceback, and the operation it was observing carries on. Their events carry
+hook that raises an ordinary exception is logged with its traceback, and the
+operation it was observing carries on. The record is a `WARNING`, except on the
+line-stream and hop-span channels, which log it at `ERROR`. Their events carry
 only bounded values — no output, argument vectors, or exception text — so the
 metrics hooks can label series without unbounded cardinality.
 
@@ -3189,7 +3386,27 @@ lasts for the step.
 ## Operational reference
 
 These contracts support diagnosis and integration after the first run. They
-retain the exact event and configuration names used by telemetry.
+retain the exact event and configuration names used by telemetry. Nothing here
+is needed to run commands: this part is written to be searched and consulted,
+not read through. It covers three areas:
+
+- **Deadlines and teardown:**
+  - [Timeouts](#timeouts), including
+    [where a timeout comes from](#where-a-timeout-comes-from).
+  - [Process groups](#reclaim-a-descendant-with-process-group-ownership).
+  - The [cleanup](#cleanup-diagnostics), [timeout](#timeout-diagnostics), and
+    [startup reclaim](#startup-reclaim-diagnostics) diagnostics.
+- **Events and adapters:**
+  [Structured execution events](#structured-execution-events), the
+  [Metrics adapter](#metrics-adapter), the [Tracing adapter](#tracing-adapter),
+  and [Byte-exact runs in telemetry](#byte-exact-runs-in-telemetry).
+- **The optional native backend:**
+  - [Choosing a stream backend](#choosing-a-stream-backend)
+  - [Checking the native extension](#checking-the-native-extension)
+  - [Why a hop fell back to Python](#why-a-hop-fell-back-to-python)
+  - [Counting pump routing decisions](#counting-pump-routing-decisions)
+  - [Build prerequisites for native extensions](#build-prerequisites-for-native-extensions)
+  - [Troubleshooting the native extension](#troubleshooting-the-native-extension)
 
 ### Timeouts
 
@@ -3534,9 +3751,14 @@ in the developers' guide for why.
 
 #### Timeout diagnostics
 
-Every expiry on the streamed `run()` / `run_sync()`, `lines()`, and pipeline
-paths writes a structured `WARNING` record to the `cuprum.timeout` logger, even
-when no observe hook is registered. The
+An expiry on the streamed `run()` / `run_sync()`, `lines()`, and pipeline paths
+writes a structured `WARNING` record to the `cuprum.timeout` logger, even when
+no observe hook is registered. One route is quieter: a `run()` whose child had
+already exited, and whose deadline then passed while its output was still being
+collected, raises `TimeoutExpired` without this record and without the
+`timeout` event, so `cuprum_timeouts_total` does not count it either. Its
+`settled` event still reports a `terminal_outcome` of `timeout`, which is the
+signal to count where every expiry matters. The
 `subprocess_timeout_expired pid=… timeout=… mode=…` record carries:
 
 - `cuprum_operation`: `"wait"`
@@ -3556,8 +3778,9 @@ also emits a `DEBUG` `stream_consumer_failed` record on the
 whether or not the run has an observation.
 
 The drain failure is absorbed so it cannot displace `TimeoutExpired` or
-`CancelledError`. Logging is best-effort; the same values are emitted as
-`timeout` and `teardown_error` events, so the two channels cannot disagree.
+`CancelledError`. Logging is best-effort; whenever a record is written, the
+same values are emitted as `timeout` and `teardown_error` events, so the two
+channels cannot disagree.
 
 An owned handle's `wait(timeout=...)` expiry is the exception. It stops and
 reaps the child and records the result, and the `settled` event reports
@@ -3583,9 +3806,11 @@ error being unwound. A suppressed failure is still reported, on two channels
 that carry the same bounded category:
 
 - a `WARNING` record on the `cuprum.reclaim` logger with the message
-  `subprocess_reclaim_failed exec_id=… pid=… operation=… error=…`, carrying the
-  matching `cuprum_exec_id`, `cuprum_pid`, `cuprum_operation`, and
-  `cuprum_error_type` attributes;
+  `subprocess_reclaim_failed exec_id=… pid=… operation=… start_operation=… error=…`,
+  carrying the matching `cuprum_exec_id`, `cuprum_pid`, `cuprum_operation`,
+  `cuprum_start_operation`, and `cuprum_error_type` attributes.
+  `start_operation` names the public entry point whose start was being
+  reclaimed, and appears on the log record only;
 - a `teardown_error` observe event carrying `pid`, `operation`, and
   `error_type`.
 
@@ -4009,9 +4234,10 @@ shared retention list rather than one child, so they carry only the closed
   `interrupted`)
 
 The two pruned counters count dropped _tasks_, not prune operations, so a prune
-that drops nothing moves neither. A successful admission has no metric at all:
-it is logged at `DEBUG` only, because a counter incremented once per admitted
-line would grow with the child's output.
+that drops nothing changes neither value; the collector still receives a zero
+increment of `cuprum_observe_hook_pruned_total` for it. A successful admission
+has no metric at all: it is logged at `DEBUG` only, because a counter
+incremented once per admitted line would grow with the child's output.
 
 `cuprum_executions_total` and `cuprum_failures_total` additionally carry an
 `env_mode` label holding the execution's effective policy — `inherit`,
@@ -4127,8 +4353,8 @@ that waits for observer capacity is recorded as a
 carrying the fixed `operation` value `observe_task_capacity_wait`, the wait's
 `outcome` (`resumed`, `cancelled`, or `interrupted`), `wait_seconds`, `depth`,
 and the phase. A prune is recorded as `cuprum.observe_task_retention` only when
-it actually dropped settled tasks, carrying `kind`, `depth`, `pruned`, and
-`pruned_failures`.
+it actually dropped settled tasks, carrying `kind`, `depth`, `pruned`,
+`pruned_failures`, and the phase.
 
 Both events run on the per-line path: a run held at the ceiling takes one wait
 per deferred line, and may prune once for each. Each kind is therefore recorded
@@ -4290,7 +4516,7 @@ aggregate fields, and nothing else:
 | `operation_count`  | `int`   | Completed operations in the group.                               |
 | `duration_seconds` | `float` | Sum of monotonic operation durations, in seconds, for the group. |
 
-_Table 8: Aggregate fields of each `stream_telemetry` group._
+_Table 10: Aggregate fields of each `stream_telemetry` group._
 
 The telemetry observes only the pure-Python drain and pipeline-transfer paths. A
 `pipeline_transfer` group may therefore be absent when the Rust backend
@@ -4344,12 +4570,12 @@ values:
 | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `raw_fd_unavailable`        | at least one asyncio transport exposed no raw descriptor, so there was nothing to hand over                                                       |
 | `reader_unresumable`        | the reader transport exposes `pause_reading` but not `resume_reading`, so it was left unpaused                                                    |
-| `reader_pause_failed`       | the reader transport could not be paused, so asyncio might still consume the descriptor                                                           |
+| `reader_pause_failed`       | the reader transport could not be paused, or was already closing, so asyncio might still consume the descriptor                                   |
 | `blocking_mode_unavailable` | the descriptors could not be switched to the blocking mode the pump requires                                                                      |
 | `duplicate_fds_unavailable` | the worker's copy of a transport descriptor could not be opened or duplicated — for example, it had closed, or the process ran out of descriptors |
 | `platform_unsupported`      | Windows Proactor pipes use overlapped handles that synchronous Rust I/O cannot safely use                                                         |
 
-_Table 9: Reasons an inter-stage hop declines the Rust pump._
+_Table 11: Reasons an inter-stage hop declines the Rust pump._
 
 These records sit at `DEBUG` rather than `WARNING` because a fall-back is a
 routing decision, not a fault; on platforms where the fast path does not apply,
@@ -4571,7 +4797,7 @@ assert all(name.startswith("cuprum_rust_pump_") for name in pump_counters)
 | `cuprum_rust_pump_handoff_total`               | `outcome` | a Rust writer-resource hand-off outcome was reached              |
 | `cuprum_rust_pump_held_pairs`                  | none      | a hand-off acquired or released the pair held across a drain     |
 
-_Table 10: Metrics emitted by `PumpMetricsHook`._
+_Table 12: Metrics emitted by `PumpMetricsHook`._
 
 `cuprum_rust_pump_held_pairs` is a gauge rather than a counter: it is set to
 the number of descriptor pairs currently held across pending buffered drains. A
@@ -4657,8 +4883,8 @@ raw-handle rejection exposed by the Python shim. `outcome` is the only label on
 this counter. Descriptor numbers, Windows handle values, errno values,
 exception types, exception messages, and tracebacks never become metric labels.
 
-The `reason` label takes exactly the values in Table 9, plus `unknown`, and
-nothing else. Table 9's values are published as the `RustPumpDeclineReason`
+The `reason` label takes exactly the values in Table 11, plus `unknown`, and
+nothing else. Table 11's values are published as the `RustPumpDeclineReason`
 enum and `unknown` as `cuprum.adapters.pump_metrics.UNKNOWN_DECLINE_REASON`, so
 a dashboard can enumerate the series it will see:
 
@@ -4766,8 +4992,14 @@ to read the full benchmark output.
 - **Builder:** the callable that `sh.make()` returns. Calling it with arguments
   produces a `SafeCmd`. Its catalogue is fixed when `sh.make()` is called, so
   the builder still works after the scope that supplied the catalogue exits.
+- **Byte mode:** running with `run_bytes()`, `run_bytes_sync()`, or
+  `start_bytes()`, so that output is reported as the child's own bytes rather
+  than decoded text.
 - **Capture:** keeping a child's output on the result as `stdout` and
   `stderr`. On by default; independent of echo.
+- **Capture policy:** the rule for how one stream's capture is retained: in
+  full, as a bounded tail (`BoundedCapture`), or spilled to a file
+  (`FileBackedCapture`).
 - **Catalogue:** a `ProgramCatalogue`, the set of programs for which builders
   may be created, grouped into projects with metadata. Checked when a builder
   is created. `sh.make()` uses an explicit `catalogue` argument first, then the
@@ -4794,6 +5026,8 @@ to read the full benchmark output.
   stage's stdin.
 - **Observe hook:** a callable registered with `sh.observe()` that receives
   every `ExecEvent`.
+- **Pipeline:** commands joined with `|`, so that each stage's stdout feeds
+  the next stage's stdin. Cuprum connects the stages itself; no shell runs.
 - **Process ID (PID):** the operating system's number for a running process.
   Numbers are reused, so Cuprum correlates by execution ID instead.
 - **Pump:** the component that performs a hop, either in Python or in the
@@ -4806,11 +5040,16 @@ to read the full benchmark output.
   each destination; it never changes the run itself.
 - **Resident set size (RSS):** the memory a process holds in RAM; Cuprum
   reports the child's peak where the platform measures it.
+- **Result:** the `CommandResult` a finished run returns, carrying the exit
+  code, the captured output, and timing. `ok` is true when the exit code is
+  zero.
 - **Running-command handle:** the `RunningCommand` that `SafeCmd.start()`
-  returns, which owns a started child until it is waited for or stopped.
+  returns, or the `RunningBytesCommand` that `start_bytes()` returns, which
+  owns a started child until it is waited for or stopped.
 - **SafeCmd:** a built command — a program plus its argument vector — ready to
-  run. Builders produce them; `run()`, `run_sync()`, `lines()`, and `start()`
-  execute them, and `launch_detached()` hands one to the caller.
+  run. Builders produce them; `run()`, `run_sync()`, `run_bytes()`, `lines()`,
+  `start()`, and `start_bytes()` execute them, and `launch_detached()` hands
+  the started child to the caller.
 - **Scope:** a `with scoped(...)` block that narrows the allowlist and can add
   hooks, a timeout, or environment overlays for the code inside it. A
   `scoped(catalogue=...)` scope also activates that catalogue for `sh.make()`

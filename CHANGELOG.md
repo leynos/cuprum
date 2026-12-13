@@ -1,6 +1,92 @@
 # Changelog
 
-## [Unreleased]
+## [0.2.0-beta3] - 2026-12-13
+
+_Applications upgrading from 0.2.0-beta2 should follow
+[Upgrading from 0.2.0-beta2](docs/v0-2-0-migration-guide.md#upgrading-from-020-beta2)._
+
+### Changed
+
+- **Scope managers derive policy on entry (breaking):** `scoped()` validates
+  and stores its configuration when constructed, and each entry derives its
+  policy from the context active at that moment. A manager prepared before a
+  restriction now intersects with that restriction where it previously widened
+  it, and an out-of-order or foreign-context exit raises `RuntimeError`
+  ([#537](https://github.com/leynos/cuprum/issues/537)).
+- **Configured timeouts bound post-exit work on every route (breaking):** a
+  `timeout=` on `SafeCmd.lines()` or a pipeline now bounds output collection
+  after the children exit, as it already did for `run()`, so a descendant
+  holding an inherited pipe can no longer keep the run open past its deadline
+  ([#533](https://github.com/leynos/cuprum/issues/533)).
+- **GitHub Actions group titles omit arguments by default (breaking):** a
+  single command's log group is titled with the bounded run label,
+  `"<project>: <program>"`, because the header is written before the child
+  starts and regardless of echo or capture. Pass
+  `GitHubActionsSink(argv_title=True)` to restore the argument-bearing title
+  ([#535](https://github.com/leynos/cuprum/issues/535)).
+- **Line observation is bounded by `max_line_chars` (breaking):** a line longer
+  than 64 Ki characters now reaches `on_line`, `lines()`, and observe hooks as
+  fragments, while captured output stays complete.
+  `RunOutputOptions.max_line_chars` chooses another limit, and `None` restores
+  unbounded retention ([#532](https://github.com/leynos/cuprum/issues/532)).
+- **A prepared line stream is authorized when it is pulled (breaking):**
+  `SafeCmd.lines()` re-checks the allowlist and re-resolves an inherited
+  timeout in the task that requests the first event, so a stream built in a
+  permissive scope cannot run a program, or outlive a deadline, that the
+  consuming scope forbids ([#543](https://github.com/leynos/cuprum/issues/543)).
+- **Source builds of the native extension need Rust 1.88:** the crates use
+  `std::io::pipe` and `encoding_rs` 0.8.44 and declare
+  `rust-version = "1.88.0"`, up from 1.85. Pure Python installations and
+  pre-built wheels are unaffected
+  ([#507](https://github.com/leynos/cuprum/issues/507), [#758](https://github.com/leynos/cuprum/issues/758)).
+- **`rust_consume_stream` validates the buffer before the reader:** a call with
+  both an invalid `buffer_size` and an invalid reader descriptor now reports
+  the buffer failure, matching `rust_pump_stream`
+  ([#659](https://github.com/leynos/cuprum/issues/659)).
+- **Typed captured text results:** A default single-command text run returns
+  `CapturedResult`, whose streams are strings and use `""` when empty. Calls
+  with explicit `RunOutputOptions` remain typed as `CommandResult` because
+  those options may disable capture. Replace the permissive fallback with
+  checked narrowing:
+
+  ```python
+  captured = result.require_captured()
+  outcome = CommandOutcome(
+      exit_code=result.exit_code,
+      stdout=captured.stdout,
+      stderr=captured.stderr,
+  )
+  ```
+
+  This replaces `stdout=result.stdout or ""` and `stderr=result.stderr or ""`;
+  if capture was omitted, `require_captured()` raises `ValueError` and names
+  the missing streams ([#515](https://github.com/leynos/cuprum/issues/515)).
+  `CapturedResult` is a distinct dataclass: it does not compare equal to a
+  `CommandResult` with the same fields, and `type(result) is CommandResult` no
+  longer matches captured runs. Consumers relying on those checks should use
+  `isinstance(result, CommandResult)` and compare fields individually.
+- **Per-line hook dispatch stops asking every result whether it is awaitable:**
+  The dispatcher that hands each line event to each observe hook called
+  `inspect.isawaitable` on every hook's return value, which is `None` for the
+  synchronous hooks that dominate real use. It now decides from the result
+  instead of classifying the hook: `None` is dismissed by one identity
+  comparison, a native coroutine is recognized by one exact-type comparison
+  against `types.CoroutineType`, and only the remaining shapes — an
+  `asyncio.Future`, an object with `__await__`, a generator-based coroutine —
+  reach the unchanged `inspect.isawaitable` test. Scheduling, ordering, failure
+  propagation, and every supported hook shape (including a lambda or plain
+  wrapper that returns a coroutine) are unchanged. Three matched py-spy pairs
+  put the detector at 1,932–2,207 sampled frames under the per-line emitter in
+  the control and **zero** in every candidate. A synchronous hook costs about
+  167 ns per event instead of 433 ns, and the line-callback workload's
+  geometric-mean wall-time ratio was 0.9355 with a 95% interval of [0.8977,
+  0.9748], so the change does not regress the scenario. The 5.2.1
+  construction-share metric rises from a 28.1409% control median to 29.3436%,
+  which is that metric's documented inversion when work outside the counted
+  constructor is removed, not a regression. See the
+  [evidence record](docs/tee-hotpath-observe-hook-dispatch-5-2-2.md) and the
+  raw captures under
+  [`docs/profiling/5-2-2-observe-hook-dispatch/`](docs/profiling/5-2-2-observe-hook-dispatch/README.md).
 
 ### Added
 
@@ -47,9 +133,121 @@
   healthy, deliberately closed, and `None` streams alone. It is the per-process
   complement to `BrokenPipePolicy`, which covers echoes during a run
   ([#671](https://github.com/leynos/cuprum/issues/671)).
+- **Per-stream capture policies:** `RunOutputOptions` accepts `capture_stdout`
+  and `capture_stderr`, each naming one of `FullCapture` — the default, and
+  today's behaviour — `BoundedCapture(max_bytes=N)`, or
+  `FileBackedCapture(spill_threshold_bytes=…, directory=…, keep_file=…)`. A
+  stream left at `None` inherits the existing `capture` shorthand and an
+  explicit per-stream value wins for its own stream: for example,
+  `capture=True, capture_stderr=False` captures stdout in full and nothing on
+  stderr. Every current caller resolves exactly as before. A value that is
+  neither a policy nor a `bool` is refused with `ValueError` before the child
+  spawns, so a typo costs an exception rather than a run that captured
+  something unintended.
+
+  A capture policy governs the _result_, never the relay. Bytes a pipeline
+  stage hands the next stage are relayed rather than captured, so a bounded
+  stage still delivers a complete stream to its consumer, and a bound does not
+  shorten the mirrored copy an echo sink receives, which `max_echo_line_bytes`
+  bounds separately on its own path. A `BoundedCapture` therefore retains a
+  suffix of the child's output at the cost of a caller-chosen byte budget
+  rather than a lifetime of unbounded growth, which is what makes a
+  long-running or noisy child affordable to diagnose. The bound is on bytes
+  rather than characters, since bytes are what the child wrote and what the
+  parent holds; the retained tail is trimmed forwards to a code-point boundary
+  before decoding, so a truncated capture never grows a replacement character
+  at its leading edge and never raises out of a strict decoder. It may be a few
+  bytes shorter than `max_bytes` after the trim — never longer, and always a
+  suffix.
+
+  `FileBackedCapture` keeps the stream on the heap until it passes a threshold
+  — one mebibyte by default, and `None` spills on the first byte — then writes
+  the bytes that have arrived to a temporary file and appends every later chunk
+  there, so retention stops growing with the child's output. A stream that
+  never crosses the threshold is finalized exactly as `FullCapture` would have
+  finalized it, so raising the threshold is a pure memory decision and never
+  changes what the caller reads. A spilled text-mode capture reports `None` on
+  `stdout`/`stderr` and names the spill at the record's `path`; the run removes
+  that file before returning, so `CapturedStream.read_text` can read the spill
+  only when the policy was built with `keep_file=True`. A byte-exact run reads
+  the file back before removal instead, because a caller who asked for the
+  child's own bytes cannot be handed anything less, and that read is O(stream
+  size) so byte mode does not carry the bounded-memory guarantee text mode does.
+
+  Cuprum owns the file it creates and removes it on every outcome — success,
+  non-zero exit, timeout, and cancellation alike — so a long-lived process
+  cannot accumulate spill files across runs. `keep_file=True` leaves the file
+  for the caller on every exit route, except for a cancellation landing before
+  the initial spill's prefix is written: until that write lands the file is
+  still the run's, so cleanup removes it. Cleanup is a pair of steps with one
+  owner: the result-construction site closes the handle every settled drain
+  reports, and teardown reconciles the accumulators themselves, which is the
+  only path that reaches a drain cancelled mid-await. `SpillHandle.close` is
+  idempotent and both callers run it under `_shielded_cleanup`, so the two
+  paths agree rather than racing. Spill I/O is shielded as well, so a stalled
+  spill filesystem stalls the run with it: a timeout or cancellation cannot
+  settle until a blocked write returns.
+
+  Every captured stream contributes one `CapturedStream` to the new
+  stdout-then-stderr-ordered `CommandResult.captures`, and `PipelineResult`
+  reports the final stage's records; an uncaptured stream contributes none, so
+  a record's presence is itself the statement that the stream was captured.
+  `total_bytes` reports what the child wrote beside `dropped_bytes` for what
+  the bound discarded, with `truncated` derived from the two, so a caller can
+  always tell a short stream from a shortened one and the counts cannot
+  disagree. `storage` distinguishes memory from file, `path` names the spill,
+  `owned` says who must remove it, and `storage_failed` says the file is
+  incomplete rather than merely short. A storage failure is absorbed rather
+  than raised — a failure to _retain_ output is not a failure of the command
+  that produced it — so the child is still reaped and a run that otherwise
+  returns still hands the caller a result; on a timeout or cancellation there
+  is no result to equip, and the failure is absorbed so the run's own outcome
+  stands. A failed creation leaves the stream on the heap where it is still
+  reported complete, while a failed append keeps the prefix that reached the
+  file and reports `storage_failed`. Both are distinguished by reading the flag
+  together with `storage`. `cuprum.capture_events` and
+  `cuprum.capture_observation` publish the same facts as `CaptureEvent`s on an
+  opt-in `observe_capture` channel carrying only a stream name, a closed-set
+  category, byte counts, and an error _class name_ — never the payload, the
+  spill path, or exception text — so a hook may forward them to a metrics
+  backend whose labels are low-cardinality by contract
+  ([#443](https://github.com/leynos/cuprum/issues/443)).
+- **Bounded delivery of echoed output:**
+  `RunOutputOptions(delivery=BoundedDelivery(...))` moves echo and built-in
+  idle rendering off the run's event loop through a bounded queue, so a
+  blocking sink no longer delays stream reads, timeouts, or cancellation.
+  Output that could not be handed over is reported in `relay_fallbacks` as
+  `dropped`, `undelivered`, or `delivery_error`
+  ([#436](https://github.com/leynos/cuprum/issues/436)).
+- **Capture observation:** `observe_capture()` registers a hook that receives a
+  `CaptureEvent` when a capture policy truncates, spills, or fails
+  ([#443](https://github.com/leynos/cuprum/issues/443)).
+- **Pump hand-off hold events and a held-pairs gauge:** the pump observation
+  channel gains a `handoff_hold` phase with `PumpEvent.held_delta`, and
+  `RustPumpHandoffOutcome` gains `drain_failed`, `drain_cancelled`,
+  `hold_observer_shutdown`, and `submission_abandoned`, which an exhaustive
+  outcome handler must add. A `HeldPairCounterRegistry` passed to
+  `PumpMetricsHook` reports `cuprum_rust_pump_held_pairs` to a collector that
+  implements `GaugeMetricsCollector`
+  ([#549](https://github.com/leynos/cuprum/issues/549)).
+- **A documented lifetime budget for owned handles:** the users' guide gains a
+  tested recipe for bounding how long a `RunningCommand` may be held
+  ([#707](https://github.com/leynos/cuprum/issues/707)).
 
 ### Fixed
 
+- **`git_checkout()` cannot restore a path by mistake (breaking):** the
+  builder emits a trailing `--` in its switch modes, so a name that matches
+  only a tracked path is refused instead of discarding uncommitted edits
+  ([#546](https://github.com/leynos/cuprum/issues/546)).
+- **`tar_create()` and `rsync_sync()` separate operands from options
+  (breaking):** both emit `--` before their path operands, so a path beginning
+  with `-` is archived or copied as a file instead of being parsed as an option
+  ([#538](https://github.com/leynos/cuprum/issues/538)).
+- **Coroutines returned by echo and stream-operation hooks are closed
+  safely:** a failure while closing one is logged and later hooks still run,
+  while shutdown and cancellation signals propagate
+  ([#485](https://github.com/leynos/cuprum/issues/485)).
 - **Overlapping grouped GitHub Actions sessions share one stop-commands
   lease:** the runner holds one stop-commands state per step command processor,
   shared by the step's stdout and stderr, so two grouped sessions writing to
@@ -302,6 +500,7 @@
 _Applications upgrading from 0.1 should follow the
 [0.2.0 migration guide](docs/v0-2-0-migration-guide.md)._
 
+<!-- markdownlint-disable-next-line MD024 -->
 ### Changed
 
 - **Builder keywords named after execution options are rejected (breaking):**
@@ -426,28 +625,6 @@ _Applications upgrading from 0.1 should follow the
   [evidence record](docs/tee-hotpath-line-event-emission-5-2-1.md) and the raw
   captures under
   [`docs/profiling/5-2-1-line-event-emission/`](docs/profiling/5-2-1-line-event-emission/README.md).
-- **Per-line hook dispatch stops asking every result whether it is awaitable:**
-  The dispatcher that hands each line event to each observe hook called
-  `inspect.isawaitable` on every hook's return value, which is `None` for the
-  synchronous hooks that dominate real use. It now decides from the result
-  instead of classifying the hook: `None` is dismissed by one identity
-  comparison, a native coroutine is recognized by one exact-type comparison
-  against `types.CoroutineType`, and only the remaining shapes — an
-  `asyncio.Future`, an object with `__await__`, a generator-based coroutine —
-  reach the unchanged `inspect.isawaitable` test. Scheduling, ordering, failure
-  propagation, and every supported hook shape (including a lambda or plain
-  wrapper that returns a coroutine) are unchanged. Three matched py-spy pairs
-  put the detector at 1,932–2,207 sampled frames under the per-line emitter in
-  the control and **zero** in every candidate. A synchronous hook costs about
-  167 ns per event instead of 433 ns, and the line-callback workload's
-  geometric-mean wall-time ratio was 0.9355 with a 95% interval of [0.8977,
-  0.9748], so the change does not regress the scenario. The 5.2.1
-  construction-share metric rises from a 28.1409% control median to 29.3436%,
-  which is that metric's documented inversion when work outside the counted
-  constructor is removed, not a regression. See the
-  [evidence record](docs/tee-hotpath-observe-hook-dispatch-5-2-2.md) and the
-  raw captures under
-  [`docs/profiling/5-2-2-observe-hook-dispatch/`](docs/profiling/5-2-2-observe-hook-dispatch/README.md).
 
 <!-- markdownlint-disable-next-line MD024 -->
 ### Added
@@ -475,29 +652,6 @@ _Applications upgrading from 0.1 should follow the
   original text before the opaque mask is inserted. Redaction failures raise
   `RedactionError` without falling back to raw text. Metrics remain unchanged
   with bounded labels ([#442](https://github.com/leynos/cuprum/issues/442)).
-- **Typed captured text results:** A default single-command text run returns
-  `CapturedResult`, whose streams are strings and use `""` when empty. Calls
-  with explicit `RunOutputOptions` remain typed as `CommandResult` because
-  those options may disable capture. Replace the permissive fallback with
-  checked narrowing:
-
-  ```python
-  captured = result.require_captured()
-  outcome = CommandOutcome(
-      exit_code=result.exit_code,
-      stdout=captured.stdout,
-      stderr=captured.stderr,
-  )
-  ```
-
-  This replaces `stdout=result.stdout or ""` and `stderr=result.stderr or ""`;
-  if capture was omitted, `require_captured()` raises `ValueError` and names
-  the missing streams ([#515](https://github.com/leynos/cuprum/issues/515)).
-  `CapturedResult` is a distinct dataclass: it does not compare equal to a
-  `CommandResult` with the same fields, and `type(result) is CommandResult` no
-  longer matches captured runs. Consumers relying on those checks should use
-  `isinstance(result, CommandResult)` and compare fields individually.
-
 - **Scoped executable bindings:**
   `bind_executable(program, path_or_resolver, *, allow_relative=False)` binds a
   catalogued program to the executable it should run inside the enclosing
@@ -1066,132 +1220,6 @@ _Applications upgrading from 0.1 should follow the
   `emit_group=` and `emit_annotation=` to switch the two halves of its frame
   off independently, matching the flag vocabulary above
   ([#375](https://github.com/leynos/cuprum/issues/375)).
-- **Byte-exact result mode:** `SafeCmd.run_bytes()` / `run_bytes_sync()` and
-  `Pipeline.run_bytes()` / `run_bytes_sync()` return a subprocess's output as
-  the child's own bytes, through `BytesCommandResult` and
-  `BytesPipelineResult`. The new classes declare the same fields as
-  `CommandResult` and `PipelineResult` — measurements included — except that
-  `stdout` and `stderr` are `bytes | None`, so a binary payload survives the
-  round trip instead of being decoded with a lossy error handler. Capture is
-  the only thing the mode changes: text stays the default, `run()` never
-  returns bytes and `run_bytes()` never returns text, echo sinks and idle
-  heartbeats behave as they do in text mode, and a timeout still carries
-  partial output in the same field. A caller-supplied
-  `RunOutputOptions.on_line` is refused with `ValueError` before the child
-  spawns, because a decoded-text callback beside a byte-exact capture would be
-  a second, contradictory contract for one stream; structured observation
-  registered with `sh.observe()` is unaffected and still receives decoded
-  lines, since capture and line emission travel on separate channels. That
-  holds even under `ExecutionContext(errors="strict")`: a byte-exact run's
-  observation and echo render a _view_ of the child's bytes and replace
-  undecodable input, so an ambient hook cannot raise from the read loop and
-  cost the byte-exact run the bytes it had already captured.
-
-  The replacement view is scoped to byte mode, so text mode is unchanged. A
-  strict text run still raises from the line reader and from echo, exactly as
-  it did before the byte-exact mode existed; its views decode under
-  `ExecutionContext.errors` in step with the capture. Only a byte-exact run
-  gets the non-aborting view, and only where the capture is the child's own
-  bytes.
-
-  An external cancellation re-raises `asyncio.CancelledError` rather than being
-  reported as a timeout.
-
-  The mode an execution used is observable. `ExecEvent` carries a
-  `capture_mode` field on every phase — `CaptureMode.TEXT` or
-  `CaptureMode.BYTES` — for the reason `env_mode` is carried: the mode is
-  resolved before the child spawns and describes the whole execution rather
-  than one measurement, and without it a byte-exact run and a text run of the
-  same command are identical in every counter and span attribute, leaving a
-  timeout or teardown failure unattributable to the mode that hit it. It is a
-  trusted typed field rather than an observation tag, since a caller may shadow
-  any tag key. The logging adapter projects it as `cuprum_capture_mode`, the
-  tracing adapter as `cuprum.capture_mode`, and the metrics adapter as a
-  `capture_mode` label on `cuprum_executions_total` and
-  `cuprum_failures_total`. Only the mode travels; no captured payload, argument
-  vector, or other unbounded value joins it. Two mode-boundary diagnostics are
-  recorded without rendering their inputs: a refused `on_line` logs the mode it
-  turned away, and a mode/payload invariant mismatch logs the mode, stream, and
-  the two types ([#444](https://github.com/leynos/cuprum/issues/444)).
-- **Per-stream capture policies:** `RunOutputOptions` accepts `capture_stdout`
-  and `capture_stderr`, each naming one of `FullCapture` — the default, and
-  today's behaviour — `BoundedCapture(max_bytes=N)`, or
-  `FileBackedCapture(spill_threshold_bytes=…, directory=…, keep_file=…)`. A
-  stream left at `None` inherits the existing `capture` shorthand and an
-  explicit per-stream value wins for its own stream: for example,
-  `capture=True, capture_stderr=False` captures stdout in full and nothing on
-  stderr. Every current caller resolves exactly as before. A value that is
-  neither a policy nor a `bool` is refused with `ValueError` before the child
-  spawns, so a typo costs an exception rather than a run that captured
-  something unintended.
-
-  A capture policy governs the _result_, never the relay. Bytes a pipeline
-  stage hands the next stage are relayed rather than captured, so a bounded
-  stage still delivers a complete stream to its consumer, and a bound does not
-  shorten the mirrored copy an echo sink receives, which `max_echo_line_bytes`
-  bounds separately on its own path. A `BoundedCapture` therefore retains a
-  suffix of the child's output at the cost of a caller-chosen byte budget
-  rather than a lifetime of unbounded growth, which is what makes a
-  long-running or noisy child affordable to diagnose. The bound is on bytes
-  rather than characters, since bytes are what the child wrote and what the
-  parent holds; the retained tail is trimmed forwards to a code-point boundary
-  before decoding, so a truncated capture never grows a replacement character
-  at its leading edge and never raises out of a strict decoder. It may be a few
-  bytes shorter than `max_bytes` after the trim — never longer, and always a
-  suffix.
-
-  `FileBackedCapture` keeps the stream on the heap until it passes a threshold
-  — one mebibyte by default, and `None` spills on the first byte — then writes
-  the bytes that have arrived to a temporary file and appends every later chunk
-  there, so retention stops growing with the child's output. A stream that
-  never crosses the threshold is finalized exactly as `FullCapture` would have
-  finalized it, so raising the threshold is a pure memory decision and never
-  changes what the caller reads. A spilled text-mode capture reports `None` on
-  `stdout`/`stderr` and names the spill at the record's `path`; the run removes
-  that file before returning, so `CapturedStream.read_text` can read the spill
-  only when the policy was built with `keep_file=True`. A byte-exact run reads
-  the file back before removal instead, because a caller who asked for the
-  child's own bytes cannot be handed anything less, and that read is O(stream
-  size) so byte mode does not carry the bounded-memory guarantee text mode does.
-
-  Cuprum owns the file it creates and removes it on every outcome — success,
-  non-zero exit, timeout, and cancellation alike — so a long-lived process
-  cannot accumulate spill files across runs. `keep_file=True` leaves the file
-  for the caller on every exit route, except for a cancellation landing before
-  the initial spill's prefix is written: until that write lands the file is
-  still the run's, so cleanup removes it. Cleanup is a pair of steps with one
-  owner: the result-construction site closes the handle every settled drain
-  reports, and teardown reconciles the accumulators themselves, which is the
-  only path that reaches a drain cancelled mid-await. `SpillHandle.close` is
-  idempotent and both callers run it under `_shielded_cleanup`, so the two
-  paths agree rather than racing. Spill I/O is shielded as well, so a stalled
-  spill filesystem stalls the run with it: a timeout or cancellation cannot
-  settle until a blocked write returns.
-
-  Every captured stream contributes one `CapturedStream` to the new
-  stdout-then-stderr-ordered `CommandResult.captures`, and `PipelineResult`
-  reports the final stage's records; an uncaptured stream contributes none, so
-  a record's presence is itself the statement that the stream was captured.
-  `total_bytes` reports what the child wrote beside `dropped_bytes` for what
-  the bound discarded, with `truncated` derived from the two, so a caller can
-  always tell a short stream from a shortened one and the counts cannot
-  disagree. `storage` distinguishes memory from file, `path` names the spill,
-  `owned` says who must remove it, and `storage_failed` says the file is
-  incomplete rather than merely short. A storage failure is absorbed rather
-  than raised — a failure to _retain_ output is not a failure of the command
-  that produced it — so the child is still reaped and a run that otherwise
-  returns still hands the caller a result; on a timeout or cancellation there
-  is no result to equip, and the failure is absorbed so the run's own outcome
-  stands. A failed creation leaves the stream on the heap where it is still
-  reported complete, while a failed append keeps the prefix that reached the
-  file and reports `storage_failed`. Both are distinguished by reading the flag
-  together with `storage`. `cuprum.capture_events` and
-  `cuprum.capture_observation` publish the same facts as `CaptureEvent`s on an
-  opt-in `observe_capture` channel carrying only a stream name, a closed-set
-  category, byte counts, and an error _class name_ — never the payload, the
-  spill path, or exception text — so a hook may forward them to a metrics
-  backend whose labels are low-cardinality by contract
-  ([#443](https://github.com/leynos/cuprum/issues/443)).
 
 ### Breaking changes
 
@@ -1311,5 +1339,6 @@ _Applications upgrading from 0.1 should follow the
 [^1]: <https://github.com/leynos/cuprum/issues/348>
 [^2]: <https://github.com/leynos/cuprum/issues/356>
 
+[0.2.0-beta3]: https://github.com/leynos/cuprum/compare/v0.2.0-beta2...v0.2.0-beta3
 [0.2.0-beta2]: https://github.com/leynos/cuprum/compare/v0.2.0-beta1...v0.2.0-beta2
 [0.2.0-beta1]: https://github.com/leynos/cuprum/releases/tag/v0.2.0-beta1
