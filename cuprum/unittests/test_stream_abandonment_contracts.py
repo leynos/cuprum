@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import asyncio
 import os
+import sys
+import types
 import typing as typ
 
 import pytest
@@ -334,3 +336,51 @@ def test_an_expiry_reclaims_a_parked_stdin_writer_before_it_releases(
             await asyncio.wait({writer}, timeout=2.0)
 
     asyncio.run(run_case())
+
+
+def test_an_abandoned_run_closes_stdin(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A producer parked after cancellation cannot leave stdin open.
+
+    The writer's own close lives in the frame that finishes the write, so a
+    producer that suppresses cancellation inside ``__anext__`` never reaches
+    it. The abandonment release closes stdin itself, and the close aborts the
+    transport when the reader end never drains. The real pipe is checked while
+    the producer is still parked.
+    """
+    from cuprum._subprocess_stream_settlement import _release_abandoned_run
+
+    async def run_case() -> bool:
+        """Park a producer in ``__anext__`` and read the stdin transport."""
+        process = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-c",
+            "import time; time.sleep(30)",
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+        stdin = process.stdin
+        assert stdin is not None, "the case needs a real stdin pipe"
+        release = asyncio.Event()
+        ctx = _CollectionContext(
+            process=process,
+            execution=typ.cast(
+                "_SubprocessExecution",
+                types.SimpleNamespace(observation=None),
+            ),
+            tasks=_owned_tasks((None, None), (None, None)),
+            pid=None,
+        )
+        try:
+            await _release_abandoned_run(ctx)
+            return stdin.is_closing()
+        finally:
+            release.set()
+            process.kill()
+            await process.wait()
+
+    assert asyncio.run(run_case()), (
+        "the abandonment must close the child's stdin transport"
+    )

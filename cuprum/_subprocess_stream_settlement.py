@@ -181,8 +181,10 @@ async def _release_abandoned_run(ctx: _CollectionContext) -> None:
     # closing a descriptor twice is a no-op — so it is attempted afterwards
     # either way.
     cancelled: asyncio.CancelledError | None = None
-    captures, transports = _release_steps(ctx)
+    stdin, captures, transports = _release_steps(ctx)
     error = await _run_release(lambda: _shielded_cleanup(captures()))
+    cancelled = cancelled or error
+    error = await _run_release(stdin)
     cancelled = cancelled or error
     error = await _run_release(transports)
     cancelled = cancelled or error
@@ -208,15 +210,34 @@ async def _run_release(
 def _release_steps(
     ctx: _CollectionContext,
 ) -> tuple[
-    cabc.Callable[[], cabc.Awaitable[object]], cabc.Callable[[], cabc.Awaitable[object]]
+    cabc.Callable[[], cabc.Awaitable[object]],
+    cabc.Callable[[], cabc.Awaitable[object]],
+    cabc.Callable[[], cabc.Awaitable[object]],
 ]:
-    """Return the abandonment's release steps, captures then transports."""
+    """Return the abandonment's release steps: stdin, captures, transports."""
     from cuprum._subprocess_startup_abandon import _release_output_transports
 
     return (
+        lambda: _close_child_stdin(ctx),
         lambda: _finalize_capture_handles((), ctx.tasks.captures),
         lambda: _release_output_transports(ctx.process, ctx.execution),
     )
+
+
+async def _close_child_stdin(ctx: _CollectionContext) -> None:
+    """Close the child's stdin, releasing the pipe if the close stalls.
+
+    A writer that was cancelled has already closed the pipe in its own
+    ``finally``; asking again would report the second close as a pipe error, so
+    a closing stream is skipped. The close itself aborts the transport when the
+    reader end never drains, which is the state a surviving descendant leaves.
+    """
+    from cuprum._subprocess_stdin import _close_stdin
+
+    stdin = getattr(ctx.process, "stdin", None)
+    if stdin is None or stdin.is_closing():
+        return
+    await _close_stdin(ctx.process, stdin, ctx.execution.observation)
 
 
 async def _settle_within_window(
