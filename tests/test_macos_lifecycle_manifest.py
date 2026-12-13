@@ -30,6 +30,11 @@ _ACCEPTANCE_MODULES = (
     "cuprum/unittests/test_cancelled_run_descendant_tree.py",
 )
 
+# Collecting every manifest target imports the whole selected tree; a loaded
+# host can exceed the suite-wide 30 s bound even though the collection is
+# healthy, so this harness gets its own headroom.
+_COLLECTION_TIMEOUT_S = 120
+
 
 def _module_of(node_id: str) -> str:
     """Return the module path a node ID selects."""
@@ -128,6 +133,7 @@ def test_required_outcomes_cover_the_acceptance_cases() -> None:
     )
 
 
+@pytest.mark.timeout(_COLLECTION_TIMEOUT_S)
 def test_every_predicted_node_id_is_collected(
     collected_node_ids: frozenset[str],
 ) -> None:

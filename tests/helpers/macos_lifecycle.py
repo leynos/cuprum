@@ -77,6 +77,19 @@ TARGETS: typ.Final[tuple[str, ...]] = (
     "cuprum/unittests/test_run_no_stream_post_exit_deadline.py",
     "cuprum/unittests/test_safe_cmd_lines_post_exit_deadline.py",
     "cuprum/unittests/test_safe_cmd_lines_paused_timeout.py",
+    "cuprum/unittests/test_supervisor_cleanup_contracts.py",
+    "cuprum/unittests/test_supervisor_cleanup_rounds.py",
+    "cuprum/unittests/test_supervisor_cleanup_scan.py",
+    "cuprum/unittests/test_supervisor_cleanup_results.py",
+    "cuprum/unittests/test_supervisor_spawn_contracts.py",
+    "cuprum/unittests/test_supervisor_descriptor_contracts.py",
+    "cuprum/unittests/test_supervisor_protocol_frames.py",
+    "cuprum/unittests/test_supervisor_protocol_frames_properties.py",
+    "cuprum/unittests/test_supervisor_protocol_records.py",
+    "cuprum/unittests/test_stream_settlement_contracts.py",
+    "cuprum/unittests/test_stream_cleanup_contracts.py",
+    "cuprum/unittests/test_stream_cancellation_contracts.py",
+    "cuprum/unittests/test_stream_reconciliation_contracts.py",
 )
 
 _PROBE_MODULE = "cuprum/unittests/test_process_exit_probe.py"
@@ -85,6 +98,7 @@ _DIRECT_START_MODULE = "cuprum/unittests/test_direct_start_ownership.py"
 _PIPELINE_DEADLINE_MODULE = "cuprum/unittests/test_pipeline_post_exit_deadline.py"
 _DETACHED_LIFECYCLE_MODULE = "cuprum/unittests/test_detached_launch_lifecycle.py"
 _POLICY_MODULE = "cuprum/unittests/test_process_group_policy.py"
+_DESCRIPTOR_MODULE = "cuprum/unittests/test_supervisor_descriptor_contracts.py"
 
 _NO_PROCFS = (
     "Darwin has no Linux procfs, so this route parameter skips by "
@@ -245,6 +259,27 @@ DESELECTED: typ.Final[tuple[Deselection, ...]] = (
     ),
     Deselection(
         _node(_POLICY_MODULE, "test_a_host_setup_failure_prevents_the_command"),
+        _LINUX_SUPERVISION,
+    ),
+    Deselection(
+        _node(
+            _DESCRIPTOR_MODULE,
+            "test_attachment_failure_sends_a_forced_terminate",
+        ),
+        _LINUX_SUPERVISION,
+    ),
+    Deselection(
+        _node(
+            _DESCRIPTOR_MODULE,
+            "test_relocation_failure_releases_acquired_descriptors",
+        ),
+        _LINUX_SUPERVISION,
+    ),
+    Deselection(
+        _node(
+            _DESCRIPTOR_MODULE,
+            "test_relocation_failure_closes_the_descriptor",
+        ),
         _LINUX_SUPERVISION,
     ),
     *_extension_deselections(),

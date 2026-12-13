@@ -690,6 +690,11 @@ differs; injected-double tests assert the double was actually called.
   as the group teardowns, superseding the earlier log-only decision. The
   outcome values are closed and bounded, and the measured cleanup duration
   rides on the incomplete outcome.
+- 2026-12-13: Route the supervised cleanup records through the documented
+  `cuprum._group_teardown` logger, and assert the `LogRecord.name` in the
+  incomplete-cleanup test. Add the split review-contract modules to the macOS
+  lifecycle manifest and its pull-request path filter, deselecting the three
+  Linux-only descriptor cases with the existing supervision reason.
 
 ## Outcomes & retrospective
 
@@ -778,6 +783,8 @@ cancellation. The pre-merge checks' warnings are also repaired: the migration
 guide signposts the policy, the developers' guide documents the supervisor
 internals, the frame decoder and its size bound have Hypothesis properties, and
 the supervised cleanup outcomes publish through the `group_teardown` event and
-`cuprum_group_teardowns_total` counter. A nineteenth assessment request is
-pending. Hosted CI, the original-issue assessment, the formal review loop, and
-the merge remain.
+`cuprum_group_teardowns_total` counter. The twentieth round routes the
+supervised records through the documented teardown logger and extends the macOS
+lifecycle manifest and its path filter to the split contract modules. A
+twenty-first assessment request is pending. Hosted CI, the original-issue
+assessment, the formal review loop, and the merge remain.
