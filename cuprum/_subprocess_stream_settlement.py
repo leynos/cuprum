@@ -45,6 +45,54 @@ def _settlement_bound(execution: _SubprocessExecution) -> float:
     return max(_INCOMPLETE_CLEANUP_DRAIN_S, remaining)
 
 
+async def _reconcile_within_allowance(
+    ctx: _CollectionContext,
+    reconcile: _Reconcile,
+) -> _DrainPair | None:
+    """Reconcile a run's tasks within one cleanup allowance.
+
+    The exit-wait and post-exit cancellation routes shield their reconciliation
+    so a caller's cancellation cannot abandon the readers mid-drain. That shield
+    is a guarantee only while the reconciliation can finish: a callback that
+    suppresses cancellation would otherwise hold the caller indefinitely. The
+    work gets the allowance, and a reconciliation still running at its end is
+    abandoned to the loop — its readers are already cancelled — so the caller's
+    cancellation or timeout can return.
+
+    Returns
+    -------
+    _DrainPair | None
+        The drained results, or ``None`` when the reconciliation was abandoned.
+
+    """
+    settle = asyncio.ensure_future(
+        reconcile(
+            ctx.process,
+            ctx.execution,
+            ctx.tasks,
+            _drain_context(ctx.execution, ctx.tasks, ctx.pid, preserve=False),
+        )
+    )
+    done, _ = await asyncio.wait(
+        {settle},
+        timeout=_INCOMPLETE_CLEANUP_DRAIN_S,
+    )
+    if settle in done and not settle.cancelled():
+        return settle.result()
+    # The run-owned consumers are cancelled and then abandoned; only the
+    # captures the run created are released here, because an output transport
+    # belongs to the process rather than to this reconciliation and the routes
+    # that own one release it themselves.
+    _cancel_settlement(settle, ctx.tasks)
+    await _release_captures(ctx)
+    return None
+
+
+async def _release_captures(ctx: _CollectionContext) -> None:
+    """Close the capture sinks an abandoned reconciliation left open."""
+    await _run_release(lambda: _finalize_capture_handles((), ctx.tasks.captures))
+
+
 async def _reconcile_bounded(
     ctx: _CollectionContext,
     reconcile: _Reconcile,
