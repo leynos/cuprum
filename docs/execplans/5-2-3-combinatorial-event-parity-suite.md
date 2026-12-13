@@ -6,7 +6,7 @@ This ExecPlan (execution plan) is a living document. The sections `Constraints`,
 be kept up to date as work proceeds.
 
 Status: DRAFT (expert review applied; scope decisions settled by the user on
-2026-12-12; rebased onto `main` at `70e9535ad`; awaiting explicit approval to
+2026-12-12; rebased onto `main` at `215e4bfd9`; awaiting explicit approval to
 implement)
 
 Branch: `5-2-3-combinatorial-event-parity-suite`
@@ -412,7 +412,8 @@ To be completed during implementation.
 ## Context and orientation
 
 Facts in this section were read at `c966dbf14` (`main`, 2026-11-25) and
-re-checked at `70e9535ad` (`main`, 2026-12-12) after the rebase; every seam,
+re-checked at `70e9535ad` (`main`, 2026-12-12) after the rebase; `main` then
+advanced to `215e4bfd9` with no production change under `cuprum/`; every seam,
 helper, and fixture this plan names still exists there. Relocate a symbol with
 `git grep -n "def <name>\|class <name>" -- cuprum tests`.
 
@@ -492,7 +493,7 @@ the mutant runs found none.
 
 ### Frameworks and gates
 
-pytest (below 9.1), pytest-bdd, pytest-timeout (30 s per test), Hypothesis
+pytest, pytest-bdd (9.0.1 or later), pytest-timeout (30 s per test), Hypothesis
 (profile `cuprum-test-suite`, no deadline), and syrupy are already development
 dependencies. `cuprum/unittests/` ships in no wheel. Nose and Skylos scan only
 `cuprum/` outside `unittests/`. Ruff (complexity 8, four arguments, ten
@@ -1449,3 +1450,8 @@ specification; tests of retention extend `test_line_observe_support.py`.
   again, and the skipped-drain fault gained the `lines()` finalization binding
   that `main` now has. `SafeCmd.start_bytes()`, new on `main`, is recorded as a
   residual gap with its own tests. Milestones are unchanged.
+- 2026-12-13: rebased again, onto `main` at `215e4bfd9`, without conflict. The
+  three new commits change CI configuration and dependency pins only (the
+  pytest cap is retired and pytest-bdd is 9.0.1 or later); nothing under
+  `cuprum/` outside the unit tests changed, so the probes recorded at
+  `70e9535ad` stand. No section other than the framework list changed.
