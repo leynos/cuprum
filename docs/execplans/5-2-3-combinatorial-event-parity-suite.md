@@ -326,6 +326,14 @@ Other triggers:
       mismatches), and the five emitter-field faults are rejected in 92 of 100
       and 104 of 112 items — the same figures as before the repair. Evidence in
       `Artefacts and notes`.
+- [x] (2026-12-14) The stability loop (`Concrete steps`) ran to completion on
+      the repaired harness at `a93c18414`: 100 unpinned runs and 50 runs pinned
+      to two processors, **150 of 150 passed, zero failures**. Zero failures in
+      150 runs bounds the per-run failure rate at about 2% at 95% confidence,
+      which is the evidence the `Flakiness` tolerance asks for. No retry was
+      added. The pinned set also measures the run-time tolerance: the four new
+      and modified modules take 10.4 s for all 161 items on `taskset -c 0,1`,
+      well inside the 60 s limit, and no single item approaches 10 s.
 
 ## Surprises & discoveries
 
