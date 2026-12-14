@@ -31,13 +31,22 @@ if typ.TYPE_CHECKING:
 pytestmark = _linux_only
 
 
-def _lose_final_record(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Make cleanup unproven by killing the supervisor before its final record."""
+def _lose_final_record(
+    monkeypatch: pytest.MonkeyPatch,
+    exited: asyncio.Event,
+) -> None:
+    """Make cleanup unproven, signalling *exited* once the command has gone.
+
+    The hook runs only after the command's own exit, so the signal is proof
+    that the producer's failure lands in the post-exit drain rather than in the
+    exit race. A fixed delay could not establish that on a loaded host.
+    """
 
     async def kill_and_lose_final(self: object) -> None:
         """Kill the supervisor, so the drain treats the cleanup as unproven."""
         await asyncio.sleep(0)
         typ.cast("_SupervisedProcess", self).hard_kill()
+        exited.set()
 
     monkeypatch.setattr(
         "cuprum._supervisor_process._SupervisedProcess._read_final",
@@ -45,13 +54,12 @@ def _lose_final_record(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
-async def _produce_then_fail() -> cabc.AsyncIterator[bytes]:
-    """Yield one chunk, let the command exit, then fail the producer."""
+async def _produce_then_fail(
+    exited: asyncio.Event,
+) -> cabc.AsyncIterator[bytes]:
+    """Yield one chunk, wait for the command's exit, then fail the producer."""
     yield b"first"
-    # The pause is what places the failure after the command's own exit: the
-    # run's producer would otherwise fail while the child is still running and
-    # be reported by the exit race rather than by this drain.
-    await asyncio.sleep(0.6)
+    await asyncio.wait_for(exited.wait(), 8.0)
     msg = "producer failed after exit"
     raise RuntimeError(msg)
 
@@ -62,7 +70,8 @@ def test_an_unproven_run_reports_a_producer_that_fails_after_exit(
 ) -> None:
     """A producer failure after the command exits is not swallowed."""
     pid_file = tmp_path / "unproven-producer.pid"
-    _lose_final_record(monkeypatch)
+    exited = asyncio.Event()
+    _lose_final_record(monkeypatch, exited)
 
     async def run_case() -> None:
         """Require the producer's failure rather than a successful result."""
@@ -70,7 +79,7 @@ def test_an_unproven_run_reports_a_producer_that_fails_after_exit(
             await tree_command(pid_file, "exit").run(
                 context=supervised_context(cancel_grace=0.2, timeout=10.0),
                 output=RunOutputOptions(capture=True),
-                stdin=StdinStream(_produce_then_fail()),
+                stdin=StdinStream(_produce_then_fail(exited)),
             )
 
     try:

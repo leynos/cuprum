@@ -4598,8 +4598,10 @@ compels remaining descendants, and is given a fixed one-second window for them
 to disappear; the host allows two seconds beyond `cancel_grace`, then one
 further one-second wait before force-killing the supervisor and a final
 one-second wait after the force-kill, before it records
-`cuprum.supervised_cleanup_allowance_expired`. The worst-case overshoot is
-`cancel_grace` plus four seconds. Without a timeout configured
+`cuprum.supervised_cleanup_allowance_expired`. The supervisor phase's
+worst-case overshoot is `cancel_grace` plus four seconds; stream reconciliation
+and capture finalization follow that phase, and shielded spill I/O can delay
+completion until a blocked write returns. Without a timeout configured
 (`timeout=None`), there is no run deadline for any of these bounds to be
 measured against and no expiry to report. A direct run's post-exit wait for its
 stdin writer is still bounded, by the shared settle window rather than by a
@@ -4981,12 +4983,14 @@ window. The host allows the supervisor `cancel_grace` plus a further two
 seconds for that work. If that expires, it sends a forced request and waits one
 second more; if the supervisor still does not settle, it force-kills the
 supervisor, waits a final second, and records
-`cuprum.supervised_cleanup_allowance_expired`. The worst-case overshoot is
-therefore `cancel_grace` plus four seconds; a cooperative run settles within
-`cancel_grace` plus a little over one second. The run's deadline also covers
-supervisor startup: a handshake that exhausts the remaining budget raises
-`TimeoutExpired` after reclaiming the supervisor. The budget is enforced across
-the interruptible awaits of startup, so a stalled channel or a supervisor that
+`cuprum.supervised_cleanup_allowance_expired`. The supervisor phase's
+worst-case overshoot is therefore `cancel_grace` plus four seconds; a
+cooperative run settles within `cancel_grace` plus a little over one second.
+Stream reconciliation and capture finalization follow the supervisor phase and
+are not covered by that figure. The run's deadline also covers supervisor
+startup: a handshake that exhausts the remaining budget raises `TimeoutExpired`
+after reclaiming the supervisor. The budget is enforced across the
+interruptible awaits of startup, so a stalled channel or a supervisor that
 never reports can expire. The brief synchronous system calls in that sequence
 (`memfd_create`, `socketpair`, descriptor relocation, and the `exec` setup)
 cannot be interrupted mid-call; they complete first, and none of them waits on
@@ -5611,7 +5615,10 @@ The hook collects:
   refusals, owning group teardowns, and the supervised cleanup outcomes
 - `cuprum_group_settle_seconds`: Histogram of how long the capped
   post-`SIGKILL` group wait had run when it expired, observed on the
-  `settlement_timeout` and `supervised_cleanup_incomplete` outcomes
+  `settlement_timeout` outcome. On `supervised_cleanup_incomplete` the value is
+  the `elapsed_s` the supervisor reported in its final record — the time its
+  cleanup actually took — not a capped group wait, so a dashboard should not
+  read the two outcomes as the same measure
 - `cuprum_resource_usage_measurements_total`: Counter incremented once per
   terminal `exit` event that recorded a `resource_usage_mode`, including
   `unavailable`
