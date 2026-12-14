@@ -4437,12 +4437,15 @@ Most applications should leave the backend on `auto`. The
   the Python pathway. An available extension selects the Rust backend, but an
   individual hop can still decline and run on the Python pump, as described
   below. When the extension is absent, the hop's own task raises `ImportError`.
-  The timing of that error depends on the pipeline's shape: an upstream stage
-  that exits promptly lets the `ImportError` reach the caller, while one that
-  keeps writing leaves the failing hop's task unable to drain, so the run ends
-  at its own `timeout=` with `TimeoutExpired` and the `ImportError` is only
-  logged. Give any pipeline a test runs with `rust` a deadline, and catch
-  `TimeoutExpired` as well as `ImportError` around it.
+  Whether that error reaches the caller depends on the pipeline's shape. The
+  failing hop does not cancel the stages around it: the run waits for every
+  stage to exit, and only then reports the hop's `ImportError`. An upstream
+  stage that keeps writing leaves the failing hop unable to drain, and a
+  downstream stage that ignores end of input keeps running, so either can hold
+  the run open. With a `timeout=` that run ends in `TimeoutExpired` and the
+  `ImportError` is only logged; without one it does not end. Give any pipeline
+  a test runs with `rust` a deadline, and catch `TimeoutExpired` as well as
+  `ImportError` around it.
 
 Set `CUPRUM_STREAM_BACKEND` before first backend resolution in the process.
 Cuprum resolves the backend once and caches it, so later changes have no
@@ -4563,12 +4566,15 @@ interpreter itself: `subprocess.run` kills only its direct child on timeout, so
 a pipeline deadline that never fires would leave the child's stages running.
 
 Leave the child's deadline a margin above the pipeline's, not merely larger.
-When the pipeline deadline fires, each running stage gets `SIGTERM` and then up
-to `cancel_grace` seconds (0.5 by default, in `ExecutionContext`) before
-`SIGKILL`. If the child's timeout expired inside that window it would kill only
-the interpreter and leave the stages behind. A margin comfortably above the
-grace period — the 30 seconds here against 0.5 — lets the teardown finish
-first, so both layers of a stalled test clean up after themselves.
+When the pipeline deadline fires, each running stage gets a termination signal
+and then up to `cancel_grace` seconds (0.5 by default, in `ExecutionContext`)
+before a forced kill. On POSIX that is `SIGTERM` then `SIGKILL`; on Windows it
+is `TerminateProcess`, which is already a forced termination, so there is no
+second signal to escalate to but the grace window still applies to the wait. If
+the child's timeout expired inside that window it would kill only the
+interpreter and leave the stages behind. A margin comfortably above the grace
+period — the 30 seconds here against 0.5 — lets the teardown finish first, so
+both layers of a stalled test clean up after themselves.
 
 Pass the value through explicitly, as above: a child started with no `env`
 argument inherits the parent's `CUPRUM_STREAM_BACKEND`, so without an explicit
@@ -5114,13 +5120,14 @@ the installation with `is_rust_available()`, or set `CUPRUM_STREAM_BACKEND` to
 `auto` to fall back to the Python pathway automatically.
 
 The error is raised in the failing hop's task, after the stages have started,
-and whether the caller sees it depends on the pipeline's shape. With an
-upstream stage that exits promptly, the pipe closes and `ImportError` reaches
-the caller. With an upstream stage that keeps writing, that task cannot drain,
-so the run ends at its own `timeout=` and the caller sees `TimeoutExpired`
-instead; the `ImportError` appears only in the `cuprum._backend` warning log.
-Give such a pipeline a deadline, and handle `TimeoutExpired` alongside
-`ImportError`. Without a deadline the run does not end at all.
+and a failed hop does not cancel the stages around it: the run waits for every
+stage to exit before it reports. An upstream stage that keeps writing prevents
+the failing hop from draining, and a downstream stage that ignores end of input
+keeps running, so either can hold the run open past the point the error was
+raised. With a `timeout=` the run then ends in `TimeoutExpired` and the
+`ImportError` appears only in the `cuprum._backend` warning log; without one it
+does not end. Give such a pipeline a deadline, and handle `TimeoutExpired`
+alongside `ImportError`.
 
 #### Hops use the Python fallback on Windows
 
