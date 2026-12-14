@@ -110,11 +110,16 @@ def test_tags_every_phase_is_rejected_by_the_literal_rule() -> None:
     This is the fault the ``start`` comparison cannot see: the emitter and
     ``emit`` are changed together, so only the literal tag expectation catches
     it. If this row were rejected by FIELD as well, the literal rule would be
-    adding nothing.
+    adding nothing. The base cell composes two stream emitters, so the fault
+    applies exactly twice; a minimum would let a seam that stopped biting in one
+    stream pass.
     """
     report, applied = _run_under("tags_every_phase", BASE)
 
-    assert applied >= 1, "the tag fault must have been applied at least once"
+    assert applied == 2, (
+        "the base cell composes two stream emitters, so the tag fault must "
+        f"apply exactly twice; it applied {applied}"
+    )
     assert {violation.rule for violation in report.violations} == {Rule.LITERAL}, (
         "a tag inverted on every phase must be caught by the literal rule alone"
     )
@@ -139,9 +144,11 @@ def test_skipped_final_drain_is_rejected() -> None:
         report, applied = _run_under("drain_skipped", predicted.cell)
         cell_id = predicted.cell.cell_id
 
-        assert applied == 0, (
-            "the drain fault replaces the drain rather than running inside it, "
-            f"so it records no applications; it recorded {applied} in {cell_id}"
+        assert applied == predicted.applications, (
+            "the drain fault replaces the drain and counts each call to the "
+            f"replacement, so it must be called {predicted.applications} times; "
+            f"it was called {applied} times in {cell_id}, which means a run "
+            "that never reached its finalization would pass as evidence"
         )
         rejected_by = {violation.rule for violation in report.violations}
         assert rejected_by == predicted.rules, (

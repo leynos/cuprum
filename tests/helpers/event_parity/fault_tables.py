@@ -220,9 +220,11 @@ MODE_FAULTS: tuple[ModeFault, ...] = (
 class SkippedDrain:
     """The exact rejection a skipped final drain must produce in one cell.
 
-    The drain is replaced, not run, so it applies zero times: the fault is not
-    inside a call that can count. That zero is itself asserted, because a drain
-    fault that started applying would mean it no longer replaces the drain.
+    The drain is replaced, not run, so each call to the replacement is counted
+    rather than each hook task it would have run. ``applications`` is that call
+    count: one for each finalization path the cell reaches, which is fixed by
+    the cell's subject and not by scheduling. Without it, ``applied == 0``
+    would prove nothing about whether the replacement ran at all.
 
     Attributes
     ----------
@@ -235,33 +237,41 @@ class SkippedDrain:
         loses line records outright, and no other field may be required: the
         per-cell rule sets differ because a ``lines()`` run loses a different
         set of records from a pipeline.
+    applications:
+        The exact number of times the replacement drain must be called.
 
     """
 
     cell: matrix.Cell
     rules: frozenset[checks.Rule]
     field: str
+    applications: int
 
 
 # A skipped drain loses the parked awaitable hook's records on three shapes:
 # the two-stage pipeline (which also loses HOOK, because its mixed cell's two
 # hooks no longer agree), a ``lines()`` command, and a single-command pipeline
-# cell. The rule sets are literal predictions from the observed runs.
+# cell. The rule sets are literal predictions from the observed runs, and each
+# cell reaches its drain exactly once. The count is asserted so a replacement
+# that never ran cannot pass as evidence.
 SKIPPED_DRAINS: tuple[SkippedDrain, ...] = (
     SkippedDrain(
         BASE,
         frozenset({checks.Rule.LINES, checks.Rule.HOOK, checks.Rule.TIME}),
         "line",
+        1,
     ),
     SkippedDrain(
         LINES_AWAITABLE,
         frozenset({checks.Rule.LINES, checks.Rule.TIME}),
         "line",
+        1,
     ),
     SkippedDrain(
         PIPELINE_AWAITABLE,
         frozenset({checks.Rule.LINES, checks.Rule.TIME}),
         "line",
+        1,
     ),
 )
 

@@ -8,6 +8,7 @@ them as ``_install_<name>`` and needs no dispatch table.
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses as dc
 import typing as typ
 
@@ -23,7 +24,6 @@ from tests.helpers.event_parity.faults_support import (
 )
 
 if typ.TYPE_CHECKING:
-    import asyncio
     import collections.abc as cabc
 
     from cuprum._capture_decode import _DecodeSettings
@@ -66,10 +66,25 @@ class _HookFaults:
         self._patch(_observability, "_emit_observe_hook", dropping)
 
     def _install_drain_skipped(self) -> None:
-        """Replace the final hook drain with a no-op on every path."""
+        """Replace the final hook drain with a no-op on every path.
+
+        The replacement records each call, so the test can assert that a run
+        reached the drain exactly as often as it should have. Without that
+        count, the fault would be indistinguishable from a run that never
+        reached its finalization at all.
+        """
+        counter = self.counter
 
         async def no_op(_pending: list[object]) -> None:
-            """Do nothing, so a parked hook's records never arrive."""
+            """Record the call, then do no waiting at all.
+
+            The function is ``async`` because the seam it replaces is awaited,
+            and it yields one turn rather than returning ``None`` so it stays a
+            genuine coroutine. It never awaits the pending hook tasks, which is
+            the defect: a parked hook's records are lost.
+            """
+            counter.record()
+            await asyncio.sleep(0)
 
         self._patch(_observability, "_wait_for_exec_hook_tasks", no_op)
         for module in _drain_import_sites():
