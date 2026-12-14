@@ -606,6 +606,17 @@ Gate outcomes on the final tree:
   branch's own suites pass, including the 26 backend-parameterized entry-point
   cases and the existing stdin and pipeline suites. The reference CI run on
   GitHub's infrastructure is the authority for the whole-suite result.
+- Pull-request CI on GitHub: every check passes. Three failure rounds on the
+  way there were transient and unrelated to the change — a load-sensitive
+  live-byte queue-release scenario (`terminate_releases_a_blocked_trailer`,
+  which passes on isolated re-run), a macOS wheel-build artefact upload that
+  failed with `ENOTFOUND`, and a Windows orphan-pipe platform test. The Windows
+  one was a real regression the branch introduced and then fixed: the new
+  `module` parameter on `run_scenario` had captured `_SCENARIO_MODULE` as a
+  default argument, which defeated the test's monkeypatch of that global; it
+  now resolves the global at call time. Extracting the rescue path into
+  `_await_with_rescue` kept `run_scenario` under CodeScene's Large Method
+  threshold after the parameter was added.
 
 ## Revision note
 
@@ -618,3 +629,7 @@ not vacuous.
 
 Third revision, 2026-12-14: recorded the gate outcomes, the spelling-gate
 correction, and the CodeScene-driven test refactor.
+
+Fourth revision, 2026-12-15: recorded the pull-request CI outcome, including
+the Windows orphan-pipe regression the branch introduced and fixed and the
+transient failures that cleared on re-run.
