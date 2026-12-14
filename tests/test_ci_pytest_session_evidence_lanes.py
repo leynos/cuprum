@@ -208,16 +208,20 @@ def _serial_nodes(suite_directory: pth.Path) -> set[str]:
 
 
 @pytest.mark.timeout(_LANE_TIMEOUT_SECONDS)
+@pytest.mark.parametrize("dist", ["load", "loadscope", "loadfile"])
 def test_xdist_writes_one_record_without_duplicating_nodes(
-    tmp_path: pth.Path,
+    tmp_path: pth.Path, dist: str
 ) -> None:
     """Record each node once when the run fans out across workers.
 
-    Under `--dist loadfile` every worker collects the whole suite, and the
-    controller hears about each worker's collection. Concatenating one list per
-    report records every node once per worker: the fidelity comparison would
-    then see a duplicate collection the run never made. The record must
-    describe the suite, not the fan-out, and only the controller may write it.
+    Each worker collects the whole suite whichever distribution strategy is
+    used, and the controller hears about each worker's collection.
+    Concatenating one list per report records every node once per worker: the
+    fidelity comparison would then see a duplicate collection the run never
+    made. The record must describe the suite, not the fan-out, and only the
+    controller may write it. All three strategies are exercised because the
+    plugin's claim is that they all report identical collections, not just the
+    shipped `loadfile` default.
     """
     suite_directory = tmp_path / "suite"
     suite_directory.mkdir()
@@ -230,24 +234,24 @@ def test_xdist_writes_one_record_without_duplicating_nodes(
     )
 
     evidence_dir = tmp_path / "xdist-evidence"
-    completed = _run(suite_directory, evidence_dir, "-n", "2")
+    completed = _run(suite_directory, evidence_dir, "-n", "2", "--dist", dist)
     assert completed.returncode == 0, completed.stdout + completed.stderr
     record = _only_record(evidence_dir)
     collected = _nodes(record)
 
     assert len(collected) == len(set(collected)), (
-        "the xdist record must not duplicate a node per worker; got "
-        f"{len(collected)} entries for {len(set(collected))} distinct nodes"
+        f"--dist {dist}: the xdist record must not duplicate a node per worker; "
+        f"got {len(collected)} entries for {len(set(collected))} distinct nodes"
     )
     assert set(collected) == serial, (
-        "the xdist record must collect the same nodes as the serial run; "
-        f"serial-only={sorted(serial - set(collected))}, "
+        f"--dist {dist}: the xdist record must collect the same nodes as the "
+        f"serial run; serial-only={sorted(serial - set(collected))}, "
         f"xdist-only={sorted(set(collected) - serial)}"
     )
     outcomes = set(typ.cast("cabc.Mapping[str, str]", record["outcomes"]))
     assert outcomes == serial, (
-        "every collected node must carry an outcome under xdist; "
-        f"missing={sorted(serial - outcomes)}"
+        f"--dist {dist}: every collected node must carry an outcome under "
+        f"xdist; missing={sorted(serial - outcomes)}"
     )
 
 

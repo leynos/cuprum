@@ -16,9 +16,13 @@ what was fixed from what was merely measured.
 - Implementation revision: `215b99bd1` (2026-12-14), plus this branch's
   evidence-instrument fix.
 - Interpreter: CPython 3.15.2 (`pytest` 9.2.0, `pytest-xdist` 3.8.0).
-- Execution host: the two-vCPU Ubicloud shape the Python lanes are billed for,
-  reproduced locally; the local host is shared with other work, which the
-  limits section addresses.
+- Execution host: a shared six-core Linux host. **No CPU affinity or cgroup
+  limit was applied** to the measured runs, so they did not emulate the
+  two-vCPU Ubicloud runner the Python lanes are billed for; the node-inventory
+  comparisons do not depend on core count, but the timings would, which is why
+  no timing saving is reported. The host was also shared with other work, at
+  one point runnable-load averages of 100-180 on six cores, which the limits
+  section addresses.
 - `PYTEST_PURE_WORKERS` / `PYTEST_PURE_DIST`: `4` / `loadfile`, the shipped
   defaults.
 
@@ -40,7 +44,8 @@ modules with 20 distinct nodes produced a record with 40 `collected` entries:
 
 Each worker also wrote its own record, because `pytest_configure` fires in
 every process. One invocation produced four records for a two-module suite. The
-record now holds a *set* of nodes and only the controller writes.
+record now retains one worker's collection with its multiplicity, and only the
+controller writes.
 
 ### Nested-invocation pollution
 
