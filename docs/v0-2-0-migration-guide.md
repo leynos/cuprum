@@ -537,13 +537,13 @@ complete. A bounded capture is present and short, and its record reports the
 shortfall. Neither `require_captured()` nor `require_value()` promises an
 untruncated or fully retained stream.
 
-`command result` text access now has one interface for both families: a
-`CommandResult`, a `CapturedResult`, and a `BytesCommandResult` each expose
-`streams`, whose `stdout` and `stderr` offer `require_value()`,
-`value_or(default)`, and `as_text(encoding=..., errors=...)`, and whose pair
-offers `require_values()` and `as_text(...)`. A byte result's views carry
-`bytes`; project them to text only where a diagnostic needs it, rather than
-turning a binary success payload into text. See
+Output access now has one interface for both families: a `CommandResult`, a
+`CapturedResult`, and a `BytesCommandResult` each expose `streams`, whose
+`stdout` and `stderr` offer `require_value()`, `value_or(default)`, and
+`as_text(encoding=..., errors=...)`, and whose pair offers `require_values()`
+and `as_text(...)`. A byte result's views carry `bytes`; project them to text
+only where a diagnostic needs it, rather than turning a binary success payload
+into text. See
 [Read any result through one typed output interface](users-guide.md#read-any-result-through-one-typed-output-interface).
 
 `CapturedResult` is a distinct dataclass, and a `CapturedResult` never compares

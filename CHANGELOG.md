@@ -35,11 +35,11 @@ _Applications upgrading from 0.2.0-beta3 should follow
 
   ```python
   text = result.streams.as_text(encoding="utf-8", errors="replace")
-  outcome = CommandOutcome(
-      exit_code=result.exit_code,
-      stdout=text.stdout.value_or(""),
-      stderr=text.stderr.value_or(""),
-  )
+  outcome = {
+      "exit_code": result.exit_code,
+      "stdout": text.stdout.value_or(""),
+      "stderr": text.stderr.value_or(""),
+  }
   ```
 
   `require_value()` preserves an empty `""`/`b""` and raises `ValueError` only
