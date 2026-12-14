@@ -56,6 +56,10 @@ open each document.
 - [Coverage timeout tiers](coverage-timeout-tiers.md) - the four nested
   timeouts that bound a coverage run, plus the separate boundary-harness
   compile tier and its per-test allowance.
+- [Pytest layout fidelity evidence](pytest-layout-fidelity-evidence.md) - the
+  serial-versus-xdist node, outcome, skip and xfail comparison for issue #607's
+  three selected batches, the two evidence-instrument defects it fixed, and the
+  limits of the measurement.
 
 ## Vendored upstream documentation
 

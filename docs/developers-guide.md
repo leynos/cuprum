@@ -1200,6 +1200,19 @@ count there. `tests/test_ci_pure_batch_routing_contract.py` drives the
 and `--dist` option for each batch, including the `PYTEST_PURE_WORKERS=0`
 opt-out.
 
+The opt-in session-evidence plugin records what a run collected and how it
+ended, and it is faithful under xdist. Under `--dist loadfile` every worker
+collects the whole suite, so the controller records a *set* of nodes rather
+than appending each worker's collection; one invocation writes one record. Only
+the controller writes, and a pytest that a test starts — a Make-recipe
+contract, for instance — does not write at all, because it inherits the
+evidence directory and would otherwise mix its own suite into the parent lane.
+Comparing the serial and xdist lanes of the three pure batches with
+`scripts/pytest_layout_evidence_cli.py fidelity` reports `identical: true` for
+the `tests/test_ci_*` and `tests/behaviour` batches, with equal collected
+multisets, outcomes, skips and xfails. The record and its limits are in
+[pytest layout fidelity evidence](pytest-layout-fidelity-evidence.md).
+
 Codegen selection stays per job. Every gate uses the LLVM backend unless an
 invocation opts in to Cranelift. The coverage gate cannot use Cranelift,
 because Cranelift has no `-C instrument-coverage`.

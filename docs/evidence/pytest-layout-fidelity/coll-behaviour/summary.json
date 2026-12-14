@@ -1,0 +1,20 @@
+{
+  "candidate_duplicates": [],
+  "candidate_only": [],
+  "candidate_outcomes_recorded": 0,
+  "candidate_skips": 0,
+  "candidate_total": 353,
+  "candidate_xfails": 0,
+  "control_duplicates": [],
+  "control_only": [],
+  "control_skips": 0,
+  "control_total": 353,
+  "control_xfails": 0,
+  "controlled_outcomes_recorded": 0,
+  "identical": false,
+  "lane": "tests/behaviour/*, collect-only, serial vs -n 4 loadfile",
+  "outcome_comparison": "not made: collect-only run records no outcomes",
+  "outcome_maps_equal": null,
+  "schema_version": 1,
+  "shared": 353
+}
