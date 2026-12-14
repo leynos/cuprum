@@ -13,13 +13,22 @@ recorded in the plan's Decision log (D14):
 
 from __future__ import annotations
 
-import dataclasses as dc
 import typing as typ
 
 from tests.helpers.event_parity import checks, matrix
-
-if typ.TYPE_CHECKING:
-    import collections.abc as cabc
+from tests.helpers.event_parity.fault_tables import (
+    ASYNC_MODE_CELLS,
+    BASE,
+    LINES_AWAITABLE,
+    LINES_SYNC,
+    MODE_FAULTS,
+    ORDERED,
+    PIPELINE_AWAITABLE,
+    SKIPPED_DRAINS,
+    Applications,
+    ModeFault,
+    SkippedDrain,
+)
 
 
 class Row(typ.NamedTuple):
@@ -46,43 +55,6 @@ class Row(typ.NamedTuple):
     field: str
     applications: int
 
-
-# The base cell: a two-stage pipeline, both hook shapes, capture and echo on,
-# no callback. No callback means ORDER does not apply, which lets the field and
-# line faults be judged on their own.
-BASE = matrix.Cell(
-    subject=matrix.Subject.PIPELINE,
-    hook=matrix.HookKind.MIXED,
-    mode=matrix.OutputMode(capture=True, echo=True, line_callback=False),
-)
-
-# The order cell adds a synchronous hook and a caller callback, so ORDER applies.
-ORDERED = matrix.Cell(
-    subject=matrix.Subject.PIPELINE,
-    hook=matrix.HookKind.SYNC,
-    mode=matrix.OutputMode(capture=True, echo=True, line_callback=True),
-)
-
-# A single-command cell whose ``lines()`` driver parks an awaitable hook, and a
-# pipeline cell of the same shape: both lose every record under a skipped drain.
-LINES_AWAITABLE = matrix.Cell(
-    subject=matrix.Subject.LINES,
-    hook=matrix.HookKind.AWAITABLE,
-    mode=matrix.OutputMode(capture=True, echo=True, line_callback=False),
-)
-PIPELINE_AWAITABLE = matrix.Cell(
-    subject=matrix.Subject.PIPELINE,
-    hook=matrix.HookKind.AWAITABLE,
-    mode=matrix.OutputMode(capture=True, echo=True, line_callback=False),
-)
-
-# A ``lines()`` cell whose iterator is the subject: the sink that feeds it is
-# the seam the iterator faults wrap, and the payload is the command's own.
-LINES_SYNC = matrix.Cell(
-    subject=matrix.Subject.LINES,
-    hook=matrix.HookKind.SYNC,
-    mode=matrix.OutputMode(capture=True, echo=True, line_callback=False),
-)
 
 # Table 3 of the plan, row for row. ``applications`` is the number of times the
 # fault bit in this cell: three for a per-stream emitter field (stdout and
@@ -213,69 +185,6 @@ ROWS: tuple[Row, ...] = (
     ),
 )
 
-# The callbacks and delivered lines below are more than one item, so ORDER is
-# checked there and nowhere else among the mode faults.
-ASYNC_MODE_CELLS: tuple[matrix.Cell, ...] = tuple(
-    cell
-    for cell in matrix.MATRIX
-    if cell.hook is matrix.HookKind.ASYNC
-    and cell.subject in {matrix.Subject.COMMAND, matrix.Subject.PIPELINE}
-)
-
-
-@dc.dataclass(frozen=True, slots=True)
-class ModeFault:
-    """One mode-coupled fault and the rejection it must produce.
-
-    Attributes
-    ----------
-    name:
-        The fault name passed to ``faults.installed``.
-    affected:
-        The predicate saying which cells the fault must be rejected in.
-    rules:
-        The exact rule set the rejection must use in every affected cell.
-    field:
-        The primary field the rejection must name in every affected cell.
-
-    """
-
-    name: str
-    affected: cabc.Callable[[matrix.Cell], bool]
-    rules: frozenset[checks.Rule]
-    field: str
-
-
-# Each mode-coupled fault, the cells it affects, and the rejection predicted
-# there. A cell it does not affect must be accepted, and an affected cell must
-# be rejected by exactly ``rules`` naming ``field`` — so a fault that silenced
-# emission *and* something else could not pass as a single-rule fault.
-MODE_FAULTS: tuple[ModeFault, ...] = (
-    ModeFault(
-        "no_emission_with_callback",
-        lambda cell: cell.mode.line_callback,
-        frozenset({checks.Rule.LINES}),
-        "line",
-    ),
-    ModeFault(
-        "no_emission_when_capture_off",
-        lambda cell: not cell.mode.capture and not cell.mode.is_silent,
-        frozenset({checks.Rule.LINES}),
-        "line",
-    ),
-    ModeFault(
-        "no_emission_when_echo_on",
-        lambda cell: cell.mode.echo,
-        frozenset({checks.Rule.LINES}),
-        "line",
-    ),
-    ModeFault(
-        "echo_dropped",
-        lambda cell: cell.mode.echo,
-        frozenset({checks.Rule.MODE}),
-        "echo",
-    ),
-)
 
 __all__ = [
     "ASYNC_MODE_CELLS",
@@ -287,8 +196,11 @@ __all__ = [
     "PIPELINE_AWAITABLE",
     "ROW",
     "ROWS",
+    "SKIPPED_DRAINS",
+    "Applications",
     "ModeFault",
     "Row",
+    "SkippedDrain",
 ]
 
 # The row type this module exports; spelled once so ``__all__`` names it.

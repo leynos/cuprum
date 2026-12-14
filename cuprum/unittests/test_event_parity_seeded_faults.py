@@ -27,11 +27,10 @@ from tests.helpers.event_parity.checks import Rule
 from tests.helpers.event_parity.fault_rows import (
     ASYNC_MODE_CELLS,
     BASE,
-    LINES_AWAITABLE,
     MODE_FAULTS,
     ORDERED,
-    PIPELINE_AWAITABLE,
     ROWS,
+    SKIPPED_DRAINS,
     ModeFault,
     Row,
 )
@@ -132,21 +131,28 @@ def test_skipped_final_drain_is_rejected() -> None:
     be checked with a hook that merely yields once. The base cell covers the
     pipeline shape; a ``lines()``-driven cell covers its own spawn and
     finalization path, and a single-command pipeline cell covers a ``plan``
-    count the ``pipeline_stages`` tag does not press. All three lose ``LINES``.
+    count the ``pipeline_stages`` tag does not press. Each cell's exact rule
+    set and primary field are asserted, so a skipped drain that stopped losing
+    a particular record is caught rather than passing as "some LINES finding".
     """
-    covered: list[tuple[str, frozenset[checks.Rule]]] = []
-    for cell in (BASE, LINES_AWAITABLE, PIPELINE_AWAITABLE):
-        report, applied = _run_under("drain_skipped", cell)
+    for predicted in SKIPPED_DRAINS:
+        report, applied = _run_under("drain_skipped", predicted.cell)
+        cell_id = predicted.cell.cell_id
+
         assert applied == 0, (
             "the drain fault replaces the drain rather than running inside it, "
-            f"so it records no applications; it recorded {applied}"
+            f"so it records no applications; it recorded {applied} in {cell_id}"
         )
-        covered.append((cell.cell_id, frozenset(v.rule for v in report.violations)))
-
-    for cell_id, rejected_by in covered:
-        assert Rule.LINES in rejected_by, (
-            f"{cell_id}: a skipped drain must lose records; it was caught only "
-            f"by {sorted(r.value for r in rejected_by)}"
+        rejected_by = {violation.rule for violation in report.violations}
+        assert rejected_by == predicted.rules, (
+            f"{cell_id}: a skipped drain must be rejected by exactly "
+            f"{sorted(r.value for r in predicted.rules)}, got "
+            f"{sorted(r.value for r in rejected_by)}"
+        )
+        named = {violation.field for violation in report.violations}
+        assert predicted.field in named, (
+            f"{cell_id}: the rejection must name {predicted.field!r}; it named "
+            f"{named!r}"
         )
 
 
@@ -228,26 +234,41 @@ def _mode_fault_problems(fault: ModeFault, cell: matrix.Cell) -> list[str]:
         applied=applied,
     )
     if not fault.affected(cell):
-        return _accepted_problems(cell, verdict)
+        return _accepted_problems(fault, cell, verdict)
     return _rejected_problems(fault, cell, verdict)
 
 
-def _accepted_problems(cell: matrix.Cell, verdict: _Verdict) -> list[str]:
+def _accepted_problems(
+    fault: ModeFault,
+    cell: matrix.Cell,
+    verdict: _Verdict,
+) -> list[str]:
     """Report a cell the fault must leave untouched but that was rejected.
+
+    An unaffected cell still applies the fault wherever its seam reaches an
+    emitter, so the exact count is asserted here too: a fault that stopped
+    biting is a failure even where it cannot change the verdict.
 
     Returns
     -------
     list[str]
-        One message, or none when the cell was accepted.
+        One message per divergence, or none when the cell was accepted and the
+        fault applied the predicted number of times.
     """
-    if not verdict.rejected_by:
-        return []
-    rejected = sorted(r.value for r in verdict.rejected_by)
-    message = (
-        f"{cell.cell_id}: must be accepted, but was rejected by "
-        f"{rejected} (applied {verdict.applied})"
-    )
-    return [message]
+    problems: list[str] = []
+    predicted = fault.applications(cell)
+    if not predicted.matches(verdict.applied):
+        problems.append(
+            f"{cell.cell_id}: the fault must apply {predicted.describe()} times "
+            f"even where it is harmless; it applied {verdict.applied}"
+        )
+    if verdict.rejected_by:
+        rejected = sorted(r.value for r in verdict.rejected_by)
+        problems.append(
+            f"{cell.cell_id}: must be accepted, but was rejected by "
+            f"{rejected} (applied {verdict.applied})"
+        )
+    return problems
 
 
 def _rejected_problems(
@@ -262,22 +283,28 @@ def _rejected_problems(
     list[str]
         One message per divergence, or none when the rejection matched.
     """
-    if _matches_prediction(fault, verdict):
+    if _matches_prediction(fault, cell, verdict):
         return []
     return [_wrong_rules(fault, cell, verdict)]
 
 
-def _matches_prediction(fault: ModeFault, verdict: _Verdict) -> bool:
+def _matches_prediction(
+    fault: ModeFault,
+    cell: matrix.Cell,
+    verdict: _Verdict,
+) -> bool:
     """Whether one affected cell was rejected exactly as the plan predicts.
 
     Returns
     -------
     bool
-        True when the fault bit, the rule set is exact, and the field is named.
+        True when the fault applied the exact predicted number of times, the
+        rule set is exact, and the field is named.
     """
+    right_count = fault.applications(cell).matches(verdict.applied)
     right_rules = verdict.rejected_by == fault.rules
     right_field = fault.field in verdict.named
-    return bool(verdict.applied) and right_rules and right_field
+    return right_count and right_rules and right_field
 
 
 def _wrong_rules(fault: ModeFault, cell: matrix.Cell, verdict: _Verdict) -> str:

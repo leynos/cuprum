@@ -611,6 +611,20 @@ take effect when the user approves the plan.
   `stamps_swapped` fault, exchanged between a stage's `start` and `exit`,
   applies twice on the base cell and is rejected by TIME alone, proving T6
   catches a swap that leaves every other clause satisfied.
+- D17. Decision (2026-12-14, review repair): the mode-coupled faults assert
+  exact application counts for every per-stream seam, and a minimum with no
+  maximum for the echo seam. A per-stream seam applies once for each composed
+  stream a cell composes — two for a non-silent command, three for a pipeline —
+  so its count is fixed and is asserted in accepted cells as well as rejected
+  ones. The echo seam applies once per read *chunk*, and how a child's writes
+  split across reads is a scheduling detail C9 forbids depending on, so its
+  prediction is "at least one per echoed stream". `echo_dropped` on a
+  pipeline-with-capture cell was the case that showed this: it applied four
+  times, not three, because one stream's bytes arrived in two chunks. The
+  "at least once" of the first draft is replaced by these counts, and the
+  skipped drain now asserts its exact per-cell rule set and primary field
+  rather than only that `LINES` is among the rules. The mode and skipped-drain
+  tables moved to `fault_tables.py` so `fault_rows.py` stays under the cap.
 
 ## Outcomes & retrospective
 
