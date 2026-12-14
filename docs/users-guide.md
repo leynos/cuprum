@@ -532,6 +532,38 @@ inline payload, so it takes the default even though the child wrote a whole
 stream. A defaulted string is therefore never evidence that the child produced
 no output; read the record when that distinction matters.
 
+Streams are captured independently, so one may be present while the other is
+absent. Each view reports its own state, and the pair read raises only for the
+stream that is missing:
+
+<!-- tested-example: independent-stream-capture -->
+
+```python
+import sys
+
+from cuprum import Program, ProgramCatalogue, RunOutputOptions, sh
+
+catalogue = ProgramCatalogue.from_programs(sys.executable, name="independent")
+python = sh.make(Program(sys.executable), catalogue=catalogue)
+command = python(
+    "-c", "import sys; sys.stdout.write('kept'); sys.stderr.write('dropped')"
+)
+
+# Capture stdout alone; stderr is not retained at all.
+result = command.run_sync(
+    output=RunOutputOptions(capture_stdout=True, capture_stderr=False)
+)
+assert result.streams.stdout.require_value() == "kept"
+assert result.streams.stderr.value is None
+assert result.streams.stderr.value_or("<not captured>") == "<not captured>"
+try:
+    result.streams.require_values()
+except ValueError as exc:
+    assert "stderr" in str(exc) and "stdout" not in str(exc)
+else:
+    raise AssertionError("a missing stderr must fail the pair read")
+```
+
 <!-- tested-example: lossy-default-outcome -->
 
 ```python
