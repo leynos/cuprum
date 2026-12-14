@@ -4487,9 +4487,10 @@ mark that case rather than fail on it. See
 [Counting pump routing decisions](#counting-pump-routing-decisions).
 
 The fresh-process rule is easiest to follow from the test that needs it. Here a
-parent process pins `CUPRUM_STREAM_BACKEND` for a child interpreter, so the
-child resolves its backend from that value alone. The child reports whether the
-extension is installed, and the parent asserts the report matches its own probe:
+parent process pins `CUPRUM_STREAM_BACKEND` for a child interpreter, the child
+runs a pipeline, and the parent asserts the backend the child's resolver
+actually chose. The child reads that value from the `resolved stream backend`
+record rather than assuming its request was honoured:
 
 <!-- tested-example: backend-per-process -->
 
@@ -4499,13 +4500,32 @@ import os
 import subprocess
 import sys
 
-from cuprum import is_rust_available
-
 program = """
 import json
-from cuprum import is_rust_available
+import logging
+import sys
 
-print(json.dumps({"rust_available": is_rust_available()}))
+from cuprum import Program, ProgramCatalogue, sh
+
+resolved = []
+
+
+class Capture(logging.Handler):
+    def emit(self, record):
+        if getattr(record, "event", "") == "cuprum.stream_backend_resolved":
+            resolved.append(record.resolved_backend)
+
+
+logger = logging.getLogger("cuprum._backend")
+logger.addHandler(Capture())
+logger.setLevel(logging.DEBUG)
+
+catalogue = ProgramCatalogue.from_programs(sys.executable, name="pinned")
+python = sh.make(Program(sys.executable), catalogue=catalogue)
+up = python("-c", "print('up')")
+passed = python("-c", "import sys; sys.stdout.write(sys.stdin.read())")
+assert (up | passed).run_sync().stdout == "up\\n"
+print(json.dumps(resolved))
 """
 child = subprocess.run(
     [sys.executable, "-c", program],
@@ -4514,14 +4534,13 @@ child = subprocess.run(
     text=True,
     check=True,
 )
-report = json.loads(child.stdout)
-assert report["rust_available"] == is_rust_available()
+assert json.loads(child.stdout) == ["python"]
 ```
 
 The child's own `CUPRUM_STREAM_BACKEND` is what decides its backend; the
 parent's setting never reaches it unless the parent passes it through. Use one
-child per value of the variable, and check the child's exit status and output
-rather than assuming the run took the path the value names.
+child per value of the variable, and check the child's exit status and recorded
+backend rather than assuming the run took the path the value names.
 
 Setting the variable with `monkeypatch.setenv` inside a running test is not
 enough once a hop has resolved the backend: the cached answer wins. The cache
