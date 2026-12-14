@@ -282,6 +282,14 @@ Other triggers:
       outcome; `docs/users-guide.md` is unchanged with the reason recorded in
       `Outcomes & retrospective`. Markdownlint, mdtablefix, spelling, and nixie
       pass on every changed document.
+- [x] (2026-12-14) Local commit gates at HEAD `05e474cbb`: `make check-fmt`,
+      `make typecheck`, `make markdownlint`, `make nixie` pass; the Python
+      lints inside `make lint` (ruff, interrogate 100%, classic and DF12
+      Pylint, skylos, duplication, ambrleaks) pass. The full `make test-python`
+      ran through the gate runner and reported **5766 passed, 307 skipped, 0
+      failed** in 941 s at the same HEAD. Two `tests/`-directory failures seen
+      earlier in bare parallel runs did not recur; they were host-load
+      scheduling flakes. The 151 new tests pass in isolation and in that run.
 
 ## Surprises & discoveries
 
