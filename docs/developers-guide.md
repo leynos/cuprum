@@ -136,6 +136,17 @@ Everything else runs on GitHub-hosted runners. Ubicloud offers Linux only, and
 a job that sleeps, calls an API, or publishes an artefact somebody else built
 gains nothing from a metered build slot.
 
+The `UBICLOUD_RUNNERS` repository Actions variable switches the Ubicloud lanes.
+Unset or `on` changes nothing. `off` sends every lane in Table 1 to its
+GitHub-hosted arm. The toggle is the first term of the lane's guard
+(`vars.UBICLOUD_RUNNERS == 'off' || <fork or Dependabot test>`), so the fork
+and Dependabot terms still decide those pull requests. `coverage` takes the
+same term in its sccache backend and its credentials step, so a lane that lands
+hosted does not demand a proxy it does not have.
+`tests/helpers/ci_placement.py` reads the toggle through, so the placement
+contracts describe the owned arm. This repository's PR CI does not exercise
+`off`.
+
 Table 1: GitHub Actions jobs, workflows, and runners
 
 | Job                       | Workflow                     | Owned arm                                       | Fork arm        | Ceiling |
@@ -4729,13 +4740,22 @@ importing the private modules directly.
 
 Benchmarks (`benchmarks/`):
 
-Artefact extraction accepts only STORED and DEFLATE members, rejects ZIP64
-layouts and oversized central directories before constructing `ZipFile`, and
-streams DEFLATE through bounded zlib output chunks. Declared sizes and CRCs are
-validated; understated, truncated, encrypted, and corrupt members are rejected;
-and nothing is published until every member has been staged in a directory
-inside the output root, which is removed on failure. Extraction ownership moved
-from `benchmarks/fetch_main_benchmark_baseline.py` to
+Artefact extraction accepts only STORED and DEFLATE members, rejects
+archive-level ZIP64 layouts and oversized central directories before
+constructing `ZipFile`, and streams DEFLATE through bounded zlib output chunks.
+`benchmarks/_archive_preflight.py` returns one `ArchiveLayout` that both gates
+parser construction and bounds every member region. Each local header must
+agree with its central record on the name, compression method, and descriptor
+flag. For a member whose descriptor flag is clear, the local CRC and sizes must
+also agree with the central record; a member that sets the flag must carry a
+data descriptor whose CRC and sizes repeat the central record. ZIP64 local size
+fields are resolved through the local ZIP64 extra field. For streamed file
+members, declared sizes and CRCs are validated; directory entries are validated
+from their headers, and their payloads are not streamed. Understated,
+truncated, encrypted, inconsistent, and corrupt file members are rejected; and
+nothing is published until every member has been staged in a directory inside
+the output root, which is removed on failure. Extraction ownership moved from
+`benchmarks/fetch_main_benchmark_baseline.py` to
 `benchmarks/_artefact_archive.py`; the fetcher keeps the
 `extract_artefact_archive` import and remains the download-side caller. The
 module bullets below record that ownership; the
@@ -4778,39 +4798,35 @@ copy. When rollback cannot finish, the staging directory is retained with
 `backup/unresolved.json` listing outputs left pending, uninspectable, or still
 awaiting removal; a partial restore rewrites the backup manifest to the backups
 that remain, and the error says when no manifest could be written. Concurrent
-path containment and additional ZIP header invariants remain follow-up work in
-issues #787 and #788.
+path containment remains follow-up work in issue #787.
 
-- `benchmarks/_archive_cleanup.py` — payload, backup, and created-directory
-  cleanup, plus the directory syncs publication and recovery rely on.
-- `benchmarks/_artefact_archive.py` — the single extraction orchestration
-  point: expanded-size policy, the staging lifecycle, locking, and publication.
-  `extract_artefact_archive` runs the central-directory preflight, holds the
-  output lock, stages every member, and publishes only after all members
-  validate.
-- `benchmarks/_archive_limits.py` — `ArchiveLimits` per-member, whole-archive,
-  and member-count ceilings, plus the `ExpansionBudget` counters charged by the
-  streaming reader.
-- `benchmarks/_archive_manifests.py` — durable backup and unresolved-removal
-  manifests for publication recovery.
-- `benchmarks/_archive_members.py` — per-member local-header validation and the
-  bounded compressed-data view. Extended header invariants are tracked in
-  [#788](https://github.com/leynos/cuprum/issues/788).
-- `benchmarks/_archive_paths.py` — member-path containment and lock-path
-  reservation for extraction.
-- `benchmarks/_archive_preflight.py` — central-directory walking and member
-  counting before `ZipFile` allocates records; ZIP64 layouts are rejected.
-- `benchmarks/_archive_preparation.py` — destination-local payload and backup
-  preparation, exclusive temporary creation, and bounded copies.
-- `benchmarks/_archive_publication.py` — atomic destination replacement,
-  ownership-checked rollback, and retained recovery state.
-- `benchmarks/_archive_state.py` — publication progress, rollback state, and
-  file identity signatures.
-- `benchmarks/_archive_stream.py` — bounded STORED/DEFLATE decompression into a
-  sink, declared-size and CRC validation, and zlib-error translation. Each
-  decompression call requests at most one 64 KiB output chunk.
-- `benchmarks/_artefact_lock.py` — the cross-platform output-directory lock
-  that serializes cooperating extractors.
+The [repository layout](repository-layout.md) records module ownership and path
+responsibilities for these components. The behavioural contracts that matter
+when changing extraction are:
+
+- `ArchiveLimits` bounds each member, the whole archive, and the member count;
+  `ExpansionBudget` charges those counters while the streaming reader runs.
+- Decompression reads at most one 64 KiB output chunk per zlib call and
+  validates declared sizes and CRCs against the bytes produced.
+- Data descriptors are validated for presence, truncation, signature, and
+  agreement with the central record, including the eight-byte ZIP64 form.
+- A member's local header must agree with its central record, and a ZIP64 local
+  size is resolved through the local extra field.
+- `ArchiveLayout` is the single preflight result shared by parser construction
+  and member-region bounds. The preflight counts records before `ZipFile`
+  allocates them, enforces the member ceiling, and rejects archive-level ZIP64
+  layouts.
+- A genuine archive-level ZIP64 end record and locator are distinguished from
+  locator-shaped central file comments. A verified locator signature inside a
+  comment is neutralized before `ZipFile` reads the archive.
+- Member paths are contained under the output root, and the lock filename is
+  reserved on every platform.
+- Staged members are published only after every member validates, and that
+  publication is a transaction: it prepares destination-local payloads and
+  backups, replaces each destination atomically, and rolls back every replaced
+  destination it still owns on failure.
+- An incomplete rollback retains the staging directory with its backups and
+  recovery manifests rather than discarding the only recoverable copy.
 - `benchmarks/_github_http.py` — authenticated GitHub request construction,
   bounded response reads, retries, and cross-origin redirect policy for
   benchmark baseline discovery and downloads. `_load_bounded_response_bytes`
@@ -9282,12 +9298,14 @@ project catches up with a newer release. These pins live in `pyproject.toml`'s
 `[project.optional-dependencies]` — each with an inline rationale and a
 tracking link, and are lifted once the upstream fix lands.
 
-- `pytest<9.1` — pytest 9.1 deprecates the nodeid/baseid path that `pytest-bdd`
-  8.1.0 relies on for fixture registration, raising `PytestRemovedIn10Warning`
-  under the behavioural suite. The constraint holds the dev environment on
-  pytest 9.0.x until `pytest-bdd` migrates to the node-based fixture API. Track
-  [pytest-bdd#823](https://github.com/pytest-dev/pytest-bdd/issues/823);
-  remove the pin and this note once a released `pytest-bdd` supports pytest 9.1.
+No pin is currently active. The `pytest<9.1` bound was retired because
+`pytest-bdd` 9.0 supports pytest's node-based fixture registration (the
+[pytest-bdd#823](https://github.com/pytest-dev/pytest-bdd/issues/823) report,
+shipped in the
+[9.0 releases](https://github.com/pytest-dev/pytest-bdd/releases)), so the
+`PytestRemovedIn10Warning` families no longer appear under the behavioural
+suite. Leave `pytest` and `pytest-bdd` unbounded in the `dev` group; a future
+cap should carry the same inline rationale and tracking link.
 
 ## Gating the paid benchmark job
 

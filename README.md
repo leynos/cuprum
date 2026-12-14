@@ -54,7 +54,7 @@ fetch the older 0.1.0 release instead. Ask for the beta explicitly with pip:
 <!-- shell-example: readme-install-pip -->
 
 ```shell
-python -m pip install "cuprum>=0.2.0b2"
+python -m pip install "cuprum>=0.2.0b3"
 ```
 
 Or add it to a [uv](https://docs.astral.sh/uv/) project:
@@ -62,7 +62,7 @@ Or add it to a [uv](https://docs.astral.sh/uv/) project:
 <!-- shell-example: readme-install-uv -->
 
 ```shell
-uv add "cuprum>=0.2.0b2"
+uv add "cuprum>=0.2.0b3"
 ```
 
 The same requirement keeps working once 0.2.0 itself is released.
@@ -87,18 +87,21 @@ command = python("-c", "print('hello, cuprum!')")
 
 async def main() -> None:
     result = await command.run()
+    print(result.stdout, end="")
     assert result.ok and result.stdout == "hello, cuprum!\n"
 
 
 asyncio.run(main())
 ```
 
+Save it as `hello.py`, run `python hello.py`, and `hello, cuprum!` appears.
 Four small pieces did the work there:
 
 1. `ProgramCatalogue.from_programs()` approved one program.
 2. `sh.make()` checked that approval and returned a builder.
 3. Calling the builder produced a command: an argument vector, not a string.
-4. `run()` started the child and returned a `CommandResult`.
+4. `run()` started the child and returned a `CommandResult`, with the child's
+   output captured on it for the script to print.
 
 Prefer to skip the event loop? `command.run_sync()` returns the same result.
 
@@ -110,8 +113,9 @@ Prefer to skip the event loop? `command.run_sync()` returns the same result.
 - **Replacing `subprocess` calls?** Start at
   [Migrate a caller][guide-migrate], which sets a `subprocess.run()` call
   beside its Cuprum equivalent.
-- **Upgrading from Cuprum 0.1?** The [0.2.0 migration guide][migration] lists
-  the breaking changes first, each with the fix.
+- **Upgrading from Cuprum 0.1, or from an earlier 0.2.0 beta?** The
+  [0.2.0 migration guide][migration] lists the breaking changes first, each
+  with the fix.
 
 ______________________________________________________________________
 
@@ -126,6 +130,9 @@ ______________________________________________________________________
   capture, and an optional heartbeat for quiet children can each be switched on
   independently, or a stream can go straight to a file
   ([control output][guide-output]).
+- **Noisy commands, bounded memory** – Keep only the tail of a chatty stream,
+  or spill a long one to a file, and let the result say what was dropped
+  ([capture policies][guide-capture]).
 - **Input of any size** – Send a small payload in one go, or stream a large one
   from an async producer, with backpressure
   ([stream input][guide-stream-input]).
@@ -134,8 +141,12 @@ ______________________________________________________________________
   POSIX). Opt in to process-group ownership to reclaim the child's descendants
   too ([handle a slow command][guide-slow]).
 - **Hands on the wheel** – `start()` returns a handle to a running child, so
-  your code decides when to wait, signal, or stop it
+  your code decides when to wait, signal, or stop it; `start_bytes()` also
+  streams its output to you as it arrives
   ([hold a running child][guide-handle]).
+- **Letting go, on purpose** – `launch_detached()` starts a worker that
+  outlives your script, and hands you a receipt that says it is now yours to
+  stop ([launch a detached command][guide-detached]).
 - **Composition** – Build pipelines, or run commands concurrently with a
   bounded level of parallelism ([connect a pipeline][guide-pipeline]).
 - **Context policy** – Scoped allowlists, environment policies, executable
@@ -153,11 +164,12 @@ ______________________________________________________________________
 
 ## Status
 
-Cuprum 0.2.0 is in beta. The command runtime, scoped allowlists, hooks, and the
-optional native stream backend are all in place, and the examples in this
-README and the guides are executed by the test suite. The public API may still
-change before a stable 1.0 release, so pin the version you depend on and read
-the [changelog][changelog] and [migration guide][migration] when you upgrade.
+Cuprum 0.2.0 is in beta; the current prerelease is 0.2.0-beta3. The command
+runtime, scoped allowlists, hooks, and the optional native stream backend are
+all in place, and the examples in this README and the guides are executed by
+the test suite. The public API may still change before a stable 1.0 release, so
+pin the version you depend on and read the [changelog][changelog] and
+[migration guide][migration] when you upgrade.
 
 ______________________________________________________________________
 
@@ -203,6 +215,8 @@ not resolve, so every link to a repository file is absolute. -->
 [guide-output]: https://github.com/leynos/cuprum/blob/main/docs/users-guide.md#control-output
 [guide-slow]: https://github.com/leynos/cuprum/blob/main/docs/users-guide.md#handle-a-slow-command
 [guide-handle]: https://github.com/leynos/cuprum/blob/main/docs/users-guide.md#hold-a-running-child-and-decide-when-to-stop-it
+[guide-detached]: https://github.com/leynos/cuprum/blob/main/docs/users-guide.md#launch-a-detached-command
+[guide-capture]: https://github.com/leynos/cuprum/blob/main/docs/users-guide.md#capture-policies
 [guide-pipeline]: https://github.com/leynos/cuprum/blob/main/docs/users-guide.md#connect-a-pipeline
 [guide-policy]: https://github.com/leynos/cuprum/blob/main/docs/users-guide.md#apply-a-policy
 [guide-telemetry]: https://github.com/leynos/cuprum/blob/main/docs/users-guide.md#log-measure-and-trace-runs

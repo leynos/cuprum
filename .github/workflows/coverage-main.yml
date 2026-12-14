@@ -51,7 +51,7 @@ env:
 
 jobs:
   coverage-upload:
-    runs-on: ubicloud-standard-2
+    runs-on: ${{ vars.UBICLOUD_RUNNERS == 'off' && 'ubuntu-latest' || 'ubicloud-standard-2' }}
     # The CodeScene token lives in this environment, whose deployment policy
     # admits `main` alone; the codescene environment contract holds it to
     # this job.
@@ -160,6 +160,9 @@ jobs:
         # end of a double-quoted YAML scalar elides the break and the next
         # line's indentation, so the value is the single reference it
         # reads as, not two joined by a space.
+        # `UBICLOUD_RUNNERS == 'off'` lands this job on a hosted runner, which
+        # has no proxy: the step is skipped and sccache takes the local disk.
+        if: ${{ vars.UBICLOUD_RUNNERS != 'off' }}
         uses: "leynos/shared-actions/.github/actions/export-ubicloud-cache-credentials@a9e83dc3b9692e13912aeef001968007f99d232f"
 
       - name: Set up sccache
@@ -169,7 +172,8 @@ jobs:
           # Ubicloud's own cache proxy, reached through the credentials the
           # step above published. Branch scoped, like GitHub's: what this
           # lane writes on main is what every pull request can read.
-          backend: gha
+          backend: >-
+            ${{ vars.UBICLOUD_RUNNERS == 'off' && 'local' || 'gha' }}
 
       - name: Set up Python
         uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0

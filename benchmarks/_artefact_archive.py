@@ -16,6 +16,7 @@ publication, and cleanup.
 
 from __future__ import annotations
 
+import dataclasses as dc
 import io
 import pathlib as pth
 import shutil
@@ -32,10 +33,7 @@ from benchmarks._archive_paths import (
     artefact_member_path,
     require_directory_contained,
 )
-from benchmarks._archive_preflight import (
-    central_directory_start,
-    require_directory_entry_count,
-)
+from benchmarks._archive_preflight import ArchiveLayout, preflight_archive
 from benchmarks._archive_publication import (
     RollbackIncompleteError,
     publish_staged_outputs,
@@ -148,6 +146,16 @@ def _staging_directory(output_root: pth.Path) -> cabc.Iterator[pth.Path]:
     _remove_staging_directory(staging_dir)
 
 
+@dc.dataclass(frozen=True, slots=True)
+class _ExtractionContext:
+    """Validated inputs for staging one archive's members."""
+
+    layout: ArchiveLayout
+    staging_dir: pth.Path
+    target: OutputTarget
+    limits: ArchiveLimits
+
+
 def _member_data_end(
     members: cabc.Sequence[zipfile.ZipInfo],
     member: zipfile.ZipInfo,
@@ -183,52 +191,64 @@ def _create_staging_member_path(
     return staged
 
 
+def _parser_archive_bytes(
+    archive_bytes: bytes,
+    layout: ArchiveLayout,
+) -> bytes:
+    """Return bytes that ``ZipFile`` cannot mistake for a ZIP64 locator."""
+    offset = layout.parser_comment_offset
+    if offset is None:
+        return archive_bytes
+    patched = bytearray(archive_bytes)
+    patched[offset : offset + 4] = b"\x00\x00\x00\x00"
+    return bytes(patched)
+
+
 def _stage_artefact_members(
     archive_bytes: bytes,
-    *,
-    staging_dir: pth.Path,
-    target: OutputTarget,
-    limits: ArchiveLimits,
+    context: _ExtractionContext,
 ) -> dict[pth.Path, pth.Path]:
-    """Extract every member into *staging_dir*, keyed by final destination."""
-    payload_dir = staging_dir / "payload"
+    """Extract every member into the staging directory, keyed by destination."""
+    payload_dir = context.staging_dir / "payload"
     payload_dir.mkdir()
-    directory_start = central_directory_start(archive_bytes)
     outputs: dict[pth.Path, pth.Path] = {}
     try:
-        archive = _open_zip(io.BytesIO(archive_bytes))
+        archive = _open_zip(
+            io.BytesIO(_parser_archive_bytes(archive_bytes, context.layout))
+        )
     except UnicodeDecodeError as exc:
         msg = "archive central directory contains an undecodable name"
         raise zipfile.BadZipFile(msg) from exc
     with archive:
         members = archive.infolist()
-        _require_archive_member_count(members, limits=limits)
-        _require_declared_expanded_size(members, limits=limits)
-        budget = ExpansionBudget(limits=limits)
+        _require_archive_member_count(members, limits=context.limits)
+        _require_declared_expanded_size(members, limits=context.limits)
+        budget = ExpansionBudget(limits=context.limits)
         for member in members:
+            # Validate every local header, including directory records, before
+            # deciding whether the member has a payload to stream.
             compressed = member_data(
                 archive_bytes,
                 member,
                 data_end=_member_data_end(
                     members,
                     member,
-                    directory_start=directory_start,
+                    directory_start=context.layout.directory_start,
                 ),
             )
             if member.is_dir():
                 require_directory_contained(
-                    target=target,
+                    target=context.target,
                     archive_name=member.filename,
                 )
-                # TODO(#788): validate directory payloads and descriptors.
                 continue
             destination = artefact_member_path(
-                target=target,
+                target=context.target,
                 archive_name=member.filename,
             )
             staged = _create_staging_member_path(
                 payload_dir,
-                relative=destination.relative_to(target.root),
+                relative=destination.relative_to(context.target.root),
             )
             with staged.open("wb") as sink:
                 stream_member_to_disk(compressed, member, sink, budget)
@@ -276,7 +296,7 @@ def extract_artefact_archive(
         staging directory and its recovery manifests are retained, with the
         backups that remain.
     """  # ruff: ignore[docstring-extraneous-exception] - helpers raise these for the public contract.
-    require_directory_entry_count(archive_bytes, max_members=limits.max_members)
+    layout = preflight_archive(archive_bytes, max_members=limits.max_members)
     output_root = create_output_root(output_dir)
     # Hold the lock across destination resolution, staging, every publication
     # move, and staging cleanup so cooperating extractors cannot interleave.
@@ -287,9 +307,12 @@ def extract_artefact_archive(
         target = OutputTarget(root=output_root, reservation=reservation)
         outputs = _stage_artefact_members(
             archive_bytes,
-            staging_dir=staging_dir,
-            target=target,
-            limits=limits,
+            _ExtractionContext(
+                layout=layout,
+                staging_dir=staging_dir,
+                target=target,
+                limits=limits,
+            ),
         )
         publish_staged_outputs(
             outputs,

@@ -173,7 +173,8 @@ jobs:
     # cache, so post-merge it gains nothing from Ubicloud. A release tag push
     # is not a push to main and keeps the Ubicloud arm.
     runs-on: >-
-      ${{ ((github.event_name == 'push' && github.ref == 'refs/heads/main')
+      ${{ ((vars.UBICLOUD_RUNNERS == 'off'
+      || github.event_name == 'push' && github.ref == 'refs/heads/main')
       || github.event.pull_request.head.repo.fork
       || github.event.pull_request.user.login == 'dependabot[bot]')
       && 'ubuntu-latest' || 'ubicloud-standard-2' }}

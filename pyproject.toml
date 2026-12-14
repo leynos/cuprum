@@ -2,7 +2,7 @@
 name = "cuprum"
 # When updating version, also update rust/cuprum-rust/Cargo.toml to match;
 # CI verifies metadata parity between pure Python and native wheels.
-version = "0.2.0-beta2"
+version = "0.2.0-beta3"
 description = "cuprum package"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -31,13 +31,9 @@ dev = [
     # supported 4.0.4 pin is retained rather than forcing Astroid 4.3.1.
     "pylint==4.0.9",
     "astroid==4.0.4",
-    # Constrained below pytest 9.1 until pytest-bdd supports its node-based
-    # fixture-registration API; 9.1 deprecates the nodeid/baseid path that
-    # pytest-bdd 8.1.0 uses, raising PytestRemovedIn10Warning.
-    # Track: https://github.com/pytest-dev/pytest-bdd/issues/823
-    "pytest<9.1",
+    "pytest",
     "pytest-benchmark",
-    "pytest-bdd",
+    "pytest-bdd>=9.0.1",
     # This group is the single authoritative declaration of the ruff, ty and
     # maturin versions. `make sync-tool-pins` derives the Makefile defaults,
     # the ci.yml env pins and the wheel workflow/action literals from it, and

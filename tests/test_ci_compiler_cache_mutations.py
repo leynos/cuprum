@@ -215,7 +215,7 @@ def test_a_save_without_trunk_guard_is_rejected(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A pull request must never publish a generation."""
-    real = save_steps("ci.yml", "extension-tests")
+    real = save_steps("ci.yml", "lint-test")
 
     def faulted(_workflow: str, _job: str) -> list[Step]:
         """Return the save steps with the trunk guard removed."""
