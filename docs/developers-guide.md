@@ -6666,13 +6666,15 @@ environment of their own remain independent.
 `tests/test_ci_environment_lock_property_contract.py` generates uv argv and
 environment forms against the redirection policy, and
 `tests/test_ci_environment_lock_state_machine_contract.py` runs a Hypothesis
-state machine over real advisory locks held on separate descriptors. Both use
-Hypothesis's default profile and seed policy; no custom profile or example
-database is committed. A failure prints a `Falsifying example` and, when the
-database is enabled, a `@reproduce_failure` blob; replay it by rerunning the
-test, or pass `--hypothesis-seed=<seed>` (or set `HYPOTHESIS_PROFILE`) to
-reproduce the reported run. The fixed tables in the policy and behaviour
-modules remain the readable regression cases.
+state machine over real advisory locks held on separate descriptors; that
+module also proves the typed `probe_lock` result distinguishes a free lock, a
+held lock, and an unreadable path. Both use Hypothesis's default profile and
+seed policy; no custom profile or example database is committed. A failure
+prints a `Falsifying example` and, when the database is enabled, a
+`@reproduce_failure` blob; replay it by rerunning the test, or pass
+`--hypothesis-seed=<seed>` (or set `HYPOTHESIS_PROFILE`) to reproduce the
+reported run. The fixed tables in the policy and behaviour modules remain the
+readable regression cases.
 
 #### Remaining limitations
 

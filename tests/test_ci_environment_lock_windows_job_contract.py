@@ -7,10 +7,14 @@ the job API with a fake kernel32 on any host.
 
 from __future__ import annotations
 
+import ctypes
 import typing as typ
 
 from scripts import environment_lock_windows as guard_windows
-from scripts.environment_lock_win32 import JOB_OBJECT_BASIC_PROCESS_ID_LIST
+from scripts.environment_lock_win32 import (
+    JOB_OBJECT_BASIC_PROCESS_ID_LIST,
+    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+)
 
 
 class _JobProcess:
@@ -41,6 +45,7 @@ class _FakeKernel32:
         self.image_names: list[str] = ["mspdbsrv.exe", "python.exe"]
         self.query_ok = True
         self.set_info = True
+        self.limit_flags = 0
         self.snapshot = 99
         self.threads: list[tuple[int, int]] = []
         self.resume_returns: list[int] = []
@@ -94,11 +99,26 @@ class _FakeKernel32:
         self,
         job: int,
         information_class: int,
-        _info_pointer: object,
+        info_pointer: object,
         _length: int,
     ) -> bool:
-        """Record the kill-on-close limit request."""
+        """Record the limit request and the flags the caller actually set.
+
+        The limit is read back through the pointer the adapter passed, so a
+        job created without ``JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`` is
+        distinguishable from one that carries it.
+
+        Returns
+        -------
+        bool
+            The configured ``set_info`` result.
+        """
         self.calls.append(("set-info", job, information_class))
+        limits = ctypes.cast(
+            info_pointer,
+            ctypes.POINTER(guard_windows.ExtendedLimitInformation),
+        ).contents
+        self.limit_flags = limits.BasicLimitInformation.LimitFlags
         return self.set_info
 
     def _query_job(
@@ -203,6 +223,18 @@ def test_windows_job_assigns_terminates_and_drains() -> None:
         ("close", 7),
     ]
     assert api.calls == expected, f"the job API calls are unexpected: {api.calls}"
+
+
+def test_windows_job_sets_the_kill_on_close_limit() -> None:
+    """The owning job carries kill-on-close, so a killed launcher ends members."""
+    api = _FakeKernel32()
+    job = guard_windows.WindowsJob.attach(_JobProcess(), kernel32=api)
+    assert job is not None, "the fake job API must attach the process"
+    assert api.limit_flags & JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, (
+        "the job must be configured with JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE; "
+        f"flags were {api.limit_flags:#06x}"
+    )
+    job.close()
 
 
 def test_windows_job_describes_active_processes() -> None:

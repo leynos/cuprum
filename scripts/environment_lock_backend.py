@@ -9,6 +9,7 @@ so it is safe to load before the protected environment is acquired.
 from __future__ import annotations
 
 import dataclasses as dc
+import enum
 import errno
 import importlib
 import math
@@ -35,6 +36,8 @@ if typ.TYPE_CHECKING:
 __all__ = (
     "HolderState",
     "HolderStatus",
+    "LockProbe",
+    "LockState",
     "LockTimeoutError",
     "WaitHooks",
     "acquire_lock",
@@ -44,6 +47,7 @@ __all__ = (
     "holder_pid",
     "holder_pids",
     "open_lock_file",
+    "probe_lock",
     "read_holder",
     "try_hold_lock",
     "write_holder",
@@ -88,16 +92,71 @@ def descriptor_holds_lock(fd: int, lock_path: pth.Path) -> bool:
     return _try_lock_posix(fd)
 
 
-def try_hold_lock(lock_path: pth.Path) -> bool:
-    """Probe whether the worktree lock can be acquired right now."""
+class LockState(enum.Enum):
+    """The outcome of one non-blocking lock probe."""
+
+    FREE = "free"
+    CONTENDED = "contended"
+    ERROR = "error"
+
+
+@dc.dataclass(frozen=True, slots=True)
+class LockProbe:
+    """A typed lock probe result that never hides an I/O failure.
+
+    Attributes
+    ----------
+    state : LockState
+        Whether the lock is free, held by another owner, or unreadable.
+    error : OSError, optional
+        The failure attached to :attr:`LockState.ERROR`.
+    """
+
+    state: LockState
+    error: OSError | None = None
+
+
+def probe_lock(lock_path: pth.Path) -> LockProbe:
+    """Report whether the worktree lock is free, without claiming it.
+
+    A probe that acquires the lock releases it again by closing the descriptor,
+    so the query leaves no ownership behind. The result distinguishes genuine
+    contention from an I/O failure instead of collapsing both into ``False``.
+
+    Returns
+    -------
+    LockProbe
+        ``FREE`` when the lock was acquirable, ``CONTENDED`` when another owner
+        holds it, or ``ERROR`` with the failure attached.
+    """
     try:
         fd = open_lock_file(lock_path)
-    except OSError:
-        return False
+    except OSError as error:
+        return LockProbe(LockState.ERROR, error)
     try:
-        return _try_lock(fd)
+        acquired = _try_lock(fd)
+    except OSError as error:
+        return LockProbe(LockState.ERROR, error)
     finally:
         os.close(fd)
+    state = LockState.FREE if acquired else LockState.CONTENDED
+    return LockProbe(state)
+
+
+def try_hold_lock(lock_path: pth.Path) -> bool:
+    """Return whether the worktree lock is currently free.
+
+    This is the boolean view of :func:`probe_lock` for the re-entry check; an
+    unreadable lock reports ``False`` so the caller falls back rather than
+    assuming ownership. Use :func:`probe_lock` when the distinction between
+    contention and failure matters.
+
+    Returns
+    -------
+    bool
+        Whether the lock is currently free.
+    """
+    return probe_lock(lock_path).state is LockState.FREE
 
 
 def _report_wait(lock_path: pth.Path, timeout: float) -> None:

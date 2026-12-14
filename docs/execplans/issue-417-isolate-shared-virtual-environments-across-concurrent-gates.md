@@ -1560,3 +1560,16 @@ checkout with another gate. A hosted mutation run cannot share this worktree's
   follow-up assessments at `5088b305a` (plan `#issuecomment-7708028308` and
   issue `#issuecomment-7708033447`), whose only remaining finding was this
   entry.
+
+- 2026-12-14T23:40:00Z: Addressed the two failing CodeRabbit pre-merge checks
+  that remained from the review at `d9c37368c` (the queued re-review hit the
+  service's review limit, so the stored rows could not refresh on their own).
+  Testing (Overall): the fake kernel32 now reads back
+  `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` through the pointer the adapter passes,
+  and `test_windows_job_sets_the_kill_on_close_limit` fails when the limit is
+  removed (verified by negative control). Unit Architecture: the re-entry probe
+  is now `probe_lock`, returning a typed `LockProbe` of `FREE`, `CONTENDED`, or
+  `ERROR` with the failure attached; `try_hold_lock` is the boolean view, and
+  three contracts in the state-machine module cover each state and prove the
+  probe leaves no ownership behind.
+

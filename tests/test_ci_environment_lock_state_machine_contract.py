@@ -177,3 +177,45 @@ def test_interleaved_lock_operations_admit_one_holder() -> None:
             deadline=None,
         ),
     )
+
+
+def test_a_lock_probe_reports_free_without_retaining_ownership(
+    tmp_path: pth.Path,
+) -> None:
+    """A free-lock probe says FREE and leaves no lock held afterwards."""
+    lock = tmp_path / "environment.lock"
+    probe = backend.probe_lock(lock)
+    assert probe.state is backend.LockState.FREE, (
+        "an uncontended lock must probe as free"
+    )
+    assert backend.try_hold_lock(lock), (
+        "the probe must release the lock it acquired, so it is acquirable again"
+    )
+
+
+def test_a_lock_probe_reports_contention(tmp_path: pth.Path) -> None:
+    """A held lock probes as CONTENDED rather than free or error."""
+    lock = tmp_path / "environment.lock"
+    fd = backend.open_lock_file(lock)
+    try:
+        backend.acquire_lock(fd, lock_path=lock, timeout=0)
+        probe = backend.probe_lock(lock)
+        assert probe.state is backend.LockState.CONTENDED, (
+            "a held lock must probe as contended"
+        )
+        assert not backend.try_hold_lock(lock), (
+            "the boolean view must report a held lock as not free"
+        )
+    finally:
+        os.close(fd)
+
+
+def test_a_lock_probe_attaches_an_io_failure(tmp_path: pth.Path) -> None:
+    """An unreadable lock path reports ERROR with the failure, not contention."""
+    blocker = tmp_path / "not-a-directory"
+    blocker.write_text("occupied", encoding="utf-8")
+    probe = backend.probe_lock(blocker / "environment.lock")
+    assert probe.state is backend.LockState.ERROR, (
+        "an unreadable lock must report an error rather than contention"
+    )
+    assert isinstance(probe.error, OSError), "the probe must attach the failure"
