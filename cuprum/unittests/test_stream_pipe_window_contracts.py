@@ -15,6 +15,8 @@ import typing as typ
 import pytest
 
 if typ.TYPE_CHECKING:
+    import collections.abc as cabc
+
     from cuprum._subprocess_execution import _SubprocessExecution
     from cuprum._subprocess_wait_types import _DrainPair
 
@@ -23,7 +25,10 @@ from cuprum._subprocess_stream_deadline import (
     _CollectionContext,
     _CollectionExpiredError,
 )
-from cuprum._subprocess_stream_post_exit import _WriterCompletion
+from cuprum._subprocess_stream_post_exit import (
+    _INCOMPLETE_CLEANUP_DRAIN_S,
+    _WriterCompletion,
+)
 from cuprum._subprocess_stream_wait import _await_consumers_bounded
 from cuprum.unittests._stream_contract_support import _owned_tasks
 from cuprum.unittests._supervisor_review_support import _posix_only
@@ -99,4 +104,87 @@ def test_a_callback_starting_in_the_pipe_window_returns_to_the_deadline() -> Non
     assert finished, "the drain must wake when a callback starts in its pipe window"
     assert preserve is False, (
         "a callback that overran the run deadline must not preserve the result"
+    )
+
+
+def _bound_for(
+    activity: _LineActivity,
+    settled: float,
+    clock: cabc.Callable[[], float],
+) -> tuple[float | None, bool]:
+    """Return the pipe-window bound for a settled drain.
+
+    Returns
+    -------
+    tuple[float | None, bool]
+        The remaining window and whether the result is preserved.
+    """
+    from cuprum._subprocess_stream_deadline import _drain_bound, _DrainState
+
+    state = _DrainState(
+        unproven=True,
+        work_started=settled,
+        clock=clock,
+        writer=_WriterCompletion(finished_at=0.0),
+    )
+    state.settled_since = settled
+    execution = types.SimpleNamespace(
+        timeout=None,
+        started_at=settled,
+        on_line=object(),
+        line_activity=activity,
+        observation=types.SimpleNamespace(monotonic_clock=clock),
+    )
+    return _drain_bound(
+        typ.cast("_SubprocessExecution", execution),
+        _owned_tasks((None, None)),
+        state,
+    )
+
+
+def test_a_callback_that_finished_inside_the_window_restarts_it() -> None:
+    """A callback that ran and finished inside the pipe window restarts it.
+
+    The round never sees such a callback as active: it began after the window
+    started and ended before the drain resumed. Without restarting from its
+    recorded completion, the original deadline would govern work that began
+    after it and the pipe could close moments after the callback finished.
+    """
+
+    async def run_case() -> tuple[float | None, bool]:
+        """Evaluate the bound inside a running loop."""
+        await asyncio.sleep(0)
+        loop = asyncio.get_running_loop()
+        activity = _LineActivity()
+        settled = loop.time() - 1.5
+        activity.last_completed = settled + 1.0
+        return _bound_for(activity, settled, loop.time)
+
+    remaining, preserve = asyncio.run(run_case())
+
+    assert preserve is True, "a settled drain must preserve the result"
+    assert remaining is not None, "a settled drain must report a finite bound"
+    assert remaining > _INCOMPLETE_CLEANUP_DRAIN_S - 1.2, (
+        "the window must restart from the callback's completion, not its own "
+        f"start; got {remaining!r}"
+    )
+
+
+def test_a_callback_that_never_ran_leaves_the_window_alone() -> None:
+    """A drain whose window no callback touched still expires on schedule."""
+
+    async def run_case() -> float | None:
+        """Evaluate the bound inside a running loop."""
+        await asyncio.sleep(0)
+        loop = asyncio.get_running_loop()
+        activity = _LineActivity()
+        settled = loop.time() - _INCOMPLETE_CLEANUP_DRAIN_S + 0.2
+        remaining, _preserve = _bound_for(activity, settled, loop.time)
+        return remaining
+
+    remaining = asyncio.run(run_case())
+
+    assert remaining is not None, "a settled drain must report a finite bound"
+    assert remaining < 0.5, (
+        f"an untouched window must keep its original deadline; got {remaining!r}"
     )
