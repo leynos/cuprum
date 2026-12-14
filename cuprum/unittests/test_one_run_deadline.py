@@ -40,6 +40,8 @@ from cuprum.sh import ExecutionContext, RunOutputOptions, SafeCmd
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
+    from cuprum._pipeline_types import _StageObservation
+
 
 class _ControlledProcess:
     """A process double whose exit is controlled by the test.
@@ -89,10 +91,13 @@ def _build_execution(
     clock: cabc.Callable[[], float],
 ) -> _SubprocessExecution:
     """Build the execution bundle the exit wait reads, with an injected clock."""
-    observation = types.SimpleNamespace(
-        monotonic_clock=clock,
-        started_pid=None,
-        emit=lambda *_args, **_kwargs: None,
+    observation = typ.cast(
+        "_StageObservation",
+        types.SimpleNamespace(
+            monotonic_clock=clock,
+            started_pid=None,
+            emit=lambda *_args, **_kwargs: None,
+        ),
     )
     cmd = typ.cast("SafeCmd", types.SimpleNamespace(argv=(), program="probe"))
     return _SubprocessExecution(
@@ -281,17 +286,24 @@ def test_remainder_never_increases_as_the_clock_advances() -> None:
         started_at=0.0,
         clock=lambda: readings[0],
     )
-    remainders = []
+    remainders: list[float] = []
     for value in readings:
         execution = dc.replace(
             execution,
-            observation=types.SimpleNamespace(
-                monotonic_clock=lambda v=value: v,
-                started_pid=None,
-                emit=lambda *_a, **_k: None,
+            observation=typ.cast(
+                "_StageObservation",
+                types.SimpleNamespace(
+                    monotonic_clock=lambda v=value: v,
+                    started_pid=None,
+                    emit=lambda *_a, **_k: None,
+                ),
             ),
         )
-        remainders.append(_deadline_for_collection(execution))
+        remaining = _deadline_for_collection(execution)
+        assert remaining is not None, (
+            "a configured timeout must always yield a remainder"
+        )
+        remainders.append(remaining)
 
     assert remainders == sorted(remainders, reverse=True), (
         f"the remaining budget increased as time advanced: {remainders!r}"

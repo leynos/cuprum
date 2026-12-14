@@ -207,8 +207,24 @@ def _record(
     }
 
 
-def _summarize(records: cabc.Sequence[dict[str, object]]) -> dict[str, object]:
-    """Summarize the numeric fields of *records* with counts and spread."""
+def _summarize(
+    records: cabc.Sequence[cabc.Mapping[str, object]],
+) -> dict[str, object]:
+    """Summarize the numeric fields of *records* with counts and spread.
+
+    A read-only ``Mapping`` rather than ``dict``: the function only reads, and a
+    caller's records may be typed more narrowly than ``object`` (a
+    ``dict[str, float]`` from a test, say). ``dict`` is invariant in its value
+    type, so accepting ``dict`` would force those callers to widen a mapping
+    they never mutate.
+
+    Returns
+    -------
+    dict[str, object]
+        The record count, and for each numeric field either a summary (its own
+        count, mean, median, minimum, maximum and spread) or ``None`` when no
+        record reached it.
+    """
     numeric = (
         "whole_call_s",
         "budget_to_timeout_s",
