@@ -51,11 +51,10 @@ class _HeadAccumulator:
     Retention is bounded by construction: once the buffer holds ``max_bytes``,
     every later chunk is counted and dropped rather than appended, so a child
     that never stops writing never grows the parent's retention past
-    ``max_bytes`` plus the chunk in flight. The retained head is a prefix;
-
-    its trailing edge, where the bound cut the stream, is trimmed to a code-point
-    boundary at finalization, and the bytes that trim costs are counted as
-    dropped, so the reported drop count is exact.
+    ``max_bytes`` plus the chunk in flight. The retained head is a prefix whose
+    trailing edge, where the bound cut the stream, is trimmed to a code-point
+    boundary at finalization; the bytes that trim costs are counted as dropped,
+    so the reported drop count is exact.
 
     The bound is on **bytes**, not characters, and ``total_bytes`` reports the
     child's whole output rather than the retained head, so a caller can always

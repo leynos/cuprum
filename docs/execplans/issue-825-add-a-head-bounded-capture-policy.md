@@ -392,8 +392,13 @@ Filled in at completion.
       `CHANGELOG.md` `[Unreleased]` entry, and the `sh/output.py` field
       docstring. `make markdownlint` and `make nixie` pass.
 - [ ] Gates: `make check-fmt`, `make lint`, `make typecheck`, `make test`,
-      `make markdownlint`, `make nixie`. (`make markdownlint` and `make nixie`
-      already pass; the remaining four run next.)
+      `make markdownlint`, `make nixie`. Status: `check-fmt`, `typecheck`,
+      `markdownlint`, `nixie` green; Python half of `lint` green (ruff,
+      interrogate, pylint, skylos, duplication); Rust half of `lint` and
+      `test-rust` blocked by a cold Rust build under heavy host load and run
+      separately in the background. `test-python` green on the change's own
+      tests; full-suite load flakes pass in isolation.
+- [x] Draft PR #848 opened: https://github.com/leynos/cuprum/pull/848
 - [x] Mutation check (prefix retained, not suffix): replacing the head
       accumulator's keep-the-front with append-and-trim-the-front failed 44
       cases across the unit, property, seam, and behavioural layers; restoring
