@@ -79,14 +79,14 @@ nothing should get.
 
 ## Decision outcome
 
-The stdin plan gains a second no-writer variant. `_DefaultStdin` is reached when
-no source and no target are supplied and maps the child's stdin to `DEVNULL`;
-`_InheritStdin` is reached only through `StdioTarget.inherit()` and maps it to
-`None`, passing the parent's descriptor through. Neither names a pipe in
-`_ResolvedStdio.pipes` and neither starts a stdin writer, so no writer task is
-attached to a stream cuprum does not own. `_PayloadStdin`, `_StreamStdin`, and
-`_PipeStdin` keep their contracts, including the explicit empty pipe's
-immediately closed pipe.
+The stdin plan gains a second no-writer variant. `_DefaultStdin` is reached
+when no source and no target are supplied and maps the child's stdin to
+`DEVNULL`; `_InheritStdin` is reached only through `StdioTarget.inherit()` and
+maps it to `None`, passing the parent's descriptor through. Neither names a
+pipe in `_ResolvedStdio.pipes` and neither starts a stdin writer, so no writer
+task is attached to a stream cuprum does not own. `_PayloadStdin`,
+`_StreamStdin`, and `_PipeStdin` keep their contracts, including the explicit
+empty pipe's immediately closed pipe.
 
 Every standalone entry point resolves its stdin through the same planning
 layer, so the default applies to the asynchronous and synchronous text and byte
@@ -98,8 +98,8 @@ and does not change. Pipelines keep their first-stage `DEVNULL`; the
 ## Consequences
 
 - An application that relied on inheriting the parent's stdin must pass
-  `RunOutputOptions(stdin=StdioTarget.inherit())`. The migration guide carries a
-  before-and-after pair, and the users' guide documents the contract.
+  `RunOutputOptions(stdin=StdioTarget.inherit())`. The migration guide carries
+  a before-and-after pair, and the users' guide documents the contract.
 - A command that previously succeeded with inherited input, or that hung, now
   sees end-of-file. A caller whose child reads input it did not supply may see
   a successful exit with unexpectedly empty input, which is why the migration

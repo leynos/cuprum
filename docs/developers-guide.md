@@ -10297,22 +10297,21 @@ turns the caller's `StdioTarget` values and resolved stdin into the per-stream
 values the spawn layer binds. `_ResolvedStdio` carries a stdin plan
 (`_DefaultStdin`, `_InheritStdin`, `_PayloadStdin`, `_StreamStdin`, or
 `_PipeStdin`) and one `_StdioBinding` per output stream, and its `pipes`
-frozenset names the streams cuprum really holds a parent-side pipe for — the one
-piece of the resolution neither backend can re-derive. The two no-writer plans
-are deliberately separate: `_DefaultStdin` is reached when no source and no
-target were supplied and hands the child `DEVNULL`, while `_InheritStdin` is
+frozenset names the streams cuprum really holds a parent-side pipe for — the
+one piece of the resolution neither backend can re-derive. The two no-writer
+plans are deliberately separate: `_DefaultStdin` is reached when no source and
+no target were supplied and hands the child `DEVNULL`, while `_InheritStdin` is
 reached only through `StdioTarget.inherit()` and hands it the parent's
 descriptor. Neither appears in `pipes`, so neither starts a writer; see
 [ADR-034](adrs/adr-0034-default-standalone-command-stdin-to-end-of-file.md).
 Resolution happens when the run is *prepared*, before the child exists, which
 is what keeps the spawn layer a translation rather than a decision; the one
-deliberate exception is the owned path, where
-`_resolve_stdio_binding` records the path and the spawn layer opens it
-immediately before the spawn and closes cuprum's copy immediately after. A
-borrowed file object travels on the binding for the same reason: it still owes
-a flush at the fork, and only the object can perform it. The module is small on
-purpose, and `_subprocess_spawn.py` imports from it rather than the other way
-round.
+deliberate exception is the owned path, where `_resolve_stdio_binding` records
+the path and the spawn layer opens it immediately before the spawn and closes
+cuprum's copy immediately after. A borrowed file object travels on the binding
+for the same reason: it still owes a flush at the fork, and only the object can
+perform it. The module is small on purpose, and `_subprocess_spawn.py` imports
+from it rather than the other way round.
 
 `cuprum/_subprocess_rendezvous.py` owns the race that ends a run on a stream
 task's failure rather than on the child's exit.

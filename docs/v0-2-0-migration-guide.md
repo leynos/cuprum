@@ -393,11 +393,11 @@ _Table 3: Upgrade checklist for applications using 0.2.0-beta3._
 
 ### A command with no input reads end-of-file
 
-In beta3, a `run()`, `run_sync()`, `run_bytes()`, `run_bytes_sync()`,
-`lines()`, `start()`, or `start_bytes()` call that supplied neither a `stdin=`
-source nor a `RunOutputOptions.stdin` target inherited the parent's stdin. That
-matched Python's `subprocess` convention, but it made an invocation with no
-input depend on whatever the parent's stdin was. When that was a terminal, a
+In beta3, a `run()`, `run_sync()`, `run_bytes()`, `run_bytes_sync()`, `lines()`,
+`start()`, or `start_bytes()` call that supplied neither a `stdin=` source nor
+a `RunOutputOptions.stdin` target inherited the parent's stdin. That matched
+Python's `subprocess` convention, but it made an invocation with no input
+depend on whatever the parent's stdin was. When that was a terminal, a
 redirected file, or an open pipe whose writer stayed alive, a child reading to
 end-of-file could wait until its own deadline, or for ever when it had none.
 During the BeatCue adoption of beta3 this was the single largest source of
@@ -443,10 +443,10 @@ A command that succeeds with unexpectedly empty input, rather than failing, is
 the symptom to look for: the child read end-of-file where it used to wait.
 
 Nothing else about stdin changes. A `StdinInput` payload and a `StdinStream`
-producer deliver their bytes as before, an explicit `StdioTarget.pipe()` with no
-source still gives an immediately closed library pipe, naming `inherit()` beside
-a source is still refused before the child starts, and pipelines are untouched:
-the first stage has always read `/dev/null`. See
+producer deliver their bytes as before, an explicit `StdioTarget.pipe()` with
+no source still gives an immediately closed library pipe, naming `inherit()`
+beside a source is still refused before the child starts, and pipelines are
+untouched: the first stage has always read `/dev/null`. See
 [A command with no input reads end-of-file](users-guide.md#a-command-with-no-input-reads-end-of-file)
 for the full contract.
 

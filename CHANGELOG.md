@@ -19,8 +19,7 @@ _Applications upgrading from 0.2.0-beta3 should follow
   `RunOutputOptions(stdin=StdioTarget.inherit())` still passes the parent's
   stdin through, and an explicit `StdioTarget.pipe()` still gives an
   immediately closed pipe. Pipelines are unchanged: the first stage has always
-  read `/dev/null`
-  ([#819](https://github.com/leynos/cuprum/issues/819)).
+  read `/dev/null` ([#819](https://github.com/leynos/cuprum/issues/819)).
 
 ## [0.2.0-beta3] - 2026-12-13
 

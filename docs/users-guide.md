@@ -944,8 +944,8 @@ assert result.ok
 `StdioTarget.inherit()` is the only way to hand a child the parent's stdin. An
 explicit `StdioTarget.pipe()` with no source is different again: the child gets
 a library-owned pipe that is closed at once, so it also reads end-of-file, but
-the run owns a pipe rather than passing `/dev/null`. Naming `inherit()` beside
-a `stdin=` source is refused before the child starts, because the two disagree
+the run owns a pipe rather than passing `/dev/null`. Naming `inherit()` beside a
+`stdin=` source is refused before the child starts, because the two disagree
 about where input comes from.
 
 ## Connect a pipeline

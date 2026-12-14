@@ -9,7 +9,8 @@ Status: IN PROGRESS — plan authored from the verified current behaviour. The
 resolver, spawn mapping, writer dispatch, tests, and documentation are being
 changed together.
 
-Branch: `issue-819-default-command-stdin-to-eof-and-require-explicit-inheritance`
+Branch:
+`issue-819-default-command-stdin-to-eof-and-require-explicit-inheritance`
 
 Roadmap item: none directly. This work closes issue
 [#819](https://github.com/leynos/cuprum/issues/819), which supersedes the
@@ -51,16 +52,16 @@ inherited, and `Pipeline.run_bytes()` documented the pipeline as inheriting,
 which was never true.
 
 Every execution entry point that can spawn a standalone child is in scope:
-`run()`, `run_sync()`, `run_bytes()`, `run_bytes_sync()`, `lines()`,
-`start()`, and `start_bytes()`. Detached launch is already fully disconnected
-(all three streams on `/dev/null`) and its semantics do not change; that
-difference is documented rather than altered.
+`run()`, `run_sync()`, `run_bytes()`, `run_bytes_sync()`, `lines()`, `start()`,
+and `start_bytes()`. Detached launch is already fully disconnected (all three
+streams on `/dev/null`) and its semantics do not change; that difference is
+documented rather than altered.
 
 ## Constraints
 
-- Explicit inheritance must keep working, unchanged: `RunOutputOptions(
-  stdin=StdioTarget.inherit())` with no source passes the parent's descriptor
-  through.
+- Explicit inheritance must keep working, unchanged:
+  `RunOutputOptions( stdin=StdioTarget.inherit())` with no source passes the
+  parent's descriptor through.
 - An explicit `StdioTarget.pipe()` with no source keeps its current child-side
   view: an immediately closed library-owned pipe, not `/dev/null`.
 - A supplied source (`StdinInput` or `StdinStream`) keeps its current
@@ -87,9 +88,9 @@ difference is documented rather than altered.
 - The release number and publication stay with the release process. This change
   supplies the next prerelease's breaking-change entry and migration guidance
   only; `pyproject.toml` and `rust/cuprum-rust/Cargo.toml` versions do not move.
-- Historical documents are untouched: completed ExecPlans under `docs/execplans/`
-  and accepted ADR text are not rewritten. The new decision is recorded in a
-  new ADR and cross-referenced from the design document.
+- Historical documents are untouched: completed ExecPlans under
+  `docs/execplans/` and accepted ADR text are not rewritten. The new decision
+  is recorded in a new ADR and cross-referenced from the design document.
 
 ## Tolerances (exception triggers)
 
@@ -121,17 +122,17 @@ stdin/stdio sections of the users' guide and migration guide, plus one ADR.
 ## Risks
 
 - Risk: a test or example silently relies on the old inheritance default and
-  starts failing, or worse, starts passing for the wrong reason.
-  Severity: high Likelihood: medium Mitigation: audit every child script that
-  reads stdin without a supplied source (enumerated in Context and orientation)
-  and classify each as pipeline interior, explicitly supplied, or standalone.
+  starts failing, or worse, starts passing for the wrong reason. Severity: high
+  Likelihood: medium Mitigation: audit every child script that reads stdin
+  without a supplied source (enumerated in Context and orientation) and
+  classify each as pipeline interior, explicitly supplied, or standalone.
 
 - Risk: `_stdio_plan.py`, `_subprocess_stdin.py`, and `sh/output.py` are at or
-  near the 400-line ceiling, so the edit overruns it.
-  Severity: medium Likelihood: high Mitigation: keep the new variant's docstring
-  short, fold both no-writer plan variants into one match arm, reword rather
-  than append in `sh/output.py`, and measure with `wc -l` before running the
-  gate. The contingency is recorded in the Decision log.
+  near the 400-line ceiling, so the edit overruns it. Severity: medium
+  Likelihood: high Mitigation: keep the new variant's docstring short, fold
+  both no-writer plan variants into one match arm, reword rather than append in
+  `sh/output.py`, and measure with `wc -l` before running the gate. The
+  contingency is recorded in the Decision log.
 
 - Risk: treating `DEVNULL` as "closing fd 0". They are different contracts, and
   closing would make a child that writes to stdin fail instead of seeing EOF.
@@ -140,21 +141,19 @@ stdin/stdio sections of the users' guide and migration guide, plus one ADR.
   bytes.
 
 - Risk: the held-open-parent-pipe regression test hangs the suite instead of
-  failing it.
-  Severity: high Likelihood: medium Mitigation: the scenario child carries the
-  inner deadline and the test carries an independent outer one; the scenario
-  child is started in its own session and killed by group on expiry.
+  failing it. Severity: high Likelihood: medium Mitigation: the scenario child
+  carries the inner deadline and the test carries an independent outer one; the
+  scenario child is started in its own session and killed by group on expiry.
 
 - Risk: the writer task is started for the default plan, leaving a task attached
-  to a stream cuprum does not own.
-  Severity: medium Likelihood: low Mitigation: the plan dispatch returns `None`
-  for both no-writer variants, and a test asserts no `stdin` phase event is
-  emitted for a default run.
+  to a stream cuprum does not own. Severity: medium Likelihood: low Mitigation:
+  the plan dispatch returns `None` for both no-writer variants, and a test
+  asserts no `stdin` phase event is emitted for a default run.
 
 - Risk: downstream adopters are misclassified because their repositories cannot
-  be searched with the available credentials.
-  Severity: low Likelihood: medium Mitigation: record what was verified, what
-  was not, and name the unverified callers explicitly.
+  be searched with the available credentials. Severity: low Likelihood: medium
+  Mitigation: record what was verified, what was not, and name the unverified
+  callers explicitly.
 
 ## Progress
 
@@ -202,52 +201,46 @@ mutation each fail the suite for the intended reason.
 ## Decision log
 
 - Decision: distinguish omission from explicit inheritance with two plan
-  variants, and give the omission variant `DEVNULL`.
-  Rationale: the issue requires the two intentions to stay distinct, and the
-  spawn layer must remain a translation rather than a second decision.
-  Date: 2026-12-14.
+  variants, and give the omission variant `DEVNULL`. Rationale: the issue
+  requires the two intentions to stay distinct, and the spawn layer must remain
+  a translation rather than a second decision. Date: 2026-12-14.
 
 - Decision: name the variants `_DefaultStdin` (omitted) and `_InheritStdin`
   (explicit), replacing `_NoStdin`, whose docstring already claimed inheritance
-  for a case that is now several different intentions.
-  Rationale: `_NoStdin` would read as "nothing was supplied" while meaning the
-  opposite of what it does now; a rename makes the two intentions legible at
-  every match site.
+  for a case that is now several different intentions. Rationale: `_NoStdin`
+  would read as "nothing was supplied" while meaning the opposite of what it
+  does now; a rename makes the two intentions legible at every match site.
   Date: 2026-12-14.
 
 - Decision: keep `_PipeStdin` and the payload writer untouched.
   Rationale: an explicit pipe with no source must stay an immediately closed
   pipe, which is observably different from `/dev/null` to a child that inspects
-  the descriptor.
-  Date: 2026-12-14.
+  the descriptor. Date: 2026-12-14.
 
 - Decision contingency: if `cuprum/_stdio_plan.py` or
   `cuprum/_subprocess_stdin.py` overruns 400 lines, move the stdin plan
   vocabulary into `cuprum/_stdin_plan.py` and re-export it from `_stdio_plan`
   with an entry in `test_module_size_split_seams.py`. This is the only
-  additional production module the tolerances permit.
-  Date: 2026-12-14.
+  additional production module the tolerances permit. Date: 2026-12-14.
 
 - Decision: record the change as a new ADR (ADR-034) rather than only as prose.
   Rationale: `AGENTS.md` requires an ADR for a substantive decision, and this
   one is a deliberate pre-1.0 behavioural break that adopters must be able to
-  find.
-  Date: 2026-12-14.
+  find. Date: 2026-12-14.
 
 - Decision: no new public API and no deprecation shim for the old default.
   Rationale: `StdioTarget.inherit()` already expresses the old behaviour, and
   the package is pre-1.0; a compatibility flag would add a second way to say
-  one thing.
-  Date: 2026-12-14.
+  one thing. Date: 2026-12-14.
 
 ## Context and orientation
 
 The stdin decision lives in `cuprum/_stdio_plan.py`. `_resolve_stdin_plan`
 turns the already-resolved source (`bytes | StdinStream | None`) plus
 `RunOutputOptions` into one of `_NoStdin`, `_PayloadStdin`, `_StreamStdin`, or
-`_PipeStdin`. `_ResolvedStdio` exposes `pipes`, the frozenset naming the streams
-cuprum holds a parent-side pipe for, which is the one fact neither spawn backend
-can re-derive from the child object.
+`_PipeStdin`. `_ResolvedStdio` exposes `pipes`, the frozenset naming the
+streams cuprum holds a parent-side pipe for, which is the one fact neither
+spawn backend can re-derive from the child object.
 
 The spawn mapping is `cuprum/_stdio_ownership.py`'s `_stdin_stdio`, which today
 returns `None` for `_NoStdin` and `PIPE` otherwise, and `_output_stdio`, which
@@ -265,7 +258,8 @@ Execution entry points and how they reach `_resolve_stdio`, all through
 `_build_subprocess_execution` in `cuprum/_command_execution_config.py`:
 
 - `SafeCmd.run()` / `run_sync()` — `cuprum/sh/safe_cmd.py`.
-- `SafeCmd.run_bytes()` / `run_bytes_sync()` — `cuprum/sh/bytes_entry_points.py`.
+- `SafeCmd.run_bytes()` / `run_bytes_sync()` —
+  `cuprum/sh/bytes_entry_points.py`.
 - `SafeCmd.lines()` — `cuprum/sh/line_options.py`.
 - `SafeCmd.start()` — `cuprum/_process_handle/owned_start.py`.
 - `SafeCmd.start_bytes()` — `cuprum/_byte_stream/owned_start.py`.
@@ -280,11 +274,12 @@ documents the opposite.
 
 Existing child scripts that read stdin, and their classification:
 
-- Pipeline interiors (unchanged, fed by the predecessor): the `producer |
-  consumer` cases in `test_pipeline_*`, `test_env_context.py`,
+- Pipeline interiors (unchanged, fed by the predecessor): the
+  `producer | consumer` cases in `test_pipeline_*`, `test_env_context.py`,
   `test_tracing_adapter.py`, `test_sink_run_lifecycle.py`,
-  `test_bounded_delivery_pipeline.py`, `tests/behaviour/test_pipeline_execution.py`,
-  and the documentation examples for pipelines.
+  `test_bounded_delivery_pipeline.py`,
+  `tests/behaviour/test_pipeline_execution.py`, and the documentation examples
+  for pipelines.
 - Standalone with a supplied source (unchanged): `test_safe_cmd_stdin.py`,
   `test_stdin_*`, `test_streaming_stdin_public_api.py`, and the users' guide's
   input examples.
@@ -468,9 +463,9 @@ source, and the conflict refusal behave exactly as before.
 Work: run the existing stdin suites unchanged; add a test pinning the explicit
 empty pipe's child-side view and the plan mapping for all five plans.
 
-Acceptance: `cuprum/unittests/test_safe_cmd_stdin*.py`,
-`test_stdin_*.py`, and `test_streaming_stdin_public_api.py` pass with no edits
-beyond the docstring corrections the next milestone owns.
+Acceptance: `cuprum/unittests/test_safe_cmd_stdin*.py`, `test_stdin_*.py`, and
+`test_streaming_stdin_public_api.py` pass with no edits beyond the docstring
+corrections the next milestone owns.
 
 ### EP-M3 — the default is invariant
 
@@ -551,16 +546,16 @@ the known adoption candidates and every repository importing `cuprum`.
   evidence, not a downstream migration, and its fidelity question is out of
   scope by the issue.
 - **claude-q (`leynos/claude-q`)** — **Cannot be affected yet.**
-  `claude_q/command_runner.py` calls `cmd.run_sync(context=..., echo=...,
-  capture=...)` with no `stdin`, so it would take the new default, but its
-  `pyproject.toml` pins `cuprum>=0.1.0, <0.2.0`, which excludes every 0.2.0
-  prerelease. It adopts the change only when it moves to 0.2.0, at which point
-  the migration guide covers it.
+  `claude_q/command_runner.py` calls
+  `cmd.run_sync(context=…, echo=…, capture=…)` with no `stdin`, so it would
+  take the new default, but its `pyproject.toml` pins `cuprum>=0.1.0, <0.2.0`,
+  which excludes every 0.2.0 prerelease. It adopts the change only when it
+  moves to 0.2.0, at which point the migration guide covers it.
 - **zamburak (`leynos/zamburak`)** — **Takes the new default; no regression
   expected, unverified at runtime.** `scripts/monty_sync.py` calls
   `command(*args).run_sync(context=context)` with no `stdin`, and
-  `scripts/_cuprum_helpers.py` builds the commands. Its commands are `tofu`
-  and `monty`, which do not read stdin, so end-of-file is the correct input for
+  `scripts/_cuprum_helpers.py` builds the commands. Its commands are `tofu` and
+  `monty`, which do not read stdin, so end-of-file is the correct input for
   them. This was established by reading the call sites and the command
   catalogue, not by running zamburak, so it is recorded as unverified at
   runtime.
@@ -569,9 +564,9 @@ the known adoption candidates and every repository importing `cuprum`.
   repositories. They are documentation, not call sites, and none of them
   describes the omitted-stdin default.
 
-No follow-up issue is required: no adopter relies on the former default, and the
-one that takes the new default runs only commands that do not read stdin. The
-BeatCue postmortem's evidence is preserved unchanged.
+No follow-up issue is required: no adopter relies on the former default, and
+the one that takes the new default runs only commands that do not read stdin.
+The BeatCue postmortem's evidence is preserved unchanged.
 
 ## Outcomes & retrospective
 
@@ -581,8 +576,8 @@ now reads `/dev/null` and sees end-of-file at once across `run`, `run_sync`,
 inheritance and the explicit empty pipe are unchanged; the pipeline head keeps
 its own default and its docstrings now state it.
 
-Three mutations confirmed the tests are not vacuous: mapping the default plan
-to `None` fails the held-open-pipe cases and the plan-mapping contract; mapping
+Three mutations confirmed the tests are not vacuous: mapping the default plan to
+`None` fails the held-open-pipe cases and the plan-mapping contract; mapping
 it to `PIPE` fails the no-writer-event case; and mapping the pipeline head to
 `None` fails the pipeline-head scenario. The BeatCue adoption evidence is
 preserved and no adopter depends on the removed default.
