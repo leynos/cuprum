@@ -212,6 +212,7 @@ PYTEST_TARGETS ?= cuprum/unittests/test_*.py \
   tests/test_required_outcomes_guard.py \
   tests/test_rust_pump_writer_handoff_terminal_paths.py \
   tests/test_running_command_children_contract.py \
+  scripts/tests/test_bench_timeout_completion.py \
   scripts/tests/test_boundary_*.py \
   scripts/tests/test_cargo_diagnostics.py \
   scripts/tests/test_cargo_preparation.py \

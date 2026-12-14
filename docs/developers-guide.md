@@ -11377,8 +11377,8 @@ The run samples one monotonic instant before it spawns and carries it as
 `_SubprocessExecution.started_at`; every phase the timeout covers then spends
 the remainder measured from that instant, through the single expression
 `cuprum._subprocess_deadline._deadline_for_collection`. Its arithmetic lives in
-the pure kernel `_remaining_budget`, which the exit wait, the streamed post-exit
-boundary, and the line-stream collect all reach.
+the pure kernel `_remaining_budget`, which the exit wait, the streamed
+post-exit boundary, and the line-stream collect all reach.
 
 The exit wait used to be the exception: it wrapped itself in a fresh relative
 `execution.timeout`, which refunded everything the catalogue checks, the before

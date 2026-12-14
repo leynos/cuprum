@@ -4,7 +4,8 @@ Status: DRAFT
 
 Issue: [#821](https://github.com/leynos/cuprum/issues/821).
 
-Tracking session: <https://lody.ai/leynos/sessions/c5dbc27a-f42c-404e-a9b7-b4e83ac07924>.
+Tracking session:
+<https://lody.ai/leynos/sessions/c5dbc27a-f42c-404e-a9b7-b4e83ac07924>.
 
 ## Purpose and observable outcome
 
@@ -30,7 +31,8 @@ Observable acceptance, stated as behaviour:
    `spawn_returned_at + timeout`. Before the change the second term wins; after
    it the first does.
 2. A non-positive `timeout` still expires deterministically, including the race
-   with an already-completed child, and still reports `"non_positive_immediate"`.
+   with an already-completed child, and still reports
+   `"non_positive_immediate"`.
 3. A cooperative child, a child that ignores `SIGTERM`, and a pipeline all
    return with reaping, group ownership and partial output preserved.
 4. A phase whose work has already settled returns promptly; an allowance is a
@@ -80,14 +82,13 @@ A novice needs three maps to follow this plan.
 
 The first is the request path. `SafeCmd.run_sync()` calls `SafeCmd.run()`,
 which builds an `_ExecutionState` (the resolved inputs, including the effective
-`timeout`) and calls `_run_prepared_command` in
-`cuprum/_command_internals.py`. That opens the sink session, prepares a
-`_StageObservation`, emits `plan`, runs the before hooks, and builds the
-`_SubprocessExecution` bundle in `cuprum/_command_execution_config.py`. The
-bundle is a frozen dataclass defined in `cuprum/_subprocess_spawn.py`; its
-`timeout` field carries the resolved limit and its `started_at` field is the
-monotonic reference the run's duration and per-line stamps are measured
-against.
+`timeout`) and calls `_run_prepared_command` in `cuprum/_command_internals.py`.
+That opens the sink session, prepares a `_StageObservation`, emits `plan`, runs
+the before hooks, and builds the `_SubprocessExecution` bundle in
+`cuprum/_command_execution_config.py`. The bundle is a frozen dataclass defined
+in `cuprum/_subprocess_spawn.py`; its `timeout` field carries the resolved
+limit and its `started_at` field is the monotonic reference the run's duration
+and per-line stamps are measured against.
 
 The second is the execution path. `_execute_subprocess` in
 `cuprum/_subprocess_execution.py` samples three pre-spawn readings through
@@ -112,12 +113,12 @@ unless the later one happens to be reached after the earlier one gives up.
 ### The measured avoidable delay, and what is left unexplained
 
 The issue's provenance is BeatCue adoption
-[beatcue#157](https://github.com/leynos/beatcue/issues/157), which reported mean
-returns of 1.47 s and 1.40 s for a 1.0 s timeout, with a smaller `cancel_grace`
-leaving a substantial residue. The checked-in cancellation samples average
-approximately 1.296 s for Cuprum against 1.026 s for `subprocess`, so the issue
-correctly says those raw figures need reconciliation before being trusted and
-must not become a guaranteed return bound.
+[beatcue#157](https://github.com/leynos/beatcue/issues/157), which reported
+mean returns of 1.47 s and 1.40 s for a 1.0 s timeout, with a smaller
+`cancel_grace` leaving a substantial residue. The checked-in cancellation
+samples average approximately 1.296 s for Cuprum against 1.026 s for
+`subprocess`, so the issue correctly says those raw figures need reconciliation
+before being trusted and must not become a guaranteed return bound.
 
 The mechanically identifiable components of the residue are Cuprum's own
 discrete cleanup allowances, all of which are *ceilings* and all of which the
@@ -166,8 +167,8 @@ On a host where setup is slow — as this one is — the refund is the reported
 residue.
 
 A second, smaller inconsistency follows from the same shape. The post-exit
-boundary and the line-stream collect both read `execution.started_at`, which the
-production path does stamp pre-spawn, so those two agree with each other. A
+boundary and the line-stream collect both read `execution.started_at`, which
+the production path does stamp pre-spawn, so those two agree with each other. A
 hand-built bundle that leaves `started_at` at its `0.0` default makes the
 subtraction `timeout - clock()`, a large negative number that reads as "already
 spent" — which is why the existing `test_post_exit_deadline_budgets.py` fakes
@@ -201,8 +202,8 @@ deadline observable; the existing injected `monotonic_clock` on
 No new public API parameter and no parallel supervisor. The existing dataclass
 bundles and observation seam carry the change.
 
-Every assertion carries a diagnostic message stating the failed expectation, and
-no file exceeds 400 lines (`make lint` enforces the latter via Pylint for
+Every assertion carries a diagnostic message stating the failed expectation,
+and no file exceeds 400 lines (`make lint` enforces the latter via Pylint for
 production and benchmark sources).
 
 Phase traces and telemetry carry no argv, no child output, and no unbounded
@@ -220,9 +221,9 @@ Size budgets, measured as net lines against `origin/main` with
 
 There is no comparable historical ExecPlan in this worktree that raised a
 budget, so these are initial estimates rather than revisions. They allow for a
-new benchmark script with tests, a new deadline module or a substantial
-rewrite of `cuprum/_subprocess_deadline.py`, sibling call-site updates across
-five execution shapes, new deterministic regression tests, CrossHair contract
+new benchmark script with tests, a new deadline module or a substantial rewrite
+of `cuprum/_subprocess_deadline.py`, sibling call-site updates across five
+execution shapes, new deterministic regression tests, CrossHair contract
 extensions, and documentation. Exceeding any one category independently is an
 escalation, not a licence to borrow from another.
 
@@ -236,15 +237,15 @@ and do not invent a correction to justify the issue.
 
 The largest risk is that the reported latency is dominated by host scheduling
 rather than by Cuprum's allowances. This host has shown multi-minute stalls in
-`import cuprum` from filesystem pressure during this session, so benchmark
-runs must be interleaved with the reference and reported with sample counts and
+`import cuprum` from filesystem pressure during this session, so benchmark runs
+must be interleaved with the reference and reported with sample counts and
 distributions rather than as point values. Mitigation: a reproducible CLI with
 a documented schema, an immediate-kill reference next to the `SIGTERM`-then-
 grace workload, and no latency assertion in CI.
 
 The second risk is that tightening the deadline changes the intentionally
-preserved zero/non-positive semantics and their race with an
-already-completed task. Mitigation: those cases are pinned by existing tests
+preserved zero/non-positive semantics and their race with an already-completed
+task. Mitigation: those cases are pinned by existing tests
 (`test_subprocess_timeout.py`, `test_timeout_ordering_contract.py`) and the
 plan extends rather than replaces them.
 
@@ -352,9 +353,9 @@ child exit/reaping, reader and stdin-writer settlement, presentation
 settlement) and whole-`run_sync()` duration. Run the same script on both
 revisions and keep the raw evidence outside production telemetry.
 
-Acceptance: `uv run --group dev python scripts/bench_timeout_completion.py
---help` prints usage; a documented invocation writes raw samples; the script's
-tests pass under
+Acceptance:
+`uv run --group dev python scripts/bench_timeout_completion.py --help` prints
+usage; a documented invocation writes raw samples; the script's tests pass under
 `uv run --group dev pytest -q scripts/tests/test_bench_timeout_completion.py`.
 Exit criteria: a baseline record on `origin/main` and on this branch, with
 interleaved reference runs and sample counts.
@@ -371,9 +372,9 @@ start point and covered phases, and preserving the owned handle's per-wait
 semantics.
 
 Acceptance: the deterministic regressions added in this milestone fail before
-the production change and pass after, across the public sync and async,
-command and pipeline, and stream and handle surfaces. The eight focused test
-modules named by the issue pass.
+the production change and pass after, across the public sync and async, command
+and pipeline, and stream and handle surfaces. The eight focused test modules
+named by the issue pass.
 
 ### EP821-M3 — Measure, then remove only demonstrated avoidable delay
 
@@ -384,14 +385,14 @@ versions, backend, source asset, timeout, capture, echo, ownership and grace
 policies with every comparison.
 
 Acceptance: a before/after phase table with sample counts and distributions,
-explicitly separating startup cost, scheduling lag, actual grace consumption and
-completion overhead; a note of any remaining unexplained delay. Each removal
-names the trace evidence that justified it.
+explicitly separating startup cost, scheduling lag, actual grace consumption
+and completion overhead; a note of any remaining unexplained delay. Each
+removal names the trace evidence that justified it.
 
 ### EP821-M4 — Verification, CI lanes and documentation
 
-Put the selected contracts and models in CI lanes that actually run them, record
-tool versions, commands, domains, bounds, assumptions and results, and
+Put the selected contracts and models in CI lanes that actually run them,
+record tool versions, commands, domains, bounds, assumptions and results, and
 demonstrate fault sensitivity with a representative budget-reset or
 wrong-arbitration defect. Update the code-facing documentation, affected design
 and ADR text, and release notes, and supply
@@ -399,24 +400,30 @@ and ADR text, and release notes, and supply
 contract table, evidence and remaining external-cooperation limits.
 
 Acceptance: `make test-selection`, the focused suites, `make check-fmt`,
-`make lint`, `make typecheck`, `make test`, `make markdownlint` and `make nixie`
-all pass, and the documentation tests including
+`make lint`, `make typecheck`, `make test`, `make markdownlint` and
+`make nixie` all pass, and the documentation tests including
 `cuprum/unittests/test_async_timeout_docs.py` pass.
 
 ## Progress
 
-- [ ] EP821-M1 phase trace: baseline measured (see Surprises & discoveries);
-  the reproducible CLI itself is not written yet.
+- [x] EP821-M1 phase trace: `scripts/bench_timeout_completion.py` runs, has a
+  documented invocation and JSON schema, and produced the baseline and
+  after-evidence in
+  [the evidence document](../issue-821-timeout-completion-evidence.md).
 - [x] EP821-M2 one deadline: `_wait_for_exit_code_within_timeout` now spends
   `_deadline_for_collection`'s remainder instead of a fresh
   `execution.timeout`. Non-positive configured timeouts are answered without
   reading a clock; an exhausted positive budget takes the same deterministic
   route and is reported as `elapsed_deadline`. The configured timeout, never
   the remainder, is what the diagnostic and `TimeoutExpired` carry.
-- [ ] EP821-M3 measured corrections: not started beyond the budget reset.
+- [x] EP821-M3 measured corrections: the budget reset is removed and measured
+  (1.010 s to 0.102 s at 0.9 s of elapsed budget). No other correction was
+  made, because the phase trace showed the remaining excess is the escalation
+  allowance, not avoidable completion overhead. The evidence document states
+  this rather than inventing a change to justify the issue.
 - [ ] EP821-M4 verification, CI and documentation: in progress. The
-  deterministic regressions, the affected suites, and the new CrossHair
-  contracts are green; CI lane placement and documentation are outstanding.
+  deterministic regressions, the affected suites, the CrossHair contracts and
+  the documentation are green locally; the full gate run is in flight.
 
 ## Surprises & discoveries
 
@@ -470,8 +477,8 @@ which is consistent with the escalation window being spent and the post-kill
 settlement returning early because the child is genuinely gone immediately.
 
 A cooperative child (`time.sleep` that yields to `SIGTERM`) measured 1.022 s
-mean against `subprocess.run`'s 1.009 s in an earlier run on this branch, so the
-0.5 s escalation is the dominant term when the child ignores the signal and
+mean against `subprocess.run`'s 1.009 s in an earlier run on this branch, so
+the 0.5 s escalation is the dominant term when the child ignores the signal and
 almost nothing when it does not.
 
 ## Decision log
@@ -480,8 +487,8 @@ almost nothing when it does not.
 - 2026-12-14: Reuse decided in favour of `asyncio.timeout_at` plus the existing
   `monotonic_clock` seam; `qubit-budget::TimeBudget` rejected for this change
   because it needs a native owner the complete Python implementation does not
-  require, and `budget-context` rejected because no hierarchical requirement has
-  emerged.
+  require, and `budget-context` rejected because no hierarchical requirement
+  has emerged.
 - 2026-12-14: The single remainder expression is `_deadline_for_collection`,
   and the exit wait consumes it rather than duplicating the subtraction. A
   second copy of `timeout - (clock() - started_at)` would be a second thing to
@@ -494,15 +501,28 @@ almost nothing when it does not.
 - 2026-12-14: Test doubles standing in for `_SubprocessExecution` gained
   `started_at` and a `monotonic_clock` where they lacked one. These are not
   compatibility shims: the doubles were incomplete descriptions of the object
-  they stand for, and production always supplies both. The `_RecordingObservation`
-  clock stands still so unrelated cases spend no budget.
+  they stand for, and production always supplies both. The
+  `_RecordingObservation` clock stands still so unrelated cases spend no budget.
 
 ## Outcomes & retrospective
 
-Not yet applicable; the plan is in draft.
+The concrete accounting defect is fixed and measured. The exit wait now spends
+the run's remaining budget, so slow setup and a slow spawn debit the timeout
+instead of being refunded; a probe that left 0.06 s of a 1.0 s budget saw the
+exit wait fall from 1.010 s to 0.102 s.
+
+The phase trace also settled the larger question the issue raised. For a
+`SIGTERM`-immune child with `timeout=1.0`, the whole call is about 1.55 s and
+almost all of the excess is `budget_to_timeout` — the `cancel_grace` escalation
+window — while every post-exit segment is under ~0.05 s. That is a deliberate
+allowance, not avoidable completion overhead, so no constant was lowered and no
+completion step was removed merely to move a number. The evidence document
+states this and names the one residual it cannot attribute: the `timeout` event
+is emitted after teardown, so no single stamp locates the first-handled instant.
 
 ## Revision note
 
-Initial draft, 2026-12-14. Establishes the conformance basis, the reuse
-decision, the verification plan and four milestones. No implementation has
-begun, so no revision of prior milestones is required.
+Revision 2, 2026-12-14. Records the completed M1-M3 work, the measured
+before/after figures, and the decision not to correct the escalation allowance.
+The remaining work is the full gate run and CI lane placement; the plan's
+scope, constraints and verification obligations are unchanged.
