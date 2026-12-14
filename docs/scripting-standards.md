@@ -140,6 +140,8 @@ The following examples are illustrative rather than executed:
   Cuprum does not depend on.
 - `plumbum-phase-1`: demonstrates the runner that Phase 1 prescribes, and
   Cuprum does not depend on `plumbum`.
+- `project-settings-fields`: a constructor argument fragment, not a complete
+  script.
 - `cyclopts-parameter-name`, `cyclopts-parameter-config`,
   `cyclopts-parameter-output`: fragments rather than complete scripts.
 - `ci-build-workflow`: a YAML workflow fragment, not Python.
@@ -286,9 +288,21 @@ are the ones the released surface provides:
 
 - The catalogue class is `ProgramCatalogue`. There is no `Catalogue`.
 - `ProgramCatalogue.from_programs(...)` exists and builds a single-project
-  catalogue. The four-field `ProjectSettings` form documented under
-  [Shared vs local catalogues](#shared-vs-local-catalogues) is the alternative
-  when project metadata is needed.
+  catalogue. The explicit form takes all four `ProjectSettings` fields, which
+  are required:
+
+  <!-- illustrative-example: project-settings-fields -->
+  ```python
+  ProjectSettings(
+      name="project",
+      programs=(Program("git"),),
+      documentation_locations=("docs/developers-guide.md",),
+      noise_rules=(),
+  )
+  ```
+
+  That form is the alternative when project metadata is needed; the surrounding
+  prose is in [Shared vs local catalogues](#shared-vs-local-catalogues).
 - `scoped` is available both as a module-level function and as `sh.scoped`.
   A catalogue is supplied with the `catalogue=` keyword, not as a positional
   argument; it reaches the command through `sh.make(program, catalogue=...)`.
