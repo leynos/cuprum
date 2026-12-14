@@ -21,6 +21,11 @@ compares against. The echo scenario asserts the mirror holds the whole
 payload, which is only a meaningful comparison because the payload exceeds
 the bound. The remaining scenarios end in the relay stage, whose stdout is
 the whole payload and whose stderr is longer still.
+
+The payload, stage sources, and run helpers live in
+``tests/behaviour/_bounded_capture_steps.py`` so the head scenarios in
+``test_head_bounded_capture.py`` drive the identical pipeline; only the step
+decorators are declared here.
 """
 
 from __future__ import annotations
@@ -30,111 +35,40 @@ import typing as typ
 
 from pytest_bdd import given, scenario, then, when
 
-from cuprum import ExecutionContext, ScopeConfig, scoped
-from cuprum.capture_policy import (
-    BoundedCapture,
-    CapturedStream,
-    FullCapture,
-    HeadBoundedCapture,
+from cuprum import ExecutionContext
+from cuprum.capture_policy import BoundedCapture, FullCapture
+from cuprum.sh import PipelineResult, RunOutputOptions
+from tests.behaviour._bounded_capture_steps import (
+    ANNOUNCEMENT,
+    BOUND,
+    DROPPED,
+    PAYLOAD,
+    PAYLOAD_LEN,
+    PRODUCER_SOURCE,
+    RELAY_SOURCE,
+    REPORTER_SOURCE,
+    STDERR_LEN,
+    STDERR_TEXT,
+    TAIL,
 )
-from cuprum.sh import Pipeline, PipelineResult, RunOutputOptions, SafeCmd
-from tests.helpers.catalogue import build_python_catalogue_env
-
-# The payload the producer writes, the bound applied to it, and what follows
-# from the two: the tail a bounded capture must retain, and the count it must
-# report as dropped.
-_PAYLOAD = "abcdefghijklmnop"
-_PAYLOAD_LEN = len(_PAYLOAD)
-_BOUND = 8
-_TAIL = _PAYLOAD[-_BOUND:]
-_DROPPED = _PAYLOAD_LEN - _BOUND
-_ANNOUNCEMENT = str(_PAYLOAD_LEN)
-
-# The relay's stderr is longer than the bound on purpose: a whole-stream
-# assertion needs a case where the whole differs from the tail. The marker is
-# the one byte a run would retain if it bounded this stream, and combining it
-# with the announcement makes the two values differ in both content and length.
-_STDERR_MARKER = "e"
-_STDERR_LEN = 4 * _BOUND
-
-# The producer writes its payload and exits; it neither reads nor reports.
-_PRODUCER_SOURCE = f"import sys; sys.stdout.write({_PAYLOAD!r})"
-
-# Relays stdin to stdout unchanged while announcing the payload's length on
-# stderr. Two assertions ride on this: the relayed stdout proves the second
-# stage read the whole stream, and the stderr announcement proves a second
-# stream's policy ran independently of the first's.
-_STDERR_FILLER_COUNT = _STDERR_LEN - len(_ANNOUNCEMENT)
-_RELAY_SOURCE = (
-    "import sys; data = sys.stdin.read(); "
-    "sys.stdout.write(data); "
-    f"sys.stderr.write(str(len(data)) + {_STDERR_MARKER!r} * {_STDERR_FILLER_COUNT})"
+from tests.behaviour._bounded_capture_steps import (
+    capture as _capture,
+)
+from tests.behaviour._bounded_capture_steps import (
+    run_pipeline as _run_pipeline,
 )
 
-# What the relay's stderr must hold: the announcement followed by the filler,
-# so its length is *not* the announcement's. A run that applied the stdout
-# bound here would report a tail shorter than the bound (because the retained
-# tail is bounded), and one that reported only the announcement would fail the
-# exact comparison.
-_STDERR_TEXT = _ANNOUNCEMENT + _STDERR_MARKER * (_STDERR_LEN - len(_ANNOUNCEMENT))
-
-# The consumer of the relay scenario: reports only the number of bytes it read.
-# Its whole output is a couple of bytes, far below the bound, so what it
-# reports is a measurement of the relay rather than of any policy.
-_REPORTER_SOURCE = "import sys; sys.stdout.write(str(len(sys.stdin.read())))"
-
-
-def _run_pipeline(
-    stages: list[str],
-    options: RunOutputOptions,
-    *,
-    context: ExecutionContext | None = None,
-) -> PipelineResult:
-    """Build and run *stages* under one catalogue scope, applying *options*.
-
-    ``SafeCmd.__or__`` returns a ``Pipeline`` while the fold starts at a single
-    ``SafeCmd``, so the local is typed at the wider union the reassignment
-    actually produces and narrowed once the fold is done. The assertion is what
-    makes the narrowing honest rather than assumed: every scenario here runs a
-    real two-stage pipeline, and a fold that had somehow left a bare command
-    would have nothing to relay between.
-
-    Parameters
-    ----------
-    stages : list[str]
-        The Python source for each stage, in pipeline order.
-    options : RunOutputOptions
-        The output behaviour the scenario exercises.
-    context : ExecutionContext | None
-        Where the run's echo sinks go. ``None`` keeps the default, which
-        writes to the test process's own streams; the echo scenario passes
-        sinks so it can read what was mirrored.
-
-    Returns
-    -------
-    PipelineResult
-        The completed run, holding every stage and both streams' captures.
-    """
-    env = build_python_catalogue_env()
-    commands: list[SafeCmd] = [env.builder("-c", source) for source in stages]
-    pipeline: SafeCmd | Pipeline = commands[0]
-    for command in commands[1:]:
-        pipeline |= command
-    assert isinstance(pipeline, Pipeline), (
-        f"these scenarios run pipelines, so the fold must produce one; got {pipeline!r}"
-    )
-    with scoped(ScopeConfig(allowlist=frozenset({env.program}))):
-        return pipeline.run_sync(output=options, context=context)
-
-
-def _capture(result: PipelineResult, stream: str) -> CapturedStream:
-    """Return the record *result* reports for *stream*, asserting there is one."""
-    matching = [record for record in result.captures if record.stream == stream]
-    assert len(matching) == 1, (
-        f"the run must report exactly one {stream} capture; "
-        f"got {list(result.captures)!r}"
-    )
-    return matching[0]
+_BOUND = BOUND
+_PAYLOAD = PAYLOAD
+_PAYLOAD_LEN = PAYLOAD_LEN
+_TAIL = TAIL
+_DROPPED = DROPPED
+_ANNOUNCEMENT = ANNOUNCEMENT
+_STDERR_LEN = STDERR_LEN
+_STDERR_TEXT = STDERR_TEXT
+_PRODUCER_SOURCE = PRODUCER_SOURCE
+_RELAY_SOURCE = RELAY_SOURCE
+_REPORTER_SOURCE = REPORTER_SOURCE
 
 
 @scenario(
@@ -167,14 +101,6 @@ def test_streams_are_configured_independently() -> None:
 )
 def test_bound_does_not_reach_the_echo() -> None:
     """Behavioural coverage for the echo mirror being independent of capture."""
-
-
-@scenario(
-    "../features/bounded_capture.feature",
-    "A head-bounded capture retains the head of a stage's own output",
-)
-def test_head_bounded_capture_retains_a_head() -> None:
-    """Behavioural coverage for a head-bounded capture's own report."""
 
 
 @given("a curated Python command for testing")
@@ -219,45 +145,6 @@ def when_run_without_stderr(stages: list[str]) -> PipelineResult:
             capture_stdout=BoundedCapture(max_bytes=_BOUND),
             capture_stderr=False,
         ),
-    )
-
-
-@when(
-    "I run the pipeline with stdout head-bounded",
-    target_fixture="result",
-)
-def when_run_with_head_bound(stages: list[str]) -> PipelineResult:
-    """Run a single producer stage with its stdout kept as a bounded head."""
-    return _run_pipeline(
-        stages,
-        RunOutputOptions(
-            capture_stdout=HeadBoundedCapture(max_bytes=_BOUND),
-            capture_stderr=False,
-        ),
-    )
-
-
-@then("the reported stdout capture is the head of the payload")
-def then_stdout_is_the_head(result: PipelineResult) -> None:
-    """Assert the run reports the payload's first bytes, not its last.
-
-    The payload's head and tail are different values, so this is what tells a
-    head policy from a tail policy at the behaviour level: the retained text
-    must be the *front* of what the child wrote.
-    """
-    head = _PAYLOAD[:_BOUND]
-    assert result.stdout == head, (
-        f"a head-bounded stdout must report the payload's head {head!r}; "
-        f"got {result.stdout!r}"
-    )
-    record = _capture(result, "stdout")
-    assert record.policy == "head_bounded", (
-        "stdout was head-bounded, so the run must report 'head_bounded'; "
-        f"got {record.policy!r}"
-    )
-    assert record.total_bytes == _PAYLOAD_LEN, (
-        "the record must count the child's whole stream, not what was kept; "
-        f"got {record.total_bytes} of {_PAYLOAD_LEN}"
     )
 
 
