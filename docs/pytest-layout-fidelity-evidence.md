@@ -122,6 +122,22 @@ So the first pair is a host-load artefact of running the experiment on a shared
 machine, recorded here rather than averaged away. A comparison that pools it
 would attribute a scheduler effect to the layout.
 
+## Wiring the plugin at step level would double-count one module
+
+`make test-python` depends on `test-selection`, which runs
+`pytest tests/test_ci_test_selection_contract.py` as its own session. That
+module is also matched by the `tests/test_ci_*.py` batch. Measured here:
+`test-selection` collects 112 nodes, the CI batch collects 1120, and all 112 of
+the former are inside the latter.
+
+So a CI step that exports `CUPRUM_PYTEST_EVIDENCE_DIR` and then runs
+`make test-python` writes two records whose node sets overlap, and a reader who
+sums the directory would count those 112 nodes twice. The comparisons in this
+document avoid it by running `pytest` directly with an explicit selection
+rather than through `make`, and by treating one pytest invocation as one lane.
+Anyone wiring the plugin into CI should either scope it to the batch invocation
+or accept that the lane is "the make step", not "the default suite".
+
 ## Reproduction
 
 ```sh
