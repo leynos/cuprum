@@ -26,6 +26,7 @@ settled, so it never closes a descriptor another thread is still using.
 from __future__ import annotations
 
 import asyncio
+import dataclasses as dc
 import logging
 import typing as typ
 
@@ -47,18 +48,12 @@ _POST_CLOSE_DRAIN_TIMEOUT_S = 0.25
 _READER_RELEASE_EVENT = "stream_reader_release_suppressed"
 
 
+@dc.dataclass(slots=True)
 class _DrainProgress:
     """Track bytes discarded by a cancellable reader drain."""
 
-    __slots__ = ("discarded_bytes", "measurement")
-
-    def __init__(
-        self,
-        measurement: _StreamOperationMeasurement | None = None,
-    ) -> None:
-        """Start a drain with no discarded bytes and an optional measurement."""
-        self.discarded_bytes = 0
-        self.measurement = measurement
+    discarded_bytes: int = 0
+    measurement: _StreamOperationMeasurement | None = None
 
 
 async def _settle_downstream_close(
@@ -127,7 +122,7 @@ async def _drain_stream_reader_bounded_result(
     measurement: _StreamOperationMeasurement | None = None,
 ) -> tuple[int, bool]:
     """Drain after closure and report its partial byte count and timeout state."""
-    progress = _DrainProgress(measurement)
+    progress = _DrainProgress(measurement=measurement)
     try:
         discarded_bytes = await asyncio.wait_for(
             _drain_stream_reader(reader, progress, read_size=read_size),

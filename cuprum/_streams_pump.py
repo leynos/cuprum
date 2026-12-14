@@ -39,13 +39,13 @@ from cuprum._streams_pump_release import (
     _POST_CLOSE_DRAIN_TIMEOUT_S as _POST_CLOSE_DRAIN_TIMEOUT_S,
 )
 from cuprum._streams_pump_release import _READ_SIZE as _READ_SIZE
-from cuprum._streams_pump_release import _DrainProgress as _DrainProgress
 from cuprum._streams_pump_release import (
     _drain_stream_reader as _drain_stream_reader,
 )
 from cuprum._streams_pump_release import (
     _drain_stream_reader_bounded_result as _drain_stream_reader_bounded_result,
 )
+from cuprum._streams_pump_release import _DrainProgress as _DrainProgress
 from cuprum._streams_pump_release import (
     _release_stream_reader_transport as _release_stream_reader_transport,
 )
