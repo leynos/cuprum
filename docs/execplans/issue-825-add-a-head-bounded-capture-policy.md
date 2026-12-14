@@ -423,7 +423,8 @@ Gate status at the final HEAD, in detail:
       `test-rust` blocked by a cold Rust build under heavy host load and run
       separately in the background. `test-python` green on the change's own
       tests; full-suite load flakes pass in isolation.
-- [x] Draft PR #848 opened: https://github.com/leynos/cuprum/pull/848
+- [x] Draft PR #848 opened:
+      [leynos/cuprum#848](https://github.com/leynos/cuprum/pull/848)
 - [x] Mutation check (prefix retained, not suffix): replacing the head
       accumulator's keep-the-front with append-and-trim-the-front failed 44
       cases across the unit, property, seam, and behavioural layers; restoring
