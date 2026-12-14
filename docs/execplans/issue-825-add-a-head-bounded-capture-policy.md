@@ -402,6 +402,20 @@ Filled in at completion.
 
 ## Surprises & discoveries
 
+- Discovery (gate round 1): the behaviour scenario pushed
+  `tests/behaviour/test_bounded_capture.py` to 423 lines, over the 400-line
+  cap the strict `pylint-classic` walk enforces on `PYLINT_TEST_TARGETS` (the
+  `--disable=too-many-lines` exemption applies only to the *second*
+  invocation). Fixed by extracting the shared payload, stage sources, and run
+  helpers into `tests/behaviour/_bounded_capture_steps.py` and giving the head
+  scenario its own `tests/behaviour/test_head_bounded_capture.py`; both stay
+  well under the cap and drive the identical pipeline.
+- Discovery (gate round 1): `make test` reported one failure in
+  `test_direct_start_fallback_ownership.py::test_public_run_releases_the_fallback_pipes_a_descendant_holds`,
+  a test outside this change surface, on a reclaim `TimeoutError` under heavy
+  host load. It passes in isolation, confirming a load-induced flake rather
+  than a regression.
+
 - Observation: `cuprum/capture_policy.py` is 398 lines against a 400-line cap,
   confirming the extraction to a leaf module is required, not optional.
 - Observation: `_capture_decode._pending_bytes` already computes exactly the
