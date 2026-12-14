@@ -285,6 +285,13 @@ Other triggers:
 
 ## Surprises & discoveries
 
+- Observation: a Hypothesis strategy over arbitrary text must exclude the
+  surrogate category (`Cs`). Evidence: a two-processor stability run under a
+  fresh seed drew a lone `\ud800`, which is a valid Python `str` but cannot be
+  UTF-8 encoded; the property encodes each line to build its chunked reader and
+  failed with `UnicodeEncodeError`. A child writes bytes, so no surrogate can
+  reach a line event. Impact: the property's `alphabet` now excludes `Cs`, as
+  the drain's own generators already do; twelve fixed seeds are clean.
 - Observation: the existing in-process parity fixtures compare five invariant
   fields only as `None == None`. Evidence: `_make_observation` and
   `_observation` (`cuprum/unittests/test_line_event_emission_support.py`,
