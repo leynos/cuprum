@@ -56,9 +56,11 @@ _Applications upgrading from 0.2.0-beta3 should follow
   ([#820](https://github.com/leynos/cuprum/issues/820)).
 
 - **`ExecutableResolutionError` is importable from the package root:**
-  `cuprum` and `cuprum.sh` now re-export it beside `UnknownProgramError` and
+  `cuprum` re-exports it beside `UnknownProgramError` and
   `ForbiddenProgramError`, so a caller that classifies preparation failures
-  catches all three from one import. Previously only
+  catches all three from one import. `cuprum.sh` re-exports it too, next to
+  `UnknownProgramError` (import `ForbiddenProgramError` from `cuprum` when a
+  facade importer needs that one as well). Previously only
   `cuprum.executable_binding`, the definition site, exported it, which meant an
   adapter distinguishing catalogue, scope, and resolver refusals had to know
   which module each name came from. `cuprum.executable_binding` still exports

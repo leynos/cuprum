@@ -3186,10 +3186,10 @@ pipeline that reaches the same resolver raises `ExecutableResolutionError`
 instead, with that `TypeError` chained as `__cause__`. At the execution
 boundary, whatever a resolver raises or returns wrongly is reported as
 `ExecutableResolutionError`, which names the logical program and chains the
-resolver's own exception as its `__cause__`. Import it from `cuprum` (or from
-`cuprum.sh`), beside the other refusals a caller classifies together; its
-definition site, `cuprum.executable_binding`, remains importable too. It
-subclasses `RuntimeError`, so `except FileNotFoundError` around the call no
+resolver's own exception as its `__cause__`. Import it from `cuprum`, beside
+`UnknownProgramError` and `ForbiddenProgramError`; `cuprum.sh` re-exports it
+too, and its definition site, `cuprum.executable_binding`, remains importable.
+It subclasses `RuntimeError`, so `except FileNotFoundError` around the call no
 longer catches a resolver that failed to find its virtual environment, and
 `except TypeError` does not catch a resolver that returned the wrong type.
 

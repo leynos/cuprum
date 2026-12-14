@@ -1116,10 +1116,10 @@ meaning only "no binding". At an execution boundary, any resolver failure — a
 wrong return type, a virtual environment that was never created, a toolchain
 that is not installed — surfaces as `ExecutableResolutionError` (a
 `RuntimeError`), naming the logical program with the original exception chained
-as `__cause__`. Import it from `cuprum` or `cuprum.sh`, together with
-`UnknownProgramError` and `ForbiddenProgramError` when a caller classifies
-preparation failures in one place; `cuprum.executable_binding` still exports
-it. Callers migrating a hand-rolled resolver should note that a
+as `__cause__`. Import it from `cuprum`, together with `UnknownProgramError` and
+`ForbiddenProgramError` when a caller classifies preparation failures in one
+place; `cuprum.sh` re-exports it too, and `cuprum.executable_binding` still
+exports it. Callers migrating a hand-rolled resolver should note that a
 `FileNotFoundError` raised inside one no longer escapes as itself. A malformed
 path is rejected when the binding is made, with
 `InvalidExecutableBindingError`, a `ValueError`.

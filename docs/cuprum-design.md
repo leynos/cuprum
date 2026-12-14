@@ -323,14 +323,17 @@ from a missing system file. The error subclasses `RuntimeError`, and a resolver
 that raises `ExecutableResolutionError` itself is propagated unchanged rather
 than wrapped a second time.
 
-`ExecutableResolutionError` is exported from the package root and from
-`cuprum.sh`, beside `UnknownProgramError` and `ForbiddenProgramError`. The
-three answer one question — why did this command not reach the point of
-starting a child? — even though each is raised by a different layer. A caller
-that classifies preparation failures catches them together, and forcing it to
-learn which module each name lives in would be a discovery cost with no
-behavioural payoff. The definition remains in `cuprum.executable_binding`,
-which stays importable, so neither import path loses identity.
+`ExecutableResolutionError` is exported from the package root beside
+`UnknownProgramError` and `ForbiddenProgramError`, and `cuprum.sh` re-exports
+it next to `UnknownProgramError` as well. The three answer one question — why
+did this command not reach the point of starting a child? — even though each is
+raised by a different layer. A caller that classifies preparation failures
+catches them together, and forcing it to learn which module each name lives in
+would be a discovery cost with no behavioural payoff. Importing all three from
+`cuprum` is the intended route; `ForbiddenProgramError` is not bound on
+`cuprum.sh`, so a facade-only importer takes that one from the package root.
+The definition remains in `cuprum.executable_binding`, which stays importable,
+so neither import path loses identity.
 
 ##### Resolution and its limits
 
