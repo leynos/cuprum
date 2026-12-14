@@ -133,47 +133,80 @@ async def _wait_for_exit_code(
     return exit_code, exited_at
 
 
+async def _budget_for_exit_wait(
+    process: asyncio.subprocess.Process,
+    execution: _SubprocessExecution,
+) -> float | None:
+    """Return the remainder the exit wait may spend, expiring if none is left.
+
+    Separated from :func:`_wait_for_exit_code_within_timeout` so that helper
+    performs one wait and this one decides *what bounds it*. The decision has
+    two early exits that never reach the wait at all, and keeping them out of
+    the wait's frame is what lets each read as the single thing it is.
+
+    ``None`` for a run with no configured timeout, which stays unbounded exactly
+    as it is everywhere else. A configured non-positive timeout is answered
+    without reading the clock — deliberately, because the route is already
+    decided by configuration, so a clock could only make the caller's decision
+    depend on scheduling. A positive timeout is a *run* budget, so the wait gets
+    what the spawn has not already spent; if that remainder is itself spent,
+    it expires the same deterministic way. Both expiry routes terminate the
+    child first, through :func:`_expire_exit_wait`.
+
+    Returns
+    -------
+    float | None
+        The positive remainder to wait under, or ``None`` when the run has no
+        configured timeout. This function does not return on an exhausted
+        budget: it raises after terminating the child.
+    """
+    timeout = execution.timeout
+    if timeout is None:
+        return None
+    if timeout <= 0:
+        await _expire_exit_wait(
+            process,
+            execution,
+            configured_timeout=timeout,
+            mode="non_positive_immediate",
+        )
+    # A positive timeout is a *run* budget, so the wait gets what the spawn has
+    # not already spent. Measuring here, rather than when the run started, is
+    # the point: the remainder is only meaningful at the instant it bounds.
+    remaining = _deadline_for_collection(execution)
+    if remaining is not None and remaining <= 0:
+        await _expire_exit_wait(
+            process,
+            execution,
+            configured_timeout=timeout,
+            mode="elapsed_deadline",
+        )
+    return remaining
+
+
 async def _wait_for_exit_code_within_timeout(
     process: asyncio.subprocess.Process,
     execution: _SubprocessExecution,
 ) -> tuple[int, float]:
     """Await the exit code on what is left of the run's budget.
 
-    The budget is ``execution.timeout`` measured from ``execution.started_at``,
-    not from this call. That distinction is the whole point of this helper: the
-    run has already spent part of its budget spawning the child before this wait
-    begins, and scheduling a fresh full timeout here refunds that. The remainder
-    comes from :func:`_deadline_for_collection`, the same expression the
-    post-exit boundaries use, so every phase from the spawn onwards debits one
-    start. The preparation *before* the start is sampled — the catalogue checks
-    and before hooks — is outside this budget, and the module docstring records
-    that boundary.
+    The budget is the remainder :func:`_budget_for_exit_wait` returns, not a
+    fresh ``execution.timeout``: the run has already spent part of its budget
+    spawning the child before this wait begins, and scheduling a full timeout
+    here would refund that. Every phase from the spawn onwards debits the one
+    start the module docstring describes; the preparation before it is outside
+    the budget.
 
-    A non-positive timeout denotes an already-elapsed deadline. So does a
-    positive timeout whose budget the spawn consumed before this wait was
-    reached — :func:`_deadline_for_collection` returns the same non-positive
-    remainder for both, and both are handled here rather than being left to
-    ``asyncio.timeout``. ``asyncio.timeout`` would only schedule its
-    cancellation for the next event-loop iteration, so a fast, already-exited
-    process whose ``wait()`` never suspends would race past it and return
-    successfully. To keep ``run(timeout=0)`` deterministic — and to preserve the
-    behaviour of the ``asyncio.wait_for`` implementation this replaced — an
-    exhausted budget expires immediately: no wait is started, so the process is
-    never given the chance to exit on its own, but terminating it still awaits
-    its actual exit before :class:`TimeoutError` is raised.
+    What bounds the wait, and the two exhausted routes that never reach it, are
+    :func:`_budget_for_exit_wait`'s to state. This helper performs the one wait
+    those routes leave it: ``asyncio.timeout`` schedules the cancellation, and
+    an expiry arrives as :class:`asyncio.CancelledError` inside
+    :func:`_wait_for_exit_code`, which terminates the child so the caller's
+    drain can reach end-of-file before the cancellation propagates.
 
     Stream consumers belong to the caller, which drains them exactly once via
     :func:`cuprum._subprocess_wait._reconcile_run_tasks`; terminating the
     process here lets those consumers reach EOF during that drain.
-
-    Both expiry routes emit a structured ``cuprum.timeout`` log record and a
-    best-effort ``timeout`` observe event tagged with the timeout mode
-    (``"non_positive_immediate"`` versus ``"elapsed_deadline"``) before the
-    :class:`TimeoutError` propagates; both are best-effort and cannot mask the
-    timeout. The ``configured_timeout`` they report is always
-    ``execution.timeout`` — the value the caller set — never the remainder,
-    because a caller reading a diagnostic has to be able to match it to the
-    argument they passed.
 
     Returns
     -------
@@ -184,39 +217,11 @@ async def _wait_for_exit_code_within_timeout(
     Raises
     ------
     TimeoutError
-        If ``execution.timeout`` is non-positive, or if the run's budget was
-        already spent before this wait began; the process is terminated first.
+        When the run's budget expires during the wait, or when
+        :func:`_budget_for_exit_wait` finds it already spent; the process is
+        terminated first.
     """
-    timeout = execution.timeout
-    # ``None`` for a run with no configured timeout, which stays unbounded here
-    # exactly as it is everywhere else; otherwise it is the run's remainder.
-    remaining: float | None = None
-    if timeout is not None:
-        # A configured non-positive timeout is answered without reading the
-        # clock. That is deliberate rather than incidental: the route is already
-        # decided by the configuration, so consulting a clock could only make a
-        # decision the caller already made depend on scheduling. It is also the
-        # property the unconfigured case asserts, and it keeps `timeout=0`
-        # deterministic.
-        if timeout <= 0:
-            await _expire_exit_wait(
-                process,
-                execution,
-                configured_timeout=timeout,
-                mode="non_positive_immediate",
-            )
-        # A positive timeout is a *run* budget, so the wait gets what the setup
-        # has not already spent. Measuring here, rather than when the run
-        # started, is the point: the remainder is only meaningful at the
-        # instant it bounds.
-        remaining = _deadline_for_collection(execution)
-        if remaining is not None and remaining <= 0:
-            await _expire_exit_wait(
-                process,
-                execution,
-                configured_timeout=timeout,
-                mode="elapsed_deadline",
-            )
+    remaining = await _budget_for_exit_wait(process, execution)
     try:
         async with asyncio.timeout(remaining):
             return await _wait_for_exit_code(
@@ -228,11 +233,12 @@ async def _wait_for_exit_code_within_timeout(
     except TimeoutError as exc:
         # Reached only on asyncio.timeout expiry (a positive remainder elapsed);
         # _wait_for_exit_code has already terminated the process, and the caller
-        # drains the stream consumers exactly once.
+        # drains the stream consumers exactly once. The configured timeout is
+        # what the diagnostic reports, never the remainder that elapsed.
         _report_timeout_expiry(
             execution.observation,
             pid=process.pid,
-            configured_timeout=_require_timeout(timeout, exc),
+            configured_timeout=_require_timeout(execution.timeout, exc),
             mode="elapsed_deadline",
         )
         raise
