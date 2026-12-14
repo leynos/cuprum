@@ -26,10 +26,11 @@ event-loop and executor shutdown cannot disappear from the reported result.
 
 Observable acceptance, stated as behaviour:
 
-1. A run with a slow spawn/setup phase and a whole remaining budget smaller
-   than `timeout` expires at `started_at + timeout`, not at
+1. A run with a slow spawn, so the whole remaining budget when the exit wait
+   begins is smaller than `timeout`, expires at `started_at + timeout`, not at
    `spawn_returned_at + timeout`. Before the change the second term wins; after
-   it the first does.
+   it the first does. The preparation before `started_at` is sampled — the
+   catalogue checks and before hooks — is outside this budget by design.
 2. A non-positive `timeout` still expires deterministically, including the race
    with an already-completed child, and still reports
    `"non_positive_immediate"`.
@@ -160,10 +161,12 @@ correct when no time has been spent, so the probe is measuring the reset rather
 than a general slowness.
 
 This also explains a large part of the BeatCue report without any new penalty:
-every millisecond a run spends in catalogue checks, before hooks, observation
-preparation and the spawn itself is *supposed* to debit the budget, and does
-debit it for the post-exit boundary, but is silently refunded to the exit wait.
-On a host where setup is slow — as this one is — the refund is the reported
+every millisecond a run spends *from the start the bundle records onwards* —
+the spawn in particular — is supposed to debit the budget, and does debit it
+for the post-exit boundary, but was silently refunded to the exit wait. The
+preparation before that start is sampled (the catalogue checks and before
+hooks) is outside the budget by design and is not part of this refund. On a
+host where the spawn is slow — as this one is — the refund is the reported
 residue.
 
 A second, smaller inconsistency follows from the same shape. The post-exit
@@ -474,6 +477,17 @@ Acceptance: `make test-selection`, the focused suites, `make check-fmt`,
   `timeout - elapsed` distinguishes a spent budget from a refunded one. The
   CrossHair module keeps an exactness contract for that reason and proves both
   a reset and a re-based kernel violate it. Recorded 2026-12-14.
+- An independent review of the diff corrected a claim the first draft made. The
+  prose said a fresh exit-wait timeout refunded "the catalogue checks, the
+  before hooks, the observation setup and the spawn". That is wrong about the
+  preparation: `started_at` is sampled in `_execute_subprocess`, which runs
+  *after* `_prepare_owned_command` has done the allowlist and catalogue checks,
+  emitted `plan`, and run the before hooks. Only the spawn lies between
+  `started_at` and the exit wait, so the budget covers the spawn and everything
+  after it, and nothing before it. The arithmetic was never wrong; the claim
+  was, and it would have misled a reader into thinking slow preparation is
+  bounded. Corrected across the module docstrings, the design document, the
+  developers' guide, the changelog, and this plan. Recorded 2026-12-14.
 
 ### Baseline sample, SIGTERM-immune child, timeout 1.0 s, n = 3
 
@@ -524,9 +538,11 @@ almost nothing when it does not.
 ## Outcomes & retrospective
 
 The concrete accounting defect is fixed and measured. The exit wait now spends
-the run's remaining budget, so slow setup and a slow spawn debit the timeout
-instead of being refunded; a probe that left 0.06 s of a 1.0 s budget saw the
-exit wait fall from 1.010 s to 0.102 s.
+the run's remaining budget, so a slow spawn — and any earlier phase from the
+sampled start onwards — debits the timeout instead of being refunded; a probe
+that left 0.06 s of a 1.0 s budget saw the exit wait fall from 1.010 s to
+0.102 s. The preparation before the start is sampled remains outside the
+budget.
 
 The phase trace also settled the larger question the issue raised. For a
 `SIGTERM`-immune child with `timeout=1.0`, the whole call is about 1.55 s and

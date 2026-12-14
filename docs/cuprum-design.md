@@ -2288,15 +2288,17 @@ Test scenario: within `with sh.scoped(ScopeConfig(timeout=3.0)):`, passing
 Semantics (aligned with `subprocess.run` and plumbum):
 
 - `timeout` is a wall-clock limit in seconds (float accepted).
-- `timeout` is one budget for the *run*, not one per wait. The run samples a
-  monotonic start before it spawns and spends the remainder from that instant
-  across every phase the timeout covers: the exit wait, the streamed post-exit
-  boundary, and the line-stream collect. Slow catalogue checks, before hooks,
-  observation setup or a slow spawn therefore debit the budget rather than
-  granting a fresh full timeout at the first exit wait. A non-positive
-  remainder expires deterministically, and the configured timeout — not the
-  remainder — is what `TimeoutExpired.timeout` and the timeout diagnostics
-  report.
+- `timeout` is one budget for the *run* from the spawn onwards, not one per
+  wait. The run samples a monotonic start immediately before it spawns and
+  spends the remainder from that instant across every later phase: the exit
+  wait, the streamed post-exit boundary, and the line-stream collect. A slow
+  spawn therefore debits the budget rather than granting a fresh full timeout
+  at the first exit wait. The preparation that runs *before* the start is
+  sampled — the allowlist and catalogue checks, the `plan` event, and the
+  before hooks — is outside the budget, so a slow preparation is not bounded by
+  `timeout`. A non-positive remainder expires deterministically, and the
+  configured timeout — not the remainder — is what `TimeoutExpired.timeout` and
+  the timeout diagnostics report.
 - On expiry, Cuprum terminates the process, waits for `cancel_grace`, and then
   kills if needed, matching existing cancellation behaviour.
 - Raise a `TimeoutExpired` exception that mirrors

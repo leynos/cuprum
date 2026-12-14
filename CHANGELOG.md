@@ -23,15 +23,18 @@ _Applications upgrading from 0.2.0-beta3 should follow
 <!-- markdownlint-disable-next-line MD024 -->
 ### Fixed
 
-- **A configured timeout is one budget for the run, not one per wait:** the
-  exit wait used to start a fresh relative `timeout` after the spawn, while the
-  post-exit boundaries subtracted elapsed time from the run's earlier start. A
-  run whose setup spent most of its budget was therefore refunded all of it at
-  the first exit wait, and on a host with slow setup that refund is a visible
-  completion delay. Every covered phase now spends the remainder from the one
-  start the run sampled, a spent remainder expires deterministically, and the
-  configured timeout is still what `TimeoutExpired.timeout` reports
-  ([#821](https://github.com/leynos/cuprum/issues/821)).
+- **A configured timeout is one budget from the spawn onwards, not one per
+  wait:** the exit wait used to start a fresh relative `timeout` after the
+  spawn, while the post-exit boundaries subtracted elapsed time from the run's
+  earlier start. A run whose spawn, or whose earlier phases, had already spent
+  part of the budget was therefore refunded all of it at the first exit wait,
+  and on a slow host that refund is a visible completion delay. Every phase
+  from the sampled start onwards now spends the remainder, a spent remainder
+  expires deterministically, and the configured timeout is still what
+  `TimeoutExpired.timeout` reports
+  ([#821](https://github.com/leynos/cuprum/issues/821)). The preparation before
+  the start is sampled — the catalogue checks and before hooks — remains
+  outside the budget.
 
 ## [0.2.0-beta3] - 2026-12-13
 

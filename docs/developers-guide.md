@@ -11373,18 +11373,24 @@ one a teardown merely absorbed.
 ### One execution budget
 
 A configured `timeout` is a budget for the *run*, not for each wait inside it.
-The run samples one monotonic instant before it spawns and carries it as
-`_SubprocessExecution.started_at`; every phase the timeout covers then spends
-the remainder measured from that instant, through the single expression
+The run samples one monotonic instant immediately before it spawns and carries
+it as `_SubprocessExecution.started_at`; every phase from that instant on — the
+spawn itself, the exit wait, and the post-exit boundaries — then spends the
+remainder measured from it, through the single expression
 `cuprum._subprocess_deadline._deadline_for_collection`. Its arithmetic lives in
 the pure kernel `_remaining_budget`, which the exit wait, the streamed
 post-exit boundary, and the line-stream collect all reach.
 
+The start is sampled *after* the preparation that precedes the spawn — the
+allowlist and catalogue checks, the `plan` event, the before hooks, and building
+the execution bundle, all in `_prepare_owned_command` — so that preparation is
+outside this budget and a slow preparation is not bounded by `timeout`. The
+budget covers the spawn and everything after it, and nothing before it.
+
 The exit wait used to be the exception: it wrapped itself in a fresh relative
-`execution.timeout`, which refunded everything the catalogue checks, the before
-hooks, the observation setup and the spawn had already spent. A run that had
-used most of its budget before the child was even awaited then received another
-full timeout at the exit wait. That is the accounting defect
+`execution.timeout`, which refunded the time the spawn had already spent. A run
+whose spawn was slow, or that had reached the exit wait with most of its budget
+gone, then received another full timeout there. That is the accounting defect
 [#821](https://github.com/leynos/cuprum/issues/821) fixes; a regression test in
 `cuprum/unittests/test_one_run_deadline.py` pins it, and
 `cuprum/unittests/test_one_run_deadline_crosshair.py` proves both a reset and a

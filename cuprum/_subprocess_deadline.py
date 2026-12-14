@@ -8,17 +8,25 @@ the stdin writer and settling the run's consumer tasks — and
 ``cuprum._stream_drain`` owns the drain rules that reconciliation runs.
 
 **One budget, one start.** A configured ``timeout`` is a budget for the run, not
-for each wait inside it. The run samples one monotonic instant before it spawns
-and carries it on the execution bundle as ``started_at``; every phase that the
-timeout covers then spends *the remainder measured from that instant* and
-never a fresh relative duration. The exit wait is the phase that most easily
-gets this wrong, because it runs first and a ``asyncio.timeout(execution.timeout)``
-there looks correct in isolation: it is not, because it refunds every
-millisecond the catalogue checks, the before hooks, the observation setup and
-the spawn itself already cost. :func:`_deadline_for_collection` is therefore
-the single expression of the remainder, used by the exit wait and by the
-post-exit boundaries alike, so no two phases can disagree about when the run
-started or how much of its budget is left.
+for each wait inside it. The run samples one monotonic instant immediately
+before it spawns and carries it on the execution bundle as ``started_at``; every
+phase from that instant on — the spawn itself, the exit wait, and the post-exit
+drains — then spends *the remainder measured from it* and never a fresh relative
+duration. The exit wait is the phase that most easily gets this wrong, because
+it runs first and an ``asyncio.timeout(execution.timeout)`` there looks correct
+in isolation: it is not, because it refunds every millisecond the spawn already
+cost. :func:`_deadline_for_collection` is therefore the single expression of the
+remainder, used by the exit wait and by the post-exit boundaries alike, so no
+two phases can disagree about when the run started or how much of its budget is
+left.
+
+The start is sampled *after* the preparation that precedes it — the allowlist
+and catalogue checks, the ``plan`` event, the before hooks, and building the
+execution bundle — so that work is not part of this budget and a slow
+preparation is not bounded by ``timeout``. That is the deliberate boundary: the
+budget covers everything from just before the spawn onwards, and this module
+neither claims nor implements a bound on the preparation that runs before the
+clock starts.
 
 The separation from the other two modules is not arbitrary either. Everything
 here is about the *child*: it awaits a process, terminates it when the wait
@@ -133,14 +141,16 @@ async def _wait_for_exit_code_within_timeout(
 
     The budget is ``execution.timeout`` measured from ``execution.started_at``,
     not from this call. That distinction is the whole point of this helper: the
-    run has already spent part of its budget on catalogue checks, before hooks,
-    observation preparation and the spawn itself before this wait begins, and
-    scheduling a fresh full timeout here refunds all of it. The remainder comes
-    from :func:`_deadline_for_collection`, the same expression the post-exit
-    boundaries use, so every covered phase debits one start.
+    run has already spent part of its budget spawning the child before this wait
+    begins, and scheduling a fresh full timeout here refunds that. The remainder
+    comes from :func:`_deadline_for_collection`, the same expression the
+    post-exit boundaries use, so every phase from the spawn onwards debits one
+    start. The preparation *before* the start is sampled — the catalogue checks
+    and before hooks — is outside this budget, and the module docstring records
+    that boundary.
 
     A non-positive timeout denotes an already-elapsed deadline. So does a
-    positive timeout whose budget the setup consumed before this wait was
+    positive timeout whose budget the spawn consumed before this wait was
     reached — :func:`_deadline_for_collection` returns the same non-positive
     remainder for both, and both are handled here rather than being left to
     ``asyncio.timeout``. ``asyncio.timeout`` would only schedule its
