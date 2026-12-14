@@ -212,7 +212,7 @@ excluded from all budgets.
   any configuration files. Measured: 35 net lines at the final head.
 - **Documentation budget:** 500 net lines excluding this ExecPlan, across the
   ADR, developers' guide, repository layout, and documentation contents.
-  Measured: 474 net lines at the final head.
+  Measured: 471 net lines at the final head.
 - **File count:** 12 changed files excluding this ExecPlan. The first measured
   result was 24 including the four split bootstrap modules, the bootstrap
   contract, and their fixture support, and the ceiling was revised to 26. At
@@ -1541,3 +1541,14 @@ checkout with another gate. A hosted mutation run cannot share this worktree's
   duplicated writer test pair after the release-build case was added. The two
   thin tests are now one `pytest.mark.parametrize` case over `build` and
   `build-release`; `cs delta origin/main` reports no findings locally.
+
+- 2026-12-14T13:45:00Z: Rebased onto `origin/main` `215b99bd1` (six commits:
+  the beta3 release preparation, ZIP member-header invariants, the
+  runner-placement toggle, the pytest-bdd floors, and the GitHub-hosted
+  extension/modern-stable switch). The only conflicts were three successive
+  rewrites of the `docs/repository-layout.md` path table; every one resolved to
+  main's current table plus this branch's `.cache/` row and its `scripts/`
+  guard description, and the formatter commit reapplied its own table.
+  `range-diff` shows the other 78 commits replaying identically. Totals against
+  the new base are 52 files, 7,844 net source/test lines, 471 net documentation
+  lines, 42 net Makefile lines, and 35 net configuration lines.
