@@ -158,15 +158,16 @@ stdin/stdio sections of the users' guide and migration guide, plus one ADR.
 
 ## Progress
 
-- [ ] Survey current stdin resolution, spawn mapping, pipe ownership, writer
-      dispatch, and every entry point (done: reading complete).
-- [ ] Draft and commit this ExecPlan.
-- [ ] Red: add the held-open-pipe scenario test and watch it fail with the
-      child's `TimeoutExpired`.
-- [ ] Green: introduce the default plan variant, update the resolver, the spawn
+- [x] Survey current stdin resolution, spawn mapping, pipe ownership, writer
+      dispatch, and every entry point.
+- [x] Draft and commit this ExecPlan.
+- [x] Red: add the held-open-pipe scenario tests and watch them fail with the
+      child's own deadline (nine failing, one inheritance control passing).
+- [x] Green: introduce the default plan variant, update the resolver, the spawn
       mapping, the pipe-ownership property, and the writer dispatch.
-- [ ] Add the matrix, entry-point, explicit-inheritance, explicit-pipe, and
-      pipeline contract tests.
+- [x] Add the plan-mapping contract test, the no-writer-event test, the entry
+      point sweep, the explicit-inheritance and explicit-pipe cases, and the
+      pipeline head EOF case.
 - [ ] Audit tests and documentation examples for reliance on the old default.
 - [ ] Update public docstrings and the pipeline docstring.
 - [ ] Update the users' guide, migration guide, design document, roadmap,
@@ -174,6 +175,13 @@ stdin/stdio sections of the users' guide and migration guide, plus one ADR.
 - [ ] Record the downstream assessment.
 - [ ] Run the full local gates, then CodeRabbit review, then push and open a
       draft pull request.
+
+Milestone EP-M1 through EP-M4 are implemented and locally green: the new
+`test_stdin_default_eof`, `test_stdin_plan_contract`, and
+`test_stdin_default_no_writer` modules pass, the existing stdin suites pass
+unchanged, and the pipeline docstrings now state the head default. The two
+`DEVNULL`-to-`None`/`PIPE` mutations and the pipeline-head `DEVNULL`-to-`None`
+mutation each fail the suite for the intended reason.
 
 ## Surprises & discoveries
 

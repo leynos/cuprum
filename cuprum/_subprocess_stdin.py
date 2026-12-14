@@ -39,7 +39,8 @@ import typing as typ
 
 from cuprum._pipeline_internals import _EventDetails, _StageObservation
 from cuprum._stdio_plan import (
-    _NoStdin,
+    _DefaultStdin,
+    _InheritStdin,
     _PayloadStdin,
     _PipeStdin,
     _StdinPlan,
@@ -311,22 +312,20 @@ def _spawn_stdin_writer(
 ) -> asyncio.Task[None] | None:
     """Start the stdin writer that a resolved plan calls for, if any.
 
-    The plan decides, and its four variants map onto three outcomes. An
-    inherited stdin needs no task: there is no pipe of cuprum's to write to or
-    close. A producer gets the streaming writer, which owns its own backpressure
-    and finalization. A payload — including the empty one that
-    :class:`~cuprum._stdio_plan._PipeStdin` reduces to — goes to the payload
-    writer, which writes what it was given and closes the pipe. Reusing that
-    writer for an explicitly requested empty pipe is deliberate: the variant was
-    reached by asking for a pipe and supplying no source, so the child should
-    see exactly what an empty payload gives it, without a second code path
-    expressing the same thing.
+    The plan decides, and its five variants map onto three outcomes. Neither
+    no-writer plan needs a task: omitted input gives the child ``DEVNULL`` and
+    an explicit inheritance gives it the parent's descriptor, so neither leaves
+    cuprum a pipe to write to. A producer gets the streaming writer, which owns
+    its own backpressure and finalization. A payload — including the empty one
+    that :class:`~cuprum._stdio_plan._PipeStdin` reduces to — goes to the
+    payload writer, which writes what it was given and closes the pipe. Reusing
+    that writer for an explicitly requested empty pipe is deliberate: the child
+    should see exactly what an empty payload gives it.
 
     *context* carries the encoder, the observation, and the publication log the
     run bound when it resolved this writer. Both writers publish a failure
     before their cleanup runs: the streaming writer's finalizer is the caller's
-    code, and the payload writer's close can still be pending in its bounded
-    wait when the race asks.
+    code, and the payload writer's close can still be pending in its wait.
 
     Returns
     -------
@@ -341,9 +340,10 @@ def _spawn_stdin_writer(
     from cuprum._subprocess_stdin_stream import _write_stdin_stream
 
     match plan:
-        case _NoStdin():
-            # An inherited stdin has no pipe of cuprum's, so no writer and
-            # nothing to close: the child uses the parent's own descriptor.
+        case _InheritStdin() | _DefaultStdin():
+            # Neither leaves cuprum a stream: the child reads the parent's own
+            # descriptor or /dev/null, and a writer would need a pipe it never
+            # created.
             return None
         case _StreamStdin(stream=producer):
             _LOGGER.debug("stdin_writer_task_start pid=%s source=stream", process.pid)

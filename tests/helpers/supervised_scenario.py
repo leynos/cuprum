@@ -78,6 +78,7 @@ def run_scenario(
     *,
     timeout: float = 20.0,
     env: dict[str, str] | None = None,
+    module: str = _SCENARIO_MODULE,
 ) -> ScenarioResult:
     """Run scenario *name* under a hard deadline, in its own session where one exists.
 
@@ -90,13 +91,17 @@ def run_scenario(
         process group it can reach.
     env : dict[str, str] | None, default=None
         Extra environment entries for the scenario process.
+    module : str, default=_SCENARIO_MODULE
+        The module the child interpreter runs. The default carries the live-byte
+        stories; a suite with a different subject names its own module so that
+        one supervisor still owns the session and the deadline.
 
     Returns
     -------
     ScenarioResult
         The exit code, captured streams, and whether the deadline fired.
     """
-    command = [sys.executable, "-m", _SCENARIO_MODULE, name]
+    command = [sys.executable, "-m", module, name]
     session = {"start_new_session": True} if os.name == "posix" else {}
     with tempfile.TemporaryDirectory(prefix="cuprum-live-supervisor-") as marker_dir:
         child_env = dict(os.environ)
