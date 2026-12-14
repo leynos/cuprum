@@ -615,7 +615,7 @@ What changed from the plan:
   the historical result.
 - **The `Tolerances` size budget was exceeded, and the cause is not scope
   creep.** The plan set code at ≤ 2,400 net lines and ≤ 26 non-ExecPlan files;
-  at `54fae4382` the change is 6,481 net code lines across 36 non-ExecPlan
+  at `4c17809f9` the change is 6,562 net code lines across 36 non-ExecPlan
   files (30 of them code); the 2026-12-14 review repair took the harness to 21
   modules, and it did add code, because four of the seven gaps demanded checks
   that had been missing (T4/T5, the iterator and overlap witnesses, half a
@@ -628,8 +628,8 @@ What changed from the plan:
   `spec.py`, `checks.py`, `rules.py`, `field_rules.py`, and `mode_rules.py`.
   The plan's own estimate ("about 1,910, plus 25% for docstrings, splits, and
   the D12 workloads") anticipated this but under-counted the docstring overhead
-  the gates mandate. Of the 7,453 Python lines the change adds, about 2,737 are
-  docstrings, 1,265 blank, and 149 comments, leaving about 3,302 executable
+  the gates mandate. Of the 7,534 Python lines the change adds, about 2,750 are
+  docstrings, 1,267 blank, and 154 comments, leaving about 3,363 executable
   lines; that executable figure is the one nearest the 2,400 budget, and the
   rest is the documentation the `interrogate --fail-under 100` gate and the
   400-line module cap force. No section was cut to fit and no rule was
