@@ -23,6 +23,7 @@ from cuprum._testing import (
     set_rust_availability_for_testing,
 )
 from cuprum.unittests._pump_stream_dispatch_support import (
+    SETTLED_READER,
     PumpCallCounts,
     _fake_python_fallback,
     _make_blocking_fd_spy,
@@ -100,7 +101,7 @@ class TestPumpStreamDispatch:
             write_fd,
         ):
             del read_write_fd, write_read_fd
-            reader = typ.cast("asyncio.StreamReader", object())
+            reader = SETTLED_READER
             writer = mock.MagicMock(spec=asyncio.StreamWriter)
             writer.wait_closed = mock.AsyncMock()
             monkeypatch.setattr(
