@@ -4434,7 +4434,10 @@ Most applications should leave the backend on `auto`. The
 - `python`: forces the pure Python pathway, for example when debugging or
   reproducing an issue from a pure Python installation.
 - `rust`: requires the native extension. Pipeline execution raises
-  `ImportError` if it is unavailable, rather than silently falling back.
+  `ImportError` if it is unavailable, rather than silently falling back. The
+  error surfaces when the first hop reaches the resolver, so a pipeline whose
+  upstream stage keeps writing can appear to stall until its own deadline
+  expires. Set `timeout=` on any pipeline a test runs with `rust`.
 
 Set `CUPRUM_STREAM_BACKEND` before first backend resolution in the process.
 Cuprum resolves the backend once and caches it, so later changes have no
@@ -5084,6 +5087,13 @@ With `CUPRUM_STREAM_BACKEND=rust`, pipeline execution raises `ImportError` when
 the extension is not installed, instead of silently using the fallback. Check
 the installation with `is_rust_available()`, or set `CUPRUM_STREAM_BACKEND` to
 `auto` to fall back to the Python pathway automatically.
+
+The error is raised when the first inter-stage hop reaches the resolver, which
+is after the stages have started. If the upstream stage keeps writing, its
+output has nowhere to go until the failing hop closes the connection, so the
+run can look hung and only end at its own `timeout=`. This is why a pipeline a
+test runs with `rust` should always carry a deadline: without one, a missing
+extension is reported as a stalled run rather than as an error.
 
 #### Hops use the Python fallback on Windows
 
