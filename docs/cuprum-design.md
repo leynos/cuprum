@@ -5084,12 +5084,12 @@ reaches the same window once its worker has settled. The two differ in *when*
 the window runs, not in what it does. The native transfer loop stops at the
 first downstream close and reports the bytes it delivered, rather than draining
 the reader to end of input: draining would keep the upstream read end open for
-as long as the producer writes. Once the worker settles, the completion callback
-closes the worker's reader duplicates and resumes the transport, and
+as long as the producer writes. Once the worker settles, the completion
+callback closes the worker's reader duplicates and resumes the transport, and
 `_pump_stream_dispatch` runs `_settle_downstream_close` against that transport.
 A clean transfer already reached end of input, so the drain returns at once and
-releases nothing; a hop the worker stopped short of spends the 0.25 s window and
-then releases the reader, so a still-writing producer meets a broken pipe
+releases nothing; a hop the worker stopped short of spends the 0.25 s window
+and then releases the reader, so a still-writing producer meets a broken pipe
 exactly as it does after a Python hop. The release is best-effort on both
 paths, and a pipeline `timeout` remains the bound of last resort.
 

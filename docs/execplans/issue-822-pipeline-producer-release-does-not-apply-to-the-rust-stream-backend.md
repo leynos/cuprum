@@ -29,9 +29,9 @@ pipeline then settles.
 A successful native Rust hand-off has no such window. Its transfer loop drains
 the reader for the entire transfer, so an early downstream close never expires
 anything. A producer that keeps writing therefore holds a Rust hop busy for as
-long as it writes: the pipeline runs until its own `timeout=` — or for ever when
-no timeout is set. The divergence is documented in the users' guide, but the
-release is a *feature* whose documentation reads as uniform until one
+long as it writes: the pipeline runs until its own `timeout=` — or for ever
+when no timeout is set. The divergence is documented in the users' guide, but
+the release is a *feature* whose documentation reads as uniform until one
 qualifying paragraph, so an application that relies on early-close completion
 and happens to have the wheel installed hangs silently.
 
@@ -81,8 +81,8 @@ close, or pipeline option is introduced.
 
 - The pipeline deadline in any subprocess test is a watchdog only. No assertion
   may depend on exact wall-clock timing; the release is best-effort and the
-  bound is generous (10 s deadline, assert the run took less than half of it, as
-  the existing `_EARLY_CLOSE_DEADLINE_S` scenario already does).
+  bound is generous (10 s deadline, assert the run took less than half of it,
+  as the existing `_EARLY_CLOSE_DEADLINE_S` scenario already does).
 - Lifecycle tests use deterministic coordination (a real pipe plus a controlled
   reader), not sleeps.
 
@@ -107,8 +107,8 @@ close, or pipeline option is introduced.
   `rust_pump_stream` keeps returning the byte total, delegating to the new one.
 - **Splice path divergence.** The Linux splice fast path has its own broken-pipe
   branch. Mitigation: both paths return the same `PumpSummary`, and both stop
-  at the close; the splice drain is removed with the read/write drain so the two
-  cannot drift.
+  at the close; the splice drain is removed with the read/write drain so the
+  two cannot drift.
 
 ## Progress
 
@@ -131,12 +131,13 @@ close, or pipeline option is introduced.
 ## Surprises & Discoveries
 
 - The Rust hand-off already owns a `release_reader` seam on `_RustPumpState`,
-  populated from `_ReaderPause.release`. It turned out to be the wrong place for
-  the normal release: a worker that is still running holds reader duplicates
-  that keep the pipe readable, so releasing at settlement time achieves nothing.
-  The release runs in the dispatcher instead, after `_run_rust_pump_with_
-  blocking_fds` has returned and every duplicate is closed — the first frame
-  that holds both the `StreamReader` and is guaranteed the duplicates are gone.
+  populated from `_ReaderPause.release`. It turned out to be the wrong place
+  for the normal release: a worker that is still running holds reader
+  duplicates that keep the pipe readable, so releasing at settlement time
+  achieves nothing. The release runs in the dispatcher instead, after
+  `_run_rust_pump_with_ blocking_fds` has returned and every duplicate is
+  closed — the first frame that holds both the `StreamReader` and is guaranteed
+  the duplicates are gone.
 - `_relay_chunks` already contains exactly the release the native path needs, so
   it can be extracted into one shared helper with identical logging and
   outcomes rather than duplicated.
@@ -167,62 +168,55 @@ close; the standalone pump contract is simply "stop at the close, report it".
 ## Decision log
 
 - **Decision:** report the downstream close as a typed `PumpSummary` rather than
-  reusing `PumpError::BrokenPipe`.
-  **Rationale:** the close is a normal outcome for a pipeline hop, and the
-  Python pump models it as a value (`_WriteOutcome.CLOSED`,
-  `StreamOperationOutcome.DOWNSTREAM_CLOSED`). Raising it would force the
-  native boundary to convert a success into an exception and the hand-off to
-  catch it to distinguish "closed" from "failed".
-  **Date:** 2026-12-14.
+  reusing `PumpError::BrokenPipe`. **Rationale:** the close is a normal outcome
+  for a pipeline hop, and the Python pump models it as a value
+  (`_WriteOutcome.CLOSED`, `StreamOperationOutcome.DOWNSTREAM_CLOSED`). Raising
+  it would force the native boundary to convert a success into an exception and
+  the hand-off to catch it to distinguish "closed" from "failed". **Date:**
+  2026-12-14.
 
 - **Decision:** stop the transfer loop at the first non-fatal downstream-close
-  failure instead of draining the reader to EOF.
-  **Rationale:** this is the policy that makes an early close terminate the
-  hop. The read end is what the producer blocks on; the hop must relinquish it,
-  and it must do so deterministically rather than after an unbounded drain.
-  **Date:** 2026-12-14.
+  failure instead of draining the reader to EOF. **Rationale:** this is the
+  policy that makes an early close terminate the hop. The read end is what the
+  producer blocks on; the hop must relinquish it, and it must do so
+  deterministically rather than after an unbounded drain. **Date:** 2026-12-14.
 
 - **Decision:** keep `rust_pump_stream` returning an `int` and add
-  `rust_pump_stream_summary` for the pair.
-  **Rationale:** the documented Python contract and its tests pin the integer
-  return. A second entry point is cheaper and less risky than a breaking change
-  to an exported API.
-  **Date:** 2026-12-14.
+  `rust_pump_stream_summary` for the pair. **Rationale:** the documented Python
+  contract and its tests pin the integer return. A second entry point is
+  cheaper and less risky than a breaking change to an exported API. **Date:**
+  2026-12-14.
 
 - **Decision:** perform the reader release on the event loop, from
-  `_pump_stream_dispatch`, after `_run_rust_pump_with_blocking_fds` has returned
-  (which is after the completion callback closed every duplicate and resumed
-  the transport).
-  **Rationale:** no descriptor is closed from another thread, the worker's
-  duplicates are provably gone, and the coordinator is the only frame that
-  holds both the `StreamReader` and the active read size. Routing through
-  `_RustPumpState.release_reader` at settlement would either release while the
-  duplicates were still open — achieving nothing — or require carrying the
-  `StreamReader` down into the completion callback.
-  **Date:** 2026-12-14.
+  `_pump_stream_dispatch`, after `_run_rust_pump_with_blocking_fds` has
+  returned (which is after the completion callback closed every duplicate and
+  resumed the transport). **Rationale:** no descriptor is closed from another
+  thread, the worker's duplicates are provably gone, and the coordinator is the
+  only frame that holds both the `StreamReader` and the active read size.
+  Routing through `_RustPumpState.release_reader` at settlement would either
+  release while the duplicates were still open — achieving nothing — or require
+  carrying the `StreamReader` down into the completion callback. **Date:**
+  2026-12-14.
 
 - **Decision:** the post-close window and the release are one shared helper,
   `_settle_downstream_close`, used by both `_relay_chunks` and the native hop.
   **Rationale:** the two backends must not drift on the window's length, the
   logged diagnostics, or the suppressed-error classes. The native hop passes no
   `measurement`, so a native transfer is not counted as a pure-Python
-  `pipeline_transfer`.
-  **Date:** 2026-12-14.
+  `pipeline_transfer`. **Date:** 2026-12-14.
 
 - **Decision:** the native hop's post-submission settle lives in
   `_pipeline_stream_native_drain.py`, not in `_pipeline_streams.py`.
-  **Rationale:** `_pipeline_streams.py` is 379 lines against a 400-line cap, and
-  the drain module already owns every release that happens outside the
-  submission. The issue's "affected boundary" note is satisfied in substance:
-  the policy is unchanged, only the release's placement.
-  **Date:** 2026-12-14.
+  **Rationale:** `_pipeline_streams.py` sits close to the 400-line cap, and the
+  drain module already owns every release that happens outside the submission.
+  The issue's "affected boundary" note is satisfied in substance: the policy is
+  unchanged, only the release's placement. **Date:** 2026-12-14.
 
 - **Decision:** the native `PumpSummary` crosses the Python boundary as a
   `(u64, bool)` tuple and is re-wrapped as `_NativePumpSummary` in
-  `cuprum/_streams_rs.py`.
-  **Rationale:** a tuple needs no new `#[pyclass]` and keeps the FFI surface
-  flat; the typed wrapper restores semantics immediately on the Python side.
-  **Date:** 2026-12-14.
+  `cuprum/_streams_rs.py`. **Rationale:** a tuple needs no new `#[pyclass]` and
+  keeps the FFI surface flat; the typed wrapper restores semantics immediately
+  on the Python side. **Date:** 2026-12-14.
 
 ## Outcomes & retrospective
 

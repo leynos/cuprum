@@ -5745,8 +5745,9 @@ conditions do not surface at all: the pump treats a closed downstream as the
 end of the transfer and stops, reporting the bytes it delivered. It does not
 keep draining the reader, because holding that read end open is what keeps a
 producer nobody reads from alive; the pipeline hop releases the reader instead,
-as described under [When a stage stops reading early](#when-a-stage-stops-reading-early).
-A broken downstream is therefore not reported as an error.
+as described under
+[When a stage stops reading early](#when-a-stage-stops-reading-early). A broken
+downstream is therefore not reported as an error.
 
 ### Stream telemetry in profiling reports
 

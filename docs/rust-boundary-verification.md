@@ -433,8 +433,8 @@ The three real-descriptor splice tests,
 `splice_transfers_all_bytes_between_pipes`,
 `unsupported_descriptors_signal_fallback`, and
 `broken_pipe_stops_reader_and_reports_the_close`, are excluded because Miri has
-no unshimmed `libc::splice` support. PyO3/CPython remains excluded at the `cuprum-rust`
-boundary; `cuprum-streams` contains no PyO3 tests.
+no unshimmed `libc::splice` support. PyO3/CPython remains excluded at the
+`cuprum-rust` boundary; `cuprum-streams` contains no PyO3 tests.
 
 The correspondence test in `scripts/tests/test_boundary_proof_render.py` checks
 that the rendered proof bodies still match the production kernels. The current
