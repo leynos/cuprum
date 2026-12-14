@@ -69,8 +69,8 @@ finds this document after the release date should confirm the phase against the
   ```python
   from plumbum.cmd import git
 
-  result = git["--no-pager", "log", "-1", "--pretty=%H"]()
-  last_commit = result.strip()
+  # Captured stdout; a non-zero exit raises ProcessExecutionError.
+  last_commit = git["--no-pager", "log", "-1", "--pretty=%H"]().strip()
   ```
 
   Plumbum raises `ProcessExecutionError` on a non-zero exit, so the error path
