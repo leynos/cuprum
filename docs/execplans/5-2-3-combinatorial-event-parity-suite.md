@@ -8,7 +8,8 @@ be kept up to date as work proceeds.
 Status: COMPLETE (expert review applied; scope decisions settled by the user on
 2026-12-12; rebased onto `main` at `215e4bfd9`; approved by the user on
 2026-12-14; implemented and documented on 2026-12-14; seven completeness gaps
-from review closed on 2026-12-14, see `Surprises & discoveries` and D13–D15)
+from the first review closed on 2026-12-14, and seven more from the second, see
+`Surprises & discoveries` and D13–D18)
 
 Branch: `5-2-3-combinatorial-event-parity-suite`
 
@@ -440,7 +441,7 @@ Other triggers:
 - Observation: the time rule did not associate a reading with its emission.
   Evidence: it required each timestamp to be a fresh, distinct reading and the
   unused readings to equal the results' starts, which fixes the reading
-  *multiset* but not the position of any one reading. A `stamps_swapped` fault
+  _multiset_ but not the position of any one reading. A `stamps_swapped` fault
   that exchanges a stage's `start` and `exit` readings left every earlier
   clause satisfied; with the new T6 association clause neutered, the run passed
   with no violation at all. Impact: T6 compares the k-th emission with the k-th
@@ -450,8 +451,7 @@ Other triggers:
 - Observation: a lost hook record is also a lost reading position. Evidence:
   `awaitable_dropped` kept the reading for each dropped event unspent, so T6
   sees a shorter stamp sequence than the emission sequence and joins LINES and
-  HOOK in rejecting it. Impact: that row's predicted rule set gained TIME
-  (D14).
+  HOOK in rejecting it. Impact: that row's predicted rule set gained TIME (D14).
 
 ## Decision log
 
@@ -491,9 +491,9 @@ take effect when the user approves the plan.
 - D2 (reconciliation, 2026-12-14, review repair): the phrase "determines the
   same values" is read strictly from now on, and the specification now earns
   it. Before this repair the time rule constrained each event's timestamp to
-  *a* fresh, distinct reading of the injected clock, and constrained the
+  _a_ fresh, distinct reading of the injected clock, and constrained the
   readings no event carries to the results' `started_at` values. Those three
-  facts fix the *multiset* of readings an event sequence carries, not the
+  facts fix the _multiset_ of readings an event sequence carries, not the
   position of any one reading in it: two lifecycle events that exchanged their
   readings satisfied all of them, so two trees could have differed there while
   both satisfied the specification. T6 closes that gap by requiring the k-th
@@ -501,7 +501,7 @@ take effect when the user approves the plan.
   the `stamps_swapped` fault swaps a stage's `start` and `exit` readings and is
   rejected by T6 alone (the time rule is the only rule that fires). With that
   clause, a pair that both satisfy the specification emits the same timestamp
-  *sequence*, not merely the same reading set, so D2's inference holds for the
+  _sequence_, not merely the same reading set, so D2's inference holds for the
   field it names. The `docs/cuprum-design.md` §8.1.3 claim now states the
   sequence relation rather than leaving it to be inferred.
 - D3. Decision: no projection or trace type. Rationale: D2 removed the only
@@ -604,10 +604,10 @@ take effect when the user approves the plan.
   `awaitable_dropped` row of Table 3 now reads `LINES, HOOK, TIME`. T6 is
   required for D2's inference: before it, the time rule fixed only the reading
   multiset, so two trees could have swapped two readings while both satisfied
-  it. The row change is a `Prediction`-tolerance correction, for the same
-  reason `line_dropped` gained TIME earlier: a hook whose records are dropped
-  leaves each dropped event's reading unspent, so T6 sees a shorter stamp
-  sequence than the emission sequence. The rules were not weakened; a new
+  it. The row change is a `Prediction`-tolerance correction, for the same reason
+  `line_dropped` gained TIME earlier: a hook whose records are dropped leaves
+  each dropped event's reading unspent, so T6 sees a shorter stamp sequence
+  than the emission sequence. The rules were not weakened; a new
   `stamps_swapped` fault, exchanged between a stage's `start` and `exit`,
   applies twice on the base cell and is rejected by TIME alone, proving T6
   catches a swap that leaves every other clause satisfied.
@@ -616,21 +616,21 @@ take effect when the user approves the plan.
   maximum for the echo seam. A per-stream seam applies once for each composed
   stream a cell composes — two for a non-silent command, three for a pipeline —
   so its count is fixed and is asserted in accepted cells as well as rejected
-  ones. The echo seam applies once per read *chunk*, and how a child's writes
+  ones. The echo seam applies once per read _chunk_, and how a child's writes
   split across reads is a scheduling detail C9 forbids depending on, so its
   prediction is "at least one per echoed stream". `echo_dropped` on a
   pipeline-with-capture cell was the case that showed this: it applied four
-  times, not three, because one stream's bytes arrived in two chunks. The
-  "at least once" of the first draft is replaced by these counts, and the
-  skipped drain now asserts its exact per-cell rule set and primary field
-  rather than only that `LINES` is among the rules. The mode and skipped-drain
-  tables moved to `fault_tables.py` so `fault_rows.py` stays under the cap.
+  times, not three, because one stream's bytes arrived in two chunks. The "at
+  least once" of the first draft is replaced by these counts, and the skipped
+  drain now asserts its exact per-cell rule set and primary field rather than
+  only that `LINES` is among the rules. The mode and skipped-drain tables moved
+  to `fault_tables.py` so `fault_rows.py` stays under the cap.
 - D18. Decision (2026-12-14, review repair): a byte-mode cell's capture is
   compared as raw bytes, not decoded text. Decoding a byte run with
-  `errors="replace"` maps every undecodable byte to U+FFFD, so `b"\xff-raw"`
-  and `b"\xfe-raw"` decode to the same string; a decoded comparison would call
-  a changed invalid byte equal. The runner now keeps `captured_raw` alongside
-  the decoded `captured`, and the capture witness reads the raw view for a byte
+  `errors="replace"` maps every undecodable byte to U+FFFD, so `b"\xff-raw"` and
+  `b"\xfe-raw"` decode to the same string; a decoded comparison would call a
+  changed invalid byte equal. The runner now keeps `captured_raw` alongside the
+  decoded `captured`, and the capture witness reads the raw view for a byte
   cell. The `bytes_byte_changed` fault replaces the first `\xff` with `\xfe` at
   the render seam, applies once, and is rejected by MODE naming `capture`; with
   the decoded path emulated it passes unviolated, which is the gap this closes.
@@ -1536,13 +1536,11 @@ site per tree (`cuprum._stream_drain_loop` is HEAD-only; the historical trees
 call `_echo_chunk` from `cuprum._streams`), which the ordinary suite cannot see
 because it never imports the harness against an old tree.
 
-```plaintext
-tree       role           Python 3.12        Python 3.14        items  violations
-7b86b904   before 5.2.1   0 violations       0 violations       100    0
-71aaf3ebe  after 5.2.1    0 violations       0 violations       100    0
-4419c7c6   before 5.2.2   0 violations       0 violations       112    0
-c0e871fc5  after 5.2.2    0 violations       0 violations       112    0
-```
+Re-run once more after the second review repair, which added T6, the iterator
+witness, exact fault counts, the raw-byte comparison, and the pinned backend —
+each of which changes what a run examines. The figures are again identical, so
+the equivalence conclusion does not depend on which of the three checker
+versions produced it.
 
 Specification prototype (`spec.py` in scratch: the D5 literals, Table 2's
 clauses, the hook, order, and mode rules) over 64 cells, three repetitions per
@@ -1871,7 +1869,19 @@ The repair's checks, all run sequentially:
   `Outcomes & retrospective`.
 - 2026-12-14: review repair. Seven completeness gaps in the suite were closed
   without changing the cell count or the within-pair identity semantics; the
-  cheques are stated in `Outcomes & retrospective` under "Review repair", the
+  checks are stated in `Outcomes & retrospective` under "Review repair", the
   new discoveries in `Surprises & discoveries`, and the three decisions they
   forced in D13–D15. Three modules split to stay within the 400-line ceiling,
   and the property module is 249 lines against EP-M4's 250.
+- 2026-12-14: second review repair. A second completeness assessment found
+  seven further gaps, each of which let a defect through rather than merely
+  lacking polish, so all seven were closed: the property now installs the hook
+  sequence it draws; the `lines()` iterator's own deliveries are checked; a T6
+  rule ties each emission to its own clock reading; the seeded faults assert
+  their predicted application counts rather than "at least once"; a byte cell's
+  capture is compared as raw bytes rather than after lossy decoding; every cell
+  pins the pure-Python stream backend (D11); and the behavioural identity check
+  requires a real population first. Three new decisions follow (D16–D18). The
+  historical evidence was re-established with the changed checker and is
+  unchanged: zero violations on all four trees, matching examined counts, and
+  the emitter faults rejected in 92 of 100 and 104 of 112 items.
