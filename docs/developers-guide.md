@@ -4339,6 +4339,15 @@ passes it through unchanged, and Cargo uses every core when it is unset. Set
 `BUILD_JOBS=-jN` is appended verbatim to the Rust test commands and no longer
 sets `CARGO_BUILD_JOBS` or `RAYON_NUM_THREADS`.
 
+The opt-in session-evidence plugin (`CUPRUM_PYTEST_EVIDENCE_DIR`) is
+distributed-aware. Only the controller registers it; a worker that registered
+too would write one file per worker for one invocation. Collection is read from
+the workers' reports, and each node keeps the largest count any one report gave
+it, so the worker count does not become collection multiplicity. The record's
+schema version 2 states the genuine count separately in `collected_counts`; the
+offline layout adapter expands that back into the node IDs the fidelity
+comparison reads.
+
 `PYTEST_EXTRA_DESELECT` (empty by default) is appended to the grouped pytest
 command. The hosted `typecheck-test` matrix sets it to
 `--deselect=cuprum/unittests/test_pipeline.py`, because that module aborts the
