@@ -114,7 +114,10 @@ def _result_capture(
     """
     if result is None:
         return (None, None)
-    return (_as_text(result.stdout), _as_text(result.stderr))
+    return (
+        _decoded_or_none(result.stdout),
+        _decoded_or_none(result.stderr),
+    )
 
 
 def _result_capture_raw(
@@ -134,33 +137,47 @@ def _result_capture_raw(
     """
     if result is None:
         return (None, None)
-    return (_as_bytes(result.stdout), _as_bytes(result.stderr))
+    return (
+        _encoded_or_none(result.stdout),
+        _encoded_or_none(result.stderr),
+    )
 
 
-def _as_bytes(payload: str | bytes | None) -> bytes | None:
-    """Return one captured payload as bytes, encoding a text run's payload.
-
-    Returns
-    -------
-    bytes | None
-        The payload's bytes, or ``None`` when the stream was not captured.
-    """
-    if isinstance(payload, str):
-        return payload.encode("utf-8")
-    return payload
-
-
-def _as_text(payload: str | bytes | None) -> str | None:
-    """Return one captured payload as text, decoding a byte run's own bytes.
+def _decoded_or_none(payload: str | bytes | None) -> str | None:
+    """Return one captured payload as text, or ``None`` when it was not captured.
 
     Returns
     -------
     str | None
-        The text, or ``None`` when the stream was not captured.
+        The decoded text, or ``None`` when the stream was not captured.
     """
-    if isinstance(payload, bytes):
-        return payload.decode("utf-8", errors="replace")
-    return payload
+    if payload is None:
+        return None
+    if isinstance(payload, str):
+        return payload
+    return payload.decode("utf-8", errors="replace")
+
+
+def _encoded_or_none(payload: str | bytes | None) -> bytes | None:
+    """Return one captured payload as bytes, or ``None`` when it was not captured.
+
+    Returns
+    -------
+    bytes | None
+        The payload's own bytes, or ``None`` when the stream was not captured.
+    """
+    return None if payload is None else _encoded(payload)
+
+
+def _encoded(payload: str | bytes) -> bytes:
+    """Return one captured payload as bytes.
+
+    Returns
+    -------
+    bytes
+        The payload's own bytes, encoding a text run's value.
+    """
+    return payload.encode("utf-8") if isinstance(payload, str) else payload
 
 
 @dc.dataclass(slots=True)

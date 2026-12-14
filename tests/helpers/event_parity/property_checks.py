@@ -43,6 +43,7 @@ if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
     from cuprum._pipeline_types import _StageObservation
+    from cuprum.events import ExecEvent
     from tests.helpers.event_parity.property_inputs import _Case
 
 
@@ -128,23 +129,60 @@ def _hook_problems(
     """
     problems: list[str] = []
     for index, events in enumerate(recorded.per_hook):
-        kind = case.hooks[index]
-        observed = [line_event.line for line_event in events]
-        if observed != list(expected_lines):
-            problems.append(
-                f"hook {index} ({kind}) lines diverged: "
-                f"expected {expected_lines!r}, got {observed!r}"
-            )
-            continue
-        for line_event, line in zip(events, expected_lines, strict=True):
-            fields = _field_values(line_event)
-            for name, expected in property_inputs.expected_fields(case, line).items():
-                if fields[name] != expected:
-                    problems.append(
-                        f"hook {index} ({kind}) line {line!r}: field {name!r} "
-                        f"diverged; expected {expected!r}, got {fields[name]!r}"
-                    )
+        problems.extend(_one_hook_problems(case, index, events, expected_lines))
     return problems
+
+
+def _one_hook_problems(
+    case: _Case,
+    index: int,
+    events: cabc.Sequence[ExecEvent],
+    expected_lines: tuple[str, ...],
+) -> list[str]:
+    """Return what is wrong with one drawn hook's recorded events.
+
+    The line sequence is checked before the fields, because a field cannot be
+    attributed to a line when the sequences already disagree.
+
+    Returns
+    -------
+    list[str]
+        One message for diverging lines, or one per diverging field.
+    """
+    label = f"hook {index} ({case.hooks[index]})"
+    observed = [line_event.line for line_event in events]
+    if observed != list(expected_lines):
+        return [
+            (f"{label} lines diverged: expected {expected_lines!r}, got {observed!r}")
+        ]
+    problems: list[str] = []
+    for line_event, line in zip(events, expected_lines, strict=True):
+        problems.extend(_field_problems(case, label, line_event, line))
+    return problems
+
+
+def _field_problems(
+    case: _Case,
+    label: str,
+    line_event: ExecEvent,
+    line: str,
+) -> list[str]:
+    """Return one message per field of one line event that diverged.
+
+    Returns
+    -------
+    list[str]
+        One message per diverging field.
+    """
+    fields = _field_values(line_event)
+    return [
+        (
+            f"{label} line {line!r}: field {name!r} diverged; "
+            f"expected {expected!r}, got {fields[name]!r}"
+        )
+        for name, expected in property_inputs.expected_fields(case, line).items()
+        if fields[name] != expected
+    ]
 
 
 def _delivery_problems(
