@@ -614,19 +614,18 @@ What changed from the plan:
   dozen seeded faults, and their negative controls). The cell count is still
   exactly the plan's 96 plus 16, so nothing was added to the matrix. The excess
   is documentation and structure the repository requires and the plan's own
-  `Context and orientation` adopts:
-  every public and private function needs a NumPy docstring (interrogate fails
-  below 100%), and `tests/helpers/` is capped at 400 lines per module, so the
-  specification alone splits across `spec.py`, `checks.py`, `rules.py`,
-  `field_rules.py`, and `mode_rules.py`. The plan's own estimate ("about 1,910,
-  plus 25% for docstrings, splits, and the D12 workloads") anticipated this but
-  under-counted the docstring overhead the gates mandate. Of the 7,453 Python
-  lines the change adds, about 2,737 are docstrings, 1,265 blank, and 149
-  comments, leaving about 3,302 executable lines; that executable figure is the
-  one nearest the 2,400 budget, and the rest is the documentation the
-  `interrogate --fail-under 100` gate and the 400-line module cap force. No
-  section was cut to fit and no rule was weakened; the budget figure was the
-  part that was wrong.
+  `Context and orientation` adopts: every public and private function needs a
+  NumPy docstring (interrogate fails below 100%), and `tests/helpers/` is
+  capped at 400 lines per module, so the specification alone splits across
+  `spec.py`, `checks.py`, `rules.py`, `field_rules.py`, and `mode_rules.py`.
+  The plan's own estimate ("about 1,910, plus 25% for docstrings, splits, and
+  the D12 workloads") anticipated this but under-counted the docstring overhead
+  the gates mandate. Of the 7,453 Python lines the change adds, about 2,737 are
+  docstrings, 1,265 blank, and 149 comments, leaving about 3,302 executable
+  lines; that executable figure is the one nearest the 2,400 budget, and the
+  rest is the documentation the `interrogate --fail-under 100` gate and the
+  400-line module cap force. No section was cut to fit and no rule was
+  weakened; the budget figure was the part that was wrong.
 
 The strongest red evidence remains EP-M1's: five hoisted fields were compared
 only as `None == None`, so a production change that emptied any of them passed
@@ -980,18 +979,20 @@ Finite obligations use exhaustive parametrization; `INV-GEN` uses Hypothesis.
 | `tags` with `capture` inverted                     | emitter field                             | `tags`        | FIELD, LITERAL     |
 | `project`, `env_mode`, `capture_mode` cleared      | emitter field, one fault each             | that field    | FIELD, LITERAL     |
 | `exec_id` replaced                                 | emitter field                             | `exec_id`     | FIELD              |
-| line altered                                       | `emit_event` wrapper                      | `line`        | LINES              |
+| line altered                                       | `emit_event` wrapper                      | `line`        | LINES, LITERAL     |
 | line dropped; duplicated; two lines swapped        | `emit_event` wrapper, one fault each      | `line`        | LINES, TIME        |
 | clock read once at preparation; another clock used | emitter `wall_clock`, one fault each      | `timestamp`   | TIME               |
+| an extra wall-clock reading taken                  | emitter `wall_clock`                      | `started_at`  | TIME               |
 | first event object replayed for every line         | `emit_event` wrapper                      | `line`        | LINES, TIME        |
 | `tags` with `capture` inverted on every phase      | both `_base_stage_tags` bindings          | `tags`        | LITERAL            |
 | no emission when `on_line` is set                  | `_line_event_emitter`, `async` cells      | `line`        | LINES, FIELD count |
 | no emission when capture is off; when echo is on   | `_line_event_emitter`, `async` cells      | `line`        | LINES, FIELD count |
+| echoed chunks dropped                              | the `_echo_chunk` binding, by tree        | `echo`        | MODE               |
 | awaitable result dropped and closed                | `_observability._emit_observe_hook`       | `line`        | LINES, HOOK        |
 | final drain skipped                                | the `_wait_for_exec_hook_tasks` imports   | `line`        | LINES, HOOK        |
 | callback before hook                               | `_line_callbacks._compose_line_callbacks` | `order`       | ORDER              |
 | stage pids swapped in a pipeline                   | emitter field, by stage                   | `pid`         | FIELD, LITERAL     |
-| `\r` kept on a CRLF line                           | `emit_event` wrapper                      | `line`        | LINES              |
+| `\r` kept on a CRLF line                           | `emit_event` wrapper                      | `line`        | LINES, LITERAL     |
 
 _Table 3: Seeded faults, the seam each uses, and the predicted rejection._
 
