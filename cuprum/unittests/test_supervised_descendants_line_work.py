@@ -31,7 +31,6 @@ from cuprum.unittests._supervised_descendants_support import (
     tree_command,
     wait_dead,
 )
-from tests.helpers.timeouts import process_is_running
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
@@ -94,8 +93,11 @@ def test_line_work_is_judged_against_the_run_deadline(
         )
 
     if case.times_out:
-        with pytest.raises(TimeoutExpired):
-            asyncio.run(run_case())
+        try:
+            with pytest.raises(TimeoutExpired):
+                asyncio.run(run_case())
+        finally:
+            os_kill_and_wait(pid_file, context=f"{case.leader_mode} worker")
         return
     result = asyncio.run(run_case())
     assert result.exit_code == 0, (
@@ -148,10 +150,11 @@ def test_an_unterminated_line_callback_cannot_finish_after_the_deadline(
         "the fragment callback must start after the run deadline; "
         f"started after {fragment_start - began:.3f}s"
     )
+    # The worker is not a child this test reaps: the supervisor, or whatever
+    # adopted it, reaps it on its own schedule, and an unreaped zombie still
+    # answers kill(pid, 0).
     worker_pid = int(pid_file.read_text(encoding="utf-8"))
-    assert not process_is_running(worker_pid), (
-        "the timeout must leave no pipe-holding worker behind"
-    )
+    asyncio.run(wait_dead(worker_pid, context="unterminated-line worker"))
 
 
 def test_a_late_callback_finalizes_a_spilled_capture(

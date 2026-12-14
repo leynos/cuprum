@@ -47,6 +47,21 @@ from cuprum.unittests._supervisor_review_support import _posix_only
 pytestmark = _posix_only
 
 
+async def _park_until_released(release: asyncio.Event) -> None:
+    """Wait for *release*, absorbing any cancellation along the way.
+
+    A fresh event per turn would leave the task parked after the case sets
+    ``release``: it wakes, finds the flag set on the next turn, and only then
+    exits — or never, if it is parked on a cancellation it absorbed. Waiting on
+    ``release`` itself makes the flag the wake condition.
+    """
+    while not release.is_set():
+        try:
+            await release.wait()
+        except asyncio.CancelledError:
+            continue
+
+
 def _park_a_reader_that_never_stops() -> tuple[
     asyncio.Task[_DrainPair], asyncio.Event, asyncio.Event
 ]:
@@ -58,7 +73,7 @@ def _park_a_reader_that_never_stops() -> tuple[
         """Absorb every cancellation until the case releases it."""
         while not release.is_set():
             try:
-                await asyncio.Event().wait()
+                await release.wait()
             except asyncio.CancelledError:
                 handling.set()
         msg = "the released reader owes no capture"
@@ -104,12 +119,17 @@ def test_an_abandoned_settlement_releases_captures_and_transports(
     async def run_case() -> None:
         """Prime a real spill, then abandon a settlement on a parked reader."""
         process = await _spawn_pipe_holder()
-        sink = build_accumulator(policy, stream="stdout", settings=settings)
-        assert sink is not None, "the file-backed policy must build a sink"
-        await sink.absorb(b"spilled")
-        assert await asyncio.to_thread(os.listdir, tmp_path), (
-            "the primed capture must create a spill"
-        )
+        try:
+            sink = build_accumulator(policy, stream="stdout", settings=settings)
+            assert sink is not None, "the file-backed policy must build a sink"
+            await sink.absorb(b"spilled")
+            assert await asyncio.to_thread(os.listdir, tmp_path), (
+                "the primed capture must create a spill"
+            )
+        except BaseException:
+            process.kill()
+            await process.wait()
+            raise
         reader, handling, release = _park_a_reader_that_never_stops()
         tasks = _owned_tasks((reader, None), (sink, None))
         execution = _execution(policy)
@@ -328,7 +348,7 @@ def test_an_expiry_reclaims_a_parked_stdin_writer_before_it_releases(
             """Absorb every cancellation until the case releases it."""
             while not release.is_set():
                 try:
-                    await asyncio.Event().wait()
+                    await release.wait()
                 except asyncio.CancelledError:
                     handling.set()
             msg = "the released writer owes nothing"
@@ -404,7 +424,7 @@ def _parked_writer_case() -> tuple[asyncio.Task[None], asyncio.Event, asyncio.Ev
         """Park inside the producer, absorbing every cancellation."""
         while not release.is_set():
             try:
-                await asyncio.Event().wait()
+                await release.wait()
             except asyncio.CancelledError:
                 handling.set()
 
