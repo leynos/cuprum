@@ -627,9 +627,12 @@ two bytes of `"AéB".encode("utf-8")` decode with replacement to `"�B"`, where
 native bounded text capture trims forwards to a code point boundary and yields
 `"B"`. Neither recovers the bytes the bound discarded. Text parameters cannot
 reinterpret text that was already decoded, so a `str` payload passes through
-unchanged whatever codec is named. The codec and error-handler names are
-validated only when bytes are actually decoded: a text-only or absent stream
-succeeds even if the codec name is unknown, because no codec is applied.
+unchanged whatever codec is named. A text-only or absent stream consults no
+codec at all, so it succeeds even if the codec name is unknown. For a `bytes`
+payload, the codec name is checked whenever the bytes are decoded, but an
+error-handler name is only checked when a decode actually fails, so clean bytes
+can accept an unknown handler and raise `LookupError` only on later invalid
+input; development mode (`-X dev`) and debug builds check it earlier.
 
 A single adapter can consume either family through the common projection. The
 published recipe reads the views, projects them to text once, and takes

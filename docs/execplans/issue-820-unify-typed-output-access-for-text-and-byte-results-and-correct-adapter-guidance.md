@@ -16,8 +16,9 @@ run returns `CapturedResult`, an explicit `RunOutputOptions` text run returns
 has no checked-capture operation at all. The published migration advice tells
 adapters to replace every `result.stdout or ""` with
 `result.require_captured().stdout`, which is a text-only narrowing: it raises
-on *any* stream that is not inline text, including a deliberately bounded
-capture, a file-backed spill, and every byte run.
+on *any* stream that is not inline text, such as a file-backed spill or every
+byte run. A bounded *text* capture is still inline text, so the check accepts
+it even when the retained tail is short.
 
 After this change, one typed output interface serves both result families:
 
