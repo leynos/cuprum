@@ -432,6 +432,13 @@ slow for the same reason and are run in the background at the final HEAD.
   the tail behaviour module by assignment (`_BOUND = BOUND`) tripped the DF12
   `reexport-by-assignment` rule eleven times. Fixed by importing with `as`
   aliases at the import site rather than re-binding by assignment.
+- CodeRabbit review round 1 (`coderabbit review --agent`) returned five
+  findings, all addressed: the ExecPlan example resolved stderr to
+  `FullCapture` (the `capture` shorthand defaults on); the live-delivery test's
+  repeated payload made head and tail identical, so a tail bug could pass; the
+  property test accepted empty text for multibyte input, so a wholesale-discard
+  bug could pass; and two test modules lacked NumPy-style step/helper
+  docstrings. Fixed in `d6ae453e6` and verified non-vacuous.
 
 - Discovery (gate round 1): the behaviour scenario pushed
   `tests/behaviour/test_bounded_capture.py` to 423 lines, over the 400-line cap
