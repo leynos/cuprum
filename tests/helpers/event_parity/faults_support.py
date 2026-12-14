@@ -226,6 +226,32 @@ def _base_tags_import_sites() -> tuple[object, ...]:
     return (_command_internals, _pipeline_observation)
 
 
+def _echo_import_sites() -> tuple[object, ...]:
+    """Return the modules that call ``_echo_chunk`` by name on this tree.
+
+    The echo call moved between trees: at HEAD it is ``_stream_drain_loop``,
+    and on the four historical trees it is ``_streams``. Patching only the
+    defining module (``_stream_echo``) would leave the caller calling the real
+    echo, because an eager ``from ... import _echo_chunk`` binds its own
+    reference. The call site is therefore resolved on the tree actually loaded,
+    the same way :func:`_drain_import_sites` resolves the drain.
+
+    Returns
+    -------
+    tuple[object, ...]
+        The modules that reach the echo call, on this tree.
+    """
+    # Imported here, not at module scope: ``cuprum._stream_drain_loop`` exists
+    # only at HEAD, and this harness is imported against the historical trees
+    # too, which have no such module.
+    modules = tuple(
+        module
+        for name in ("cuprum._stream_drain_loop", "cuprum._streams")
+        if (module := _import_optional(name)) is not None
+    )
+    return tuple(module for module in modules if hasattr(module, "_echo_chunk"))
+
+
 def _close(result: object) -> None:
     """Close a dropped coroutine, so no warning masks the fault."""
     close = getattr(result, "close", None)
@@ -312,6 +338,7 @@ __all__ = [
     "_close",
     "_context_mode",
     "_drain_import_sites",
+    "_echo_import_sites",
     "_emit_event_wrapper",
     "_emitter_factory",
     "_emitter_module",

@@ -11,7 +11,7 @@ from __future__ import annotations
 import dataclasses as dc
 import typing as typ
 
-from cuprum import _line_callbacks, _observability, _stream_drain_loop
+from cuprum import _line_callbacks, _observability
 from cuprum.lines import LineEvent
 from tests.helpers.event_parity.faults_support import (
     FaultCounter,
@@ -19,6 +19,7 @@ from tests.helpers.event_parity.faults_support import (
     _call_on_line,
     _close,
     _drain_import_sites,
+    _echo_import_sites,
 )
 
 if typ.TYPE_CHECKING:
@@ -145,7 +146,10 @@ class _HookFaults:
             del state, chunk
             counter.record()
 
-        self._patch(_stream_drain_loop, "_echo_chunk", drop)
+        # The module the echo call lives in moved between trees, so it is
+        # resolved on the tree actually loaded rather than named here.
+        for module in _echo_import_sites():
+            self._patch(module, "_echo_chunk", drop)
 
     def _install_tags_every_phase(self) -> None:
         """Invert ``capture`` on every phase, not only on line events."""
