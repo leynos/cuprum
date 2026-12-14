@@ -373,6 +373,12 @@ needs no encoding restriction.
 
 Filled in at completion.
 
+Deep-load note: the host ran at load average 64–105 on 6 cores for most of this
+work. The Python suite's only failures at any HEAD were load-induced deadline
+flakes in tests outside the change surface, each of which passes in isolation;
+the change's own 196 tests passed on every run. The Rust build and suite are
+slow for the same reason and are run in the background at the final HEAD.
+
 ## Progress
 
 - [x] EP-M1: `HeadBoundedCapture` type in `cuprum/_capture_head_policy.py`,
