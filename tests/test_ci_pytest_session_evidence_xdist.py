@@ -97,7 +97,7 @@ def test_an_xdist_session_writes_one_record_the_comparison_can_read(
     )
 
     translated = run_record_from_session(
-        typ.cast("dict[str, object]", record),
+        record,
         SessionIdentity(
             run_id="xdist",
             layout="baseline",
