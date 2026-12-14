@@ -219,9 +219,12 @@ Both defects are fixed in the same change (issue #798):
   the same suite produces the same list whichever worker finished first.
 - `scripts/pytest_layout_session_adapter.py` expands `collected_counts` back
   into `node_ids`, so the fidelity comparison keeps its multiset semantics. A
-  version 2 document whose counts are missing or do not describe exactly the
-  collected nodes is refused, because a defaulted count would make an
-  incomplete record look like complete evidence.
+  version 2 document whose counts are missing, or whose counts do not describe
+  exactly the collected nodes, is refused, because a defaulted count would make
+  an incomplete record look like complete evidence. A counts-bearing document
+  that also repeats an entry in its flat list is refused for the same reason:
+  the counts are the sole statement of multiplicity there, so reading the list
+  as well would multiply the node and inflate the multiset.
 
 Version 1 records remain readable — their `collected` list already carried its
 multiplicity — but a version 1 record produced under xdist still has the
