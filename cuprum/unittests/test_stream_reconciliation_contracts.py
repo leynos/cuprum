@@ -67,13 +67,15 @@ def test_the_production_reconcile_settles_captures_and_transports(
         released = asyncio.Event()
         cancelling = asyncio.Event()
         process = await _spawn_pipe_holder()
-        sink = build_accumulator(policy, stream="stdout", settings=settings)
-        assert sink is not None, "the file-backed policy must build a sink"
-        await sink.absorb(b"spilled")
-        assert await asyncio.to_thread(os.listdir, tmp_path), (
-            "the primed capture must create a spill"
-        )
+        # The guard starts here, not at the consumers: a failure while priming
+        # the capture would otherwise leave the child running its sleep.
         try:
+            sink = build_accumulator(policy, stream="stdout", settings=settings)
+            assert sink is not None, "the file-backed policy must build a sink"
+            await sink.absorb(b"spilled")
+            assert await asyncio.to_thread(os.listdir, tmp_path), (
+                "the primed capture must create a spill"
+            )
             stdout, stderr = process.stdout, process.stderr
             assert stdout is not None, "the pipe holder must expose stdout"
             assert stderr is not None, "the pipe holder must expose stderr"
