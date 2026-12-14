@@ -197,6 +197,7 @@ event-parity suite (roadmap item 5.2.3). They split by job:
 | `time_rules.py`       | the time rule: T1–T5, including unused readings and each `LineEvent.at`                    |
 | `field_rules.py`      | the field and literal rules, and their helpers                                             |
 | `mode_rules.py`       | the mode rule: capture, echo, callback, iterator, and overlap each witness themselves      |
+| `echo_witness.py`     | the echo witness: the shared sink is one interleaving of every contributor, each once      |
 | `faults.py`           | the emitter and line fault installers, and `installed`                                     |
 | `hook_faults.py`      | the hook, drain, callback, and stamp fault installers                                      |
 | `faults_support.py`   | the shared counter, emitter wrapper, module lookups, and seam types                        |

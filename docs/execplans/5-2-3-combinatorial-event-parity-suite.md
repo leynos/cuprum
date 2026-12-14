@@ -336,6 +336,22 @@ Other triggers:
       and modified modules take 10.4 s for all 161 of their items (118 matrix,
       30 fault, 3 property, 10 behaviour) on `taskset -c 0,1`,
       well inside the 60 s limit, and no single item approaches 10 s.
+- [x] (2026-12-14) Third review repair, four verified defects. (1) The
+      multi-contributor echo witness accepted a duplicate and an omission; it
+      now proves the shared sink is one interleaving of every contributor
+      exactly once (`echo_witness.py`), with negative controls for the
+      interleaved-valid, duplicated, omitted, truncated, and extra-text cases.
+      (2) T6's timestamp equivalence was stated more strongly than it
+      establishes; the design and developers' guide now say the per-emission
+      reading relation, not a per-named-line value, and the reasoning is D19
+      with D2 reconciled. (3) The split classifier compared an `int` with
+      `bytes`, mislabelling a split after a newline; it now compares against
+      `_NEWLINE_BYTE`, and explicit boundary examples pin both sides. (4) The
+      `tags_every_phase` fault asserted a minimum where the base cell applies
+      it exactly twice, and the skipped-drain replacement recorded no
+      application; both now assert exact counts, the drain replacement counting
+      each of its calls. Table 3's `awaitable_dropped` and final-drain rows are
+      reconciled with the per-cell rule sets in `fault_tables.py`.
 
 ## Surprises & discoveries
 
@@ -452,6 +468,37 @@ Other triggers:
   `awaitable_dropped` kept the reading for each dropped event unspent, so T6
   sees a shorter stamp sequence than the emission sequence and joins LINES and
   HOOK in rejecting it. Impact: that row's predicted rule set gained TIME (D14).
+- Observation: the multi-contributor echo witness accepted a duplicate and an
+  omission. Evidence: its multiset check was `sum(echoed.count(text))` plus a
+  total-length comparison, and for contributors `a-one\na-two\n` and
+  `b-one\nb-two\n` the sink `a-one\na-two\na-one\na-two\n` gave two matches and
+  a matching length while `b` was absent. Impact: the witness now proves the
+  sink is one interleaving of every contributor exactly once, in that
+  contributor's own order, and its own negative controls pin the interleaved-
+  valid, duplicated, omitted, truncated, and extra-text cases
+  (`echo_witness.py`).
+- Observation: T6's equivalence is per emission, not per named line. Evidence:
+  T6 ties each event to the reading taken for its own emission in the order the
+  hook observed emissions; it fixes no stdout-versus-stderr order, so a named
+  line on each stream may carry either reading depending on drain order.
+  Impact: the `docs/cuprum-design.md` §8.1.3 sentence is narrowed to the
+  sequence relation, and the narrowing is recorded as D19 (D2 reconciled).
+- Observation: the split classifier's newline test compared an `int` with a
+  `bytes`. Evidence: `payload[split - 1] != b"\n"` is always true because
+  indexing `bytes` yields an `int`, so a split immediately after a newline was
+  labelled `split-inside-line`; the `hypothesis.find` reachability test cannot
+  see it because it reaches the label through the same classifier. Impact:
+  `classify` now compares against `_NEWLINE_BYTE`, and explicit positive and
+  negative boundary examples pin both sides of the newline.
+- Observation: the skipped-drain replacement recorded no application. Evidence:
+  its `applied == 0` assertion could not tell the replacement from a run that
+  never reached finalization. Impact: the replacement increments the fault
+  counter on every call, and the three drain cells each assert the exact call
+  count expected for their subject.
+- Observation: the `tags_every_phase` fault asserted only a minimum. Evidence:
+  the base cell composes two stream emitters and the fault applied exactly
+  twice; `>= 1` would pass a seam that stopped biting in one stream. Impact:
+  that test now asserts exactly two.
 
 ## Decision log
 
@@ -611,6 +658,30 @@ take effect when the user approves the plan.
   `stamps_swapped` fault, exchanged between a stage's `start` and `exit`,
   applies twice on the base cell and is rejected by TIME alone, proving T6
   catches a swap that leaves every other clause satisfied.
+- D19. Decision (2026-12-14, review repair): D2's equivalence is narrowed to
+  the per-emission reading relation, and the stronger per-line claim is not
+  made. T6 ties each event to the reading taken for _its_ emission in the order
+  the hook observed emissions, but it does not fix the order between stdout and
+  stderr: Cuprum does not guarantee one, so two valid runs can assign different
+  readings to the same named line when that line is on a different stream. The
+  earlier `docs/cuprum-design.md` §8.1.3 sentence ("emits the same values for
+  the fields the item names") therefore overstated the timestamp clause, and it
+  is narrowed to state the sequence relation T6 establishes. Option (b) —
+  proving the stronger per-line claim — would need a cross-stream order that C9
+  forbids relying on and production does not provide, so it is not achievable
+  here. D2's reconciliation above is read with this decision: for the timestamp
+  field, "the same values" means the same reading for the same emission, not
+  the same reading for a named line across streams. The rendered report, the
+  tables, and the developers' guide are updated to say the same.
+
+  As part of this repair the mode rule's echo witness was also corrected: it
+  counted contributor substrings and a total length, which accepted two copies
+  of one contributor with another omitted (both sums matched). It now proves
+  the sink is a single interleaving of every contributor exactly once, which
+  still forbids requiring the contributions to be contiguous — a valid sink may
+  interleave two children's chunks (C9). Negative controls pin an
+  interleaved-valid case that must pass, a duplicated-contributor case, and an
+  omitted-contributor case that must each fail and name the echo witness.
 - D17. Decision (2026-12-14, review repair): the mode-coupled faults assert
   exact application counts for every per-stream seam, and a minimum with no
   maximum for the echo seam. A per-stream seam applies once for each composed
@@ -659,13 +730,14 @@ Complete. Every acceptance criterion in `Validation and acceptance` holds:
 What changed from the plan:
 
 - **Module split.** The harness became fifteen modules under
-  `tests/helpers/event_parity/`, not the four the plan sketched (it is 21 after
-  the review repair, which split three more). The repository caps every
-  `tests/helpers/` module at 400 lines, and the specification, the runner, and
-  the faults each outgrew that. The split is by job: matrix, workload, runner
-  (with hooks, support, dispatch, types), spec, checks, rules (with field and
-  mode rules), and faults (with hook faults and support). Each module's
-  docstring names its job, and `docs/repository-layout.md` lists them.
+  `tests/helpers/event_parity/`, not the four the plan sketched (it is 22 after
+  the two review repairs, which split four more; `echo_witness.py` is the
+  last). The repository caps every `tests/helpers/` module at 400 lines, and
+  the specification, the runner, and the faults each outgrew that. The split is
+  by job: matrix, workload, runner (with hooks, support, dispatch, types),
+  spec, checks, rules (with field and mode rules and the echo witness), and
+  faults (with hook faults and support). Each module's docstring names its job,
+  and `docs/repository-layout.md` lists them.
 - **The `start`-count and lifecycle rules were added to `lines`.** The plan put
   a per-stage "exactly one plan/start/exit/settled" check inside `lines`; that
   is where it lives, and it is what makes a skipped drain visible without a
@@ -976,23 +1048,24 @@ witness files. The only private seam is the wall clock, replaced through each
 observation module's `time` name so readings are distinct and countable; the
 behavioural feature (EP-M5) observes the same semantics with the real clock.
 
-| Clause | Semantics                                                                                                                             | Rule    |
-| ------ | ------------------------------------------------------------------------------------------------------------------------------------- | ------- |
-| P1     | `plan` carries `pid=None`.                                                                                                            | LITERAL |
-| P2     | `start`, every line event, `exit`, and `settled` carry the stage's own child pid, equal to the pid its witness file records.          | LITERAL |
-| P3     | In a pipeline no event carries another stage's pid or the parent's; silent cells are checked through the witness, not through output. | LITERAL |
-| L1     | Terminators are removed: `\n` and `\r\n` both end a line and neither survives.                                                        | LINES   |
-| L2     | An empty line arrives as `""`.                                                                                                        | LINES   |
-| L3     | A final unterminated line is still emitted.                                                                                           | LINES   |
-| L4     | UTF-8 text is decoded; in byte mode (D12) an undecodable byte arrives as U+FFFD.                                                      | LINES   |
-| L5     | Lines of one (stage, stream) arrive in write order, exactly once; nothing is assumed across streams.                                  | LINES   |
-| L6     | A pipeline's interior stdout produces no line event; a silent cell produces none at all; a `lines()` cell is never silent.            | LINES   |
-| L7     | With a synchronous hook and a callback, each line reaches the hook, then the callback, with the same text.                            | ORDER   |
-| T1     | Every `timestamp` is a reading of the wall clock, not of the monotonic clock.                                                         | TIME    |
-| T2     | Each emission takes one fresh reading: distinct events carry distinct readings, and every hook of one emission sees the same event.   | TIME    |
-| T3     | Readings are taken at emission, so timestamps strictly increase within each (stage, stream).                                          | TIME    |
-| T4     | The only other wall-clock reads are one per stage, and they equal the result's `started_at` values.                                   | TIME    |
-| T5     | A callback's `LineEvent.at` is non-negative and non-decreasing within each (stage, stream), measured from that stage's own start.     | TIME    |
+| Clause | Semantics                                                                                                                                                                                                          | Rule    |
+| ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------- |
+| P1     | `plan` carries `pid=None`.                                                                                                                                                                                         | LITERAL |
+| P2     | `start`, every line event, `exit`, and `settled` carry the stage's own child pid, equal to the pid its witness file records.                                                                                       | LITERAL |
+| P3     | In a pipeline no event carries another stage's pid or the parent's; silent cells are checked through the witness, not through output.                                                                              | LITERAL |
+| L1     | Terminators are removed: `\n` and `\r\n` both end a line and neither survives.                                                                                                                                     | LINES   |
+| L2     | An empty line arrives as `""`.                                                                                                                                                                                     | LINES   |
+| L3     | A final unterminated line is still emitted.                                                                                                                                                                        | LINES   |
+| L4     | UTF-8 text is decoded; in byte mode (D12) an undecodable byte arrives as U+FFFD.                                                                                                                                   | LINES   |
+| L5     | Lines of one (stage, stream) arrive in write order, exactly once; nothing is assumed across streams.                                                                                                               | LINES   |
+| L6     | A pipeline's interior stdout produces no line event; a silent cell produces none at all; a `lines()` cell is never silent.                                                                                         | LINES   |
+| L7     | With a synchronous hook and a callback, each line reaches the hook, then the callback, with the same text.                                                                                                         | ORDER   |
+| T1     | Every `timestamp` is a reading of the wall clock, not of the monotonic clock.                                                                                                                                      | TIME    |
+| T2     | Each emission takes one fresh reading: distinct events carry distinct readings, and every hook of one emission sees the same event.                                                                                | TIME    |
+| T3     | Readings are taken at emission, so timestamps strictly increase within each (stage, stream).                                                                                                                       | TIME    |
+| T4     | The only other wall-clock reads are one per stage, and they equal the result's `started_at` values.                                                                                                                | TIME    |
+| T5     | A callback's `LineEvent.at` is non-negative and non-decreasing within each (stage, stream), measured from that stage's own start.                                                                                  | TIME    |
+| T6     | The k-th emission carries the k-th post-spawn reading in the order the hook observed emissions; no order between stdout and stderr is fixed, so this is a reading sequence, not the reading of a named line (D19). | TIME    |
 
 _Table 2: Observable pid, line, and timestamp semantics, and the rule that
 checks each._
@@ -1065,8 +1138,8 @@ Finite obligations use exhaustive parametrization; `INV-GEN` uses Hypothesis.
 | no emission when `on_line` is set                  | `_line_event_emitter`, `async` cells      | `line`        | LINES, FIELD count |
 | no emission when capture is off; when echo is on   | `_line_event_emitter`, `async` cells      | `line`        | LINES, FIELD count |
 | echoed chunks dropped                              | the `_echo_chunk` binding, by tree        | `echo`        | MODE               |
-| awaitable result dropped and closed                | `_observability._emit_observe_hook`       | `line`        | LINES, HOOK        |
-| final drain skipped                                | the `_wait_for_exec_hook_tasks` imports   | `line`        | LINES, HOOK        |
+| awaitable result dropped and closed                | `_observability._emit_observe_hook`       | `line`        | LINES, HOOK, TIME  |
+| final drain skipped                                | the `_wait_for_exec_hook_tasks` imports   | `line`        | LINES, HOOK, TIME  |
 | callback before hook                               | `_line_callbacks._compose_line_callbacks` | `order`       | ORDER              |
 | stage pids swapped in a pipeline                   | emitter field, by stage                   | `pid`         | FIELD, LITERAL     |
 | `\r` kept on a CRLF line                           | `emit_event` wrapper                      | `line`        | LINES, LITERAL     |
@@ -1084,6 +1157,17 @@ it should have some. "The imports" means the three names production calls, in
 The "every phase" tag fault is the one the `start` comparison cannot see, which
 is why the literals exist. Where a fault wraps a coroutine it must close what
 it drops, so no "never awaited" warning masks the result.
+
+The `awaitable_dropped` and final-drain rows each read `LINES, HOOK, TIME` for
+the base cell in this table. The exact per-cell rule sets differ by subject and
+live in `fault_tables.py`: a skipped drain trips `LINES, HOOK, TIME` on the
+two-stage mixed pipeline and `LINES, TIME` on the `lines()` and single-command
+pipeline awaitable cells, where no second hook exists to disagree. Every
+mode-coupled and drain row also asserts its predicted application count, so a
+fault that stopped biting is caught even where it cannot change the verdict
+(D17). The skipped drain counts each call to the replacement it installs, so a
+run that never reached finalization cannot pass as "the replacement ran zero
+times" (D19).
 
 ### Formal verification decision
 
@@ -1863,7 +1947,7 @@ The repair's checks, all run sequentially:
   `70e9535ad` stand. No section other than the framework list changed.
 - 2026-12-14: implemented. EP-M1 through EP-M6 are complete; the status is
   COMPLETE. The harness is fifteen modules under `tests/helpers/event_parity/`
-  (21 after the review repair), each within the 400-line cap, and the
+  (22 after the two review repairs), each within the 400-line cap, and the
   historical runs are recorded in `Artefacts and notes`. The outcomes, the four
   deviations from the plan, and the users'-guide decision are in
   `Outcomes & retrospective`.
@@ -1885,3 +1969,22 @@ The repair's checks, all run sequentially:
   historical evidence was re-established with the changed checker and is
   unchanged: zero violations on all four trees, matching examined counts, and
   the emitter faults rejected in 92 of 100 and 104 of 112 items.
+- 2026-12-14: third review repair. Four verified defects closed. The
+  multi-contributor echo witness accepted a duplicate and an omission because
+  it counted substrings and a total length, both of which a duplicated
+  contribution leaves unchanged; it now proves the sink is one interleaving of
+  every contributor exactly once
+  (`tests/helpers/event_parity/echo_witness.py`), and deterministic controls
+  pin the interleaved-valid, duplicated, and omitted cases. T6's equivalence
+  was stated more strongly than it establishes: it fixes the reading for each
+  _emission_, not the reading of a _named line_ across streams, so the design
+  and developers' guide now say the per-emission relation, and D19 records the
+  narrowing with D2 reconciled. The split classifier indexed `bytes` and
+  compared the resulting `int` with `b"\n"`, so a split just after a newline
+  was mislabelled; it now compares against `_NEWLINE_BYTE`, with positive and
+  negative boundary examples. The last two faults asserted "at least once":
+  `tags_every_phase` now asserts the exact count of two, and the skipped-drain
+  replacement records each of its calls so the three drain cells assert their
+  exact call counts. Table 3's `awaitable_dropped` and final-drain rows are
+  reconciled with the per-cell rule sets in `fault_tables.py`. The cell count,
+  the matrix, and the production code are unchanged.

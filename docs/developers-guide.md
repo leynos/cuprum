@@ -2795,8 +2795,12 @@ judges every revision without branching on which it is:
   stage emits one `plan`, `start`, `exit`, and `settled`. Because the awaitable
   hook parks past `exit`, this is also the waiting check.
 - **time**: each event's timestamp is a distinct fresh reading of the injected
-  wall clock, strictly increasing within a (stage, stream). The separate
-  monotonic clock lets a line stamped from the wrong clock be named as such.
+  wall clock, strictly increasing within a (stage, stream), and the k-th
+  emission carries the k-th reading taken after the per-stage spawn reads. That
+  last relation ties an event to the reading its own emission took, in the
+  order the hooks observed the emissions; it fixes no order between stdout and
+  stderr, which Cuprum does not guarantee. The separate monotonic clock lets a
+  line stamped from the wrong clock be named as such.
 - **hook**: a mixed cell's two hooks receive the same event objects.
 - **order**: with a synchronous hook and a callback, each line reaches the hook
   then the callback.
