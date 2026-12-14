@@ -77,6 +77,7 @@ class _FileAccumulator:
         "_path",
         "_policy",
         "_provisional",
+        "_released",
         "_settings",
         "_spilled_bytes",
         "_stream",
@@ -99,6 +100,7 @@ class _FileAccumulator:
         # *file*, so this capture's own calls cannot be reordered.
         self._io = _SpillIo()
         self._buffer: bytearray | None = bytearray()
+        self._released = False
         # Whichever type `_create_spill` hands back — the temporary-file wrapper,
         # not the buffered file it forwards to; the two annotations must agree
         # or every assignment between them fails the typechecker.
@@ -126,13 +128,13 @@ class _FileAccumulator:
         self._failed: str | None = None
 
     async def absorb(self, chunk: bytes) -> None:
-        """Buffer the chunk, spill it, or append it, by where the capture is."""
+        """Buffer, spill, or append the chunk; ignore it once released."""
         self._total += len(chunk)
         if self._path is not None:
             await self._append(chunk)
             return
         buffered = self._buffer
-        if buffered is None:
+        if buffered is None or self._released:
             return
         buffered.extend(chunk)
         if self._should_spill(len(buffered)):
@@ -151,6 +153,7 @@ class _FileAccumulator:
 
     async def cleanup(self) -> None:
         """Close this run's spill file, removing it unless the caller kept it."""
+        self._released = True
         handle = self._handle
         if handle is not None:
             # ``handle.keep`` rather than the policy: a handle published
@@ -159,13 +162,11 @@ class _FileAccumulator:
             await handle.close(remove=not handle.keep)
 
     def _should_spill(self, buffered: int) -> bool:
-        """Whether *buffered* bytes have outgrown the configured threshold."""
-        # A failed spill transition leaves ``_path`` unset, so keep the
-        # accumulator on the heap instead of retrying a broken directory on
-        # every chunk and emitting a storage-failure event each time. Once a
-        # spill succeeds, ``_path`` is set and ``absorb`` takes the append
-        # branch; later write, flush, or read-back failures never ask this
-        # predicate again.
+        """Whether *buffered* bytes have outgrown the threshold."""
+        # A failed spill leaves ``_path`` unset, so the accumulator stays on
+        # the heap rather than retrying a broken directory per chunk. Once a
+        # spill succeeds ``absorb`` takes the append branch; later failures
+        # never ask this predicate again.
         if self._failed is not None:
             return False
         threshold = self._policy.spill_threshold_bytes

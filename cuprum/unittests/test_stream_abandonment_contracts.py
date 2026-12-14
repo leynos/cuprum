@@ -634,3 +634,41 @@ def test_an_in_progress_stdin_close_releases_the_real_descriptor(
     assert not asyncio.run(run_case()), (
         "the forced release must close the real stdin descriptor before return"
     )
+
+
+def test_a_released_capture_does_not_spill_on_a_later_chunk(
+    tmp_path: Path,
+) -> None:
+    """A chunk that arrives after release creates no spill file.
+
+    An abandoned run's reader can return from its callback and absorb one more
+    chunk. If that chunk crosses the threshold after cleanup has already
+    released the capture, the file it would create has no owner and outlives
+    the run.
+    """
+    # A large threshold keeps the capture in memory, so releasing it leaves no
+    # file; the later chunk is what would push it over the threshold.
+    policy = FileBackedCapture(spill_threshold_bytes=8, directory=tmp_path)
+    settings = _DecodeSettings("utf-8", "strict", capture_bytes=False)
+
+    async def run_case() -> list[str]:
+        """Release an unspilled capture, then absorb a chunk past it.
+
+        Returns
+        -------
+        list[str]
+            The spill directory's contents afterwards.
+        """
+        sink = build_accumulator(policy, stream="stdout", settings=settings)
+        assert sink is not None, "the file-backed policy must build a sink"
+        await sink.absorb(b"small")
+        assert await asyncio.to_thread(os.listdir, tmp_path) == [], (
+            "the capture must still be in memory when it is released"
+        )
+        await sink.cleanup()
+        await sink.absorb(b"x" * 4096)
+        return typ.cast("list[str]", await asyncio.to_thread(os.listdir, tmp_path))
+
+    assert asyncio.run(run_case()) == [], (
+        "a chunk absorbed after release must not create a spill file"
+    )
