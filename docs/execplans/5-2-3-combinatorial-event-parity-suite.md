@@ -267,7 +267,13 @@ Other triggers:
       fault installed and requires the divergence. The oracle's "a trailing
       empty unterminated string is not a line" rule was found by Hypothesis and
       matches the drain.
-- [ ] `EP-M5` The behavioural feature passes through the public API.
+- [x] (2026-12-14) `EP-M5` The behavioural feature passes through the public
+      API. `tests/features/event_parity.feature` and
+      `tests/behaviour/test_event_parity_behaviour.py` run the outline (eight
+      hook/mode rows), the silent run, and the mixed-hook pipeline through
+      `scoped`, `SafeCmd.run_sync`, and `sh.observe` only — no injected clock
+      and no private seam. The pipeline scenario checks the two hook shapes
+      received the same event *objects*. All ten items pass.
 - [ ] `EP-M6` Documentation and roadmap are reconciled; all gates pass.
 
 ## Surprises & discoveries
