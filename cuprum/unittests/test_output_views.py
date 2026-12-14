@@ -19,6 +19,8 @@ import sys
 import typing as typ
 
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 
 from cuprum import ECHO, BytesCommandResult, CapturedResult, CommandResult, sh
 from cuprum.capture_policy import (
@@ -628,3 +630,43 @@ def test_the_projection_types_are_exported_from_both_facades() -> None:
         )
         assert name in root.__all__, f"cuprum.__all__ must export {name}"
         assert name in sh.__all__, f"cuprum.sh.__all__ must export {name}"
+
+
+@given(payload=st.text() | st.none())
+def test_property_value_or_matches_an_explicit_none_check(
+    payload: str | None,
+) -> None:
+    """``value_or`` returns the payload exactly when it is present.
+
+    Over any text payload or absence, the operation equals the explicit
+    ``None`` check, so it can never replace a real (including empty) payload
+    with the default, and never returns ``None`` when a default is given.
+    """
+    result = CommandResult(ECHO, (), 0, 1, payload, "")
+    view = result.streams.stdout
+    expected = "" if payload is None else payload
+
+    assert view.value_or("") == expected, (
+        f"value_or must match the None check for {payload!r}"
+    )
+
+
+@given(payload=st.binary() | st.none())
+def test_property_as_text_preserves_absence_and_decodes_bytes(
+    payload: bytes | None,
+) -> None:
+    """Projection preserves ``None`` and decodes bytes without raising by default.
+
+    Over any byte payload or absence, the text projection is absent exactly
+    when the payload is, and otherwise is a string (the default replacement
+    policy decodes every byte sequence).
+    """
+    result = BytesCommandResult(ECHO, (), 0, 1, payload, b"")
+    projected = result.streams.stdout.as_text(encoding="utf-8", errors="replace")
+
+    if payload is None:
+        assert projected.value is None, "absence must be preserved"
+    else:
+        assert isinstance(projected.value, str), (
+            f"bytes must project to text under replacement, got {projected.value!r}"
+        )

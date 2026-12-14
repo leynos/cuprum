@@ -61,6 +61,30 @@ def test_projection_decodes_undecodable_bytes_by_default() -> None:
     )
 
 
+def test_projection_respects_the_declared_encoding() -> None:
+    """The helper decodes with the supplied ``TextDecoding``, not a fixed codec.
+
+    A UTF-16 payload decodes to its own text under ``utf-16`` and to mojibake
+    under ``utf-8``; the projection must track the declared codec, so this fails
+    if the helper ignores ``decoding.encoding`` and always decodes as UTF-8.
+    """
+    payload = "héllo".encode("utf-16")  # includes a BOM; only valid as utf-16
+
+    as_utf16 = project_partial_outputs(
+        stdout=payload, stderr=None, decoding=TextDecoding(encoding="utf-16")
+    )
+    as_utf8 = project_partial_outputs(
+        stdout=payload, stderr=None, decoding=TextDecoding(encoding="utf-8")
+    )
+
+    assert as_utf16.stdout.value == "héllo", (
+        f"utf-16 must decode to the original text, got {as_utf16.stdout.value!r}"
+    )
+    assert as_utf8.stdout.value != "héllo", (
+        "a utf-8 projection of utf-16 bytes must differ, proving the codec is used"
+    )
+
+
 def test_projection_surfaces_a_strict_decode_failure() -> None:
     """An explicit strict policy reports the failure rather than hiding it."""
     with pytest.raises(UnicodeDecodeError):
