@@ -165,7 +165,7 @@ def main(argv: cabc.Sequence[str] | None = None) -> int:
     if args.output:
         output_path = pth.Path(args.output)
         output_path.parent.mkdir(parents=True, exist_ok=True)
-        output_path.write_text(json.dumps(document, indent=2) + "\n")
+        output_path.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
     if args.json:
         print(json.dumps(document, indent=2))
     else:

@@ -156,9 +156,9 @@ between roots on one pinned CPython 3.13.13:
 | `__init__` fully lazy (bare import)     | 1                       | 6.8 ms              | —                   |
 | `__init__` fully lazy (`... import sh`) | 183                     | —                   | 194.2 ms            |
 
-Two facts decide it. First, a bare `import cuprum` collapses to one module and
-single-digit milliseconds under a lazy `__init__`, so the change is real for a
-caller that only reaches the catalogue. Second, the
+Two facts decide it. First, a bare `import cuprum` collapses to a couple of
+modules and single-digit milliseconds under a lazy `__init__`, so the change is
+real for a caller that only reaches the catalogue. Second, the
 `from cuprum import Program, ProgramCatalogue, sh` shape — the one every
 one-shot command shim and the README's own example write — still loads the whole
 `cuprum.sh` closure, 183 modules, and its measured time is indistinguishable
@@ -172,7 +172,8 @@ the package facade.
   `run_sync` path, whose cost is the `cuprum.sh` closure; the plan records that
   cost as the primary finding and proposes it as follow-up work rather than
   attempting a risky restructuring of the run-path import graph under this
-  issue's scope tolerance (C-s1).
+  issue's scope tolerance (C1 — the deliverable, not the profiled family, is
+  what the issue's third task scopes).
 - D5 (2026-12-14): the lazy facade caches each resolved object in the module
   globals and raises `AttributeError` for an unknown name, so
   `from cuprum import X`, `cuprum.X`, `dir(cuprum)` and `help(cuprum)` keep
@@ -182,8 +183,42 @@ the package facade.
 
 ## Outcomes & retrospective
 
-The lazy facade is delivered and measured. See the decision gate above for the
-before/after and the follow-up this plan records. Full conformance basis below.
+The lazy facade is delivered and measured. Interleaved against beta3 on the
+same host, on the same pinned CPython 3.13.13:
+
+| import                  | beta3    | delivered |
+| ----------------------- | -------- | --------- |
+| `import cuprum` modules | 221      | 2         |
+| `import cuprum` minimum | 183.8 ms | 6.5 ms    |
+| `... import sh` modules | 221      | 210       |
+| `... import sh` minimum | 164.2 ms | 156.6 ms  |
+
+The delivered bare import loads two modules rather than the prototype's one
+because the export table, `cuprum/_exports.py`, is a real module that must be
+imported to know the mapping. That is the irreducible cost of the facade itself
+and it is not on the command-run path.
+
+What did *not* move is the honest limit: the `sh` import is 210 modules against
+221 and its time is within noise of beta3. The regression the issue reported is
+in `cuprum.sh`'s run path, not in `__init__.py`, so a one-shot caller that
+builds and runs a command still pays it. That is recorded here and in the
+developers' guide as the follow-up the profile justifies, not quietly claimed
+as fixed.
+
+Lessons:
+
+- The issue's hypothesis was wrong in a way only an import graph shows. A
+  module-count delta says nothing about *which* eager import caused it; the
+  parent attribution proved the facade contributed ~12 of 62 and the run path
+  the rest.
+- The first generator draft emitted single-element "tuples" as strings
+  (`("PACKAGE_NAME")`), and a submodule published from its own namespace
+  (`cuprum.builders.builders`) does not exist. Both were caught by the identity
+  and submodule tests rather than by inspection, which is why those tests exist.
+- `ty` is a real gate on this change: the `TYPE_CHECKING` block must name
+  exactly the published set, and `from ... import sh as sh` re-declared inside
+  it made every fixture's inference collapse to `Unknown`. The typecheck gate
+  caught it; a presence-only runtime test would not have.
 
 ## Conformance basis
 
