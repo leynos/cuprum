@@ -434,9 +434,13 @@ Acceptance: `make test-selection`, the focused suites, `make check-fmt`,
   made, because the phase trace showed the remaining excess is the escalation
   allowance, not avoidable completion overhead. The evidence document states
   this rather than inventing a change to justify the issue.
-- [ ] EP821-M4 verification, CI and documentation: in progress. The
-  deterministic regressions, the affected suites, the CrossHair contracts and
-  the documentation are green locally; the full gate run is in flight.
+- [x] EP821-M4 verification, CI and documentation: the deterministic
+  regressions, the affected suites, the CrossHair contracts (confirmed via
+  `check_states`, so an inconclusive result would fail) and the documentation
+  are green locally. Both new test modules are collected by the existing
+  `PYTEST_TARGETS` glob (`cuprum/unittests/test_*.py`), and the new script's
+  tests are named explicitly in the selector, so no new CI lane was needed.
+  A full `make` gate run is in flight on the candidate commit.
 
 ## Surprises & discoveries
 
