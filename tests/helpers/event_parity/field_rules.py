@@ -170,35 +170,56 @@ def _event_literal_findings(
     examined = 0
     for hook, events in run.events_by_hook.items():
         for event in events:
-            stage_index = attribute(event, expectation)
-            if stage_index is None:
-                findings.append(
-                    _Finding(
-                        rule=Rule.LITERAL,
-                        field="stage",
-                        location=f"hook={hook} phase={event.phase}",
-                        expected="an event attributable to exactly one stage",
-                        actual=f"argv={event.argv!r} line={event.line!r}",
-                    )
-                )
-                continue
-            stage = expectation.stages[stage_index]
-            for name, expected in _literals(event, expectation, stage):
-                examined += 1
-                actual = getattr(event, name)
-                if actual != expected:
-                    findings.append(
-                        _Finding(
-                            rule=Rule.LITERAL,
-                            field=name,
-                            location=(
-                                f"hook={hook} stage={stage_index} phase={event.phase}"
-                            ),
-                            expected=expected,
-                            actual=actual,
-                        )
-                    )
+            found, count = _literal_findings_for_event(hook, event, expectation)
+            findings.extend(found)
+            examined += count
     return findings, examined
+
+
+def _literal_findings_for_event(
+    hook: str,
+    event: ExecEvent,
+    expectation: Expectation,
+) -> tuple[list[_Finding], int]:
+    """Check one event's literals and attribution.
+
+    Returns
+    -------
+    tuple[list[_Finding], int]
+        The fields that diverged, and the number of fields examined. An
+        unattributable event yields one finding and examines no fields.
+    """
+    stage_index = attribute(event, expectation)
+    if stage_index is None:
+        return ([_unattributed(hook, event)], 0)
+    stage = expectation.stages[stage_index]
+    findings: list[_Finding] = []
+    examined = 0
+    for name, expected in _literals(event, expectation, stage):
+        examined += 1
+        actual = getattr(event, name)
+        if actual != expected:
+            findings.append(
+                _Finding(
+                    rule=Rule.LITERAL,
+                    field=name,
+                    location=f"hook={hook} stage={stage_index} phase={event.phase}",
+                    expected=expected,
+                    actual=actual,
+                )
+            )
+    return findings, examined
+
+
+def _unattributed(hook: str, event: ExecEvent) -> _Finding:
+    """Return the finding for an event no single stage explains."""
+    return _Finding(
+        rule=Rule.LITERAL,
+        field="stage",
+        location=f"hook={hook} phase={event.phase}",
+        expected="an event attributable to exactly one stage",
+        actual=f"argv={event.argv!r} line={event.line!r}",
+    )
 
 
 def _witness_for(run: CellRun, stage: int) -> StageWitness | None:

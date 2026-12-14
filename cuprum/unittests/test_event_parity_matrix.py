@@ -57,6 +57,34 @@ def test_cell_meets_the_event_specification(cell: matrix.Cell) -> None:
     )
 
 
+_CORE_SUBJECTS = frozenset({
+    matrix.Subject.COMMAND,
+    matrix.Subject.PIPELINE,
+    matrix.Subject.LINES,
+})
+
+
+def _expected_core_triples() -> set[tuple[matrix.Subject, matrix.HookKind, object]]:
+    """Return every (subject, hook, mode) the core product must contain.
+
+    The modes are taken from the matrix module's own mode builder, so the
+    expectation tracks the declaration rather than restating the eight
+    combinations independently.
+
+    Returns
+    -------
+    set[tuple[matrix.Subject, matrix.HookKind, object]]
+        The expected triples.
+    """
+    modes = matrix._all_modes()
+    return {
+        (subject, hook, mode)
+        for subject in _CORE_SUBJECTS
+        for hook in matrix.HookKind
+        for mode in modes
+    }
+
+
 def test_the_cells_are_the_full_product() -> None:
     """The parametrized cells are the matrix's declared product, uniquely.
 
@@ -65,25 +93,8 @@ def test_the_cells_are_the_full_product() -> None:
     ``LINES`` is a full subject, so its cells are part of the product even
     though it installs its own sink and none of its cells is silent.
     """
-    core = [cell for cell in matrix.ALL_ITEMS if cell in matrix.MATRIX]
-    core_subjects = {
-        matrix.Subject.COMMAND,
-        matrix.Subject.PIPELINE,
-        matrix.Subject.LINES,
-    }
-    expected = {
-        (subject, hook, mode)
-        for subject in matrix.Subject
-        if subject in core_subjects
-        for hook in matrix.HookKind
-        for mode in (
-            matrix.OutputMode(capture, echo, callback)
-            for capture in (False, True)
-            for echo in (False, True)
-            for callback in (False, True)
-        )
-    }
-    actual = {(cell.subject, cell.hook, cell.mode) for cell in core}
+    actual = {(cell.subject, cell.hook, cell.mode) for cell in matrix.MATRIX}
+    expected = _expected_core_triples()
     assert actual == expected, (
         "the core matrix must be the full product of subjects, hook kinds, "
         f"and modes; missing={sorted(expected - actual)!r}, "

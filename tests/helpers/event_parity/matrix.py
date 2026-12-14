@@ -134,52 +134,77 @@ class Cell:
         return self.mode.is_silent
 
 
-_MODES = tuple(
-    OutputMode(capture=capture, echo=echo, line_callback=callback)
-    for capture in (False, True)
-    for echo in (False, True)
-    for callback in (False, True)
-)
-
 _CORE_SUBJECTS = (Subject.COMMAND, Subject.PIPELINE, Subject.LINES)
 _CORE_HOOKS = tuple(HookKind)
 
-MATRIX: tuple[Cell, ...] = tuple(
-    Cell(subject=subject, hook=hook, mode=mode)
-    for subject in _CORE_SUBJECTS
-    for hook in _CORE_HOOKS
-    for mode in _MODES
-)
 
-# D12 byte-mode items: `on_line` is refused in byte mode, so capture and echo
-# are the only axes, and at least one must be on or no stream is read at all.
-# Each hook kind is crossed with capture only, echo only, and both: twelve
-# items. The silent combination is not a byte item because no line event exists
-# there, which the silent command cells already cover.
-_BYTE_MODES = tuple(
-    OutputMode(capture=capture, echo=echo, line_callback=False)
-    for capture in (False, True)
-    for echo in (False, True)
-    if capture or echo
-)
+def _all_modes() -> tuple[OutputMode, ...]:
+    """Return the eight output modes: capture, echo, and callback, each on or off."""
+    return tuple(
+        OutputMode(capture, echo, callback)
+        for capture in (False, True)
+        for echo in (False, True)
+        for callback in (False, True)
+    )
 
-_BYTES_ITEMS: tuple[Cell, ...] = tuple(
-    Cell(subject=Subject.BYTES, hook=hook, mode=mode)
-    for hook in _CORE_HOOKS
-    for mode in _BYTE_MODES
-)
 
-# D12 concurrent items: one per hook kind. Two commands run under shared hooks,
-# with capture, echo, and no caller callback.
-_CONCURRENT_MODE = OutputMode(capture=True, echo=True, line_callback=False)
+def build_matrix() -> tuple[Cell, ...]:
+    """Return the full product of the three core subjects, hooks, and modes.
 
-_CONCURRENT_ITEMS: tuple[Cell, ...] = tuple(
-    Cell(subject=Subject.CONCURRENT, hook=hook, mode=_CONCURRENT_MODE)
-    for hook in _CORE_HOOKS
-)
+    Returns
+    -------
+    tuple[Cell, ...]
+        The 96 core cells.
+    """
+    return tuple(
+        Cell(subject, hook, mode)
+        for subject in _CORE_SUBJECTS
+        for hook in _CORE_HOOKS
+        for mode in _all_modes()
+    )
 
-D12_ITEMS: tuple[Cell, ...] = _BYTES_ITEMS + _CONCURRENT_ITEMS
 
+def _byte_modes() -> tuple[OutputMode, ...]:
+    """Return the byte-mode items' modes: capture and echo, at least one on.
+
+    ``on_line`` is refused in byte mode and a silent byte cell would read no
+    stream, so the three modes are capture only, echo only, and both.
+
+    Returns
+    -------
+    tuple[OutputMode, ...]
+        The three byte-mode variants, each without a callback.
+    """
+    return tuple(
+        OutputMode(capture=capture, echo=echo, line_callback=False)
+        for capture in (False, True)
+        for echo in (False, True)
+        if capture or echo
+    )
+
+
+def build_d12_items() -> tuple[Cell, ...]:
+    """Return the 16 specification-only items: byte mode and concurrent runs.
+
+    Returns
+    -------
+    tuple[Cell, ...]
+        Twelve byte-mode cells plus four concurrent cells, one per hook kind.
+    """
+    concurrent_mode = OutputMode(capture=True, echo=True, line_callback=False)
+    byte_cells = tuple(
+        Cell(Subject.BYTES, hook, mode)
+        for hook in _CORE_HOOKS
+        for mode in _byte_modes()
+    )
+    concurrent_cells = tuple(
+        Cell(Subject.CONCURRENT, hook, concurrent_mode) for hook in _CORE_HOOKS
+    )
+    return byte_cells + concurrent_cells
+
+
+MATRIX: tuple[Cell, ...] = build_matrix()
+D12_ITEMS: tuple[Cell, ...] = build_d12_items()
 ALL_ITEMS: tuple[Cell, ...] = MATRIX + D12_ITEMS
 
 

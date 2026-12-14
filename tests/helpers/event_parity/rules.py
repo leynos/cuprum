@@ -9,6 +9,7 @@ their own helpers, live in :mod:`tests.helpers.event_parity.field_rules`.
 
 from __future__ import annotations
 
+import dataclasses as dc
 import typing as typ
 
 from tests.helpers.event_parity import matrix
@@ -49,40 +50,95 @@ def _lines_rule(run: CellRun) -> tuple[list[_Finding], int]:
     violations: list[_Finding] = []
     examined = 0
     expectation = run.expectation
-    settled_phases = ("settled",) if "settled" in _PHASE_MEMBERS else ()
     for hook, events in run.events_by_hook.items():
         for stage in range(_stage_count(run.cell)):
-            grouped = _grouped(events, stage, expectation)
-            for phase in ("stdout", "stderr"):
-                expected = _literal_lines(expectation, stage, phase)
-                observed = tuple(
-                    typ.cast("str", event.line) for event in grouped.get(phase, [])
-                )
-                examined += 1
-                if observed != expected:
-                    violations.append(
-                        _Finding(
-                            rule=Rule.LINES,
-                            field="line",
-                            location=f"hook={hook} stage={stage} phase={phase}",
-                            expected=expected,
-                            actual=observed,
-                        )
-                    )
-            for phase in (*_BASE_LIFECYCLE, *settled_phases):
-                examined += 1
-                count = len(grouped.get(phase, []))
-                if count != 1:
-                    violations.append(
-                        _Finding(
-                            rule=Rule.LINES,
-                            field="phase",
-                            location=f"hook={hook} stage={stage} phase={phase}",
-                            expected=1,
-                            actual=count,
-                        )
-                    )
+            view = _StageView(
+                hook=hook, stage=stage, grouped=_grouped(events, stage, expectation)
+            )
+            found, count = _lines_findings_for_stage(view, expectation)
+            violations.extend(found)
+            examined += count
     return violations, examined
+
+
+@dc.dataclass(frozen=True, slots=True)
+class _StageView:
+    """One stage's events for one hook, grouped by phase, plus its identity."""
+
+    hook: str
+    stage: int
+    grouped: cabc.Mapping[str, list[ExecEvent]]
+
+    def location(self, phase: str) -> str:
+        """Render this stage's location for a finding at ``phase``.
+
+        Returns
+        -------
+        str
+            The hook, stage, and phase.
+        """
+        return f"hook={self.hook} stage={self.stage} phase={phase}"
+
+
+def _lines_findings_for_stage(
+    view: _StageView,
+    expectation: Expectation,
+) -> tuple[list[_Finding], int]:
+    """Check one stage's line text and its lifecycle counts for one hook.
+
+    Returns
+    -------
+    tuple[list[_Finding], int]
+        The divergences and the number of checks examined.
+    """
+    violations = [
+        finding
+        for phase in ("stdout", "stderr")
+        if (finding := _line_finding(view, phase, expectation)) is not None
+    ]
+    settled = ("settled",) if "settled" in _PHASE_MEMBERS else ()
+    violations.extend(
+        finding
+        for phase in (*_BASE_LIFECYCLE, *settled)
+        if (finding := _phase_finding(view, phase)) is not None
+    )
+    examined = 2 + len(_BASE_LIFECYCLE) + len(settled)
+    return violations, examined
+
+
+def _line_finding(
+    view: _StageView,
+    phase: str,
+    expectation: Expectation,
+) -> _Finding | None:
+    """Return the finding for one phase's line text, or ``None`` if it matches."""
+    expected = _literal_lines(expectation, view.stage, phase)
+    observed = tuple(
+        typ.cast("str", event.line) for event in view.grouped.get(phase, [])
+    )
+    if observed == expected:
+        return None
+    return _Finding(
+        rule=Rule.LINES,
+        field="line",
+        location=view.location(phase),
+        expected=expected,
+        actual=observed,
+    )
+
+
+def _phase_finding(view: _StageView, phase: str) -> _Finding | None:
+    """Return the finding when a lifecycle phase occurs other than once."""
+    count = len(view.grouped.get(phase, []))
+    if count == 1:
+        return None
+    return _Finding(
+        rule=Rule.LINES,
+        field="phase",
+        location=view.location(phase),
+        expected=1,
+        actual=count,
+    )
 
 
 def _literal_lines(

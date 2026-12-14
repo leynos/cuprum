@@ -312,10 +312,21 @@ _EXAMPLE_TWO_STREAMS = example(
 )
 
 
+@dc.dataclass(frozen=True, slots=True)
+class _Subject:
+    """The command, clock, and recorder one observation is built around.
+
+    Bundling them keeps ``_observation`` to a single positional argument as the
+    case metadata grew its own optional parameters.
+    """
+
+    cmd: _PropCmd
+    clock: cabc.Callable[[], float]
+    captured: list[ExecEvent]
+
+
 def _observation(
-    cmd: _PropCmd,
-    clock: cabc.Callable[[], float],
-    captured: list[ExecEvent],
+    subject: _Subject,
     *,
     exec_id: ExecId | None = None,
     metadata: _Metadata = _DEFAULT_METADATA,
@@ -329,24 +340,24 @@ def _observation(
     Returns
     -------
     _StageObservation
-        An observation carrying ``metadata`` and retaining into ``captured``.
+        An observation carrying ``metadata`` and retaining into ``subject.captured``.
     """
     hooks = _ExecutionHooks(
         before_hooks=(),
         after_hooks=(),
-        observe_hooks=(captured.append,),
+        observe_hooks=(subject.captured.append,),
     )
     kwargs: dict[str, object] = {}
     if exec_id is not None:
         kwargs["exec_id"] = exec_id
     return _StageObservation(
-        cmd=typ.cast("typ.Any", cmd),
+        cmd=typ.cast("typ.Any", subject.cmd),
         hooks=hooks,
         tags={"project": "prop-project"},
         cwd=metadata.cwd,
         env_overlay=typ.cast("typ.Any", metadata.env),
         pending_tasks=[],
-        wall_clock=clock,
+        wall_clock=subject.clock,
         env_mode=metadata.env_mode,
         resolved_path=metadata.resolved_path,
         capture_mode=metadata.capture_mode,

@@ -47,6 +47,7 @@ from cuprum.unittests.test_line_event_emission_support_props import (
     _observation,
     _PropCmd,
     _SetClock,
+    _Subject,
 )
 
 
@@ -69,7 +70,7 @@ class TestPayloadPreservationProperties:
         clock = _SetClock()
         captured: list[ExecEvent] = []
         observation = _observation(
-            _PropCmd(case.argv), clock, captured, metadata=case.metadata
+            _Subject(_PropCmd(case.argv), clock, captured), metadata=case.metadata
         )
         callback = _emitter(observation, stream=case.stream, pid=case.pid)
 
@@ -95,7 +96,7 @@ class TestPayloadPreservationProperties:
         clock = _SetClock()
         captured: list[ExecEvent] = []
         observation = _observation(
-            _PropCmd(case.argv), clock, captured, metadata=case.metadata
+            _Subject(_PropCmd(case.argv), clock, captured), metadata=case.metadata
         )
         callback = _emitter(observation, stream=case.stream, pid=case.pid)
 
@@ -134,7 +135,7 @@ class TestPayloadPreservationProperties:
         clock = _SetClock()
         captured: list[ExecEvent] = []
         observation = _observation(
-            _PropCmd(case.argv), clock, captured, metadata=case.metadata
+            _Subject(_PropCmd(case.argv), clock, captured), metadata=case.metadata
         )
         callback = _emitter(observation, stream=case.stream, pid=case.pid)
 
@@ -182,7 +183,7 @@ class TestBoundaryExamples:
     def test_boundary_lines_round_trip(self, line: str, description: str) -> None:
         """Boundary line text reaches the event unchanged."""
         captured: list[ExecEvent] = []
-        observation = _observation(_PropCmd(), _SetClock(1.0), captured)
+        observation = _observation(_Subject(_PropCmd(), _SetClock(1.0), captured))
         callback = _emitter(observation, stream="stdout", pid=1)
         callback(line)
 
@@ -192,7 +193,7 @@ class TestBoundaryExamples:
     def test_boundary_timestamps_are_carried_exactly(self, timestamp: float) -> None:
         """A clock reading is stored as-is, including zero and negatives."""
         captured: list[ExecEvent] = []
-        observation = _observation(_PropCmd(), _SetClock(timestamp), captured)
+        observation = _observation(_Subject(_PropCmd(), _SetClock(timestamp), captured))
         callback = _emitter(observation, stream="stdout", pid=1)
         callback("line")
 
@@ -205,7 +206,7 @@ class TestBoundaryExamples:
     def test_boundary_pids_are_carried_exactly(self, pid: int | None) -> None:
         """Absent, zero, and large PIDs are all preserved without coercion."""
         captured: list[ExecEvent] = []
-        observation = _observation(_PropCmd(), _SetClock(1.0), captured)
+        observation = _observation(_Subject(_PropCmd(), _SetClock(1.0), captured))
         callback = _emitter(observation, stream="stdout", pid=pid)
         callback("line")
 
@@ -225,7 +226,7 @@ class TestBoundaryExamples:
     ) -> None:
         """The observation's argv reaches the event unchanged."""
         captured: list[ExecEvent] = []
-        observation = _observation(_PropCmd(argv), _SetClock(1.0), captured)
+        observation = _observation(_Subject(_PropCmd(argv), _SetClock(1.0), captured))
         callback = _emitter(observation, stream="stdout", pid=1)
         callback("line")
 
@@ -249,7 +250,8 @@ class TestInterleavedEmitters:
         """Interleaved stdout and stderr emitters never cross their metadata."""
         captured: list[ExecEvent] = []
         token = new_exec_id()
-        observation = _observation(_PropCmd(), _SetClock(5.0), captured, exec_id=token)
+        subject = _Subject(_PropCmd(), _SetClock(5.0), captured)
+        observation = _observation(subject, exec_id=token)
         stdout = _emitter(observation, stream="stdout", pid=case.out_pid)
         stderr = _emitter(observation, stream="stderr", pid=case.err_pid)
 

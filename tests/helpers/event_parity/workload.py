@@ -72,39 +72,43 @@ def literal_lines(subject: str, stage: int) -> dict[str, tuple[str, ...]]:
         The ``stdout`` and ``stderr`` lines, in write order.
     """
     return {
-        "stdout": _stdout_lines(subject, stage),
-        "stderr": _stderr_lines(subject, stage),
+        stream: _stage_stream_lines(subject, stage, stream)
+        for stream in ("stdout", "stderr")
     }
 
 
-def _stdout_lines(subject: str, stage: int) -> tuple[str, ...]:
-    """Return the stdout lines of one stage."""
-    match subject:
-        case "command" | "lines":
-            return _COMMAND_STDOUT
-        case "pipeline":
-            return _FIRST_STDOUT if stage == 0 else _SECOND_STDOUT
-        case "bytes":
-            return _BYTES_STDOUT
-        case "concurrent":
-            return _CONCURRENT_A if stage == 0 else _CONCURRENT_B
-        case _:
-            msg = f"unknown subject: {subject!r}"
-            raise ValueError(msg)
+# Each subject's per-stage (stdout, stderr) line pairs. One table states every
+# stage's two streams so a lookup cannot drift from its sibling. A subject with
+# one stage has a single entry; a two-stage subject has two.
+_STREAM_LINES: dict[str, tuple[tuple[tuple[str, ...], tuple[str, ...]], ...]] = {
+    "command": ((_COMMAND_STDOUT, _COMMAND_STDERR),),
+    "lines": ((_COMMAND_STDOUT, _COMMAND_STDERR),),
+    "pipeline": ((_FIRST_STDOUT, _FIRST_STDERR), (_SECOND_STDOUT, _SECOND_STDERR)),
+    "bytes": ((_BYTES_STDOUT, ()),),
+    "concurrent": ((_CONCURRENT_A, ()), (_CONCURRENT_B, ())),
+}
 
 
-def _stderr_lines(subject: str, stage: int) -> tuple[str, ...]:
-    """Return the stderr lines of one stage."""
-    match subject:
-        case "command" | "lines":
-            return _COMMAND_STDERR
-        case "pipeline":
-            return _FIRST_STDERR if stage == 0 else _SECOND_STDERR
-        case "bytes" | "concurrent":
-            return ()
-        case _:
-            msg = f"unknown subject: {subject!r}"
-            raise ValueError(msg)
+def _stage_stream_lines(subject: str, stage: int, stream: str) -> tuple[str, ...]:
+    """Return one stage-and-stream's lines from the table.
+
+    Returns
+    -------
+    tuple[str, ...]
+        The lines the child writes to ``stream`` for ``subject`` at ``stage``.
+
+    Raises
+    ------
+    ValueError
+        If ``subject`` is not one this harness runs.
+    """
+    try:
+        stages = _STREAM_LINES[subject]
+    except KeyError:
+        msg = f"unknown subject: {subject!r}"
+        raise ValueError(msg) from None
+    stdout, stderr = stages[stage]
+    return stdout if stream == "stdout" else stderr
 
 
 def stage_count(subject: str) -> int:
