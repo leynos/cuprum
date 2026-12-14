@@ -199,7 +199,7 @@ excluded from all budgets.
   Make fixtures plus the additional benchmark consumers the inventory found. At
   the assessed head `fbc466fb5` the measured result was 5,412 net lines
   excluding documentation, the Makefile, and workflow YAML; at the final head
-  it is 7,844, because the post-review remediation added the Hypothesis
+  it is 7,977, because the post-review remediation added the Hypothesis
   property and state-machine contracts, the Windows job-object integration
   test, the Windows suspended-start supervision, the lock-byte separation, the
   kill-on-close job limit, and the named lingering-process diagnostic with its
@@ -213,7 +213,7 @@ excluded from all budgets.
   any configuration files. Measured: 35 net lines at the final head.
 - **Documentation budget:** 500 net lines excluding this ExecPlan, across the
   ADR, developers' guide, repository layout, and documentation contents.
-  Measured: 471 net lines at the final head.
+  Measured: 473 net lines at the final head.
 - **File count:** 12 changed files excluding this ExecPlan. The first measured
   result was 24 including the four split bootstrap modules, the bootstrap
   contract, and their fixture support, and the ceiling was revised to 26. At
@@ -1551,8 +1551,9 @@ checkout with another gate. A hosted mutation run cannot share this worktree's
   main's current table plus this branch's `.cache/` row and its `scripts/`
   guard description, and the formatter commit reapplied its own table.
   `range-diff` shows the other 78 commits replaying identically. Totals against
-  the new base are 52 files, 7,844 net source/test lines, 471 net documentation
-  lines, 42 net Makefile lines, and 35 net configuration lines.
+  the new base, after the pre-merge remediation, are 52 files, 7,977 net
+  source/test lines, 473 net documentation lines, 42 net Makefile lines, and 35
+  net configuration lines.
 
 - 2026-12-14T17:50:00Z: Corrected the Python matrix inventory both hosted
   assessments flagged: the `typecheck-test` matrix selects 3.13, 3.14 and 3.15,
@@ -1572,4 +1573,3 @@ checkout with another gate. A hosted mutation run cannot share this worktree's
   `ERROR` with the failure attached; `try_hold_lock` is the boolean view, and
   three contracts in the state-machine module cover each state and prove the
   probe leaves no ownership behind.
-
