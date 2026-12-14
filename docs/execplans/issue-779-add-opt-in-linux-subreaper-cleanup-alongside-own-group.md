@@ -1039,7 +1039,10 @@ Round 42 found the race the wrapper introduced. The close is shielded, so it
 can still be waiting for buffered bytes when the allowance expires — and the
 abandonment path then found a stream already marked `is_closing()` and skipped
 it, leaving the descriptor to a frame that might not run again. A stream in
-that state is now forced with `_abort_stdin_transport` rather than skipped, and
-`test_an_in_progress_stdin_close_is_forced_before_the_run_returns` records the
-abort, because `is_closing()` alone is set by the graceful close and cannot
-distinguish the two behaviours.
+that state is now forced with `_abort_stdin_transport` rather than skipped. The
+first regression for it recorded the abort against a transport double, which
+showed only that the method was called; round 43 rejected that as evidence, and
+it was replaced with
+`test_an_in_progress_stdin_close_releases_the_real_descriptor`, which holds the
+read end with a grandchild that never drains, so the graceful close cannot
+flush, and then reads the transport's real pipe.

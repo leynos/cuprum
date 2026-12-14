@@ -64,7 +64,7 @@ def test_a_cancelled_reconciliation_settles_its_work(
             process=typ.cast("asyncio.subprocess.Process", None),
             execution=typ.cast(
                 "_SubprocessExecution",
-                types.SimpleNamespace(timeout=None),
+                types.SimpleNamespace(timeout=None, supervises_descendants=True),
             ),
             tasks=tasks,
             pid=None,
@@ -123,7 +123,7 @@ def test_a_twice_cancelled_reconciliation_waits_for_its_settlement(
             process=typ.cast("asyncio.subprocess.Process", None),
             execution=typ.cast(
                 "_SubprocessExecution",
-                types.SimpleNamespace(timeout=None),
+                types.SimpleNamespace(timeout=None, supervises_descendants=True),
             ),
             tasks=tasks,
             pid=None,
@@ -179,7 +179,7 @@ def test_a_settlement_that_ignores_cancellation_is_abandoned(
             process=typ.cast("asyncio.subprocess.Process", None),
             execution=typ.cast(
                 "_SubprocessExecution",
-                types.SimpleNamespace(timeout=None),
+                types.SimpleNamespace(timeout=None, supervises_descendants=True),
             ),
             tasks=_owned_tasks((None, None)),
             pid=None,
@@ -228,7 +228,7 @@ def test_an_independently_cancelled_settlement_is_an_expiry() -> None:
             process=typ.cast("asyncio.subprocess.Process", None),
             execution=typ.cast(
                 "_SubprocessExecution",
-                types.SimpleNamespace(timeout=None),
+                types.SimpleNamespace(timeout=None, supervises_descendants=True),
             ),
             tasks=_owned_tasks((None, None)),
             pid=None,
