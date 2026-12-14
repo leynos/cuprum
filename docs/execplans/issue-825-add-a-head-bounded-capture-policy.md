@@ -431,6 +431,11 @@ Gate status at the final HEAD, in detail:
       merge ref once the PR is marked ready.
 - [x] Draft PR #848 opened:
       [leynos/cuprum#848](https://github.com/leynos/cuprum/pull/848)
+- [x] PR marked ready; pull-request CI running on the merge ref (the
+      authoritative complete Rust-suite and coverage/benchmark/wheel gates). A
+      first `coderabbit review --agent` round found five issues, all fixed; the
+      CLI then hit its included-review limit, so the second round waits out the
+      reset while the GitHub app reviews the ready PR independently.
 - [x] Mutation check (prefix retained, not suffix): replacing the head
       accumulator's keep-the-front with append-and-trim-the-front failed 44
       cases across the unit, property, seam, and behavioural layers; restoring
