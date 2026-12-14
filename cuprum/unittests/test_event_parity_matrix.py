@@ -14,12 +14,16 @@ supplied here rather than branched on inside the harness.
 from __future__ import annotations
 
 import sys
+import typing as typ
 
 import pytest
 
 import cuprum._command_internals as command_internals
 import cuprum._pipeline_observation as pipeline_observation
 from tests.helpers.event_parity import checks, matrix, runner
+
+if typ.TYPE_CHECKING:
+    import pathlib
 
 _CLOCK_MODULES = (command_internals, pipeline_observation)
 
@@ -32,16 +36,33 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-def _run(cell: matrix.Cell) -> checks.Report:
-    """Run one cell and return the specification's verdict."""
-    run = runner.run_cell(cell, runner.fresh_workdir(), _CLOCK_MODULES)
-    return checks.check(run)
+def _run_cell(cell: matrix.Cell, tmp_path: pathlib.Path) -> checks.CellRun:
+    """Run one cell in a directory of the test's own and remove it afterwards.
+
+    A cell's children write witness files into their working directory, and
+    the directory is removed even when the run or the check fails, so a failing
+    item leaves nothing behind for the next one to find.
+
+    Returns
+    -------
+    checks.CellRun
+        The completed run, judged by the caller.
+    """
+    workdir = tmp_path / "cell"
+    workdir.mkdir()
+    try:
+        return runner.run_cell(cell, workdir, _CLOCK_MODULES)
+    finally:
+        runner.cleanup_workdir(workdir)
 
 
 @pytest.mark.parametrize("cell", matrix.ALL_ITEMS, ids=lambda cell: cell.cell_id)
-def test_cell_meets_the_event_specification(cell: matrix.Cell) -> None:
+def test_cell_meets_the_event_specification(
+    cell: matrix.Cell,
+    tmp_path: pathlib.Path,
+) -> None:
     """A cell's run violates no rule, and each applicable rule examined something."""
-    run = runner.run_cell(cell, runner.fresh_workdir(), _CLOCK_MODULES)
+    run = _run_cell(cell, tmp_path)
     report = checks.check(run)
 
     assert not report.violations, checks.render(cell, report.violations)
@@ -64,24 +85,54 @@ _CORE_SUBJECTS = frozenset({
 })
 
 
+def _expected_modes() -> tuple[matrix.OutputMode, ...]:
+    """Return the eight output modes, stated independently of the matrix.
+
+    The matrix builder must not be asked what the product is: a builder that
+    dropped a mode would then agree with its own expectation, and the guard
+    would pass. These eight are written out from the plan's D1 — capture,
+    echo, and callback each on or off — so the guard can disagree with the
+    builder.
+
+    Returns
+    -------
+    tuple[matrix.OutputMode, ...]
+        Every on/off combination of the three output flags.
+    """
+    return (
+        matrix.OutputMode(capture=False, echo=False, line_callback=False),
+        matrix.OutputMode(capture=False, echo=False, line_callback=True),
+        matrix.OutputMode(capture=False, echo=True, line_callback=False),
+        matrix.OutputMode(capture=False, echo=True, line_callback=True),
+        matrix.OutputMode(capture=True, echo=False, line_callback=False),
+        matrix.OutputMode(capture=True, echo=False, line_callback=True),
+        matrix.OutputMode(capture=True, echo=True, line_callback=False),
+        matrix.OutputMode(capture=True, echo=True, line_callback=True),
+    )
+
+
 def _expected_core_triples() -> set[tuple[matrix.Subject, matrix.HookKind, object]]:
     """Return every (subject, hook, mode) the core product must contain.
 
-    The modes are taken from the matrix module's own mode builder, so the
-    expectation tracks the declaration rather than restating the eight
-    combinations independently.
+    The modes and the hook kinds are named independently here, so removing a
+    kind or a mode from the builder fails the guard rather than reshaping it.
 
     Returns
     -------
     set[tuple[matrix.Subject, matrix.HookKind, object]]
         The expected triples.
     """
-    modes = matrix._all_modes()
+    hooks = (
+        matrix.HookKind.SYNC,
+        matrix.HookKind.ASYNC,
+        matrix.HookKind.AWAITABLE,
+        matrix.HookKind.MIXED,
+    )
     return {
         (subject, hook, mode)
         for subject in _CORE_SUBJECTS
-        for hook in matrix.HookKind
-        for mode in modes
+        for hook in hooks
+        for mode in _expected_modes()
     }
 
 
@@ -131,3 +182,42 @@ def test_concurrent_items_are_one_per_hook_kind() -> None:
     assert len(concurrent) == len(matrix.HookKind), (
         f"concurrent items must be one per hook kind; got {len(concurrent)}"
     )
+
+
+_ON_MODE = matrix.OutputMode(capture=True, echo=True, line_callback=False)
+
+# One cell of each kind whose hook result must reach the general awaitable
+# branch: the parking hook alone, and the mixed cell that registers it beside a
+# synchronous one.
+_DISPATCH_CELLS = (
+    matrix.Cell(matrix.Subject.COMMAND, matrix.HookKind.AWAITABLE, _ON_MODE),
+    matrix.Cell(matrix.Subject.PIPELINE, matrix.HookKind.MIXED, _ON_MODE),
+)
+
+
+@pytest.mark.parametrize("cell", _DISPATCH_CELLS, ids=lambda cell: cell.cell_id)
+def test_the_awaitable_cell_reaches_the_general_awaitable_branch(
+    cell: matrix.Cell,
+    tmp_path: pathlib.Path,
+) -> None:
+    """The awaitable cells exercise ``inspect.isawaitable``, not ``CoroutineType``.
+
+    D1 requires the ``awaitable`` and ``mixed`` cells to register a hook whose
+    result is an object with ``__await__``. If it returned a native coroutine
+    the dispatcher would take its exact-type branch and the general branch
+    would never be reached, silently narrowing what the cells prove.
+    """
+    run = _run_cell(cell, tmp_path)
+
+    assert run.dispatch, (
+        f"{cell.cell_id}: the awaitable hook must hand the dispatcher at least "
+        "one result"
+    )
+    for shape in run.dispatch:
+        assert shape.is_awaitable, (
+            f"{cell.cell_id}: the result must satisfy inspect.isawaitable"
+        )
+        assert not shape.is_coroutine, (
+            f"{cell.cell_id}: a native coroutine would take the exact-type "
+            "branch; the general awaitable branch would not be exercised"
+        )

@@ -23,27 +23,26 @@ import pytest
 import cuprum._command_internals as command_internals
 import cuprum._pipeline_observation as pipeline_observation
 from tests.helpers.event_parity import checks, faults, matrix, runner
+from tests.helpers.event_parity.fault_rows import (
+    ASYNC_MODE_CELLS,
+    BASE,
+    LINES,
+    LINES_AWAITABLE,
+    LITERAL,
+    MODE_FAULTS,
+    ORDER_RULE,
+    ORDERED,
+    PIPELINE_AWAITABLE,
+    ROWS,
+    TIME,
+    ModeFault,
+    Row,
+)
 
 if typ.TYPE_CHECKING:
-    import collections.abc as cabc
+    from syrupy.assertion import SnapshotAssertion
 
 _CLOCK_MODULES = (command_internals, pipeline_observation)
-
-# The base cell: a two-stage pipeline, both hook shapes, capture and echo on,
-# no callback. No callback means ORDER does not apply, which lets the field and
-# line faults be judged on their own.
-_BASE = matrix.Cell(
-    subject=matrix.Subject.PIPELINE,
-    hook=matrix.HookKind.MIXED,
-    mode=matrix.OutputMode(capture=True, echo=True, line_callback=False),
-)
-
-# The order cell adds a synchronous hook and a caller callback, so ORDER applies.
-_ORDER = matrix.Cell(
-    subject=matrix.Subject.PIPELINE,
-    hook=matrix.HookKind.SYNC,
-    mode=matrix.OutputMode(capture=True, echo=True, line_callback=True),
-)
 
 pytestmark = pytest.mark.skipif(
     sys.platform == "win32",
@@ -51,82 +50,28 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-class _Row(typ.NamedTuple):
-    """One seeded fault and the rejection the plan predicts.
-
-    Attributes
-    ----------
-    fault:
-        The fault name passed to ``faults.installed``.
-    cell:
-        The cell to run under the fault.
-    rules:
-        The exact rule set that must reject the fault.
-    field:
-        The primary field the rejection must name.
-    applications:
-        The exact number of times the fault must be applied.
-
-    """
-
-    fault: str
-    cell: matrix.Cell
-    rules: frozenset[checks.Rule]
-    field: str
-    applications: int
-
-
-_F = checks.Rule.FIELD
-_L = checks.Rule.LITERAL
-_LINES = checks.Rule.LINES
-_T = checks.Rule.TIME
-_H = checks.Rule.HOOK
-_O = checks.Rule.ORDER
-
-# Table 3 of the plan, row for row. ``applications`` is the number of times the
-# fault bit in this cell: three for a per-stream emitter field (stdout and
-# stderr of each of the two stages, minus the interior stage's unobserved
-# stdout), and one per line for the line-level rewrites.
-_ROWS: tuple[_Row, ...] = (
-    _Row("program", _BASE, frozenset({_F, _L}), "program", 3),
-    _Row("argv", _BASE, frozenset({_F, _L}), "argv", 3),
-    _Row("cwd", _BASE, frozenset({_F, _L}), "cwd", 3),
-    _Row("env", _BASE, frozenset({_F, _L}), "env", 3),
-    _Row("pid", _BASE, frozenset({_F, _L}), "pid", 3),
-    _Row("tags", _BASE, frozenset({_F, _L}), "tags", 3),
-    _Row("exec_id", _BASE, frozenset({_F}), "exec_id", 3),
-    _Row("stage_pids_swapped", _BASE, frozenset({_F, _L}), "pid", 3),
-    _Row("line_altered", _BASE, frozenset({_LINES}), "line", 8),
-    _Row("line_dropped", _BASE, frozenset({_LINES}), "line", 8),
-    _Row("line_duplicated", _BASE, frozenset({_LINES, _T}), "line", 8),
-    _Row("line_swapped", _BASE, frozenset({_LINES, _T}), "line", 8),
-    _Row("cr_kept", _BASE, frozenset({_LINES}), "line", 8),
-    _Row("clock_prepared", _BASE, frozenset({_T}), "timestamp", 3),
-    _Row("clock_other", _BASE, frozenset({_T}), "timestamp", 3),
-    _Row("event_replayed", _BASE, frozenset({_LINES, _T}), "line", 8),
-    _Row(
-        "awaitable_dropped",
-        _BASE,
-        frozenset({_LINES, _H}),
-        "line",
-        16,
-    ),
-)
-
-
 def _run_under(name: str, cell: matrix.Cell) -> tuple[checks.Report, int]:
-    """Run one cell under one fault and return the report and applications."""
-    with faults.installed(name) as counter:
-        run = runner.run_cell(cell, runner.fresh_workdir(), _CLOCK_MODULES)
+    """Run one cell under one fault and return the report and applications.
+
+    The cell's directory is removed whether or not the run raised, so a fault
+    that breaks the runner cannot leave evidence for the next row to find.
+
+    Returns
+    -------
+    tuple[checks.Report, int]
+        The specification's verdict and how many times the fault bit.
+    """
+    workdir = runner.fresh_workdir()
+    try:
+        with faults.installed(name) as counter:
+            run = runner.run_cell(cell, workdir, _CLOCK_MODULES)
+    finally:
+        runner.cleanup_workdir(workdir)
     return checks.check(run), counter.applied
 
 
-@pytest.mark.parametrize(
-    "row",
-    _ROWS,
-    ids=lambda row: row.fault,
-)
-def test_a_seeded_fault_is_rejected_by_its_predicted_rules(row: _Row) -> None:
+@pytest.mark.parametrize("row", ROWS, ids=lambda row: row.fault)
+def test_a_seeded_fault_is_rejected_by_its_predicted_rules(row: Row) -> None:
     """A fault trips exactly the predicted rules and names its primary field."""
     report, applied = _run_under(row.fault, row.cell)
 
@@ -150,12 +95,12 @@ def test_a_seeded_fault_is_rejected_by_its_predicted_rules(row: _Row) -> None:
 
 def test_callback_before_hook_is_rejected_by_order() -> None:
     """A callback that runs before the hook breaks the order rule alone."""
-    report, applied = _run_under("callback_before_hook", _ORDER)
+    report, applied = _run_under("callback_before_hook", ORDERED)
 
     assert applied == 8, (
         f"the fault must apply once per delivered line; it applied {applied} times"
     )
-    assert {violation.rule for violation in report.violations} == {_O}, (
+    assert {violation.rule for violation in report.violations} == {ORDER_RULE}, (
         "a reordered callback must be caught by the order rule and nothing else"
     )
     assert {violation.field for violation in report.violations} == {"order"}, (
@@ -171,10 +116,10 @@ def test_tags_every_phase_is_rejected_by_the_literal_rule() -> None:
     it. If this row were rejected by FIELD as well, the literal rule would be
     adding nothing.
     """
-    report, applied = _run_under("tags_every_phase", _BASE)
+    report, applied = _run_under("tags_every_phase", BASE)
 
     assert applied >= 1, "the tag fault must have been applied at least once"
-    assert {violation.rule for violation in report.violations} == {_L}, (
+    assert {violation.rule for violation in report.violations} == {LITERAL}, (
         "a tag inverted on every phase must be caught by the literal rule alone"
     )
     assert {violation.field for violation in report.violations} == {"tags"}, (
@@ -187,63 +132,121 @@ def test_skipped_final_drain_is_rejected() -> None:
 
     The awaitable hook parks past ``exit`` and yields 200 turns, so a run that
     does not wait for it loses every line record. This is why the drain cannot
-    be checked with a hook that merely yields once.
+    be checked with a hook that merely yields once. The base cell covers the
+    pipeline shape; a ``lines()``-driven cell covers its own spawn and
+    finalization path, and a single-command pipeline cell covers a ``plan``
+    count the ``pipeline_stages`` tag does not press. All three lose ``LINES``.
     """
-    report, applied = _run_under("drain_skipped", _BASE)
+    covered: list[tuple[str, frozenset[checks.Rule]]] = []
+    for cell in (BASE, LINES_AWAITABLE, PIPELINE_AWAITABLE):
+        report, applied = _run_under("drain_skipped", cell)
+        assert applied == 0, (
+            "the drain fault replaces the drain rather than running inside it, "
+            f"so it records no applications; it recorded {applied}"
+        )
+        covered.append((cell.cell_id, frozenset(v.rule for v in report.violations)))
 
-    assert applied == 0, (
-        "the drain fault replaces the drain rather than running inside it, so it "
-        f"records no applications; it recorded {applied}"
+    for cell_id, rejected_by in covered:
+        assert LINES in rejected_by, (
+            f"{cell_id}: a skipped drain must lose records; it was caught only "
+            f"by {sorted(r.value for r in rejected_by)}"
+        )
+
+
+def test_a_t5_stamp_fault_is_rejected_by_the_time_rule_alone() -> None:
+    """A callback stamp that steps backwards breaks T5 and nothing else.
+
+    The fault leaves the observe-hook events untouched, so FIELD, LINES, and
+    ORDER stay satisfied: a rejection here is evidence that ``LineEvent.at`` is
+    checked at all rather than being carried along by another rule.
+    """
+    report, applied = _run_under("line_at_decreasing", ORDERED)
+
+    assert applied == 8, (
+        f"the fault must apply once per delivered line; it applied {applied}"
     )
-    rejected_by = {violation.rule for violation in report.violations}
-    assert {_LINES, _H} <= rejected_by, (
-        f"a skipped drain must lose records and break the hook comparison; "
-        f"it was caught only by {sorted(r.value for r in rejected_by)}"
+    assert {violation.rule for violation in report.violations} == {TIME}, (
+        "a decreasing stamp must be caught by the time rule alone"
     )
-    assert "line" in {violation.field for violation in report.violations}, (
-        "the rejection must name the missing line"
+    assert {violation.field for violation in report.violations} == {"at"}, (
+        "the time rule must name the stamp it found decreasing"
     )
 
 
-_ASYNC_MODE_CELLS = tuple(
-    cell
-    for cell in matrix.MATRIX
-    if cell.hook is matrix.HookKind.ASYNC
-    and cell.subject in {matrix.Subject.COMMAND, matrix.Subject.PIPELINE}
-)
-
-# Each mode-coupled fault: the fault, and the predicate saying which cells it
-# affects. It must be rejected in exactly those cells and accepted in the rest.
-_MODE_FAULTS = (
-    ("no_emission_with_callback", lambda cell: cell.mode.line_callback),
-    (
-        "no_emission_when_capture_off",
-        lambda cell: not cell.mode.capture and not cell.mode.is_silent,
-    ),
-    ("no_emission_when_echo_on", lambda cell: cell.mode.echo),
-)
-
-
-@pytest.mark.parametrize(
-    ("name", "affected"),
-    _MODE_FAULTS,
-    ids=[name for name, _ in _MODE_FAULTS],
-)
+@pytest.mark.parametrize("fault", MODE_FAULTS, ids=[f.name for f in MODE_FAULTS])
 def test_a_mode_coupled_fault_is_rejected_only_where_it_bites(
-    name: str,
-    affected: cabc.Callable[[matrix.Cell], bool],
+    fault: ModeFault,
 ) -> None:
-    """A mode-coupled fault is rejected in exactly the cells it affects."""
+    """A mode-coupled fault is rejected by its rules exactly where it applies.
+
+    Every accepted cell and every rejected cell is reported with its own
+    application count, so a fault that stopped biting anywhere is visible
+    rather than merely absent from the rejected set.
+    """
     misjudged: list[str] = []
-    for cell in _ASYNC_MODE_CELLS:
-        report, applied = _run_under(name, cell)
-        should_fail = affected(cell)
-        did_fail = bool(report.violations)
-        if should_fail != did_fail:
+    for cell in ASYNC_MODE_CELLS:
+        report, applied = _run_under(fault.name, cell)
+        should_fail = fault.affected(cell)
+        rejected_by = {violation.rule for violation in report.violations}
+        named = {violation.field for violation in report.violations}
+        if not should_fail:
+            if rejected_by:
+                misjudged.append(
+                    f"{cell.cell_id}: must be accepted, but was rejected by "
+                    f"{sorted(r.value for r in rejected_by)} (applied {applied})"
+                )
+            continue
+        if not applied:
             misjudged.append(
-                f"{cell.cell_id}: expected rejected={should_fail}, "
-                f"got {did_fail} (applied {applied})"
+                f"{cell.cell_id}: the fault must bite in an affected cell, but it "
+                "applied 0 times; a fault that stopped biting is not evidence"
+            )
+        if rejected_by != fault.rules or fault.field not in named:
+            misjudged.append(
+                f"{cell.cell_id}: expected rules "
+                f"{sorted(r.value for r in fault.rules)} naming {fault.field!r}, "
+                f"got {sorted(r.value for r in rejected_by)} naming {sorted(named)} "
+                f"(applied {applied})"
             )
     assert not misjudged, (
-        f"{name} must be rejected exactly where it applies; misjudged: {misjudged!r}"
+        f"{fault.name} must be rejected exactly where it applies; misjudged: "
+        f"{misjudged!r}"
     )
+
+
+def test_the_rendered_report_is_stable(snapshot: SnapshotAssertion) -> None:
+    """The failure report a person reads is pinned, and its values asserted.
+
+    The report is what a caller uses to locate a failing cell, so its shape is
+    a small stable interface. The snapshot locks the format; the semantic
+    assertions beside it state the facts a reader must be able to trust, which
+    a blob comparison alone would not establish.
+    """
+    violations = (
+        checks.Violation(
+            rule=checks.Rule.FIELD,
+            field="cwd",
+            location="hook=sync stage=0 phase=stdout index=2",
+            expected="PosixPath('/work')",
+            actual="None",
+        ),
+        checks.Violation(
+            rule=checks.Rule.TIME,
+            field="at",
+            location="callback stage=1 stream=stderr index=0",
+            expected=">= 3.0",
+            actual="2.0",
+        ),
+    )
+    rendered = checks.render(ORDERED, violations)
+
+    header = f"{ORDERED.cell_id}: 2 violation(s)"
+    assert rendered.splitlines()[0] == header, (
+        "the header must name the cell and the violation count"
+    )
+    assert all(line.startswith("  [") for line in rendered.splitlines()[1:]), (
+        "each violation must start with its bracketed rule"
+    )
+    assert "] cwd at " in rendered, "a rendered violation must name its field"
+    assert "got None" in rendered, "a rendered violation must show the value it found"
+    assert snapshot == rendered

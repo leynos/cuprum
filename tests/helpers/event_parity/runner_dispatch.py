@@ -17,7 +17,7 @@ from tests.helpers.event_parity import matrix, workload
 from tests.helpers.event_parity.runner_hooks import _line_callback
 
 if typ.TYPE_CHECKING:
-    from cuprum.sh import CommandResult, SafeCmd
+    from cuprum.sh import BytesCommandResult, CommandResult, SafeCmd
     from tests.helpers.event_parity.runner_types import _Journal
 
 
@@ -38,7 +38,7 @@ class _RunInputs:
     context:
         The execution context every child runs under.
     journal:
-        The journal the line callback writes into.
+        The journal the line callback and the ``lines()`` iterator write into.
 
     """
 
@@ -81,12 +81,16 @@ def _run_concurrent(inputs: _RunInputs) -> tuple[CommandResult, ...]:
     return tuple(run_concurrent_sync(*inputs.commands, config=config).results)
 
 
-def _run_commands(inputs: _RunInputs) -> tuple[CommandResult, ...]:
-    """Run one or more commands and return one ``CommandResult`` per stage.
+def _run_commands(inputs: _RunInputs) -> tuple[CommandResult | BytesCommandResult, ...]:
+    """Run one or more commands and return one result per stage.
+
+    A byte-mode cell returns the public ``BytesCommandResult``; every other
+    cell returns a ``CommandResult``. Both carry the fields the checks read —
+    the captured payload and ``started_at`` — so one return type covers both.
 
     Returns
     -------
-    tuple[CommandResult, ...]
+    tuple[CommandResult | BytesCommandResult, ...]
         One result per stage the run produced.
     """
     if inputs.cell.is_concurrent:
@@ -97,8 +101,9 @@ def _run_commands(inputs: _RunInputs) -> tuple[CommandResult, ...]:
         return tuple(pipeline.run_sync(output=output, context=inputs.context).stages)
     command = inputs.commands[0]
     if inputs.cell.subject is matrix.Subject.BYTES:
-        command.run_bytes_sync(output=output, context=inputs.context)
-        return ()
+        # Retained so T4 can compare this run's start reading, and so the mode
+        # rule can compare the byte result's own captured bytes with the mode.
+        return (command.run_bytes_sync(output=output, context=inputs.context),)
     return (command.run_sync(output=output, context=inputs.context),)
 
 
@@ -116,8 +121,8 @@ def _run_lines(inputs: _RunInputs) -> tuple[CommandResult | None, ...]:
     async def drive() -> CommandResult | None:
         """Iterate the stream to its end and return the run's result."""
         async with command.lines(output=output, context=inputs.context) as stream:
-            async for _event in stream:
-                pass
+            async for event in stream:
+                inputs.journal.record_iterated(event)
             return stream.result
 
     return (asyncio.run(drive()),)
@@ -150,7 +155,9 @@ def _scripts(cell: matrix.Cell) -> tuple[str, ...]:
             raise ValueError(msg)
 
 
-def _run_inputs(inputs: _RunInputs) -> tuple[CommandResult | None, ...]:
+def _run_inputs(
+    inputs: _RunInputs,
+) -> tuple[CommandResult | BytesCommandResult | None, ...]:
     """Dispatch one cell's subject to its runner.
 
     Returns

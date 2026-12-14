@@ -1,29 +1,28 @@
 """The event-payload specification's vocabulary and its fixed expectations.
 
 This module holds what a *rule* is judged against rather than the rules
-themselves: the ``Rule`` and ``Violation`` types, the ``Expectation`` that fixes
-every literal a run must produce, the ``_Finding`` a rule reports, and the
-attribution that places an event in a stage without reading the field a rule is
-about to judge. The rules live in :mod:`tests.helpers.event_parity.rules`; the
-``check`` entry point is in :mod:`tests.helpers.event_parity.checks`.
+themselves: the ``Rule`` and ``Violation`` types, the ``Expectation`` structures
+a run is compared with, the ``_Finding`` a rule reports, and the attribution
+that places an event in a stage without reading the field a rule is about to
+judge. ``Expectation`` is built in
+:mod:`tests.helpers.event_parity.expectation`; the rules live in
+:mod:`tests.helpers.event_parity.rules` and
+:mod:`tests.helpers.event_parity.time_rules`; the ``check`` entry point is in
+:mod:`tests.helpers.event_parity.checks`.
 """
 
 from __future__ import annotations
 
 import dataclasses as dc
 import enum
-import os
-import sys
 import typing as typ
-from pathlib import Path
 
 from cuprum.events import ExecEvent, ExecPhase
-from tests.helpers.event_parity import matrix, workload
+from tests.helpers.event_parity import matrix
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
-
-    from tests.helpers.event_parity.runner import StageWitness
+    from pathlib import Path
 
 
 class Rule(enum.StrEnum):
@@ -98,6 +97,10 @@ class StageExpectation:
         The literal lines the stage's stdout must deliver, in order.
     stderr:
         The literal lines the stage's stderr must deliver, in order.
+    pipeline_tags:
+        The pipeline tags this stage must carry, or ``None`` when the subject
+        is not a pipeline. They are literals: the stage's own index and the
+        run's width, never a copy of what the event happened to say.
 
     """
 
@@ -106,6 +109,7 @@ class StageExpectation:
     pid: int | None
     stdout: tuple[str, ...]
     stderr: tuple[str, ...]
+    pipeline_tags: cabc.Mapping[str, object] | None
 
 
 @dc.dataclass(frozen=True, slots=True)
@@ -124,6 +128,8 @@ class Expectation:
         The environment overlay every event must report.
     capture_mode:
         The capture mode every event must report, as the tree spells it.
+    env_mode:
+        The environment policy every event must report, as the tree spells it.
     tags:
         The base observation tags every event must carry. It holds the
         ``capture`` and ``echo`` flags and their per-stream spelling, which
@@ -140,6 +146,7 @@ class Expectation:
     cwd: Path
     env: cabc.Mapping[str, str]
     capture_mode: str
+    env_mode: str
     tags: cabc.Mapping[str, object]
     is_silent: bool
     stages: tuple[StageExpectation, ...]
@@ -166,95 +173,6 @@ _WALL_CLOCK_FLOOR = 1e8
 # expectation rather than compared, because they describe the harness's own
 # instrumentation rather than the run under test.
 _HARNESS_TAGS = frozenset({"event_parity_lines_iterated"})
-
-
-def _stage_count(cell: matrix.Cell) -> int:
-    """Return how many stages a cell's subject runs.
-
-    Returns
-    -------
-    int
-        The number of children the cell spawns.
-    """
-    return workload.stage_count(cell.subject.value)
-
-
-def _stage_lines(
-    subject: str,
-    stage: int,
-    stream: str,
-) -> tuple[str, ...]:
-    """Return the lines one (stage, stream) delivers as *line events*.
-
-    A pipeline's interior stdout is relayed into the next stage and discarded
-    there, so it produces no line event even though the child wrote it.
-
-    Returns
-    -------
-    tuple[str, ...]
-        The lines this (stage, stream) must deliver as line events.
-    """
-    interior_stdout = (
-        subject == matrix.Subject.PIPELINE.value and stage == 0 and stream == "stdout"
-    )
-    if interior_stdout:
-        return ()
-    return workload.literal_lines(subject, stage)[stream]
-
-
-def build_expectation(
-    cell: matrix.Cell,
-    workdir: Path,
-    scripts: cabc.Sequence[str],
-    witnesses: cabc.Sequence[StageWitness],
-) -> Expectation:
-    """Build the literal expectation for one completed cell.
-
-    Parameters
-    ----------
-    cell:
-        The cell that ran.
-    workdir:
-        The directory the children ran in.
-    scripts:
-        The ``-c`` scripts, one per stage, in stage order.
-    witnesses:
-        The witnesses the children wrote, in stage order.
-
-    Returns
-    -------
-    Expectation
-        The literals every emitted event is judged against.
-    """
-    program = str(Path(sys.executable))
-    subject = cell.subject.value
-    witness_pids = [witness.pid for witness in witnesses]
-    stages = tuple(
-        StageExpectation(
-            index=index,
-            argv=(program, "-I", "-c", script),
-            pid=witness_pids[index] if index < len(witness_pids) else None,
-            stdout=_stage_lines(subject, index, "stdout"),
-            stderr=_stage_lines(subject, index, "stderr"),
-        )
-        for index, script in enumerate(scripts)
-    )
-    return Expectation(
-        program=program,
-        project="runtime-tests",
-        cwd=Path(os.path.realpath(workdir)),
-        env={workload.PARITY_VARIABLE: workload.PARITY_VALUE},
-        capture_mode="bytes" if cell.is_byte_mode else "text",
-        tags={
-            "project": "runtime-tests",
-            "capture": cell.mode.capture,
-            "echo": cell.mode.echo,
-            "echo_stdout": cell.mode.echo,
-            "echo_stderr": cell.mode.echo,
-        },
-        is_silent=cell.is_silent,
-        stages=stages,
-    )
 
 
 def applies(rule: Rule, cell: matrix.Cell) -> bool:
@@ -297,12 +215,15 @@ def applies(rule: Rule, cell: matrix.Cell) -> bool:
 def attribute(event: ExecEvent, expectation: Expectation) -> int | None:
     """Return which stage an event belongs to, or ``None`` if it cannot be told.
 
-    Attribution uses only what is *not* under test at that moment, so no check
-    is circular. A pipeline event carries ``pipeline_stage_index`` in its tags.
-    A line event is attributed by its line text, which the workload makes unique
-    per (stage, stream). A lifecycle event is attributed by its argv, which the
-    workload makes unique per stage. An event that attributes to no stage is
-    itself a violation — the run emitted something the workload cannot explain.
+    Attribution uses only what is *not* under test at the moment the event is
+    placed, so no check is circular (D10). A line event is attributed by its
+    line text, which the workload makes unique per (stage, stream). Every
+    other event is attributed by its argv, which the workload makes unique per
+    stage. Neither ``exec_id`` nor a stage tag is read here: those are then
+    checked against this attribution instead of deciding it.
+
+    An event that attributes to no stage is itself a violation — the run
+    emitted something the workload cannot explain.
 
     Parameters
     ----------
@@ -316,10 +237,6 @@ def attribute(event: ExecEvent, expectation: Expectation) -> int | None:
     int | None
         The stage index, or ``None`` when the event cannot be attributed.
     """
-    tags = event.tags
-    tag = tags.get("pipeline_stage_index") if hasattr(tags, "get") else None
-    if tag is not None:
-        return int(typ.cast("int", tag))
     if str(event.phase) in _LINE_PHASES and event.line is not None:
         matches = [
             stage.index

@@ -15,12 +15,18 @@ module re-exports so every existing import keeps working.
 
 from __future__ import annotations
 
+import atexit
 import pathlib
+import shutil
 import tempfile
 import typing as typ
 
 from tests.helpers.event_parity import checks, matrix
-from tests.helpers.event_parity.runner_hooks import _Recorder, _StepClock
+from tests.helpers.event_parity.runner_hooks import (
+    _Recorder,
+    _StepClock,
+    dispatch_shapes,
+)
 from tests.helpers.event_parity.runner_support import (
     _hook_is_active,
     _prepare,
@@ -41,6 +47,13 @@ if typ.TYPE_CHECKING:
     from cuprum.events import ExecEvent
 
 
+# Every directory ``fresh_workdir`` has handed out and not yet seen removed, so
+# a run that forgets to clean up still leaves nothing behind when the process
+# ends. The historical-tree driver calls ``fresh_workdir`` without cleaning up
+# after each cell; the tests that own a cell clean it themselves.
+_OUTSTANDING: set[pathlib.Path] = set()
+
+
 def fresh_workdir() -> pathlib.Path:
     """Return a new temporary directory for one cell's children.
 
@@ -49,7 +62,31 @@ def fresh_workdir() -> pathlib.Path:
     pathlib.Path
         An empty directory outside the repository.
     """
-    return pathlib.Path(tempfile.mkdtemp(prefix="event-parity-"))
+    directory = pathlib.Path(tempfile.mkdtemp(prefix="event-parity-"))
+    _OUTSTANDING.add(directory)
+    return directory
+
+
+def cleanup_workdir(workdir: pathlib.Path) -> None:
+    """Remove one cell's directory and everything the children wrote in it.
+
+    Safe to call twice, and safe to call for a directory that is already gone,
+    so a caller's ``finally`` never masks the failure it is unwinding from.
+
+    Parameters
+    ----------
+    workdir:
+        The directory ``fresh_workdir`` returned for this cell.
+    """
+    _OUTSTANDING.discard(workdir)
+    shutil.rmtree(workdir, ignore_errors=True)
+
+
+@atexit.register
+def _remove_outstanding_workdirs() -> None:
+    """Remove every directory a caller did not clean up."""
+    for workdir in tuple(_OUTSTANDING):
+        cleanup_workdir(workdir)
 
 
 def _active_events(
@@ -95,6 +132,8 @@ def run_cell(
         echoed text, and per-stage witnesses.
     """
     staged = _prepare(cell, workdir)
+    # Clear whatever a previous cell recorded, so a cell's shapes are its own.
+    dispatch_shapes()
     clock = _StepClock()
     results = _run_under_clock(clock_modules, (clock, _StepClock(base=0.0)), staged)
     witnesses = _read_witnesses(workdir, staged.stages)
@@ -105,12 +144,14 @@ def run_cell(
         journal=tuple(staged.journal.entries),
         clock_readings=tuple(clock.readings),
         callback_lines=tuple(staged.journal.callback_lines),
+        iterated_lines=tuple(staged.journal.iterated_lines),
         echoed=(staged.stdout_sink.getvalue(), staged.stderr_sink.getvalue()),
         started_at=tuple(result.started_at for result in results if result is not None),
         captured=tuple(_result_capture(result) for result in results),
         witnesses=witnesses,
         results=results,
         expectation=checks.build_expectation(cell, workdir, staged.scripts, witnesses),
+        dispatch=dispatch_shapes(),
     )
 
 
@@ -118,6 +159,7 @@ __all__ = [
     "CellRun",
     "JournalEntry",
     "StageWitness",
+    "cleanup_workdir",
     "fresh_workdir",
     "run_cell",
 ]

@@ -13,18 +13,14 @@ import dataclasses as dc
 import typing as typ
 
 from tests.helpers.event_parity import matrix
+from tests.helpers.event_parity.expectation import _stage_count
 from tests.helpers.event_parity.spec import (
     _BASE_LIFECYCLE,
-    _LINE_PHASES,
     _PHASE_MEMBERS,
-    _WALL_CLOCK_FLOOR,
     Expectation,
     Rule,
     _Finding,
     _grouped,
-    _Location,
-    _stage_count,
-    attribute,
 )
 
 if typ.TYPE_CHECKING:
@@ -152,104 +148,6 @@ def _literal_lines(
     if stage >= len(expectation.stages):
         return ()
     return getattr(expectation.stages[stage], phase)
-
-
-def _time_rule(run: CellRun) -> tuple[list[_Finding], int]:
-    """Check each event's timestamp is its own fresh reading of the wall clock.
-
-    A line event's ``timestamp`` is a reading of the injected wall clock,
-    distinct within its hook and strictly increasing within a (stage, stream).
-    The readings no event carries number one per stage and equal the results'
-    ``started_at`` values.
-
-    Returns
-    -------
-    tuple[list[_Finding], int]
-        The timestamps that broke the invariant, and the number of events seen.
-    """
-    violations: list[_Finding] = []
-    examined = 0
-    readings = set(run.clock_readings)
-    expectation = run.expectation
-    for hook, events in run.events_by_hook.items():
-        # Distinctness is per hook: a mixed cell's two hooks are handed the
-        # *same* event object, so the same reading appearing under both is the
-        # contract, not a reused reading.
-        found, count = _time_rule_for_hook(hook, events, readings, expectation)
-        violations.extend(found)
-        examined += count
-    return violations, examined
-
-
-def _time_rule_for_hook(
-    hook: str,
-    events: cabc.Sequence[ExecEvent],
-    readings: cabc.Set[float],
-    expectation: Expectation,
-) -> tuple[list[_Finding], int]:
-    """Check one hook's timestamps are fresh, distinct, and increasing per stream."""
-    violations: list[_Finding] = []
-    seen: set[float] = set()
-    previous: dict[tuple[int | None, str], float] = {}
-    for index, event in enumerate(events):
-        stage_index = attribute(event, expectation)
-        where = _Location(hook, stage_index, str(event.phase), index)
-        stamp = event.timestamp
-        violations.extend(_timestamp_findings(stamp, readings, seen, where))
-        seen.add(stamp)
-        if str(event.phase) in _LINE_PHASES:
-            key = (stage_index, str(event.phase))
-            last = previous.get(key)
-            if last is not None and stamp <= last:
-                violations.append(
-                    _Finding(
-                        rule=Rule.TIME,
-                        field="timestamp",
-                        location=where.render(),
-                        expected=f"> {last!r}",
-                        actual=stamp,
-                    )
-                )
-            previous[key] = stamp
-    return violations, len(events)
-
-
-def _timestamp_findings(
-    stamp: float,
-    readings: cabc.Set[float],
-    seen: cabc.Set[float],
-    where: _Location,
-) -> cabc.Iterator[_Finding]:
-    """Yield a finding for a timestamp that is not fresh and distinct.
-
-    Yields
-    ------
-    _Finding
-        One finding if the stamp is not a reading, and one if it repeats.
-    """
-    if stamp not in readings:
-        # A monotonic reading sits near zero, far below the wall clock's epoch
-        # base, so it is reported by name rather than only as "not a reading".
-        detail = (
-            "a reading of the run's wall clock, not its monotonic clock"
-            if stamp < _WALL_CLOCK_FLOOR
-            else "a reading of the run's wall clock"
-        )
-        yield _Finding(
-            rule=Rule.TIME,
-            field="timestamp",
-            location=where.render(),
-            expected=detail,
-            actual=stamp,
-        )
-    if stamp in seen:
-        yield _Finding(
-            rule=Rule.TIME,
-            field="timestamp",
-            location=where.render(),
-            expected="a reading no other event carries",
-            actual=stamp,
-        )
 
 
 def _hook_rule(run: CellRun) -> tuple[list[_Finding], int]:

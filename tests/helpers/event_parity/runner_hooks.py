@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses as dc
+import inspect
+import types
 import typing as typ
 
 from cuprum.events import ExecEvent
@@ -48,6 +50,44 @@ class _StepClock:
         reading = self._base + self._step
         self.readings.append(reading)
         return reading
+
+
+@dc.dataclass(frozen=True, slots=True)
+class _DispatchShape:
+    """One result's dispatch shape as the loop saw it, when it was awaited.
+
+    Attributes
+    ----------
+    is_awaitable:
+        Whether ``inspect.isawaitable`` accepted the result.
+    is_coroutine:
+        Whether ``types.CoroutineType`` accepted it, which is the native
+        coroutine branch and the one D1 requires the awaitable cells to avoid.
+
+    """
+
+    is_awaitable: bool
+    is_coroutine: bool
+
+
+# Every dispatch shape the awaitable hook handed to the dispatcher, in order.
+# A cell's ``awaitable`` and ``mixed`` runs append one per delivered event, so
+# a test can assert that the general branch was actually reached.
+_DISPATCH_SHAPES: list[_DispatchShape] = []
+
+
+def dispatch_shapes() -> tuple[_DispatchShape, ...]:
+    """Return every recorded dispatch shape, and clear the record.
+
+    Returns
+    -------
+    tuple[_DispatchShape, ...]
+        One shape per awaitable result the loop has begun awaiting since the
+        last call.
+    """
+    shapes = tuple(_DISPATCH_SHAPES)
+    _DISPATCH_SHAPES.clear()
+    return shapes
 
 
 class _Parked:
@@ -114,23 +154,30 @@ class _AwaitableEventHook:
         self._exits_seen = 0
 
     def __call__(self, event: ExecEvent) -> cabc.Awaitable[None]:
-        """Reserve this event's slot, then park until every exit is delivered.
+        """Reserve this event's slot, then return a custom awaitable.
 
         The slot is reserved now, at call time, so the recorded order is the
         call order. It is filled only after the park, with 200 loop turns of
         grace, so a run that does not wait for its hooks leaves it empty.
 
+        The return value is a :class:`_ParkedAwaitable`, whose ``__await__``
+        parks. Its type is neither ``None`` nor a native coroutine, so the
+        dispatcher reaches it through ``inspect.isawaitable`` — the exact
+        branch decision D1 requires the ``awaitable`` and ``mixed`` cells to
+        exercise. Returning a coroutine here would silently take the
+        ``types.CoroutineType`` branch instead.
+
         Returns
         -------
         collections.abc.Awaitable[None]
-            The coroutine that parks and then fills the reserved slot.
+            An object whose ``__await__`` parks and then fills the slot.
         """
         index = self._recorder.reserve()
         if event.phase == "exit":
             self._exits_seen += 1
             if self._exits_seen >= self._exits_expected:
                 self._all_exited.set()
-        return self._settle(index, event)
+        return _ParkedAwaitable(self, index, event)
 
     async def _settle(self, index: int, event: ExecEvent) -> None:
         """Park until every exit is in, yield 200 turns, then fill the slot."""
@@ -139,6 +186,50 @@ class _AwaitableEventHook:
         for _ in range(200):
             await asyncio.sleep(0)
         self._recorder.fill(index, event)
+
+
+class _ParkedAwaitable:
+    """A custom awaitable that is not a native coroutine.
+
+    ``inspect.isawaitable`` is true for it because it defines ``__await__``,
+    while ``types.CoroutineType`` is false because it is not a coroutine
+    object, so the dispatcher takes its general awaitable branch. ``__await__``
+    delegates to the hook's parking coroutine.
+
+    ``_DISPATCH_SHAPES`` records the shape of every result this class is
+    handed to the dispatcher as, so a test can assert that the general branch
+    was reached rather than the native-coroutine one. It is written from
+    ``__await__``, which the asyncio task created for the result always calls.
+    """
+
+    __slots__ = ("_event", "_hook", "_index")
+
+    def __init__(
+        self,
+        hook: _AwaitableEventHook,
+        index: int,
+        event: ExecEvent,
+    ) -> None:
+        """Bind the hook, the reserved slot index, and the event."""
+        self._hook = hook
+        self._index = index
+        self._event = event
+
+    def __await__(self) -> cabc.Generator[object, None, None]:
+        """Park until every exit, then fill the reserved slot.
+
+        Returns
+        -------
+        collections.abc.Generator[object, object, None]
+            The generator the event loop drives, mirroring the parking body.
+        """
+        _DISPATCH_SHAPES.append(
+            _DispatchShape(
+                is_awaitable=inspect.isawaitable(self),
+                is_coroutine=type(self) is types.CoroutineType,
+            )
+        )
+        return self._hook._settle(self._index, self._event).__await__()
 
 
 @dc.dataclass(slots=True)
@@ -212,9 +303,11 @@ def _line_callback(
 
 
 __all__ = [
+    "_DispatchShape",
     "_HookSet",
     "_Recorder",
     "_StepClock",
     "_line_callback",
     "_observe_hooks",
+    "dispatch_shapes",
 ]

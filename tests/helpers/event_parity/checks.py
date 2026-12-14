@@ -16,6 +16,8 @@ from tests.helpers.event_parity import field_rules as _field_rules
 from tests.helpers.event_parity import matrix
 from tests.helpers.event_parity import mode_rules as _mode_rules
 from tests.helpers.event_parity import rules as _rules
+from tests.helpers.event_parity import time_rules as _time_rules
+from tests.helpers.event_parity.expectation import build_expectation
 from tests.helpers.event_parity.spec import (
     Expectation,
     Report,
@@ -25,7 +27,6 @@ from tests.helpers.event_parity.spec import (
     _render_finding,
     applies,
     attribute,
-    build_expectation,
 )
 
 if typ.TYPE_CHECKING:
@@ -51,7 +52,7 @@ def check(run: CellRun) -> Report:
         (Rule.FIELD, _field_rules._field_rule),
         (Rule.LITERAL, _field_rules._literal_rule),
         (Rule.LINES, _rules._lines_rule),
-        (Rule.TIME, _rules._time_rule),
+        (Rule.TIME, _time_rules._time_rule),
         (Rule.HOOK, _rules._hook_rule),
         (Rule.ORDER, _rules._order_rule),
         (Rule.MODE, _mode_rules._mode_rule),

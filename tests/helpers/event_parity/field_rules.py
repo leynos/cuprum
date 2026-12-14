@@ -14,6 +14,7 @@ import typing as typ
 from pathlib import Path
 
 from tests.helpers.event_parity import workload
+from tests.helpers.event_parity.expectation import _stage_count
 from tests.helpers.event_parity.spec import (
     _EVENT_FIELDS,
     _HARNESS_TAGS,
@@ -25,7 +26,6 @@ from tests.helpers.event_parity.spec import (
     _Finding,
     _grouped,
     _Location,
-    _stage_count,
     attribute,
 )
 
@@ -241,8 +241,9 @@ _LITERAL_FIELDS: tuple[
     ("cwd", lambda exp, _stage, _event: exp.cwd),
     ("env", lambda exp, _stage, _event: dict(exp.env)),
     ("project", lambda exp, _stage, _event: exp.project),
+    ("env_mode", lambda exp, _stage, _event: exp.env_mode),
     ("capture_mode", lambda exp, _stage, _event: exp.capture_mode),
-    ("tags", lambda exp, _stage, event: _expected_tags(event, exp)),
+    ("tags", lambda exp, stage, event: _expected_tags(event, exp, stage)),
     ("pid", lambda _exp, stage, event: _expected_pid(event, stage)),
 )
 
@@ -268,26 +269,37 @@ def _literals(
             yield (name, resolve(expectation, stage, event))
 
 
-def _expected_tags(event: ExecEvent, expectation: Expectation) -> dict[str, object]:
-    """Return the base tags an event must carry, merged with its stage tags.
+def _expected_tags(
+    event: ExecEvent,
+    expectation: Expectation,
+    stage: StageExpectation,
+) -> dict[str, object]:
+    """Return the whole tag payload an event must carry, as literals.
 
     The workload's tags are exactly the base stage tags — project, capture,
     echo, and the per-stream echo spellings — plus the pipeline's stage
-    indices. Anything else the caller set is absent here, so the comparison is
-    the workload's whole tag payload rather than a subset of it.
+    indices. The pipeline indices are literals from the stage expectation, not
+    a copy of the event's own tag; otherwise a wrong ``pipeline_stages`` value
+    would be checked against itself. The harness's own instrumentation tag is
+    the one value copied, because it describes the harness rather than the run
+    under test.
 
     Returns
     -------
     dict[str, object]
         The tags the event must carry.
     """
+    # A pipeline stage's tags must carry the literal index and width even when
+    # the event under test says something else. Building the pipeline half from
+    # the stage expectation is what makes an inverted ``pipeline_stages`` on
+    # every phase visible; copying it from the event would check it against
+    # itself (D10).
     merged = dict(expectation.tags)
+    if stage.pipeline_tags is not None:
+        merged.update(stage.pipeline_tags)
     for key in _HARNESS_TAGS:
         if key in event.tags:
             merged[key] = event.tags[key]
-    if "pipeline_stage_index" in event.tags:
-        merged["pipeline_stage_index"] = event.tags["pipeline_stage_index"]
-        merged["pipeline_stages"] = event.tags.get("pipeline_stages")
     return merged
 
 

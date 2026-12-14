@@ -136,6 +136,18 @@ class _FaultInstall(_HookFaults):
         """Invert the ``capture`` tag on every line event."""
         self._install_emitter_transform(_flip_capture)
 
+    def _install_project(self) -> None:
+        """Replace every line event's trusted project name."""
+        self._install_emitter_field("project", "wrong-project")
+
+    def _install_env_mode(self) -> None:
+        """Clear every line event's environment-mode field."""
+        self._install_emitter_field("env_mode", None)
+
+    def _install_capture_mode(self) -> None:
+        """Clear every line event's capture-mode field."""
+        self._install_emitter_field("capture_mode", None)
+
     # Whole-factory faults ---------------------------------------------------
 
     def _install_stage_pids_swapped(self) -> None:
@@ -263,6 +275,25 @@ class _FaultInstall(_HookFaults):
             if governed and _context_mode(observation, tag) is fires_when:
                 counter.record()
                 return None
+            return original(observation, context)
+
+        self._install_emitter_factory(factory)
+
+    def _install_extra_clock_read(self) -> None:
+        """Take two wall-clock readings per stage, where T4 allows one."""
+        original = _emitter_factory()
+        counter = self.counter
+        strayed: set[int] = set()
+
+        def factory(
+            observation: _StageObservation,
+            context: _LineEmissionContext,
+        ) -> _LineEventEmitter | None:
+            """Take one more reading for the first stream composed for a stage."""
+            if id(observation) not in strayed:
+                strayed.add(id(observation))
+                observation.wall_clock()
+                counter.record()
             return original(observation, context)
 
         self._install_emitter_factory(factory)

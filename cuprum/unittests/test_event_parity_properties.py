@@ -7,40 +7,49 @@ callback via ``_consume_stream``, and compared against an oracle built from the
 drawn inputs. The oracle never calls ``emit``, so the two cannot drift together.
 
 The property extends the 5.2.2 dispatch specification (V1), whose event is
-fixed, by adding the payload, modes, and generated inputs. A negative control
-runs the same comparison with the ``env`` fault installed and requires it to
-fail, so a passing run is not a comparison that cannot see a defect.
+fixed, by adding the payload, modes, and generated inputs. ``hypothesis.event``
+labels each example's class, and a ``hypothesis.find`` check shows every class
+is reachable, so a label cannot be silently empty. A negative control runs the
+same comparison with the ``env`` fault installed and requires it to fail.
+
+The drawn ``capture`` value decides what the drain must report: the decoded
+payload when capture is on, and ``None`` when it is off.
 """
 
 from __future__ import annotations
 
 import asyncio
-import dataclasses as dc
 import io
 import typing as typ
 
 import pytest
-from hypothesis import HealthCheck, given, settings
-from hypothesis import strategies as st
+from hypothesis import HealthCheck, event, find, given, settings
 
 from cuprum._line_callbacks import (
     _compose_observation_line_callback,
     _StageStreamCallbacks,
 )
 from cuprum._observability import _wait_for_exec_hook_tasks
-from cuprum._pipeline_types import _ExecutionHooks, _StageObservation
 from cuprum._streams import _consume_stream
-from cuprum.context.env_overlay import EnvMode
-from cuprum.events import CaptureMode, ExecEvent
-from cuprum.program import Program
 from cuprum.unittests._stream_drain_support import (
-    _LINE_BOUNDARY_CHARACTERS,
+    _FULL_CAPTURE,
     _config,
     _reader,
+)
+from tests.helpers.event_parity import property_inputs
+from tests.helpers.event_parity.property_inputs import _Case
+from tests.helpers.event_parity.property_support import (
+    _field_values,
+    _observation,
+    _on_line_for,
 )
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
+
+    from cuprum._pipeline_types import _StageObservation
+    from cuprum._stream_drain_finish import _CapturedDrain
+    from cuprum.events import ExecEvent
 
 pytestmark = pytest.mark.skipif(
     __import__("sys").platform == "win32",
@@ -54,173 +63,12 @@ _SETTINGS = settings(
 )
 
 
-class _PropProject:
-    """A project stand-in carrying a drawn name."""
-
-    def __init__(self, name: str) -> None:
-        """Record the project name."""
-        self.name = name
-
-
-class _PropCmd:
-    """A command stand-in exposing only what observation emission reads."""
-
-    def __init__(self, program: str, argv: tuple[str, ...], project: str) -> None:
-        """Bind the programme, argv, and project the stand-in reports."""
-        self.program = Program(program)
-        self._argv = argv
-        self._project = _PropProject(project)
-
-    @property
-    def argv_with_program(self) -> tuple[str, ...]:
-        """The full argv, programme first."""
-        return (str(self.program), *self._argv)
-
-    @property
-    def project(self) -> _PropProject:
-        """The project stand-in."""
-        return self._project
-
-
-@dc.dataclass(frozen=True, slots=True)
-class _Case:
-    """One generated workload case.
-
-    Attributes
-    ----------
-    lines:
-        The lines to write, each already terminated (or not) by the case.
-    payload:
-        The bytes the child writes, joined from ``lines``.
-    split:
-        Where to split ``payload`` into two chunks, exercising a split inside
-        a line or inside a multi-byte character.
-    program:
-        The programme name.
-    argv:
-        The arguments after the programme.
-    project:
-        The project name.
-    pid:
-        The process identifier to bind, or ``None``.
-    on_line:
-        Whether a caller callback is registered.
-    capture:
-        Whether capture is on.
-    echo:
-        Whether echo is on.
-
-    """
-
-    lines: tuple[str, ...]
-    split: int
-    program: str
-    argv: tuple[str, ...]
-    project: str
-    pid: int | None
-    on_line: bool
-    capture: bool
-    echo: bool
-
-
-# A single line's text, excluding the drain's own line-boundary characters so
-# a generated line is one line rather than several. Line splitting is tested
-# by its own properties in the drain tests.
-_LINE_TEXT = st.text(
-    alphabet=st.characters(
-        # Exclude the drain's line boundaries and the surrogate range: a lone
-        # surrogate is a valid Python ``str`` but cannot be UTF-8 encoded, and
-        # a child writes bytes. Generators elsewhere in the suite exclude it
-        # the same way.
-        blacklist_characters="".join(_LINE_BOUNDARY_CHARACTERS),
-        blacklist_categories=("Cs",),
-    ),
-    max_size=20,
-)
-_TERMINATOR = st.sampled_from(("\n", "\r\n"))
-
-
-@st.composite
-def _case(draw: st.DrawFn) -> _Case:
-    """Draw one workload, its metadata, and the chunk split.
-
-    Returns
-    -------
-    _Case
-        A generated workload, ready to drive.
-    """
-    body = draw(st.lists(_LINE_TEXT, min_size=1, max_size=6))
-    terminators = [draw(_TERMINATOR) for _ in body]
-    if not draw(st.booleans()):
-        # Leave the final line unterminated: it must still be emitted.
-        terminators[-1] = ""
-    lines = [text + end for text, end in zip(body, terminators, strict=True)]
-    payload = "".join(lines).encode("utf-8")
-    split = draw(st.integers(min_value=0, max_value=len(payload))) if payload else 0
-    return _Case(
-        lines=tuple(lines),
-        split=split,
-        program=draw(st.text(min_size=1, max_size=8).filter(str.isprintable)),
-        argv=draw(st.lists(st.text(max_size=6), max_size=3).map(tuple)),
-        project=draw(st.text(min_size=1, max_size=8).filter(str.isprintable)),
-        pid=draw(st.one_of(st.none(), st.integers(min_value=0, max_value=2**31 - 1))),
-        on_line=draw(st.booleans()),
-        capture=draw(st.booleans()),
-        echo=draw(st.booleans()),
-    )
-
-
-def _observation(case: _Case, captured: list[ExecEvent]) -> _StageObservation:
-    """Build an observation carrying populated metadata and one hook."""
-    return _StageObservation(
-        cmd=typ.cast("typ.Any", _PropCmd(case.program, case.argv, case.project)),
-        hooks=_ExecutionHooks(
-            before_hooks=(), after_hooks=(), observe_hooks=(captured.append,)
-        ),
-        tags={"project": case.project},
-        cwd=__import__("pathlib").Path("/prop/workdir"),
-        env_overlay={"PARITY": "prop"},
-        pending_tasks=[],
-        wall_clock=lambda: 1_000_000_000.0,
-        env_mode=EnvMode.REPLACE,
-        resolved_path="/prop/bin",
-        capture_mode=CaptureMode.BYTES,
-    )
-
-
-def _expected_fields(case: _Case, line: str) -> dict[str, object]:
-    """Build the field dictionary a line event must equal, from the case.
-
-    The oracle constructs the expected values from the drawn inputs and never
-    calls ``emit``, so a drift between the two is a real divergence rather than
-    a shared mistake.
-
-    Returns
-    -------
-    dict[str, object]
-        Each field name and the value the line event must carry.
-    """
-    return {
-        "phase": "stdout",
-        "program": case.program,
-        "argv": (case.program, *case.argv),
-        "cwd": __import__("pathlib").Path("/prop/workdir"),
-        "env": {"PARITY": "prop"},
-        "env_mode": EnvMode.REPLACE,
-        "resolved_path": "/prop/bin",
-        "capture_mode": CaptureMode.BYTES,
-        "pid": case.pid,
-        "line": line,
-        "project": case.project,
-    }
-
-
 @_SETTINGS
-@given(case=_case())
-def test_generated_lines_reach_the_hook_with_the_drawn_payload(
-    case: _Case,
-) -> None:
-    """Each emitted line event equals the oracle's fields for that line."""
+@given(case=property_inputs._case())
+def test_generated_lines_reach_the_hook_with_the_drawn_payload(case: _Case) -> None:
+    """Each line event equals the oracle, and the drawn capture is honoured."""
+    for label in property_inputs.classify(case):
+        event(label)
     captured: list[ExecEvent] = []
     delivered: list[str] = []
     observation = _observation(case, captured)
@@ -229,107 +77,126 @@ def test_generated_lines_reach_the_hook_with_the_drawn_payload(
         "stdout",
         _StageStreamCallbacks(
             pid=case.pid,
-            on_line=(lambda event: delivered.append(event.text))
-            if case.on_line
-            else None,
+            on_line=_on_line_for(case, delivered),
             started_at=0.0,
         ),
     )
     assert callback is not None, "an observe hook must produce a callback"
+    drain = asyncio.run(_drive(observation, callback, case))
 
-    payload = "".join(case.lines).encode("utf-8")
-    # An empty chunk reads as end of stream, so a two-chunk split must place the
-    # boundary strictly inside the payload. ``split`` in ``(0, len)`` is used as
-    # drawn; the boundary cases fall back to a single chunk.
-    if 0 < case.split < len(payload):
-        chunks = [payload[: case.split], payload[case.split :]]
-    else:
-        chunks = [payload]
+    expected_lines = property_inputs.decoded_lines(case)
+    _assert_capture(case, drain.payload)
+    _assert_events(case, captured, expected_lines)
+    _assert_deliveries(case, delivered, expected_lines)
 
-    async def drive() -> None:
-        """Drain the chunks through the callback and settle the hook tasks."""
-        await _consume_stream(
-            _reader(chunks),
-            _config(io.StringIO(), echo=case.echo),
-            on_line=callback,
+
+def _assert_capture(case: _Case, payload: str | bytes | None) -> None:
+    """Assert the drain's payload matches the drawn capture mode."""
+    if not case.capture:
+        assert payload is None, (
+            f"capture was off, so the drain must report no payload: {payload!r}"
         )
-        await _wait_for_exec_hook_tasks(observation.pending_tasks)
-
-    asyncio.run(drive())
-
-    expected_lines = _decoded_lines(case.lines)
-    if not payload:
-        assert not captured, "an empty payload must emit no line events"
         return
-    observed = [event.line for event in captured]
-    assert observed == expected_lines, (
+    captured_text = "".join(case.lines)
+    assert payload == captured_text, (
+        f"captured text diverged: expected {captured_text!r}, got {payload!r}"
+    )
+
+
+def _assert_events(
+    case: _Case,
+    captured: cabc.Sequence[ExecEvent],
+    expected_lines: tuple[str, ...],
+) -> None:
+    """Assert every hook event carries the drawn line and oracle fields."""
+    observed = [line_event.line for line_event in captured]
+    assert observed == list(expected_lines), (
         f"lines diverged: expected {expected_lines!r}, got {observed!r}"
     )
-    for event, line in zip(captured, expected_lines, strict=True):
-        fields = _field_values(event)
-        for name, expected in _expected_fields(case, line).items():
+    for line_event, line in zip(captured, expected_lines, strict=True):
+        fields = _field_values(line_event)
+        for name, expected in property_inputs.expected_fields(case, line).items():
             assert fields[name] == expected, (
                 f"line {line!r}: field {name!r} diverged; "
                 f"expected {expected!r}, got {fields[name]!r}"
             )
-    if case.on_line:
-        assert delivered == expected_lines, (
-            f"the callback must see each line: expected {expected_lines!r}, "
-            f"got {delivered!r}"
-        )
-    else:
+
+
+def _assert_deliveries(
+    case: _Case,
+    delivered: cabc.Sequence[str],
+    expected_lines: tuple[str, ...],
+) -> None:
+    """Assert the caller's callback saw each line, by its drawn shape."""
+    if case.callback == "absent":
         assert not delivered, "no callback was set, so nothing may be delivered"
+        return
+    assert list(delivered) == list(expected_lines), (
+        f"the callback must see each line: expected {expected_lines!r}, "
+        f"got {list(delivered)!r}"
+    )
 
 
-def _field_values(event: ExecEvent) -> dict[str, object]:
-    """Return every declared field of an event by name.
-
-    Returns
-    -------
-    dict[str, object]
-        Each declared ``ExecEvent`` field and its value.
-    """
-    values = {field.name: getattr(event, field.name) for field in dc.fields(ExecEvent)}
-    # ``program`` is bound to the command's program object, whose ``str`` form is
-    # the catalogue identity; compare the identity, not the object.
-    values["program"] = str(values["program"])
-    return values
-
-
-def _decoded_lines(lines: tuple[str, ...]) -> list[str]:
-    """Return the lines the drain is expected to emit, terminators removed.
-
-    Only a line that carried a terminator, or an unterminated line with text,
-    is emitted. A trailing empty string with no terminator is not a line: the
-    child wrote nothing after the last terminator, and the drain emits nothing
-    for that.
+async def _drive(
+    observation: _StageObservation,
+    callback: cabc.Callable[[str], cabc.Awaitable[None] | None],
+    case: _Case,
+) -> _CapturedDrain:
+    """Drain the case's chunks and settle its hook tasks.
 
     Returns
     -------
-    list[str]
-        The line texts the hook must receive, in write order.
+    _CapturedDrain
+        The drain result, holding the payload the drawn mode asks for.
     """
-    decoded: list[str] = []
-    for line in lines:
-        if line.endswith("\r\n"):
-            decoded.append(line[:-2])
-        elif line.endswith("\n"):
-            decoded.append(line[:-1])
-        elif line:
-            decoded.append(line)
-    return decoded
+    policy = _FULL_CAPTURE if case.capture else None
+    drain = await _consume_stream(
+        _reader(property_inputs.chunks(case)),
+        _config(io.StringIO(), echo=case.echo, capture=policy),
+        on_line=callback,
+    )
+    await _wait_for_exec_hook_tasks(observation.pending_tasks)
+    return drain
+
+
+def test_each_class_the_property_labels_is_reachable() -> None:
+    """Every class the property labels can be drawn, so no label is empty.
+
+    ``hypothesis.find`` searches for one witness of each shape rather than
+    trusting that an unlabelled run happened to cover it.
+    """
+    labels = (
+        "empty-line",
+        "no-trailing-newline",
+        "split-inside-line",
+        "split-multibyte",
+        "callback-awaitable",
+    )
+    for label in labels:
+        found = find(
+            property_inputs._case(),
+            lambda case, label=label: label in property_inputs.classify(case),
+            settings=settings(max_examples=300, deadline=None),
+        )
+        assert found is not None, f"the {label!r} class was not reachable"
 
 
 _NEGATIVE = _Case(
     lines=("alpha\n", "beta\n"),
     split=2,
+    hooks=("sync",),
+    callback="absent",
+    capture=True,
+    echo=False,
+    cwd="/prop/workdir",
+    env=(("PARITY", "prop"),),
+    env_mode="replace",
+    resolved_path=None,
+    capture_mode="text",
+    pid=1,
     program="prop-program",
     argv=(),
     project="prop-project",
-    pid=1,
-    on_line=False,
-    capture=True,
-    echo=False,
 )
 
 
@@ -343,8 +210,9 @@ def test_the_env_fault_is_caught_by_the_same_comparison() -> None:
 
     captured: list[ExecEvent] = []
     observation = _observation(_NEGATIVE, captured)
-
     with faults.installed("env"):
+        # Composed inside the block: the fault replaces the factory that binds
+        # the emitter, and a callback composed before it would hold the real one.
         callback = _compose_observation_line_callback(
             observation,
             "stdout",
@@ -353,21 +221,21 @@ def test_the_env_fault_is_caught_by_the_same_comparison() -> None:
         assert callback is not None, (
             "an observe hook must produce a callback under the env fault"
         )
-        asyncio.run(_drive(observation, callback, b"alpha\nbeta\n"))
+        asyncio.run(_drive_payload(observation, callback, b"alpha\nbeta\n"))
 
-    fields = [_field_values(event) for event in captured]
+    fields = [_field_values(line_event) for line_event in captured]
     assert fields, "the run must have emitted at least one line event"
     assert fields[0]["env"] is None, (
         "the env fault must clear env on the line event; "
         f"it carried {fields[0]['env']!r}"
     )
-    expected_env = _expected_fields(_NEGATIVE, "alpha")["env"]
+    expected_env = property_inputs.expected_fields(_NEGATIVE, "alpha")["env"]
     assert fields[0]["env"] != expected_env, (
         "the comparison must see the env fault as a divergence"
     )
 
 
-async def _drive(
+async def _drive_payload(
     observation: _StageObservation,
     callback: cabc.Callable[[str], cabc.Awaitable[None] | None],
     payload: bytes,

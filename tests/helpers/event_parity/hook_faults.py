@@ -8,9 +8,11 @@ them as ``_install_<name>`` and needs no dispatch table.
 
 from __future__ import annotations
 
+import dataclasses as dc
 import typing as typ
 
-from cuprum import _line_callbacks, _observability
+from cuprum import _line_callbacks, _observability, _stream_drain_loop
+from cuprum.lines import LineEvent
 from tests.helpers.event_parity.faults_support import (
     FaultCounter,
     _base_tags_import_sites,
@@ -95,6 +97,55 @@ class _HookFaults:
             return emit_callback_first
 
         self._patch(_line_callbacks, "_compose_line_callbacks", reordered)
+
+    def _install_line_at_decreasing(self) -> None:
+        """Stamp a later line of a stream earlier than the one before it (T5).
+
+        The caller's ``on_line`` is called with a stamp that steps backwards
+        within one (stage, stream), which is what a stamp taken from the wrong
+        reference or a reused reading looks like. The observe-hook path runs
+        through the real composed callback with ``on_line`` suppressed, so the
+        hook's events stay correct and only ``LineEvent.at`` changes.
+        """
+        original = _line_callbacks._compose_line_callbacks
+        counter = self.counter
+        sequence: dict[tuple[int, str], int] = {}
+
+        def compose(
+            observation: _StageObservation,
+            context: _LineEmissionContext,
+        ) -> cabc.Callable[[str], _LineHookOutcome] | None:
+            """Wrap the composed callback so a stream's stamps step backwards."""
+            on_line = context.on_line
+            emitter_callback = original(observation, dc.replace(context, on_line=None))
+            if emitter_callback is None or on_line is None:
+                return emitter_callback
+
+            def stamp_then_deliver(line: str) -> _LineHookOutcome:
+                """Deliver the line to the hook, then stamp it downwards."""
+                emitter_callback(line)
+                key = (id(observation), str(context.stream))
+                index = sequence.get(key, 0)
+                sequence[key] = index + 1
+                counter.record()
+                return on_line(
+                    LineEvent(stream=context.stream, at=10.0 - index, text=line)
+                )
+
+            return stamp_then_deliver
+
+        self._patch(_line_callbacks, "_compose_line_callbacks", compose)
+
+    def _install_echo_dropped(self) -> None:
+        """Suppress every echoed chunk, so an echo-on cell receives nothing."""
+        counter = self.counter
+
+        def drop(state: object, chunk: bytes) -> None:
+            """Drop the chunk instead of mirroring it."""
+            del state, chunk
+            counter.record()
+
+        self._patch(_stream_drain_loop, "_echo_chunk", drop)
 
     def _install_tags_every_phase(self) -> None:
         """Invert ``capture`` on every phase, not only on line events."""

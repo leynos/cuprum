@@ -38,7 +38,7 @@ if typ.TYPE_CHECKING:
 
     from cuprum.catalogue import ProgramCatalogue
     from cuprum.events import ExecHook
-    from cuprum.sh import CommandResult, SafeCmd
+    from cuprum.sh import BytesCommandResult, CommandResult, SafeCmd
 
 
 def _context(
@@ -92,8 +92,15 @@ def _read_witnesses(
     return tuple(witnesses)
 
 
-def _result_capture(result: CommandResult | None) -> tuple[str | None, str | None]:
+def _result_capture(
+    result: CommandResult | BytesCommandResult | None,
+) -> tuple[str | None, str | None]:
     """Return one result's captured text, or ``(None, None)``.
+
+    A byte run returns its child's own bytes; decoding them reproduces the text
+    a text run would have captured, so the mode rule can compare either mode by
+    the same expected text. ``None`` on a single stream stays ``None``, which
+    is how "not captured" and "captured and empty" stay distinguishable.
 
     Returns
     -------
@@ -102,9 +109,20 @@ def _result_capture(result: CommandResult | None) -> tuple[str | None, str | Non
     """
     if result is None:
         return (None, None)
-    stdout = result.stdout if isinstance(result.stdout, str) else None
-    stderr = result.stderr if isinstance(result.stderr, str) else None
-    return (stdout, stderr)
+    return (_as_text(result.stdout), _as_text(result.stderr))
+
+
+def _as_text(payload: str | bytes | None) -> str | None:
+    """Return one captured payload as text, decoding a byte run's own bytes.
+
+    Returns
+    -------
+    str | None
+        The text, or ``None`` when the stream was not captured.
+    """
+    if isinstance(payload, bytes):
+        return payload.decode("utf-8", errors="replace")
+    return payload
 
 
 @dc.dataclass(slots=True)
@@ -217,13 +235,14 @@ def _run_under_clock(
     clock_modules: cabc.Sequence[types.ModuleType],
     clocks: tuple[_StepClock, _StepClock],
     staged: _Staged,
-) -> tuple[CommandResult | None, ...]:
+) -> tuple[CommandResult | BytesCommandResult | None, ...]:
     """Install the injected clocks, run the cell, and restore the modules.
 
     Returns
     -------
-    tuple[CommandResult | None, ...]
-        One result per stage the run produced.
+    tuple[CommandResult | BytesCommandResult | None, ...]
+        One result per stage the run produced. A byte-mode cell's result is a
+        ``BytesCommandResult``.
     """
     wall, monotonic = clocks
     saved: list[tuple[types.ModuleType, object]] = [

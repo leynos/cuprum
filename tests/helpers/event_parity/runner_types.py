@@ -16,8 +16,9 @@ if typ.TYPE_CHECKING:
 
     from cuprum.events import ExecEvent
     from cuprum.lines import LineEvent
-    from cuprum.sh import CommandResult
+    from cuprum.sh import BytesCommandResult, CommandResult
     from tests.helpers.event_parity import matrix
+    from tests.helpers.event_parity.runner_hooks import _DispatchShape
 
 
 @dc.dataclass(frozen=True, slots=True)
@@ -45,15 +46,19 @@ class StageWitness:
 
 @dc.dataclass(slots=True)
 class _Journal:
-    """A run's journal of synchronous hook and callback calls, plus deliveries.
+    """A run's journal of hook and callback calls, plus both deliveries.
 
-    Bundling the three together keeps the hook builders' signatures small and
-    states that they are one record: the order the synchronous calls ran in,
-    and the lines the caller's callback received.
+    Bundling them together keeps the hook builders' signatures small and states
+    that they are one record: the order the synchronous calls ran in, the lines
+    the caller's callback received, and — for a ``lines()`` cell — the lines the
+    iterator itself yielded. The iterator's deliveries are the only record of
+    what that subject produced, so discarding them would leave its cells
+    unwitnessed.
     """
 
     entries: list[JournalEntry] = dc.field(default_factory=list)
     callback_lines: list[LineEvent] = dc.field(default_factory=list)
+    iterated_lines: list[LineEvent] = dc.field(default_factory=list)
 
     def record_hook(self, event: ExecEvent) -> None:
         """Record one synchronous hook's line delivery."""
@@ -68,6 +73,10 @@ class _Journal:
         self.entries.append(
             JournalEntry(source="callback", stream=str(event.stream), text=event.text)
         )
+
+    def record_iterated(self, event: LineEvent) -> None:
+        """Retain one line the ``lines()`` iterator yielded, unwitnessed by ORDER."""
+        self.iterated_lines.append(event)
 
 
 @dc.dataclass(frozen=True, slots=True)
@@ -108,6 +117,9 @@ class CellRun:
         Every wall-clock reading the injected clock produced, in order.
     callback_lines:
         Every ``LineEvent`` the caller's ``on_line`` received, in order.
+    iterated_lines:
+        Every ``LineEvent`` the ``lines()`` iterator yielded, in order. Empty
+        for every other subject.
     echoed:
         The stdout and stderr text the echo sinks received.
     started_at:
@@ -121,6 +133,9 @@ class CellRun:
         does not return one.
     expectation:
         The literals the cell's run is judged against.
+    dispatch:
+        The shape each awaitable result reached the dispatcher as, in order.
+        Empty for a cell with no awaitable hook.
     """
 
     cell: matrix.Cell
@@ -129,9 +144,11 @@ class CellRun:
     journal: tuple[JournalEntry, ...]
     clock_readings: tuple[float, ...]
     callback_lines: tuple[LineEvent, ...]
+    iterated_lines: tuple[LineEvent, ...]
     echoed: tuple[str, str]
     started_at: tuple[float, ...]
     captured: tuple[tuple[str | None, str | None], ...]
     witnesses: tuple[StageWitness, ...]
-    results: tuple[CommandResult | None, ...]
+    results: tuple[CommandResult | BytesCommandResult | None, ...]
     expectation: typ.Any
+    dispatch: tuple[_DispatchShape, ...] = ()

@@ -44,15 +44,39 @@ PARITY_VALUE = "parity-observed"
 # runs two children never has one overwrite the other's evidence.
 WITNESS_TEMPLATE = "stage-{stage}.json"
 
-_COMMAND_STDOUT = ("alpha", "crlf-line", "", "naïve-Ünïcode", "tail-without-newline")
-_COMMAND_STDERR = ("beta-err", "gamma-err")
-_FIRST_STDOUT = ("first-stdout",)
-_FIRST_STDERR = ("first-err-one", "first-err-two")
-_SECOND_STDOUT = ("second-one", "second-crlf", "second-two", "", "second-naïve")
-_SECOND_STDERR = ("second-err",)
-_CONCURRENT_A = ("a-one", "a-two")
-_CONCURRENT_B = ("b-one", "b-two")
-_BYTES_STDOUT = ("b-one", "�-raw", "b-tail")
+# The exact text each child writes to each stream, terminators included. One
+# table states both a stream's text and, derived once below, its lines, so a
+# capture or echo witness can compare the whole text without restating lines. A
+# ``bytes`` stream is the child's own bytes; every other stream is decoded text.
+_COMMAND_STDOUT_TEXT = "alpha\ncrlf-line\r\n\nnaïve-Ünïcode\ntail-without-newline"
+_COMMAND_STDERR_TEXT = "beta-err\ngamma-err\n"
+# The first stage writes this before relaying stdin. It is a pipe to the next
+# stage, so no parent-side consumer — capture, echo, or callback — sees it.
+_FIRST_STDOUT_TEXT = "first-stdout\n"
+_FIRST_STDERR_TEXT = "first-err-one\nfirst-err-two\n"
+_SECOND_STDOUT_TEXT = "second-one\nsecond-crlf\r\nsecond-two\n\nsecond-naïve\n"
+_SECOND_STDERR_TEXT = "second-err\n"
+_CONCURRENT_A_TEXT = "a-one\na-two\n"
+_CONCURRENT_B_TEXT = "b-one\nb-two\n"
+_BYTES_STDOUT_TEXT = b"b-one\n\xff-raw\nb-tail"
+
+
+def _split_stream_text(text: str) -> tuple[str, ...]:
+    r"""Split one stream's text into the line texts its consumer decodes.
+
+    Only ``\\n`` ends a line, and a preceding ``\\r`` is removed with it; a lone
+    ``\\r`` therefore stays part of its line. A trailing empty string after the
+    final terminator is not a line, because nothing was written after it.
+
+    Returns
+    -------
+    tuple[str, ...]
+        The decoded lines, terminators removed, in write order.
+    """
+    parts = text.split("\n")
+    if not parts[-1]:
+        parts.pop()
+    return tuple(part.removesuffix("\r") for part in parts)
 
 
 def literal_lines(subject: str, stage: int) -> dict[str, tuple[str, ...]]:
@@ -71,31 +95,47 @@ def literal_lines(subject: str, stage: int) -> dict[str, tuple[str, ...]]:
     dict[str, tuple[str, ...]]
         The ``stdout`` and ``stderr`` lines, in write order.
     """
+    text = literal_text(subject, stage)
     return {
-        stream: _stage_stream_lines(subject, stage, stream)
-        for stream in ("stdout", "stderr")
+        stream: _split_stream_text(
+            payload.decode("utf-8", errors="replace")
+            if isinstance(payload, bytes)
+            else payload
+        )
+        for stream, payload in text.items()
     }
 
 
-# Each subject's per-stage (stdout, stderr) line pairs. One table states every
+# Each subject's per-stage (stdout, stderr) texts. One table states every
 # stage's two streams so a lookup cannot drift from its sibling. A subject with
 # one stage has a single entry; a two-stage subject has two.
-_STREAM_LINES: dict[str, tuple[tuple[tuple[str, ...], tuple[str, ...]], ...]] = {
-    "command": ((_COMMAND_STDOUT, _COMMAND_STDERR),),
-    "lines": ((_COMMAND_STDOUT, _COMMAND_STDERR),),
-    "pipeline": ((_FIRST_STDOUT, _FIRST_STDERR), (_SECOND_STDOUT, _SECOND_STDERR)),
-    "bytes": ((_BYTES_STDOUT, ()),),
-    "concurrent": ((_CONCURRENT_A, ()), (_CONCURRENT_B, ())),
+_STREAM_TEXT: dict[str, tuple[tuple[str | bytes, str | bytes], ...]] = {
+    "command": ((_COMMAND_STDOUT_TEXT, _COMMAND_STDERR_TEXT),),
+    "lines": ((_COMMAND_STDOUT_TEXT, _COMMAND_STDERR_TEXT),),
+    "pipeline": (
+        (_FIRST_STDOUT_TEXT, _FIRST_STDERR_TEXT),
+        (_SECOND_STDOUT_TEXT, _SECOND_STDERR_TEXT),
+    ),
+    "bytes": ((_BYTES_STDOUT_TEXT, ""),),
+    "concurrent": ((_CONCURRENT_A_TEXT, ""), (_CONCURRENT_B_TEXT, "")),
 }
 
 
-def _stage_stream_lines(subject: str, stage: int, stream: str) -> tuple[str, ...]:
-    """Return one stage-and-stream's lines from the table.
+def literal_text(subject: str, stage: int) -> dict[str, str | bytes]:
+    """Return the exact text each stream of one stage carries.
+
+    Parameters
+    ----------
+    subject:
+        The subject's value.
+    stage:
+        Zero-based stage index within the subject.
 
     Returns
     -------
-    tuple[str, ...]
-        The lines the child writes to ``stream`` for ``subject`` at ``stage``.
+    dict[str, str | bytes]
+        The ``stdout`` and ``stderr`` text, terminators included. A ``bytes``
+        stream is the child's own bytes.
 
     Raises
     ------
@@ -103,12 +143,36 @@ def _stage_stream_lines(subject: str, stage: int, stream: str) -> tuple[str, ...
         If ``subject`` is not one this harness runs.
     """
     try:
-        stages = _STREAM_LINES[subject]
+        stdout, stderr = _STREAM_TEXT[subject][stage]
     except KeyError:
         msg = f"unknown subject: {subject!r}"
         raise ValueError(msg) from None
-    stdout, stderr = stages[stage]
-    return stdout if stream == "stdout" else stderr
+    return {"stdout": stdout, "stderr": stderr}
+
+
+def consumed_streams(subject: str, stage: int, stages: int) -> tuple[str, ...]:
+    """Return the streams of one stage a parent-side consumer reads.
+
+    A pipeline's interior stdout is relayed into the next stage and discarded
+    there, so neither capture, echo, nor a callback ever holds those bytes.
+
+    Parameters
+    ----------
+    subject:
+        The subject's value.
+    stage:
+        Zero-based stage index within the subject.
+    stages:
+        How many stages the subject runs.
+
+    Returns
+    -------
+    tuple[str, ...]
+        The consumed stream names for this stage.
+    """
+    if subject == "pipeline" and stage < stages - 1:
+        return ("stderr",)
+    return ("stdout", "stderr")
 
 
 def stage_count(subject: str) -> int:
@@ -209,11 +273,15 @@ def concurrent_script(stage: int) -> str:
     """Return one concurrent child's script, which waits for its peer.
 
     Each child writes its own witness, then waits until the peer's witness
-    exists before writing any output. That is the rendezvous that makes the
-    overlap provable: neither can have finished before the other started.
+    exists before writing any output. Neither can therefore have finished
+    before the other started, which is what makes the overlap provable.
 
-    The wait is bounded so a peer that never starts fails the cell with a
-    message rather than hanging until pytest-timeout.
+    The wait is a *child* implementation detail, bounded by an absolute
+    deadline that only elapses if no peer ever starts. No test asserts on how
+    long it took, and the cell's verdict cannot depend on the interval: a peer
+    that starts at all makes this child proceed. The deadline exists so a
+    missing peer fails with a message instead of hanging until pytest-timeout
+    (plan constraint C9; see its note in the ExecPlan).
 
     Returns
     -------
@@ -221,19 +289,19 @@ def concurrent_script(stage: int) -> str:
         The child's ``-c`` script source.
     """
     peer = 1 - stage
-    lines = _CONCURRENT_A if stage == 0 else _CONCURRENT_B
-    body = "".join(f'_emit(out, b"{line}\\n")\n' for line in lines)
+    text = _CONCURRENT_A_TEXT if stage == 0 else _CONCURRENT_B_TEXT
+    body = f"_emit(out, {text.encode()!r})\n"
     return (
         _prologue()
         + f"""\
 import time
 _witness({stage})
-deadline = time.monotonic() + 10.0
 peer = f"stage-{{{peer}}}.json"
+deadline = time.monotonic() + 10.0
 while not os.path.exists(peer):
     if time.monotonic() > deadline:
         raise SystemExit(f"peer {{peer}} never appeared")
-    time.sleep(0.01)
+    time.sleep(0.005)
 _witness({stage}, {{"saw_peer": True}})
 out = sys.stdout.buffer
 {body}"""
@@ -301,8 +369,10 @@ __all__ = [
     "bytes_script",
     "command_script",
     "concurrent_script",
+    "consumed_streams",
     "first_stage_script",
     "literal_lines",
+    "literal_text",
     "read_witness",
     "second_stage_script",
     "stage_count",
