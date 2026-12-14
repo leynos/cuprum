@@ -484,6 +484,21 @@ differs; injected-double tests assert the double was actually called.
   return `None` for an uncaptured stream. It also corrected the ADR's `-I -S`
   flags and reclamation diagnostic, and made the exited-sibling test use a
   `Popen` child that asyncio does not watch.
+- The forty-fifth round found that judging late work against the fixed settle
+  window had been applied to every drain, not only an unproven one. The window
+  exists because a survivor may hold the pipe; a proven cleanup has no such
+  survivor, so a proven run with `timeout=None` has no work deadline at all.
+  Stamping one onto the writer made a callback that ran long after a proven
+  drain raise `TimeoutExpired` on an otherwise successful run. The drain now
+  stamps a work start only for an unproven cleanup; the proven route leaves the
+  stamp unset, and `_work_deadline` already reads an unset stamp as unbounded,
+  so no second guard was needed. A proven-drain case and its unproven
+  counterpart pin both directions, and each fails when the stamp is forced
+  either way. The same round asked for a late-EOF case rather than a
+  completion-timestamp comparison, so the late pipe is now driven through the
+  drain's own rounds under a controlled clock, with non-vacuity assertions that
+  the EOF really came after the pipe window and the callback really finished
+  inside the work window.
 
 ## Decision log
 
