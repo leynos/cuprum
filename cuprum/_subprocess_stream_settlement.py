@@ -52,23 +52,15 @@ async def _reconcile_bounded(
 ) -> _DrainPair | None:
     """Reconcile consumers under the work window, returning None on expiry.
 
-    The bound applies only to ``SUPERVISE_DESCENDANTS``. ``INHERIT`` and
-    ``OWN_GROUP`` keep the capture-aware, unbounded reconciliation they have
-    always had on this route, because issue #779 requires those policies'
-    behaviour to stay exactly as it is; bounding them would report empty stdout
-    for a run whose callback was still active past the allowance.
-
     Returns
     -------
     _DrainPair | None
-        The drained results, or ``None`` when the supervised allowance expired.
+        The drained results, or ``None`` when the allowance expired. The
+        caller recovers a settled stream's text on ``None``, so this route
+        keeps its bound for every policy: it is what lets an expired callback
+        be reported rather than awaited, and the recovery preserves the output
+        either way.
     """
-    if not getattr(ctx.execution, "supervises_descendants", False):
-        # Deferred: the direct module imports this one for its release helpers,
-        # so a module-level import here would close the cycle at load time.
-        from cuprum._subprocess_stream_direct import _reconcile_unbounded
-
-        return await _reconcile_unbounded(ctx, reconcile)
     settle = asyncio.ensure_future(
         _release_after_drain(
             reconcile(
