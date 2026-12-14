@@ -122,6 +122,11 @@ class CellRun:
         The result's own wall-clock start, one per stage.
     captured:
         The stdout and stderr text each stage captured, per stage.
+    captured_raw:
+        The same capture as raw bytes, per stage. A byte-mode cell is compared
+        here rather than through ``captured``, because decoding a byte run with
+        ``errors="replace"`` maps every undecodable byte to one replacement
+        character, so two different invalid bytes would compare equal.
     witnesses:
         One witness per stage that wrote one.
     results:
@@ -148,3 +153,4 @@ class CellRun:
     results: tuple[CommandResult | BytesCommandResult | None, ...]
     expectation: typ.Any
     dispatch: tuple[_DispatchShape, ...] = ()
+    captured_raw: tuple[tuple[bytes | None, bytes | None], ...] = ()

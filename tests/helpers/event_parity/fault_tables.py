@@ -55,6 +55,14 @@ LINES_SYNC = matrix.Cell(
     mode=matrix.OutputMode(capture=True, echo=True, line_callback=False),
 )
 
+# A byte-mode cell that captures but does not echo: its result carries the
+# child's raw bytes, which is what the invalid-byte fault alters.
+BYTES_CAPTURED = matrix.Cell(
+    subject=matrix.Subject.BYTES,
+    hook=matrix.HookKind.SYNC,
+    mode=matrix.OutputMode(capture=True, echo=False, line_callback=False),
+)
+
 
 # The callbacks and delivered lines below are more than one item, so ORDER is
 # checked there and nowhere else among the mode faults.
@@ -261,6 +269,7 @@ SKIPPED_DRAINS: tuple[SkippedDrain, ...] = (
 __all__ = [
     "ASYNC_MODE_CELLS",
     "BASE",
+    "BYTES_CAPTURED",
     "LINES_AWAITABLE",
     "LINES_SYNC",
     "MODE_FAULTS",

@@ -32,6 +32,7 @@ from tests.helpers.event_parity.runner_support import (
     _prepare,
     _read_witnesses,
     _result_capture,
+    _result_capture_raw,
     _run_under_clock,
 )
 from tests.helpers.event_parity.runner_types import (
@@ -152,6 +153,7 @@ def run_cell(
         results=results,
         expectation=checks.build_expectation(cell, workdir, staged.scripts, witnesses),
         dispatch=dispatch_shapes(),
+        captured_raw=tuple(_result_capture_raw(result) for result in results),
     )
 
 

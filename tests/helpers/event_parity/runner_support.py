@@ -102,6 +102,11 @@ def _result_capture(
     the same expected text. ``None`` on a single stream stays ``None``, which
     is how "not captured" and "captured and empty" stay distinguishable.
 
+    This is the *decoded* view. A byte run's raw bytes are kept separately by
+    :func:`_result_capture_raw`, because decoding with ``errors="replace"``
+    maps every undecodable byte to the same replacement character, so two
+    distinct invalid bytes compare equal here.
+
     Returns
     -------
     tuple[str | None, str | None]
@@ -110,6 +115,39 @@ def _result_capture(
     if result is None:
         return (None, None)
     return (_as_text(result.stdout), _as_text(result.stderr))
+
+
+def _result_capture_raw(
+    result: CommandResult | BytesCommandResult | None,
+) -> tuple[bytes | None, bytes | None]:
+    """Return one result's captured payload as raw bytes, or ``(None, None)``.
+
+    A byte run's payload is already bytes; a text run's is encoded back so the
+    same comparison can read either. Kept separate from the decoded view so a
+    byte-mode cell is compared against the workload's own bytes, where two
+    different invalid bytes cannot collapse to one replacement character.
+
+    Returns
+    -------
+    tuple[bytes | None, bytes | None]
+        The stdout and stderr bytes, each ``None`` when not captured.
+    """
+    if result is None:
+        return (None, None)
+    return (_as_bytes(result.stdout), _as_bytes(result.stderr))
+
+
+def _as_bytes(payload: str | bytes | None) -> bytes | None:
+    """Return one captured payload as bytes, encoding a text run's payload.
+
+    Returns
+    -------
+    bytes | None
+        The payload's bytes, or ``None`` when the stream was not captured.
+    """
+    if isinstance(payload, str):
+        return payload.encode("utf-8")
+    return payload
 
 
 def _as_text(payload: str | bytes | None) -> str | None:

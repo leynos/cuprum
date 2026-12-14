@@ -19,6 +19,7 @@ from tests.helpers.event_parity import checks, matrix
 from tests.helpers.event_parity.fault_tables import (
     ASYNC_MODE_CELLS,
     BASE,
+    BYTES_CAPTURED,
     LINES_AWAITABLE,
     LINES_SYNC,
     MODE_FAULTS,
@@ -182,6 +183,16 @@ ROWS: tuple[Row, ...] = (
         frozenset({checks.Rule.TIME}),
         "timestamp",
         2,
+    ),
+    # Changing an invalid byte leaves the decoded text identical (both decode
+    # to U+FFFD), so only the byte cell's raw comparison rejects it. It applies
+    # once, when the byte run's stream is rendered.
+    Row(
+        "bytes_byte_changed",
+        BYTES_CAPTURED,
+        frozenset({checks.Rule.MODE}),
+        "capture",
+        1,
     ),
 )
 

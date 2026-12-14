@@ -264,6 +264,35 @@ class _HookFaults:
         self._patch(line_queue, "_queue_line_sink", factory)
         self._patch(spawn, "_queue_line_sink", factory)
 
+    def _install_bytes_byte_changed(self) -> None:
+        """Change an invalid byte in a byte-mode capture to a different one.
+
+        Every undecodable byte decodes to U+FFFD, so the *decoded* capture is
+        unchanged and only the raw bytes differ. A check that compared the
+        decoded text would pass; one that compares raw bytes must fail.
+
+        The seam is ``_render``, which turns a byte-exact accumulator's raw
+        buffer into the value the result carries. ``_capture_accumulators``
+        binds the name when it imports it, so both the defining module and that
+        module are patched.
+        """
+        from cuprum import _capture_accumulators, _capture_decode
+
+        original = _capture_decode._render
+        counter = self.counter
+
+        def render(retained: bytes, settings: object) -> str | bytes:
+            """Return the rendered payload with one invalid byte changed."""
+            payload = original(retained, settings)
+            if isinstance(payload, bytes) and b"\xff" in payload:
+                counter.record()
+                return payload.replace(b"\xff", b"\xfe", 1)
+            return payload
+
+        self._patch(_capture_decode, "_render", render)
+        if hasattr(_capture_accumulators, "_render"):
+            self._patch(_capture_accumulators, "_render", render)
+
 
 @dc.dataclass(slots=True)
 class _SinkFaultState:

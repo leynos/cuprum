@@ -625,6 +625,17 @@ take effect when the user approves the plan.
   skipped drain now asserts its exact per-cell rule set and primary field
   rather than only that `LINES` is among the rules. The mode and skipped-drain
   tables moved to `fault_tables.py` so `fault_rows.py` stays under the cap.
+- D18. Decision (2026-12-14, review repair): a byte-mode cell's capture is
+  compared as raw bytes, not decoded text. Decoding a byte run with
+  `errors="replace"` maps every undecodable byte to U+FFFD, so `b"\xff-raw"`
+  and `b"\xfe-raw"` decode to the same string; a decoded comparison would call
+  a changed invalid byte equal. The runner now keeps `captured_raw` alongside
+  the decoded `captured`, and the capture witness reads the raw view for a byte
+  cell. The `bytes_byte_changed` fault replaces the first `\xff` with `\xfe` at
+  the render seam, applies once, and is rejected by MODE naming `capture`; with
+  the decoded path emulated it passes unviolated, which is the gap this closes.
+  The raw comparison lives in `byte_capture.py`, split from `mode_rules.py` to
+  stay under the cap.
 
 ## Outcomes & retrospective
 

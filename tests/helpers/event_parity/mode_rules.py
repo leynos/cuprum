@@ -11,6 +11,7 @@ import dataclasses as dc
 import typing as typ
 
 from tests.helpers.event_parity import workload
+from tests.helpers.event_parity.byte_capture import raw_capture_findings
 from tests.helpers.event_parity.expectation import _stage_count
 from tests.helpers.event_parity.iterator_witness import iterator_witness
 from tests.helpers.event_parity.spec import (
@@ -76,13 +77,19 @@ def _overlap_witness(run: CellRun) -> tuple[list[_Finding], int]:
 
 
 def _capture_witness(run: CellRun) -> tuple[list[_Finding], int]:
-    """Check captured text is present exactly when capture is on.
+    r"""Check captured text is present exactly when capture is on.
 
     Every subject's capture is checked. A command or pipeline result carries
     its own captured text; line iteration and byte mode return a result with
     the same field, so all four read the same way. The expected text is the
     workload's own text for each consumed stream, decoded for a byte run, so
     "captured" means the whole stream rather than merely "something arrived".
+
+    A byte-mode cell is compared through its *raw* bytes instead, because
+    decoding with ``errors="replace"`` maps every undecodable byte to the same
+    replacement character: ``b"\\xff-raw"`` and ``b"\\xfe-raw"`` decode to the
+    same text, so a defect that changed an invalid byte would pass the decoded
+    comparison. The raw comparison catches it.
 
     Returns
     -------
@@ -91,9 +98,14 @@ def _capture_witness(run: CellRun) -> tuple[list[_Finding], int]:
     """
     findings: list[_Finding] = []
     for stage, captured in enumerate(run.captured):
+        raw = run.captured_raw[stage] if stage < len(run.captured_raw) else (None, None)
         for stream_index, stream in enumerate(("stdout", "stderr")):
             captured_stream = _CapturedStream(
-                run=run, stage=stage, stream=stream, text=captured[stream_index]
+                run=run,
+                stage=stage,
+                stream=stream,
+                text=captured[stream_index],
+                raw=raw[stream_index],
             )
             findings.extend(_capture_findings(captured_stream))
     return findings, 1
@@ -101,12 +113,13 @@ def _capture_witness(run: CellRun) -> tuple[list[_Finding], int]:
 
 @dc.dataclass(frozen=True, slots=True)
 class _CapturedStream:
-    """One stage's captured text for one stream, and what was asked for."""
+    """One stage's captured payload for one stream, and what was asked for."""
 
     run: CellRun
     stage: int
     stream: str
     text: str | None
+    raw: bytes | None
 
     @property
     def location(self) -> str:
@@ -115,13 +128,18 @@ class _CapturedStream:
 
 
 def _capture_findings(captured: _CapturedStream) -> cabc.Iterator[_Finding]:
-    """Yield a finding when captured text is present or absent wrongly.
+    """Yield a finding when the captured payload is present or absent wrongly.
 
     Yields
     ------
     _Finding
-        One finding if the mode and the captured text disagree.
+        One finding if the mode and the captured payload disagree.
     """
+    if captured.run.cell.is_byte_mode:
+        yield from raw_capture_findings(
+            captured.run, captured.stage, captured.stream, captured.raw
+        )
+        return
     if not captured.run.cell.mode.capture:
         expected: str | None = None
     elif captured.stream not in _consumed(captured.run, captured.stage):
