@@ -2472,6 +2472,25 @@ implemented with the following decisions:
   lambda or a decorated wrapper that returns a coroutine, so it could at best
   select a fast path, never establish correctness.
 
+**The optimizations are proved equivalent, not merely asserted.** Roadmap item
+5.2.3 adds a combinatorial event-parity suite in `tests/helpers/event_parity/`
+that runs a matrix of real children — the full product of four hook kinds,
+eight output modes, and three subjects, plus byte mode and concurrent runs —
+and judges every line event against one specification: that it equals its
+stage's `start` event outside the line fields, carries the workload's literals,
+arrives once in order, and is stamped with its own fresh reading of the
+injected wall clock. Each optimization was judged within its own pair of
+single-commit trees (`7b86b904`/`71aaf3ebe` for 5.2.1, `4419c7c6`/`c0e871fc5`
+for 5.2.2): both trees satisfy the specification in every cell, so by the
+specification's determination each pair emits the same values for the fields
+the item names. The wall-clock invariant carries a per-child term as well as a
+per-event one, because `wall_clock_started_at` is read once when a child is
+spawned, over and above the once-per-event reading a line takes. The full
+commands, counts, and results are in
+[the developers' guide](developers-guide.md#proving-event-parity-across-hooks-and-output-modes)
+and the completed execution plan
+`docs/execplans/5-2-3-combinatorial-event-parity-suite.md`.
+
 ### 8.1.4 Timeouts
 
 This section describes Cuprum's timeout behaviour and the resolution order used

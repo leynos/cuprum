@@ -479,15 +479,23 @@ become opt-in. See tee-hotpath-profiling-baseline-2026-06-12.md §5 (Table 4).
     its message arguments and `extra` mapping for every scheduled task even
     when debug logging is disabled. Measuring that cost and, if worthwhile,
     guarding it is a separate change.
-- [ ] 5.2.3. Add a combinatorial event-parity suite proving the optimized path
-      is
-  behaviour-preserving across the hook-type and stream-mode matrix.
+- [x] 5.2.3. Add a combinatorial event-parity suite proving the optimized path
+  is behaviour-preserving across the hook-type and stream-mode matrix.
   - Requires 5.2.1 and 5.2.2.
   - Cover sync and async hooks crossed with capture, echo, and line-callback
     modes.
   - Success: emitted event payloads (programme, argv, cwd, env, pid, line, and
     timestamp semantics) are equivalent before and after the optimization for
     every combination in the matrix.
+  - Outcome: `tests/helpers/event_parity/` runs the full product of four hook
+    kinds, eight output modes, and three subjects (96 cells) plus 16 byte-mode
+    and concurrent items, each one real run judged against one specification.
+    Each optimization was validated within its own pair of single-commit trees
+    on Python 3.12 and 3.14 with zero violations and matching examined counts;
+    seeded faults are rejected in every non-silent cell. See the
+    [developers' guide](developers-guide.md#proving-event-parity-across-hooks-and-output-modes)
+    and the completed execution plan
+    `docs/execplans/5-2-3-combinatorial-event-parity-suite.md`.
 
 ## 6. Trustworthy, accelerated capture-only consume (issues `#90`, `#127`)
 

@@ -5,9 +5,9 @@ This ExecPlan (execution plan) is a living document. The sections `Constraints`,
 `Outcomes & retrospective`, `Conformance basis`, and `Verification plan` must
 be kept up to date as work proceeds.
 
-Status: APPROVED (expert review applied; scope decisions settled by the user on
+Status: COMPLETE (expert review applied; scope decisions settled by the user on
 2026-12-12; rebased onto `main` at `215e4bfd9`; approved by the user on
-2026-12-14)
+2026-12-14; implemented and documented on 2026-12-14)
 
 Branch: `5-2-3-combinatorial-event-parity-suite`
 
@@ -273,8 +273,15 @@ Other triggers:
       hook/mode rows), the silent run, and the mixed-hook pipeline through
       `scoped`, `SafeCmd.run_sync`, and `sh.observe` only — no injected clock
       and no private seam. The pipeline scenario checks the two hook shapes
-      received the same event *objects*. All ten items pass.
-- [ ] `EP-M6` Documentation and roadmap are reconciled; all gates pass.
+      received the same event _objects_. All ten items pass.
+- [x] (2026-12-14) `EP-M6` Documentation and roadmap are reconciled; all gates
+      pass. `docs/developers-guide.md` gained "Proving event parity across hooks
+      and output modes"; `docs/cuprum-design.md` §8.1.3 gained the equivalence
+      paragraph and the per-child clock term; `docs/repository-layout.md` gained
+      the harness module table; `docs/roadmap.md` item 5.2.3 is ticked with its
+      outcome; `docs/users-guide.md` is unchanged with the reason recorded in
+      `Outcomes & retrospective`. Markdownlint, mdtablefix, spelling, and nixie
+      pass on every changed document.
 
 ## Surprises & discoveries
 
@@ -437,7 +444,53 @@ take effect when the user approves the plan.
 
 ## Outcomes & retrospective
 
-To be completed during implementation.
+Complete. Every acceptance criterion in `Validation and acceptance` holds:
+
+1. `make test`'s Python suite runs the matrix module, whose 112 cell items and
+   four guards pass, plus the seeded-fault, property, and behavioural modules.
+2. Editing `_LineEventEmitter.emit_line` to pass `env=None` now fails three
+   focused tests naming `env`; before this work nothing failed. The same holds
+   for `cwd`, `env_mode`, `resolved_path`, and `capture_mode` (EP-M1).
+3. The emitter is replaced with `None` for the callback-on cells only, and only
+   those cells fail (`no_emission_with_callback`).
+4. The final drain is replaced with a no-op, and every non-silent cell with an
+   `awaitable` or `mixed` hook fails on the lost records.
+5. The historical driver reports zero violations on all four trees on Python
+   3.12 and 3.14, with matching examined counts within each pair, and rejects
+   the five emitter-field faults on `71aaf3ebe` and `c0e871fc5` (EP-M3).
+6. `make test` passes; the new modules add well under 60 seconds serially, and
+   the whole 112-item matrix runs in about three seconds on two processors.
+
+What changed from the plan:
+
+- **Module split.** The harness became fifteen modules under
+  `tests/helpers/event_parity/`, not the four the plan sketched. The repository
+  caps every `tests/helpers/` module at 400 lines, and the specification, the
+  runner, and the faults each outgrew that. The split is by job: matrix,
+  workload, runner (with hooks, support, dispatch, types), spec, checks, rules
+  (with field and mode rules), and faults (with hook faults and support). Each
+  module's docstring names its job, and `docs/repository-layout.md` lists them.
+- **The `start`-count and lifecycle rules were added to `lines`.** The plan put
+  a per-stage "exactly one plan/start/exit/settled" check inside `lines`; that
+  is where it lives, and it is what makes a skipped drain visible without a
+  separate count rule.
+- **A separate wall and monotonic clock.** The plan described one injected
+  clock. Two, distinguished by base, are needed for the `clock_other` fault to
+  be named as "a reading of the monotonic clock".
+- **The oracle found a drain boundary.** Hypothesis showed that a trailing
+  empty string with no terminator is not a line the drain emits; the property
+  oracle now states that rule, and the matrix already agreed with it.
+- **No user-visible change.** The users' guide is unchanged: no behaviour or
+  interface changed, and a sentence claiming payloads do not depend on mode
+  would be false, because `tags` records the mode. This is recorded here rather
+  than added there.
+- **Roadmap item 5.2.3 is ticked** with an outcome line naming the harness and
+  the historical result.
+
+The strongest red evidence remains EP-M1's: five hoisted fields were compared
+only as `None == None`, so a production change that emptied any of them passed
+the whole suite. That is now impossible, and the historical runs show the two
+optimizations changed nothing observable for the fields the item names.
 
 ## Context and orientation
 
@@ -1523,3 +1576,8 @@ specification; tests of retention extend `test_line_observe_support.py`.
   pytest cap is retired and pytest-bdd is 9.0.1 or later); nothing under
   `cuprum/` outside the unit tests changed, so the probes recorded at
   `70e9535ad` stand. No section other than the framework list changed.
+- 2026-12-14: implemented. EP-M1 through EP-M6 are complete; the status is
+  COMPLETE. The harness is fifteen modules under `tests/helpers/event_parity/`,
+  each within the 400-line cap, and the historical runs are recorded in
+  `Artefacts and notes`. The outcomes, the four deviations from the plan, and
+  the users'-guide decision are in `Outcomes & retrospective`.

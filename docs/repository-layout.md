@@ -176,6 +176,39 @@ dispatcher against it, are described under
 
 [dispatch-oracle]: developers-guide.md#verifying-dispatch-against-a-specification-oracle
 
+## Event parity harness
+
+The modules under `tests/helpers/event_parity/` run the combinatorial
+event-parity suite (roadmap item 5.2.3). They split by job:
+
+| Module               | Job                                                                                        |
+| -------------------- | ------------------------------------------------------------------------------------------ |
+| `matrix.py`          | the cell matrix: `HookKind`, `Subject`, `OutputMode`, `Cell`, and the items                |
+| `workload.py`        | the child scripts, literal lines, witness file, and command builders                       |
+| `runner.py`          | `run_cell` and `fresh_workdir`: one real run per cell, returning a `CellRun`               |
+| `runner_hooks.py`    | the recorders, the parking awaitable hook, and the injected step clocks                    |
+| `runner_support.py`  | preparing and running a cell: commands, context, clocks, and results                       |
+| `runner_dispatch.py` | dispatching a cell's subject to the public entry point that runs it                        |
+| `runner_types.py`    | `StageWitness`, `JournalEntry`, `_Journal`, and `CellRun`                                  |
+| `spec.py`            | the vocabulary, the literals, and non-circular event attribution                           |
+| `checks.py`          | `check`, `applies`, and `render`: run each rule where it has content, and render a failure |
+| `rules.py`           | the lines, time, hook, and order rules                                                     |
+| `field_rules.py`     | the field and literal rules, and their helpers                                             |
+| `mode_rules.py`      | the mode rule: capture, echo, and callback each witness themselves                         |
+| `faults.py`          | the emitter and line fault installers, and `installed`                                     |
+| `hook_faults.py`     | the hook, drain, and callback fault installers                                             |
+| `faults_support.py`  | the shared counter, emitter wrapper, module lookups, and seam types                        |
+
+_Table 5: The event-parity harness modules and their jobs._
+
+The suite is run by `cuprum/unittests/test_event_parity_matrix.py` (the matrix),
+`test_event_parity_seeded_faults.py` (the fault rejections),
+`test_event_parity_properties.py` (the generated workloads), and
+`tests/behaviour/test_event_parity_behaviour.py` (the public-API feature,
+`tests/features/event_parity.feature`). The specification and the procedure for
+reading a failure are in the
+[developers' guide](developers-guide.md#proving-event-parity-across-hooks-and-output-modes).
+
 ## Live-byte supervised scenario modules
 
 | Module                                            | Responsibility                                                        |
@@ -188,7 +221,7 @@ dispatcher against it, are described under
 | `tests/helpers/live_byte_orphan_scenario.py`      | Windows orphan-pipe rescue regression.                                |
 | `tests/helpers/live_byte_support.py`              | Shared probes the scenario modules use.                               |
 
-_Table 5: The supervised live-byte scenario modules and their jobs._
+_Table 6: The supervised live-byte scenario modules and their jobs._
 
 `CUPRUM_LIVE_SCENARIO_WAIT_ROUTE=fallback` makes the dispatcher select the
 asyncio reaping route instead of `wait4`, which is how the POSIX scenarios run
