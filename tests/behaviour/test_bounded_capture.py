@@ -24,8 +24,8 @@ the whole payload and whose stderr is longer still.
 
 The payload, stage sources, and run helpers live in
 ``tests/behaviour/_bounded_capture_steps.py`` so the head scenarios in
-``test_head_bounded_capture.py`` drive the identical pipeline; only the step
-decorators are declared here.
+``test_head_bounded_capture_behaviour.py`` drive the identical pipeline; only
+the step decorators are declared here.
 """
 
 from __future__ import annotations

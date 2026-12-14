@@ -24,9 +24,8 @@ from cuprum._capture_decode import (
 )
 from cuprum._capture_file import _FileAccumulator
 from cuprum._capture_head_accumulator import _HeadAccumulator
+from cuprum._capture_outcome import _BoundedReport, _report_bounded_capture
 from cuprum._capture_types import CaptureFinal, CaptureSink
-from cuprum.capture_events import CaptureEvent, CaptureEventCategory
-from cuprum.capture_observation import _emit_capture_event
 from cuprum.capture_policy import (
     BoundedCapture,
     CapturedStream,
@@ -238,25 +237,18 @@ class _BoundedAccumulator:
             else _trim_to_code_point(raw, settings, stream_offset=self._offset)
         )
         dropped = self._dropped + len(raw) - len(retained)
-        if dropped and not self._truncation_emitted:
-            self._truncation_emitted = True
-            _emit_capture_event(
-                CaptureEvent(
-                    stream=self.stream,
-                    category=CaptureEventCategory.TRUNCATED,
-                    total_bytes=self._total,
-                    dropped_bytes=dropped,
-                )
-            )
-        return CaptureFinal(
-            payload=_render(retained, settings),
-            capture=CapturedStream(
+        final, self._truncation_emitted = _report_bounded_capture(
+            _BoundedReport(
                 stream=self.stream,
-                policy=policy_kind(BoundedCapture(max_bytes=self.max_bytes)),
+                settings=settings,
+                policy=BoundedCapture(max_bytes=self.max_bytes),
+                retained=retained,
                 total_bytes=self._total,
                 dropped_bytes=dropped,
             ),
+            already_emitted=self._truncation_emitted,
         )
+        return final
 
     async def cleanup(self) -> None:
         """Release the retained tail; there is nothing on disk to remove."""

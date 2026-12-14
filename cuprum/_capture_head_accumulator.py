@@ -33,17 +33,12 @@ from __future__ import annotations
 import dataclasses as dc
 import typing as typ
 
-from cuprum._capture_decode import (
-    _DecodeSettings,
-    _render,
-    _trim_head_to_code_point,
-)
-from cuprum._capture_types import CaptureFinal
-from cuprum.capture_events import CaptureEvent, CaptureEventCategory
-from cuprum.capture_observation import _emit_capture_event
-from cuprum.capture_policy import CapturedStream, HeadBoundedCapture, policy_kind
+from cuprum._capture_decode import _DecodeSettings, _trim_head_to_code_point
+from cuprum._capture_outcome import _BoundedReport, _report_bounded_capture
+from cuprum.capture_policy import HeadBoundedCapture
 
 if typ.TYPE_CHECKING:
+    from cuprum._capture_types import CaptureFinal
     from cuprum.capture_policy import CaptureStreamName
 
 __all__ = ["_HeadAccumulator"]
@@ -109,25 +104,18 @@ class _HeadAccumulator:
             else _trim_head_to_code_point(raw, self.settings)
         )
         dropped = self._total - len(retained)
-        if dropped and not self._truncation_emitted:
-            self._truncation_emitted = True
-            _emit_capture_event(
-                CaptureEvent(
-                    stream=self.stream,
-                    category=CaptureEventCategory.TRUNCATED,
-                    total_bytes=self._total,
-                    dropped_bytes=dropped,
-                )
-            )
-        return CaptureFinal(
-            payload=_render(retained, self.settings),
-            capture=CapturedStream(
+        final, self._truncation_emitted = _report_bounded_capture(
+            _BoundedReport(
                 stream=self.stream,
-                policy=policy_kind(HeadBoundedCapture(max_bytes=self.max_bytes)),
+                settings=self.settings,
+                policy=HeadBoundedCapture(max_bytes=self.max_bytes),
+                retained=retained,
                 total_bytes=self._total,
                 dropped_bytes=dropped,
             ),
+            already_emitted=self._truncation_emitted,
         )
+        return final
 
     async def cleanup(self) -> None:
         """Release the retained head; there is nothing on disk to remove."""

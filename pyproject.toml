@@ -911,8 +911,18 @@ members = [
 reason = "One per-channel reporter body, over each channel's own event type. The overlap is the hook-invocation and hook-result-report shape: `_invoke_capture_hook ~ _invoke_echo_hook`, one `__all__` tail, and one string `ContextVar` declaration whose channel name differs only in the word. Each channel's log action, `extra` keys, and event fields are its own and separately observable API, so a shared emitter would need a mode flag over which vocabulary to read and which log record to write. The `ContextVar` name is a diagnostic identity: two channels sharing one variable would silently merge their hooks. The registration handles are already shared — both subclass `_TokenTupleRegistration` — so only the emission text remains here."
 
 [[tool.duplication_gate.allow]]
-unit = "cuprum/_capture_accumulators.py::cleanup"
-reason = "One key covers both of the full and bounded accumulators' `cleanup` methods, because the family is two methods of one module rather than two modules sharing an idiom. Each drops its retained bytes by rebinding the buffer, because a memory-backed policy owns nothing on disk to remove; the two classes are deliberately unrelated, the shared `CaptureSink` protocol is structural, and a common base would exist only to hold those two lines. The file-backed accumulator's cleanup is genuinely different — it awaits a spill handle — so there is no third body a shared method could cover."
+members = [
+    "cuprum/_capture_accumulators.py::cleanup",
+    "cuprum/_capture_head_accumulator.py::cleanup",
+]
+reason = "One family of memory-backed accumulators' `cleanup` methods, now spanning two modules because the head policy has its own accumulator module. Each drops its retained bytes by rebinding the buffer, because a memory-backed policy owns nothing on disk to remove; the classes are deliberately unrelated, the shared `CaptureSink` protocol is structural, and a common base would exist only to hold these one-line bodies. The file-backed accumulator's cleanup is genuinely different — it awaits a spill handle — so there is no fourth body a shared method could cover. Widened from a single `unit` key to both names so the family this branch grows stays covered."
+
+[[tool.duplication_gate.allow]]
+members = [
+    "cuprum/_capture_accumulators.py",
+    "cuprum/_capture_head_accumulator.py",
+]
+reason = "Two sibling bounded-capture accumulators: the tail policy (keeps the most recent bytes, dropping the head) and the head policy (keeps the first bytes, dropping the tail). What they genuinely share is already extracted — the record-and-event tail of `finalize` lives in `cuprum._capture_outcome._report_bounded_capture`, which both call. What the detector still matches is the class skeleton: the shared field declarations and the two methods whose bodies differ in the operation that defines each policy. `absorb` keeps the front in one and trims the back in the other; the tail tracks a BOM prefix and a stream offset for fixed-width realignment, which the head needs neither of, and the trim functions differ (leading/anchor repair for a tail versus trailing pending-byte repair for a head). A common base would have to hold `absorb` and `finalize` behind a retention-direction switch — the boolean-mode/inheritance helper the adoption boundary forbids — so the two classes stay unrelated and only the truly common reporting is shared."
 
 # --- Parallel structures -------------------------------------------------
 #

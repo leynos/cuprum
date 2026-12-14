@@ -1,13 +1,13 @@
 """Shared payloads, stage sources, and run helpers for the capture scenarios.
 
-Both ``test_bounded_capture.py`` and ``test_head_bounded_capture.py`` drive the
-same two-stage pipeline — a producer that writes a known payload and a relay
-that echoes it while announcing its length — so the constants that describe it
-and the helpers that build and run it live here. Keeping them in the test
-modules would be two copies free to drift into two subtly different pipelines,
-which is the failure the tail scenarios already warn against: a comparison
-between a head and a tail is only meaningful if both runs used the *same*
-payload and bound.
+Both ``test_bounded_capture.py`` and ``test_head_bounded_capture_behaviour.py``
+drive the same two-stage pipeline — a producer that writes a known payload and
+a relay that echoes it while announcing its length — so the constants that
+describe it and the helpers that build and run it live here. Keeping them in
+the test modules would be two copies free to drift into two subtly different
+pipelines, which is the failure the tail scenarios already warn against: a
+comparison between a head and a tail is only meaningful if both runs used the
+*same* payload and bound.
 
 The step decorators themselves stay in each test module. pytest-bdd registers a
 step against the module that declares it, and two modules binding the identical

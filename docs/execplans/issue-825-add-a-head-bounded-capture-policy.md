@@ -403,13 +403,25 @@ Filled in at completion.
 ## Surprises & discoveries
 
 - Discovery (gate round 1): the behaviour scenario pushed
-  `tests/behaviour/test_bounded_capture.py` to 423 lines, over the 400-line
-  cap the strict `pylint-classic` walk enforces on `PYLINT_TEST_TARGETS` (the
+  `tests/behaviour/test_bounded_capture.py` to 423 lines, over the 400-line cap
+  the strict `pylint-classic` walk enforces on `PYLINT_TEST_TARGETS` (the
   `--disable=too-many-lines` exemption applies only to the *second*
   invocation). Fixed by extracting the shared payload, stage sources, and run
   helpers into `tests/behaviour/_bounded_capture_steps.py` and giving the head
   scenario its own `tests/behaviour/test_head_bounded_capture.py`; both stay
   well under the cap and drive the identical pipeline.
+- Discovery (gate round 2): the duplication gate flagged the two accumulators'
+  shared shape even after the reporting was extracted. The genuinely identical
+  reporting (record construction plus the once-only truncation event) moved to
+  `cuprum/_capture_outcome.py::_report_bounded_capture`; the remaining class
+  skeleton is a reasoned per-family exception, matching the repository's
+  existing `cleanup` precedent, rather than a manufactured inheritance helper.
+  The reused `cleanup` allow entry was widened to name both modules.
+- Discovery (gate round 2): the new behaviour module shared the basename
+  `test_head_bounded_capture` with its unit-test sibling, which collides under
+  pytest's import mode. Renamed the behaviour module to
+  `test_head_bounded_capture_behaviour.py`, matching the `_behaviour` suffix
+  many modules in that directory already use.
 - Discovery (gate round 1): `make test` reported one failure in
   `test_direct_start_fallback_ownership.py::test_public_run_releases_the_fallback_pipes_a_descendant_holds`,
   a test outside this change surface, on a reclaim `TimeoutError` under heavy
