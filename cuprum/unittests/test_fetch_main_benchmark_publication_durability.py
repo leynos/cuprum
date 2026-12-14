@@ -288,6 +288,15 @@ def test_hard_linked_backup_is_synced_before_replacement(
     """A hard-link backup's shared inode is synced before replacement."""
     output_dir = tmp_path / "output"
     output_dir.mkdir()
+    probe_source = output_dir / ".link-probe-source"
+    probe_source.write_text("probe", encoding="utf-8")
+    probe_link = output_dir / ".link-probe"
+    try:
+        os.link(probe_source, probe_link)
+    except OSError:
+        pytest.skip("hard links are unavailable on this filesystem")
+    probe_link.unlink()
+    probe_source.unlink()
     existing = output_dir / "a.json"
     existing.write_text("keep", encoding="utf-8")
     destination_inode = existing.stat().st_ino

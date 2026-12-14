@@ -127,22 +127,54 @@ def _apply_metadata(
         os.utime(descriptor, ns=times)
 
 
+def _require_copied_source(
+    destination: pth.Path,
+    source_stat: os.stat_result,
+    expected: _FileSignature | None,
+) -> None:
+    """Reject a copy whose opened source is not the recorded original.
+
+    The copy opens the destination by path, so the window between recording
+    the signature and opening the file can admit a replacement. Comparing the
+    opened descriptor's identity closes that window: a copied backup can only
+    claim to preserve the version observed during preparation.
+
+    Raises
+    ------
+    ValueError
+        If the opened source does not match the recorded original.
+    """
+    if expected is None:
+        return
+    actual = _FileSignature(
+        source_stat.st_ino,
+        source_stat.st_size,
+        source_stat.st_mtime_ns,
+        stat.S_IMODE(source_stat.st_mode),
+    )
+    if actual != expected:
+        msg = f"destination changed while it was being backed up: {destination}"
+        raise ValueError(msg)
+
+
 def _copy_to_backup(
     destination: pth.Path,
     backup: pth.Path,
     *,
     on_created: cabc.Callable[[], None],
+    expected: _FileSignature | None,
 ) -> None:
     """Copy, complete, and fsync one backup after claiming its name."""
     sink = _open_exclusive(backup)
     try:
         on_created()
         with sink, destination.open("rb") as source:
+            source_stat = os.fstat(source.fileno())
+            _require_copied_source(destination, source_stat, expected)
             shutil.copyfileobj(source, sink, length=_COPY_CHUNK_BYTES)
             sink.flush()
             # Apply the metadata read from the open source, so a path that
             # changes underneath the copy cannot contribute its mode or time.
-            source_stat = os.fstat(source.fileno())
             _apply_metadata(backup, sink.fileno(), source_stat)
             os.fsync(sink.fileno())
     except BaseException:
@@ -156,10 +188,16 @@ def _copy_destination(
     backup: pth.Path,
     *,
     on_created: cabc.Callable[[], None],
+    expected: _FileSignature | None,
 ) -> None:
     """Copy *destination* to *backup* with bounded memory and metadata."""
     try:
-        _copy_to_backup(destination, backup, on_created=on_created)
+        _copy_to_backup(
+            destination,
+            backup,
+            on_created=on_created,
+            expected=expected,
+        )
     except OSError as exc:
         msg = f"cannot preserve existing destination {destination}: copy failed"
         raise ValueError(msg) from exc
@@ -170,12 +208,18 @@ def _link_destination(
     backup: pth.Path,
     *,
     on_created: cabc.Callable[[], None],
+    expected: _FileSignature | None,
 ) -> None:
     """Hard-link *destination* to *backup*, or copy where unsupported."""
     try:
         os.link(destination, backup)
     except OSError:
-        _copy_destination(destination, backup, on_created=on_created)
+        _copy_destination(
+            destination,
+            backup,
+            on_created=on_created,
+            expected=expected,
+        )
     else:
         on_created()
 
@@ -270,7 +314,12 @@ def _prepare_backup(destination: pth.Path, *, progress: _PublishProgress) -> Non
         progress.backups[destination] = backup
 
     try:
-        _link_destination(destination, backup, on_created=record)
+        _link_destination(
+            destination,
+            backup,
+            on_created=record,
+            expected=expected,
+        )
     except BaseException:
         # A partially copied backup stays registered so cleanup can retry; an
         # unclaimed candidate is never recorded in the first place.

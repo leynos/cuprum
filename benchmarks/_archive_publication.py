@@ -22,17 +22,16 @@ from benchmarks._archive_cleanup import (
     remove_created_directories,
     remove_prepared_temps,
 )
-from benchmarks._archive_manifests import (
-    existing_backups,
-    update_backup_manifest,
-    write_unresolved_manifest,
-)
 from benchmarks._archive_preparation import (
     _COPY_CHUNK_BYTES,
     _apply_metadata,
     _open_exclusive,
     _prepare_outputs,
     _sibling_path,
+)
+from benchmarks._archive_recovery import (
+    RollbackIncompleteError,
+    raise_incomplete,
 )
 from benchmarks._archive_state import (
     _file_signature,
@@ -41,47 +40,14 @@ from benchmarks._archive_state import (
     _RollbackState,
 )
 
+# The recovery error is part of this module's contract: callers catch it
+# around `publish_staged_outputs`, so the import above is the re-export.
+__all__ = ["RollbackIncompleteError", "publish_staged_outputs"]
+
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
     from benchmarks._archive_state import _FileSignature
-
-
-class RollbackIncompleteError(RuntimeError):
-    """Publication rollback could not restore every destination.
-
-    Attributes
-    ----------
-    staging_dir : pathlib.Path
-        Staging directory retaining the recovery manifests.
-    unresolved : tuple[pathlib.Path, ...]
-        Outputs whose removal or ownership could not be settled.
-    """
-
-    def __init__(
-        self,
-        staging_dir: pth.Path,
-        *,
-        unresolved: cabc.Iterable[pth.Path] = (),
-    ) -> None:
-        """Record the staging directory and any unresolved outputs."""
-        self.staging_dir = staging_dir
-        self.unresolved = tuple(unresolved)
-        manifest = staging_dir / "backup" / "manifest.json"
-        pending = ", ".join(sorted(str(path) for path in self.unresolved))
-        detail = f"; unresolved: {pending}" if pending else ""
-        manifest_written = False
-        with suppress(OSError):
-            manifest_written = manifest.exists()
-        recovery = (
-            f"see {manifest}"
-            if manifest_written
-            else "no recovery manifest could be written"
-        )
-        super().__init__(
-            f"rollback incomplete; recovery files retained in "
-            f"{staging_dir} ({recovery}){detail}"
-        )
 
 
 def _collect_unlink_failure(destination: pth.Path, state: _RollbackState) -> None:
@@ -199,36 +165,6 @@ def _rollback_outputs(
             state.resolved.add(destination)
 
 
-def _raise_incomplete(
-    progress: _PublishProgress,
-    state: _RollbackState,
-    context: _RecoveryContext,
-) -> typ.NoReturn:
-    """Retain staging and raise the incomplete-rollback error."""
-    pending = set(progress.published) - state.resolved
-    unresolved = state.removals | state.unknown | state.failed | pending
-    with suppress(BaseException):
-        remove_prepared_temps(progress.prepared)
-    with suppress(BaseException):
-        update_backup_manifest(
-            existing_backups(progress.backups),
-            staging_dir=context.staging_dir,
-            output_root=context.output_root,
-        )
-    if unresolved:
-        with suppress(BaseException):
-            write_unresolved_manifest(
-                context.staging_dir,
-                removals=state.removals,
-                unknown=state.unknown,
-                pending=pending,
-            )
-    raise RollbackIncompleteError(
-        context.staging_dir,
-        unresolved=unresolved,
-    ) from context.cause
-
-
 def _discard_durable_restores(
     progress: _PublishProgress,
     state: _RollbackState,
@@ -293,13 +229,13 @@ def _recover_publication(
     except BaseException:  # ruff: ignore[blind-except] - interruptions must retain staging.
         with suppress(BaseException):
             _sync_rollback_directories(progress, state)
-        _raise_incomplete(progress, state, context)
+        raise_incomplete(progress, state, context)
     try:
         _sync_rollback_directories(progress, state)
     except BaseException:  # ruff: ignore[blind-except] - interruptions must retain staging.
-        _raise_incomplete(progress, state, context)
+        raise_incomplete(progress, state, context)
     if state.failures:
-        _raise_incomplete(progress, state, context)
+        raise_incomplete(progress, state, context)
     remove_prepared_temps(progress.prepared)
     _discard_unpublished_backups(progress)
     removed = remove_created_directories(progress.created)

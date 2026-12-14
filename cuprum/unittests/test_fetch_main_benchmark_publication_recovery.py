@@ -206,7 +206,7 @@ def test_unresolved_manifest_failure_still_retains_staging(
         _fail_publication({}, fail_name="b.json"),
     )
     monkeypatch.setattr(
-        "benchmarks._archive_publication.write_unresolved_manifest",
+        "benchmarks._archive_recovery.write_unresolved_manifest",
         _raise_oserror,
     )
 
@@ -361,11 +361,11 @@ def test_interrupted_manifest_update_retains_staging(
         _fail_publication({}, fail_name="b.json"),
     )
     monkeypatch.setattr(
-        "benchmarks._archive_publication.update_backup_manifest",
+        "benchmarks._archive_recovery.update_backup_manifest",
         _raise_interrupt,
     )
     monkeypatch.setattr(
-        "benchmarks._archive_publication.write_unresolved_manifest",
+        "benchmarks._archive_recovery.write_unresolved_manifest",
         _raise_interrupt,
     )
 

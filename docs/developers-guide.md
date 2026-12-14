@@ -4797,8 +4797,11 @@ copy. When rollback cannot finish, the staging directory is retained with
 `backup/manifest.json` mapping each backup to its destination and
 `backup/unresolved.json` listing outputs left pending, uninspectable, or still
 awaiting removal; a partial restore rewrites the backup manifest to the backups
-that remain, and the error says when no manifest could be written. Concurrent
-path containment remains follow-up work in issue #787.
+that remain, and the error says when no manifest could be written. The error
+also reports the rollback operations that failed, so a failure that names no
+destination, such as a failed directory sync in the output root, still reads as
+incomplete recovery rather than a silent success. Concurrent path containment
+remains follow-up work in issue #787.
 
 The [repository layout](repository-layout.md) records module ownership and path
 responsibilities for these components. The behavioural contracts that matter

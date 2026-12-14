@@ -161,6 +161,12 @@ def test_swapped_destination_during_backup_is_rejected(
         replacement,
         ns=(original.st_atime_ns, original.st_mtime_ns),
     )
+    probe_link = output_dir / ".link-probe"
+    try:
+        os.link(existing, probe_link)
+    except OSError:
+        pytest.skip("hard links are unavailable on this filesystem")
+    probe_link.unlink()
     real_link = os.link
 
     def swap_then_link(

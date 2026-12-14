@@ -40,6 +40,7 @@ _Figure 1: Simplified repository tree for contributor orientation._
 | `benchmarks/_archive_preflight.py`    | End- and central-directory parsing, member counting, and the shared `ArchiveLayout`.                                                          |
 | `benchmarks/_archive_preparation.py`  | Destination-local payload and backup preparation, exclusive temporary creation, and bounded copies.                                           |
 | `benchmarks/_archive_publication.py`  | Atomic destination replacement, ownership-checked rollback, and retained recovery state.                                                      |
+| `benchmarks/_archive_recovery.py`     | Incomplete-rollback error and the best-effort recovery manifests written before it is raised.                                                 |
 | `benchmarks/_archive_state.py`        | Publication progress, rollback state, and file identity signatures.                                                                           |
 | `benchmarks/_archive_stream.py`       | Bounded STORED/DEFLATE member decompression, declared-size and CRC validation, and zlib-error translation.                                    |
 | `benchmarks/_archive_zip64.py`        | ZIP64 local-size resolution and local extra-field validation.                                                                                 |
