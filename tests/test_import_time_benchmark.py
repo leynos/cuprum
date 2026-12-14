@@ -178,6 +178,7 @@ def test_compare_trees_interleaves_the_roots(tmp_path: pth.Path) -> None:
     requested: list[str] = []
 
     def record(root: pth.Path, statement: str, _timeout: float) -> object:
+        """Record the root a sample was requested for, then fake a sample."""
         requested.append(root.name)
         return bench.ImportSample(statement, 1.0, 2.0, 1)
 
