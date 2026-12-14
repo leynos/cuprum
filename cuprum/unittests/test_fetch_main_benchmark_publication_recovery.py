@@ -379,3 +379,121 @@ def test_interrupted_manifest_update_retains_staging(
         )
 
     _single_staging_dir(output_dir)
+
+
+def test_manifest_failure_detail_is_reported(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: pth.Path,
+) -> None:
+    """A failed manifest write keeps its detail and marks the manifest stale."""
+    output_dir = tmp_path / "output"
+    output_dir.mkdir()
+    # Leaving `a.json` absent makes rollback attempt a removal, which the
+    # refused unlink turns into a recorded failure and thus incomplete
+    # recovery -- the only path that writes the manifests.
+    monkeypatch.setattr(pth.Path, "unlink", _refuse_output_unlink)
+    monkeypatch.setattr(
+        "benchmarks._archive_publication._replace_path",
+        _fail_publication({}, fail_name="b.json"),
+    )
+
+    def refuse_manifest(*_args: object, **_kwargs: object) -> None:
+        """Fail the backup-manifest rewrite with a recognisable message."""
+        msg = "disk went away"
+        raise OSError(msg)
+
+    monkeypatch.setattr(
+        "benchmarks._archive_recovery.update_backup_manifest",
+        refuse_manifest,
+    )
+
+    with pytest.raises(RollbackIncompleteError, match="rollback incomplete") as caught:
+        extract_artefact_archive(
+            archive_bytes=_two_member_archive(),
+            output_dir=output_dir,
+            limits=_limits(),
+        )
+
+    message = str(caught.value)
+    assert "disk went away" in message, (
+        "the manifest failure's own message must survive into the report"
+    )
+    assert "stale" in message, (
+        "an unrefreshed manifest must be described as stale, not presented as current"
+    )
+    _single_staging_dir(output_dir)
+
+
+def test_prepared_temporary_cleanup_failure_is_reported(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: pth.Path,
+) -> None:
+    """A failure removing a prepared temporary is recorded, not swallowed."""
+    output_dir = tmp_path / "output"
+    output_dir.mkdir()
+    monkeypatch.setattr(pth.Path, "unlink", _refuse_output_unlink)
+    monkeypatch.setattr(
+        "benchmarks._archive_publication._replace_path",
+        _fail_publication({}, fail_name="b.json"),
+    )
+
+    def refuse_cleanup(*_args: object, **_kwargs: object) -> None:
+        """Fail the prepared-temporary cleanup step."""
+        msg = "cleanup blocked"
+        raise OSError(msg)
+
+    monkeypatch.setattr(
+        "benchmarks._archive_recovery.remove_prepared_temps",
+        refuse_cleanup,
+    )
+
+    with pytest.raises(RollbackIncompleteError, match="rollback incomplete") as caught:
+        extract_artefact_archive(
+            archive_bytes=_two_member_archive(),
+            output_dir=output_dir,
+            limits=_limits(),
+        )
+
+    assert "cleanup blocked" in str(caught.value), (
+        "a failed cleanup step must be named in the recovery report"
+    )
+    _single_staging_dir(output_dir)
+
+
+def test_uninspectable_backup_failure_survives_as_incomplete_recovery(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: pth.Path,
+) -> None:
+    """An error while inspecting backups still raises the recovery error."""
+    output_dir = tmp_path / "output"
+    output_dir.mkdir()
+    # Leaving `a.json` absent makes rollback attempt a removal, which the
+    # refused unlink turns into a recorded failure and thus incomplete
+    # recovery -- the only path that writes the manifests.
+    monkeypatch.setattr(pth.Path, "unlink", _refuse_output_unlink)
+    monkeypatch.setattr(
+        "benchmarks._archive_publication._replace_path",
+        _fail_publication({}, fail_name="b.json"),
+    )
+
+    def refuse_inspection(*_args: object, **_kwargs: object) -> None:
+        """Fail the backup-inspection step outright."""
+        msg = "inspection crashed"
+        raise RuntimeError(msg)
+
+    monkeypatch.setattr(
+        "benchmarks._archive_recovery.existing_backups",
+        refuse_inspection,
+    )
+
+    with pytest.raises(RollbackIncompleteError, match="rollback incomplete") as caught:
+        extract_artefact_archive(
+            archive_bytes=_two_member_archive(),
+            output_dir=output_dir,
+            limits=_limits(),
+        )
+
+    assert "inspection crashed" in str(caught.value), (
+        "an inspection failure must be reported rather than replacing the error"
+    )
+    _single_staging_dir(output_dir)

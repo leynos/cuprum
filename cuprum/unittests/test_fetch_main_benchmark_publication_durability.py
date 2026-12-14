@@ -347,3 +347,59 @@ def test_hard_linked_backup_is_synced_before_replacement(
     assert ("fsync", destination_inode) in events[:first_replace], (
         "the hard-linked destination inode must be synced before replacement"
     )
+
+
+def test_interrupted_rollback_sync_reports_every_unsynced_directory(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: pth.Path,
+) -> None:
+    """An interrupt marks destinations in directories the loop never reached."""
+    output_dir = tmp_path / "output"
+    shallow = output_dir / "a"
+    deep = shallow / "b"
+    deep.mkdir(parents=True)
+    # Only the published destinations are restored; `three.json`'s own
+    # publication fails, so it never enters rollback.
+    restored = [deep / "one.json", shallow / "two.json"]
+    for path in [*restored, output_dir / "three.json"]:
+        path.write_text("keep", encoding="utf-8")
+    real_replace = _real_replace_path
+
+    def fail_last(source: pth.Path, destination: pth.Path) -> None:
+        """Fail the final publication so all three destinations roll back."""
+        if destination == output_dir / "three.json":
+            msg = "publication failed"
+            raise OSError(msg)
+        real_replace(source, destination)
+
+    def interrupt_deep(_directory: pth.Path) -> None:
+        """Interrupt the sync at the deepest directory only."""
+        if _directory.resolve() == deep.resolve():
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(
+        "benchmarks._archive_publication._replace_path",
+        fail_last,
+    )
+    monkeypatch.setattr(
+        "benchmarks._archive_publication._sync_directory",
+        interrupt_deep,
+    )
+
+    with pytest.raises(RollbackIncompleteError, match="rollback incomplete") as caught:
+        extract_artefact_archive(
+            archive_bytes=_zip_bytes({
+                "a/b/one.json": b'{"one": true}',
+                "a/two.json": b'{"two": true}',
+                "three.json": b'{"three": true}',
+            }),
+            output_dir=output_dir,
+            limits=_limits(),
+        )
+
+    unresolved = set(caught.value.unresolved)
+    for target in restored:
+        assert target in unresolved, (
+            f"{target} was restored but its directory was never synced, so it "
+            "must be reported unresolved"
+        )

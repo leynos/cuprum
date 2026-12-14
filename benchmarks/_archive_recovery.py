@@ -31,7 +31,9 @@ if typ.TYPE_CHECKING:
 
 def _as_oserror(operation: str, exc: BaseException) -> OSError:
     """Describe a bookkeeping failure as a stable OSError entry."""
-    return OSError(f"{operation} could not be written: {type(exc).__name__}")
+    error = OSError(f"{operation} failed ({type(exc).__name__}: {exc})")
+    error.__cause__ = exc
+    return error
 
 
 class RollbackIncompleteError(RuntimeError):
@@ -121,23 +123,31 @@ def raise_incomplete(
     """
     pending = set(progress.published) - state.resolved
     unresolved = state.removals | state.unknown | state.failed | pending
-    # A bookkeeping failure must still raise the incomplete-rollback error so
-    # staging is retained, but it must not silently disappear from the report:
-    # an unwritten manifest leaves the preparation-time one on disk, which
-    # still lists backups that rollback has already restored and discarded.
-    with suppress(BaseException):
+
+    def record(operation: str, exc: BaseException) -> None:
+        """Record a failed bookkeeping step without abandoning recovery."""
+        state.failures.append(_as_oserror(operation, exc))
+
+    # Every bookkeeping step below must still raise the incomplete-rollback
+    # error so staging is retained, but a failure must not silently disappear
+    # from the report: an unwritten manifest leaves the preparation-time one
+    # on disk, still listing backups that rollback has already discarded.
+    try:
         remove_prepared_temps(progress.prepared)
-    present, uninspectable = existing_backups(progress.backups)
-    unresolved |= set(uninspectable)
+    # An interruption here must still surface as incomplete recovery.
+    except BaseException as exc:  # ruff: ignore[blind-except] - staging must be retained
+        record("prepared temporary cleanup", exc)
     manifest_written = False
     try:
+        present, uninspectable = existing_backups(progress.backups)
+        unresolved |= set(uninspectable)
         update_backup_manifest(
             present,
             staging_dir=context.staging_dir,
             output_root=context.output_root,
         )
-    except BaseException as exc:  # ruff: ignore[blind-except] - must still raise.
-        state.failures.append(_as_oserror("backup manifest", exc))
+    except BaseException as exc:  # ruff: ignore[blind-except] - staging must be retained
+        record("backup manifest", exc)
     else:
         manifest_written = True
     if unresolved:
@@ -148,8 +158,8 @@ def raise_incomplete(
                 unknown=state.unknown,
                 pending=pending,
             )
-        except BaseException as exc:  # ruff: ignore[blind-except] - must still raise.
-            state.failures.append(_as_oserror("unresolved manifest", exc))
+        except BaseException as exc:  # ruff: ignore[blind-except] - staging must be retained
+            record("unresolved manifest", exc)
     raise RollbackIncompleteError(
         context.staging_dir,
         unresolved=unresolved,

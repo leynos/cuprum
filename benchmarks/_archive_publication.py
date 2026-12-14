@@ -195,9 +195,7 @@ def _sync_one_rollback_directory(
     """Sync one rollback directory, recording whether its restores are durable."""
     if not directory.is_dir():
         return
-    # An interrupt here is not an ordinary failure: no destination in
-    # *directory* can be claimed durable, so mark them unresolved before
-    # the interruption propagates and staging is retained.
+    # An ordinary failure leaves the destinations in *directory* unresolved.
     affected = {
         destination for destination in state.changed if destination.parent == directory
     }
@@ -206,10 +204,6 @@ def _sync_one_rollback_directory(
     except OSError as exc:
         state.failures.append(exc)
         _mark_unresolved(state, affected)
-    except BaseException:
-        _mark_unresolved(state, affected)
-        state.restored.difference_update(affected)
-        raise
     else:
         _discard_durable_restores(progress, state, directory)
 
@@ -221,12 +215,28 @@ def _sync_rollback_directories(
     """Sync every directory changed by rollback, recording sync failures."""
     directories = {destination.parent for destination in state.changed}
     directories.update(directory.parent for directory in progress.created)
-    for directory in sorted(
+    ordered = sorted(
         directories,
         key=lambda path: len(path.parts),
         reverse=True,
-    ):
-        _sync_one_rollback_directory(progress, state, directory)
+    )
+    for index, directory in enumerate(ordered):
+        try:
+            _sync_one_rollback_directory(progress, state, directory)
+        except BaseException:
+            # An interrupt is not an ordinary failure: no destination in this
+            # or any directory the loop has not yet reached can be claimed
+            # durable. Mark them all unresolved before the interruption
+            # propagates, so the report does not understate pending work.
+            remaining = set(ordered[index:])
+            unsynced = {
+                destination
+                for destination in state.changed
+                if destination.parent in remaining
+            }
+            _mark_unresolved(state, unsynced)
+            state.restored.difference_update(unsynced)
+            raise
 
 
 def _recover_publication(
