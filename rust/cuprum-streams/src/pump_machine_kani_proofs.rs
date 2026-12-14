@@ -1,9 +1,9 @@
 //! Bounded Kani proofs for the pure pump state machine.
 //!
-//! These proofs establish the invariants #84 calls for over unbounded byte
-//! counts and arbitrary starting states: the running total is monotonic, the
-//! writer latch is sticky, a closed writer drains without accruing bytes, and
-//! the loop stops exactly on EOF.
+//! These proofs establish the invariants over unbounded byte counts and
+//! arbitrary starting states: the running total is monotonic, the writer latch
+//! is sticky, a closed writer accrues no further bytes and stops the loop, and
+//! the loop stops exactly on end of input or a downstream close.
 //!
 //! They exercise [`advance`](super::advance) rather than the private `step`,
 //! because `advance` is where the write precondition lives. Proving `step`
@@ -49,27 +49,42 @@ fn total_is_monotonic_across_a_step() {
 }
 
 #[kani::proof]
-fn loop_stops_exactly_on_eof() {
+fn loop_stops_on_eof_or_a_downstream_close() {
     let mut state = PumpState::from_parts(kani::any(), kani::any());
     let read_len: usize = kani::any();
     let (flow, _) = drive(&mut state, read_len, any_write());
     kani::assert(
+        (flow != Flow::Continue) == (read_len == 0 || !state.writer_open()),
+        "the loop stops exactly on end of input or a closed writer",
+    );
+    kani::assert(
         (flow == Flow::Stop) == (read_len == 0),
-        "the loop stops iff the read returned zero bytes",
+        "only a zero-length read reports end of input",
+    );
+    kani::assert(
+        (flow == Flow::DownstreamClosed) == (read_len != 0 && !state.writer_open()),
+        "a non-empty read stops for a downstream close iff the writer is closed",
     );
 }
 
 #[kani::proof]
-fn closed_writer_drains_without_writing() {
+fn closed_writer_stops_without_writing() {
     // Start from an already-closed writer with an arbitrary running total.
     let mut state = PumpState::from_parts(kani::any(), false);
     let before = state.total_written();
-    let (_, invoked) = drive(&mut state, kani::any(), any_write());
+    let read_len: usize = kani::any();
+    let (flow, invoked) = drive(&mut state, read_len, any_write());
     kani::assert(!invoked, "a closed writer is never written to");
     kani::assert(!state.writer_open(), "a closed writer never reopens");
     kani::assert(
         state.total_written() == before,
         "a closed writer accrues no further bytes",
+    );
+    // A zero-length read is reported as end of input even with a closed
+    // writer; any other read reports the downstream close that stopped it.
+    kani::assert(
+        (read_len == 0 && flow == Flow::Stop) || (read_len != 0 && flow == Flow::DownstreamClosed),
+        "a closed writer stops the loop, naming EOF only for a zero-length read",
     );
 }
 

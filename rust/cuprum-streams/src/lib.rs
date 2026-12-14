@@ -128,7 +128,7 @@ pub(crate) use consume::consume_with_reader_capped;
 use cuprum_native_io::{AsStream, OwnedStream};
 #[cfg(windows)]
 use cuprum_native_io::{SynchronousBorrowedStream, SynchronousOwnedStream};
-pub use errors::PumpError;
+pub use errors::{PumpError, PumpSummary};
 use io_utils::{classify_write, operation_span, read_stream};
 use pump_machine::{Flow, PumpState, WriteEvent, advance};
 #[cfg(windows)]
@@ -201,6 +201,12 @@ impl BufferSize {
 /// The writer drops on success, error, and unwind. The reader's owner must
 /// outlive this borrow and remains responsible for closing it.
 ///
+/// The transfer stops when a write finds the downstream reader gone. It does
+/// **not** keep reading: holding the upstream read end open is what keeps a
+/// producer that nobody reads from alive, so the caller is told the downstream
+/// closed and releases the reader itself. The bytes accepted before the close
+/// are still reported.
+///
 /// # Errors
 /// Returns a semantic I/O, buffer-range, or accounting failure.
 #[cfg(unix)]
@@ -208,7 +214,7 @@ pub fn pump_stream(
     reader: &impl AsStream,
     writer: OwnedStream,
     buffer_size: BufferSize,
-) -> Result<u64, PumpError> {
+) -> Result<PumpSummary, PumpError> {
     cuprum_native_io::with_owned_writer(reader, writer, |source, sink| {
         pump_stream_files(source, sink, buffer_size)
     })
@@ -219,6 +225,10 @@ pub fn pump_stream(
 /// The writer drops on success, error, and unwind. The reader's owner must
 /// outlive this borrow and remains responsible for closing it.
 ///
+/// The transfer stops when a write finds the downstream reader gone, as on
+/// Unix; see [`pump_stream`]'s Unix form for the release obligation this
+/// places on the caller.
+///
 /// # Errors
 /// Returns a semantic I/O, buffer-range, or accounting failure.
 #[cfg(windows)]
@@ -226,7 +236,7 @@ pub fn pump_stream(
     reader: SynchronousBorrowedStream<'_>,
     writer: SynchronousOwnedStream,
     buffer_size: BufferSize,
-) -> Result<u64, PumpError> {
+) -> Result<PumpSummary, PumpError> {
     cuprum_native_io::with_owned_writer(&reader, writer, |source, sink| {
         pump_stream_files(*source, sink.as_synchronous_borrowed(), buffer_size)
     })
@@ -237,7 +247,7 @@ fn pump_stream_files(
     reader: &impl AsStream,
     writer: &impl AsStream,
     buffer_size: BufferSize,
-) -> Result<u64, PumpError> {
+) -> Result<PumpSummary, PumpError> {
     // On Linux, attempt zero-copy splice first.
     #[cfg(target_os = "linux")]
     if let Some(result) = splice::try_splice_pump(reader, writer, buffer_size.value()) {
@@ -253,7 +263,7 @@ fn pump_stream_files(
     reader: SynchronousBorrowedStream<'_>,
     writer: SynchronousBorrowedStream<'_>,
     buffer_size: BufferSize,
-) -> Result<u64, PumpError> {
+) -> Result<PumpSummary, PumpError> {
     pump_stream_files_readwrite(reader, writer, buffer_size)
 }
 
@@ -266,7 +276,7 @@ fn pump_stream_files_readwrite(
     reader: &impl AsStream,
     writer: &impl AsStream,
     buffer_size: BufferSize,
-) -> Result<u64, PumpError> {
+) -> Result<PumpSummary, PumpError> {
     pump_stream_with_io(
         |buffer| read_stream(reader, buffer),
         |chunk| classify_write(writer, chunk),
@@ -281,7 +291,7 @@ fn pump_stream_files_readwrite(
     reader: SynchronousBorrowedStream<'_>,
     writer: SynchronousBorrowedStream<'_>,
     buffer_size: BufferSize,
-) -> Result<u64, PumpError> {
+) -> Result<PumpSummary, PumpError> {
     pump_stream_with_io(
         |buffer| read_stream(reader, buffer),
         |chunk| classify_write(writer, chunk),
@@ -294,7 +304,7 @@ fn pump_stream_with_io(
     mut read: impl FnMut(&mut [u8]) -> Result<usize, PumpError>,
     mut write: impl FnMut(&[u8]) -> Result<WriteEvent, PumpError>,
     buffer_size: BufferSize,
-) -> Result<u64, PumpError> {
+) -> Result<PumpSummary, PumpError> {
     // Operation span (see `operation_span`) so the native I/O events inherit
     // the operation name, `buffer_size`, and `total_bytes` context on every
     // platform while the closures keep the Windows capability boundary local.
@@ -309,9 +319,10 @@ fn pump_stream_with_io(
         let read_len = read(&mut buffer)?;
         let writer_was_open = state.writer_open();
 
-        // `advance` owns zero-length-is-EOF translation and the write
-        // precondition, so this loop and the state-machine tests share them.
-        // Fatal writes propagate without reaching the pure state machine.
+        // `advance` owns zero-length-is-EOF translation, the write
+        // precondition, and the stop-at-close rule, so this loop and the
+        // state-machine tests share them. Fatal writes propagate without
+        // reaching the pure state machine.
         let flow = advance(&mut state, read_len, || {
             let chunk = buffer
                 .get(..read_len)
@@ -319,23 +330,27 @@ fn pump_stream_with_io(
             write(chunk)
         })?;
 
-        // Observe the latch here so the broken-pipe drain event remains visible
-        // outside the deliberately pure `pump_machine`.
+        // Observe the close here so it stays visible outside the deliberately
+        // pure `pump_machine`, and name the stop rather than a drain that no
+        // longer happens.
         if writer_was_open && !state.writer_open() {
             tracing::debug!(
                 bytes_transferred = state.total_written(),
-                "broken pipe; draining reader"
+                "downstream closed; stopping transfer"
             );
         }
 
-        if flow == Flow::Stop {
+        if flow != Flow::Continue {
             break;
         }
     }
 
-    let total_written = state.total_written();
-    span.record("total_bytes", total_written);
+    let summary = PumpSummary {
+        bytes_written: state.total_written(),
+        downstream_closed: !state.writer_open(),
+    };
+    span.record("total_bytes", summary.bytes_written);
     span.record("read_retries", io_utils::read_retry_count());
     span.record("write_retries", io_utils::write_retry_count());
-    Ok(total_written)
+    Ok(summary)
 }

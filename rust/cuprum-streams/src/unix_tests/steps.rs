@@ -134,7 +134,7 @@ pub(super) fn the_public_pump_runs(context: &StreamContext, size: isize) -> Step
         .ok_or_else(|| "no borrowed reader was recorded; a Given step must run first".to_owned())?;
     context.hangup_logged.set(captured.event_matches(
         Level::DEBUG,
-        "broken pipe; draining reader",
+        "downstream closed; stopping transfer",
         &[("bytes_transferred", "0")],
     ));
     context.pump_outcome.set(observe_pump(result));
@@ -198,7 +198,9 @@ fn the_pump_reports_the_payload_length(context: &StreamContext) -> StepResult<()
 #[then("the pump reports nothing transferred")]
 fn the_pump_reports_nothing_transferred(context: &StreamContext) -> StepResult<(), String> {
     match recorded(&context.pump_outcome, "pump outcome")? {
-        ObservedPump::Transferred(0) => Ok(()),
+        // Either the source reached end of input with nothing delivered, or
+        // the pump stopped on the hung-up downstream having delivered nothing.
+        ObservedPump::Transferred(0) | ObservedPump::DownstreamClosed(0) => Ok(()),
         other => Err(format!(
             "no bytes may reach a downstream that hung up, found {other:?}"
         )),
@@ -217,14 +219,28 @@ fn the_pump_reports_a_stream_io_failure(context: &StreamContext) -> StepResult<(
     }
 }
 
-#[then("the pump logged the broken-pipe drain")]
-fn the_pump_logged_the_broken_pipe_drain(context: &StreamContext) -> StepResult<(), String> {
+#[then("the pump reported a downstream close")]
+fn the_pump_reported_a_downstream_close(context: &StreamContext) -> StepResult<(), String> {
+    match recorded(&context.pump_outcome, "pump outcome")? {
+        ObservedPump::DownstreamClosed(bytes) => {
+            if bytes != 0 {
+                return Err(format!(
+                    "a downstream that hung up accepts no bytes, found {bytes}"
+                ));
+            }
+        }
+        other => {
+            return Err(format!(
+                "the pump must report a downstream close, found {other:?}"
+            ));
+        }
+    }
     if recorded(&context.hangup_logged, "hang-up capture")? {
         Ok(())
     } else {
         Err(concat!(
-            "the pump must log \"broken pipe; draining reader\" with ",
-            "bytes_transferred = 0 at DEBUG",
+            "the pump must log \"downstream closed; stopping transfer\" with ",
+            "bytes_transferred at DEBUG",
         )
         .to_owned())
     }
@@ -258,21 +274,28 @@ fn the_consume_output_equals_the_decoded_payload(
     }
 }
 
-#[then("the source is drained to end of input")]
-pub(super) fn the_source_is_drained_to_end_of_input(
+#[then("the pump stopped before draining the source")]
+pub(super) fn the_pump_stopped_before_draining_the_source(
     context: &StreamContext,
 ) -> StepResult<(), String> {
+    let payload = recorded_payload(context)?;
+    // The source write end is already closed, so reading here returns what the
+    // pump did not consume. A stopped pump leaves the unread tail behind; a
+    // draining one leaves nothing.
     let remaining = context
         .reader
         .with_ref(|reader| read_to_eof_bounded(reader, EOF_DEADLINE))
         .ok_or_else(|| "no borrowed reader was recorded; a Given step must run first".to_owned())?
         .map_err(|error| format!("the source EOF observation failed: {error}"))?;
-    if remaining.is_empty() {
+    let left_a_tail = !remaining.is_empty() && payload.bytes.ends_with(&remaining);
+    if left_a_tail {
         Ok(())
     } else {
         Err(format!(
-            "the pump must drain the source to EOF, but {} bytes remained",
+            "the pump must stop without draining the source, leaving the unread tail; \
+             leftover {} of {} bytes",
             remaining.len(),
+            payload.bytes.len(),
         ))
     }
 }

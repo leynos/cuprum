@@ -5162,13 +5162,30 @@ running. A run that must settle whatever the producer does needs its own
 pipeline timeout; the release shortens the common case, it does not replace
 that deadline.
 
-Every hop that falls back to the Python pump inherits this rule, since all of
-them reach `_pump_stream` (see [section 13.4](#134-fallback-strategy)). The
-native Rust transfer loop does not: it drains the reader for the whole
-transfer, so an early downstream close has no bounded window to expire and no
-timeout branch from which to release. A producer that never stops writing
-therefore keeps a native hop busy for as long as it writes; that path is
-outside this change's scope.
+Every hop inherits this rule, whichever backend carries it. A hop that falls
+back to the Python pump reaches `_pump_stream` (see
+[section 13.4](#134-fallback-strategy)); a successful native Rust hand-off
+reaches the same window once its worker has settled. The two differ in *when*
+the window runs, not in what it does. The native transfer loop stops at the
+first downstream close and reports the bytes it delivered, rather than draining
+the reader to end of input: draining would keep the upstream read end open for
+as long as the producer writes. Once the worker settles, the completion callback
+closes the worker's reader duplicates and resumes the transport, and
+`_pump_stream_dispatch` runs `_settle_downstream_close` against that transport.
+A clean transfer already reached end of input, so the drain returns at once and
+releases nothing; a hop the worker stopped short of spends the 0.25 s window and
+then releases the reader, so a still-writing producer meets a broken pipe
+exactly as it does after a Python hop. The release is best-effort on both
+paths, and a pipeline `timeout` remains the bound of last resort.
+
+The window cannot run earlier, and the ordering is a correctness requirement
+rather than a simplification. Nothing outside the worker may close the
+transport while the worker holds its duplicates: the producer's next write
+fails only when *every* read end of its stdout pipe is closed, and the worker's
+worker-owned duplicate and the `os.dup` it lends to Rust keep the pipe readable
+regardless of what happens to the transport's descriptor. Closing the transport
+mid-transfer would therefore release nothing and race a live descriptor. The
+window runs after settlement, when the duplicates are provably gone.
 
 #### Raw descriptor lifecycle
 

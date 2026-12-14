@@ -3,7 +3,7 @@
 //! The lifecycle model belongs to the Python integration crate, but its I/O
 //! outcomes must drive the same private state machine as production pumping.
 
-use crate::pump_machine::{PumpState, WriteEvent, advance};
+use crate::pump_machine::{Flow, PumpState, WriteEvent, advance};
 
 /// Exercise the production transition sequence for successful native I/O.
 pub fn drive_successful_pump() {
@@ -36,22 +36,38 @@ pub fn drive_downstream_close() {
         Ok::<WriteEvent, ()>(WriteEvent::Closed { bytes: 0 })
     });
     assert!(outcome.is_ok(), "a downstream close is a non-fatal outcome");
+    assert_eq!(
+        outcome.ok(),
+        Some(Flow::DownstreamClosed),
+        "the latching write must stop the loop"
+    );
     assert_eq!(pump.total_written(), 0, "a closed writer accepts no bytes");
     assert!(
         !pump.writer_open(),
         "downstream close must latch the writer shut"
     );
-    let drain = advance(&mut pump, 1, || -> Result<WriteEvent, ()> {
-        unreachable!("closed writer drains")
+    let stopped = advance(&mut pump, 1, || -> Result<WriteEvent, ()> {
+        unreachable!("a closed writer is never written to")
     });
-    assert!(drain.is_ok(), "closed writers must drain later chunks");
-    assert_eq!(pump.total_written(), 0, "draining must not add bytes");
-    assert!(!pump.writer_open(), "draining must not reopen the writer");
+    assert_eq!(
+        stopped.ok(),
+        Some(Flow::DownstreamClosed),
+        "a closed writer must keep the loop stopped, not drain it"
+    );
+    assert_eq!(pump.total_written(), 0, "a stopped loop must not add bytes");
+    assert!(
+        !pump.writer_open(),
+        "a stopped loop must not reopen the writer"
+    );
     let eof = advance(&mut pump, 0, || -> Result<WriteEvent, ()> {
         unreachable!("EOF never writes")
     });
-    assert!(eof.is_ok(), "EOF after a close must stay non-fatal");
-    assert_eq!(pump.total_written(), 0, "EOF must not add drained bytes");
+    assert_eq!(
+        eof.ok(),
+        Some(Flow::Stop),
+        "a zero-length read reports end of input even with a closed writer"
+    );
+    assert_eq!(pump.total_written(), 0, "EOF must not add bytes");
     assert!(!pump.writer_open(), "EOF must not reopen the writer");
 }
 

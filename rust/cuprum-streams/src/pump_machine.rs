@@ -2,15 +2,24 @@
 //!
 //! [`pump_stream_files_readwrite`](crate::pump_stream_files_readwrite) drives
 //! real descriptor I/O, but its bug-prone logic is pure: how a read outcome and
-//! a write outcome move the running byte total and the latched `writer_open`
-//! flag. Extracting that decision here lets it be checked exhaustively with
-//! proptest and Kani, free of descriptors and `io::Error`.
+//! a write outcome move the running byte total, the latched `writer_open`
+//! flag, and why the loop ends. Extracting that decision here lets it be
+//! checked exhaustively with proptest and Kani, free of descriptors and
+//! `io::Error`.
 //!
 //! Fatal read and write errors are handled by the caller — they short-circuit
 //! the loop by propagating the real [`PumpError`](crate::errors::PumpError), so
 //! they never reach this machine. It models only the non-fatal transitions:
-//! reading a chunk, reaching EOF, a completed write, and the non-fatal
-//! broken-pipe write that latches the writer closed.
+//! reading a chunk, reaching EOF, and the write outcomes that either keep the
+//! writer open or latch it closed.
+//!
+//! A latched-closed writer **stops** the loop rather than draining the reader.
+//! Draining would keep the read end of the upstream pipe open indefinitely,
+//! which is exactly the hold that keeps a still-writing producer alive; the
+//! caller releases that reader instead. The loop must therefore never read a
+//! chunk it will not write, and [`advance`] reports the stop as
+//! [`Flow::DownstreamClosed`] so the caller can tell it apart from end of
+//! input.
 
 /// What one loop iteration did, in a form that cannot express an impossible
 /// combination.
@@ -25,9 +34,6 @@
 enum Transition {
     /// A chunk was read while the writer was open, and this write resulted.
     Wrote(WriteEvent),
-    /// A chunk was read after the writer latched closed, so the iteration only
-    /// drains the upstream reader.
-    Drained,
     /// The read returned zero bytes: end of input.
     Eof,
 }
@@ -75,13 +81,15 @@ impl PumpState {
     pub(crate) const fn writer_open(self) -> bool { self.writer_open }
 }
 
-/// Whether the pump loop continues or stops after an iteration.
+/// Whether the pump loop continues or stops after an iteration, and why.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Flow {
-    /// Keep reading.
+    /// Keep reading: the chunk was written while the writer stayed open.
     Continue,
-    /// Stop: the read reached EOF.
+    /// Stop: the read reached end of input.
     Stop,
+    /// Stop: the write found the downstream reader gone.
+    DownstreamClosed,
 }
 
 /// Advance the machine by one loop iteration, writing only when permitted.
@@ -89,15 +97,20 @@ pub(crate) enum Flow {
 /// This is the pump's whole transition policy and the only production entry
 /// point into the machine. It translates the raw read length — zero bytes is
 /// end of input, anything else is a chunk — and runs `write_once` **only**
-/// when a chunk was read while the writer is still open. On EOF, or once the
-/// writer has latched closed, no write is attempted and the iteration merely
-/// drains the reader.
+/// when a chunk was read while the writer is still open. A latching write
+/// reports [`Flow::DownstreamClosed`], and the caller must stop reading on that
+/// verdict: the reader is released rather than held open for a producer
+/// nothing will read. The caller has already performed the read this iteration
+/// describes, so the rule is a contract on its loop, not something `advance`
+/// can enforce by refusing the argument.
 ///
 /// Keeping the length translation and the write precondition together here
 /// means the pump loop, the property tests, and the bounded proofs exercise
 /// one definition of them rather than three copies.
 ///
-/// A closed writer never reopens and never accrues more bytes.
+/// A closed writer never reopens, never accrues more bytes, and never causes a
+/// write. A chunk presented with a closed writer reports the close and changes
+/// nothing.
 ///
 /// # Errors
 ///
@@ -118,16 +131,24 @@ pub(crate) enum Flow {
 /// assert!(state.writer_open());
 /// ```
 ///
-/// A broken pipe latches the writer closed, after which chunk reads drain the
-/// reader without writing again, and a zero-length read stops the loop:
+/// A broken pipe latches the writer closed and stops the loop, so a
+/// zero-length read never happens because the loop never reads again:
 ///
 /// ```rust,ignore
-/// advance(&mut state, 4, || Ok::<_, Infallible>(WriteEvent::Closed { bytes: 2 }))?;
+/// let flow = advance(&mut state, 4, || {
+///     Ok::<_, Infallible>(WriteEvent::Closed { bytes: 2 })
+/// })?;
+/// assert_eq!(flow, Flow::DownstreamClosed);
 /// assert!(!state.writer_open());
+/// assert_eq!(state.total_written(), 2);
 ///
-/// // The writer is closed, so this closure is never called.
-/// advance(&mut state, 4, || unreachable!("a closed writer is never written to"))?;
-/// assert_eq!(state.total_written(), 2, "a drained chunk adds nothing");
+/// // The writer is closed, so this closure is never called, and the chunk is
+/// // never read: no read happens once the writer has latched.
+/// assert_eq!(
+///     advance(&mut state, 4, || unreachable!("a closed writer is never written to"))?,
+///     Flow::DownstreamClosed,
+/// );
+/// assert_eq!(state.total_written(), 2, "a stopped loop adds nothing");
 ///
 /// assert_eq!(advance(&mut state, 0, || unreachable!())?, Flow::Stop);
 /// ```
@@ -141,7 +162,10 @@ pub(crate) fn advance<E>(
     } else if state.writer_open() {
         Transition::Wrote(write_once()?)
     } else {
-        Transition::Drained
+        // The caller must not have read this chunk: a latched writer ends the
+        // loop. Reaching here with a chunk means the caller kept reading, and
+        // `step` reports the stop so the caller can release the reader.
+        return Ok(Flow::DownstreamClosed);
     };
     Ok(step(state, transition))
 }
@@ -163,10 +187,15 @@ pub(crate) fn advance<E>(
 const fn step(state: &mut PumpState, transition: Transition) -> Flow {
     match transition {
         Transition::Eof => Flow::Stop,
-        Transition::Drained => Flow::Continue,
         Transition::Wrote(event) => {
             apply_write(state, event);
-            Flow::Continue
+            // Only a latching write ends the loop; `apply_write` is what
+            // decides that, so the flow and the latch cannot disagree.
+            if state.writer_open() {
+                Flow::Continue
+            } else {
+                Flow::DownstreamClosed
+            }
         }
     }
 }

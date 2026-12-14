@@ -48,6 +48,11 @@ where
 
 /// Pump bytes between file descriptors outside the GIL.
 ///
+/// Returns the transferred byte count. A downstream close ends the transfer
+/// without draining the reader; the caller that needs to release an upstream
+/// producer does so from the reader it still owns, because the pump
+/// deliberately stops rather than keeping the read end open.
+///
 /// # Parameters
 /// - `reader_fd`: File descriptor for the upstream stdout.
 /// - `writer_fd`: File descriptor for the downstream stdin.
@@ -75,7 +80,7 @@ pub(super) fn rust_pump_stream(
             // the worker and cleanup finish, including cancellation. On
             // Unix, the borrow only lasts for this synchronous operation.
             let source = unsafe { cuprum_native_io::borrow_reader(reader.0) };
-            pump_stream(&source, writer, validated_buffer_size)
+            pump_stream(&source, writer, validated_buffer_size).map(|summary| summary.bytes_written)
         })
     })
 }

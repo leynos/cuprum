@@ -7627,7 +7627,7 @@ docstring forbids promoting that observation to a contract.
 
 [^1]: PyO3, "Python functions", <https://pyo3.rs/main/function>.
 
-## Rust splice-loop and drain contract
+## Rust splice-loop and early-close contract
 
 The Linux zero-copy policy in `rust/cuprum-streams/src/splice/mod.rs` follows
 one canonical loop. Its native syscall adapter is
@@ -7636,8 +7636,19 @@ one canonical loop. Its native syscall adapter is
 unsupported descriptor types and the read/write fallback. Every outcome
 thereafter — including the first call's, which is fed into the loop — is
 handled by the same arms: `Ok(0)` ends the transfer, `Ok(n)` accumulates, a
-non-fatal write error (broken pipe / connection reset) drains the reader and
-reports the bytes transferred so far, and anything else propagates.
+non-fatal write error (broken pipe / connection reset) ends the transfer with
+`downstream_closed` set and the bytes so far retained, and anything else
+propagates.
+
+A downstream close stops the loop; it does not drain the reader. Draining would
+keep the upstream read end open for as long as the producer keeps writing,
+which is the hold that makes a native hop outlive its consumer. The pump
+reports why it stopped as a typed `PumpSummary { bytes_written,
+downstream_closed }`, and the caller releases the reader. The Python dispatcher
+runs that release through the same bounded post-close window the pure-Python
+pump uses, once the native worker has settled and its reader duplicates are
+gone, so both backends reach the same guarantee. The read/write fallback and
+the splice loop return the same `PumpSummary`, so the two cannot drift.
 
 `splice_once` retries at the syscall level: an interrupted splice (`EINTR`) is
 re-issued rather than surfaced, matching the Unix read and write policies, so a
@@ -7646,19 +7657,15 @@ pump. The retry loop is factored into `splice_once_with`, which a regression
 test drives with an injected `EINTR`, mirroring the `read_raw_fd` coverage, and
 a proptest exercises the retry across any number of interruptions and either
 terminal outcome. The accumulation loop is factored the same way into
-`accumulate_splices`, whose `next` (splice) and `drain` side effects are
-injected so a proptest can assert the `Ok(0)` / `Ok(n)` / broken-pipe-drain /
-fatal transitions over generated outcome sequences. Exhaustive bounded
+`accumulate_splices`, whose `next` (splice) side effect is injected so a
+proptest can assert the `Ok(0)` / `Ok(n)` / downstream-close / fatal
+transitions over generated outcome sequences. Exhaustive bounded
 model-checking of these paths with Kani remains tracked in issues `#87` and
 `#88`.
 
-`drain_reader` routes through the canonical raw-fd read helper
-(`io_utils::read_raw_fd`), so it shares the Unix read policy with the
-read/write fallback: interrupted reads (`EINTR`) retry instead of silently
-ending the drain, end of file terminates it, and other errors propagate.
 Behavioural tests in the module cover full pipe-to-pipe transfer, the fallback
-signal for regular files, broken-pipe draining, the drain's EOF termination,
-and the syscall-level `EINTR` retry.
+signal for regular files, a downstream close that stops the transfer and leaves
+the source unread, and the syscall-level `EINTR` retry.
 
 Those tests exercise the two strategies, not the choice between them: the
 module's own tests call `try_splice_pump` directly, and `lib_tests` calls

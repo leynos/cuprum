@@ -56,7 +56,7 @@ from cuprum._pipeline_stream_native_drain import (
     _drain_before_rust_pump_submission,
 )
 from cuprum._streams import _close_stream_writer, _pump_stream
-from cuprum._streams_pump import _current_read_size
+from cuprum._streams_pump import _current_read_size, _settle_downstream_close
 from cuprum.pump_events import RustPumpDeclineReason, RustPumpHandoffOutcome
 from cuprum.pump_observation import _emit_rust_pump_handoff_outcome
 
@@ -356,6 +356,14 @@ async def _pump_stream_dispatch(
         writer,
         cleanup_grace_s=cleanup_grace_s,
     ):
+        # The native worker has settled, so its reader duplicates are gone and
+        # only this transport's descriptor is left. Run the same bounded window
+        # the Python pump runs: a clean transfer already reached end of input
+        # here, so the drain returns at once and releases nothing, while a hop
+        # the worker stopped short of spends the window and then closes the
+        # reader. A still-writing producer then meets a broken pipe, exactly as
+        # it does after a Python hop.
+        await _settle_downstream_close(reader, read_size=active_read_size)
         return
 
     await _run_python_pump(reader, writer, read_size=active_read_size)

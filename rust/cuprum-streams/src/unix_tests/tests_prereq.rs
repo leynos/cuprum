@@ -42,15 +42,15 @@ fn unwind_step_names_the_missing_reader() {
 }
 
 #[test]
-fn drain_step_names_the_missing_reader() {
+fn stopped_pump_step_names_the_missing_payload() {
     let context = StreamContext::default();
 
-    let error = steps::the_source_is_drained_to_end_of_input(&context)
-        .expect_err("the drain step needs a reader");
+    let error = steps::the_pump_stopped_before_draining_the_source(&context)
+        .expect_err("the stop step needs a payload label");
 
     assert!(
-        error.contains("no borrowed reader was recorded"),
-        "the failure must name the missing reader, found {error}",
+        error.contains("no payload label was recorded"),
+        "the failure must name the missing payload, found {error}",
     );
 }
 

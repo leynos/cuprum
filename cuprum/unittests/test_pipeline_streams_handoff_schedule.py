@@ -32,7 +32,10 @@ from cuprum.adapters.pump_metrics import (
 )
 from cuprum.pump_events import PumpEvent, RustPumpHandoffOutcome
 from cuprum.pump_observation import observe_pump
-from cuprum.unittests._pump_stream_dispatch_support import clear_backend_caches
+from cuprum.unittests._pump_stream_dispatch_support import (
+    SETTLED_READER,
+    clear_backend_caches,
+)
 from cuprum.unittests._rust_pump_test_helpers import (
     RecordingCollector,
     allow_pause,
@@ -115,7 +118,7 @@ class _ScheduleRunner:
     async def drive(self, reader_fd: int, writer_fd: int) -> bool:
         """Drive the real coordinator over the descriptors a test owns."""
         return await _pipeline_streams._pump_over_raw_fds(
-            reader=typ.cast("asyncio.StreamReader", object()),
+            reader=SETTLED_READER,
             writer=None,
             handoff=_pipeline_stream_native_cleanup._RustPumpHandoff(
                 reader_fd=reader_fd,

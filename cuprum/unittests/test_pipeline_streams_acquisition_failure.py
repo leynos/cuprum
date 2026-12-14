@@ -36,6 +36,7 @@ from cuprum.adapters.pump_metrics import (
 from cuprum.pump_events import PumpEvent, RustPumpHandoffOutcome
 from cuprum.pump_observation import observe_pump
 from cuprum.unittests._pump_stream_dispatch_support import (
+    SETTLED_READER,
     _FdTransport,
     _nonblocking_pipe_pair,
     _RecordingWriter,
@@ -216,7 +217,7 @@ class _DrainFailureHarness:
             """Record the exception the hand-off raises inside the loop."""
             try:
                 await _pipeline_streams._run_rust_pump(
-                    reader=typ.cast("asyncio.StreamReader", object()),
+                    reader=SETTLED_READER,
                     writer=None,
                     handoff=handoff,
                 )
@@ -346,7 +347,7 @@ def test_blocking_setup_failure_releases_the_hold(
         ):
             handled = asyncio.run(
                 _pipeline_streams._run_rust_pump(
-                    reader=typ.cast("asyncio.StreamReader", object()),
+                    reader=SETTLED_READER,
                     writer=None,
                     handoff=handoff,
                 )
@@ -397,7 +398,7 @@ def test_submission_releases_the_hold_before_native_work_starts(
         with observe_pump(PumpMetricsHook(collector, registry=registry)):
             handled = asyncio.run(
                 _pipeline_streams._run_rust_pump(
-                    reader=typ.cast("asyncio.StreamReader", object()),
+                    reader=SETTLED_READER,
                     writer=None,
                     handoff=handoff,
                 )
@@ -532,7 +533,7 @@ class _HoldSignalHarness:
             ):
                 asyncio.run(
                     _pipeline_streams._run_rust_pump(
-                        reader=typ.cast("asyncio.StreamReader", object()),
+                        reader=SETTLED_READER,
                         writer=None,
                         handoff=handoff,
                     )
@@ -673,7 +674,7 @@ def test_a_state_construction_failure_rolls_back_the_activated_pair(
         ):
             asyncio.run(
                 _pipeline_streams._run_rust_pump(
-                    reader=typ.cast("asyncio.StreamReader", object()),
+                    reader=SETTLED_READER,
                     writer=None,
                     handoff=handoff,
                 )

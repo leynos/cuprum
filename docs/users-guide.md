@@ -1507,12 +1507,13 @@ broken pipe and keep writing. When completion must be bounded whatever the
 producer does, pass a pipeline `timeout` so the run ends with `TimeoutExpired`
 instead of waiting on that stage.
 
-The bounded drain and the reader close belong to the pure-Python pump. A hop
-that declines the Rust backend, and every hop of a Python-backend pipeline, use
-it, so the behaviour is the same whichever reason selected it. A successful
-native Rust hand-off does not: its transfer loop has no bounded post-close
-window to expire, so a producer that never stops writing keeps that hop busy
-for as long as it writes.
+The bounded drain and the reader close apply to every hop, whichever backend
+carries it. A hop that declines the Rust backend, every hop of a Python-backend
+pipeline, and a successful native Rust hand-off all settle an early downstream
+close the same way: the bounded window runs against the upstream reader, and
+when it expires the reader transport is closed. A producer that never stops
+writing therefore meets a broken pipe under either backend, rather than running
+until the pipeline's own deadline on one of them. The guarantee is uniform.
 
 ## Run commands concurrently
 
@@ -5791,9 +5792,11 @@ the operating system, the exception carries its own code — `errno` on POSIX
 platforms, `winerror` on Windows — so branch on those attributes rather than on
 the message text, which is not a stable interface. Expected broken-pipe
 conditions do not surface at all: the pump treats a closed downstream as the
-end of the transfer, swallows the condition, and keeps draining the reader so
-the upstream process does not block on a full pipe buffer. A broken downstream
-is therefore not reported as an error.
+end of the transfer and stops, reporting the bytes it delivered. It does not
+keep draining the reader, because holding that read end open is what keeps a
+producer nobody reads from alive; the pipeline hop releases the reader instead,
+as described under [When a stage stops reading early](#when-a-stage-stops-reading-early).
+A broken downstream is therefore not reported as an error.
 
 ### Stream telemetry in profiling reports
 
