@@ -110,10 +110,18 @@ def test_measurement_summary_uses_min_and_median(tmp_path: pth.Path) -> None:
         samples=samples,
     )
 
-    assert measurement.min_import_ms == pytest.approx(10.0)
-    assert measurement.median_import_ms == pytest.approx(20.0)
-    assert measurement.min_total_ms == pytest.approx(20.0)
-    assert measurement.median_total_ms == pytest.approx(30.0)
+    assert measurement.min_import_ms == pytest.approx(10.0), (
+        "the minimum must be the fastest statement time"
+    )
+    assert measurement.median_import_ms == pytest.approx(20.0), (
+        "the median must be the middle statement time"
+    )
+    assert measurement.min_total_ms == pytest.approx(20.0), (
+        "the minimum must be the fastest whole-process time"
+    )
+    assert measurement.median_total_ms == pytest.approx(30.0), (
+        "the median must be the middle whole-process time"
+    )
 
 
 def test_benchmark_tree_samples_every_statement(tmp_path: pth.Path) -> None:
@@ -248,9 +256,13 @@ def test_parse_child_stdout_takes_the_last_measurement_line() -> None:
         "import cuprum", stdout, total_ms=99.0
     )
 
-    assert import_ms == pytest.approx(12.5)
-    assert modules == 7
-    assert total_ms == pytest.approx(99.0)
+    assert import_ms == pytest.approx(12.5), (
+        "the statement time must come from the measurement line"
+    )
+    assert modules == 7, "the module count must come from the measurement line"
+    assert total_ms == pytest.approx(99.0), (
+        "the whole-process time is the caller's, not the child's"
+    )
 
 
 def test_parse_child_stdout_rejects_unparsable_output() -> None:
