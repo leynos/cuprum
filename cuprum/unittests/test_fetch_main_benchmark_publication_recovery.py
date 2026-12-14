@@ -320,7 +320,7 @@ def test_inaccessible_backup_is_retained(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: pth.Path,
 ) -> None:
-    """A backup that cannot be inspected stays listed instead of vanishing."""
+    """A backup that cannot be inspected is reported instead of vanishing."""
     output_dir = tmp_path / "output"
     output_dir.mkdir()
     existing = output_dir / "a.json"
@@ -332,20 +332,22 @@ def test_inaccessible_backup_is_retained(
         _fail_publication(state, fail_name="b.json", fail_a_restore=True),
     )
 
-    with pytest.raises(RollbackIncompleteError, match="rollback incomplete"):
+    with pytest.raises(
+        RollbackIncompleteError,
+        match="rollback incomplete",
+    ) as excinfo:
         extract_artefact_archive(
             archive_bytes=_two_member_archive(),
             output_dir=output_dir,
             limits=_limits(),
         )
 
-    staging = _single_staging_dir(output_dir)
-    manifest = json.loads(
-        (staging / "backup" / "manifest.json").read_text(encoding="utf-8")
+    # An uninspectable backup is never presented as confirmed present; the
+    # destination stays unresolved so the operator is told to check it.
+    assert output_dir / "a.json" in excinfo.value.unresolved, (
+        "the uninspectable backup's destination must be reported unresolved"
     )
-    assert "a.json" in set(manifest.values()), (
-        "the inaccessible backup must remain listed"
-    )
+    _single_staging_dir(output_dir)
 
 
 def test_interrupted_manifest_update_retains_staging(

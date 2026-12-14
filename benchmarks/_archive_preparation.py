@@ -17,7 +17,6 @@ import typing as typ
 from contextlib import suppress
 
 from benchmarks._archive_cleanup import _sync_directory, missing_directories
-from benchmarks._archive_manifests import write_backup_manifest
 from benchmarks._archive_state import (
     _file_signature,
     _FileSignature,
@@ -333,11 +332,15 @@ def _prepare_backup(destination: pth.Path, *, progress: _PublishProgress) -> Non
 def _prepare_outputs(
     outputs: cabc.Mapping[pth.Path, pth.Path],
     *,
-    staging_dir: pth.Path,
     output_root: pth.Path,
     progress: _PublishProgress,
 ) -> None:
-    """Prepare destination-local payloads and backups before publishing."""
+    """Prepare destination-local payloads and backups before publishing.
+
+    Preparation returns data through *progress*; it never persists the
+    recovery manifest, which the publication boundary writes once every
+    destination is prepared.
+    """
     for destination, staged in outputs.items():
         _require_file_destination(destination)
         _prepare_payload(
@@ -349,8 +352,3 @@ def _prepare_outputs(
         _prepare_backup(destination, progress=progress)
     for directory in {backup.parent for backup in progress.backups.values()}:
         _sync_directory(directory)
-    write_backup_manifest(
-        progress.backups,
-        staging_dir=staging_dir,
-        output_root=output_root,
-    )

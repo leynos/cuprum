@@ -68,14 +68,12 @@ def _assert_preparation_mutation_rejected(
     def prepare_then_mutate(
         outputs: cabc.Mapping[pth.Path, pth.Path],
         *,
-        staging_dir: pth.Path,
         output_root: pth.Path,
         progress: _PublishProgress,
     ) -> None:
         """Prepare outputs, then let another writer change the destination."""
         _real_prepare_outputs(
             outputs,
-            staging_dir=staging_dir,
             output_root=output_root,
             progress=progress,
         )

@@ -22,6 +22,7 @@ from benchmarks._archive_cleanup import (
     remove_created_directories,
     remove_prepared_temps,
 )
+from benchmarks._archive_manifests import write_backup_manifest
 from benchmarks._archive_preparation import (
     _COPY_CHUNK_BYTES,
     _apply_metadata,
@@ -180,6 +181,39 @@ def _discard_durable_restores(
             state.restored.discard(destination)
 
 
+def _mark_unresolved(state: _RollbackState, affected: cabc.Set[pth.Path]) -> None:
+    """Record *affected* destinations as neither failed nor resolved."""
+    state.failed.update(affected)
+    state.resolved.difference_update(affected)
+
+
+def _sync_one_rollback_directory(
+    progress: _PublishProgress,
+    state: _RollbackState,
+    directory: pth.Path,
+) -> None:
+    """Sync one rollback directory, recording whether its restores are durable."""
+    if not directory.is_dir():
+        return
+    # An interrupt here is not an ordinary failure: no destination in
+    # *directory* can be claimed durable, so mark them unresolved before
+    # the interruption propagates and staging is retained.
+    affected = {
+        destination for destination in state.changed if destination.parent == directory
+    }
+    try:
+        _sync_directory(directory)
+    except OSError as exc:
+        state.failures.append(exc)
+        _mark_unresolved(state, affected)
+    except BaseException:
+        _mark_unresolved(state, affected)
+        state.restored.difference_update(affected)
+        raise
+    else:
+        _discard_durable_restores(progress, state, directory)
+
+
 def _sync_rollback_directories(
     progress: _PublishProgress,
     state: _RollbackState,
@@ -192,21 +226,7 @@ def _sync_rollback_directories(
         key=lambda path: len(path.parts),
         reverse=True,
     ):
-        if not directory.is_dir():
-            continue
-        try:
-            _sync_directory(directory)
-        except OSError as exc:
-            state.failures.append(exc)
-            affected = {
-                destination
-                for destination in state.changed
-                if destination.parent == directory
-            }
-            state.failed.update(affected)
-            state.resolved.difference_update(affected)
-        else:
-            _discard_durable_restores(progress, state, directory)
+        _sync_one_rollback_directory(progress, state, directory)
 
 
 def _recover_publication(
@@ -313,9 +333,13 @@ def publish_staged_outputs(
     try:
         _prepare_outputs(
             outputs,
-            staging_dir=staging_dir,
             output_root=output_root,
             progress=progress,
+        )
+        write_backup_manifest(
+            progress.backups,
+            staging_dir=staging_dir,
+            output_root=output_root,
         )
         _replace_prepared_outputs(progress)
         _sync_replaced_directories(progress)

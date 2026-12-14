@@ -29,6 +29,11 @@ if typ.TYPE_CHECKING:
     )
 
 
+def _as_oserror(operation: str, exc: BaseException) -> OSError:
+    """Describe a bookkeeping failure as a stable OSError entry."""
+    return OSError(f"{operation} could not be written: {type(exc).__name__}")
+
+
 class RollbackIncompleteError(RuntimeError):
     """Publication rollback could not restore every destination.
 
@@ -48,8 +53,23 @@ class RollbackIncompleteError(RuntimeError):
         *,
         unresolved: cabc.Iterable[pth.Path] = (),
         failures: cabc.Iterable[OSError] = (),
+        manifest_written: bool = False,
     ) -> None:
-        """Record the staging directory, unresolved outputs, and failures."""
+        """Record the staging directory, unresolved outputs, and failures.
+
+        Parameters
+        ----------
+        staging_dir : pathlib.Path
+            Staging directory retaining the recovery files.
+        unresolved : collections.abc.Iterable[pathlib.Path]
+            Outputs whose removal or ownership could not be settled.
+        failures : collections.abc.Iterable[OSError]
+            The rollback and bookkeeping operations that failed.
+        manifest_written : bool
+            Whether this recovery attempt rewrote the backup manifest. When it
+            is ``False``, any manifest on disk is the preparation-time one and
+            must not be presented as an accurate record.
+        """
         self.staging_dir = staging_dir
         self.unresolved = tuple(unresolved)
         self.failures = tuple(f"{type(exc).__name__}: {exc}" for exc in failures)
@@ -60,14 +80,18 @@ class RollbackIncompleteError(RuntimeError):
         # no destination could be named, such as a failed directory sync.
         trouble = "; ".join(self.failures)
         trouble_detail = f"; failures: {trouble}" if trouble else ""
-        manifest_written = False
+        exists = False
         with suppress(OSError):
-            manifest_written = manifest.exists()
-        recovery = (
-            f"see {manifest}"
-            if manifest_written
-            else "no recovery manifest could be written"
-        )
+            exists = manifest.exists()
+        if manifest_written:
+            recovery = f"see the refreshed {manifest}"
+        elif exists:
+            recovery = (
+                f"{manifest} is stale: written during preparation and not "
+                "refreshed by this recovery"
+            )
+        else:
+            recovery = "no recovery manifest could be written"
         super().__init__(
             f"rollback incomplete; recovery files retained in "
             f"{staging_dir} ({recovery}){detail}{trouble_detail}"
@@ -97,24 +121,38 @@ def raise_incomplete(
     """
     pending = set(progress.published) - state.resolved
     unresolved = state.removals | state.unknown | state.failed | pending
+    # A bookkeeping failure must still raise the incomplete-rollback error so
+    # staging is retained, but it must not silently disappear from the report:
+    # an unwritten manifest leaves the preparation-time one on disk, which
+    # still lists backups that rollback has already restored and discarded.
     with suppress(BaseException):
         remove_prepared_temps(progress.prepared)
-    with suppress(BaseException):
+    present, uninspectable = existing_backups(progress.backups)
+    unresolved |= set(uninspectable)
+    manifest_written = False
+    try:
         update_backup_manifest(
-            existing_backups(progress.backups),
+            present,
             staging_dir=context.staging_dir,
             output_root=context.output_root,
         )
+    except BaseException as exc:  # ruff: ignore[blind-except] - must still raise.
+        state.failures.append(_as_oserror("backup manifest", exc))
+    else:
+        manifest_written = True
     if unresolved:
-        with suppress(BaseException):
+        try:
             write_unresolved_manifest(
                 context.staging_dir,
                 removals=state.removals,
                 unknown=state.unknown,
                 pending=pending,
             )
+        except BaseException as exc:  # ruff: ignore[blind-except] - must still raise.
+            state.failures.append(_as_oserror("unresolved manifest", exc))
     raise RollbackIncompleteError(
         context.staging_dir,
         unresolved=unresolved,
         failures=state.failures,
+        manifest_written=manifest_written,
     ) from context.cause

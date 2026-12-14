@@ -52,8 +52,8 @@ def _sync_manifest_chain(staging_dir: pth.Path) -> None:
 
 def existing_backups(
     backups: cabc.Mapping[pth.Path, pth.Path],
-) -> dict[pth.Path, pth.Path]:
-    """Return backups that still exist, keeping entries that cannot be checked.
+) -> tuple[dict[pth.Path, pth.Path], tuple[pth.Path, ...]]:
+    """Split backups into confirmed-present ones and uninspectable ones.
 
     Parameters
     ----------
@@ -62,22 +62,23 @@ def existing_backups(
 
     Returns
     -------
-    dict[pathlib.Path, pathlib.Path]
-        The subset whose backup path was not confirmed missing. An entry is
-        retained when inspection itself fails, so callers must not treat
-        every returned path as confirmed present.
+    tuple[dict[pathlib.Path, pathlib.Path], tuple[pathlib.Path, ...]]
+        The backups confirmed present, and the destinations whose backups
+        could not be inspected. A backup confirmed missing appears in neither
+        list; an uninspectable one is never presented as present.
     """
-    remaining: dict[pth.Path, pth.Path] = {}
+    present: dict[pth.Path, pth.Path] = {}
+    uninspectable: list[pth.Path] = []
     for destination, backup in backups.items():
         try:
             backup.stat()
         except FileNotFoundError:
             continue
         except OSError:
-            remaining[destination] = backup
+            uninspectable.append(destination)
         else:
-            remaining[destination] = backup
-    return remaining
+            present[destination] = backup
+    return present, tuple(uninspectable)
 
 
 def write_backup_manifest(

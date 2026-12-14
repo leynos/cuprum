@@ -172,7 +172,7 @@ def test_backup_directories_are_synced_before_the_manifest(
         record_sync,
     )
     monkeypatch.setattr(
-        "benchmarks._archive_preparation.write_backup_manifest",
+        "benchmarks._archive_publication.write_backup_manifest",
         record_manifest,
     )
 
@@ -281,6 +281,10 @@ def test_partial_restore_syncs_the_completed_restore(
     )
 
 
+@pytest.mark.skipif(
+    os.name == "nt",
+    reason="Windows skips the backup inode fsync in _sync_file",
+)
 def test_hard_linked_backup_is_synced_before_replacement(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: pth.Path,
