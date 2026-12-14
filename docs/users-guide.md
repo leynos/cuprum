@@ -4433,19 +4433,20 @@ Most applications should leave the backend on `auto`. The
   logger, whose `resolved_backend` field names the pathway.
 - `python`: forces the pure Python pathway, for example when debugging or
   reproducing an issue from a pure Python installation.
-- `rust`: requires the native extension, and the run never silently swaps in
-  the Python pathway. An available extension selects the Rust backend, but an
-  individual hop can still decline and run on the Python pump, as described
-  below. When the extension is absent, the hop's own task raises `ImportError`.
-  Whether that error reaches the caller depends on the pipeline's shape. The
-  failing hop does not cancel the stages around it: the run waits for every
-  stage to exit, and only then reports the hop's `ImportError`. An upstream
-  stage that keeps writing leaves the failing hop unable to drain, and a
-  downstream stage that ignores end of input keeps running, so either may hold
-  the run open. With a `timeout=` such a run can end in `TimeoutExpired`, with
-  the `ImportError` only logged; without one it may not end at all. Give any
-  pipeline a test runs with `rust` a deadline, and catch `TimeoutExpired` as
-  well as `ImportError` around it.
+- `rust`: requires the native extension. When it is absent, the hop's own task
+  raises `ImportError` rather than substituting the whole pathway. Even when it
+  is present, the extension selects the Rust backend but an individual hop can
+  still decline and run on the Python pump, with no error reaching the caller,
+  as described below. For the absent-extension case, whether the error reaches
+  the caller depends on the pipeline's shape. The failing hop does not cancel
+  the stages around it: the run waits for every stage to exit, and only then
+  reports the hop's `ImportError`. An upstream stage that keeps writing leaves
+  the failing hop unable to drain, and a downstream stage that ignores end of
+  input keeps running, so either may hold the run open. With a `timeout=` such
+  a run can end in `TimeoutExpired`, while `cuprum._backend` logs only that
+  Rust was requested and is unavailable, not the `ImportError`; without one it
+  may not end at all. Give any pipeline a test runs with `rust` a deadline, and
+  catch `TimeoutExpired` as well as `ImportError` around it.
 
 Set `CUPRUM_STREAM_BACKEND` before first backend resolution in the process.
 Cuprum resolves the backend once and caches it, so later changes have no
@@ -4483,30 +4484,28 @@ requests the Rust pathway, and the per-hop fall-back described above still
 applies, so a green run there does not by itself establish that any hop ran
 natively.
 
-A test that must prove native execution should register an `observe_pump` hook
-and assert that a `handoff` event carries `RustPumpHandoffOutcome.SUBMITTED`.
-The phase alone is not enough: the pump emits it for abandoned and failed
-hand-offs too, so check the outcome. Note what that outcome does and does not
-prove: it means the executor accepted the submission, not that the worker has
-started, finished, or moved any bytes. A `declined` event reports that a hop
-fell back, but neither it nor a `handoff` event names the hop it describes, so
-treat both as evidence about the run rather than proof about one hop. These
-assertions cannot pass on a hop that always falls back, such as every Windows
-asyncio subprocess pipe, so a native-coverage test must skip or mark that case
-rather than fail on it. See
+A test that must prove native execution should require an `observe_pump_span`
+span with `cuprum.outcome` of `succeeded`, which is the outcome that means the
+hop ran. An `observe_pump` hook complements it: assert that a `handoff` event
+carries `RustPumpHandoffOutcome.SUBMITTED`, and that no `declined` event fires.
+The phase alone is not enough — the pump emits `handoff` for abandoned and
+failed hand-offs too, and `SUBMITTED` means the executor accepted the
+submission, not that the worker started, finished, or moved any bytes. Neither
+event names the hop it describes, so treat both as evidence about the run
+rather than proof about one hop. These assertions cannot pass on a hop that
+always falls back, such as every Windows asyncio subprocess pipe, so a
+native-coverage test must skip or mark that case rather than fail on it. See
 [Counting pump routing decisions](#counting-pump-routing-decisions).
 
-To show that more than submission happened, also register `observe_pump_span`
-and require a span with `cuprum.outcome` of `succeeded`. A succeeded hop can
-still move zero bytes, so require `cuprum.total_bytes` to be greater than zero
-only when the test must prove that data actually moved. Be precise about what
-that span proves. Its attributes are `cuprum.operation`, `cuprum.buffer_size`,
-`cuprum.outcome`, and `cuprum.total_bytes`, and none of them identifies which
-hop it belongs to. In a pipeline with several hops, a succeeded span proves
-that _some_ hop ran natively; it cannot be paired with a particular hop's
-`handoff` event. For a per-hop guarantee, keep the pipeline to a single
-inter-stage hop and observe it in isolation, because a span from another
-pipeline observed in the same context is equally unattributable.
+A succeeded hop can still move zero bytes, so require `cuprum.total_bytes` to
+be greater than zero only when the test must prove that data actually moved. Be
+precise about what the span proves. Its attributes are `cuprum.operation`,
+`cuprum.buffer_size`, `cuprum.outcome`, and `cuprum.total_bytes`, and none of
+them identifies which hop it belongs to. In a pipeline with several hops, a
+succeeded span proves that _some_ hop ran natively; it cannot be paired with a
+particular hop's `handoff` event. For a per-hop guarantee, keep the pipeline to
+a single inter-stage hop and observe it in isolation, because a span from
+another pipeline observed in the same context is equally unattributable.
 
 The fresh-process rule is easiest to follow from the test that needs it. Here a
 parent process pins `CUPRUM_STREAM_BACKEND` for a child interpreter, the child
