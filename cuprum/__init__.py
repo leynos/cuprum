@@ -127,6 +127,7 @@ from cuprum.sh import (
     IOOptions,
     LineStream,
     LiveStreamError,
+    OutputStreams,
     Pipeline,
     PipelineResult,
     ProcessGroupPolicy,
@@ -143,8 +144,10 @@ from cuprum.sh import (
     StdinStream,
     StdioTarget,
     StreamClosure,
+    StreamOutput,
     TimeoutExpired,
     UnsupportedSignalError,
+    project_partial_outputs,
 )
 
 from . import builders, sh
@@ -217,6 +220,7 @@ __all__ = [
     "LineStreamSink",
     "LiveStreamError",
     "LoggingHookRegistration",
+    "OutputStreams",
     "Pipeline",
     "PipelineResult",
     "ProcessGroupPolicy",
@@ -246,6 +250,7 @@ __all__ = [
     "StdinStream",
     "StdioTarget",
     "StreamClosure",
+    "StreamOutput",
     "TimeoutExpired",
     "UnknownProgramError",
     "UnsupportedSignalError",
@@ -269,6 +274,7 @@ __all__ = [
     "observe_line_stream",
     "observe_pump",
     "observe_pump_span",
+    "project_partial_outputs",
     "resolve_env",
     "run_concurrent",
     "run_concurrent_sync",

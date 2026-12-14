@@ -1,0 +1,85 @@
+"""Text views over the partial output a failed run leaves behind.
+
+A :class:`~cuprum.sh.execution.TimeoutExpired` carries whatever reached the
+parent before the deadline, and each of its two fields is independently typed
+``str | bytes | None``. A diagnostic that renders that partial output should
+read the same way as one built from a completed result, but it must not claim
+the run completed: there is no result class here, no completeness, and no
+retention decision.
+
+:func:`project_partial_outputs` is the whole of this module. It applies the
+normalization a result's views apply — decode bytes under an explicit codec,
+pass text through untouched, preserve ``None`` — and returns
+:class:`~cuprum.sh.output_views.OutputStreams` views over the supplied values
+and records. It is the same logic rather than a parallel copy, so a rule cannot
+drift between a success diagnostic and a timeout diagnostic.
+"""
+
+from cuprum.capture_policy import CapturedStream
+from cuprum.sh.output_views import OutputStreams, stream_outputs
+
+__all__ = ["project_partial_outputs"]
+
+
+def project_partial_outputs(  # ruff: ignore[too-many-arguments] - the two payloads, their provenance, and the codec policy are independent inputs; bundling them into a parameter object would make a one-call diagnostic helper harder to invoke than the views it wraps.
+    *,
+    stdout: str | bytes | None,
+    stderr: str | bytes | None,
+    captures: tuple[CapturedStream, ...] = (),
+    encoding: str = "utf-8",
+    errors: str = "replace",
+) -> OutputStreams[str]:
+    """Project a partially captured pair into text views.
+
+    For callers that hold two independent payloads rather than a result — most
+    usefully the partial output a
+    :class:`~cuprum.sh.execution.TimeoutExpired` carries. Each field is accepted
+    as its own union, because the exception's two fields are independently typed
+    and need not hold the same runtime type: a run can time out with bytes on
+    one stream and text on the other, and neither field may be assumed to
+    describe the other's mode.
+
+    Nothing is invented. An absent payload stays absent, no completeness is
+    claimed about a partial capture, and no :class:`~cuprum.sh.results.CommandResult`
+    is built — constructing one would report a timed-out run as a settled
+    result and imply the very completeness this projection cannot know.
+
+    Parameters
+    ----------
+    stdout : str | bytes | None
+        The partial standard output, in either payload mode.
+    stderr : str | bytes | None
+        The partial standard error, in either payload mode.
+    captures : tuple[CapturedStream, ...], default=()
+        Any capture records that describe the partial output. They are attached
+        to the views unchanged, exactly as
+        :func:`~cuprum.sh.output_views.stream_outputs` attaches them.
+    encoding : str, default="utf-8"
+        Text encoding used to decode a ``bytes`` payload.
+    errors : str, default="replace"
+        Error policy used to decode a ``bytes`` payload. The default renders an
+        incomplete multi-byte sequence from a deadline-truncated stream instead
+        of raising while the caller is already handling a timeout.
+
+    Returns
+    -------
+    OutputStreams[str]
+        Text views over the supplied partial output and records.
+
+    Raises
+    ------
+    LookupError
+        If a ``bytes`` payload names an unknown encoding or error handler.
+    UnicodeDecodeError
+        If a ``bytes`` payload cannot be decoded under *errors*.
+
+    Examples
+    --------
+    >>> views = project_partial_outputs(stdout=b"partial", stderr=None)
+    >>> (views.stdout.value, views.stderr.value)
+    ('partial', None)
+    """  # ruff: ignore[docstring-extraneous-exception] - both exceptions propagate from OutputStreams.as_text
+    return stream_outputs(stdout, stderr, captures).as_text(
+        encoding=encoding,
+        errors=errors,
+    )

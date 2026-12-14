@@ -22,6 +22,7 @@ import dataclasses as dc
 from cuprum.capture_policy import CapturedStream
 from cuprum.echo_events import RelayFallback
 from cuprum.program import Program
+from cuprum.sh.output_views import OutputStreams, stream_outputs
 
 __all__ = [
     "BytesCommandResult",
@@ -87,6 +88,32 @@ class BytesCommandResult:
             ``True`` exactly when ``exit_code`` is zero.
         """
         return self.exit_code == 0
+
+    @property
+    def streams(self) -> OutputStreams[bytes]:
+        """Both streams as typed, non-owning views.
+
+        The byte-exact counterpart of
+        :attr:`~cuprum.sh.results.CommandResult.streams`. The operations are
+        the same, so an adapter that reads a text result and a byte result can
+        share one code path and reach text only through an explicit
+        :meth:`~cuprum.sh.output_views.OutputStreams.as_text` projection. The
+        view is built on each access and performs no file access, including for
+        a stream whose record reports ``storage="file"``.
+
+        Returns
+        -------
+        OutputStreams[bytes]
+            This result's stdout and stderr as byte views.
+
+        Examples
+        --------
+        >>> from cuprum import ECHO
+        >>> result = BytesCommandResult(ECHO, (), 0, 1, b"out", b"")
+        >>> result.streams.stdout.require_value()
+        b'out'
+        """
+        return stream_outputs(self.stdout, self.stderr, self.captures)
 
 
 @dc.dataclass(frozen=True, slots=True)
