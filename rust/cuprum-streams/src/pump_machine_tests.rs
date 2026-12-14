@@ -51,21 +51,30 @@ fn advance_stops_after_the_writer_is_closed() {
 }
 
 /// From the starting state the read length alone decides whether the write
-/// runs: a non-empty read drives it, a zero-length read stops the loop.
+/// runs: a non-empty read drives it, a zero-length read stops the loop. Only a
+/// performed write accrues bytes, so the expected total is the write's own
+/// count when the read is non-empty, and zero on EOF.
 #[rstest]
-#[case::chunk_while_open(CHUNK_LEN, WriteEvent::Complete { bytes: 4 }, Flow::Continue, true, 4)]
-#[case::eof(0, WriteEvent::Complete { bytes: 4 }, Flow::Stop, false, 0)]
-#[case::latching_close(CHUNK_LEN, WriteEvent::Closed { bytes: 4 }, Flow::DownstreamClosed, true, 4)]
+#[case::chunk_while_open(CHUNK_LEN, WriteEvent::Complete { bytes: 4 }, Flow::Continue, true)]
+#[case::eof(0, WriteEvent::Complete { bytes: 4 }, Flow::Stop, false)]
+#[case::latching_close(CHUNK_LEN, WriteEvent::Closed { bytes: 4 }, Flow::DownstreamClosed, true)]
 fn advance_writes_only_for_a_chunk_while_open(
     #[case] read_len: usize,
     #[case] write: WriteEvent,
     #[case] expected_flow: Flow,
     #[case] expected_invoked: bool,
-    #[case] expected_total: u64,
 ) {
     let mut state = PumpState::start();
 
     let (flow, invoked) = drive(&mut state, read_len, write);
+
+    let expected_total = if expected_invoked {
+        match write {
+            WriteEvent::Complete { bytes } | WriteEvent::Closed { bytes } => bytes,
+        }
+    } else {
+        0
+    };
 
     assert_eq!(
         flow, expected_flow,
