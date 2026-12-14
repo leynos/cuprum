@@ -474,6 +474,7 @@ def test_reading_a_view_performs_no_filesystem_operations(
     result = CommandResult(ECHO, (), 0, 1, None, None, captures=(record,))
 
     def _forbidden(*_args: object, **_kwargs: object) -> typ.NoReturn:
+        """Fail any filesystem entry point a view read reaches."""
         pytest.fail("a view read must not touch the filesystem")
 
     for name in ("open", "stat", "exists", "read_text", "read_bytes", "unlink"):
