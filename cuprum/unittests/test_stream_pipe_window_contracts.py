@@ -9,6 +9,7 @@ remaining deadline rather than the shorter pipe allowance.
 from __future__ import annotations
 
 import asyncio
+import dataclasses as dc
 import types
 import typing as typ
 
@@ -27,6 +28,8 @@ from cuprum._subprocess_stream_deadline import (
 )
 from cuprum._subprocess_stream_post_exit import (
     _INCOMPLETE_CLEANUP_DRAIN_S,
+    _INCOMPLETE_WORK_SETTLE_S,
+    _io_finished_late,
     _WriterCompletion,
 )
 from cuprum._subprocess_stream_wait import _await_consumers_bounded
@@ -252,4 +255,216 @@ def test_work_is_judged_by_the_fixed_window_without_a_timeout(
 
     assert _io_finished_late(execution, writer) is late, (
         f"work must be {late=} against the fixed window at {started=}"
+    )
+
+
+@dc.dataclass
+class _StampedDrain:
+    """A settle subject that reports how the production drain stamped it."""
+
+    writer: _WriterCompletion
+    error: BaseException | None = None
+
+
+async def _drain_past_the_window(unproven: bool) -> _StampedDrain:
+    """Run the production drain for a run whose work outlasts the window.
+
+    The consumer is already finished when the drain starts, so no work is in
+    flight and the drain settles at once. The only thing the case is about is
+    the instant the drain stamps on the writer, which the post-drain late-work
+    checks later judge the work against.
+
+    Returns
+    -------
+    _StampedDrain
+        The writer as the drain stamped it, and any expiry it raised.
+    """
+
+    async def consume() -> _DrainPair:
+        """Return a settled drain after one yield, as a finished reader does."""
+        await asyncio.sleep(0)
+        return typ.cast("_DrainPair", None)
+
+    clock = asyncio.get_running_loop().time
+    now = clock()
+    activity = _LineActivity()
+    # Line work that completed well past the fixed settle window, as caller
+    # work does when a run has no configured timeout.
+    activity.last_completed = now + _INCOMPLETE_WORK_SETTLE_S + 10.0
+    writer = _WriterCompletion(finished_at=0.0)
+    execution = typ.cast(
+        "_SubprocessExecution",
+        types.SimpleNamespace(
+            timeout=None,
+            started_at=now,
+            on_line=object(),
+            line_activity=activity,
+            observation=types.SimpleNamespace(monotonic_clock=clock),
+        ),
+    )
+    ctx = _CollectionContext(
+        process=typ.cast("asyncio.subprocess.Process", None),
+        execution=execution,
+        tasks=_owned_tasks((None, None)),
+        pid=None,
+    )
+    error: BaseException | None = None
+    try:
+        await _await_consumers_bounded(ctx, consume, writer, unproven=unproven)
+    except _CollectionExpiredError as exc:
+        error = exc
+    return _StampedDrain(writer=writer, error=error)
+
+
+def test_a_proven_drain_leaves_unbounded_work_without_a_deadline() -> None:
+    """Proven cleanup imposes no work window, so late work is still a success.
+
+    The fixed settle window exists because an unproven — supervised — cleanup
+    can leave a survivor holding the pipe. A proven cleanup has no such
+    survivor, so a run with ``timeout=None`` has no work deadline at all and a
+    callback that finishes later must not be reported as a timeout.
+    """
+    stamped = asyncio.run(_drain_past_the_window(unproven=False))
+
+    assert stamped.error is None, (
+        "a proven drain must not expire while its work is still within budget"
+    )
+    assert stamped.writer.work_started is None, (
+        "a proven drain must not stamp a work deadline the run never had"
+    )
+
+
+def test_the_production_drain_stamps_unproven_work() -> None:
+    """The drain deliberately stamps an unproven run's work window start.
+
+    The post-drain late-work checks cannot recover that instant themselves: the
+    drain names it locally and they run after the frame has gone. This case
+    pins the stamp on the path that needs it, so removing it cannot pass as an
+    unrelated change to the proven route.
+    """
+    stamped = asyncio.run(_drain_past_the_window(unproven=True))
+    started = stamped.writer.work_started
+
+    assert started is not None, (
+        "an unproven drain must stamp the work window the late checks read"
+    )
+    completed = started + _INCOMPLETE_WORK_SETTLE_S + 1.0
+    assert _io_finished_late(
+        _worked_execution(started, completed),
+        stamped.writer,
+    ), "unproven work past its stamped window must be judged late"
+
+
+@dc.dataclass
+class _ControlledClock:
+    """A monotonic clock the case advances by hand, without waiting."""
+
+    now: float = 100.0
+
+    def __call__(self) -> float:
+        """Return the case's current instant."""
+        return self.now
+
+
+def test_late_eof_after_in_budget_work_reports_success() -> None:
+    """EOF after the pipe window is not itself late work.
+
+    A survivor can hold the pipe open long after the drain's short EOF window
+    while every callback finished inside the five-second work window. The pipe
+    closing late is what the drain's expiry preserves, and the run's final
+    check must judge the *work*, not the EOF instant. Judging work against the
+    pipe window would turn a run whose callback finished in budget into a
+    reported timeout.
+
+    The clock is controlled rather than waited on, so the EOF really is driven
+    through the drain's own rounds instead of being restated as a comparison.
+    """
+    from cuprum._subprocess_stream_post_exit import _raise_if_io_finished_late
+
+    async def run_case() -> tuple[_StampedDrain, float, float]:
+        """Drive the drain to a late EOF, returning the EOF instant too."""
+        clock = _ControlledClock()
+        started = clock.now
+        activity = _LineActivity()
+        holding = asyncio.Event()
+        eof_at = started
+
+        async def consume() -> _DrainPair:
+            """Hold the pipe until the case releases it, as a survivor does."""
+            nonlocal eof_at
+            await holding.wait()
+            eof_at = clock.now
+            return typ.cast("_DrainPair", None)
+
+        writer = _WriterCompletion(finished_at=0.0)
+        execution = typ.cast(
+            "_SubprocessExecution",
+            types.SimpleNamespace(
+                timeout=None,
+                started_at=started,
+                on_line=object(),
+                line_activity=activity,
+                observation=types.SimpleNamespace(monotonic_clock=clock),
+            ),
+        )
+        ctx = _CollectionContext(
+            process=typ.cast("asyncio.subprocess.Process", None),
+            execution=execution,
+            tasks=_owned_tasks((None, None)),
+            pid=None,
+        )
+        drain = asyncio.ensure_future(
+            _await_consumers_bounded(ctx, consume, writer, unproven=True)
+        )
+        try:
+            # Let the drain enter its EOF window with nothing outstanding.
+            await asyncio.sleep(0)
+            # A callback runs and finishes past the pipe window but well inside
+            # the work window.
+            clock.now = started + 1.0
+            activity.begin()
+            await asyncio.sleep(0)
+            clock.now = started + 4.5
+            activity.end(clock)
+            # EOF arrives only after the pipe window has closed.
+            clock.now = started + 4.6
+            holding.set()
+            await asyncio.wait({drain}, timeout=5.0)
+            error: BaseException | None = None
+            if drain.done() and not drain.cancelled():
+                error = drain.exception()
+            return _StampedDrain(writer=writer, error=error), started, eof_at
+        finally:
+            holding.set()
+            drain.cancel()
+            await asyncio.gather(drain, return_exceptions=True)
+
+    stamped, started, eof_at = asyncio.run(run_case())
+    completed = started + 4.5
+
+    # Non-vacuity: the EOF really was late, and the work really was inside the
+    # work window. Without both, the case would prove nothing about which
+    # instant the final check measures against.
+    assert eof_at - started > _INCOMPLETE_CLEANUP_DRAIN_S, (
+        "the pipe must close after the EOF window, or the case is not about EOF"
+    )
+    assert completed - started < _INCOMPLETE_WORK_SETTLE_S, (
+        "the callback must finish inside the work window, or it really is late"
+    )
+    assert stamped.error is None, (
+        "work that finished inside its window must not expire on a late pipe"
+    )
+    assert not _io_finished_late(
+        _worked_execution(started, completed),
+        stamped.writer,
+    ), "the work finished inside the five-second window, so it is not late"
+    # The run's own final check, on the production path, must agree: a late
+    # pipe is reported as a preserved success, not as a timeout.
+    asyncio.run(
+        _raise_if_io_finished_late(
+            _worked_execution(started, completed),
+            stamped.writer,
+            typ.cast("_DrainPair", None),
+            (None, None),
+        )
     )

@@ -159,9 +159,13 @@ async def _await_consumers_bounded(
         clock=clock,
         writer=writer,
     )
-    # The post-drain checks need this instant: with ``timeout=None`` it is the
-    # only deadline the drain has, and they run after this frame has gone.
-    writer.work_started = started
+    # The fixed settle window belongs to an unproven cleanup: it exists because
+    # a survivor may still hold the pipe, not because every run has a budget.
+    # A proven drain therefore stamps nothing, so work in a run with
+    # ``timeout=None`` stays unbounded and is not judged late against a window
+    # the drain never applied. The post-drain checks need the instant itself:
+    # the drain names it locally and they run after this frame has gone.
+    writer.work_started = started if unproven else None
     activity = typ.cast(
         "_IdleActivity | None",
         getattr(ctx.execution, "line_activity", None),
