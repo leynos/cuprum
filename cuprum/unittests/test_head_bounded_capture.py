@@ -16,17 +16,20 @@ happened to partition the stream.
 
 from __future__ import annotations
 
+import asyncio
 import typing as typ
 
 import pytest
 
 from cuprum._capture_accumulators import build_accumulator
 from cuprum._capture_decode import _DecodeSettings
+from cuprum.capture_events import CaptureEvent, CaptureEventCategory
+from cuprum.capture_observation import observe_capture
 from cuprum.capture_policy import CapturePolicyKind, HeadBoundedCapture
-from cuprum.unittests._capture_sink_support import _absorb, _finalize
+from cuprum.unittests._capture_sink_support import _absorb, _feed, _finalize
 
 if typ.TYPE_CHECKING:
-    from cuprum._capture_types import CaptureSink
+    from cuprum._capture_types import CaptureFinal, CaptureSink
     from cuprum.capture_policy import CaptureStreamName
 
 _TEXT = _DecodeSettings(encoding="utf-8", errors="strict", capture_bytes=False)
@@ -299,4 +302,46 @@ def test_a_zero_length_stream_is_a_complete_empty_head_capture() -> None:
     )
     assert final.capture.policy is CapturePolicyKind.HEAD_BOUNDED, (
         f"the record must still name the head policy; got {final.capture.policy!r}"
+    )
+
+
+def test_a_truncating_head_capture_publishes_one_truncation_event() -> None:
+    """A head bound that drops bytes reports one TRUNCATED event on the channel.
+
+    The record's ``dropped_bytes`` is what a caller reads; the event is what a
+    metrics hook receives. Both must describe the same truncation, and the
+    event must name the head policy's own counts rather than the tail's. The
+    payload is written in one chunk over the bound, so the drain drops on the
+    first read deterministically.
+    """
+    payload = b"0123456789"
+    max_bytes = 4
+    seen: list[CaptureEvent] = []
+
+    async def scenario() -> CaptureFinal:
+        """Absorb a payload past the bound, observing the emitted event."""
+        sink = _sink(HeadBoundedCapture(max_bytes=max_bytes))
+        with observe_capture(seen.append):
+            await _feed(sink, [payload])
+            return await sink.finalize()
+
+    final = asyncio.run(scenario())
+
+    assert len(seen) == 1, (
+        f"one truncation must publish exactly one event; got {len(seen)}"
+    )
+    event = seen[0]
+    assert event.stream == "stdout", f"the event must name stdout; got {event.stream!r}"
+    assert event.category is CaptureEventCategory.TRUNCATED, (
+        f"the event must be TRUNCATED; got {event.category!r}"
+    )
+    assert event.total_bytes == len(payload), (
+        f"the event must count the whole stream; got {event.total_bytes}"
+    )
+    assert event.dropped_bytes == len(payload) - max_bytes, (
+        f"the event must count the discarded bytes; got {event.dropped_bytes}"
+    )
+    assert final.capture.dropped_bytes == event.dropped_bytes, (
+        "the record and the event must agree on the drop count; "
+        f"record={final.capture.dropped_bytes}, event={event.dropped_bytes}"
     )
