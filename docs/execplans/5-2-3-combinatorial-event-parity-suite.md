@@ -437,6 +437,21 @@ Other triggers:
   entering `faults.installed("env")`, so the callback held the real factory and
   the fault never reached the emitter. Impact: the control composes inside the
   block; the plain matrix runner already does.
+- Observation: the time rule did not associate a reading with its emission.
+  Evidence: it required each timestamp to be a fresh, distinct reading and the
+  unused readings to equal the results' starts, which fixes the reading
+  *multiset* but not the position of any one reading. A `stamps_swapped` fault
+  that exchanges a stage's `start` and `exit` readings left every earlier
+  clause satisfied; with the new T6 association clause neutered, the run passed
+  with no violation at all. Impact: T6 compares the k-th emission with the k-th
+  post-spawn reading, `stamps_swapped` is a seeded fault rejected by T6 alone,
+  and D2's "determines the same values" claim is reconciled as a sequence
+  relation rather than a set relation.
+- Observation: a lost hook record is also a lost reading position. Evidence:
+  `awaitable_dropped` kept the reading for each dropped event unspent, so T6
+  sees a shorter stamp sequence than the emission sequence and joins LINES and
+  HOOK in rejecting it. Impact: that row's predicted rule set gained TIME
+  (D14).
 
 ## Decision log
 
@@ -473,6 +488,22 @@ take effect when the user approves the plan.
   Consequence: after EP-M3 the harness carries no obligation to import under
   the old trees. If it stops doing so, the recorded evidence stands; it is not
   re-run.
+- D2 (reconciliation, 2026-12-14, review repair): the phrase "determines the
+  same values" is read strictly from now on, and the specification now earns
+  it. Before this repair the time rule constrained each event's timestamp to
+  *a* fresh, distinct reading of the injected clock, and constrained the
+  readings no event carries to the results' `started_at` values. Those three
+  facts fix the *multiset* of readings an event sequence carries, not the
+  position of any one reading in it: two lifecycle events that exchanged their
+  readings satisfied all of them, so two trees could have differed there while
+  both satisfied the specification. T6 closes that gap by requiring the k-th
+  emission to carry the k-th reading taken after the per-stage spawn reads, and
+  the `stamps_swapped` fault swaps a stage's `start` and `exit` readings and is
+  rejected by T6 alone (the time rule is the only rule that fires). With that
+  clause, a pair that both satisfy the specification emits the same timestamp
+  *sequence*, not merely the same reading set, so D2's inference holds for the
+  field it names. The `docs/cuprum-design.md` §8.1.3 claim now states the
+  sequence relation rather than leaving it to be inferred.
 - D3. Decision: no projection or trace type. Rationale: D2 removed the only
   consumer. A prototype digest of projected fields matched within each pair
   during planning; it is evidence, not a deliverable.
@@ -568,6 +599,18 @@ take effect when the user approves the plan.
   `OVERLAY` with the ambient context's mode and the observed value is exactly
   `overlay`; the probe in `Surprises & discoveries` confirmed it on all six
   representative cells.
+- D16. Decision (2026-12-14, review repair): the time rule gains a sixth clause
+  (T6) that associates each emission with its own reading, and the
+  `awaitable_dropped` row of Table 3 now reads `LINES, HOOK, TIME`. T6 is
+  required for D2's inference: before it, the time rule fixed only the reading
+  multiset, so two trees could have swapped two readings while both satisfied
+  it. The row change is a `Prediction`-tolerance correction, for the same
+  reason `line_dropped` gained TIME earlier: a hook whose records are dropped
+  leaves each dropped event's reading unspent, so T6 sees a shorter stamp
+  sequence than the emission sequence. The rules were not weakened; a new
+  `stamps_swapped` fault, exchanged between a stage's `start` and `exit`,
+  applies twice on the base cell and is rejected by TIME alone, proving T6
+  catches a swap that leaves every other clause satisfied.
 
 ## Outcomes & retrospective
 
@@ -1002,6 +1045,10 @@ Finite obligations use exhaustive parametrization; `INV-GEN` uses Hypothesis.
 | callback before hook                               | `_line_callbacks._compose_line_callbacks` | `order`       | ORDER              |
 | stage pids swapped in a pipeline                   | emitter field, by stage                   | `pid`         | FIELD, LITERAL     |
 | `\r` kept on a CRLF line                           | `emit_event` wrapper                      | `line`        | LINES, LITERAL     |
+| stage `start`/`exit` readings swapped              | observation dispatcher, by stage          | `timestamp`   | TIME (T6 only)     |
+| `lines()` iterator deliveries dropped              | the queue sink, `lines` cells             | `iterator`    | MODE               |
+| `lines()` iterator deliveries reordered            | the queue sink, `lines` cells             | `iterator`    | MODE               |
+| byte-capture invalid byte changed                  | the accumulator's render seam             | `capture`     | MODE               |
 
 _Table 3: Seeded faults, the seam each uses, and the predicted rejection._
 

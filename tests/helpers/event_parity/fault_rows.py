@@ -180,7 +180,7 @@ ROWS: tuple[Row, ...] = (
     Row(
         "awaitable_dropped",
         BASE,
-        frozenset({checks.Rule.LINES, checks.Rule.HOOK}),
+        frozenset({checks.Rule.LINES, checks.Rule.HOOK, checks.Rule.TIME}),
         "line",
         16,
     ),
@@ -200,6 +200,16 @@ ROWS: tuple[Row, ...] = (
         frozenset({checks.Rule.MODE}),
         "iterator",
         7,
+    ),
+    # Swapping a stage's start and exit timestamps leaves the reading multiset
+    # unchanged, so only the emission-association clause (T6) rejects it. It
+    # applies once per stage; BASE is a two-stage pipeline.
+    Row(
+        "stamps_swapped",
+        BASE,
+        frozenset({checks.Rule.TIME}),
+        "timestamp",
+        2,
     ),
 )
 

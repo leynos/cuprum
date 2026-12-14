@@ -27,7 +27,7 @@ if typ.TYPE_CHECKING:
 
     from cuprum._line_callbacks import _LineEmissionContext, _LineHookOutcome
     from cuprum._pipeline_types import _StageObservation
-    from cuprum.events import ExecHook
+    from cuprum.events import ExecEvent, ExecHook
     from cuprum.sh import SafeCmd
 
 
@@ -180,6 +180,45 @@ class _HookFaults:
     def _install_iterator_dropped(self) -> None:
         """Drop and close every delivery to the ``lines()`` iterator's sink."""
         self._install_iterator_sink_fault(drops_every_line=True)
+
+    def _install_stamps_swapped(self) -> None:
+        """Exchange a stage's ``start`` and ``exit`` timestamps.
+
+        Both are lifecycle events, so T3 — which orders line phases only — is
+        untouched, and the reading multiset is unchanged, so T1, T2, and T4 are
+        all still satisfied. Only the association between an emission and the
+        reading taken for it is violated, which is exactly what T6 compares and
+        nothing else does.
+
+        The observation's dispatcher is wrapped: it holds the stage's ``start``
+        until the stage's ``exit`` arrives, then emits each with the other's
+        timestamp. The events differ only in the reading they carry, so the
+        swap is invisible to every rule that reads a field other than
+        ``timestamp``.
+        """
+        from cuprum._pipeline_types import _StageObservation
+
+        original = _StageObservation._emit_event
+        counter = self.counter
+        held: dict[int, ExecEvent] = {}
+
+        def dispatch(self: _StageObservation, event: ExecEvent) -> None:
+            """Hold ``start``, then emit it and ``exit`` with swapped stamps."""
+            key = id(self)
+            phase = str(event.phase)
+            if phase == "start" and key not in held:
+                held[key] = event
+                return
+            earlier = held.get(key)
+            if phase != "exit" or earlier is None:
+                original(self, event)
+                return
+            del held[key]
+            counter.record()
+            original(self, dc.replace(earlier, timestamp=event.timestamp))
+            original(self, dc.replace(event, timestamp=earlier.timestamp))
+
+        self._patch(_StageObservation, "_emit_event", dispatch)
 
     def _install_iterator_reordered(self) -> None:
         """Buffer one stdout delivery, so each later stdout line overtakes it."""

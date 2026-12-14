@@ -37,14 +37,16 @@ if typ.TYPE_CHECKING:
 def _time_rule(run: CellRun) -> tuple[list[_Finding], int]:
     """Check the wall-clock readings, the results' ``started_at``, and ``at``.
 
-    Five clauses are checked here, per Table 2 of the plan: every timestamp is
+    Six clauses are checked here, per Table 2 of the plan: every timestamp is
     a reading of the injected wall clock (T1); each emission takes a fresh
     reading, so distinct events carry distinct readings (T2); readings are
     taken at emission, so a (stage, stream)'s timestamps strictly increase
     (T3); the readings no event carries number exactly one per stage and equal
-    the result's ``started_at`` values (T4); and a callback's ``LineEvent.at``
-    is non-negative and non-decreasing within each (stage, stream), measured
-    from that stage's own start (T5).
+    the result's ``started_at`` values (T4); a callback's ``LineEvent.at`` is
+    non-negative and non-decreasing within each (stage, stream), measured from
+    that stage's own start (T5); and the k-th emission carries the k-th reading
+    (T6), so a swap between two events is caught even though it leaves every
+    multiset above unchanged.
 
     Line iteration takes no wall-clock reading before its spawn and publishes
     a placeholder start, so its run has nothing for T4 to compare and is
@@ -60,11 +62,15 @@ def _time_rule(run: CellRun) -> tuple[list[_Finding], int]:
     examined = 0
     readings = set(run.clock_readings)
     expectation = run.expectation
+    emission = _emission_readings(run)
     for hook, events in run.events_by_hook.items():
         # Distinctness is per hook: a mixed cell's two hooks are handed the
         # *same* event object, so the same reading appearing under both is the
         # contract, not a reused reading.
         found, count = _time_rule_for_hook(hook, events, readings, expectation)
+        violations.extend(found)
+        examined += count
+        found, count = _association_rule(hook, events, emission)
         violations.extend(found)
         examined += count
     carried = {
@@ -77,6 +83,64 @@ def _time_rule(run: CellRun) -> tuple[list[_Finding], int]:
     violations.extend(found)
     examined += count
     return violations, examined
+
+
+def _emission_readings(run: CellRun) -> list[float]:
+    """Return the wall-clock readings in emission order, spawn reads removed.
+
+    The injected clock records every reading in the order it was taken, so the
+    readings that remain after the per-stage spawn reads are exactly the
+    readings each emission took, in the order the emissions happened. A spawn
+    read is identified by its value, because the clock never repeats a reading.
+
+    Returns
+    -------
+    list[float]
+        The readings the run's events must carry, in emission order.
+    """
+    remaining = collections.Counter(run.clock_readings)
+    for start in run.started_at:
+        if remaining.get(start):
+            remaining[start] -= 1
+    return [reading for reading in run.clock_readings if remaining[reading]]
+
+
+def _association_rule(
+    hook: str,
+    events: cabc.Sequence[ExecEvent],
+    emission: cabc.Sequence[float],
+) -> tuple[list[_Finding], int]:
+    """Check the k-th emission carries the k-th reading of the run's clock (T6).
+
+    T1, T2, and T4 constrain each event's timestamp to *a* reading and the set
+    of readings to the multiset the clock took, but two events that exchanged
+    their readings leave all three satisfied. Only comparing the sequence,
+    emission by emission, proves the reading an event carries is the one taken
+    for that emission. The dispatcher calls a hook in emission order, and every
+    recorder reserves its slot at call time, so a hook's recorded order is the
+    emission order.
+
+    Returns
+    -------
+    tuple[list[_Finding], int]
+        One finding when the hook's stamps are not the emission readings in
+        order, and the number of events examined.
+    """
+    stamps = [event.timestamp for event in events]
+    if stamps == list(emission):
+        return [], len(events)
+    return (
+        [
+            _Finding(
+                rule=Rule.TIME,
+                field="timestamp",
+                location=f"hook={hook} whole run",
+                expected=list(emission),
+                actual=stamps,
+            )
+        ],
+        len(events),
+    )
 
 
 def _time_rule_for_hook(

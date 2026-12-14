@@ -2479,14 +2479,18 @@ eight output modes, and three subjects, plus byte mode and concurrent runs —
 and judges every line event against one specification: that it equals its
 stage's `start` event outside the line fields, carries the workload's literals,
 arrives once in order, and is stamped with its own fresh reading of the
-injected wall clock. Each optimization was judged within its own pair of
-single-commit trees (`7b86b904`/`71aaf3ebe` for 5.2.1, `4419c7c6`/`c0e871fc5`
-for 5.2.2): both trees satisfy the specification in every cell, so by the
-specification's determination each pair emits the same values for the fields
-the item names. The wall-clock invariant carries a per-child term as well as a
-per-event one, because `wall_clock_started_at` is read once when a child is
-spawned, over and above the once-per-event reading a line takes. The full
-commands, counts, and results are in
+injected wall clock. The reading relation is checked in sequence, not only as a
+set: the k-th emission must carry the k-th reading the injected clock took
+after the per-stage spawn reads are removed, so two events that exchange their
+readings are rejected even though every reading is still a fresh, distinct one
+that the result's `started_at` accounts for. Each optimization was judged
+within its own pair of single-commit trees (`7b86b904`/`71aaf3ebe` for 5.2.1,
+`4419c7c6`/`c0e871fc5` for 5.2.2): both trees satisfy the specification in
+every cell, so by the specification's determination each pair emits the same
+values for the fields the item names. The wall-clock invariant carries a
+per-child term as well as a per-event one, because `wall_clock_started_at` is
+read once when a child is spawned, over and above the once-per-event reading a
+line takes. The full commands, counts, and results are in
 [the developers' guide](developers-guide.md#proving-event-parity-across-hooks-and-output-modes)
 and the completed execution plan
 `docs/execplans/5-2-3-combinatorial-event-parity-suite.md`.
