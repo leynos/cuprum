@@ -7313,10 +7313,10 @@ the three `test_support_tests` descriptor tests. The three real-descriptor
 splice tests (`splice_transfers_all_bytes_between_pipes`,
 `unsupported_descriptors_signal_fallback`, and
 `broken_pipe_stops_reader_and_reports_the_close`) remain excluded because Miri
-has no unshimmed `libc::splice` support. PyO3/CPython is excluded at the `cuprum-rust` boundary
-and has no tests in `cuprum-streams`. Proptest uses 16 cases under Miri and
-disables failure persistence only because Miri isolation has no current
-directory; these are runtime bounds only.
+has no unshimmed `libc::splice` support. PyO3/CPython is excluded at the
+`cuprum-rust` boundary and has no tests in `cuprum-streams`. Proptest uses 16
+cases under Miri and disables failure persistence only because Miri isolation
+has no current directory; these are runtime bounds only.
 
 Round 27's native Miri result is retained in `/tmp/issue379-round27-miri.log`.
 Round 33's prior local checkpoint passed, and Round 35's integrated local run
@@ -7650,12 +7650,13 @@ propagates.
 A downstream close stops the loop; it does not drain the reader. Draining would
 keep the upstream read end open for as long as the producer keeps writing,
 which is the hold that makes a native hop outlive its consumer. The pump
-reports why it stopped as a typed `PumpSummary { bytes_written,
-downstream_closed }`, and the caller releases the reader. The Python dispatcher
-runs that release through the same bounded post-close window the pure-Python
-pump uses, once the native worker has settled and its reader duplicates are
-gone, so both backends reach the same guarantee. The read/write fallback and
-the splice loop return the same `PumpSummary`, so the two cannot drift.
+reports why it stopped as a typed
+`PumpSummary { bytes_written, downstream_closed }`, and the caller releases the
+reader. The Python dispatcher runs that release through the same bounded
+post-close window the pure-Python pump uses, once the native worker has settled
+and its reader duplicates are gone, so both backends reach the same guarantee.
+The read/write fallback and the splice loop return the same `PumpSummary`, so
+the two cannot drift.
 
 `splice_once` retries at the syscall level: an interrupted splice (`EINTR`) is
 re-issued rather than surfaced, matching the Unix read and write policies, so a
@@ -7666,9 +7667,8 @@ a proptest exercises the retry across any number of interruptions and either
 terminal outcome. The accumulation loop is factored the same way into
 `accumulate_splices`, whose `next` (splice) side effect is injected so a
 proptest can assert the `Ok(0)` / `Ok(n)` / downstream-close / fatal
-transitions over generated outcome sequences. Exhaustive bounded
-model-checking of these paths with Kani remains tracked in issues `#87` and
-`#88`.
+transitions over generated outcome sequences. Exhaustive bounded model-checking
+of these paths with Kani remains tracked in issues `#87` and `#88`.
 
 Behavioural tests in the module cover full pipe-to-pipe transfer, the fallback
 signal for regular files, a downstream close that stops the transfer and leaves
