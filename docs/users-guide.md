@@ -4438,15 +4438,16 @@ Most applications should leave the backend on `auto`. The
   is present, the extension selects the Rust backend but an individual hop can
   still decline and run on the Python pump, with no error reaching the caller,
   as described below. For the absent-extension case, whether the error reaches
-  the caller depends on the pipeline's shape. The failing hop does not cancel
-  the stages around it: the run waits for every stage to exit, and only then
-  reports the hop's `ImportError`. An upstream stage that keeps writing leaves
-  the failing hop unable to drain, and a downstream stage that ignores end of
-  input keeps running, so either may hold the run open. With a `timeout=` such
-  a run can end in `TimeoutExpired`, while `cuprum._backend` logs only that
-  Rust was requested and is unavailable, not the `ImportError`; without one it
-  may not end at all. Give any pipeline a test runs with `rust` a deadline, and
-  catch `TimeoutExpired` as well as `ImportError` around it.
+  the caller depends on the pipeline's shape. The error stops the hop from
+  draining its pipe, and the failing hop does not cancel the stages around it:
+  the run waits for every stage to exit, and only then reports the hop's
+  `ImportError`. An upstream stage that keeps writing can therefore fill that
+  unread pipe, and a downstream stage that ignores end of input keeps running,
+  so either may hold the run open. With a `timeout=` such a run can end in
+  `TimeoutExpired`, while `cuprum._backend` logs only that Rust was requested
+  and is unavailable, not the `ImportError`; without one it may not end at all.
+  Give any pipeline a test runs with `rust` a deadline, and catch
+  `TimeoutExpired` as well as `ImportError` around it.
 
 Set `CUPRUM_STREAM_BACKEND` before first backend resolution in the process.
 Cuprum resolves the backend once and caches it, so later changes have no
@@ -5121,15 +5122,15 @@ the installation with `is_rust_available()`, or set `CUPRUM_STREAM_BACKEND` to
 `auto` to fall back to the Python pathway automatically.
 
 The error is raised in the failing hop's task, after the stages have started,
-and a failed hop does not cancel the stages around it: the run waits for every
-stage to exit before it reports. An upstream stage that keeps writing prevents
-the failing hop from draining, and a downstream stage that ignores end of input
-keeps running, so either may hold the run open past the point the error was
-raised. With a `timeout=` such a run can end in `TimeoutExpired`; the
-`cuprum._backend` log then records that Rust was requested and is unavailable
-alongside a structured warning event, but not the `ImportError` itself. Without
-a deadline the run may not end at all. Give such a pipeline a deadline, and
-handle `TimeoutExpired` alongside `ImportError`.
+and it stops that hop from draining its pipe. A failed hop does not cancel the
+stages around it: the run waits for every stage to exit before it reports. An
+upstream stage that keeps writing can therefore fill the unread pipe, and a
+downstream stage that ignores end of input keeps running, so either may hold
+the run open past the point the error was raised. With a `timeout=` such a run
+can end in `TimeoutExpired`; the `cuprum._backend` log then records that Rust
+was requested and is unavailable alongside a structured warning event, but not
+the `ImportError` itself. Without a deadline the run may not end at all. Give
+such a pipeline a deadline, and handle `TimeoutExpired` alongside `ImportError`.
 
 #### Hops use the Python fallback on Windows
 
