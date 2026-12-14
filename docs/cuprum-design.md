@@ -1717,7 +1717,7 @@ boundary the bound has already discarded, and the repair covers only two
 families. A head always begins at the stream's first byte and is only ever cut
 at its *end*, where the decoder itself reports the incomplete trailing code
 point through its pending bytes. That is why
-`cuprum._capture_decode. _trim_head_to_code_point` needs only `_pending_bytes`,
+`cuprum._capture_decode._trim_head_to_code_point` needs only `_pending_bytes`,
 applies no leading-edge realignment, and confines the byte-exact exemption to
 the same place the tail path does. It is also why a head-bounded text capture
 is admitted under every text codec, including the Shift-JIS and ISO-2022
