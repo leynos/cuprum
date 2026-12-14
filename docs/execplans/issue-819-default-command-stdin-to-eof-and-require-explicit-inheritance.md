@@ -46,7 +46,7 @@ python("-c", "import sys; print(repr(sys.stdin.read()))").run_sync(
 
 The change is deliberately a behavioural compatibility change, not a
 documentation correction, and it lands in the next 0.2.0 prerelease before
-0.2.0 is stabilised. It also removes an internal inconsistency: the first stage
+0.2.0 is stabilized. It also removes an internal inconsistency: the first stage
 of a pipeline has always received `DEVNULL` while a standalone command
 inherited, and `Pipeline.run_bytes()` documented the pipeline as inheriting,
 which was never true.
@@ -70,7 +70,7 @@ documented rather than altered.
 - The default must not depend on TTY-ness, capture, echo, idle observation,
   line observation, or the selected spawn backend.
 - The implementation must not close the child's descriptor 0. It must hand the
-  child a readable stream, and `DEVNULL` is the chosen realisation.
+  child a readable stream, and `DEVNULL` is the chosen realization.
 - No new public API. `StdioTarget`, `RunOutputOptions`, and every run signature
   keep their shapes.
 - One resolved plan, one spawn value, one pipe-ownership answer, and one writer
@@ -513,7 +513,7 @@ Work: search the known adoption candidates with the available credentials,
 record the exact queries and results, and link a follow-up issue only where a
 concrete migration need is found.
 
-Acceptance: the assessment is recorded in this plan and summarised in the pull
+Acceptance: the assessment is recorded in this plan and summarized in the pull
 request; unverified callers are named as unverified.
 
 ### EP-M7 — gates, review, and delivery

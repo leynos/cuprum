@@ -6,7 +6,7 @@ Accepted on 2026-12-14. A standalone command that supplies neither a stdin
 source nor an explicit stdin target hands its child `devnull`, and explicit
 `StdioTarget.inherit()` is the only way to give a child the parent's stdin.
 This is a deliberate behavioural compatibility change before 0.2.0 is
-stabilised.
+stabilized.
 
 ## Date
 
