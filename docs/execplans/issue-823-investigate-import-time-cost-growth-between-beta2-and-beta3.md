@@ -18,7 +18,7 @@ collection. Between the 0.2.0 beta2 and beta3 releases that cost grew: a bare
 downstream Polythene and CmdMox adoption reports both trace real per-process
 latency to the import rather than to the launch.
 
-The issue hypothesised that the eager re-exports in `cuprum/__init__.py` are
+The issue hypothesized that the eager re-exports in `cuprum/__init__.py` are
 the cause and proposed deferring them behind a module-level `__getattr__`. This
 plan does not accept that hypothesis on inspection. It first *attributes* the
 delta with an import graph and an import-time profile, then keeps a

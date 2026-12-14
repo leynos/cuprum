@@ -13,7 +13,7 @@ if typ.TYPE_CHECKING:
 
     from benchmarks._import_time_models import ImportMeasurement
 
-__all__ = ["measurement_to_json", "summarise"]
+__all__ = ["measurement_to_json", "summarize"]
 
 #: The width of each name column in the summary table.
 _TREE_COLUMN_WIDTH = 24
@@ -36,7 +36,7 @@ _SCALAR_KEYS: tuple[tuple[str, str], ...] = (
 )
 
 
-def summarise(measurements: cabc.Iterable[ImportMeasurement]) -> str:
+def summarize(measurements: cabc.Iterable[ImportMeasurement]) -> str:
     """Render the measurements as an aligned table.
 
     Returns
@@ -79,7 +79,7 @@ def _summary_row(measurement: ImportMeasurement) -> str:
 
 
 def measurement_to_json(measurement: ImportMeasurement) -> dict[str, typ.Any]:
-    """Render one measurement as a JSON-serialisable mapping.
+    """Render one measurement as a JSON-serializable mapping.
 
     Returns
     -------

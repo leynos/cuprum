@@ -37,7 +37,7 @@ def _suite_root(tmp_path: pth.Path, name: str, source: str) -> pth.Path:
     return package.parent
 
 
-def test_measure_once_reports_the_childs_own_numbers(tmp_path: pth.Path) -> None:
+def test_measure_once_reports_the_children_own_numbers(tmp_path: pth.Path) -> None:
     """A sample carries the statement time, module count, and process time."""
     root = _suite_root(tmp_path, "tree", '"""Package."""\n\nVALUE = 1\n')
 
@@ -224,7 +224,7 @@ def test_main_defaults_to_the_standard_statements(
         assert rendered in table, f"the table must include {statement!r}"
 
 
-def test_summarise_truncates_a_long_statement(tmp_path: pth.Path) -> None:
+def test_summarize_truncates_a_long_statement(tmp_path: pth.Path) -> None:
     """A statement wider than the column is ellipsised, not wrapped."""
     sample = bench.ImportSample("x" * 60, 1.0, 2.0, 1)
     measurement = bench.ImportMeasurement(
@@ -234,7 +234,7 @@ def test_summarise_truncates_a_long_statement(tmp_path: pth.Path) -> None:
         samples=(sample,),
     )
 
-    table = bench.summarise([measurement])
+    table = bench.summarize([measurement])
 
     assert "x" * 60 not in table, "the full statement must not be emitted"
     assert "x" * 43 + "..." in table, "the truncation must be visible"
@@ -253,13 +253,13 @@ def test_parse_child_stdout_takes_the_last_measurement_line() -> None:
     assert total_ms == pytest.approx(99.0)
 
 
-def test_parse_child_stdout_rejects_unparseable_output() -> None:
+def test_parse_child_stdout_rejects_unparsable_output() -> None:
     """Missing output is a parser error, not a zero measurement."""
     with pytest.raises(ValueError, match="cannot parse measurement"):
         sampling._parse_child_stdout("import cuprum", "", total_ms=1.0)
 
 
-def test_typed_json_document_is_serialisable(tmp_path: pth.Path) -> None:
+def test_typed_json_document_is_serializable(tmp_path: pth.Path) -> None:
     """The JSON renderer emits only standard types."""
     sample = bench.ImportSample("import cuprum", 1.5, 2.5, 3)
     measurement = bench.ImportMeasurement(

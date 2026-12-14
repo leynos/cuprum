@@ -11994,3 +11994,55 @@ change what the lint reports). CI installs the same pinned versions with the
 `install-yaml-lint` action of `leynos/shared-actions` before it runs
 `make lint`. The `YAMLLINT` and `ACTIONLINT` variables name the commands when
 they are not on `PATH`.
+
+## Package-root import cost and lazy re-exports
+
+`import cuprum` is a fixed cost every one-shot caller pays, so
+`cuprum/__init__.py` resolves its public names on first access rather than
+importing them eagerly. Each name is served by a module-level `__getattr__`
+(PEP 562) that imports its defining module once, caches the object in the
+package globals, and raises `AttributeError` for a name the package does not
+publish. The name-to-module table lives in `cuprum/_exports.py`, which imports
+nothing, so the package facade is still only docstrings, imports and the two
+PEP 562 hooks.
+
+Keep these facts in step when adding a public name:
+
+- **One source of truth is still the public surface.** `cuprum/_exports.py`
+  declares each name and its module in `EXPORT_GROUPS`, the submodules in
+  `SUBMODULES`, and `__all__` lists the union.
+  `cuprum/unittests/test_public_api_lazy_exports.py` asserts that the three
+  agree, that every re-export is the defining module's object *by identity*,
+  and that every submodule resolves to the module itself.
+- **Static analysis needs the `TYPE_CHECKING` block.** The runtime imports are
+  deferred, so the same names must be re-declared under
+  `if typ.TYPE_CHECKING:`. A name added to `__all__` and the export table but
+  omitted there is invisible to `ty`, `pyright` and IDE completion, with no
+  runtime symptom; the same test module compares the block against `__all__`.
+- **Submodules are not re-exports.** `cuprum.sh` is published by importing
+  `cuprum.sh`, not by reading a `sh` attribute from it. A submodule therefore
+  belongs in `SUBMODULES`; resolving it as a re-export reads an attribute the
+  module never has.
+
+### What the facade does and does not save
+
+The measured attribution for [issue 823][issue-823] is the reason the change is
+scoped to the facade. On CPython 3.13, interleaved on the same host:
+
+| import                                             | beta3 modules | candidate modules | beta3 min | candidate min |
+| -------------------------------------------------- | ------------- | ----------------- | --------- | ------------- |
+| `import cuprum`                                    | 221           | 2                 | 183.8 ms  | 6.5 ms        |
+| `from cuprum import Program, ProgramCatalogue, sh` | 221           | 210               | 164.2 ms  | 156.6 ms      |
+
+The second row is the honest limit: importing `cuprum.sh` still loads the run
+path's own closure, so a one-shot caller that builds and runs a command does
+not benefit. The growth between beta2 and beta3 is in that closure — 148
+modules with an empty package facade in beta2, 209 in beta3 — and removing it
+would mean restructuring `cuprum.sh`'s import graph (the `SafeCmd` mixin bases
+and the ordinary internal imports listed in
+[the issue's ExecPlan](execplans/issue-823-investigate-import-time-cost-growth-between-beta2-and-beta3.md)),
+not deferring the facade. `benchmarks/import_time_benchmark.py` measures the
+before/after reproducibly; the raw records are under
+`docs/profiling/issue-823-import-time/`.
+
+[issue-823]: https://github.com/leynos/cuprum/issues/823

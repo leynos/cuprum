@@ -42,7 +42,7 @@ import sys
 import typing as typ
 
 from benchmarks._import_time_models import ImportMeasurement, ImportSample
-from benchmarks._import_time_reporting import measurement_to_json, summarise
+from benchmarks._import_time_reporting import measurement_to_json, summarize
 from benchmarks._import_time_sampling import (
     DEFAULT_STATEMENTS,
     benchmark_tree,
@@ -61,7 +61,7 @@ __all__ = [
     "compare_trees",
     "main",
     "measure_once",
-    "summarise",
+    "summarize",
 ]
 
 
@@ -169,7 +169,7 @@ def main(argv: cabc.Sequence[str] | None = None) -> int:
     if args.json:
         print(json.dumps(document, indent=2))
     else:
-        print(summarise(measurements))
+        print(summarize(measurements))
     return 0
 
 
