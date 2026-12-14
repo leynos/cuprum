@@ -410,8 +410,9 @@ Gate status at the final HEAD, in detail:
 - [x] EP-M2: 66-unit headline module, property module, seam cases, surface
       extension, encoding-guard asymmetry case, live-delivery parity (Python
       backend green; Rust arm skips locally and is covered by
-      `make test-extension`), and a behavioural scenario. 196 passed, 2 skipped
-      (the Rust arms) across the focused set.
+      `make test-extension`), a truncation-event case, and a behavioural
+      scenario. The full change-own regression set is 344 passed, 2 skipped (the
+      Rust arms).
 - [x] EP-M3: users' guide recipe (executable `tested-example` passing), policy
       and metadata tables, design-doc discussion, roadmap 14.1.4 entry,
       `CHANGELOG.md` `[Unreleased]` entry, and the `sh/output.py` field
