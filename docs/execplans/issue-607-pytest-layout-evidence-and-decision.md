@@ -5,9 +5,12 @@ This ExecPlan is a living document. The sections `Constraints`, `Tolerances`,
 `Outcomes & retrospective`, `Conformance basis`, and `Verification plan` must
 be kept up to date as work proceeds.
 
-Status: IN PROGRESS. Stage 2A apparatus is inherited from PR #740; Stage 2B was
-adopted by PR #784. This plan records the missing fidelity evidence, fixes the
-two defects that make it unrecordable, and amends ADR-0030.
+Status: COMPLETE for this branch. Stage 2A apparatus is inherited from PR #740;
+Stage 2B was adopted by PR #784. This plan records the missing fidelity
+evidence, fixes the two defects that made it unrecordable, and amends ADR-0030.
+Two items are explicitly left open and recorded as such: the unit batch's
+outcome comparison and the five-pair timing criterion, both of which need a CI
+host rather than this shared one.
 
 ## Purpose / big picture
 
@@ -252,10 +255,13 @@ can be deleted. If a gate fails, read its log, fix, and re-run that gate only.
   observed), so suppression is not passing because nothing ran.
 - **Invariant F3 (inert when unset, status preserved).** Existing tests cover
   both; the fix must not regress them.
-- **Invariant F4 (fidelity across layouts).** The fidelity report for each
-  comparable batch is `identical: true`. This is an integration check over real
-  runs, appropriate because the property is about a produced artefact, not a
-  pure function.
+- **Invariant F4 (fidelity across layouts).** The `tests/test_ci_*` and
+  `tests/behaviour` fidelity reports are `identical: true` on full runs, and
+  all three batches compare equal as node multisets. Verified by the offline
+  `fidelity` tool with negative controls: dropping a node or flipping an
+  outcome each makes the report non-identical, so a green report is not
+  vacuous. The unit batch's outcome clause is not verified here and is recorded
+  as open.
 
 ## Progress
 
@@ -269,8 +275,18 @@ can be deleted. If a gate fails, read its log, fix, and re-run that gate only.
   `tests/helpers/pytest_session_storage.py` to keep both modules under 400
   lines; the lane tests live in
   `tests/test_ci_pytest_session_evidence_lanes.py`.
-- [ ] EP-M2: produce the local fidelity comparison.
-- [ ] EP-M3: append the ADR-0030 addendum and update the developers' guide.
+- [x] (2026-12-14) EP-M2: produced the local fidelity comparison.
+  `tests/test_ci_*` and `tests/behaviour` report `identical: true` for full
+  runs; the unit batch's 5986 nodes are equal as multisets in a collect-only
+  comparison. Negative controls (drop a node, flip an outcome) both make the
+  comparison non-identical, so it is not vacuous. The unit batch's *outcome*
+  comparison was abandoned: the shared host reached load 45-70 on six cores and
+  a serial unit session stalled near 18 per cent. Recorded as an open item for
+  CI rather than claimed.
+- [x] (2026-12-14) EP-M3: appended the ADR-0030 addendum (additions-only),
+  updated the developers' guide and `docs/contents.md`, and added
+  `docs/pytest-layout-fidelity-evidence.md` with the compact summaries under
+  `docs/evidence/pytest-layout-fidelity/`.
 
 ## Surprises & discoveries
 
@@ -280,6 +296,14 @@ can be deleted. If a gate fails, read its log, fix, and re-run that gate only.
 - The fidelity instrument misreports xdist runs, which is precisely the mode
   the comparison needs, so the pending comparison was not merely unrecorded but
   unrecordable with the current plugin.
+- One behaviour pair differed (`HOST_STARVATION` skip) and, on investigation,
+  reproduced serially too. The test self-diagnoses host starvation and skips in
+  either layout; a second pair agreed exactly. This is evidence about the
+  shared host, not about xdist.
+- The serial unit run could not complete on this host: load reached 45-70 on
+  six cores and the session stalled near 18 per cent across three attempts. The
+  unit outcome comparison is therefore deferred to CI rather than measured
+  badly.
 
 ## Decision log
 
@@ -292,9 +316,26 @@ can be deleted. If a gate fails, read its log, fix, and re-run that gate only.
 
 ## Outcomes & retrospective
 
-Pending.
+The evidence the ADR named as pending is now partly recorded and partly
+honestly deferred. The instrument was fixed so that a record describes the
+suite rather than the fan-out: one record per invocation, one entry per node,
+and no mixing of a nested run's suite into the parent lane. With that, the two
+fast build-free batches compare `identical: true` across the serial and xdist
+layouts on full runs, and all three compare equal as node multisets. The timing
+question, and the unit batch's outcome comparison, remain open because the
+shared host cannot answer them without measuring contention.
+
+The lesson worth keeping: a measurement tool that is wrong in the mode under
+measurement is worse than no tool, because its output looks like evidence. The
+plugin's docstring described the correct xdist behaviour; the code did not do
+it. Tests that assert only "one record exists" would not have caught either
+defect, which is why the lane tests assert the node multiset and the absence of
+nesting.
 
 ## Revision note
 
+- 2026-12-14: Final for this branch. Records the three completed milestones, the
+  host-starvation findings, and the honest deferral of the unit outcome
+  comparison and the timing criterion.
 - 2026-12-14: Initial plan for the residual work. Records the merged state, the
   two reproduced evidence defects, and the three milestones.

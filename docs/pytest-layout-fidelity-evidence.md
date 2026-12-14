@@ -68,12 +68,26 @@ the collected multisets, outcomes, skip reasons and xfail reasons all agree.
 The `tests/test_ci_*` and `tests/behaviour` rows are full runs: every collected
 node has a recorded outcome, and the outcome, skip and xfail maps are equal.
 The unit batch row is a `--collect-only` comparison: its 5986 nodes are equal
-as multisets with no duplicates, but a full unit run needs the built extension
-and compiler-backed modules, so its outcomes are compared separately below.
+as multisets with no duplicates, but it does not compare outcomes.
 
-### Unit batch outcomes
+### Unit batch outcomes are not recorded here
 
-FILL IN AFTER THE UNIT RUN COMPLETES.
+A full serial unit run was attempted three times and did not complete usefully.
+The host this experiment ran on is shared with other agents; at the time of the
+attempts the one-minute load average was between 45 and 70 on six cores, and
+the serial unit session stalled near 18 per cent for tens of minutes. Two runs
+were stopped by the shell's background time limit and one was stopped
+deliberately once the load was seen to be the cause.
+
+Reporting a unit outcome comparison from that host would be dishonest: the
+serial side would be measured under severe contention and the xdist side under
+a different, also-contended, load. The unit batch's *node inventory* is
+load-independent and is recorded above. Its outcome comparison is left open and
+belongs in CI, where the batch already runs; it is not claimed here.
+
+This is the same host-starvation effect the native-pipeline test below
+self-diagnoses, and it is why no wall-clock saving is reported anywhere in this
+document.
 
 ## A difference investigated and explained
 

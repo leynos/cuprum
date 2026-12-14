@@ -240,17 +240,20 @@ tests that fail on the previous plugin and pass on the fixed one.
 Run on the merged tree with the fixed instrument, comparing one serial run with
 one `-n 4 --dist loadfile` run of the same selection:
 
-| Batch | Collected | Outcomes | Skips | xFails | `identical` |
-| --- | --- | --- | --- | --- | --- |
-| `tests/test_ci_*.py` | 1120 = 1120 | equal | equal | equal | **true** |
-| `tests/behaviour/*` | 353 = 353 | equal | equal | equal | **true** |
-| `cuprum/unittests/test_*.py` | 5986 = 5986 | collect-only | n/a | n/a | nodes equal |
+| Batch                        | Collected   | Outcomes     | Skips | xFails | `identical` |
+| ---------------------------- | ----------- | ------------ | ----- | ------ | ----------- |
+| `tests/test_ci_*.py`         | 1120 = 1120 | equal        | equal | equal  | **true**    |
+| `tests/behaviour/*`          | 353 = 353   | equal        | equal | equal  | **true**    |
+| `cuprum/unittests/test_*.py` | 5986 = 5986 | collect-only | n/a   | n/a    | nodes equal |
 
-The unit batch's node multiset is equal with no duplicates; a full unit run
-needs the built extension and compiler-backed modules, so its outcomes are
-compared separately. Negative controls confirm the check is not vacuous:
-dropping one node or flipping one outcome each makes the comparison
-non-identical. The record is in
+The unit batch's node multiset is equal with no duplicates. Its *outcome*
+comparison was attempted and abandoned: the experiment host was shared, its
+load average was between 45 and 70 on six cores, and a serial unit session
+stalled near 18 per cent for tens of minutes, so any serial-versus-xdist
+outcome comparison there would measure contention rather than layout. That
+comparison is left open for CI rather than claimed. Negative controls confirm
+the check is not vacuous: dropping one node or flipping one outcome each makes
+the comparison non-identical. The record is in
 [pytest layout fidelity evidence](../pytest-layout-fidelity-evidence.md).
 
 One behaviour pair differed and was investigated rather than dismissed: the
@@ -264,9 +267,9 @@ experiment, not an xdist defect.
 The five matched warm pairs per interpreter are not produced. The serial arm no
 longer runs in ordinary CI, so those pairs cannot be gathered from ordinary
 activity, and issue #607 forbids manufacturing paid runs to obtain them. This
-is reported as `inconclusive` rather than inferred from the one pair the 2026-12-10
-addendum cites. That single pair still stands as a local observation, but it is
-not five pairs and this record does not claim it is.
+is reported as `inconclusive` rather than inferred from the one pair the
+2026-12-10 addendum cites. That single pair still stands as a local
+observation, but it is not five pairs and this record does not claim it is.
 
 ### Decision per arm
 
@@ -285,5 +288,4 @@ not five pairs and this record does not claim it is.
 
 Owner: the repository maintainer. Review date: 2027-02-28, unchanged, or the
 first ordinary default-branch run after the timing criterion can be met from
-ordinary activity. Rollback is still one variable:
-`PYTEST_PURE_WORKERS=0`.
+ordinary activity. Rollback is still one variable: `PYTEST_PURE_WORKERS=0`.
