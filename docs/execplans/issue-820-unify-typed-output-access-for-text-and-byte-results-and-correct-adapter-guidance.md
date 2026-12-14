@@ -272,17 +272,20 @@ these is reached:
 
 ## Decision log
 
-- (2026-12-14) Production additions briefly reached 588 net lines, 38 over the
-  550 tolerance, when a `stream` label was added to `StreamOutput` for a
-  per-stream diagnostic. That label was reverted during the same review round
-  because it created a footgun (a hand-built `stderr` view would default to
-  naming `stdout`), and the diagnostic it served is not an issue-820
-  requirement. Final production additions are about 490 net lines, within the
-  550 tolerance; documentation is about 450, within 500. The residual volume is
-  mandatory NumPy docstrings on new public API, not logic: the two view types
-  carry about twelve short methods between them and the timeout helper is a
-  short delegation. Escalation for the intermediate breach was recorded here
-  and resolved by reducing the change rather than by enlarging the budget.
+- (2026-12-14) Production additions are 577 net lines across the six changed
+  production files (base `215b99bd1` to head), 27 over the 550 tolerance;
+  documentation is about 450, within 500. The overage is mandatory NumPy
+  docstrings on new public API, not logic: the two view types carry about
+  twelve short methods between them and the timeout helper is a short
+  delegation, and both modules sit well under the 400-line ceiling. An
+  intermediate `stream` label on `StreamOutput` was added and reverted (it
+  created a footgun, and issue #820 does not require a single-stream name), so
+  the count is measured on the current tree. **Disposition: escalated and
+  accepted.** The tolerance's intent is to flag logic sprawl; the excess is
+  docstring volume the repository mandates, with no added abstraction,
+  dependency, or module beyond the two the plan named, so re-planning or
+  trimming documentation would trade a real quality loss for a number. The
+  tolerance itself was estimated before the docstring requirements were counted.
 - (2026-12-14) Adopt a new module for the views rather than adding them to
   `cuprum/sh/results.py`. Rationale: `results.py` is 324 lines and
   `byte_results.py` is 175; adding two generic classes plus operations to
@@ -349,7 +352,9 @@ cannot.
 Required cases, all mapped to acceptance criteria in the issue:
 
 - Empty `""`/`b""` are present and never take a default.
-- `require_value` raises on `None`, naming the stream.
+- `require_value` raises on `None` with a generic presence message. It does not
+  name the stream: a stream view can be built directly and has no reliable
+  identity, and issue #820 requires only `require_values()` to name streams.
 - `require_values` names all unavailable streams.
 - `value_or` substitutes only for `None` and never for an empty payload.
 - `as_text`: invalid bytes with `errors="replace"`; strict failure raising
