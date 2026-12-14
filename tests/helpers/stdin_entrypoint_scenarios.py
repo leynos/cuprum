@@ -76,6 +76,30 @@ def _run_bytes_reads_eof() -> None:
     )
 
 
+def _run_sync_reads_eof() -> None:
+    """Assert the synchronous text route reads zero bytes."""
+    with ParentStdinPipe(), TempDir() as directory:
+        record = record_path(directory, "run-sync")
+        command(record).run_sync(timeout=INNER_DEADLINE_S)
+        observed = read_record(record)
+    require(
+        observed == EMPTY_REPR,
+        f"run_sync() must read zero bytes, but the child read {observed}",
+    )
+
+
+def _run_bytes_sync_reads_eof() -> None:
+    """Assert the synchronous byte route reads zero bytes."""
+    with ParentStdinPipe(), TempDir() as directory:
+        record = record_path(directory, "run-bytes-sync")
+        command(record).run_bytes_sync(timeout=INNER_DEADLINE_S)
+        observed = read_record(record)
+    require(
+        observed == EMPTY_REPR,
+        f"run_bytes_sync() must read zero bytes, but the child read {observed}",
+    )
+
+
 async def _lines_once(record: Path) -> None:
     """Drive ``lines()`` to completion."""
     async for _event in command(record).lines(timeout=INNER_DEADLINE_S):
@@ -170,6 +194,8 @@ def _pipeline_head_reads_eof() -> None:
 _SCENARIOS: dict[str, cabc.Callable[[], None]] = {
     "run_reads_eof": _run_reads_eof,
     "run_bytes_reads_eof": _run_bytes_reads_eof,
+    "run_sync_reads_eof": _run_sync_reads_eof,
+    "run_bytes_sync_reads_eof": _run_bytes_sync_reads_eof,
     "lines_reads_eof": _lines_reads_eof,
     "start_reads_eof": _start_reads_eof,
     "start_bytes_reads_eof": _start_bytes_reads_eof,

@@ -82,6 +82,8 @@ def test_capture_and_echo_do_not_change_the_default() -> None:
     [
         pytest.param("run_reads_eof", id="run"),
         pytest.param("run_bytes_reads_eof", id="run-bytes"),
+        pytest.param("run_sync_reads_eof", id="run-sync"),
+        pytest.param("run_bytes_sync_reads_eof", id="run-bytes-sync"),
         pytest.param("lines_reads_eof", id="lines"),
         pytest.param("start_reads_eof", id="start"),
         pytest.param("start_bytes_reads_eof", id="start-bytes"),
