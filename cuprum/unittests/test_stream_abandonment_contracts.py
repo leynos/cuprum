@@ -677,23 +677,27 @@ def test_an_in_progress_stdin_close_releases_the_real_descriptor(
     )
 
 
-def test_a_released_capture_does_not_spill_on_a_later_chunk(
+def test_an_abandoned_runs_late_chunk_creates_no_spill_file(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A chunk that arrives after release creates no spill file.
+    """A cancellation-resistant reader's later chunk creates no spill file.
 
-    An abandoned run's reader can return from its callback and absorb one more
-    chunk. If that chunk crosses the threshold after cleanup has already
-    released the capture, the file it would create has no owner and outlives
-    the run.
+    The reader returns from its callback after the run was abandoned and
+    absorbs one more chunk. If that chunk crosses the spill threshold the file
+    would have no owner and outlive the run, so the abandonment release and the
+    chunk must not between them leave anything behind. This drives the
+    production abandonment path rather than the accumulator alone.
     """
-    # A large threshold keeps the capture in memory, so releasing it leaves no
-    # file; the later chunk is what would push it over the threshold.
     policy = FileBackedCapture(spill_threshold_bytes=8, directory=tmp_path)
     settings = _DecodeSettings("utf-8", "strict", capture_bytes=False)
+    monkeypatch.setattr(
+        "cuprum._subprocess_stream_settlement._INCOMPLETE_CLEANUP_DRAIN_S",
+        0.05,
+    )
 
     async def run_case() -> list[str]:
-        """Release an unspilled capture, then absorb a chunk past it.
+        """Abandon a parked reconcile, then hand the capture a late chunk.
 
         Returns
         -------
@@ -704,12 +708,43 @@ def test_a_released_capture_does_not_spill_on_a_later_chunk(
         assert sink is not None, "the file-backed policy must build a sink"
         await sink.absorb(b"small")
         assert await asyncio.to_thread(os.listdir, tmp_path) == [], (
-            "the capture must still be in memory when it is released"
+            "the capture must still be in memory when it is abandoned"
         )
-        await sink.cleanup()
-        await sink.absorb(b"x" * 4096)
-        return typ.cast("list[str]", await asyncio.to_thread(os.listdir, tmp_path))
+        release = asyncio.Event()
+
+        async def parked() -> _DrainPair:
+            """Park until released, absorbing every cancellation."""
+            while not release.is_set():
+                try:
+                    await release.wait()
+                except asyncio.CancelledError:
+                    continue
+            msg = "the released reader owes no capture"
+            raise AssertionError(msg)
+
+        reader = asyncio.ensure_future(parked())
+        tasks = _owned_tasks((reader, None), (sink, None))
+        execution = _execution(policy)
+        ctx = _CollectionContext(
+            process=typ.cast("asyncio.subprocess.Process", None),
+            execution=execution,
+            tasks=tasks,
+            pid=None,
+        )
+        try:
+            drains = await _reconcile_bounded(
+                ctx,
+                _settle_group_and_reconcile_consumers,
+            )
+            assert drains is None, "the parked reconcile must report an expiry"
+            # The reader survives the abandonment and takes one more chunk,
+            # exactly as a callback that ignored cancellation would.
+            await sink.absorb(b"x" * 4096)
+            return typ.cast("list[str]", await asyncio.to_thread(os.listdir, tmp_path))
+        finally:
+            release.set()
+            await asyncio.wait({reader}, timeout=2.0)
 
     assert asyncio.run(run_case()) == [], (
-        "a chunk absorbed after release must not create a spill file"
+        "a chunk absorbed after abandonment must not create a spill file"
     )

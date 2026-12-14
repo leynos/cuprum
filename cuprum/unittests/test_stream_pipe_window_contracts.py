@@ -188,3 +188,68 @@ def test_a_callback_that_never_ran_leaves_the_window_alone() -> None:
     assert remaining < 0.5, (
         f"an untouched window must keep its original deadline; got {remaining!r}"
     )
+
+
+def _worked_execution(started: float, completed: float) -> _SubprocessExecution:
+    """Return a supervised execution whose callback finished at *completed*.
+
+    Returns
+    -------
+    _SubprocessExecution
+        A run with no configured timeout, so the work window is the fixed
+        five-second settle measured from ``started``.
+    """
+    activity = _LineActivity()
+    activity.last_completed = completed
+    return typ.cast(
+        "_SubprocessExecution",
+        types.SimpleNamespace(
+            timeout=None,
+            started_at=started,
+            on_line=object(),
+            line_activity=activity,
+            supervises_descendants=True,
+        ),
+    )
+
+
+@pytest.mark.parametrize(
+    ("offset", "writer_offset", "late"),
+    [
+        pytest.param(0.1, None, True, id="callback-past-window"),
+        pytest.param(-0.1, None, False, id="callback-inside-window"),
+        pytest.param(None, 0.1, True, id="writer-past-window"),
+    ],
+)
+def test_work_is_judged_by_the_fixed_window_without_a_timeout(
+    offset: float | None,
+    writer_offset: float | None,
+    late: bool,
+) -> None:
+    """Work is judged by the fixed settle window when no timeout is configured.
+
+    With ``timeout=None`` the five-second settle measured from the drain's
+    start is the only deadline a run has, so a callback or writer finishing
+    past it is late and one finishing inside it is not.
+    """
+    from cuprum._subprocess_stream_post_exit import (
+        _INCOMPLETE_WORK_SETTLE_S,
+        _io_finished_late,
+        _WriterCompletion,
+    )
+
+    started = 100.0
+    completed = (
+        started if offset is None else started + _INCOMPLETE_WORK_SETTLE_S + offset
+    )
+    finished_at = (
+        0.0
+        if writer_offset is None
+        else started + _INCOMPLETE_WORK_SETTLE_S + writer_offset
+    )
+    writer = _WriterCompletion(finished_at=finished_at, work_started=started)
+    execution = _worked_execution(started, completed)
+
+    assert _io_finished_late(execution, writer) is late, (
+        f"work must be {late=} against the fixed window at {started=}"
+    )
