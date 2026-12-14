@@ -33,7 +33,7 @@ if typ.TYPE_CHECKING:
 #: produces them.
 _NODE_IDS = st.lists(
     st.builds(
-        "{}::{}".format,
+        lambda path, name: f"{path}::{name}",
         st.sampled_from(["a.py", "b.py", "pkg/c.py"]),
         st.sampled_from(["test_one", "test_two", "test_three[k=v]"]),
     ),
