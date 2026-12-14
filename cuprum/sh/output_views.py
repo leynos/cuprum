@@ -32,7 +32,7 @@ normalization applied to independently typed payloads.
 import dataclasses as dc
 import typing as typ
 
-from cuprum.capture_policy import CapturedStream, CaptureStreamName
+from cuprum.capture_policy import CapturedStream
 
 __all__ = [
     "OutputStreams",
@@ -86,9 +86,6 @@ class StreamOutput[T: _Payload]:
         it reported none. See :class:`cuprum.capture_policy.CapturedStream` for
         the fields, and note that its path is a locator, not a guarantee that
         the file still exists.
-    stream:
-        Which stream this view describes, so a :meth:`require_value` failure
-        can name it; a view built by :func:`stream_outputs` sets it.
 
     Examples
     --------
@@ -100,7 +97,6 @@ class StreamOutput[T: _Payload]:
 
     value: T | None = None
     capture: CapturedStream | None = None
-    stream: CaptureStreamName = "stdout"
 
     def require_value(self) -> T:
         """Return the inline value, refusing an absent one.
@@ -117,8 +113,9 @@ class StreamOutput[T: _Payload]:
         Raises
         ------
         ValueError
-            If no payload is inline. The message names the stream, so a
-            diagnostic can say which one was missing.
+            If no payload is inline. A single stream does not know its own name,
+            so use :meth:`OutputStreams.require_values` when a diagnostic must
+            name every unavailable stream.
 
         Examples
         --------
@@ -129,7 +126,7 @@ class StreamOutput[T: _Payload]:
         value = self.value
         if value is None:
             msg = (
-                f"{self.stream} has no inline value to require; check its "
+                "this stream has no inline value to require; check its "
                 "`capture` record, and request capture with "
                 "RunOutputOptions(capture=True) if none was asked for"
             )
@@ -226,12 +223,8 @@ class StreamOutput[T: _Payload]:
         value = self.value
         if not isinstance(value, bytes):
             # ``str`` and ``None`` pass through; a text view never consults the codec.
-            return StreamOutput(value=value, capture=self.capture, stream=self.stream)
-        return StreamOutput(
-            value=value.decode(encoding, errors),
-            capture=self.capture,
-            stream=self.stream,
-        )
+            return StreamOutput(value=value, capture=self.capture)
+        return StreamOutput(value=value.decode(encoding, errors), capture=self.capture)
 
 
 @dc.dataclass(frozen=True, slots=True)
@@ -387,14 +380,6 @@ def stream_outputs[T: _Payload](
     'err'
     """
     return OutputStreams(
-        stdout=StreamOutput(
-            value=stdout,
-            capture=_capture_for("stdout", captures),
-            stream="stdout",
-        ),
-        stderr=StreamOutput(
-            value=stderr,
-            capture=_capture_for("stderr", captures),
-            stream="stderr",
-        ),
+        stdout=StreamOutput(value=stdout, capture=_capture_for("stdout", captures)),
+        stderr=StreamOutput(value=stderr, capture=_capture_for("stderr", captures)),
     )
