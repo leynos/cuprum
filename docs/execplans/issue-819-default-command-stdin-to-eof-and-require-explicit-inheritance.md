@@ -588,6 +588,25 @@ in-process test of the old default passed by accident and could not distinguish
 it from the new one. A pre-loaded pipe also had to be *released*, not merely
 written to, before a correct inheritance could observe end-of-file.
 
+Gate outcomes on the final tree:
+
+- `make check-fmt`, `make lint`, `make typecheck`, `make markdownlint`, and
+  `make nixie` all pass. `make lint` first reported an interrogate miss on an
+  undocumented test helper initializer; documenting it cleared the gate.
+- The spelling gate caught four `-ise` spellings in the new ADR and ExecPlan
+  that the en-GB-oxendict dictionary spells with `-ize`; they were corrected.
+- CodeScene flagged two regressions in the new tests — seven near-identical
+  entry-point scenario functions and a five-argument test-case initializer.
+  Both were refactored: the scenarios share one driver and assertion behind a
+  table, and the case is a frozen dataclass. CodeScene's delta review now
+  passes.
+- A full `make test` on this host reported 59 failures, every one in an
+  unrelated file under a load average above 100 on 24 cores (the fixed
+  30-second pytest timeout firing on contended process-lifecycle tests). The
+  branch's own suites pass, including the 26 backend-parameterized entry-point
+  cases and the existing stdin and pipeline suites. The reference CI run on
+  GitHub's infrastructure is the authority for the whole-suite result.
+
 ## Revision note
 
 Initial draft, 2026-12-14: authored from the verified current behaviour, the
@@ -596,3 +615,6 @@ issue's public contract, and the coding plan supplied with the task.
 Second revision, 2026-12-14: recorded the downstream assessment and the
 implemented outcome, and noted the mutation checks that establish the tests are
 not vacuous.
+
+Third revision, 2026-12-14: recorded the gate outcomes, the spelling-gate
+correction, and the CodeScene-driven test refactor.
