@@ -143,14 +143,14 @@ def _type_checking_imports(tree: ast.Module) -> set[str]:
         The names bound in every ``TYPE_CHECKING`` block, by the alias a caller
         would import.
     """
-    declared: set[str] = set()
-    for node in tree.body:
-        if not _is_type_checking_guard(node):
-            continue
-        for statement in node.body:
-            if isinstance(statement, ast.ImportFrom):
-                declared.update(alias.asname or alias.name for alias in statement.names)
-    return declared
+    guards = (node for node in tree.body if _is_type_checking_guard(node))
+    return {
+        alias.asname or alias.name
+        for guard in guards
+        for statement in guard.body
+        if isinstance(statement, ast.ImportFrom)
+        for alias in statement.names
+    }
 
 
 def _is_type_checking_guard(node: ast.AST) -> bool:
