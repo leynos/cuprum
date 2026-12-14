@@ -4446,8 +4446,8 @@ Most applications should leave the backend on `auto`. The
   never receives it, so either may hold the run open — no stage has to
   misbehave for this. With a `timeout=` such a run can end in `TimeoutExpired`,
   while `cuprum._backend` logs only that Rust was requested and is unavailable,
-  not the `ImportError`; without one it may not end at all. Give any pipeline a
-  test runs with `rust` a deadline, and catch `TimeoutExpired` as well as
+  not the `ImportError`; without one it may not end at all. Give every pipeline
+  that a test runs with `rust` a deadline, and catch `TimeoutExpired` as well as
   `ImportError` around it.
 
 Set `CUPRUM_STREAM_BACKEND` before first backend resolution in the process.
