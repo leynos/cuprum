@@ -441,8 +441,22 @@ Acceptance: `make test-selection`, the focused suites, `make check-fmt`,
   `check_states`, so an inconclusive result would fail) and the documentation
   are green locally. Both new test modules are collected by the existing
   `PYTEST_TARGETS` glob (`cuprum/unittests/test_*.py`), and the new script's
-  tests are named explicitly in the selector, so no new CI lane was needed. A
-  full `make` gate run is in flight on the candidate commit.
+  tests are named explicitly in the selector, so no new CI lane was needed.
+
+  Gate evidence gathered so far, each against a named commit: `git diff
+  --check` clean; `make check-fmt` passes; the Python half of `make lint`
+  passes end to end (pylint-classic, df12-pylint, the Skylos production
+  dead-code gate, the nose duplication gate with 63 reasoned families, Ruff,
+  and interrogate at 100%); `make spelling` passes; `make typecheck` passes;
+  and the changed Markdown passes `markdownlint-cli2`. Three real defects were
+  caught and fixed by these gates rather than by review: a duplication-family
+  membership the deadline module joined by growing its type-only import block,
+  two `-ise` spellings where the gate requires oxendict `-ize`, and five type
+  errors in the new test and tool. The Rust Clippy and Whitaker leaves of
+  `make lint`, and the Rust half of `make test`, are the remaining gap on this
+  host: the diff touches no Rust, and those leaves were starved in the shared
+  compile-slot queue rather than failing. They must be green in CI before
+  merge.
 
 ## Surprises & discoveries
 
