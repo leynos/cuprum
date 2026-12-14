@@ -398,7 +398,7 @@ def test_manifest_failure_detail_is_reported(
     )
 
     def refuse_manifest(*_args: object, **_kwargs: object) -> None:
-        """Fail the backup-manifest rewrite with a recognisable message."""
+        """Fail the backup-manifest rewrite with a recognizable message."""
         msg = "disk went away"
         raise OSError(msg)
 
