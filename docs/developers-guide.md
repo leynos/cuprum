@@ -4887,12 +4887,20 @@ importing the private modules directly.
 - `cuprum/_pipeline_stream_results.py` — pipe-result triage for pipeline
   stages.
 - `cuprum/_streams_pump.py` — the stream pump loop with backpressure.
-  `_release_stream_reader_transport` attempts to close the upstream reader
-  transport after a timed-out post-close drain, and
   `_log_suppressed_stream_close_error(event, operation, exc)` takes the event
   separately so its log record says which direction failed: the reader release
   reports `stream_reader_release_suppressed`, while writer teardown reports
-  `stream_writer_close_suppressed`.
+  `stream_writer_close_suppressed`. The reader-release machinery is re-exported
+  here from `cuprum/_streams_pump_release.py` so importers are unchanged.
+- `cuprum/_streams_pump_release.py` — the bounded post-close window and the
+  reader release, split out to keep `_streams_pump` within the module-size cap.
+  `_settle_downstream_close` runs one bounded drain and returns
+  `DOWNSTREAM_CLOSED` or `POST_CLOSE_DRAIN_TIMEOUT`; on the timeout,
+  `_release_stream_reader_transport` attempts to close the upstream reader
+  transport. Both pumps settle through it — the pure-Python pump directly, the
+  native pump through `_pump_stream_dispatch` after its worker settles — so the
+  window's length, its outcome, and the release cannot drift between backends.
+  Its records stay on the `cuprum._streams_pump` logger.
 - `cuprum/_stream_transport.py` — the transport a stream object answers to,
   consulting `StreamWriter.transport` and `StreamReader._transport`. It is a
   leaf importing nothing from `cuprum`, shared by the pump's reader release,
@@ -7301,12 +7309,11 @@ undefined-behaviour check, and passes no `-Zmiri-*` flag.
 The stream run compiles out tests requiring real pipes or descriptors:
 `consume_snapshot_tests`'s four fixed decoder tests and two property tests; the
 five real-descriptor `io_utils` tests; the six real-pipe `lib_tests` tests; and
-the three `test_support_tests` descriptor tests. The four real-descriptor
+the three `test_support_tests` descriptor tests. The three real-descriptor
 splice tests (`splice_transfers_all_bytes_between_pipes`,
-`unsupported_descriptors_signal_fallback`,
-`broken_pipe_drains_reader_and_reports_transferred_bytes`, and
-`drain_reader_consumes_to_eof`) remain excluded because Miri has no unshimmed
-`libc::splice` support. PyO3/CPython is excluded at the `cuprum-rust` boundary
+`unsupported_descriptors_signal_fallback`, and
+`broken_pipe_stops_reader_and_reports_the_close`) remain excluded because Miri
+has no unshimmed `libc::splice` support. PyO3/CPython is excluded at the `cuprum-rust` boundary
 and has no tests in `cuprum-streams`. Proptest uses 16 cases under Miri and
 disables failure persistence only because Miri isolation has no current
 directory; these are runtime bounds only.

@@ -157,10 +157,15 @@ def test_rust_pump_stream_propagates_io_errors(
     )
 
 
-def test_rust_pump_stream_ignores_broken_pipe(
+def test_rust_pump_stream_stops_on_broken_pipe(
     rust_streams: ModuleType,
 ) -> None:
-    """Verify rust_pump_stream drains input even if the writer breaks.
+    """Verify rust_pump_stream stops at a broken pipe and leaves the reader.
+
+    The pump reports the bytes it delivered and returns; it deliberately does
+    not keep draining, because holding the read end open is what keeps a
+    producer alive. The caller owns the release, which the pipeline dispatcher
+    performs once the worker settles.
 
     Parameters
     ----------
@@ -170,14 +175,14 @@ def test_rust_pump_stream_ignores_broken_pipe(
     Raises
     ------
     OSError
-        Propagated when the pump encounters an unexpected I/O failure while
-        draining the broken destination.
+        Propagated when the pump encounters an unexpected I/O failure.
     """
     payload = b"x" * (64 * 1024)
     with _pipe_pair() as (in_read, in_write, out_read, out_write):
         _safe_close(out_read)  # Break the destination before pumping.
         # Feed the source concurrently so the write cannot deadlock when the
-        # payload exceeds the host pipe capacity.
+        # payload exceeds the host pipe capacity, and so there is unread data
+        # left behind when the pump stops.
         with feed_source_pipe(in_write, payload, cancel_fd=in_read):
             try:
                 transferred = rust_streams.rust_pump_stream(in_read, out_write)
@@ -188,9 +193,6 @@ def test_rust_pump_stream_ignores_broken_pipe(
                         "reset"
                     )
                 raise
-
-            remaining = os.read(in_read, 4096)
-            assert remaining == b"", "expected input pipe to be fully drained"
 
     assert isinstance(transferred, int), "expected transfer count to be integer"
     assert transferred <= len(payload), "expected transfer count to be bounded"

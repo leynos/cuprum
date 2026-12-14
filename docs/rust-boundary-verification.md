@@ -429,12 +429,11 @@ because they require real descriptors or pipes:
   `write_all_to_returns_an_error_for_a_pipe_read_end`, and
   `read_all_from_returns_an_error_for_a_pipe_write_end`.
 
-The four real-descriptor splice tests,
+The three real-descriptor splice tests,
 `splice_transfers_all_bytes_between_pipes`,
-`unsupported_descriptors_signal_fallback`,
-`broken_pipe_drains_reader_and_reports_transferred_bytes`, and
-`drain_reader_consumes_to_eof`, are excluded because Miri has no unshimmed
-`libc::splice` support. PyO3/CPython remains excluded at the `cuprum-rust`
+`unsupported_descriptors_signal_fallback`, and
+`broken_pipe_stops_reader_and_reports_the_close`, are excluded because Miri has
+no unshimmed `libc::splice` support. PyO3/CPython remains excluded at the `cuprum-rust`
 boundary; `cuprum-streams` contains no PyO3 tests.
 
 The correspondence test in `scripts/tests/test_boundary_proof_render.py` checks
