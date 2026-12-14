@@ -273,3 +273,30 @@ def test_a_stream_that_fits_the_bound_drops_nothing() -> None:
     assert final.capture.truncated is False, (
         "a capture that dropped nothing must not report truncation"
     )
+
+
+def test_a_zero_length_stream_is_a_complete_empty_head_capture() -> None:
+    """An idle stream bounds trivially, and reports no truncation.
+
+    The boundary that separates "nothing was written" from "everything was
+    dropped": with no bytes at all there is nothing to discard, so ``truncated``
+    is ``False`` and the drop count is zero even under a head-bounded policy.
+    The record still names the policy, because the stream *was* captured.
+    """
+    sink = _sink(HeadBoundedCapture(max_bytes=1))
+
+    final = _finalize(sink)
+
+    assert final.payload is not None, "an idle head-bounded capture reports text"
+    assert not final.payload, (
+        "an idle stream retains the empty string, not whatever was buffered"
+    )
+    assert final.capture.total_bytes == 0, (
+        f"an idle stream wrote no bytes; got {final.capture.total_bytes}"
+    )
+    assert final.capture.dropped_bytes == 0, (
+        f"an idle stream drops nothing; got {final.capture.dropped_bytes}"
+    )
+    assert final.capture.policy is CapturePolicyKind.HEAD_BOUNDED, (
+        f"the record must still name the head policy; got {final.capture.policy!r}"
+    )
