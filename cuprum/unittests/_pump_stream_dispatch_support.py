@@ -141,8 +141,14 @@ class _SettledReader:
         return b""
 
 
-SETTLED_READER = _SettledReader()
-"""The one stateless reader double for a hop that finished cleanly."""
+SETTLED_READER: asyncio.StreamReader = typ.cast(
+    "asyncio.StreamReader", _SettledReader()
+)
+"""The one stateless reader double for a hop that finished cleanly.
+
+Typed as the seam's parameter so a test can pass it wherever a real reader is
+expected; it implements only the ``read`` the bounded window calls.
+"""
 
 
 class _WriterWithoutPause:
