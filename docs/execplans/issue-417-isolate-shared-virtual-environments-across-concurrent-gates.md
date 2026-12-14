@@ -123,7 +123,8 @@ The remaining entrypoints are:
 
 The Python selection is not pinned in `[tool.uv]`; uv chooses an interpreter
 unless `UV_PYTHON` is set. The hosted `typecheck-test` matrix binds `UV_PYTHON`
-to 3.12, 3.14, or 3.15, the coverage job runs 3.12 (see the `coverage` job's
+to 3.13, 3.14, or 3.15 (there is no 3.12 leg because the coverage job runs that
+interpreter), the coverage job runs 3.12 (see the `coverage` job's
 `generate-coverage` step), and local runs default to the newest installed
 compatible interpreter (currently 3.14.7 on this host). The ticket's reproducer
 is the 3.13 selection.
@@ -1552,3 +1553,10 @@ checkout with another gate. A hosted mutation run cannot share this worktree's
   `range-diff` shows the other 78 commits replaying identically. Totals against
   the new base are 52 files, 7,844 net source/test lines, 471 net documentation
   lines, 42 net Makefile lines, and 35 net configuration lines.
+
+- 2026-12-14T17:50:00Z: Corrected the Python matrix inventory both hosted
+  assessments flagged: the `typecheck-test` matrix selects 3.13, 3.14 and 3.15,
+  with no 3.12 leg because the coverage job runs that interpreter. Recorded the
+  follow-up assessments at `5088b305a` (plan `#issuecomment-7708028308` and
+  issue `#issuecomment-7708033447`), whose only remaining finding was this
+  entry.
