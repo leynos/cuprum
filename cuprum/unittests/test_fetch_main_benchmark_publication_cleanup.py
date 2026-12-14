@@ -7,14 +7,12 @@ replacement of a recovery manifest.
 
 from __future__ import annotations
 
-import logging
 import os
 import pathlib as pth
 import stat
 
 import pytest
 
-from benchmarks._archive_cleanup import discard_backup
 from benchmarks._archive_manifests import update_backup_manifest
 from benchmarks._archive_preparation import (
     _create_directories,
