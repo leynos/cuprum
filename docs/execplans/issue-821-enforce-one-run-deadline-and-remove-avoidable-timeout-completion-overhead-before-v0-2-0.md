@@ -597,6 +597,13 @@ completion step was removed merely to move a number. The evidence document
 states this and names the one residual it cannot attribute: the `timeout` event
 is emitted after teardown, so no single stamp locates the first-handled instant.
 
+Full pull-request CI on the final tree completed `success`: `lint-test`,
+typecheck and test on Python 3.13, 3.14 and 3.15, `coverage`, all five wheel
+builds, wheel-install verification, both extension-gated test legs, the Loom
+smoke test, modern-stable validation, Rust boundary verification, native
+contracts, the macOS and POSIX lifecycle legs, CodeScene and Gecko all passed.
+That is the authoritative verdict the starved local Rust leaves could not give.
+
 ## Revision note
 
 Revision 2, 2026-12-14. Records the completed M1-M3 work, the measured
