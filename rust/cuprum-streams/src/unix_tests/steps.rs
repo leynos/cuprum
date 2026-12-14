@@ -292,8 +292,8 @@ pub(super) fn the_pump_stopped_before_draining_the_source(
         Ok(())
     } else {
         Err(format!(
-            "the pump must stop without draining the source, leaving the unread tail; \
-             leftover {} of {} bytes",
+            "the pump must stop without draining the source, leaving the unread tail; leftover {} \
+             of {} bytes",
             remaining.len(),
             payload.bytes.len(),
         ))

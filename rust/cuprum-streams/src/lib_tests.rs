@@ -296,8 +296,8 @@ fn pump_stops_the_reader_after_the_writer_breaks() {
     let leftover = crate::test_support::unwrap_ok(read_all_from(&reader));
     assert!(
         !leftover.is_empty() && payload.ends_with(&leftover),
-        "the pump must stop short of end of input, leaving the unread tail; \
-         leftover {} bytes of a {}-byte payload",
+        "the pump must stop short of end of input, leaving the unread tail; leftover {} bytes of \
+         a {}-byte payload",
         leftover.len(),
         payload.len(),
     );

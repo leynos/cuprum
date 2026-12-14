@@ -153,8 +153,8 @@ fn broken_pipe_stops_reader_and_reports_the_close(
     let leftover = unwrap_ok(read_all_from(&source_read));
     assert!(
         !leftover.is_empty() && payload.ends_with(&leftover),
-        "the pump must stop short of end of input, leaving the unread tail; \
-         leftover {} bytes of a {}-byte payload",
+        "the pump must stop short of end of input, leaving the unread tail; leftover {} bytes of \
+         a {}-byte payload",
         leftover.len(),
         payload.len(),
     );
