@@ -564,11 +564,12 @@ explicit `RunOutputOptions` callers too; use
 read a payload; keep the class checks only where the class itself is what the
 caller depends on.
 
-The example below uses `streams`, so it requires the upcoming 0.2.0 release (as
-specified by this guide) rather than `0.2.0b3`. Install the 0.2.0 build that
-carries the API before running it; on `0.2.0b3` it raises `AttributeError`, and
-the beta3 substitute is a local
-`result.stdout if result.stdout is not None else ""`.
+The example below uses `streams`, which is not in `0.2.0b3`. Install the 0.2.0
+build that carries it before running the example; from a checkout of this
+repository at the 0.2.0 release, `python -m pip install .` provides it. On
+`0.2.0b3` the same projection is the beta3 form
+`result.stdout if result.stdout is not None else ""` for a text run and a
+`bytes.decode` for a byte run.
 
 <!-- tested-example: migration-common-output-interface -->
 

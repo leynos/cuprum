@@ -522,4 +522,10 @@ change and must not be rewritten: ADR-024, ADR-026. Repository standards:
 
 ## Revision note
 
-Initial draft, 2026-12-14. Nothing implemented yet.
+- 2026-12-14: initial draft.
+- 2026-12-14: Milestones 1–4 recorded as implemented and the draft pull request
+  opened; CodeScene, precedence, and assessment findings folded in over several
+  review rounds.
+- 2026-12-15: Milestone 5 progress and the retrospective recorded; production
+  line count corrected to 577 with its tolerance disposition. Implementation is
+  complete and hosted CI is green; the merge remains pending the final review.
