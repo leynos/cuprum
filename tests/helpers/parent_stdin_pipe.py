@@ -51,6 +51,11 @@ class ParentStdinPipe:
         self._read_fd = -1
         self._write_fd = -1
         self._saved_fd = -1
+        # ``release`` can be called twice concurrently: by the watchdog thread
+        # and by the context manager's exit. The lock makes the double close
+        # impossible rather than merely unlikely, so the second caller cannot
+        # close a descriptor number the process has since reused.
+        self._lock = threading.Lock()
 
     def __enter__(self) -> ParentStdinPipe:
         """Install the pipe on descriptor 0 and pre-load it."""
@@ -63,10 +68,11 @@ class ParentStdinPipe:
 
     def release(self) -> None:
         """Close the write end, delivering end-of-file to a reader."""
-        if self._write_fd < 0:
-            return
-        os.close(self._write_fd)
-        self._write_fd = -1
+        with self._lock:
+            if self._write_fd < 0:
+                return
+            os.close(self._write_fd)
+            self._write_fd = -1
 
     def __exit__(self, *_exc: object) -> None:
         """Restore descriptor 0 and close whatever is still open."""
