@@ -23,9 +23,13 @@ from tests.helpers.event_parity.faults_support import (
 )
 
 if typ.TYPE_CHECKING:
+    import asyncio
     import collections.abc as cabc
 
+    from cuprum._capture_decode import _DecodeSettings
     from cuprum._line_callbacks import _LineEmissionContext, _LineHookOutcome
+    from cuprum._line_stream.line_queue import _LineQueueItem
+    from cuprum._line_stream.telemetry import _LineStreamTelemetry
     from cuprum._pipeline_types import _StageObservation
     from cuprum.events import ExecEvent, ExecHook
     from cuprum.sh import SafeCmd
@@ -240,10 +244,10 @@ class _HookFaults:
         state = _SinkFaultState()
 
         def factory(
-            queue: object,
-            telemetry: object = None,
+            queue: asyncio.Queue[_LineQueueItem],
+            telemetry: _LineStreamTelemetry | None = None,
             *,
-            settlement_started: object = None,
+            settlement_started: asyncio.Event | None = None,
         ) -> cabc.Callable[[LineEvent], cabc.Awaitable[None]]:
             """Return a sink that alters the deliveries before the queue sees them."""
             real = original(
@@ -281,7 +285,7 @@ class _HookFaults:
         original = _capture_decode._render
         counter = self.counter
 
-        def render(retained: bytes, settings: object) -> str | bytes:
+        def render(retained: bytes, settings: _DecodeSettings) -> str | bytes:
             """Return the rendered payload with one invalid byte changed."""
             payload = original(retained, settings)
             if isinstance(payload, bytes) and b"\xff" in payload:
@@ -311,10 +315,20 @@ class _SinkFaultState:
     held: LineEvent | None = None
     swapped: bool = False
 
+    @staticmethod
+    async def _deliver(
+        real: cabc.Callable[[LineEvent], _LineHookOutcome],
+        event: LineEvent,
+    ) -> None:
+        """Pass one event to the real sink, awaiting it only when it is a coroutine."""
+        outcome = real(event)
+        if outcome is not None:
+            await outcome
+
     async def reorder(
         self,
         event: LineEvent,
-        real: cabc.Callable[[LineEvent], cabc.Awaitable[None]],
+        real: cabc.Callable[[LineEvent], _LineHookOutcome],
     ) -> None:
         """Swap the first two stdout deliveries, passing the rest through.
 
@@ -325,7 +339,7 @@ class _SinkFaultState:
         changes, which is exactly the order the witness checks per stream.
         """
         if event.stream != "stdout" or self.swapped:
-            await real(event)
+            await self._deliver(real, event)
             return
         if self.held is None:
             self.held = event
@@ -333,8 +347,8 @@ class _SinkFaultState:
         first = self.held
         self.held = None
         self.swapped = True
-        await real(event)
-        await real(first)
+        await self._deliver(real, event)
+        await self._deliver(real, first)
 
 
 __all__ = ["_HookFaults"]

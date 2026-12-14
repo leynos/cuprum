@@ -328,13 +328,16 @@ def _pinned_backend() -> cabc.Iterator[None]:
     """
     from cuprum import _backend
 
+    # The replacement deliberately has a different signature from the
+    # production parser (it ignores the environment), so a scoped ignore is the
+    # honest way to say "this is a seam", as fault_support does for its own.
     original = _backend._read_backend_env
 
-    def pinned() -> object:
+    def pinned() -> _backend.StreamBackend:
         """Report the pure-Python backend whatever the environment says."""
         return _backend.StreamBackend.PYTHON
 
-    _backend._read_backend_env = pinned
+    _backend._read_backend_env = pinned  # ty: ignore[invalid-assignment] - seam
     _clear_backend_caches()
     try:
         yield
