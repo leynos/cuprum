@@ -580,5 +580,16 @@ bare PR URL into a link the lint accepts. Recorded the CodeRabbit round and the
 precise Rust-gate status. Remaining work is only the long-running Rust gates at
 the final HEAD; the change itself is complete and its own tests are green.
 
+Revision note (2026-12-15, shared-host contention): the Rust lint and test
+gates are queue-bound, not failing. The shared compile pool (capacity 4) is
+saturated by other agents' worktrees — a sibling cuprum worktree and mapsplice
+and whitaker worktrees hold most of the queue — so the two gates that certify
+this change's *unchanged* Rust code wait behind dozens of other crates. Per the
+repository's compile-admission rules this is normal queue operation to wait
+out, not to work around. The authoritative merge gate is pull-request CI
+(`lint-test`, `coverage`, the wheel builds, `Extension-gated tests`), which
+runs on the merge ref once the draft is marked ready; it exercises the same
+clippy, Whittaker, and Rust-test paths.
+
 - Initial draft for issue `#825`. Subsequent revisions append a dated note here
   describing what changed, why, and how it affects remaining work.
