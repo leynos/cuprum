@@ -17,6 +17,7 @@ from cuprum import (
     CapturePolicyKind,
     FileBackedCapture,
     FullCapture,
+    HeadBoundedCapture,
     RunOutputOptions,
 )
 from cuprum._constants import DEFAULT_CAPTURE_SPILL_THRESHOLD_BYTES
@@ -32,16 +33,16 @@ type DeclaredCapture = CapturePolicy | bool | None
 # "inherit the shorthand". The inherited value is not in the strategy: it is
 # covered by the parameterized resolution matrix below, which has to reason
 # about the two fields together.
+_BOUNDS = st.integers(min_value=1, max_value=4096)
 _POLICIES = st.one_of(
     st.none(),
     st.booleans(),
     st.builds(FullCapture),
-    st.builds(BoundedCapture, max_bytes=st.integers(min_value=1, max_value=4096)),
+    st.builds(BoundedCapture, max_bytes=_BOUNDS),
+    st.builds(HeadBoundedCapture, max_bytes=_BOUNDS),
     st.builds(
         FileBackedCapture,
-        spill_threshold_bytes=st.one_of(
-            st.none(), st.integers(min_value=1, max_value=4096)
-        ),
+        spill_threshold_bytes=st.one_of(st.none(), _BOUNDS),
         directory=st.none(),
         keep_file=st.booleans(),
     ),
@@ -118,6 +119,8 @@ def test_each_stream_resolves_from_its_own_field(
         pytest.param(False, True, "full", id="override-on"),
         pytest.param(True, False, None, id="override-off"),
         pytest.param(True, "bounded", "bounded", id="override-bounded"),
+        pytest.param(True, "head", "head_bounded", id="override-head-bounded"),
+        pytest.param(False, "head", "head_bounded", id="override-head-over-off"),
         pytest.param(True, "file", "file_backed", id="override-file-backed"),
         pytest.param(False, "bounded", "bounded", id="override-bounded-over-off"),
     ],
@@ -131,6 +134,7 @@ def test_capture_resolution_matrix(
     """Every quadrant of shorthand-versus-override resolves as documented."""
     named: dict[str, CapturePolicy] = {
         "bounded": BoundedCapture(max_bytes=16),
+        "head": HeadBoundedCapture(max_bytes=16),
         "file": FileBackedCapture(),
     }
     # A case names a policy as a caller would spell one, so the name is looked
@@ -184,6 +188,52 @@ def test_bounded_capture_rejects_a_non_positive_bound(max_bytes: object) -> None
     """A bound that retains nothing is refused, ``bool`` included."""
     with pytest.raises(ValueError, match="max_bytes must be a positive integer"):
         BoundedCapture(max_bytes=typ.cast("int", max_bytes))
+
+
+@pytest.mark.parametrize(
+    "max_bytes",
+    [
+        pytest.param(0, id="zero"),
+        pytest.param(-1, id="negative"),
+        pytest.param(True, id="bool"),
+        pytest.param(1.5, id="float"),
+        pytest.param("8", id="string"),
+    ],
+)
+def test_head_bounded_capture_rejects_a_non_positive_bound(max_bytes: object) -> None:
+    """The head policy applies the same bound rule as the tail policy.
+
+    ``HeadBoundedCapture`` shares ``_is_positive_int`` with ``BoundedCapture``
+    and ``FileBackedCapture`` rather than restating the rule, so this case pins
+    that the shared helper is reached from the head policy's own
+    ``__post_init__`` and that the refusal names the head type, not the tail.
+    """
+    with pytest.raises(
+        ValueError,
+        match="HeadBoundedCapture max_bytes must be a positive integer",
+    ):
+        HeadBoundedCapture(max_bytes=typ.cast("int", max_bytes))
+
+
+def test_head_bounded_capture_rejects_a_bound_naming_the_wrong_policy() -> None:
+    """A head bound's refusal must not blame the tail policy.
+
+    The two policies share the rule but not the message. A copy-pasted message
+    that kept ``BoundedCapture`` would tell a caller to change a policy they
+    never named, so the head type's own name is asserted rather than the shared
+    suffix alone.
+    """
+    with pytest.raises(ValueError) as info:
+        HeadBoundedCapture(max_bytes=0)
+
+    # ``BoundedCapture`` is a *suffix* of ``HeadBoundedCapture``, so a
+    # substring test for the tail name would pass on the head message. The
+    # message must begin with the head type's own name, which is what a
+    # copy-paste from the tail policy would break.
+    message = str(info.value)
+    assert message.startswith("HeadBoundedCapture "), (
+        f"the refusal must name the head policy first; got {message!r}"
+    )
 
 
 @pytest.mark.parametrize(
@@ -286,6 +336,24 @@ def test_policies_are_frozen_and_hashable() -> None:
     )
 
 
+def test_the_head_policy_is_frozen_and_hashable() -> None:
+    """The head policy matches the tail policy's value semantics.
+
+    It is a frozen, slotted dataclass like the others, so it can be shared
+    between callers and compared by value. The frozen write is the assertion:
+    a mutable policy could be rebound after a caller had relied on its bound.
+    """
+    policy = HeadBoundedCapture(max_bytes=8)
+    with pytest.raises(dc.FrozenInstanceError):
+        policy.max_bytes = 16  # ty: ignore[invalid-assignment] - the frozen write is the assertion
+    assert hash(policy) == hash(HeadBoundedCapture(max_bytes=8)), (
+        "equal head policies must hash alike"
+    )
+    assert len({HeadBoundedCapture(max_bytes=8), HeadBoundedCapture(max_bytes=8)}) == 1, (
+        "equal head policies must collapse in a set"
+    )
+
+
 @pytest.mark.parametrize(
     ("policy", "expected"),
     [
@@ -294,6 +362,11 @@ def test_policies_are_frozen_and_hashable() -> None:
             BoundedCapture(max_bytes=4),
             CapturePolicyKind.BOUNDED,
             id="bounded",
+        ),
+        pytest.param(
+            HeadBoundedCapture(max_bytes=4),
+            CapturePolicyKind.HEAD_BOUNDED,
+            id="head-bounded",
         ),
         pytest.param(FileBackedCapture(), CapturePolicyKind.FILE_BACKED, id="file"),
     ],

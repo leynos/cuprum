@@ -36,3 +36,10 @@ Feature: Bounded capture policy on pipeline stages
     And a stage that relays its input to stdout and to stderr
     When I run the pipeline with stdout bounded and echoed
     Then the echo mirror holds the whole payload
+
+  Scenario: A head-bounded capture retains the head of a stage's own output
+    Given a producer stage whose payload exceeds the bound
+    And a stage that relays its input to stdout and to stderr
+    When I run the pipeline with stdout head-bounded
+    Then the reported stdout capture is the head of the payload
+    And the reported stdout capture counts the bytes it dropped

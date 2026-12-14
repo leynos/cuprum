@@ -24,7 +24,7 @@ import pytest
 
 from cuprum._stream_config import _StreamConfig
 from cuprum._streams import _drain
-from cuprum.capture_policy import BoundedCapture, FullCapture
+from cuprum.capture_policy import BoundedCapture, FullCapture, HeadBoundedCapture
 from cuprum.echo_events import EchoStream
 from cuprum.unittests._bounded_capture_support import _config
 from cuprum.unittests._capture_sink_support import _absorb, _finalize
@@ -313,4 +313,73 @@ def test_the_drain_with_a_full_policy_is_unchanged_by_the_bound_machinery() -> N
     )
     assert result.capture.truncated is False, (
         "a capture that dropped nothing must not report truncation"
+    )
+
+
+def test_the_drain_retains_a_bounded_head_not_the_whole_stream() -> None:
+    """A real drain reports the head, through the accumulator the policy built.
+
+    End-to-end through ``_drain``, mirroring the bounded-tail case above. A
+    head policy wired to the drain but reaching the wrong accumulator would
+    satisfy the tail suite while retaining the suffix; this case reads the
+    payload the drain returned and asserts it is the stream's *front*.
+    """
+    payload = b"0123456789abcdef"
+    result = _run_drain(payload, HeadBoundedCapture(max_bytes=8))
+
+    assert result.capture is not None, "a head-bounded drain must report a capture"
+    assert result.capture.policy == "head_bounded", (
+        f"the drain must report 'head_bounded'; got {result.capture.policy!r}"
+    )
+    assert result.capture.total_bytes == len(payload), (
+        "the drain must have absorbed every byte the child wrote"
+    )
+    assert result.capture.dropped_bytes == len(payload) - 8, (
+        "the drain must have retained only the bound; "
+        f"got {result.capture.dropped_bytes} dropped"
+    )
+    assert result.payload == payload[:8].decode(), (
+        f"the retained text must be the stream's head; got {result.payload!r}"
+    )
+    assert result.handle is None, "a memory-backed bound owns no file"
+
+
+def test_head_bounded_capture_does_not_shorten_chunks_sent_to_on_chunk() -> None:
+    """A head bound retains the front while the chunk consumer sees full reads.
+
+    The bound governs the capture tap only. Echo, live delivery, and a
+    downstream stage read the same chunks, so a policy that stopped forwarding
+    at the bound would starve them. The chunk tap is where that is visible: it
+    must receive every chunk, in order, exactly as the tail case asserts.
+    """
+    chunks = (b"01234567", b"89abcdef")
+    payload = b"".join(chunks)
+    relayed_chunks: list[bytes] = []
+
+    async def drain() -> _CapturedDrain:
+        """Run the head-bounded drain and collect its separate raw chunk tap."""
+        return await _drain(
+            _reader(chunks),
+            _config(HeadBoundedCapture(max_bytes=8)),
+            on_chunk=relayed_chunks.append,
+        )
+
+    result = asyncio.run(drain())
+
+    assert relayed_chunks == list(chunks), (
+        "the chunk consumer must receive every raw read past the bound; "
+        f"got {relayed_chunks!r}"
+    )
+    assert b"".join(relayed_chunks) == payload, (
+        "the chunk consumer must receive the full payload; "
+        f"got {b''.join(relayed_chunks)!r}"
+    )
+    assert result.payload == payload[:8].decode("utf-8"), (
+        "the capture tap must retain only the bounded head; "
+        f"got {result.payload!r}"
+    )
+    assert result.capture is not None, "a head-bounded drain must report metadata"
+    assert result.capture.dropped_bytes == len(payload) - 8, (
+        "only the capture tap may drop the suffix; "
+        f"got {result.capture.dropped_bytes} dropped"
     )

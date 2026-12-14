@@ -31,6 +31,7 @@ from cuprum import (
     ExecutionContext,
     FileBackedCapture,
     FullCapture,
+    HeadBoundedCapture,
     RunOutputOptions,
 )
 from cuprum._bounded_encoding import (
@@ -176,6 +177,13 @@ def _guard_call(
         pytest.param(None, False, "shift_jis", False, id="uncaptured"),
         pytest.param(FullCapture(), False, "shift_jis", False, id="full"),
         pytest.param(FileBackedCapture(), False, "shift_jis", False, id="file-backed"),
+        # A head always starts at the stream's first byte, so only its trailing
+        # edge is ever cut — a seam the decoder itself can repair for every
+        # codec. The head policy therefore admits what the tail policy refuses,
+        # and the two arms below differ only in the policy to pin that.
+        pytest.param(
+            HeadBoundedCapture(max_bytes=8), False, "shift_jis", False, id="head-bounded"
+        ),
         # Byte mode never trims, so the encoding names only how a drain
         # renders text it no longer produces.
         pytest.param(BoundedCapture(max_bytes=8), True, "shift_jis", False, id="bytes"),

@@ -380,8 +380,11 @@ Filled in at completion.
       `_trim_head_to_code_point` in `_capture_decode.py`; shared
       `_is_positive_int` in `cuprum/_capture_bound.py`; wheel snapshot; package
       exports. 66 new unit cases green; 249 focused capture cases green.
-- [ ] EP-M2: unit, property, edge, seam, surface, encoding-guard, live-delivery
-      (both backends), and behavioural coverage.
+- [x] EP-M2: 66-unit headline module, property module, seam cases, surface
+      extension, encoding-guard asymmetry case, live-delivery parity (Python
+      backend green; Rust arm skips locally and is covered by
+      `make test-extension`), and a behavioural scenario. 196 passed, 2 skipped
+      (the Rust arms) across the focused set.
 - [ ] EP-M3: users' guide recipe and table, design discussion, roadmap entry,
       CHANGELOG entry.
 - [ ] Gates: `make check-fmt`, `make lint`, `make typecheck`, `make test`,

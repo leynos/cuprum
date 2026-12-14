@@ -14,7 +14,11 @@ from cuprum import (
     ExecutionContext,
     RunOutputOptions,
 )
-from cuprum.capture_policy import BoundedCapture, FileBackedCapture
+from cuprum.capture_policy import (
+    BoundedCapture,
+    FileBackedCapture,
+    HeadBoundedCapture,
+)
 from cuprum.unittests._live_byte_stream_support import (
     _FD_DIRECTORY,
     _PYTHON,
@@ -51,6 +55,54 @@ def test_bounded_capture_coexists_with_live_delivery() -> None:
         )
         assert record.truncated is True, "a bounded capture must report truncation"
 
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("stream_backend", ["python", "rust"], indirect=True)
+@pytest.mark.timeout(20)
+def test_head_bounded_capture_coexists_with_live_delivery(
+    stream_backend: str,
+) -> None:
+    """A head-bounded capture shortens the result without shortening the live bytes.
+
+    The bound governs the capture tap only, so the live reader still receives
+    every byte under either stream backend; the result keeps the *front* of what
+    the child wrote. Asserting both ends here is what tells this policy from the
+    tail policy at the live boundary: a run that swapped the two would satisfy
+    the live-reader half and fail the captured half.
+    """
+    payload = "abcdefgh" * 512  # 4096 bytes, every byte distinct from its tail
+
+    async def scenario() -> None:
+        """Deliver a payload live while its capture keeps only the head."""
+        code = f"import sys; sys.stdout.buffer.write({payload.encode()!r})"
+        options = RunOutputOptions(capture_stdout=HeadBoundedCapture(max_bytes=1024))
+        async with await _PYTHON("-c", code).start_bytes(output=options) as handle:
+            received = await _read_all(handle.stdout)
+            result = await handle.wait()
+        assert received == payload.encode(), (
+            f"the live reader must be lossless; got {len(received)} bytes"
+        )
+        captured = result.stdout
+        assert captured is not None, "a head-bounded stdout capture must report bytes"
+        assert captured == payload.encode()[:1024], (
+            f"the head-bounded capture must keep the front; got {len(captured)} bytes"
+        )
+        record = result.captures[0]
+        assert record.policy == "head_bounded", (
+            f"the record must report the head policy; got {record.policy!r}"
+        )
+        assert record.total_bytes == 4096, (
+            f"the record must count every byte; got {record.total_bytes}"
+        )
+        assert record.dropped_bytes == 3072, (
+            f"the record must report the discarded bytes; got {record.dropped_bytes}"
+        )
+        assert record.truncated is True, "a head-bounded capture must report truncation"
+
+    assert stream_backend in {"python", "rust"}, (
+        f"the backend fixture named an unexpected stream backend: {stream_backend!r}"
+    )
     asyncio.run(scenario())
 
 

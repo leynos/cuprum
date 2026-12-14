@@ -31,7 +31,12 @@ import typing as typ
 from pytest_bdd import given, scenario, then, when
 
 from cuprum import ExecutionContext, ScopeConfig, scoped
-from cuprum.capture_policy import BoundedCapture, CapturedStream, FullCapture
+from cuprum.capture_policy import (
+    BoundedCapture,
+    CapturedStream,
+    FullCapture,
+    HeadBoundedCapture,
+)
 from cuprum.sh import Pipeline, PipelineResult, RunOutputOptions, SafeCmd
 from tests.helpers.catalogue import build_python_catalogue_env
 
@@ -164,6 +169,14 @@ def test_bound_does_not_reach_the_echo() -> None:
     """Behavioural coverage for the echo mirror being independent of capture."""
 
 
+@scenario(
+    "../features/bounded_capture.feature",
+    "A head-bounded capture retains the head of a stage's own output",
+)
+def test_head_bounded_capture_retains_a_head() -> None:
+    """Behavioural coverage for a head-bounded capture's own report."""
+
+
 @given("a curated Python command for testing")
 def given_curated_command() -> None:
     """Record that the catalogue is built by the run step, not here."""
@@ -206,6 +219,45 @@ def when_run_without_stderr(stages: list[str]) -> PipelineResult:
             capture_stdout=BoundedCapture(max_bytes=_BOUND),
             capture_stderr=False,
         ),
+    )
+
+
+@when(
+    "I run the pipeline with stdout head-bounded",
+    target_fixture="result",
+)
+def when_run_with_head_bound(stages: list[str]) -> PipelineResult:
+    """Run a single producer stage with its stdout kept as a bounded head."""
+    return _run_pipeline(
+        stages,
+        RunOutputOptions(
+            capture_stdout=HeadBoundedCapture(max_bytes=_BOUND),
+            capture_stderr=False,
+        ),
+    )
+
+
+@then("the reported stdout capture is the head of the payload")
+def then_stdout_is_the_head(result: PipelineResult) -> None:
+    """Assert the run reports the payload's first bytes, not its last.
+
+    The payload's head and tail are different values, so this is what tells a
+    head policy from a tail policy at the behaviour level: the retained text
+    must be the *front* of what the child wrote.
+    """
+    head = _PAYLOAD[:_BOUND]
+    assert result.stdout == head, (
+        f"a head-bounded stdout must report the payload's head {head!r}; "
+        f"got {result.stdout!r}"
+    )
+    record = _capture(result, "stdout")
+    assert record.policy == "head_bounded", (
+        "stdout was head-bounded, so the run must report 'head_bounded'; "
+        f"got {record.policy!r}"
+    )
+    assert record.total_bytes == _PAYLOAD_LEN, (
+        "the record must count the child's whole stream, not what was kept; "
+        f"got {record.total_bytes} of {_PAYLOAD_LEN}"
     )
 
 
