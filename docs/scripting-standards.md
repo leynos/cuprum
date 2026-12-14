@@ -62,8 +62,19 @@ finds this document after the release date should confirm the phase against the
 
 ### Phase 1: before cuprum v0.2.0 (current)
 
-- New scripts use plumbum. Examples of the plumbum idiom are therefore the
-  relevant reference for a script started in this phase.
+- New scripts use plumbum. The plumbum idiom for a checked command call looks
+  like this:
+
+  <!-- illustrative-example: plumbum-phase-1 -->
+  ```python
+  from plumbum.cmd import git
+
+  result = git["--no-pager", "log", "-1", "--pretty=%H"]()
+  last_commit = result.strip()
+  ```
+
+  Plumbum raises `ProcessExecutionError` on a non-zero exit, so the error path
+  is an exception rather than a result to inspect.
 - Cuprum is exercised by its own dogfooding target, [lading][lading], and by
   this repository's own test suite. A script may adopt cuprum ahead of the
   release, but that is a deliberate, reviewed exception rather than the
@@ -122,6 +133,8 @@ The following examples are illustrative rather than executed:
   repository's history.
 - `pytest-plugin`, `cmd-mox-tests`, `cmd-mox-spy`: require `cmd-mox`, which
   Cuprum does not depend on.
+- `plumbum-phase-1`: demonstrates the runner that Phase 1 prescribes, and
+  Cuprum does not depend on `plumbum`.
 - `cyclopts-parameter-name`, `cyclopts-parameter-config`,
   `cyclopts-parameter-output`: fragments rather than complete scripts.
 - `ci-build-workflow`: a YAML workflow fragment, not Python.
