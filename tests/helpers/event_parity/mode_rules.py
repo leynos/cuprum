@@ -12,6 +12,7 @@ import typing as typ
 
 from tests.helpers.event_parity import workload
 from tests.helpers.event_parity.byte_capture import raw_capture_findings
+from tests.helpers.event_parity.echo_witness import _echo_witness
 from tests.helpers.event_parity.expectation import _stage_count
 from tests.helpers.event_parity.iterator_witness import iterator_witness
 from tests.helpers.event_parity.spec import (
@@ -157,68 +158,6 @@ def _capture_findings(captured: _CapturedStream) -> cabc.Iterator[_Finding]:
     )
 
 
-def _echo_witness(run: CellRun) -> tuple[list[_Finding], int]:
-    """Check each stage's own text reached the echo sink exactly when echo is on.
-
-    A pipeline's stderr and a concurrent pair's stdout share one sink, and the
-    order the stages interleave in is not fixed, so the sink is checked as a
-    multiset: each contributing stage's text appears exactly once as a
-    contiguous run and nothing else is present. A single contributor must be
-    the sink's whole text, which is what makes a truncated echo visible.
-    ``str.count`` is safe for that because no workload line text occurs as a
-    substring of another line.
-
-    Returns
-    -------
-    tuple[list[_Finding], int]
-        The echo witnesses that did not hold, and one examined item.
-    """
-    mode = run.cell.mode
-    findings: list[_Finding] = []
-    for stream_index, stream in enumerate(("stdout", "stderr")):
-        echoed = run.echoed[stream_index]
-        contributors = _contributors(run, stream)
-        problems = _echo_problems(echoed, contributors, wants=mode.echo)
-        if problems is not None:
-            findings.append(
-                _Finding(
-                    rule=Rule.MODE,
-                    field="echo",
-                    location=f"stream={stream}",
-                    expected=f"{stream}: {problems}",
-                    actual=echoed,
-                )
-            )
-    return findings, 1
-
-
-def _echo_problems(
-    echoed: str,
-    contributors: cabc.Sequence[str],
-    *,
-    wants: bool,
-) -> str | None:
-    """Return what is wrong with an echo sink's text, or ``None`` if it is right.
-
-    Returns
-    -------
-    str | None
-        A description of the first divergence, or ``None`` when the sink holds
-        exactly the contributing stages' own text.
-    """
-    if not wants:
-        return None if not echoed else "no echo was asked for, so nothing"
-    if not contributors:
-        return None if not echoed else "no stage wrote this stream"
-    if len(contributors) == 1:
-        return None if echoed == contributors[0] else "the whole stream text"
-    seen = sum(echoed.count(text) for text in contributors)
-    joined = sum(len(text) for text in contributors)
-    if seen != len(contributors) or len(echoed) != joined:
-        return "each stage's text once, and nothing else"
-    return None
-
-
 def _callback_witness(run: CellRun) -> tuple[list[_Finding], int]:
     """Check the caller's callback received exactly the expected lines.
 
@@ -343,30 +282,6 @@ def _consumed(run: CellRun, stage: int) -> tuple[str, ...]:
     return workload.consumed_streams(
         run.cell.subject.value, stage, _stage_count(run.cell)
     )
-
-
-def _contributors(run: CellRun, stream: str) -> list[str]:
-    """Return the text each stage writes to a stream a parent-side consumer reads.
-
-    Returns
-    -------
-    list[str]
-        One text per contributing stage, in stage order; empty for a stream no
-        consumer sees, such as a pipeline's interior stdout.
-    """
-    stages = _stage_count(run.cell)
-    texts: list[str] = []
-    for index in range(stages):
-        subject = run.cell.subject.value
-        if stream not in workload.consumed_streams(subject, index, stages):
-            continue
-        payload = workload.literal_text(subject, index)[stream]
-        texts.append(
-            payload.decode("utf-8", errors="replace")
-            if isinstance(payload, bytes)
-            else payload
-        )
-    return texts
 
 
 def _captured_text(run: CellRun, stage: int, stream: str) -> str:
