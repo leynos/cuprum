@@ -1,6 +1,7 @@
 # Enforce one run deadline and remove avoidable timeout-completion overhead before v0.2.0 final
 
-Status: DRAFT
+Status: IMPLEMENTED, in review as draft pull request
+[#847](https://github.com/leynos/cuprum/pull/847).
 
 Issue: [#821](https://github.com/leynos/cuprum/issues/821).
 
