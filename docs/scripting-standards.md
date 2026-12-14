@@ -115,6 +115,11 @@ document uses two marker kinds:
   copying but is not executed. The exclusions are deliberate and are listed
   below.
 
+The complete scripts below carry a `cuprum==0.2.0b3` pin because they were
+written while v0.2.0 was unreleased. Once v0.2.0 ships, pin `cuprum==0.2.0` in
+those scripts instead; the [adoption sequence](#adoption-sequence) explains
+which version applies when.
+
 The following examples are illustrative rather than executed:
 
 - `cyclopts-cli`, `reference-script`: complete scripts that invoke `tofu`, or
@@ -258,12 +263,14 @@ Guidance:
 ## cuprum: typed command execution
 
 Cuprum is the target runner for Phase 2 of the
-[adoption sequence](#adoption-sequence); it is not yet mandatory. A script that
-adopts it before v0.2.0 is released pins an exact prerelease, currently
-`cuprum==0.2.0b3` (`0.2.0b3` is the Python packaging spelling of v0.2.0-beta3).
-Outside that deliberate choice, keep plumbum and do not add direct `subprocess`
-calls for command execution. These rules and examples follow the
-[tagged users' guide][cuprum-guide].
+[adoption sequence](#adoption-sequence); it is not yet mandatory. While v0.2.0
+is unreleased, a script either keeps plumbum or adopts cuprum deliberately as
+an early adopter; either way, do not add direct `subprocess` calls for command
+execution. Once v0.2.0 is released, new scripts use cuprum instead of plumbum.
+An early adopter pins an exact prerelease, currently `cuprum==0.2.0b3`
+(`0.2.0b3` is the Python packaging spelling of v0.2.0-beta3), and a script
+written after the release pins the released version. These rules and examples
+follow the [tagged users' guide][cuprum-guide].
 
 The remainder of this section documents cuprum's current surface so that a
 script which does adopt it ahead of the release uses it correctly. Read it as
