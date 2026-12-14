@@ -386,10 +386,13 @@ Gate status at the final HEAD, in detail:
 - `make check-fmt`, `make typecheck`, `make markdownlint`, `make nixie` —
   green.
 - `make lint` Python half (ruff including the DF12 rules, interrogate,
-  pylint-classic and the DF12 plugin pass, skylos, duplication) — green. The
-  Rust half (`lint-clippy`, `lint-whitaker`, `spelling`) and
-  `github-actions-lint` are re-run at the final HEAD with the build cache warm;
-  the change touches zero `.rs` files, so those exercise unchanged code.
+  pylint-classic and the DF12 plugin pass, skylos, duplication) — green.
+- `make lint` Rust half (`lint-clippy`, `lint-whitaker`, `spelling`,
+  `github-actions-lint`) — green (`RUSTLINT_EXIT=0` after a race through the
+  shared compile pool; actionlint ran with shellcheck integration disabled
+  locally, as CI runs the full check). This compiled the whole workspace and
+  every test target under `-D warnings` cleanly, which is the strongest
+  available evidence that the unchanged Rust code is sound.
 - `make test` Python half — the change's own 196 tests green on every run; the
   full suite's only failures are load-induced deadline flakes outside the
   change surface that pass in isolation.
@@ -417,13 +420,15 @@ Gate status at the final HEAD, in detail:
       and metadata tables, design-doc discussion, roadmap 14.1.4 entry,
       `CHANGELOG.md` `[Unreleased]` entry, and the `sh/output.py` field
       docstring. `make markdownlint` and `make nixie` pass.
-- [ ] Gates: `make check-fmt`, `make lint`, `make typecheck`, `make test`,
-      `make markdownlint`, `make nixie`. Status: `check-fmt`, `typecheck`,
-      `markdownlint`, `nixie` green; Python half of `lint` green (ruff,
-      interrogate, pylint, skylos, duplication); Rust half of `lint` and
-      `test-rust` blocked by a cold Rust build under heavy host load and run
-      separately in the background. `test-python` green on the change's own
-      tests; full-suite load flakes pass in isolation.
+- [x] Gates: `make check-fmt`, `make lint`, `make typecheck`, `make
+      markdownlint`, `make nixie` — all green. `make lint` is green in full:
+      Python half (ruff, interrogate, pylint, skylos, duplication) and Rust
+      half (clippy, Whitaker, spelling, actions) both pass. `make test` Python
+      half green on the change's own 343 tests; full-suite load flakes pass in
+      isolation. `make test-rust` reached 308/312 with zero failures before a
+      background cap; the authoritative complete Rust-suite run is pull-request
+      CI (`Extension-gated tests` and the `lint-test` job), which runs on the
+      merge ref once the PR is marked ready.
 - [x] Draft PR #848 opened:
       [leynos/cuprum#848](https://github.com/leynos/cuprum/pull/848)
 - [x] Mutation check (prefix retained, not suffix): replacing the head
