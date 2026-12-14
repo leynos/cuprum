@@ -183,34 +183,121 @@ def test_a_mode_coupled_fault_is_rejected_only_where_it_bites(
     application count, so a fault that stopped biting anywhere is visible
     rather than merely absent from the rejected set.
     """
-    misjudged: list[str] = []
-    for cell in ASYNC_MODE_CELLS:
-        report, applied = _run_under(fault.name, cell)
-        should_fail = fault.affected(cell)
-        rejected_by = {violation.rule for violation in report.violations}
-        named = {violation.field for violation in report.violations}
-        if not should_fail:
-            if rejected_by:
-                misjudged.append(
-                    f"{cell.cell_id}: must be accepted, but was rejected by "
-                    f"{sorted(r.value for r in rejected_by)} (applied {applied})"
-                )
-            continue
-        if not applied:
-            misjudged.append(
-                f"{cell.cell_id}: the fault must bite in an affected cell, but it "
-                "applied 0 times; a fault that stopped biting is not evidence"
-            )
-        if rejected_by != fault.rules or fault.field not in named:
-            misjudged.append(
-                f"{cell.cell_id}: expected rules "
-                f"{sorted(r.value for r in fault.rules)} naming {fault.field!r}, "
-                f"got {sorted(r.value for r in rejected_by)} naming {sorted(named)} "
-                f"(applied {applied})"
-            )
+    misjudged = [
+        problem
+        for cell in ASYNC_MODE_CELLS
+        for problem in _mode_fault_problems(fault, cell)
+    ]
+
     assert not misjudged, (
         f"{fault.name} must be rejected exactly where it applies; misjudged: "
         f"{misjudged!r}"
+    )
+
+
+class _Verdict(typ.NamedTuple):
+    """One cell's verdict under one mode fault.
+
+    Attributes
+    ----------
+    rejected_by:
+        The rule set that rejected the run, empty when it was accepted.
+    named:
+        The fields the rejection named.
+    applied:
+        How many times the fault was applied in this cell.
+
+    """
+
+    rejected_by: set[checks.Rule]
+    named: set[str]
+    applied: int
+
+
+def _mode_fault_problems(fault: ModeFault, cell: matrix.Cell) -> list[str]:
+    """Return what is wrong with one cell's verdict under one mode fault.
+
+    Returns
+    -------
+    list[str]
+        One message per divergence: an accepted cell that was rejected, an
+        affected cell the fault did not bite in, or an affected cell rejected
+        by the wrong rules or field.
+    """
+    report, applied = _run_under(fault.name, cell)
+    verdict = _Verdict(
+        rejected_by={violation.rule for violation in report.violations},
+        named={violation.field for violation in report.violations},
+        applied=applied,
+    )
+    if not fault.affected(cell):
+        return _accepted_problems(cell, verdict)
+    return _rejected_problems(fault, cell, verdict)
+
+
+def _accepted_problems(cell: matrix.Cell, verdict: _Verdict) -> list[str]:
+    """Report a cell the fault must leave untouched but that was rejected.
+
+    Returns
+    -------
+    list[str]
+        One message, or none when the cell was accepted.
+    """
+    if not verdict.rejected_by:
+        return []
+    rejected = sorted(r.value for r in verdict.rejected_by)
+    message = (
+        f"{cell.cell_id}: must be accepted, but was rejected by "
+        f"{rejected} (applied {verdict.applied})"
+    )
+    return [message]
+
+
+def _rejected_problems(
+    fault: ModeFault,
+    cell: matrix.Cell,
+    verdict: _Verdict,
+) -> list[str]:
+    """Report an affected cell the fault missed, or rejected for wrong reasons.
+
+    Returns
+    -------
+    list[str]
+        One message per divergence, or none when the rejection matched.
+    """
+    if _matches_prediction(fault, verdict):
+        return []
+    return [_wrong_rules(fault, cell, verdict)]
+
+
+def _matches_prediction(fault: ModeFault, verdict: _Verdict) -> bool:
+    """Whether one affected cell was rejected exactly as the plan predicts.
+
+    Returns
+    -------
+    bool
+        True when the fault bit, the rule set is exact, and the field is named.
+    """
+    right_rules = verdict.rejected_by == fault.rules
+    right_field = fault.field in verdict.named
+    return bool(verdict.applied) and right_rules and right_field
+
+
+def _wrong_rules(fault: ModeFault, cell: matrix.Cell, verdict: _Verdict) -> str:
+    """Render why an affected cell's rejection did not match the prediction.
+
+    Returns
+    -------
+    str
+        The message naming what bit, and what was expected.
+    """
+    expected = sorted(r.value for r in fault.rules)
+    actual = sorted(r.value for r in verdict.rejected_by)
+    bitten = "" if verdict.applied else "the fault applied 0 times; "
+    return (
+        f"{cell.cell_id}: {bitten}expected rules {expected} naming "
+        f"{fault.field!r}, got {actual} naming {sorted(verdict.named)} "
+        f"(applied {verdict.applied})"
     )
 
 
