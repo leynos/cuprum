@@ -48,13 +48,14 @@ class _DrainCase:
 def _owned_tasks(
     consumers: tuple[asyncio.Task[typ.Any] | None, ...],
     captures: tuple[object, object] = (None, None),
+    stdin_task: asyncio.Task[typ.Any] | None = None,
 ) -> _RunTaskOwnership:
     """Return task ownership for a reconciliation case."""
     return typ.cast(
         "_RunTaskOwnership",
         types.SimpleNamespace(
             consumers=consumers,
-            stdin_task=None,
+            stdin_task=stdin_task,
             stdin_log=None,
             idle=None,
             captures=captures,
