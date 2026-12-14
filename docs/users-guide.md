@@ -4559,8 +4559,14 @@ pipeline's own `timeout=30` lets Cuprum tear the stages down inside the child,
 so no stage outlives the run. The child's outer `timeout=60` then bounds the
 interpreter itself: `subprocess.run` kills only its direct child on timeout, so
 a pipeline deadline that never fires would leave the child's stages running.
-Keep the pipeline deadline shorter than the child's, and both layers of a
-stalled test clean up after themselves.
+
+Leave the child's deadline a margin above the pipeline's, not merely larger.
+When the pipeline deadline fires, each running stage gets `SIGTERM` and then up
+to `cancel_grace` seconds (0.5 by default, in `ExecutionContext`) before
+`SIGKILL`. If the child's timeout expired inside that window it would kill only
+the interpreter and leave the stages behind. A margin comfortably above the
+grace period — the 30 seconds here against 0.5 — lets the teardown finish
+first, so both layers of a stalled test clean up after themselves.
 
 Pass the value through explicitly, as above: a child started with no `env`
 argument inherits the parent's `CUPRUM_STREAM_BACKEND`, so without an explicit
