@@ -13,7 +13,8 @@
   "controlled_outcomes_recorded": 0,
   "identical": false,
   "lane": "tests/test_ci_*.py, collect-only, serial vs -n 4 loadfile",
-  "outcome_maps_equal": true,
+  "outcome_comparison": "not made: collect-only run records no outcomes",
+  "outcome_maps_equal": null,
   "schema_version": 1,
   "shared": 1120
 }

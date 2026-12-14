@@ -70,6 +70,15 @@ node has a recorded outcome, and the outcome, skip and xfail maps are equal.
 The unit batch row is a `--collect-only` comparison: its 5986 nodes are equal
 as multisets with no duplicates, but it does not compare outcomes.
 
+Read the machine summaries under `docs/evidence/pytest-layout-fidelity/`
+carefully. A collect-only run records no outcomes, so its `identical` field is
+`false` even when every node matches; the tool refuses to call a suite
+identical when it cannot see results. Those summaries carry
+`"outcome_comparison": "not made: collect-only run records no outcomes"` and a
+`null` `outcome_maps_equal`, because two empty maps being equal is not
+evidence. The `run-ci` and `run-beh` summaries are the full-run ones, and they
+are `identical: true`.
+
 ### Unit batch outcomes are not recorded here
 
 A full serial unit run was attempted three times and did not complete usefully.

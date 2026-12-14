@@ -13,6 +13,7 @@
   "controlled_outcomes_recorded": 1120,
   "identical": true,
   "lane": "tests/test_ci_*.py, full run, serial vs -n 4 loadfile",
+  "outcome_comparison": "made: every collected node has an outcome on both sides",
   "outcome_maps_equal": true,
   "schema_version": 1,
   "shared": 1120

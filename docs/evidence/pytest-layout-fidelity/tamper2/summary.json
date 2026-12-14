@@ -13,6 +13,7 @@
   "controlled_outcomes_recorded": 353,
   "identical": false,
   "lane": "negative control: one outcome flipped in the xdist behaviour candidate",
+  "outcome_comparison": "made: every collected node has an outcome on both sides",
   "outcome_maps_equal": false,
   "schema_version": 1,
   "shared": 353
