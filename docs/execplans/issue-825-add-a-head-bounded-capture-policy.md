@@ -86,7 +86,7 @@ Trace chain for this work:
 ```plaintext
 issue-825 -> EP-M1 (vocabulary + accumulator) -> EP-M2 (tests) -> EP-M3 (docs)
 EP-M1 -> test_a_head_bounded_capture_retains_the_prefix, test_head_bounded_capture_never_exceeds_its_bound
-EP-M2 -> tests/behaviour/test_head_bounded_capture.py, test_bounded_capture.feature (new scenario)
+EP-M2 -> tests/behaviour/test_head_bounded_capture_behaviour.py, test_bounded_capture.feature (new scenario)
 EP-M3 -> docs/users-guide.md "Head-bounded capture", CHANGELOG.md "Added"
 ```
 
@@ -301,7 +301,7 @@ uv run pytest -q \
   cuprum/unittests/test_live_byte_stream_capture.py \
   cuprum/unittests/test_timeout_capture_contract.py \
   cuprum/unittests/test_head_bounded_capture.py \
-  tests/behaviour/test_head_bounded_capture.py
+  tests/behaviour/test_head_bounded_capture_behaviour.py
 ```
 
 For the live-delivery Python/Rust parity case, the suite provides the
@@ -437,8 +437,8 @@ slow for the same reason and are run in the background at the final HEAD.
   `--disable=too-many-lines` exemption applies only to the *second*
   invocation). Fixed by extracting the shared payload, stage sources, and run
   helpers into `tests/behaviour/_bounded_capture_steps.py` and giving the head
-  scenario its own `tests/behaviour/test_head_bounded_capture.py`; both stay
-  well under the cap and drive the identical pipeline.
+  scenario its own `tests/behaviour/test_head_bounded_capture_behaviour.py`;
+  both stay well under the cap and drive the identical pipeline.
 - Discovery (gate round 2): the duplication gate flagged the two accumulators'
   shared shape even after the reporting was extracted. The genuinely identical
   reporting (record construction plus the once-only truncation event) moved to
