@@ -11305,7 +11305,9 @@ Three observe events are added to `ExecPhase`:
   timeout), `error_type` (`"TimeoutError"`), and `timeout_mode`, which
   distinguishes an `"elapsed_deadline"` wall-clock expiry from a
   `"non_positive_immediate"` expiry taken for a non-positive (`timeout <= 0`)
-  deadline that never awaits the process.
+  deadline that never awaits the process. `timeout_s` is always the value the
+  caller configured, never the remainder the run had left: an operator reading
+  the diagnostic has to be able to match it to the argument they passed.
 - **`teardown_error`** — emitted when cancelling and draining a stream
   consumer surfaces an unexpected exception during teardown. Fields: `operation`
   (`"drain"`), `pid`, and `error_type` (the comma-joined failure classes). The
@@ -11367,6 +11369,40 @@ and `subprocess_teardown_drain_failed` (`ERROR`, `cuprum_teardown_outcome` of
 event carries the same streams in its note: the event has no field for them,
 and which reader stopped is what separates a failure that ended the run from
 one a teardown merely absorbed.
+
+### One execution budget
+
+A configured `timeout` is a budget for the *run*, not for each wait inside it.
+The run samples one monotonic instant before it spawns and carries it as
+`_SubprocessExecution.started_at`; every phase the timeout covers then spends
+the remainder measured from that instant, through the single expression
+`cuprum._subprocess_deadline._deadline_for_collection`. Its arithmetic lives in
+the pure kernel `_remaining_budget`, which the exit wait, the streamed post-exit
+boundary, and the line-stream collect all reach.
+
+The exit wait used to be the exception: it wrapped itself in a fresh relative
+`execution.timeout`, which refunded everything the catalogue checks, the before
+hooks, the observation setup and the spawn had already spent. A run that had
+used most of its budget before the child was even awaited then received another
+full timeout at the exit wait. That is the accounting defect
+[#821](https://github.com/leynos/cuprum/issues/821) fixes; a regression test in
+`cuprum/unittests/test_one_run_deadline.py` pins it, and
+`cuprum/unittests/test_one_run_deadline_crosshair.py` proves both a reset and a
+re-based budget violate the exactness contract.
+
+Two rules follow, and both are why the code is shaped as it is:
+
+- A non-positive *configured* timeout is answered before any clock is read, so
+  `timeout=0` is decided by configuration rather than by scheduling. A positive
+  timeout whose remainder a phase finds already spent takes the same immediate
+  branch, and reports `mode="elapsed_deadline"` rather than
+  `"non_positive_immediate"`, because the caller did not configure a
+  non-positive value.
+- An owned `RunningCommand.wait(timeout=...)` is *not* covered by this budget.
+  Its bundle is built with `timeout=None`, so the exit wait there is unbounded
+  and the caller's deadline wraps the shared settlement task separately. The
+  handle bounds one wait call, not the child's lifetime; ADR 0033 owns that
+  contract and this accounting does not change it.
 
 ## Subprocess stdin injection
 
