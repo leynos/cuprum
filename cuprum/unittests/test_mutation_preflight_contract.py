@@ -38,16 +38,17 @@ def test_preflight_declares_exactly_the_sandbox_inventory() -> None:
     )
 
 
-def test_preflight_requires_the_make_executable() -> None:
-    """The baseline dry-runs the Makefile, so make itself must resolve."""
+def test_preflight_requires_the_commands_the_baseline_invokes() -> None:
+    """The baseline needs both the Makefile and its parser to resolve."""
     commands = preflight_table().get("require_commands")
     assert isinstance(commands, list), (
         f"require_commands must be a list of tables, got {commands!r}"
     )
     names = {command.get("name") for command in commands if isinstance(command, dict)}
-    assert "make" in names, (
-        "test_dev_fast_contract dry-runs the Makefile, so the preflight must "
-        f"require make; declared commands: {sorted(str(name) for name in names)}"
+    assert names == {"make", "makeutil"}, (
+        "test_dev_fast_contract dry-runs the Makefile with make, and the "
+        "Makefile-reading contracts parse it with makeutil; the preflight must "
+        f"require both, got {sorted(str(name) for name in names)}"
     )
 
 

@@ -29,10 +29,12 @@ jobs:
       contents: read
       id-token: write  # OIDC workflow-source resolution
     # This pin carries the shared consolidated mutation preflight (#698, which
-    # closes #591) and the bounded failure diagnostics it publishes under
-    # always(), so a failing baseline keeps its first actionable error without
-    # a second local run.
-    uses: leynos/shared-actions/.github/workflows/mutation-mutmut.yml@a9e83dc3b9692e13912aeef001968007f99d232f
+    # closes #591), the bounded failure diagnostics it publishes under
+    # always(), and the job-owned prerequisite installs this caller needs
+    # (#816): `install-makeutil` puts the Makefile parser on the mutants job's
+    # PATH, and `prepare-environment` puts the pinned mutmut on that job's
+    # PYTHONPATH so a nested `uv`/`python` the baseline spawns can import it.
+    uses: leynos/shared-actions/.github/workflows/mutation-mutmut.yml@2d901a5632dcd7540800be299ce56f3251945a21
     with:
       # Flat layout: the mutable source is the cuprum/ package at the
       # repository root, so change detection watches it directly.
@@ -40,12 +42,21 @@ jobs:
       # Flat layout has no src/ prefix to strip before module-glob
       # translation.
       module-prefix-strip: ""
-      # 3.7.0 is the first release whose async-generator trampoline forwards
-      # close()/athrow() to the wrapped generator (boxed/mutmut#525). Under
-      # 3.6.0 the wrapper only iterated, so a mutated async generator kept
-      # its cleanup pending until loop shutdown and the unchanged-source
-      # baseline failed in test_bounded_delivery_lines.
-      mutmut-version: "3.7.0"
+      # 3.8.1 is the first release whose stats hook uses `item.nodeid`; 3.7.0
+      # and 3.8.0 call `item._nodeid`, which pytest 9.2.0 removed, so the
+      # unchanged-source baseline aborted in the stats phase before any mutant
+      # ran (boxed/mutmut#615). It also keeps the async-generator trampoline
+      # fix from 3.7.0 that forwards close()/athrow() to the wrapped generator
+      # (boxed/mutmut#525), which an earlier 3.6.0 pin lacked.
+      mutmut-version: "3.8.1"
+      # The baseline suite parses the Makefile with `makeutil`, and the
+      # mutation job runs pytest directly rather than the Makefile's own
+      # `makeutil` target, so the workflow must install the parser itself.
+      install-makeutil: true
+      # The baseline spawns nested `uv`/`python` processes that import the
+      # mutated `cuprum`; those children do not inherit the `uv run --with`
+      # overlay, so they need the pinned mutmut in the project environment.
+      prepare-environment: true
       # Check [tool.mutation-preflight] before mutmut enumerates a mutant: a
       # declared sandbox path the selected release will not copy, or a
       # required command that does not resolve, fails as a named finding

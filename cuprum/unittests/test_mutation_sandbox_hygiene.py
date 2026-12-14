@@ -184,6 +184,16 @@ def _run_conftest_probe(
 ) -> subprocess.CompletedProcess[str]:
     """Import the root conftest in a sandbox and return what the probe printed."""
     parent = sandbox.parent
+    # The probe runs with the synthetic checkout as its cwd, and its conftest
+    # reaches ``pytest_configure``, which imports ``cuprum``. Under mutation
+    # every module under ``cuprum/`` opens with mutmut's trampoline import,
+    # and that import resolves mutmut's source configuration from the process
+    # working directory. A real ``mutants/`` tree carries ``pyproject.toml``
+    # because mutmut copies it; a synthetic checkout has to supply the same
+    # input, or the trampoline import fails here for a reason that has nothing
+    # to do with the purge these tests exist to pin.
+    project = repo_root() / "pyproject.toml"
+    (sandbox / project.name).write_bytes(project.read_bytes())
     if in_worktree:
         (parent / ".git").mkdir(exist_ok=True)
     cache = sandbox / "scripts" / "__pycache__"

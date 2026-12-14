@@ -53,15 +53,20 @@ USES_RE = re.compile(
 
 #: The exact caller configuration: flat layout, so change detection
 #: watches the cuprum/ package and no src/ prefix is stripped before
-#: module-glob translation; mutmut is pinned to 3.7.0 because 3.6.0's
-#: async-generator trampoline defers cleanup until loop shutdown, which
-#: fails the unchanged-source baseline; and the shared environment
-#: preflight is enabled so a missing sandbox input or command fails as a
-#: named finding before enumeration.
+#: module-glob translation; mutmut is pinned to 3.8.1 because 3.7.0 and
+#: 3.8.0 call ``item._nodeid``, which pytest 9.2.0 removed, aborting the
+#: unchanged-source baseline in the stats phase (boxed/mutmut#615), while
+#: 3.6.0 lacked the async-generator trampoline cleanup fix; the job installs
+#: the Makefile parser it parses and prepares the environment the baseline's
+#: nested processes import from; and the shared environment preflight is
+#: enabled so a missing sandbox input or command fails as a named finding
+#: before enumeration.
 EXPECTED_WITH = {
     "paths": "cuprum/",
     "module-prefix-strip": "",
-    "mutmut-version": "3.7.0",
+    "mutmut-version": "3.8.1",
+    "install-makeutil": True,
+    "prepare-environment": True,
     "preflight": True,
 }
 
