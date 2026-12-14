@@ -100,8 +100,8 @@ in ordinary CI and the issue forbids manufacturing paid runs.
   merged 2026-12-10).
 - `docs/developers-guide.md`, test-selection section.
 - Related, not replaced: #499 (collection gaps), #452 (compiler-heavy test
-  timeout), #258 (native boundaries), #606 (nextest scheduling, evidence
-  format only).
+  timeout), #258 (native boundaries), #606 (nextest scheduling, evidence format
+  only).
 
 ## Context and orientation
 
@@ -131,12 +131,13 @@ Two defects block a fidelitous comparison and both are reproduced below in
 
 ### Milestone EP-M1: reproduce and fix the xdist evidence defect
 
-Add failing tests first. A new test in `tests/test_ci_pytest_session_evidence.py`
-runs a generated multi-module suite under `-n 2 --dist loadfile` and asserts
-that exactly one record is written and that its collected node multiset equals
-the union of the workers' collections with no duplication (each node appears
-once). A second test asserts that a nested `pytest` process spawned during a
-session does not write into the parent lane.
+Add failing tests first. A new test in
+`tests/test_ci_pytest_session_evidence_lanes.py` runs a generated multi-module
+suite under `-n 2 --dist loadfile` and asserts that exactly one record is
+written and that its collected node multiset equals the union of the workers'
+collections with no duplication (each node appears once). A second test asserts
+that a nested `pytest` process spawned during a session does not write into the
+parent lane.
 
 Then fix `tests/helpers/pytest_session_evidence.py`:
 
@@ -162,9 +163,9 @@ run over the three xdist batches yields one record per invocation whose
 
 Run the serial layout and the adopted xdist layout over each of the three
 build-free batches and over the remaining default-suite batches that stay
-serial, writing evidence to separate control and candidate directories. Then
-run `scripts/pytest_layout_evidence_cli.py fidelity` for each batch and record
-the result: collected multisets, outcomes, skips, xfails, and whether they are
+serial, writing evidence to separate control and candidate directories. Then run
+`scripts/pytest_layout_evidence_cli.py fidelity` for each batch and record the
+result: collected multisets, outcomes, skips, xfails, and whether they are
 identical. This needs no CI capacity.
 
 For batches that are compiler-invoking or `FRESH_PROCESS_MODULES`, run them as
@@ -177,12 +178,12 @@ change, and any real difference explained.
 
 ### Milestone EP-M3: decide per arm and amend ADR-0030
 
-Append one dated addendum to ADR-0030 recording: the two defects and their
-fix, the fidelity result, the timing evidence status (expected
-`inconclusive`, with the reason that the serial arm no longer runs in ordinary
-CI), the per-arm decision (serial consolidation: deferred; selective xdist:
-adopted under the estate rule with the fidelity now confirmed and the five-pair
-timing criterion still open), the owner, the review date, and rollback.
+Append one dated addendum to ADR-0030 recording: the two defects and their fix,
+the fidelity result, the timing evidence status (expected `inconclusive`, with
+the reason that the serial arm no longer runs in ordinary CI), the per-arm
+decision (serial consolidation: deferred; selective xdist: adopted under the
+estate rule with the fidelity now confirmed and the five-pair timing criterion
+still open), the owner, the review date, and rollback.
 
 Update `docs/developers-guide.md`'s test-selection section to state that the
 session-evidence plugin is fidelitous under xdist.
@@ -225,22 +226,22 @@ can be deleted. If a gate fails, read its log, fix, and re-run that gate only.
 - Fault 1 reproduction: one xdist invocation over two modules wrote four
   records; the controller record held 40 `collected` entries for 20 distinct
   nodes.
-- Fault 2 reproduction: `test_a_failing_driver_reaches_make_with_a_nonzero_status`
-  spawns `make` → `pytest`, which wrote a second 111-node record into the same
-  directory.
+- Fault 2 reproduction: the recipe contract
+  `test_a_failing_driver_reaches_make_with_a_nonzero_status` spawns `make` →
+  `pytest`, which wrote a second 111-node record into the same directory.
 
 ## Interfaces and dependencies
 
 - `tests/helpers/pytest_session_evidence.py` gains controller/worker
-  distinction and nested-invocation suppression, with the record shape
-  unchanged (`schema_version` stays `1`).
+  distinction and nested-invocation suppression, with the record shape unchanged
+  (`schema_version` stays `1`).
 - No public API changes; the plugin is internal instrumentation.
 
 ## Verification plan
 
 - **Invariant F1 (no duplicate collection).** For one pytest invocation under
-  xdist, the recorded `collected` multiset has each node exactly once.
-  Verified by a test that runs `-n 2` over two modules and asserts
+  xdist, the recorded `collected` multiset has each node exactly once. Verified
+  by a test that runs `-n 2` over two modules and asserts
   `len(collected) == len(set(collected))` and equality with the serial run's
   node set. Non-vacuity: the serial run is asserted to contain both modules'
   nodes, so a plugin that recorded nothing would fail.

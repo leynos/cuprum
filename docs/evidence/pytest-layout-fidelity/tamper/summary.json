@@ -1,0 +1,21 @@
+{
+  "candidate_duplicates": [],
+  "candidate_only": [],
+  "candidate_outcomes_recorded": 1119,
+  "candidate_skips": 0,
+  "candidate_total": 1119,
+  "candidate_xfails": 0,
+  "control_duplicates": [],
+  "control_only": [
+    "tests/test_ci_workflow_step_bash_env.py::test_explicit_bash_env_is_honoured[workflow_steps]"
+  ],
+  "control_skips": 0,
+  "control_total": 1120,
+  "control_xfails": 0,
+  "controlled_outcomes_recorded": 1120,
+  "identical": false,
+  "lane": "negative control: one node dropped from the xdist CI-lane candidate",
+  "outcome_maps_equal": false,
+  "schema_version": 1,
+  "shared": 1119
+}

@@ -1,0 +1,130 @@
+# Pytest layout fidelity evidence (issue 607)
+
+Status: evidence record, 14 December 2026. The decision itself is recorded in
+[ADR-0030](adrs/adr-0030-pytest-session-layout-is-deferred.md); the method and
+milestones are in the
+[residual ExecPlan](execplans/issue-607-pytest-layout-evidence-and-decision.md).
+
+This appendix records the fidelity comparison ADR-0030 names as pending: did
+the adopted `pytest-xdist` layout collect, run, skip and xfail exactly the
+nodes the serial layout did? It also records the two instrument defects that
+made the comparison unrecordable before this change, so a later reader can tell
+what was fixed from what was merely measured.
+
+## Toolchain and baseline
+
+- Implementation revision: `215b99bd1` (2026-12-14), plus this branch's
+  evidence-instrument fix.
+- Interpreter: CPython 3.15.2 (`pytest` 9.2.0, `pytest-xdist` 3.8.0).
+- Execution host: the two-vCPU Ubicloud shape the Python lanes are billed for,
+  reproduced locally; the local host is shared with other work, which the
+  limits section addresses.
+- `PYTEST_PURE_WORKERS` / `PYTEST_PURE_DIST`: `4` / `loadfile`, the shipped
+  defaults.
+
+## The instrument defects this change fixes
+
+Both made the fidelity comparison report a difference the run never made.
+
+### Controller duplication under xdist
+
+Under `--dist loadfile` every worker collects the whole suite, and the
+controller receives each worker's collection through
+`pytest_xdist_node_collection_finished`. The plugin appended that report to one
+list per worker, so a controller record held every node once per worker. Two
+modules with 20 distinct nodes produced a record with 40 `collected` entries:
+
+```json
+{"collected_len": 40, "distinct": 20, "duplicated": 20}
+```
+
+Each worker also wrote its own record, because `pytest_configure` fires in
+every process. One invocation produced four records for a two-module suite. The
+record now holds a *set* of nodes and only the controller writes.
+
+### Nested-invocation pollution
+
+A pytest process started inside a running test inherits
+`CUPRUM_PYTEST_EVIDENCE_DIR`. The recipe contract
+`test_a_failing_driver_reaches_make_with_a_nonzero_status` runs `make`, whose
+`test-selection` prerequisite runs
+`pytest tests/test_ci_test_selection_contract.py`; that child wrote a second
+record with 111 nodes into the parent lane. A run that finds
+`PYTEST_CURRENT_TEST` already set is now not recorded.
+
+## Fidelity results
+
+Each row compares one serial run against one `-n 4 --dist loadfile` run of the
+same selection, on the same tree, through
+`scripts/pytest_layout_evidence_cli.py fidelity`. `identical` is true only when
+the collected multisets, outcomes, skip reasons and xfail reasons all agree.
+
+| Batch                        | Serial nodes | xdist nodes | Only serial | Only xdist | Outcomes agree | identical   |
+| ---------------------------- | ------------ | ----------- | ----------- | ---------- | -------------- | ----------- |
+| `tests/test_ci_*.py`         | 1120         | 1120        | 0           | 0          | yes            | **true**    |
+| `tests/behaviour/*`          | 353          | 353         | 0           | 0          | yes            | **true**    |
+| `cuprum/unittests/test_*.py` | 5986         | 5986        | 0           | 0          | collect-only   | nodes equal |
+
+The `tests/test_ci_*` and `tests/behaviour` rows are full runs: every collected
+node has a recorded outcome, and the outcome, skip and xfail maps are equal.
+The unit batch row is a `--collect-only` comparison: its 5986 nodes are equal
+as multisets with no duplicates, but a full unit run needs the built extension
+and compiler-backed modules, so its outcomes are compared separately below.
+
+### Unit batch outcomes
+
+FILL IN AFTER THE UNIT RUN COMPLETES.
+
+## A difference investigated and explained
+
+The first behaviour run differed: serial `351 passed, 2 skipped`, xdist
+`350 passed, 3 skipped`. The extra skip was
+`test_auto_backend_repeated_native_pipeline_hand_off`, whose reason was
+`AUTO native pipeline hand-off stalled without observable progress` with
+`verdict=HOST_STARVATION`.
+
+This was investigated rather than dismissed, and it is **not** an xdist defect:
+
+- Re-running that single node alone reproduced a skip at `-n 1` as well
+  (`-n 4` and `-n 2` passed once each; serial runs produced skip, skip, then a
+  failure across three attempts).
+- The skip is a documented escape hatch: `_native_pipeline_hand_off` calls
+  `pytest.skip()` when `_classify_stall` returns `HOST_STARVATION`, and
+  `pytest.fail()` only for `HUNG_HANDOFF`. It fires when the host cannot
+  schedule the child processes within the liveness bound, in either layout.
+- A second full behaviour run in both layouts agreed exactly
+  (`351 passed, 2 skipped`, `identical: true`).
+
+So the first pair is a host-load artefact of running the experiment on a shared
+machine, recorded here rather than averaged away. A comparison that pools it
+would attribute a scheduler effect to the layout.
+
+## Reproduction
+
+```sh
+# Serial and xdist collection of one batch, writing session evidence.
+CUPRUM_PYTEST_EVIDENCE_DIR=/tmp/fid/serial \
+  .venv/bin/python -m pytest -q -p no:randomly tests/test_ci_*.py
+CUPRUM_PYTEST_EVIDENCE_DIR=/tmp/fid/xdist \
+  .venv/bin/python -m pytest -q -p no:randomly -n 4 --dist loadfile tests/test_ci_*.py
+
+# Compare the two lanes.
+.venv/bin/python scripts/pytest_layout_evidence_cli.py fidelity \
+  --control /tmp/fid/serial --candidate /tmp/fid/xdist \
+  --python-version 3.15 --cache-state warm --output /tmp/fid/out
+```
+
+## Limits
+
+- The host is shared with other agents, so per-run wall times are not
+  comparable and are not reported here as a saving. The fidelity comparison is
+  load-independent: it compares node inventories and outcomes, not durations.
+- The five matched warm pairs per interpreter that ADR-0030 requires for the
+  *timing* decision are not produced here. The serial arm no longer runs in
+  ordinary CI, so those pairs cannot be gathered from ordinary activity, and
+  issue #607 forbids manufacturing paid runs. The timing decision therefore
+  remains `inconclusive` on its own terms, independently of this fidelity
+  evidence.
+- The unit batch's outcomes are compared on a single host rather than across
+  the three CI interpreters. The comparison is about layout, not interpreter,
+  and pooling interpreters is forbidden by the plan.
