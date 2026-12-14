@@ -23,13 +23,17 @@ behind a monotonicity assumption.
 from __future__ import annotations
 
 import dataclasses as dc
+import types
 import typing as typ
+from pathlib import Path
 
 from hypothesis import example
 from hypothesis import strategies as st
 
 from cuprum._line_callbacks import _compose_line_callbacks, _LineEmissionContext
 from cuprum._pipeline_types import _ExecutionHooks, _StageObservation
+from cuprum.context.env_overlay import EnvMode
+from cuprum.events import CaptureMode
 from cuprum.unittests.test_line_event_emission_support import (
     _fields,
     _NullCmd,
@@ -41,6 +45,13 @@ if typ.TYPE_CHECKING:
 
     from cuprum.events import ExecEvent, ExecId
     from cuprum.lines import LineStreamName
+
+# The populated metadata these properties carry. Distinct from the shared
+# fixture's values so a test that accidentally reads the wrong observation
+# cannot pass by coincidence.
+_PROP_CWD = Path("/prop/workdir")
+_PROP_ENV = types.MappingProxyType({"PARITY": "prop"})
+_PROP_RESOLVED_PATH = "/prop/bin/program"
 
 
 class _PropCmd(_NullCmd):
@@ -78,6 +89,45 @@ class _SetClock:
 
 
 @dc.dataclass(frozen=True, slots=True)
+class _Metadata:
+    """The hoisted metadata a generated observation carries.
+
+    These are the five fields roadmap item 5.2.1 hoists out of the per-line
+    callback. Drawing them — rather than leaving them ``None`` — is what makes
+    the oracle parity comparison able to see a field the emitter empties.
+
+    Attributes
+    ----------
+    cwd:
+        The observation's working directory, or ``None`` when absent.
+    env:
+        The observation's environment overlay, or ``None`` when absent.
+    env_mode:
+        The effective environment policy, or ``None`` for a hand-built event.
+    resolved_path:
+        The executable the run resolved to, or ``None`` when unbound.
+    capture_mode:
+        Whether captures are reported as text or bytes, or ``None``.
+
+    """
+
+    cwd: Path | None
+    env: cabc.Mapping[str, object] | None
+    env_mode: EnvMode | None
+    resolved_path: str | None
+    capture_mode: CaptureMode | None
+
+
+_DEFAULT_METADATA = _Metadata(
+    cwd=_PROP_CWD,
+    env=_PROP_ENV,
+    env_mode=EnvMode.REPLACE,
+    resolved_path=_PROP_RESOLVED_PATH,
+    capture_mode=CaptureMode.BYTES,
+)
+
+
+@dc.dataclass(frozen=True, slots=True)
 class _EmissionCase:
     """One generated per-line emission case.
 
@@ -93,6 +143,8 @@ class _EmissionCase:
         The process identifier the emitter binds, or ``None``.
     argv:
         The command argv the observation reports.
+    metadata:
+        The hoisted metadata the observation carries.
 
     """
 
@@ -101,6 +153,7 @@ class _EmissionCase:
     stream: LineStreamName
     pid: int | None
     argv: tuple[str, ...]
+    metadata: _Metadata = _DEFAULT_METADATA
 
 
 # Lines are Unicode and may repeat or be empty; the callback must not care.
@@ -141,6 +194,40 @@ def _emission_case(draw: st.DrawFn, *, min_lines: int = 1) -> _EmissionCase:
         stream=draw(_PHASES),
         pid=draw(_PIDS),
         argv=draw(_ARGS),
+        metadata=draw(_metadata()),
+    )
+
+
+@st.composite
+def _metadata(draw: st.DrawFn) -> _Metadata:
+    """Draw hoisted metadata, sometimes partially or wholly absent.
+
+    ``None`` is reachable for every field because a hand-built observation can
+    carry it and the line event must then report ``None`` rather than a
+    substitute. The mixed shapes are the ones a partial hoist would get wrong.
+
+    Returns
+    -------
+    _Metadata
+        One drawable combination of the five hoisted fields.
+    """
+    absent = draw(st.booleans())
+    if absent:
+        return _Metadata(
+            cwd=None,
+            env=None,
+            env_mode=None,
+            resolved_path=None,
+            capture_mode=None,
+        )
+    return _Metadata(
+        cwd=Path(draw(st.text(min_size=1, max_size=20))).joinpath("wd"),
+        env=types.MappingProxyType(
+            dict(draw(st.dictionaries(st.text(max_size=8), st.text(max_size=8))))
+        ),
+        env_mode=draw(st.sampled_from(list(EnvMode))),
+        resolved_path=draw(st.one_of(st.none(), st.text(max_size=20))),
+        capture_mode=draw(st.one_of(st.none(), st.sampled_from(list(CaptureMode)))),
     )
 
 
@@ -231,8 +318,19 @@ def _observation(
     captured: list[ExecEvent],
     *,
     exec_id: ExecId | None = None,
+    metadata: _Metadata = _DEFAULT_METADATA,
 ) -> _StageObservation:
-    """Build an observation whose single observe hook retains events."""
+    """Build an observation whose single observe hook retains events.
+
+    ``metadata`` is populated by default so a case that says nothing about the
+    hoisted fields still compares real values; the generated cases draw their
+    own, including deliberate absences.
+
+    Returns
+    -------
+    _StageObservation
+        An observation carrying ``metadata`` and retaining into ``captured``.
+    """
     hooks = _ExecutionHooks(
         before_hooks=(),
         after_hooks=(),
@@ -245,10 +343,13 @@ def _observation(
         cmd=typ.cast("typ.Any", cmd),
         hooks=hooks,
         tags={"project": "prop-project"},
-        cwd=None,
-        env_overlay=None,
+        cwd=metadata.cwd,
+        env_overlay=typ.cast("typ.Any", metadata.env),
         pending_tasks=[],
         wall_clock=clock,
+        env_mode=metadata.env_mode,
+        resolved_path=metadata.resolved_path,
+        capture_mode=metadata.capture_mode,
         **typ.cast("typ.Any", kwargs),
     )
 

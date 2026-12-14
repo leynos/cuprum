@@ -5,9 +5,9 @@ This ExecPlan (execution plan) is a living document. The sections `Constraints`,
 `Outcomes & retrospective`, `Conformance basis`, and `Verification plan` must
 be kept up to date as work proceeds.
 
-Status: DRAFT (expert review applied; scope decisions settled by the user on
-2026-12-12; rebased onto `main` at `215e4bfd9`; awaiting explicit approval to
-implement)
+Status: APPROVED (expert review applied; scope decisions settled by the user on
+2026-12-12; rebased onto `main` at `215e4bfd9`; approved by the user on
+2026-12-14)
 
 Branch: `5-2-3-combinatorial-event-parity-suite`
 
@@ -237,9 +237,21 @@ Other triggers:
 - [x] (2026-12-12) User decisions: D12 accepted; "line-callback mode" read by
   least surprise, so `SafeCmd.lines()` is a full subject (D4). Rebased onto
   `main` at `70e9535ad` with no conflict; prototype re-run there.
-- [ ] Plan approved by the user.
-- [ ] `EP-M1` Line-event parity stops comparing `None` with `None`.
-- [ ] `EP-M2` Every cell meets the specification and every fault is rejected.
+- [x] (2026-12-14) Plan approved by the user.
+- [x] (2026-12-14) `EP-M1` Line-event parity stops comparing `None` with
+      `None`. The shared fixture now populates `cwd`, `env`, `env_mode`,
+      `resolved_path`, and `capture_mode`; `_make_bare_observation` keeps the
+      absent shape as a named case; the property generator draws the metadata.
+      `TestEveryHoistedFieldIsPopulated` reads the shared field set off
+      `dataclasses.fields`, so no list can drift. Red evidence: on the
+      unmodified fixtures each of the five `None` mutants passed 71 focused
+      tests; after the change each fails 3, naming the field.
+- [x] (2026-12-14) `EP-M2` Every cell meets the specification and every fault
+      is rejected. The harness lives in `tests/helpers/event_parity/` (matrix,
+      workload, runner, spec, rules, field/mode rules, faults). The matrix is
+      the full product (96 cells) plus 16 D12 items — 112 items, all passing in
+      ~3 s. Twenty seeded faults are rejected with the predicted rule set,
+      primary field, and application count.
 - [ ] `EP-M3` Each optimization is shown equivalent within its own pair of
       trees.
 - [ ] `EP-M4` Generated workloads keep the same payloads.

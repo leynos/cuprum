@@ -22,16 +22,173 @@ import uuid
 import pytest
 
 from cuprum._line_callbacks import _compose_line_callbacks, _LineEmissionContext
+from cuprum._line_event_emitter import _LineEventEmitter
 from cuprum._pipeline_types import _EventDetails
 from cuprum.echo_events import EchoStream
 from cuprum.events import ExecEvent, ExecId
 from cuprum.unittests.test_line_event_emission_support import (
     _fields,
+    _make_bare_observation,
     _make_observation,
 )
 
 if typ.TYPE_CHECKING:
     from cuprum.lines import LineStreamName
+
+# The field names the emitter binds and the event carries, derived rather than
+# listed: a field added to both is covered the moment it is declared, which is
+# the point — the likeliest real regression is a new invariant field the
+# emitter forgets to copy, and a hand-maintained list would not see it.
+_EMITTER_FIELDS = frozenset(field.name for field in dc.fields(_LineEventEmitter))
+_EVENT_FIELDS = frozenset(field.name for field in dc.fields(ExecEvent))
+_SHARED_FIELDS = _EMITTER_FIELDS & _EVENT_FIELDS
+
+# The fields a line event legitimately varies in against another event. They
+# are excluded from the hoisted-field guard, and must stay excluded.
+_LINE_SPECIFIC_FIELDS = frozenset({"phase", "line", "timestamp"})
+
+# The five metadata fields a hand-built observation leaves absent. The rest of
+# ``_HOISTED_METADATA`` is bound by the command, the observation factory, or the
+# emission call itself, so absence is asserted over exactly these five — the
+# set roadmap item 5.2.1 hoists and this plan is about.
+_ABSENT_WHEN_UNBOUND = frozenset({
+    "cwd",
+    "env",
+    "env_mode",
+    "resolved_path",
+    "capture_mode",
+})
+
+# The hoisted metadata fields this plan is about. They are shared by
+# construction, but naming them keeps a refactor from quietly shrinking the
+# guard's reach to a subset.
+_HOISTED_METADATA = frozenset({
+    "program",
+    "argv",
+    "cwd",
+    "env",
+    "env_mode",
+    "resolved_path",
+    "capture_mode",
+    "pid",
+    "tags",
+    "project",
+    "exec_id",
+})
+
+
+def _emit_one_line(observation: object) -> ExecEvent:
+    """Drive one line through the composed callback and return the event."""
+    callback = _compose_line_callbacks(
+        observation,  # ty: ignore[invalid-argument-type]
+        _LineEmissionContext(stream="stdout", pid=4242, on_line=None, started_at=0.0),
+    )
+    assert callback is not None, "an observing fixture must compose a callback"
+    before = len(_captured)
+    callback("a line")
+    assert len(_captured) == before + 1, "one line must emit exactly one event"
+    return _captured[-1]
+
+
+_captured: list[ExecEvent] = []
+
+
+def _observed_event() -> ExecEvent:
+    """Emit one line from the populated fixture and return its event."""
+    _captured.clear()
+    return _emit_one_line(_make_observation((_captured.append,)))
+
+
+class TestEveryHoistedFieldIsPopulated:
+    """The fixtures must not let a hoisted field pass as ``None == None``.
+
+    The parity comparisons this module has always made are only meaningful for
+    a field the fixture actually populates. While ``cwd``, ``env``,
+    ``env_mode``, ``resolved_path``, and ``capture_mode`` were all left absent,
+    a production change that emptied any of them kept every comparison true, so
+    nothing here could have caught it. These guards read the field set off the
+    two declarations, so the shared fields are exactly the ones both types
+    declare and no list can drift.
+    """
+
+    def test_shared_field_set_covers_the_hoisted_metadata_and_not_lines(
+        self,
+    ) -> None:
+        """The derived intersection names the hoisted fields and no line ones.
+
+        A guard whose subject set had collapsed to nothing would pass every
+        per-field check below without testing anything.
+        """
+        assert _SHARED_FIELDS, (
+            "the emitter and the event must share fields for this guard to mean "
+            f"anything; emitter={sorted(_EMITTER_FIELDS)!r}, "
+            f"event={sorted(_EVENT_FIELDS)!r}"
+        )
+        missing = _HOISTED_METADATA - _SHARED_FIELDS
+        assert not missing, (
+            f"the hoisted metadata fields must all be shared; missing {missing!r}"
+        )
+        leaked = _SHARED_FIELDS & _LINE_SPECIFIC_FIELDS
+        assert not leaked, (
+            "phase, line, and timestamp are what a line event varies in, so "
+            f"they must not be in the hoisted intersection: {sorted(leaked)!r}"
+        )
+
+    def test_every_shared_field_is_populated_on_the_observed_fixture(self) -> None:
+        """Each shared field carries a real value in the populated fixture.
+
+        ``None`` is the value a broken hoist leaves behind, so it is exactly
+        what this rejects — one field at a time, named in the failure.
+        """
+        values = _fields(_observed_event())
+
+        emptied = sorted(name for name in _SHARED_FIELDS if values[name] is None)
+        assert not emptied, (
+            "the observed fixture must populate every field the emitter binds; "
+            f"these were None: {emptied!r}"
+        )
+
+    def test_shared_fields_are_mutually_distinct(self) -> None:
+        """No two shared fields carry the same value in the fixture.
+
+        A fixture that reused one value would let a defect that copied the
+        wrong field pass, because the comparison it feeds would still hold.
+        """
+        values = _fields(_observed_event())
+
+        names = sorted(_SHARED_FIELDS)
+        collisions = [
+            (left, right)
+            for index, left in enumerate(names)
+            for right in names[index + 1 :]
+            if values[left] == values[right]
+        ]
+        assert not collisions, (
+            "shared fixture fields must be distinguishable, or a swapped pair "
+            f"would compare equal; collided: {collisions!r}"
+        )
+
+    def test_the_absent_fixture_reports_none_rather_than_substituting(self) -> None:
+        """A genuinely unbound run still reports ``None`` for each field.
+
+        This is the other half of the guard: the fixture change populates real
+        values rather than papering over absence, so absence is still reported
+        honestly.
+        """
+        _captured.clear()
+        event = _emit_one_line(_make_bare_observation((_captured.append,)))
+        values = _fields(event)
+
+        # Only the metadata that can be absent is checked: program, argv,
+        # project, and exec_id are bound by the command and the observation
+        # factory, so they are present even on this fixture.
+        substituted = sorted(
+            name for name in _ABSENT_WHEN_UNBOUND if values[name] is not None
+        )
+        assert not substituted, (
+            "an observation with no working directory, environment, or binding "
+            f"must emit None for those fields; these were set: {substituted!r}"
+        )
 
 
 class TestLineEventPayloadParity:

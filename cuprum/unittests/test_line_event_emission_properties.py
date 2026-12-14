@@ -68,7 +68,9 @@ class TestPayloadPreservationProperties:
         """
         clock = _SetClock()
         captured: list[ExecEvent] = []
-        observation = _observation(_PropCmd(case.argv), clock, captured)
+        observation = _observation(
+            _PropCmd(case.argv), clock, captured, metadata=case.metadata
+        )
         callback = _emitter(observation, stream=case.stream, pid=case.pid)
 
         for line, stamp in zip(case.lines, case.timestamps, strict=True):
@@ -92,7 +94,9 @@ class TestPayloadPreservationProperties:
         """The bound clock is invoked once per line, in delivery order."""
         clock = _SetClock()
         captured: list[ExecEvent] = []
-        observation = _observation(_PropCmd(case.argv), clock, captured)
+        observation = _observation(
+            _PropCmd(case.argv), clock, captured, metadata=case.metadata
+        )
         callback = _emitter(observation, stream=case.stream, pid=case.pid)
 
         # Preparation binds the clock but must not read it: a preparation-time
@@ -129,7 +133,9 @@ class TestPayloadPreservationProperties:
         """
         clock = _SetClock()
         captured: list[ExecEvent] = []
-        observation = _observation(_PropCmd(case.argv), clock, captured)
+        observation = _observation(
+            _PropCmd(case.argv), clock, captured, metadata=case.metadata
+        )
         callback = _emitter(observation, stream=case.stream, pid=case.pid)
 
         snapshots: list[dict[str, object]] = []
