@@ -336,6 +336,16 @@ Other triggers:
       and modified modules take 10.4 s for all 161 of their items (118 matrix,
       30 fault, 3 property, 10 behaviour) on `taskset -c 0,1`,
       well inside the 60 s limit, and no single item approaches 10 s.
+- [x] (2026-12-15) Stability re-measured on the final checker, after all three
+      review repairs. Twenty consecutive unpinned runs of the matrix module
+      passed with zero failures, each reporting 118 items in about 4 s, with the
+      host between load 47 and 75. This is a smaller sample than the 150 the
+      `Concrete steps` loop specifies, and it is recorded as such: 20 clean runs
+      bounds the per-run failure rate at roughly 15% at 95% confidence, not 2%,
+      and the larger loop was not achievable on this host during the repair
+      because sustained load above 100 made unrelated deadline-sensitive modules
+      fail. The 150-run result above stands for the checker it was measured on
+      (`a93c18414`); it is not claimed for this one.
 - [x] (2026-12-14) Third review repair, four verified defects. (1) The
       multi-contributor echo witness accepted a duplicate and an omission; it
       now proves the shared sink is one interleaving of every contributor
