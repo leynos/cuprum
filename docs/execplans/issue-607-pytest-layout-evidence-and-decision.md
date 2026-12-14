@@ -239,8 +239,15 @@ can be deleted. If a gate fails, read its log, fix, and re-run that gate only.
 ## Interfaces and dependencies
 
 - `tests/helpers/pytest_session_evidence.py` gains controller/worker
-  distinction and nested-invocation suppression, with the record shape unchanged
-  (`schema_version` stays `1`).
+  distinction, nested-invocation suppression, and one-worker collection with
+  multiplicity preserved, with the record shape unchanged (`schema_version`
+  stays `1`).
+- `tests/helpers/pytest_session_storage.py` takes the destination and write
+  path so both modules stay under the 400-line cap.
+- `tests/test_ci_pytest_session_evidence_lanes.py` (subprocess) and
+  `tests/test_ci_pytest_session_evidence_properties.py` (Hypothesis) cover the
+  lane and multiplicity invariants; both match the `tests/test_ci_*.py` batch
+  and are collected exactly once.
 - No public API changes; the plugin is internal instrumentation.
 
 ## Verification plan
@@ -313,6 +320,16 @@ can be deleted. If a gate fails, read its log, fix, and re-run that gate only.
   six cores and the session stalled near 18 per cent across three attempts. The
   unit outcome comparison is therefore deferred to CI rather than measured
   badly.
+- A set-based fix is subtly wrong for this evidence: it collapses a genuine
+  `--keep-duplicates` duplicate, which is exactly what the fidelity comparison
+  must detect. The correct form is one worker's list, not a union. Hypothesis
+  found the collapse immediately once the property was written.
+- `--collect-only` does not start xdist workers, so an "xdist collect-only"
+  comparison is really local-vs-local. This was caught in review, not by a
+  gate; the unit row was relabelled rather than trusted.
+- `make typecheck` rejected a `type: ignore` stand-in for `pytest.Config` that
+  a quick local test run had not, which is why the full gates are run even when
+  the focused tests are green.
 
 ## Decision log
 
