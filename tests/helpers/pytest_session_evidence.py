@@ -98,6 +98,11 @@ def _is_xdist_worker(config: pytest.Config) -> bool:
     worker's ``pytest_configure`` hooks run, so the attribute is available
     wherever registration happens. xdist itself uses the same test.
 
+    The configuration is consulted rather than ``PYTEST_XDIST_WORKER``, because
+    that variable is inherited by every child process. The evidence tests drive
+    nested pytest sessions from inside a worker, and an inherited variable would
+    make each nested *controller* look like a worker and silently write nothing.
+
     Parameters
     ----------
     config : pytest.Config
