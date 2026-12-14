@@ -1,0 +1,148 @@
+# Investigate import-time cost growth between beta2 and beta3
+
+This ExecPlan (execution plan) is a living document. The sections `Constraints`,
+`Tolerances`, `Risks`, `Progress`, `Surprises & discoveries`, `Decision log`,
+`Outcomes & retrospective`, `Conformance basis`, and `Verification plan` must be
+kept up to date as work proceeds.
+
+Status: IN PROGRESS. Issue: <https://github.com/leynos/cuprum/issues/823>.
+
+Branch: `issue-823-investigate-import-time-cost-growth-between-beta2-and-beta3`.
+
+## Purpose / big picture
+
+`import cuprum` is a fixed cost every one-shot caller pays: a command shim, a
+script that runs a single quick command through `run_sync`, and every pytest
+collection. Between the 0.2.0 beta2 and beta3 releases that cost grew: a bare
+`import cuprum` loads 159 `cuprum.*` modules in beta2 and 221 in beta3, and the
+downstream Polythene and CmdMox adoption reports both trace real per-process
+latency to the import rather than to the launch.
+
+The issue hypothesised that the eager re-exports in `cuprum/__init__.py` are the
+cause and proposed deferring them behind a module-level `__getattr__`. This plan
+does not accept that hypothesis on inspection. It first *attributes* the delta
+with an import graph and an import-time profile, then keeps a lazily-loaded
+facade only if the profile supports it and it produces a material improvement.
+If it does not, the plan records the measured startup cost and its attribution so
+a downstream author can budget for it.
+
+## Constraints
+
+- C1. Do not attribute the delta from module counts alone. Every claim about
+  which family costs what must rest on `-X importtime` or an import graph.
+- C2. Preserve import-cycle boundaries and the runtime imports that public
+  annotations need: `cuprum/sh/safe_cmd.py` deliberately omits
+  `from __future__ import annotations` because `typing.get_type_hints` evaluates
+  its public signatures, so every name those signatures use is a genuine runtime
+  import. A naive `TYPE_CHECKING` move breaks the contract that
+  `test_execution_method_type_hints_resolve_at_runtime` pins.
+- C3. Any lazy facade preserves the public surface exactly: every name in
+  `__all__` resolves, resolves to the same object identity as its defining
+  module, and an unknown name raises `AttributeError`. `dir()`, `from cuprum
+  import X`, and `import cuprum; cuprum.X` must all behave as they do today.
+- C4. No Rust, native-extension, dependency, or packaging-metadata change.
+- C5. Ordinary CI tests assert import *state* (which names resolve, and by
+  identity), never timing. Timing claims live in the benchmark harness and the
+  investigation record, not in the commit gates.
+- C6. Module files stay under the 400-line cap `AGENTS.md` sets; the Pylint gate
+  enforces it for `benchmarks/` and production sources.
+- C7. Every quality gate passes before each commit: `make check-fmt`,
+  `make typecheck`, `make lint`, `make test`, and for Markdown `make
+  markdownlint` and `make nixie`.
+
+## Tolerances (exception triggers)
+
+- Scope: stop and escalate if a lazy facade requires touching more than
+  `cuprum/__init__.py` plus its tests and documentation.
+- Contract: stop if any existing test's *assertions* must change to keep the
+  public surface intact.
+- Measurement: stop if the achievable improvement, measured interleaved against
+  the same tree, is not material (taken here as a double-digit percentage of the
+  one-shot `import cuprum` cost), and choose the documentation outcome instead.
+- Iterations: stop if a red gate cannot be made green within three attempts
+  without breaching another tolerance.
+
+## Progress
+
+- [x] (2026-12-14) Branch renamed; Lody session titled; issue linked.
+- [x] (2026-12-14) Reconnaissance of `cuprum/__init__.py` and the families the
+  issue names.
+- [x] (2026-12-14) Built the reproducible driver
+  `benchmarks/import_time_benchmark.py` (sampling, models and reporting split
+  for the line cap) with tests, a Make target and a README section.
+- [ ] Attribution with `-X importtime` and an import graph; recorded below.
+- [ ] Decision gate: lazy facade, scoped structural change, or documentation.
+- [ ] Implementation of the chosen outcome, with gates.
+- [ ] Documentation and the CmdMox/preview follow-up.
+
+## Surprises & discoveries
+
+The issue's hypothesis is *not* what the profile shows. The measurements below
+were taken on CPython 3.13.13 by extracting each release with `git archive` (so
+no wheel and no developer install can shadow the tree) and counting
+`sys.modules` after a bare `import cuprum`, with timings from
+`benchmarks/import_time_benchmark.py`.
+
+- A bare `import cuprum` reaches the identical module set as `import cuprum.sh`:
+  importing any submodule runs the package `__init__` first, and the 221 modules
+  are the transitive closure of `cuprum.sh`, not of `cuprum/__init__.py` alone.
+- The *entire* contract of `cuprum.builders` — the class the closure is meant to
+  avoid — is already inside the 221: `import cuprum.builders` pulls 214 modules,
+  and `cuprum.builders` is itself loaded by the bare import.
+- With an empty `__init__.py` (so the package facade imports nothing), beta3
+  already reaches **209** modules from `cuprum.sh`; only **12** modules are
+  attributable to `__init__.py`'s re-exports. Deferring the whole of
+  `cuprum/__init__.py` alone therefore removes roughly 12 modules, not the 62 the
+  issue attributes to it.
+- Deferring every heavy-family re-export in `cuprum/sh/__init__.py` *and*
+  `cuprum/__init__.py`, with the `SafeCmd` mixins left intact, still reaches
+  **209** modules. The heavy families enter through `cuprum.sh.safe_cmd`'s mixin
+  bases (`_OwnedStart`, `_OwnedBytesStart`, `_DetachedLaunchEntryPoints`) and
+  through ordinary internal imports (`_command_internals`,
+  `_subprocess_execution`, `_streams`, `_pipeline_internals`, `_process_lifecycle`,
+  `_bounded_encoding`). Removing the mixins as an experiment (a stub class)
+  drops the count to **183**, which is the realistic floor: beta2's own floor was
+  **148**.
+- A separate, unrelated cross-family edge exists: `cuprum._process_handle_errors`
+  imports `cuprum.byte_streams` purely for `StreamClosure`, and
+  `cuprum._bounded_encoding` imports `cuprum.capture_policy`; both pull a
+  "family" the issue says a plain run never touches into the closure of a plain
+  run.
+
+The experiment that measured the *whole* lazy facade in one go (a full PEP 562
+`__init__`, a deferred `cuprum/sh/__init__.py`, a lazy `cuprum/sinks/__init__.py`
+and stubbed mixins) reached 183 modules and `import cuprum` in the low single
+digits of milliseconds, but the `from cuprum import Program, ProgramCatalogue, sh`
+shape that every one-shot caller writes still pays the full `cuprum.sh` closure.
+So the laziest possible `__init__` makes a bare `import cuprum` cheap while
+leaving the realistic path unchanged.
+
+## Decision log
+
+- D1 (2026-12-14): measure before deciding. The issue's "Hypothesis, not a
+  confirmed cause" is treated as a hypothesis. The driver and the import graph
+  are the evidence, not the module count alone.
+- D2 (2026-12-14): the driver asserts no threshold. A measurement establishes a
+  number; a human decides. This keeps the gate honest on a loaded host, where a
+  wall-clock threshold is flaky.
+- D3 (2026-12-14): a lazy `__init__.py` alone is **not** material. Deferring
+  `cuprum/__init__.py`'s re-exports removes about 12 modules of 221, because the
+  closure of `cuprum.sh` dominates. The remaining decision is between (a) a
+  scoped structural change (deferring the mixins and the two cross-family edges)
+  and (b) documenting the measured cost. Recorded at the decision gate below.
+
+## Outcomes & retrospective
+
+Pending.
+
+## Conformance basis
+
+Pending; to be filled from the final gate run.
+
+## Verification plan
+
+- `make check-fmt`, `make typecheck`, `make lint`, `make test` for the code.
+- `make markdownlint`, `make nixie` for documentation.
+- The driver: `uv run python benchmarks/import_time_benchmark.py --repeat 30
+  --compare <beta2-root> --compare <beta3-root>` and the same comparison against
+  the candidate tree, interleaved, on a pinned interpreter.

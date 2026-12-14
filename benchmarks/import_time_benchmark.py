@@ -1,0 +1,177 @@
+r"""Command-line entry point for the import-time harness.
+
+The harness exists so an import-cost claim can be reproduced and re-derived
+rather than trusted. It is deliberately separate from ``pipeline_throughput.py``
+and the pytest-benchmark suite: those ratchet steady-state throughput, where
+import time is amortized away, while this measures the cold start a command shim
+or a test collection pays once per process.
+
+Every sample runs in its own interpreter with ``-P``, ``-S`` and a cleared
+environment. The fastest sample is reported beside the median, because a loaded
+host can only ever make a run slower; when two trees are compared their samples
+are interleaved so a drifting load biases each equally. No threshold is
+asserted: a measurement establishes a number, and a human decides from it
+whether a change is worth its complexity.
+
+Example
+-------
+Measure the default entry points of the working tree:
+
+.. code-block:: shell
+
+    uv run python benchmarks/import_time_benchmark.py --repeat 20 \\
+      --output dist/benchmarks/import-time.json
+
+Compare a candidate tree against a baseline tree, interleaving their runs:
+
+.. code-block:: shell
+
+    uv run python benchmarks/import_time_benchmark.py --repeat 30 \\
+      --compare /tmp/trees/beta2 --compare /tmp/trees/beta3
+
+The ``--compare`` values are import roots: a directory that *contains* the
+``cuprum`` package, not the package itself.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import pathlib as pth
+import sys
+import typing as typ
+
+from benchmarks._import_time_models import ImportMeasurement, ImportSample
+from benchmarks._import_time_reporting import measurement_to_json, summarise
+from benchmarks._import_time_sampling import (
+    DEFAULT_STATEMENTS,
+    benchmark_tree,
+    compare_trees,
+    measure_once,
+)
+
+if typ.TYPE_CHECKING:
+    import collections.abc as cabc
+
+__all__ = [
+    "DEFAULT_STATEMENTS",
+    "ImportMeasurement",
+    "ImportSample",
+    "benchmark_tree",
+    "compare_trees",
+    "main",
+    "measure_once",
+    "summarise",
+]
+
+
+def _resolve_roots(
+    compare: cabc.Sequence[str] | None,
+    root: str | None,
+) -> list[pth.Path]:
+    """Resolve the import roots to measure.
+
+    Returns
+    -------
+    list[pathlib.Path]
+        The roots named by ``--compare``, or the single ``--root``.
+
+    Raises
+    ------
+    ValueError
+        If a named root holds no ``cuprum`` package.
+    """
+    candidates = list(compare) if compare else [root or str(pth.Path.cwd())]
+    roots = [pth.Path(candidate).resolve() for candidate in candidates]
+    for resolved in roots:
+        if not (resolved / "cuprum" / "__init__.py").is_file():
+            msg = f"{resolved} does not contain a cuprum package"
+            raise ValueError(msg)
+    return roots
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    """Build the argument parser.
+
+    Returns
+    -------
+    argparse.ArgumentParser
+        The parser for this command.
+    """
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument(
+        "--statement",
+        action="append",
+        dest="statements",
+        metavar="STATEMENT",
+        help="an import statement to measure; may be repeated",
+    )
+    parser.add_argument(
+        "--root",
+        metavar="DIR",
+        help="import root that contains the cuprum package; defaults to the cwd",
+    )
+    parser.add_argument(
+        "--compare",
+        action="append",
+        metavar="DIR",
+        help=(
+            "an import root to compare; may be repeated. All roots are measured"
+            " with interleaved samples so host load biases each equally"
+        ),
+    )
+    parser.add_argument(
+        "--repeat",
+        type=int,
+        default=20,
+        metavar="N",
+        help="fresh processes per statement (default: 20)",
+    )
+    parser.add_argument(
+        "--output",
+        metavar="PATH",
+        help="write the full samples as JSON to this path",
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        help="write the JSON document to stdout instead of the table",
+    )
+    return parser
+
+
+def main(argv: cabc.Sequence[str] | None = None) -> int:
+    """Run the command-line entry point.
+
+    Returns
+    -------
+    int
+        ``0`` when every measurement succeeded.
+    """
+    args = _build_parser().parse_args(argv)
+    statements = tuple(args.statements or DEFAULT_STATEMENTS)
+    roots = _resolve_roots(args.compare, args.root)
+    measurements = (
+        compare_trees(roots, statements, args.repeat)
+        if len(roots) > 1
+        else benchmark_tree(roots[0], statements, args.repeat)
+    )
+    document = {
+        "repeat": args.repeat,
+        "statements": list(statements),
+        "interpreter": sys.version,
+        "measurements": [measurement_to_json(m) for m in measurements],
+    }
+    if args.output:
+        output_path = pth.Path(args.output)
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        output_path.write_text(json.dumps(document, indent=2) + "\n")
+    if args.json:
+        print(json.dumps(document, indent=2))
+    else:
+        print(summarise(measurements))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

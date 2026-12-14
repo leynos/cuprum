@@ -221,6 +221,7 @@ PYTEST_TARGETS ?= cuprum/unittests/test_*.py \
   tests/test_ci_*.py \
   tests/test_distribution_artefacts.py \
   tests/test_distribution_build.py \
+  tests/test_import_time_benchmark.py \
   tests/test_macos_lifecycle_manifest.py \
   tests/test_native_sdist.py \
   tests/test_native_pipeline_hand_off_support.py \
@@ -1012,6 +1013,16 @@ benchmark-e2e: build uv ## Run hyperfine end-to-end throughput benchmark
 	mkdir -p dist/benchmarks
 	$(UV_RUN_ENV) $(GUARDED_UV) run python benchmarks/pipeline_throughput.py \
 	  --output dist/benchmarks/pipeline-throughput.json
+
+# Import time is a fixed per-process cost the throughput ratchet amortizes
+# away, so it needs its own driver. The repeat count is measurement protocol,
+# not a threshold: the target records samples rather than asserting them.
+IMPORT_TIME_REPEAT ?= 20
+benchmark-import: build uv ## Measure fresh-process import-time cost
+	mkdir -p dist/benchmarks
+	$(UV_RUN_ENV) uv run python benchmarks/import_time_benchmark.py \
+	  --repeat $(IMPORT_TIME_REPEAT) \
+	  --output dist/benchmarks/import-time.json
 
 help: ## Show available targets
 	@grep -E '^[a-zA-Z_-]+:.*?##' $(MAKEFILE_LIST) | \
