@@ -710,10 +710,17 @@ take effect when the user approves the plan.
 
 ## Outcomes & retrospective
 
-Complete. Every acceptance criterion in `Validation and acceptance` holds:
+Complete, with two tolerances exceeded and recorded rather than waived.
+Criteria 1-5 hold as stated below. Criterion 6 holds in substance but not under
+host contention: see its note. The `Tolerances` size limits are exceeded, and
+the reasons and the escalation are recorded in this section and in
+`Surprises & discoveries`.
 
-1. `make test`'s Python suite runs the matrix module, whose 112 cell items and
-   four guards pass, plus the seeded-fault, property, and behavioural modules.
+1. `make test`'s Python suite runs the matrix module, which collects 118 items
+   (the 112 specification items and four guards), plus the seeded-fault,
+   property, and behavioural modules. On a quiet host the whole set passes; a
+   run under extreme host load can fail unrelated, deadline-sensitive modules
+   (see criterion 6).
 2. Editing `_LineEventEmitter.emit_line` to pass `env=None` now fails three
    focused tests naming `env`; before this work nothing failed. The same holds
    for `cwd`, `env_mode`, `resolved_path`, and `capture_mode` (EP-M1).
@@ -724,14 +731,20 @@ Complete. Every acceptance criterion in `Validation and acceptance` holds:
 5. The historical driver reports zero violations on all four trees on Python
    3.12 and 3.14, with matching examined counts within each pair, and rejects
    the five emitter-field faults on `71aaf3ebe` and `c0e871fc5` (EP-M3).
-6. `make test` passes; the new modules add well under 60 seconds serially, and
-   the whole 112-item matrix runs in about three seconds on two processors.
+6. `make test` passes. The run-time criterion is the one that did not hold under
+   contention: the four new modules take about 10-47 seconds on a quiet host,
+   but 112 seconds pinned to two processors while the host ran at load average
+   132, against the plan's 60-second budget. The cause is measured, not
+   inferred: a bare interpreter spawn cost about 470 ms against about 30 ms
+   idle, and only about 10 seconds of the elapsed time was user CPU. The suite
+   spawns a real child per cell, so its wall time tracks spawn cost. Hosted CI
+   ran the identical tree and passed every Python test job.
 
 What changed from the plan:
 
 - **Module split.** The harness became fifteen modules under
-  `tests/helpers/event_parity/`, not the four the plan sketched (it is 22 after
-  the two review repairs, which split four more; `echo_witness.py` is the
+  `tests/helpers/event_parity/`, not the four the plan sketched (it is 27 after
+  the three review repairs, which split eleven more; `echo_witness.py` is the
   last). The repository caps every `tests/helpers/` module at 400 lines, and
   the specification, the runner, and the faults each outgrew that. The split is
   by job: matrix, workload, runner (with hooks, support, dispatch, types),
