@@ -4481,15 +4481,17 @@ applies, so a green run there does not by itself establish that any hop ran
 natively.
 
 A test that must prove native execution should register an `observe_pump` hook
-and assert, for each hop, that a `handoff` event carries
-`RustPumpHandoffOutcome.SUBMITTED`. The phase alone is not enough: the pump
-emits it for abandoned and failed hand-offs too, so check the outcome. Note
-what that outcome does and does not prove: it means the executor accepted the
-submission, not that the worker has started, finished, or moved any bytes. A
-`declined` event means that hop fell back instead. These assertions cannot pass
-on a hop that always falls back, such as every Windows asyncio subprocess pipe,
-so a native-coverage test must skip or mark that case rather than fail on it.
-See [Counting pump routing decisions](#counting-pump-routing-decisions).
+and assert that a `handoff` event carries `RustPumpHandoffOutcome.SUBMITTED`.
+The phase alone is not enough: the pump emits it for abandoned and failed
+hand-offs too, so check the outcome. Note what that outcome does and does not
+prove: it means the executor accepted the submission, not that the worker has
+started, finished, or moved any bytes. A `declined` event reports that a hop
+fell back, but neither it nor a `handoff` event names the hop it describes, so
+treat both as evidence about the run rather than proof about one hop. These
+assertions cannot pass on a hop that always falls back, such as every Windows
+asyncio subprocess pipe, so a native-coverage test must skip or mark that case
+rather than fail on it. See
+[Counting pump routing decisions](#counting-pump-routing-decisions).
 
 To show that more than submission happened, also register `observe_pump_span`
 and require a span with `cuprum.outcome` of `succeeded` and a
