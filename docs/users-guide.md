@@ -4475,20 +4475,53 @@ natively.
 A test that must prove native execution should register an `observe_pump` hook
 and assert, for each hop, that a `handoff` event carries
 `RustPumpHandoffOutcome.SUBMITTED`. The phase alone is not enough: the pump
-emits it for abandoned and failed hand-offs too, so check the outcome. A
-`submitted` outcome means the executor accepted the submission; it does not
-mean the worker has started or finished. A `declined` event means that hop fell
-back instead. This assertion cannot pass on a hop that always falls back, such
-as every Windows asyncio subprocess pipe, so a native-coverage test must skip
-or mark that case rather than fail on it. See
+emits it for abandoned and failed hand-offs too, so check the outcome. Note
+what that outcome does and does not prove: it means the executor accepted the
+submission, not that the worker has started, finished, or moved any bytes. To
+show the hop actually ran natively, also require a span from
+`observe_pump_span` with `cuprum.outcome` of `succeeded` and a
+`cuprum.total_bytes` attribute. A `declined` event means that hop fell back
+instead. These assertions cannot pass on a hop that always falls back, such as
+every Windows asyncio subprocess pipe, so a native-coverage test must skip or
+mark that case rather than fail on it. See
 [Counting pump routing decisions](#counting-pump-routing-decisions).
 
-<!-- shell-example: backend-per-process -->
+The fresh-process rule is easiest to follow from the test that needs it. Here a
+parent process pins `CUPRUM_STREAM_BACKEND` for a child interpreter, so the
+child resolves its backend from that value alone. The child reports whether the
+extension is installed, and the parent asserts the report matches its own probe:
 
-```shell
-CUPRUM_STREAM_BACKEND=python python -m pytest tests/test_my_pipeline.py
-CUPRUM_STREAM_BACKEND=rust python -m pytest tests/test_my_pipeline.py
+<!-- tested-example: backend-per-process -->
+
+```python
+import json
+import os
+import subprocess
+import sys
+
+from cuprum import is_rust_available
+
+program = """
+import json
+from cuprum import is_rust_available
+
+print(json.dumps({"rust_available": is_rust_available()}))
+"""
+child = subprocess.run(
+    [sys.executable, "-c", program],
+    env={**os.environ, "CUPRUM_STREAM_BACKEND": "python"},
+    capture_output=True,
+    text=True,
+    check=True,
+)
+report = json.loads(child.stdout)
+assert report["rust_available"] == is_rust_available()
 ```
+
+The child's own `CUPRUM_STREAM_BACKEND` is what decides its backend; the
+parent's setting never reaches it unless the parent passes it through. Use one
+child per value of the variable, and check the child's exit status and output
+rather than assuming the run took the path the value names.
 
 Setting the variable with `monkeypatch.setenv` inside a running test is not
 enough once a hop has resolved the backend: the cached answer wins. The cache
