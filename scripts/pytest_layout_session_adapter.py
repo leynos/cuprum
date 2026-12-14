@@ -174,20 +174,33 @@ def _node_ids(session: cabc.Mapping[str, object]) -> tuple[str, ...]:
         isinstance(node, str) for node in collected
     ):
         raise EvidenceError(_session_field_message("collected"))
+    decoded = typ.cast("list[str]", collected)
     counts = session.get("collected_counts")
-    if counts is not None:
-        return _expanded_from_counts(counts, typ.cast("list[str]", collected))
-    if _schema_version(session) >= _COUNTS_SCHEMA_VERSION:
-        raise EvidenceError(_session_field_message("collected_counts"))
-    return tuple(collected)
+    if counts is None:
+        _require_counts_when_declared(session)
+        return tuple(decoded)
+    return _expanded_from_counts(counts, decoded)
 
 
-def _schema_version(session: cabc.Mapping[str, object]) -> int:
-    """Return the document's schema version, treating a non-integer as absent."""
+def _require_counts_when_declared(session: cabc.Mapping[str, object]) -> None:
+    """Refuse a version 2 document that carries no counts field.
+
+    Parameters
+    ----------
+    session : collections.abc.Mapping of str to object
+        One decoded session-evidence document whose ``collected_counts`` is
+        absent.
+
+    Raises
+    ------
+    EvidenceError
+        If the document declares version 2 or later, where the missing field
+        means the genuine multiplicity cannot be known.
+    """
     version = session.get("schema_version")
-    if isinstance(version, bool) or not isinstance(version, int):
-        return 0
-    return version
+    declared = isinstance(version, int) and not isinstance(version, bool)
+    if declared and typ.cast("int", version) >= _COUNTS_SCHEMA_VERSION:
+        raise EvidenceError(_session_field_message("collected_counts"))
 
 
 def _expanded_from_counts(
@@ -226,13 +239,14 @@ def _is_count_map(value: object) -> bool:
     """Return whether ``value`` maps node IDs to positive integers."""
     if not isinstance(value, dict):
         return False
-    return all(
-        isinstance(node, str)
-        and not isinstance(count, bool)
-        and isinstance(count, int)
-        and count > 0
-        for node, count in value.items()
+    return all(_is_positive_count(count) for count in value.values()) and all(
+        isinstance(node, str) for node in value
     )
+
+
+def _is_positive_count(value: object) -> bool:
+    """Return whether ``value`` is a positive integer, excluding booleans."""
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
 
 
 def _counts_mismatch_message() -> str:
