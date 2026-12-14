@@ -87,8 +87,10 @@ in ordinary CI and the issue forbids manufacturing paid runs.
   Mitigation: the fidelity tool compares outcomes, skips and xfails exactly and
   reports differences rather than averaging them away; any difference is
   investigated, not silenced.
-- **Local runs are slower or noisier than CI.** Mitigation: the fidelity check
-  compares node inventories, not timings, so host load does not affect it.
+- **Local runs are slower or noisier than CI.** Mitigation: node inventories
+  do not depend on host load, so their comparison is sound; outcomes can still
+  change under contention (a `HOST_STARVATION` skip), so an outcome difference
+  is investigated rather than attributed to the layout.
 - **The five-pair criterion will likely stay unmet.** Mitigation: report
   `inconclusive` honestly; a deferred outcome is explicitly valid.
 
@@ -270,20 +272,23 @@ can be deleted. If a gate fails, read its log, fix, and re-run that gate only.
   adopted selective xdist; issue #607 open pending ADR amendment.
 - [x] (2026-12-14) Reproduced both evidence defects locally.
 - [x] (2026-12-14) EP-M1: red tests then plugin fix. Both new tests fail on the
-  original plugin and pass on the fixed one. The controller now records a set
-  of nodes (no per-worker duplication), only the controller writes, and a run
-  found inside a test writes nothing. Persistence moved to
+  original plugin and pass on the fixed one. The controller now retains one
+  worker's collection with multiplicity (no per-worker duplication, and a
+  genuine `--keep-duplicates` duplicate is preserved), only the controller
+  writes, and a run found inside a test writes nothing. Persistence moved to
   `tests/helpers/pytest_session_storage.py` to keep both modules under 400
   lines; the lane tests live in
   `tests/test_ci_pytest_session_evidence_lanes.py`.
 - [x] (2026-12-14) EP-M2: produced the local fidelity comparison.
   `tests/test_ci_*` and `tests/behaviour` report `identical: true` for full
-  runs; the unit batch's 5986 nodes are equal as multisets in a collect-only
-  comparison. Negative controls (drop a node, flip an outcome) both make the
-  comparison non-identical, so it is not vacuous. The unit batch's *outcome*
-  comparison was abandoned: the shared host reached load 45-70 on six cores and
-  a serial unit session stalled near 18 per cent. Recorded as an open item for
-  CI rather than claimed.
+  runs. The unit batch's 5986 nodes agree between two *local* collections:
+  `--collect-only` does not start xdist workers (measured: one process, zero
+  worker collections), so that row does not establish worker-collection
+  fidelity, which stays unresolved. Negative controls (drop a node, flip an
+  outcome) both make the comparison non-identical, so it is not vacuous. The
+  unit batch's *outcome* comparison was abandoned: the shared host reached load
+  45-70 on six cores and a serial unit session stalled near 18 per cent.
+  Recorded as an open item for CI rather than claimed.
 - [x] (2026-12-14) EP-M3: appended the ADR-0030 addendum (additions-only),
   updated the developers' guide and `docs/contents.md`, and added
   `docs/pytest-layout-fidelity-evidence.md` with the compact summaries under
@@ -319,12 +324,14 @@ can be deleted. If a gate fails, read its log, fix, and re-run that gate only.
 
 The evidence the ADR named as pending is now partly recorded and partly
 honestly deferred. The instrument was fixed so that a record describes the
-suite rather than the fan-out: one record per invocation, one entry per node,
-and no mixing of a nested run's suite into the parent lane. With that, the two
-fast build-free batches compare `identical: true` across the serial and xdist
-layouts on full runs, and all three compare equal as node multisets. The timing
-question, and the unit batch's outcome comparison, remain open because the
-shared host cannot answer them without measuring contention.
+suite rather than the fan-out: one record per invocation, one worker's
+collection retained with multiplicity, and no mixing of a nested run's suite
+into the parent lane. With that, the two fast selected batches compare
+`identical: true` across the serial and xdist layouts on full runs, and all
+three compare equal as node multisets. The timing question, the unit batch's
+outcome comparison, and the unit batch's worker-collection fidelity remain open
+because the shared host cannot answer the first two without measuring
+contention, and `--collect-only` does not exercise xdist workers.
 
 The lesson worth keeping: a measurement tool that is wrong in the mode under
 measurement is worse than no tool, because its output looks like evidence. The

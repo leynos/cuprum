@@ -58,8 +58,8 @@ open each document.
   compile tier and its per-test allowance.
 - [Pytest layout fidelity evidence](pytest-layout-fidelity-evidence.md) - the
   serial-versus-xdist node, outcome, skip and xfail comparison for issue #607's
-  three build-free batches, the two evidence-instrument defects it fixed, and
-  the limits of the measurement.
+  three selected batches, the two evidence-instrument defects it fixed, and the
+  limits of the measurement.
 
 ## Vendored upstream documentation
 

@@ -90,6 +90,10 @@ def test_spawns_a_nested_pytest(tmp_path) -> None:
         text=True,
         check=False,
         env=environment,
+        # Bound the child well inside the outer `_run` budget, so a hung nested
+        # run fails here rather than being orphaned when the outer timeout
+        # kills only its immediate pytest parent.
+        timeout=120,
     )
     assert completed.returncode == 0, completed.stdout + completed.stderr
 '''

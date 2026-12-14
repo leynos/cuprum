@@ -231,29 +231,36 @@ the merged tree before being fixed:
   `test-selection` prerequisite runs pytest, wrote a second record with 111
   unrelated nodes into the parent lane.
 
-The record now holds a set of nodes, only the controller writes, and a run that
-finds `PYTEST_CURRENT_TEST` already set is not recorded. Both behaviours have
-tests that fail on the previous plugin and pass on the fixed one.
+The record now retains one worker's collection with its multiplicity, rather
+than unioning every report into a set; only the controller writes, and a run
+that finds `PYTEST_CURRENT_TEST` already set is not recorded. Keeping the list
+matters because a genuine duplicate selection (`--keep-duplicates`) must stay
+visible to the comparison. Both behaviours have tests that fail on the previous
+plugin and pass on the fixed one.
 
 ### The fidelity result
 
 Run on the merged tree with the fixed instrument, comparing one serial run with
 one `-n 4 --dist loadfile` run of the same selection:
 
-| Batch                        | Collected   | Outcomes     | Skips | xFails | `identical` |
-| ---------------------------- | ----------- | ------------ | ----- | ------ | ----------- |
-| `tests/test_ci_*.py`         | 1120 = 1120 | equal        | equal | equal  | **true**    |
-| `tests/behaviour/*`          | 353 = 353   | equal        | equal | equal  | **true**    |
-| `cuprum/unittests/test_*.py` | 5986 = 5986 | collect-only | n/a   | n/a    | nodes equal |
+| Batch                        | Collected   | Outcomes                 | Skips | xFails | `identical` |
+| ---------------------------- | ----------- | ------------------------ | ----- | ------ | ----------- |
+| `tests/test_ci_*.py`         | 1120 = 1120 | equal                    | equal | equal  | **true**    |
+| `tests/behaviour/*`          | 353 = 353   | equal                    | equal | equal  | **true**    |
+| `cuprum/unittests/test_*.py` | 5986 = 5986 | collect-only, local only | n/a   | n/a    | nodes equal |
 
-The unit batch's node multiset is equal with no duplicates. Its *outcome*
+The unit batch's node multiset is equal with no duplicates, but that row is a
+*local* collection comparison: `--collect-only` does not start xdist workers
+(measured: one process and zero worker collections under
+`-n 4 --dist loadfile --collect-only`), so it does not establish
+worker-collection fidelity, which stays unresolved. The unit batch's *outcome*
 comparison was attempted and abandoned: the experiment host was shared, its
 load average was between 45 and 70 on six cores, and a serial unit session
 stalled near 18 per cent for tens of minutes, so any serial-versus-xdist
-outcome comparison there would measure contention rather than layout. That
-comparison is left open for CI rather than claimed. Negative controls confirm
-the check is not vacuous: dropping one node or flipping one outcome each makes
-the comparison non-identical. The record is in
+outcome comparison there would measure contention rather than layout. Both are
+left open for CI rather than claimed. Negative controls confirm the check is
+not vacuous: dropping one node or flipping one outcome each makes the
+comparison non-identical. The record is in
 [pytest layout fidelity evidence](../pytest-layout-fidelity-evidence.md).
 
 One behaviour pair differed and was investigated rather than dismissed: the
@@ -277,7 +284,7 @@ observation, but it is not five pairs and this record does not claim it is.
   subset was established that would justify merging process boundaries, and the
   consolidation question is not what this addendum measured.
 - **Selective xdist (Stage 2B): retained, with fidelity confirmed for two of
-  the three batches and timing still open.** The three build-free batches keep
+  the three batches and timing still open.** The three selected batches keep
   `PYTEST_PURE_WORKERS` and `--dist loadfile`. Full fidelity - collected
   multiset, outcomes, skips and xfails all equal - is confirmed for the
   `tests/test_ci_*` and `tests/behaviour` batches. For `cuprum/unittests` only

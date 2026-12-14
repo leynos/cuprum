@@ -59,16 +59,24 @@ same selection, on the same tree, through
 `scripts/pytest_layout_evidence_cli.py fidelity`. `identical` is true only when
 the collected multisets, outcomes, skip reasons and xfail reasons all agree.
 
-| Batch                        | Serial nodes | xdist nodes | Only serial | Only xdist | Outcomes agree | identical   |
-| ---------------------------- | ------------ | ----------- | ----------- | ---------- | -------------- | ----------- |
-| `tests/test_ci_*.py`         | 1120         | 1120        | 0           | 0          | yes            | **true**    |
-| `tests/behaviour/*`          | 353          | 353         | 0           | 0          | yes            | **true**    |
-| `cuprum/unittests/test_*.py` | 5986         | 5986        | 0           | 0          | collect-only   | nodes equal |
+| Batch                        | Serial nodes | xdist nodes | Only serial | Only xdist | Outcomes agree | identical  |
+| ---------------------------- | ------------ | ----------- | ----------- | ---------- | -------------- | ---------- |
+| `tests/test_ci_*.py`         | 1120         | 1120        | 0           | 0          | yes            | **true**   |
+| `tests/behaviour/*`          | 353          | 353         | 0           | 0          | yes            | **true**   |
+| `cuprum/unittests/test_*.py` | 5986         | 5986        | 0           | 0          | collect-only   | local only |
 
 The `tests/test_ci_*` and `tests/behaviour` rows are full runs: every collected
-node has a recorded outcome, and the outcome, skip and xfail maps are equal.
-The unit batch row is a `--collect-only` comparison: its 5986 nodes are equal
-as multisets with no duplicates, but it does not compare outcomes.
+node has a recorded outcome, and the outcome, skip and xfail maps are equal, so
+they establish serial-versus-worker fidelity.
+
+The unit batch row is **not** evidence of worker-collection fidelity. It is a
+`--collect-only` comparison, and `--collect-only` does not start xdist's
+distributed session: measured on `pytest-xdist` 3.8.0,
+`-n 4 --dist loadfile --collect-only` produced one process and zero worker
+collections, against four workers for the same selection without
+`--collect-only`. Both unit inventories therefore came from local collection,
+and their equality only shows the two local collections agree. Worker
+collection fidelity for the unit batch is unresolved.
 
 Read the machine summaries under `docs/evidence/pytest-layout-fidelity/`
 carefully. A collect-only run records no outcomes, so its `identical` field is
@@ -156,14 +164,18 @@ CUPRUM_PYTEST_EVIDENCE_DIR=/tmp/fid/xdist \
 ## Limits
 
 - The host is shared with other agents, so per-run wall times are not
-  comparable and are not reported here as a saving. The fidelity comparison is
-  load-independent: it compares node inventories and outcomes, not durations.
+  comparable and are not reported here as a saving. **Node inventories** are
+  load-independent: a collection does not depend on how busy the CPU is.
+  **Outcomes are not**: the native-pipeline test skips itself as
+  `HOST_STARVATION` under contention, as the investigated pair below shows. The
+  full-run comparisons are therefore evidence that the two layouts agree on
+  this host, not a claim that outcomes are invariant under load.
 - The five matched warm pairs per interpreter that ADR-0030 requires for the
   *timing* decision are not produced here. The serial arm no longer runs in
   ordinary CI, so those pairs cannot be gathered from ordinary activity, and
   issue #607 forbids manufacturing paid runs. The timing decision therefore
   remains `inconclusive` on its own terms, independently of this fidelity
   evidence.
-- The unit batch's outcomes are compared on a single host rather than across
-  the three CI interpreters. The comparison is about layout, not interpreter,
-  and pooling interpreters is forbidden by the plan.
+- The unit batch's outcome comparison was not completed. It still needs a run
+  on the required CI interpreters, without pooling interpreters, and on a host
+  that can run the batch serially in bounded time. Nothing here claims it.
