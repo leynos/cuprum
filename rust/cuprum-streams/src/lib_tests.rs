@@ -255,10 +255,12 @@ fn pump_stops_the_reader_after_the_writer_breaks() {
     // that kept reading would consume the payload rather than leave it.
     let mut pumped = None;
     let captured = capture(Level::DEBUG, || {
-        pumped = Some(match pump_stream_files_readwrite(&reader, &writer, BufferSize(8)) {
-            Ok(delivered) => delivered,
-            Err(err) => panic!("a broken downstream pipe must not fail the pump: {err:?}"),
-        });
+        pumped = Some(
+            match pump_stream_files_readwrite(&reader, &writer, BufferSize(8)) {
+                Ok(delivered) => delivered,
+                Err(err) => panic!("a broken downstream pipe must not fail the pump: {err:?}"),
+            },
+        );
     });
     let Some(summary) = pumped else {
         panic!("the pump must run inside the capture closure");
