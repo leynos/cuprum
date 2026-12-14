@@ -177,5 +177,96 @@ class _HookFaults:
             if hasattr(module, "_base_stage_tags"):
                 self._patch(module, "_base_stage_tags", inverted)
 
+    def _install_iterator_dropped(self) -> None:
+        """Drop and close every delivery to the ``lines()`` iterator's sink."""
+        self._install_iterator_sink_fault(drops_every_line=True)
+
+    def _install_iterator_reordered(self) -> None:
+        """Buffer one stdout delivery, so each later stdout line overtakes it."""
+        self._install_iterator_sink_fault(drops_every_line=False)
+
+    def _install_iterator_sink_fault(self, *, drops_every_line: bool) -> None:
+        """Wrap the queue sink that feeds the ``lines()`` iterator.
+
+        The sink is the seam between the drain and the iterator: every line the
+        iterator can yield passes through it, so a fault here changes the
+        iterator's own deliveries rather than any observe-hook event. Both the
+        defining module and the importing spawn module are patched, because an
+        eager ``from ... import _queue_line_sink`` binds its own reference.
+        """
+        from cuprum._line_stream import line_queue, spawn
+
+        original = line_queue._queue_line_sink
+        counter = self.counter
+        state = _SinkFaultState()
+
+        def factory(
+            queue: object,
+            telemetry: object = None,
+            *,
+            settlement_started: object = None,
+        ) -> cabc.Callable[[LineEvent], cabc.Awaitable[None]]:
+            """Return a sink that alters the deliveries before the queue sees them."""
+            real = original(
+                queue,
+                telemetry,
+                settlement_started=settlement_started,
+            )
+
+            async def sink(event: LineEvent) -> None:
+                """Alter one delivery, counting each one that is altered."""
+                counter.record()
+                if drops_every_line:
+                    return
+                await state.reorder(event, real)
+
+            return sink
+
+        self._patch(line_queue, "_queue_line_sink", factory)
+        self._patch(spawn, "_queue_line_sink", factory)
+
+
+@dc.dataclass(slots=True)
+class _SinkFaultState:
+    """The one stdout delivery a reordering fault holds back, and whether it swapped.
+
+    Attributes
+    ----------
+    held:
+        The first stdout delivery, held until the next arrives.
+    swapped:
+        Whether the held delivery has already been released, so later deliveries
+        pass through untouched.
+
+    """
+
+    held: LineEvent | None = None
+    swapped: bool = False
+
+    async def reorder(
+        self,
+        event: LineEvent,
+        real: cabc.Callable[[LineEvent], cabc.Awaitable[None]],
+    ) -> None:
+        """Swap the first two stdout deliveries, passing the rest through.
+
+        The swap reorders the stdout stream without losing a line, so the
+        iterator witness must catch it by ordering rather than by the missing
+        line a drop would leave. A ``stderr`` delivery is never held, so the
+        two streams' interleaving is untouched — only stdout's own order
+        changes, which is exactly the order the witness checks per stream.
+        """
+        if event.stream != "stdout" or self.swapped:
+            await real(event)
+            return
+        if self.held is None:
+            self.held = event
+            return
+        first = self.held
+        self.held = None
+        self.swapped = True
+        await real(event)
+        await real(first)
+
 
 __all__ = ["_HookFaults"]

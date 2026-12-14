@@ -10,8 +10,9 @@ from __future__ import annotations
 import dataclasses as dc
 import typing as typ
 
-from tests.helpers.event_parity import matrix, workload
+from tests.helpers.event_parity import workload
 from tests.helpers.event_parity.expectation import _stage_count
+from tests.helpers.event_parity.iterator_witness import iterator_witness
 from tests.helpers.event_parity.spec import (
     Rule,
     _Finding,
@@ -32,14 +33,16 @@ def _mode_rule(run: CellRun) -> tuple[list[_Finding], int]:
     tuple[list[_Finding], int]
         The mode witnesses that did not hold, and the number examined.
     """
-    capture_findings, capture_checks = _capture_witness(run)
-    echo_findings, echo_checks = _echo_witness(run)
-    callback_findings, callback_checks = _callback_witness(run)
-    overlap_findings, overlap_checks = _overlap_witness(run)
-    violations = capture_findings + echo_findings + callback_findings + overlap_findings
+    witnesses = (
+        _capture_witness(run),
+        _echo_witness(run),
+        _callback_witness(run),
+        iterator_witness(run),
+        _overlap_witness(run),
+    )
     return (
-        violations,
-        capture_checks + echo_checks + callback_checks + overlap_checks,
+        [finding for found, _ in witnesses for finding in found],
+        sum(checked for _, checked in witnesses),
     )
 
 
@@ -196,43 +199,6 @@ def _echo_problems(
     if seen != len(contributors) or len(echoed) != joined:
         return "each stage's text once, and nothing else"
     return None
-
-
-def _iterator_witness(run: CellRun) -> tuple[list[_Finding], int]:
-    """Check a ``lines()`` cell's iterator yielded exactly the expected lines.
-
-    The iterator's own deliveries are the only witness that subject produces,
-    so they are compared with the workload's lines rather than discarded. Every
-    other subject yields nothing here.
-
-    Returns
-    -------
-    tuple[list[_Finding], int]
-        The deliveries that diverged, and one examined item for a lines cell.
-    """
-    if run.cell.subject is not matrix.Subject.LINES:
-        return [], 0
-    delivered = [line.text for line in run.iterated_lines]
-    expected = [
-        text
-        for stage in run.expectation.stages
-        for stream in ("stdout", "stderr")
-        for text in getattr(stage, stream)
-    ]
-    if delivered == expected:
-        return [], 1
-    return (
-        [
-            _Finding(
-                rule=Rule.MODE,
-                field="iterator",
-                location="whole run",
-                expected=expected,
-                actual=delivered,
-            )
-        ],
-        1,
-    )
 
 
 def _callback_witness(run: CellRun) -> tuple[list[_Finding], int]:

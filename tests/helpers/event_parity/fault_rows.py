@@ -76,6 +76,14 @@ PIPELINE_AWAITABLE = matrix.Cell(
     mode=matrix.OutputMode(capture=True, echo=True, line_callback=False),
 )
 
+# A ``lines()`` cell whose iterator is the subject: the sink that feeds it is
+# the seam the iterator faults wrap, and the payload is the command's own.
+LINES_SYNC = matrix.Cell(
+    subject=matrix.Subject.LINES,
+    hook=matrix.HookKind.SYNC,
+    mode=matrix.OutputMode(capture=True, echo=True, line_callback=False),
+)
+
 # Table 3 of the plan, row for row. ``applications`` is the number of times the
 # fault bit in this cell: three for a per-stream emitter field (stdout and
 # stderr of each of the two stages, minus the interior stage's unobserved
@@ -176,6 +184,23 @@ ROWS: tuple[Row, ...] = (
         "line",
         16,
     ),
+    # The iterator witness is the only place a ``lines()`` cell's deliveries are
+    # checked, so these two rows run on a lines cell and are rejected by MODE
+    # alone, naming the iterator.
+    Row(
+        "iterator_dropped",
+        LINES_SYNC,
+        frozenset({checks.Rule.MODE}),
+        "iterator",
+        7,
+    ),
+    Row(
+        "iterator_reordered",
+        LINES_SYNC,
+        frozenset({checks.Rule.MODE}),
+        "iterator",
+        7,
+    ),
 )
 
 # The callbacks and delivered lines below are more than one item, so ORDER is
@@ -246,6 +271,7 @@ __all__ = [
     "ASYNC_MODE_CELLS",
     "BASE",
     "LINES_AWAITABLE",
+    "LINES_SYNC",
     "MODE_FAULTS",
     "ORDERED",
     "PIPELINE_AWAITABLE",
