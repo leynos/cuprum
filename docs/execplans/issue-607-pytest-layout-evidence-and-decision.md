@@ -261,7 +261,13 @@ can be deleted. If a gate fails, read its log, fix, and re-run that gate only.
 - [x] (2026-12-14) Recorded the merged state: PR #740 instrumented, PR #784
   adopted selective xdist; issue #607 open pending ADR amendment.
 - [x] (2026-12-14) Reproduced both evidence defects locally.
-- [ ] EP-M1: red tests then plugin fix.
+- [x] (2026-12-14) EP-M1: red tests then plugin fix. Both new tests fail on the
+  original plugin and pass on the fixed one. The controller now records a set
+  of nodes (no per-worker duplication), only the controller writes, and a run
+  found inside a test writes nothing. Persistence moved to
+  `tests/helpers/pytest_session_storage.py` to keep both modules under 400
+  lines; the lane tests live in
+  `tests/test_ci_pytest_session_evidence_lanes.py`.
 - [ ] EP-M2: produce the local fidelity comparison.
 - [ ] EP-M3: append the ADR-0030 addendum and update the developers' guide.
 
