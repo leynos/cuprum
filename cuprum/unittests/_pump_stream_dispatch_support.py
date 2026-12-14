@@ -124,6 +124,11 @@ class _ReaderWithoutPause:
         """Attach a pause-free transport built from the given descriptor."""
         self.transport = _TransportWithoutPause(fd)
 
+    async def read(self, size: int) -> bytes:
+        """Report end of input, so a post-pump settle finishes at once."""
+        del size
+        return b""
+
 
 class _SettledReader:
     """A reader that already reached end of input.
