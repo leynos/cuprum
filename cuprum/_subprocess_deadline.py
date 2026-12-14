@@ -301,12 +301,57 @@ def _deadline_for_collection(execution: _SubprocessExecution) -> float | None:
     """
     if execution.timeout is None:
         return None
-    elapsed = execution.observation.monotonic_clock() - execution.started_at
-    return execution.timeout - elapsed
+    return _remaining_budget(
+        configured_timeout=execution.timeout,
+        started_at=execution.started_at,
+        now=execution.observation.monotonic_clock(),
+    )
+
+
+def _remaining_budget(
+    *,
+    configured_timeout: float,
+    started_at: float,
+    now: float,
+) -> float:
+    """Return how much of a run's budget is left at monotonic instant *now*.
+
+    The pure arithmetic behind :func:`_deadline_for_collection`, extracted so it
+    can be checked symbolically rather than only sampled. The property that
+    matters is monotonicity: as *now* advances with the other two fixed, the
+    result can only fall. A version that reset the budget, or that measured from
+    a phase boundary instead of ``started_at``, breaks exactly that, and a
+    bounded symbolic search over the three inputs finds it.
+
+    The three arguments are keyword-only because two of them are floats that
+    mean different things; a positional call would let ``started_at`` and
+    ``now`` be swapped silently, which is the same defect in a different guise.
+
+    Parameters
+    ----------
+    configured_timeout : float
+        The timeout the caller configured. Not necessarily positive here: a
+        non-positive value yields the same non-positive remainder that the
+        callers already treat as an exhausted budget.
+    started_at : float
+        The monotonic instant the run's budget is measured from, sampled once
+        before the spawn.
+    now : float
+        The monotonic instant to measure against, from the same clock as
+        ``started_at``.
+
+    Returns
+    -------
+    float
+        ``configured_timeout - (now - started_at)``, which is positive while
+        budget remains and zero or negative once it is spent.
+    """
+    return configured_timeout - (now - started_at)
 
 
 __all__ = [
     "_deadline_for_collection",
+    "_remaining_budget",
     "_wait_for_exit_code",
     "_wait_for_exit_code_within_timeout",
 ]

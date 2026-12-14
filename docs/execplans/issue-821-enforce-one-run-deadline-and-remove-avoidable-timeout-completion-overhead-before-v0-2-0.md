@@ -414,9 +414,9 @@ all pass, and the documentation tests including
   route and is reported as `elapsed_deadline`. The configured timeout, never
   the remainder, is what the diagnostic and `TimeoutExpired` carry.
 - [ ] EP821-M3 measured corrections: not started beyond the budget reset.
-- [ ] EP821-M4 verification, CI and documentation: in progress; the
-  deterministic regressions and the affected suites are green, CrossHair and
-  documentation are outstanding.
+- [ ] EP821-M4 verification, CI and documentation: in progress. The
+  deterministic regressions, the affected suites, and the new CrossHair
+  contracts are green; CI lane placement and documentation are outstanding.
 
 ## Surprises & discoveries
 
@@ -436,6 +436,20 @@ all pass, and the documentation tests including
   before the first print. Scratch scripts must be run with `python -P` (or live
   outside `/tmp`). This is a property of the host, not of Cuprum, and it must
   not be mistaken for a Cuprum hang. Recorded 2026-12-14.
+- CrossHair's `check_states(expected=CONFIRMED)` forces `per_path_timeout=20`,
+  and a contract that exceeds it is reported as `CANNOT_CONFIRM`, not as a
+  failure of the property. Two things pushed the first draft past that budget:
+  a wide integer domain, and — less obviously — casting each bounded integer
+  with `float()` inside the contract, which made CrossHair reason about the
+  conversion. Passing the bounded integers to the kernel uncast confirmed the
+  same contracts in about five seconds, where the cast version did not confirm
+  a single one in six minutes. Recorded 2026-12-14.
+- Monotonicity alone does not catch the defect this work removes. A kernel that
+  returns a *constant* full budget is both bounded by the timeout and
+  non-increasing — a constant never grows — so only an equality against
+  `timeout - elapsed` distinguishes a spent budget from a refunded one. The
+  CrossHair module keeps an exactness contract for that reason and proves both
+  a reset and a re-based kernel violate it. Recorded 2026-12-14.
 
 ### Baseline sample, SIGTERM-immune child, timeout 1.0 s, n = 3
 
