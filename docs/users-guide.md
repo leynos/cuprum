@@ -4533,9 +4533,16 @@ child = subprocess.run(
     capture_output=True,
     text=True,
     check=True,
+    timeout=60,
 )
 assert json.loads(child.stdout) == ["python"]
 ```
+
+The deadline matters as much as the value. A child that cannot reach the
+backend it names must fail the test rather than stall it, and `subprocess.run`
+raises `TimeoutExpired` once `timeout` elapses. Give the child its own
+deadline, as above, and rely on the pipeline's own `timeout=` when a hung hop
+must not outlive the run.
 
 The child's own `CUPRUM_STREAM_BACKEND` is what decides its backend; the
 parent's setting never reaches it unless the parent passes it through. Use one
