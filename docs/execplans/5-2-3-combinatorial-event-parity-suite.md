@@ -292,6 +292,16 @@ Other triggers:
   failed with `UnicodeEncodeError`. A child writes bytes, so no surrogate can
   reach a line event. Impact: the property's `alphabet` now excludes `Cs`, as
   the drain's own generators already do; twelve fixed seeds are clean.
+- Observation:
+  `test_rust_formatter_toolchain.py::test_formatter_skips_are_limited_to_known_rstest_fixtures`
+  failed once under a concurrent host build, not because of this change.
+  Evidence: the failure named
+  `rust/target/.cuprum-test-run.<id>/cargo-home/registry/src/.../lib.rs`, a
+  gitignored scratch cargo home another run left under `rust/target/`, and the
+  test's `rust/**/*.rs` glob scans it. Removing the stale `.cuprum-test-run.*`
+  directories makes the test pass in isolation. Impact: a pre-existing glob
+  that does not exclude `rust/target/`; this change does not touch Rust, so the
+  milestone gate ran after clearing the scratch output.
 - Observation: the existing in-process parity fixtures compare five invariant
   fields only as `None == None`. Evidence: `_make_observation` and
   `_observation` (`cuprum/unittests/test_line_event_emission_support.py`,
