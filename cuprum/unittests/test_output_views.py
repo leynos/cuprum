@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import dataclasses as dc
 import typing as typ
-import unicodedata
 
 import pytest
 
@@ -330,24 +329,39 @@ def test_as_text_keeps_the_original_capture_record() -> None:
 def test_the_documented_byte_tail_divergence_holds() -> None:
     """Decoding a retained tail differs from native bounded text capture.
 
-    Native capture trims forwards to a code point boundary, so the tail of
-    ``"AéB"`` is ``"B"``. Decoding the last two bytes instead yields a
-    replacement character followed by ``"B"``. Neither answer recovers the
-    discarded bytes, which is why the projection makes no completeness claim.
+    Native capture trims forwards to a code point boundary, so the last two
+    bytes of ``"AéB"`` become just ``"B"``. Decoding those same two bytes
+    instead yields a replacement character followed by ``"B"``. Neither answer
+    recovers the discarded lead byte, which is why the projection makes no
+    completeness claim and must not be presented as a substitute for text
+    capture.
     """
     encoded = "AéB".encode()
     retained_tail = encoded[-2:]
-    result = BytesCommandResult(ECHO, (), 0, 1, retained_tail, None)
 
-    projected = result.streams.as_text(encoding="utf-8", errors="replace")
+    projected = BytesCommandResult(ECHO, (), 0, 1, retained_tail, None).streams.as_text(
+        encoding="utf-8", errors="replace"
+    )
 
     assert projected.stdout.value == f"{_REPLACEMENT}B", (
         f"a decoded byte tail must be {_REPLACEMENT}B, got {projected.stdout.value!r}"
     )
-    assert unicodedata.normalize("NFC", "B") == "B", "sanity: B is B"
-    # The native text capture of the same bound is a different, shorter string.
-    native = "AéB"[-1:]
-    assert native != projected.stdout.value, (
+
+    # The native bounded text capture of the same two-byte bound trims forwards
+    # to a code-point boundary and yields a different, shorter string.
+    builder = _builder()
+    native = builder(
+        "-c", f"import sys; sys.stdout.buffer.write({encoded!r})"
+    ).run_sync(
+        output=RunOutputOptions(
+            capture_stdout=BoundedCapture(max_bytes=2), capture_stderr=False
+        )
+    )
+
+    assert native.stdout == "B", (
+        f"native bounded text capture must trim to 'B', got {native.stdout!r}"
+    )
+    assert native.stdout != projected.stdout.value, (
         "byte projection and native bounded text capture are not interchangeable"
     )
 
