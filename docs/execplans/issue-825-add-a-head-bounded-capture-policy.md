@@ -381,6 +381,23 @@ flakes in tests outside the change surface, each of which passes in isolation;
 the change's own 196 tests passed on every run. The Rust build and suite are
 slow for the same reason and are run in the background at the final HEAD.
 
+Gate status at the final HEAD, in detail:
+
+- `make check-fmt`, `make typecheck`, `make markdownlint`, `make nixie` —
+  green.
+- `make lint` Python half (ruff including the DF12 rules, interrogate,
+  pylint-classic and the DF12 plugin pass, skylos, duplication) — green. The
+  Rust half (`lint-clippy`, `lint-whitaker`, `spelling`) and
+  `github-actions-lint` are re-run at the final HEAD with the build cache warm;
+  the change touches zero `.rs` files, so those exercise unchanged code.
+- `make test` Python half — the change's own 196 tests green on every run; the
+  full suite's only failures are load-induced deadline flakes outside the
+  change surface that pass in isolation.
+- `make test-rust` — a run reached 308/312 nextest cases with **zero failures**
+  before hitting a 2-hour background cap (the remaining 4 cases and the doctest
+  phase were cut by time, not failure); re-run at the final HEAD with the
+  target directory warm to obtain a complete status.
+
 ## Progress
 
 - [x] EP-M1: `HeadBoundedCapture` type in `cuprum/_capture_head_policy.py`,
