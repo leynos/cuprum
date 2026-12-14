@@ -476,6 +476,15 @@ Acceptance: `make test-selection`, the focused suites, `make check-fmt`,
   `timeout - elapsed` distinguishes a spent budget from a refunded one. The
   CrossHair module keeps an exactness contract for that reason and proves both
   a reset and a re-based kernel violate it. Recorded 2026-12-14.
+- The duplication gate pairs modules whose `if typ.TYPE_CHECKING:` prologue
+  shares a shape, and it is sensitive to that block's *length*: typing the
+  exit-expiry mode as `cuprum.events.TimeoutMode` added one type-only name to
+  `_subprocess_deadline.py` and pushed its guard block past the line threshold,
+  pulling the module into the module-wide import-declaration family. This is
+  the documented "a module that joins the family is one more line here" case,
+  not new duplication, so the module was added to that family's reasoned
+  exception rather than the block being artificially shortened. Recorded
+  2026-12-14.
 - An independent review of the diff corrected a claim the first draft made. The
   prose said a fresh exit-wait timeout refunded "the catalogue checks, the
   before hooks, the observation setup and the spawn". That is wrong about the
