@@ -40,6 +40,7 @@ def _settle(
     """Run the shared window against ``reader`` under a watchdog."""
 
     async def run() -> StreamOperationOutcome:
+        """Await the shared window over the cast reader."""
         # The doubles implement `read`; the cast presents them at the seam's
         # parameter type, as every other stream-double test in the suite does.
         return await _settle_downstream_close(
