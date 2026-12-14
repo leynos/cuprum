@@ -511,6 +511,42 @@ def test_views_add_no_fields_and_no_state() -> None:
     )
 
 
+def test_reading_a_view_leaves_execution_metadata_unchanged() -> None:
+    """Reading views preserves every measurement and the payload fields."""
+    record = _record("stdout")
+    result = CommandResult(
+        ECHO,
+        ("argument",),
+        7,
+        4242,
+        "out",
+        "err",
+        started_at=12.5,
+        duration=0.75,
+        max_rss_bytes=1024,
+        user_cpu_seconds=0.25,
+        system_cpu_seconds=0.125,
+        resolved_path="/bin/echo",
+        captures=(record,),
+    )
+
+    before = dc.asdict(result)
+
+    # Exercise every operation, including the projection that builds a new view.
+    views = result.streams
+    assert views.stdout.require_value() == "out", "the payload must be readable"
+    assert views.stdout.value_or("") == "out", "a present payload wins over a default"
+    assert views.require_values() == ("out", "err"), "both payloads must be readable"
+    assert views.as_text(encoding="utf-8", errors="replace").stdout.value == "out", (
+        "the projection must reflect the original payload"
+    )
+
+    assert dc.asdict(result) == before, (
+        "reading views must not mutate the result's fields"
+    )
+    assert result.streams.stdout.capture is record, "the record must survive intact"
+
+
 def test_the_view_types_are_exported_from_both_facades() -> None:
     """The views are public surface with one definition behind both facades."""
     import cuprum as root
