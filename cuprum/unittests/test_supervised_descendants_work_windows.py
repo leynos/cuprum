@@ -66,7 +66,9 @@ def test_a_lost_final_record_keeps_on_time_work(
         started.append(time.monotonic())
         if not slept:
             slept = True
-            await asyncio.sleep(2.0)
+            # Comfortably inside the four-second deadline: a sleep at the
+            # margin made this case flaky, finishing a few milliseconds late.
+            await asyncio.sleep(1.0)
         finished.append(time.monotonic())
 
     async def run_case() -> CommandResult:

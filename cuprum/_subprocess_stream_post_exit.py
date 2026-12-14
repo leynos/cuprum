@@ -116,11 +116,17 @@ _INCOMPLETE_WORK_SETTLE_S = 5.0
 
 @dc.dataclass(slots=True)
 class _WriterCompletion:
-    """When the stdin writer finished, if it finished after the watch began."""
+    """When the stdin writer finished, and when the work window began.
+
+    ``work_started`` travels here because it is the only figure the post-drain
+    late-work checks cannot otherwise reach: the drain names it locally, and a
+    run with ``timeout=None`` has no other deadline to judge work against.
+    """
 
     finished_at: float | None = None
     cancelled: bool = False
     idle: asyncio.Event | None = None
+    work_started: float | None = None
 
 
 def _reported_timeout(execution: _SubprocessExecution) -> float:
@@ -128,6 +134,31 @@ def _reported_timeout(execution: _SubprocessExecution) -> float:
     if execution.timeout is not None:
         return execution.timeout
     return _INCOMPLETE_WORK_SETTLE_S
+
+
+def _work_deadline(
+    execution: _SubprocessExecution,
+    work_started: float | None,
+) -> float | None:
+    """Return the instant the work window ends, or ``None`` when unbounded.
+
+    With a run deadline the window is the run's own deadline. Without one, it
+    is the fixed settle window measured from when the drain began, which is the
+    only bound a run with ``timeout=None`` has. Returning ``None`` means the
+    caller genuinely has no deadline to judge work against — never that the
+    figure was merely unavailable.
+
+    Returns
+    -------
+    float | None
+        The work window's end, or ``None`` when there is no bound.
+    """
+    if execution.timeout is not None:
+        return execution.started_at + execution.timeout
+    # Without a run deadline the fixed settle window is the only bound, and it
+    # cannot be derived from an unset start; that is no bound at all, not zero.
+    unbounded = work_started is None
+    return None if unbounded else work_started + _INCOMPLETE_WORK_SETTLE_S
 
 
 def _recorded_completion(tasks: _RunTaskOwnership) -> float | None:
@@ -185,7 +216,10 @@ def _watch_writer_completion(
     return completion
 
 
-def _line_work_finished_late(execution: _SubprocessExecution) -> bool:
+def _line_work_finished_late(
+    execution: _SubprocessExecution,
+    work_started: float | None = None,
+) -> bool:
     """Return whether caller line work finished after the run's deadline.
 
     The consumer task's completion is not evidence either way: a descendant can
@@ -204,17 +238,19 @@ def _line_work_finished_late(execution: _SubprocessExecution) -> bool:
     activity = execution.line_activity
     if activity.cancelled or activity.in_flight:
         return True
-    if execution.timeout is None:
+    deadline = _work_deadline(execution, work_started)
+    if deadline is None:
         return False
     last = activity.last_completed
     if last is None:
         return False
-    return last > execution.started_at + execution.timeout
+    return last > deadline
 
 
 def _writer_finished_late(
     execution: _SubprocessExecution,
     writer: _WriterCompletion,
+    work_started: float | None = None,
 ) -> bool:
     """Return whether the stdin writer was still running at the deadline.
 
@@ -227,20 +263,30 @@ def _writer_finished_late(
         return True
     if writer.finished_at is None:
         return True
-    if execution.timeout is None:
+    deadline = _work_deadline(execution, work_started)
+    if deadline is None:
         return False
-    return writer.finished_at > execution.started_at + execution.timeout
+    return writer.finished_at > deadline
 
 
 def _io_finished_late(
     execution: _SubprocessExecution,
     writer: _WriterCompletion,
 ) -> bool:
-    """Return whether line or stdin work finished after the run deadline."""
-    return _line_work_finished_late(execution) or _writer_finished_late(
+    """Return whether line or stdin work finished after the work window.
+
+    The window's start travels on *writer*, so both checks read the same
+    anchor without the caller restating it.
+
+    Returns
+    -------
+    bool
+        ``True`` when line or stdin work finished past the window.
+    """
+    return _line_work_finished_late(
         execution,
-        writer,
-    )
+        writer.work_started,
+    ) or _writer_finished_late(execution, writer, writer.work_started)
 
 
 def _late_io_after_drain(
