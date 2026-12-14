@@ -116,21 +116,27 @@ close, or pipeline option is introduced.
       observation channels, and the existing early-close regressions.
 - [x] Plan written. The design settled on: typed `PumpSummary` from Rust, stop
       at the close, and a shared bounded post-close window in the coordinator.
-- [ ] EP-M1: Rust transfer policy (`PumpSummary`, stop at close, drop drains,
-      new `rust_pump_stream_summary` entry point).
-- [ ] EP-M2: Python hand-off wiring (`_NativePumpSummary`, executor and submit
-      types, `_settle_downstream_close` in `_pipeline_stream_native_drain`,
-      shared helper reused by `_relay_chunks`).
-- [ ] EP-M3: Tests (rstest, pytest, pytest-bdd) and documentation.
+- [x] EP-M1: Rust transfer policy (`PumpSummary`, stop at close, drop drains).
+      The standalone `rust_pump_stream` still returns an `int`; no second native
+      entry point was needed, because the release runs in the coordinator.
+- [x] EP-M2: Python hand-off wiring. The shared window
+      (`_settle_downstream_close`) and the reader release live in
+      `_streams_pump_release`; `_pump_stream_dispatch` calls the window after a
+      native hop settles, and `_relay_chunks` calls the same helper.
+- [ ] EP-M3: Tests — done for rstest, pytest, and the unix BDD scenario; the
+      extension-gated pipeline regression passes with the real wheel. Remaining:
+      the full gate suite.
 - [ ] EP-M4: Gates, CodeRabbit review, draft PR, equilibrium, merge.
 
 ## Surprises & Discoveries
 
-- The Rust hand-off already owns a reader-release seam. `_RustPumpState` carries
-  `release_reader`, populated from `_ReaderPause.release`, and
-  `defer_cleanup()` calls it when the loop can no longer resume the transport.
-  The native close path needs the same call in the *normal* completion path,
-  which is a small, local change rather than new machinery.
+- The Rust hand-off already owns a `release_reader` seam on `_RustPumpState`,
+  populated from `_ReaderPause.release`. It turned out to be the wrong place for
+  the normal release: a worker that is still running holds reader duplicates
+  that keep the pipe readable, so releasing at settlement time achieves nothing.
+  The release runs in the dispatcher instead, after `_run_rust_pump_with_
+  blocking_fds` has returned and every duplicate is closed — the first frame
+  that holds both the `StreamReader` and is guaranteed the duplicates are gone.
 - `_relay_chunks` already contains exactly the release the native path needs, so
   it can be extracted into one shared helper with identical logging and
   outcomes rather than duplicated.
