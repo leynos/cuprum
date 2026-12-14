@@ -405,10 +405,18 @@ all pass, and the documentation tests including
 
 ## Progress
 
-- [ ] EP821-M1 phase trace: not started
-- [ ] EP821-M2 one deadline: not started
-- [ ] EP821-M3 measured corrections: not started
-- [ ] EP821-M4 verification, CI and documentation: not started
+- [ ] EP821-M1 phase trace: baseline measured (see Surprises & discoveries);
+  the reproducible CLI itself is not written yet.
+- [x] EP821-M2 one deadline: `_wait_for_exit_code_within_timeout` now spends
+  `_deadline_for_collection`'s remainder instead of a fresh
+  `execution.timeout`. Non-positive configured timeouts are answered without
+  reading a clock; an exhausted positive budget takes the same deterministic
+  route and is reported as `elapsed_deadline`. The configured timeout, never
+  the remainder, is what the diagnostic and `TimeoutExpired` carry.
+- [ ] EP821-M3 measured corrections: not started beyond the budget reset.
+- [ ] EP821-M4 verification, CI and documentation: in progress; the
+  deterministic regressions and the affected suites are green, CrossHair and
+  documentation are outstanding.
 
 ## Surprises & discoveries
 
@@ -460,6 +468,20 @@ almost nothing when it does not.
   because it needs a native owner the complete Python implementation does not
   require, and `budget-context` rejected because no hierarchical requirement has
   emerged.
+- 2026-12-14: The single remainder expression is `_deadline_for_collection`,
+  and the exit wait consumes it rather than duplicating the subtraction. A
+  second copy of `timeout - (clock() - started_at)` would be a second thing to
+  keep in step, which is the shape the defect already had.
+- 2026-12-14: A non-positive *configured* timeout is answered before the clock
+  is read. This preserves the established property that `timeout=0` never
+  consults a clock, keeps the route decided by configuration rather than
+  scheduling, and means a deterministic-clock double is still sufficient for
+  every non-positive case.
+- 2026-12-14: Test doubles standing in for `_SubprocessExecution` gained
+  `started_at` and a `monotonic_clock` where they lacked one. These are not
+  compatibility shims: the doubles were incomplete descriptions of the object
+  they stand for, and production always supplies both. The `_RecordingObservation`
+  clock stands still so unrelated cases spend no budget.
 
 ## Outcomes & retrospective
 
