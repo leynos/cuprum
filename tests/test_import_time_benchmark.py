@@ -10,6 +10,7 @@ the driver's *product*, not a property it can promise on a shared host.
 from __future__ import annotations
 
 import json
+import pathlib as pth
 import sys
 import typing as typ
 
@@ -18,9 +19,6 @@ import pytest
 from benchmarks import _import_time_reporting as reporting
 from benchmarks import _import_time_sampling as sampling
 from benchmarks import import_time_benchmark as bench
-
-if typ.TYPE_CHECKING:
-    import pathlib as pth
 
 
 def _suite_root(tmp_path: pth.Path, name: str, source: str) -> pth.Path:
@@ -129,7 +127,7 @@ def test_benchmark_tree_samples_every_statement(tmp_path: pth.Path) -> None:
     root = _suite_root(tmp_path, "tree", '"""Package."""\n')
     statements = ("import cuprum", "import cuprum")
 
-    measurements = bench.benchmark_tree(root, statements, repeat=2)
+    measurements = bench.benchmark_tree(root, statements, bench.SampleConfig(repeat=2))
 
     assert [m.statement for m in measurements] == list(statements), (
         "the statement order must be preserved"
@@ -144,27 +142,77 @@ def test_benchmark_tree_rejects_a_non_positive_repeat(tmp_path: pth.Path) -> Non
     root = _suite_root(tmp_path, "tree", '"""Package."""\n')
 
     with pytest.raises(ValueError, match="repeat must be at least 1"):
-        bench.benchmark_tree(root, ("import cuprum",), repeat=0)
+        bench.benchmark_tree(root, ("import cuprum",), bench.SampleConfig(repeat=0))
+
+
+def test_benchmark_tree_accepts_a_relative_root(
+    tmp_path: pth.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A relative root is resolved before the child, which runs from ``/``."""
+    _suite_root(tmp_path, "tree", '"""Package."""\n')
+    monkeypatch.chdir(tmp_path)
+
+    measurements = bench.benchmark_tree(
+        pth.Path("tree"), ("import cuprum",), bench.SampleConfig(repeat=1)
+    )
+
+    (measurement,) = measurements
+    assert measurement.root == str((tmp_path / "tree").resolve()), (
+        f"the child's PYTHONPATH must name an absolute path, got {measurement.root!r}"
+    )
+    assert measurement.samples[0].modules == 1, (
+        "a relative root must still be importable by the child, got "
+        f"{measurement.samples[0].modules} modules"
+    )
 
 
 def test_compare_trees_interleaves_the_roots(tmp_path: pth.Path) -> None:
-    """Comparison sampling visits every root once per round.
+    """Comparison sampling alternates the roots within each round.
 
-    The interleaving is what makes the comparison fair on a loaded host, so it
-    is the property worth pinning: request order is round-major over roots.
+    The interleaving is what makes the comparison fair on a loaded host. A
+    root-major loop (baseline twice, then candidate twice) would pass a check
+    on the returned labels alone, so the request order itself is what is pinned.
     """
     baseline = _suite_root(tmp_path / "a", "baseline", '"""Package."""\n')
     candidate = _suite_root(tmp_path / "b", "candidate", '"""Package."""\n')
+    requested: list[str] = []
 
-    measurements = bench.compare_trees(
-        (baseline, candidate), ("import cuprum",), repeat=2
-    )
+    def record(root: pth.Path, statement: str, _timeout: float) -> object:
+        requested.append(root.name)
+        return bench.ImportSample(statement, 1.0, 2.0, 1)
 
-    assert [m.label for m in measurements] == ["baseline", "candidate"], (
-        "each root must report under its own name"
+    monkeypatch = pytest.MonkeyPatch()
+    monkeypatch.setattr(sampling, "measure_once", record)
+    try:
+        measurements = bench.compare_trees(
+            (baseline, candidate), ("import cuprum",), bench.SampleConfig(repeat=2)
+        )
+    finally:
+        monkeypatch.undo()
+
+    assert requested == ["baseline", "candidate", "baseline", "candidate"], (
+        f"each round must visit both roots before the next round, got {requested}"
     )
     assert all(len(m.samples) == 2 for m in measurements), (
         "interleaving must not change the per-root sample count"
+    )
+
+
+def test_compare_trees_keeps_duplicate_statements_separate(
+    tmp_path: pth.Path,
+) -> None:
+    """Two identical ``--statement`` values stay two measurements."""
+    root = _suite_root(tmp_path, "tree", '"""Package."""\n')
+
+    measurements = bench.compare_trees(
+        (root,), ("import cuprum", "import cuprum"), bench.SampleConfig(repeat=1)
+    )
+
+    assert len(measurements) == 2, (
+        f"each occurrence must be reported, got {len(measurements)}"
+    )
+    assert all(len(m.samples) == 1 for m in measurements), (
+        "duplicate statements must not share one sample sequence"
     )
 
 
@@ -286,3 +334,27 @@ def test_typed_json_document_is_serializable(tmp_path: pth.Path) -> None:
     assert typ.cast("dict[str, object]", rendered)["samples"] == [
         {"import_ms": 1.5, "total_ms": 2.5, "modules": 3}
     ], "nested samples must be plain mappings"
+
+
+def test_measure_once_honours_the_sample_deadline(tmp_path: pth.Path) -> None:
+    """A child that blocks in its own import is killed, not waited on."""
+    root = _suite_root(
+        tmp_path,
+        "tree",
+        '"""Package."""\n\nimport time\n\ntime.sleep(30)\n',
+    )
+
+    with pytest.raises(sampling.subprocess.TimeoutExpired, match=r"did not finish"):
+        bench.measure_once(root, "import cuprum", timeout_s=0.2)
+
+
+def test_measure_once_refuses_oversized_child_output(tmp_path: pth.Path) -> None:
+    """A child that floods a stream fails the sample rather than the host."""
+    root = _suite_root(
+        tmp_path,
+        "tree",
+        '"""Package."""\n\nimport sys\n\nsys.stdout.write(\'x\' * (1024 * 1024))\n',
+    )
+
+    with pytest.raises(ValueError, match=r"over the .* bound"):
+        bench.measure_once(root, "import cuprum", timeout_s=30.0)

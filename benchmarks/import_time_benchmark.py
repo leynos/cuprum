@@ -44,7 +44,9 @@ import typing as typ
 from benchmarks._import_time_models import ImportMeasurement, ImportSample
 from benchmarks._import_time_reporting import measurement_to_json, summarize
 from benchmarks._import_time_sampling import (
+    DEFAULT_SAMPLE_TIMEOUT_S,
     DEFAULT_STATEMENTS,
+    SampleConfig,
     benchmark_tree,
     compare_trees,
     measure_once,
@@ -54,6 +56,7 @@ if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
 __all__ = [
+    "DEFAULT_SAMPLE_TIMEOUT_S",
     "DEFAULT_STATEMENTS",
     "ImportMeasurement",
     "ImportSample",
@@ -128,6 +131,16 @@ def _build_parser() -> argparse.ArgumentParser:
         help="fresh processes per statement (default: 20)",
     )
     parser.add_argument(
+        "--timeout",
+        type=float,
+        default=DEFAULT_SAMPLE_TIMEOUT_S,
+        metavar="SECONDS",
+        help=(
+            "how long any one child may run before it is killed (default: "
+            f"{DEFAULT_SAMPLE_TIMEOUT_S:.0f})"
+        ),
+    )
+    parser.add_argument(
         "--output",
         metavar="PATH",
         help="write the full samples as JSON to this path",
@@ -151,13 +164,15 @@ def main(argv: cabc.Sequence[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
     statements = tuple(args.statements or DEFAULT_STATEMENTS)
     roots = _resolve_roots(args.compare, args.root)
+    config = SampleConfig(repeat=args.repeat, timeout_s=args.timeout)
     measurements = (
-        compare_trees(roots, statements, args.repeat)
+        compare_trees(roots, statements, config)
         if len(roots) > 1
-        else benchmark_tree(roots[0], statements, args.repeat)
+        else benchmark_tree(roots[0], statements, config)
     )
     document = {
         "repeat": args.repeat,
+        "timeout_s": args.timeout,
         "statements": list(statements),
         "interpreter": sys.version,
         "measurements": [measurement_to_json(m) for m in measurements],

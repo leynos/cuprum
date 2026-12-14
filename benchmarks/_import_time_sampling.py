@@ -13,6 +13,7 @@ interleaved round by round so a drifting load biases each equally.
 
 from __future__ import annotations
 
+import dataclasses as dc
 import os
 import subprocess  # ruff: ignore[suspicious-subprocess-import] - the child runs argv-built, locally generated code
 import sys
@@ -26,7 +27,9 @@ if typ.TYPE_CHECKING:
     import pathlib as pth
 
 __all__ = [
+    "DEFAULT_SAMPLE_TIMEOUT_S",
     "DEFAULT_STATEMENTS",
+    "SampleConfig",
     "benchmark_tree",
     "compare_trees",
     "measure_once",
@@ -45,6 +48,34 @@ DEFAULT_STATEMENTS: tuple[str, ...] = (
 #: The number of whitespace-separated fields on the child's measurement line.
 _MEASUREMENT_FIELD_COUNT = 2
 
+#: How long any one child may run before it is killed. A correct import finishes
+#: in well under a second; this is a backstop against a module that blocks in
+#: its own initialisation, which would otherwise hang the whole measurement.
+DEFAULT_SAMPLE_TIMEOUT_S: float = 120.0
+
+#: The most child output retained per stream. The parser needs only the final
+#: measurement line and the child writes at most a traceback, so an import that
+#: prints continuously is a broken tree, not a large one; bounding this means a
+#: runaway child cannot exhaust memory before the deadline fires.
+_MAX_CHILD_OUTPUT_BYTES = 256 * 1024
+
+
+@dc.dataclass(frozen=True, slots=True)
+class SampleConfig:
+    """How many samples to take and how long each child may run.
+
+    Attributes
+    ----------
+    repeat : int
+        How many fresh processes to run per statement.
+    timeout_s : float
+        How long any one child may run before it is killed.
+    """
+
+    repeat: int = 20
+    timeout_s: float = DEFAULT_SAMPLE_TIMEOUT_S
+
+
 #: The child's own measurement, printed on one line as ``import=<ms>
 #: modules=<n>``. Kept minimal so the child does no work the parent would have
 #: to subtract.
@@ -60,6 +91,22 @@ _modules = sum(
 )
 print(f"import={{_elapsed_ms:.6f}} modules={{_modules}}")
 """
+
+
+def _resolve_root(root: pth.Path) -> pth.Path:
+    """Resolve *root* to an absolute path before it reaches the child.
+
+    The child runs with its working directory at ``/``, so a relative root
+    would name a different directory there. Resolving at the sampling boundary
+    keeps :func:`measure_once`, :func:`benchmark_tree` and :func:`compare_trees`
+    consistent whether they are handed a relative or an absolute path.
+
+    Returns
+    -------
+    pathlib.Path
+        The absolute, symlink-resolved import root.
+    """
+    return root.expanduser().resolve()
 
 
 def _child_env(root: pth.Path) -> dict[str, str]:
@@ -84,7 +131,11 @@ def _child_env(root: pth.Path) -> dict[str, str]:
     }
 
 
-def _invoke_child(root: pth.Path, statement: str) -> tuple[float, int, float]:
+def _invoke_child(
+    root: pth.Path,
+    statement: str,
+    timeout_s: float,
+) -> tuple[float, int, float]:
     """Run one measurement in a fresh interpreter.
 
     Returns
@@ -98,22 +149,66 @@ def _invoke_child(root: pth.Path, statement: str) -> tuple[float, int, float]:
     ImportError
         If the statement fails; the child's stderr is included so a broken
         tree reports its own traceback rather than a parse failure here.
+    TimeoutExpired
+        If the child outlives *timeout_s*; the message names the root and
+        statement. ``subprocess.run`` kills and reaps the child.
     """
     code = _CHILD_TEMPLATE.format(statement=statement)
     started = time.perf_counter() * 1000.0
-    completed = subprocess.run(  # ruff: ignore[subprocess-without-shell-equals-true] - argv form; the child code is generated here, not caller input
-        [sys.executable, "-P", "-S", "-c", code],
-        capture_output=True,
-        text=True,
-        check=False,
-        cwd=os.sep,
-        env=_child_env(root),
-    )
+    try:
+        completed = subprocess.run(  # ruff: ignore[subprocess-without-shell-equals-true] - argv form; the child code is generated here, not caller input
+            [sys.executable, "-P", "-S", "-c", code],
+            capture_output=True,
+            text=True,
+            check=False,
+            cwd=os.sep,
+            env=_child_env(root),
+            timeout=timeout_s,
+        )
+    except subprocess.TimeoutExpired as exc:
+        # Re-raise with the tree and statement named, keeping the original as
+        # the cause so a caller can see what timed out and for how long.
+        msg = (
+            f"importing {statement!r} from {root} did not finish within "
+            f"{timeout_s:.0f}s"
+        )
+        raise subprocess.TimeoutExpired(str(msg), timeout_s) from exc
     total_ms = time.perf_counter() * 1000.0 - started
     if completed.returncode != 0:
         msg = f"importing {statement!r} from {root} failed:\n{completed.stderr.strip()}"
         raise ImportError(msg)
-    return _parse_child_stdout(statement, completed.stdout, total_ms)
+    stdout = _bounded(completed.stdout, "stdout", statement)
+    return _parse_child_stdout(statement, stdout, total_ms)
+
+
+def _bounded(text: str, stream: str, statement: str) -> str:
+    """Refuse child output larger than :data:`_MAX_CHILD_OUTPUT_BYTES`.
+
+    ``capture_output`` accumulates until the child exits, so a deadline alone
+    does not bound the allocation. The child's only job is to print one line, so
+    an oversized stream is a broken tree rather than a large result, and it is
+    reported instead of silently truncated: the measurement line the parser
+    needs could be in the part that was dropped.
+
+    Returns
+    -------
+    str
+        *text* unchanged when it is within the bound.
+
+    Raises
+    ------
+    ValueError
+        If *text* exceeds the bound; the message names the stream and statement.
+    """
+    size = len(text.encode("utf-8", errors="replace"))
+    if size > _MAX_CHILD_OUTPUT_BYTES:
+        msg = (
+            f"importing {statement!r} wrote {size} bytes to {stream}, over the "
+            f"{_MAX_CHILD_OUTPUT_BYTES}-byte bound; the tree is not a "
+            "measurement subject"
+        )
+        raise ValueError(msg)
+    return text
 
 
 def _parse_child_stdout(
@@ -145,15 +240,30 @@ def _parse_child_stdout(
     return float(fields["import"]), int(fields["modules"]), total_ms
 
 
-def measure_once(root: pth.Path, statement: str) -> ImportSample:
+def measure_once(
+    root: pth.Path,
+    statement: str,
+    timeout_s: float = DEFAULT_SAMPLE_TIMEOUT_S,
+) -> ImportSample:
     """Take one fresh-process sample of *statement* against *root*.
+
+    Parameters
+    ----------
+    root : pathlib.Path
+        A directory that contains a ``cuprum`` package; a relative path is
+        resolved before it reaches the child.
+    statement : str
+        The import statement to measure.
+    timeout_s : float, default=120.0
+        How long the child may run before it is killed and the sample fails.
 
     Returns
     -------
     ImportSample
         The single measurement.
     """
-    import_ms, modules, total_ms = _invoke_child(root, statement)
+    resolved = _resolve_root(root)
+    import_ms, modules, total_ms = _invoke_child(resolved, statement, timeout_s)
     return ImportSample(
         statement=statement,
         import_ms=import_ms,
@@ -178,7 +288,7 @@ def _require_positive(repeat: int) -> None:
 def benchmark_tree(
     root: pth.Path,
     statements: cabc.Sequence[str],
-    repeat: int,
+    config: SampleConfig,
     label: str | None = None,
 ) -> tuple[ImportMeasurement, ...]:
     """Collect *repeat* samples for every statement against one import root.
@@ -189,8 +299,8 @@ def benchmark_tree(
         A directory that contains a ``cuprum`` package.
     statements : collections.abc.Sequence[str]
         The import statements to measure.
-    repeat : int
-        How many fresh processes to run per statement.
+    config : SampleConfig
+        How many samples to take and how long each child may run.
     label : str | None, default=None
         The name to report for this root; the directory name by default.
 
@@ -199,14 +309,18 @@ def benchmark_tree(
     tuple[ImportMeasurement, ...]
         One measurement per statement, in the order requested.
     """
-    _require_positive(repeat)
-    report_label = label or root.name
+    _require_positive(config.repeat)
+    resolved = _resolve_root(root)
+    report_label = label or resolved.name
     return tuple(
         ImportMeasurement(
             label=report_label,
-            root=str(root),
+            root=str(resolved),
             statement=statement,
-            samples=tuple(measure_once(root, statement) for _ in range(repeat)),
+            samples=tuple(
+                measure_once(resolved, statement, config.timeout_s)
+                for _ in range(config.repeat)
+            ),
         )
         for statement in statements
     )
@@ -215,7 +329,7 @@ def benchmark_tree(
 def compare_trees(
     roots: cabc.Sequence[pth.Path],
     statements: cabc.Sequence[str],
-    repeat: int,
+    config: SampleConfig,
 ) -> tuple[ImportMeasurement, ...]:
     """Interleave samples across *roots* so a drifting host biases each equally.
 
@@ -224,29 +338,44 @@ def compare_trees(
     loaded machine: the machine cannot be fast for one variant and slow for the
     other for a sustained stretch, because their runs are adjacent.
 
+    Parameters
+    ----------
+    roots : collections.abc.Sequence[pathlib.Path]
+        The import roots; relative paths are resolved before sampling.
+    statements : collections.abc.Sequence[str]
+        The import statements to measure.
+    config : SampleConfig
+        How many samples to take and how long each child may run.
+
     Returns
     -------
     tuple[ImportMeasurement, ...]
-        One measurement per root and statement, with the samples already
-        interleaved.
+        One measurement per root and statement occurrence, with the samples
+        already interleaved.
     """
-    _require_positive(repeat)
-    samples: dict[tuple[int, str], list[ImportSample]] = {
-        (index, statement): []
-        for index in range(len(roots))
-        for statement in statements
+    _require_positive(config.repeat)
+    resolved_roots = [_resolve_root(root) for root in roots]
+    # Keyed by position, not by (root, statement) value, so two identical
+    # ``--statement`` arguments stay two measurements rather than sharing one
+    # sample sequence.
+    samples: dict[tuple[int, int], list[ImportSample]] = {
+        (root_index, statement_index): []
+        for root_index in range(len(resolved_roots))
+        for statement_index in range(len(statements))
     }
-    for _ in range(repeat):
-        for index, root in enumerate(roots):
-            for statement in statements:
-                samples[index, statement].append(measure_once(root, statement))
+    for _ in range(config.repeat):
+        for root_index, root in enumerate(resolved_roots):
+            for statement_index, statement in enumerate(statements):
+                samples[root_index, statement_index].append(
+                    measure_once(root, statement, config.timeout_s)
+                )
     return tuple(
         ImportMeasurement(
             label=root.name,
             root=str(root),
-            statement=statement,
-            samples=tuple(samples[index, statement]),
+            statement=statements[statement_index],
+            samples=tuple(samples[root_index, statement_index]),
         )
-        for index, root in enumerate(roots)
-        for statement in statements
+        for root_index, root in enumerate(resolved_roots)
+        for statement_index in range(len(statements))
     )

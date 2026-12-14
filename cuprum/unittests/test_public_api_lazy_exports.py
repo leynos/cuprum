@@ -51,11 +51,24 @@ def test_every_reexport_resolves_to_its_defining_object(name: str) -> None:
 
 @pytest.mark.parametrize("name", sorted(SUBMODULES))
 def test_every_submodule_resolves_to_the_module_itself(name: str) -> None:
-    """A published submodule resolves to the imported module object."""
+    """A published submodule resolves to the module the lazy branch imports.
+
+    The first package-attribute lookup must happen *before* the expected module
+    is imported: importing it first would bind the submodule on the package as a
+    side effect, and a facade that lacked the submodule branch entirely would
+    then pass. So the attribute is read in a fresh interpreter first, and the
+    identity assertion runs afterwards in this one.
+    """
+    resolved = _submodule_identity_in_fresh_process(name)
+
     expected = importlib.import_module(SUBMODULES[name])
 
     assert getattr(cuprum, name) is expected, (
         f"cuprum.{name} must be the {SUBMODULES[name]} module itself"
+    )
+    assert resolved is True, (
+        f"a fresh `import cuprum` followed by `cuprum.{name}` must yield the "
+        f"{SUBMODULES[name]} module without importing it first"
     )
 
 
@@ -202,3 +215,29 @@ def _missing_from_dir_in_fresh_process() -> list[str]:
         env={"PYTHONPATH": str(_package_root()), "PATH": "/usr/bin:/bin"},
     )
     return typ.cast("list[str]", json.loads(completed.stdout))
+
+
+def _submodule_identity_in_fresh_process(name: str) -> bool:
+    """Resolve ``cuprum.<name>`` first in a fresh interpreter and compare.
+
+    Returns
+    -------
+    bool
+        ``True`` when the first attribute access yields the module itself.
+    """
+    import subprocess  # ruff: ignore[suspicious-subprocess-import] - the child code is a fixed literal
+    import sys
+
+    script = (
+        "import cuprum\n"
+        f"value = cuprum.{name}\n"
+        f"print(value.__name__ == 'cuprum.{name}')\n"
+    )
+    completed = subprocess.run(  # ruff: ignore[subprocess-without-shell-equals-true] - argv form; the child code is a fixed literal
+        [sys.executable, "-P", "-c", script],
+        capture_output=True,
+        text=True,
+        check=True,
+        env={"PYTHONPATH": str(_package_root()), "PATH": "/usr/bin:/bin"},
+    )
+    return completed.stdout.strip() == "True"
