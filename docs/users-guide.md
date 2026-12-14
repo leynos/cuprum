@@ -4433,15 +4433,16 @@ Most applications should leave the backend on `auto`. The
   logger, whose `resolved_backend` field names the pathway.
 - `python`: forces the pure Python pathway, for example when debugging or
   reproducing an issue from a pure Python installation.
-- `rust`: requires the native extension. When the extension is available the
-  hop runs natively; when it is not, the hop's own task raises `ImportError`
-  and the run never silently falls back to Python. The timing of that error
-  depends on the pipeline's shape: an upstream stage that exits promptly lets
-  the `ImportError` reach the caller, while one that keeps writing leaves the
-  failing hop's task unable to drain, so the run ends at its own `timeout=` with
-  `TimeoutExpired` and the `ImportError` is only logged. Give any pipeline a
-  test runs with `rust` a deadline, and catch `TimeoutExpired` as well as
-  `ImportError` around it.
+- `rust`: requires the native extension, and the run never silently swaps in
+  the Python pathway. An available extension selects the Rust backend, but an
+  individual hop can still decline and run on the Python pump, as described
+  below. When the extension is absent, the hop's own task raises `ImportError`.
+  The timing of that error depends on the pipeline's shape: an upstream stage
+  that exits promptly lets the `ImportError` reach the caller, while one that
+  keeps writing leaves the failing hop's task unable to drain, so the run ends
+  at its own `timeout=` with `TimeoutExpired` and the `ImportError` is only
+  logged. Give any pipeline a test runs with `rust` a deadline, and catch
+  `TimeoutExpired` as well as `ImportError` around it.
 
 Set `CUPRUM_STREAM_BACKEND` before first backend resolution in the process.
 Cuprum resolves the backend once and caches it, so later changes have no
@@ -4538,7 +4539,8 @@ catalogue = ProgramCatalogue.from_programs(sys.executable, name="pinned")
 python = sh.make(Program(sys.executable), catalogue=catalogue)
 up = python("-c", "print('up')")
 passed = python("-c", "import sys; sys.stdout.write(sys.stdin.read())")
-assert (up | passed).run_sync().stdout == "up\\n"
+pipeline = up | passed
+assert pipeline.run_sync(timeout=30).stdout == "up\\n"
 print(json.dumps(resolved))
 """
 child = subprocess.run(
@@ -4552,11 +4554,13 @@ child = subprocess.run(
 assert json.loads(child.stdout) == ["python"]
 ```
 
-The deadline matters as much as the value. A child that cannot reach the
-backend it names must fail the test rather than stall it, and `subprocess.run`
-raises `TimeoutExpired` once `timeout` elapses. Give the child its own
-deadline, as above, and rely on the pipeline's own `timeout=` when a hung hop
-must not outlive the run.
+The deadlines matter as much as the value, and there are two of them. The
+pipeline's own `timeout=30` lets Cuprum tear the stages down inside the child,
+so no stage outlives the run. The child's outer `timeout=60` then bounds the
+interpreter itself: `subprocess.run` kills only its direct child on timeout, so
+a pipeline deadline that never fires would leave the child's stages running.
+Keep the pipeline deadline shorter than the child's, and both layers of a
+stalled test clean up after themselves.
 
 Pass the value through explicitly, as above: a child started with no `env`
 argument inherits the parent's `CUPRUM_STREAM_BACKEND`, so without an explicit
