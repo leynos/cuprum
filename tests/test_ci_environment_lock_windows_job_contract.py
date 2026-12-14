@@ -114,8 +114,10 @@ class _FakeKernel32:
             The configured ``set_info`` result.
         """
         self.calls.append(("set-info", job, information_class))
+        # The adapter passes ``ctypes.byref(limits)``; recover the structure it
+        # points at so the test asserts the flags the job was configured with.
         limits = ctypes.cast(
-            info_pointer,
+            typ.cast("ctypes._CArgObject", info_pointer),
             ctypes.POINTER(guard_windows.ExtendedLimitInformation),
         ).contents
         self.limit_flags = limits.BasicLimitInformation.LimitFlags
