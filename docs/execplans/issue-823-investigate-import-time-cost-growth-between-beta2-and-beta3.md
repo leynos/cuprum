@@ -87,7 +87,8 @@ attribution so a downstream author can budget for it.
   (deadline, output bound, relative-root resolution, duplicate statements,
   submodule-order test, interleaving-order test).
 - [x] (2026-12-14) CodeScene delta: three complexity findings, refactored to
-  clean (`_interleaved_samples`, `_type_checking_imports`, `_is_type_checking_guard`).
+  clean (`_interleaved_samples`, `_type_checking_imports`,
+  `_is_type_checking_guard`).
 - [x] (2026-12-14) First full hosted CI run exposed two deterministic defects,
   both fixed: the native-wheel snapshot was missing `cuprum/_exports.py`, and
   `interrogate` fell to 99.9% for an undocumented nested test stub.
