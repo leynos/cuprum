@@ -499,6 +499,29 @@ differs; injected-double tests assert the double was actually called.
   drain's own rounds under a controlled clock, with non-vacuity assertions that
   the EOF really came after the pipe window and the callback really finished
   inside the work window.
+- The forty-sixth round raised four items. Two were test-quality defects on the
+  held-stdin fixture. Its grandchild watched `os.getppid()`, but the kernel
+  reparents it the moment that parent dies, so the probe then watched the
+  *adoptive* parent and the loop never ended; measured directly, the old
+  script's grandchild was still alive a second after its parent was killed. The
+  exit signal is now end-of-file on a pipe the parent holds, which names no
+  process and so survives reparenting. The descriptor case also called
+  `_close_child_stdin` directly and yielded before reading the pipe, exercising
+  the helper rather than the route; it now cancels `_reconcile_bounded` with a
+  buffered close in progress and reads the real descriptor with no intervening
+  yield, and skipping the forced release still fails it. The block moved to
+  `cuprum/unittests/test_stream_held_stdin_release.py` for its own subject and
+  to stay under the 600-line file limit. The remaining two items repeated
+  earlier findings: the synthetic work deadline, fixed in the forty-fifth
+  round, and the claim that bounding the collection expiry changed `INHERIT` and
+  `OWN_GROUP`. The second was tested rather than argued. Applying its proposed
+  remedy reproduced the exact hosted failure the earlier gate caused, and three
+  measurements of the scenario it describes — a synchronous callback
+  overrunning the deadline, an async callback parking past it, and a
+  pipe-holding descendant — showed no difference between this branch and the
+  base. The base was extracted from `215b99bd1` and run beside the branch for
+  the comparison. The reply records the measurements and asks for a concrete
+  failing input.
 
 ## Decision log
 
