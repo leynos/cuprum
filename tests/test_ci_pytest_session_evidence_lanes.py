@@ -26,10 +26,18 @@ import subprocess  # ruff: ignore[suspicious-subprocess-import] - drive real pyt
 import sys
 import typing as typ
 
+import pytest
+
 from tests.helpers.pytest_session_storage import EVIDENCE_ENV
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
+
+#: These tests start real pytest sessions, each a fresh interpreter that
+#: imports pytest and this plugin. The global 30-second budget is meant for one
+#: test body and is far too tight for that under load, so give each test room
+#: for several child sessions plus the outer run's own `_run` timeout.
+_LANE_TIMEOUT_SECONDS = 300
 
 _XDIST_MODULE_A = '''"""Two passing tests, in the first xdist module."""
 
@@ -199,6 +207,7 @@ def _serial_nodes(suite_directory: pth.Path) -> set[str]:
     return set(_nodes(_only_record(evidence_dir)))
 
 
+@pytest.mark.timeout(_LANE_TIMEOUT_SECONDS)
 def test_xdist_writes_one_record_without_duplicating_nodes(
     tmp_path: pth.Path,
 ) -> None:
@@ -242,6 +251,7 @@ def test_xdist_writes_one_record_without_duplicating_nodes(
     )
 
 
+@pytest.mark.timeout(_LANE_TIMEOUT_SECONDS)
 def test_a_nested_pytest_does_not_write_into_the_parent_lane(
     tmp_path: pth.Path,
 ) -> None:
@@ -263,6 +273,7 @@ def test_a_nested_pytest_does_not_write_into_the_parent_lane(
     )
 
 
+@pytest.mark.timeout(_LANE_TIMEOUT_SECONDS)
 def test_a_kept_duplicate_is_recorded_twice(tmp_path: pth.Path) -> None:
     """Preserve multiplicity so a real duplicate selection stays visible.
 
