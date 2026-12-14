@@ -123,35 +123,45 @@ def run_scenario(
             env=child_env,
             **session,
         )
+        return _await_with_rescue(process, name, timeout, Path(marker_dir))
+
+
+def _await_with_rescue(
+    process: subprocess.Popen[str],
+    name: str,
+    timeout: float,
+    marker_dir: Path,
+) -> ScenarioResult:
+    """Collect a scenario's output, rescuing its session on expiry or cancel."""
+    try:
+        stdout, stderr = process.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        _kill_session(process)
+        _reclaim_owned_group(marker_dir)
+        stdout, stderr, abandoned = _collect_after_kill(process)
+        return ScenarioResult(
+            name,
+            process.returncode or -1,
+            stdout,
+            stderr,
+            timed_out=True,
+            collection_abandoned=abandoned,
+        )
+    except BaseException as interrupted:
+        # A cancellation or interpreter exit must not leave the scenario's
+        # reachable process groups running. The rescue is the deadline's, and
+        # its own failure cannot replace the error already unwinding.
         try:
-            stdout, stderr = process.communicate(timeout=timeout)
-        except subprocess.TimeoutExpired:
             _kill_session(process)
-            _reclaim_owned_group(Path(marker_dir))
-            stdout, stderr, abandoned = _collect_after_kill(process)
-            return ScenarioResult(
-                name,
-                process.returncode or -1,
-                stdout,
-                stderr,
-                timed_out=True,
-                collection_abandoned=abandoned,
-            )
-        except BaseException as interrupted:
-            # A cancellation or interpreter exit must not leave the scenario's
-            # reachable process groups running. The rescue is the deadline's,
-            # and its own failure cannot replace the error already unwinding.
-            try:
-                _kill_session(process)
-                _reclaim_owned_group(Path(marker_dir))
-                _stdout, _stderr, abandoned = _collect_after_kill(process)
-                if not abandoned:
-                    _close_after_collection(process)
-            except Exception as cleanup_error:  # ruff: ignore[blind-except] - the original exception is the outcome
-                interrupted.add_note(f"scenario cleanup raised {cleanup_error!r}")
-            raise
-        _close_after_collection(process)
-        return ScenarioResult(name, process.returncode, stdout, stderr, timed_out=False)
+            _reclaim_owned_group(marker_dir)
+            _stdout, _stderr, abandoned = _collect_after_kill(process)
+            if not abandoned:
+                _close_after_collection(process)
+        except Exception as cleanup_error:  # ruff: ignore[blind-except] - the original exception is the outcome
+            interrupted.add_note(f"scenario cleanup raised {cleanup_error!r}")
+        raise
+    _close_after_collection(process)
+    return ScenarioResult(name, process.returncode, stdout, stderr, timed_out=False)
 
 
 def _collect_after_kill(
