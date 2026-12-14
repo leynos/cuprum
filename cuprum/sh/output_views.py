@@ -68,11 +68,11 @@ def _capture_for(
 class StreamOutput[T: _Payload]:
     """One stream's inline payload and its capture provenance.
 
-    Build one with :func:`stream_outputs` or :func:`project_partial_outputs`, or
-    read one from a result through :attr:`cuprum.sh.results.CommandResult.streams`
-    or :attr:`cuprum.sh.byte_results.BytesCommandResult.streams`. The type
-    parameter is the payload mode: ``str`` for a text run's view and ``bytes``
-    for a byte run's.
+    Read one from a result through
+    :attr:`cuprum.sh.results.CommandResult.streams` or
+    :attr:`cuprum.sh.byte_results.BytesCommandResult.streams`, or build a pair
+    with :func:`stream_outputs`. The type parameter is the payload mode: ``str``
+    for a text run's view and ``bytes`` for a byte run's.
 
     Attributes
     ----------
@@ -372,6 +372,7 @@ def stream_outputs[T: _Payload](
     Examples
     --------
     >>> from cuprum import ECHO, CommandResult
+    >>> from cuprum.sh.output_views import stream_outputs
     >>> result = CommandResult(ECHO, (), 0, 1, "out", "err")
     >>> stream_outputs(result.stdout, result.stderr).stderr.value
     'err'

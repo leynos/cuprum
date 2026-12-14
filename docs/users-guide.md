@@ -472,9 +472,9 @@ different facts. See
 An adapter that handles both a text result and a byte result does not need a
 branch on the concrete class. `CommandResult`, `CapturedResult`, and
 `BytesCommandResult` all expose a `streams` property, and every stream it holds
-offers the same four operations. A text result's views carry `str` payloads and
-a byte result's carry `bytes`, so the type checker keeps each family
-specialized while the code that reads them is shared.
+offers the same operations. A text result's views carry `str` payloads and a
+byte result's carry `bytes`, so the type checker keeps each family specialized
+while the code that reads them is shared.
 
 | Operation                  | What it does                                                     |
 | -------------------------- | ---------------------------------------------------------------- |
@@ -568,14 +568,11 @@ import sys
 
 from cuprum import Program, ProgramCatalogue, sh
 
-catalogue = ProgramCatalogue.from_programs(
-    sys.executable, name="diagnostic-projection"
-)
+catalogue = ProgramCatalogue.from_programs(sys.executable, name="diagnostic-projection")
 python = sh.make(Program(sys.executable), catalogue=catalogue)
 result = python(
     "-c",
-    "import sys; sys.stdout.buffer.write(b'raw\\xffbytes'); "
-    "sys.stderr.write('note')",
+    "import sys; sys.stdout.buffer.write(b'raw\\xffbytes'); sys.stderr.write('note')",
 ).run_bytes_sync()
 
 # The success payload stays binary.
@@ -589,7 +586,7 @@ assert text.stderr.value == "note"
 
 Text projection is not a native text run. It decodes what the run retained,
 which after a bound is a byte tail that may begin inside a code point. The last
-two bytes of `"AéB".encode("utf-8")` decode with replacement to `"B"`, whereas
+two bytes of `"AéB".encode("utf-8")` decode with replacement to `"�B"`, whereas
 native bounded text capture trims forwards to a code point boundary and yields
 `"B"`. Neither recovers the bytes the bound discarded. Text parameters cannot
 reinterpret text that was already decoded, so a `str` payload passes through
@@ -1212,6 +1209,13 @@ strings, including `""` for empty streams. The final stage can be narrowed with
 `result.final.require_captured()`; an interior stage raises `ValueError`
 because its `stdout` was passed to the next process. Pipeline results keep their
 `PipelineResult` type and optional stream annotations.
+
+The typed output views are reached through a stage, not the pipeline: use
+`result.final.streams` for the last stage and `result.stages[i].streams` for
+any other. There is no pipeline-wide `streams`, because a pipeline has no
+single stdout/stderr pair — an interior stage's stdout is relayed to the next
+stage and reported as `None`, while its stderr is its own. Reading each stage's
+views is what keeps that distinction visible.
 
 Timeouts still raise `TimeoutExpired`, whose `output` and `stderr` remain
 `str | bytes | None` because the streams may be partial when the child stops.

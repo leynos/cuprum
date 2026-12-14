@@ -75,6 +75,7 @@ def project_partial_outputs(  # ruff: ignore[too-many-arguments] - the two paylo
 
     Examples
     --------
+    >>> from cuprum import project_partial_outputs
     >>> views = project_partial_outputs(stdout=b"partial", stderr=None)
     >>> (views.stdout.value, views.stderr.value)
     ('partial', None)
