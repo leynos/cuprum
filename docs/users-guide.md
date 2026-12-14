@@ -4441,11 +4441,11 @@ Most applications should leave the backend on `auto`. The
   failing hop does not cancel the stages around it: the run waits for every
   stage to exit, and only then reports the hop's `ImportError`. An upstream
   stage that keeps writing leaves the failing hop unable to drain, and a
-  downstream stage that ignores end of input keeps running, so either can hold
-  the run open. With a `timeout=` that run ends in `TimeoutExpired` and the
-  `ImportError` is only logged; without one it does not end. Give any pipeline
-  a test runs with `rust` a deadline, and catch `TimeoutExpired` as well as
-  `ImportError` around it.
+  downstream stage that ignores end of input keeps running, so either may hold
+  the run open. With a `timeout=` such a run can end in `TimeoutExpired`, with
+  the `ImportError` only logged; without one it may not end at all. Give any
+  pipeline a test runs with `rust` a deadline, and catch `TimeoutExpired` as
+  well as `ImportError` around it.
 
 Set `CUPRUM_STREAM_BACKEND` before first backend resolution in the process.
 Cuprum resolves the backend once and caches it, so later changes have no
@@ -4497,14 +4497,16 @@ rather than fail on it. See
 [Counting pump routing decisions](#counting-pump-routing-decisions).
 
 To show that more than submission happened, also register `observe_pump_span`
-and require a span with `cuprum.outcome` of `succeeded` and a
-`cuprum.total_bytes` attribute. Be precise about what that span proves. Its
-attributes are `cuprum.operation`, `cuprum.buffer_size`, `cuprum.outcome`, and
-`cuprum.total_bytes`, and none of them identifies which hop it belongs to. In a
-pipeline with several hops, a succeeded span proves that _some_ hop ran
-natively; it cannot be paired with a particular hop's `handoff` event. For a
-per-hop guarantee, keep the pipeline to a single inter-stage hop, where the
-only span can only describe that hop.
+and require a span with `cuprum.outcome` of `succeeded`. A succeeded hop can
+still move zero bytes, so require `cuprum.total_bytes` to be greater than zero
+only when the test must prove that data actually moved. Be precise about what
+that span proves. Its attributes are `cuprum.operation`, `cuprum.buffer_size`,
+`cuprum.outcome`, and `cuprum.total_bytes`, and none of them identifies which
+hop it belongs to. In a pipeline with several hops, a succeeded span proves
+that _some_ hop ran natively; it cannot be paired with a particular hop's
+`handoff` event. For a per-hop guarantee, keep the pipeline to a single
+inter-stage hop and observe it in isolation, because a span from another
+pipeline observed in the same context is equally unattributable.
 
 The fresh-process rule is easiest to follow from the test that needs it. Here a
 parent process pins `CUPRUM_STREAM_BACKEND` for a child interpreter, the child
@@ -5123,11 +5125,12 @@ The error is raised in the failing hop's task, after the stages have started,
 and a failed hop does not cancel the stages around it: the run waits for every
 stage to exit before it reports. An upstream stage that keeps writing prevents
 the failing hop from draining, and a downstream stage that ignores end of input
-keeps running, so either can hold the run open past the point the error was
-raised. With a `timeout=` the run then ends in `TimeoutExpired` and the
-`ImportError` appears only in the `cuprum._backend` warning log; without one it
-does not end. Give such a pipeline a deadline, and handle `TimeoutExpired`
-alongside `ImportError`.
+keeps running, so either may hold the run open past the point the error was
+raised. With a `timeout=` such a run can end in `TimeoutExpired`; the
+`cuprum._backend` log then records that Rust was requested and is unavailable
+alongside a structured warning event, but not the `ImportError` itself. Without
+a deadline the run may not end at all. Give such a pipeline a deadline, and
+handle `TimeoutExpired` alongside `ImportError`.
 
 #### Hops use the Python fallback on Windows
 
