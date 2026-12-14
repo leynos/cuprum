@@ -314,6 +314,18 @@ Other triggers:
       guard states the eight modes independently, and each run's directory is
       removed in a `finally` with an end-of-process sweep for the historical
       driver.
+- [x] (2026-12-14) The repair changed the checker enough that the historical
+      evidence had to be re-established, not inherited: T4/T5, the non-circular
+      attribution, and the new witnesses all change what a run examines. The
+      `_echo_chunk` fault also broke the driver outright, because it named
+      `cuprum._stream_drain_loop`, a module that exists only at HEAD; the
+      problem was invisible to the ordinary suite, which never imports the
+      harness against an old tree. The call site is now resolved per tree. With
+      that fixed, the four trees on Python 3.12 and 3.14 report 0 violations,
+      the within-pair examined counts match (100 and 112 common cells, 0
+      mismatches), and the five emitter-field faults are rejected in 92 of 100
+      and 104 of 112 items — the same figures as before the repair. Evidence in
+      `Artefacts and notes`.
 
 ## Surprises & discoveries
 
@@ -595,19 +607,26 @@ What changed from the plan:
   the historical result.
 - **The `Tolerances` size budget was exceeded, and the cause is not scope
   creep.** The plan set code at ≤ 2,400 net lines and ≤ 26 non-ExecPlan files;
-  the change is about 4,900 code lines across 30 non-ExecPlan files (25 of them
-  code); the 2026-12-14 review repair took the harness to 21 modules and left
-  both figures unchanged, because it replaced and split existing code rather
-  than adding a new subject. The cell count is exactly the plan's 96 plus 16,
-  so nothing was added to the matrix. The excess is documentation and structure
-  the repository requires and the plan's own `Context and orientation` adopts:
+  at `54fae4382` the change is 6,481 net code lines across 36 non-ExecPlan
+  files (30 of them code); the 2026-12-14 review repair took the harness to 21
+  modules, and it did add code, because four of the seven gaps demanded checks
+  that had been missing (T4/T5, the iterator and overlap witnesses, half a
+  dozen seeded faults, and their negative controls). The cell count is still
+  exactly the plan's 96 plus 16, so nothing was added to the matrix. The excess
+  is documentation and structure the repository requires and the plan's own
+  `Context and orientation` adopts:
   every public and private function needs a NumPy docstring (interrogate fails
   below 100%), and `tests/helpers/` is capped at 400 lines per module, so the
   specification alone splits across `spec.py`, `checks.py`, `rules.py`,
   `field_rules.py`, and `mode_rules.py`. The plan's own estimate ("about 1,910,
   plus 25% for docstrings, splits, and the D12 workloads") anticipated this but
-  under-counted the docstring overhead the gates mandate. No section was cut to
-  fit; the budget figure was the part that was wrong.
+  under-counted the docstring overhead the gates mandate. Of the 7,453 Python
+  lines the change adds, about 2,737 are docstrings, 1,265 blank, and 149
+  comments, leaving about 3,302 executable lines; that executable figure is the
+  one nearest the 2,400 budget, and the rest is the documentation the
+  `interrogate --fail-under 100` gate and the 400-line module cap force. No
+  section was cut to fit and no rule was weakened; the budget figure was the
+  part that was wrong.
 
 The strongest red evidence remains EP-M1's: five hoisted fields were compared
 only as `None == None`, so a production change that emptied any of them passed
@@ -1423,6 +1442,24 @@ post-optimization trees, in every non-silent cell:
 tree       program        argv           cwd            env            pid
 71aaf3ebe  92 of 100      92 of 100      92 of 100      92 of 100      92 of 100
 c0e871fc5  104 of 112     104 of 112     104 of 112     104 of 112     104 of 112
+```
+
+Re-run on 2026-12-14 with the repaired checker (T4/T5, non-circular
+attribution, exact mode and overlap witnesses), from `git archive` trees, so
+the table above is not inherited from the incomplete one. The figures are
+identical: 0 violations on all four trees at 3.12 and 3.14; within-pair
+examined counts 100/100 and 112/112 with 0 mismatches; faults rejected in 92 of
+100 and 104 of 112. The only change needed was resolving the echo fault's call
+site per tree (`cuprum._stream_drain_loop` is HEAD-only; the historical trees
+call `_echo_chunk` from `cuprum._streams`), which the ordinary suite cannot see
+because it never imports the harness against an old tree.
+
+```plaintext
+tree       role           Python 3.12        Python 3.14        items  violations
+7b86b904   before 5.2.1   0 violations       0 violations       100    0
+71aaf3ebe  after 5.2.1    0 violations       0 violations       100    0
+4419c7c6   before 5.2.2   0 violations       0 violations       112    0
+c0e871fc5  after 5.2.2    0 violations       0 violations       112    0
 ```
 
 Specification prototype (`spec.py` in scratch: the D5 literals, Table 2's
