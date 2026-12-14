@@ -246,11 +246,14 @@ can be deleted. If a gate fails, read its log, fix, and re-run that gate only.
 ## Verification plan
 
 - **Invariant F1 (no duplicate collection).** For one pytest invocation under
-  xdist, the recorded `collected` multiset has each node exactly once. Verified
-  by a test that runs `-n 2` over two modules and asserts
-  `len(collected) == len(set(collected))` and equality with the serial run's
-  node set. Non-vacuity: the serial run is asserted to contain both modules'
-  nodes, so a plugin that recorded nothing would fail.
+  xdist, the recorded `collected` multiset equals *one* worker's collection,
+  with a genuine duplicate kept. Verified two ways: a subprocess test that runs
+  `-n 2` over two modules and asserts the record equals the serial run's node
+  set, and Hypothesis property tests in
+  `tests/test_ci_pytest_session_evidence_properties.py` over any worker count
+  and any collection (including duplicates). Non-vacuity: both the session test
+  and the property tests fail against a set-based record, which loses a
+  duplicate and a whole worker's view.
 - **Invariant F2 (lane isolation).** A pytest process spawned by a running
   test writes no evidence. Verified by a test whose body spawns a nested
   `pytest` and asserts the directory still holds exactly one record.
