@@ -1,0 +1,449 @@
+# Add a head-bounded capture policy
+
+This ExecPlan (execution plan) is a living document. The sections `Constraints`,
+`Tolerances`, `Risks`, `Progress`, `Surprises & Discoveries`, `Decision log`,
+`Outcomes & retrospective`, `Conformance basis`, and `Verification plan` must
+be kept up to date as work proceeds.
+
+Status: DRAFT
+
+Revision note (initial draft): created for issue `#825`. No prior revision.
+
+## Purpose / big picture
+
+Cuprum's capture policies bound what a run keeps from a child's stream. There
+are three today. `FullCapture` keeps everything on the parent heap.
+`BoundedCapture(max_bytes=N)` keeps the most recent `N` bytes — the **tail** —
+and reports how many bytes it dropped. `FileBackedCapture` spills to a file.
+None of them can keep a bounded **head** in memory.
+
+That gap matters to any adopter that bounds a chatty command's memory and also
+needs the *beginning* of the output. The motivating case is lading
+([leynos/lading#450](https://github.com/leynos/lading/issues/450)): its
+`max_capture_chars` keeps the first `N` characters and treats "capture reached
+the cap" as a fail-closed truncation signal. Under `cuprum==0.2.0b3` the caller
+has to capture the whole stream and slice the head afterwards, which defeats the
+memory bound the cap was supposed to provide. A child that writes 500k lines
+peaks at roughly 10.9 MB under cuprum versus 6.9 MB with the previous runner,
+and pairing the capture with `BoundedCapture` does not help because that keeps
+the *tail*.
+
+After this change a caller can name `HeadBoundedCapture(max_bytes=N)` on a
+stream. The accumulator keeps the first `N` bytes it receives, keeps draining
+the rest so the child is never blocked, discards the remainder, and reports the
+exact number of bytes it dropped on the existing `CapturedStream` record. The
+retained text is a **prefix** of the child's output.
+
+The observable shape, in a REPL with the package importable:
+
+```python
+>>> from cuprum import HeadBoundedCapture, RunOutputOptions
+>>> options = RunOutputOptions(capture_stdout=HeadBoundedCapture(max_bytes=4))
+>>> options.resolved_capture
+(HeadBoundedCapture(max_bytes=4), None)
+```
+
+and, for a run whose stdout is `'abcdefghij'`:
+
+```python
+>>> result.stdout
+'abcd'
+>>> record = result.captures[0]
+>>> (record.policy, record.total_bytes, record.dropped_bytes)
+(<CapturePolicyKind.HEAD_BOUNDED: 'head_bounded'>, 10, 6)
+>>> record.truncated
+True
+```
+
+Doing nothing keeps today's behaviour: `RunOutputOptions()` still resolves both
+streams to `FullCapture`, so this is additive.
+
+## Conformance basis
+
+Upstream artefacts, all in this repository or linked from the issue:
+
+- Issue [#825](https://github.com/leynos/cuprum/issues/825) — the requirement,
+  the evidence, and the minimal reproduction.
+- [leynos/lading#450](https://github.com/leynos/lading/issues/450) — the
+  adopter evidence for the prefix semantics and the fail-closed truncation
+  signal.
+- `docs/cuprum-design.md`, the "Bounded and file-backed capture policies"
+  discussion — the existing policy vocabulary this change extends.
+- `docs/users-guide.md`, "Capture policies" and "Bounded capture" — the
+  user-facing reference this change adds to.
+- `docs/roadmap.md` phase 14, step 14.1.1 — where `FullCapture`,
+  `BoundedCapture`, and `FileBackedCapture` were introduced; this change adds a
+  sibling entry rather than rewriting that step.
+- `AGENTS.md` and `docs/documentation-style-guide.md` — the coding, spelling,
+  and documentation rules every milestone is checked against.
+
+Trace chain for this work:
+
+```plaintext
+issue-825 -> EP-M1 (vocabulary + accumulator) -> EP-M2 (tests) -> EP-M3 (docs)
+EP-M1 -> test_a_head_bounded_capture_retains_the_prefix, test_head_bounded_capture_never_exceeds_its_bound
+EP-M2 -> tests/behaviour/test_head_bounded_capture.py, test_bounded_capture.feature (new scenario)
+EP-M3 -> docs/users-guide.md "Head-bounded capture", CHANGELOG.md "Added"
+```
+
+## Context and orientation
+
+This is the Python package that ships as `cuprum`. The relevant modules, with
+repository-relative paths:
+
+- `cuprum/capture_policy.py` (398 lines) defines the public policy types
+  (`FullCapture`, `BoundedCapture`, `FileBackedCapture`), the `CapturePolicy`
+  union, the closed-vocabulary `CapturePolicyKind` enum, the `CapturedStream`
+  record, `policy_kind`, and the private `_is_positive_int` predicate. It is
+  close to the 400-line `max-module-lines` cap, so the new policy type goes in a
+  private leaf module and is re-exported here (see Constraints).
+- `cuprum/_capture_accumulators.py` (254 lines) holds `build_accumulator`, which
+  maps a policy to a `CaptureSink`, and the `_FullAccumulator` and
+  `_BoundedAccumulator` classes. The new head accumulator is a close sibling of
+  `_BoundedAccumulator` but keeps the prefix instead of the suffix.
+- `cuprum/_capture_decode.py` (319 lines) owns `_DecodeSettings`, `_render`,
+  `_trim_to_code_point`, `_bounded_settings`, and `_pending_bytes`. It is the one
+  place a byte bound meets a text encoding.
+- `cuprum/_capture_types.py` (191 lines) declares the structural `CaptureSink`
+  protocol the drain is written against, plus `CaptureFinal` and `SpillHandle`.
+- `cuprum/_bounded_encoding.py` (209 lines) refuses a bounded *text* capture
+  whose encoding the trim cannot repair after a cut. It currently keys on
+  `isinstance(capture, BoundedCapture)`.
+- `cuprum/sh/_capture_options.py` (111 lines) resolves a per-stream capture
+  field to a policy; its `match` names the three policy types exhaustively.
+- `cuprum/sh/output.py` (the `RunOutputOptions` dataclass) documents the
+  `capture_stdout`/`capture_stderr` fields.
+- `cuprum/__init__.py` and `cuprum/sh/__init__.py` re-export the policy types
+  and list them in `__all__`.
+
+The drain (`cuprum/_streams.py`, reaching the sink through `_StreamConfig`) is
+unchanged: it hands every raw chunk to `CaptureSink.absorb`, and capture is one
+tap among several (echo, live delivery, line observation all see the same full
+chunks). The head accumulator therefore only changes what a sink *retains*, not
+what the drain *reads*. That is why no timeout, transport, or Rust-path work is
+in scope.
+
+The repository's test layout: unit tests live under `cuprum/unittests/` and are
+exempt from the 400-line cap; behavioural BDD tests live under `tests/behaviour/`
+driving feature files in `tests/features/`.
+
+Size survey before planning budgets: `cuprum/capture_policy.py` is 398 lines
+and near the cap, which is why the new type is extracted to a leaf module.
+`_capture_accumulators.py` is 254 lines and can hold one more small class
+without approaching the cap; if it would approach it, the head accumulator
+carries its own module the way `_capture_file.py` does. No existing ExecPlan in
+this repository records repeated budget increases for capture-policy work; the
+closest precedent, `docs/execplans/issue-443-...`, was one large feature. This
+change is deliberately smaller and additive.
+
+## Constraints
+
+- `cuprum/capture_policy.py` must stay within the 400-line `max-module-lines`
+  cap. The new `HeadBoundedCapture` type and its `__post_init__` live in a
+  private leaf module, `cuprum/_capture_head_policy.py`, re-exported through
+  `capture_policy.py`; the shared `_is_positive_int` predicate is imported from
+  `capture_policy.py` (or moved to a leaf shared by both) so the "positive
+  integer, `bool` rejected" rule is stated once and reused.
+- Existing public types do not move. `FullCapture`, `BoundedCapture`,
+  `FileBackedCapture`, `CapturedStream`, `CapturePolicyKind`, and
+  `CapturePolicy` keep their current module locations and object identity; the
+  new type is re-exported beside them. `CapturePolicy` gains
+  `HeadBoundedCapture` as a union member.
+- The policy class is frozen, slotted, hashable, and value-comparable, exactly
+  as `BoundedCapture` is, and rejects a non-positive or `bool` bound with
+  `ValueError` naming `HeadBoundedCapture max_bytes`.
+- The bound is a **byte** bound on the raw stream, matching `BoundedCapture`.
+  The retained bytes are a prefix of the child's output, never longer than
+  `max_bytes`, and the drop count is exact:
+  `retained_bytes + dropped_bytes == total_bytes` on every finalize.
+- A head-bounded text capture must never emit a replacement character or raise
+  from a strict decoder at its **trailing** edge. The head is cut at the end,
+  so the trim happens at the trailing edge only (see Decision log). The trim
+  runs **only when the bound actually discarded bytes**, so a stream that fits
+  the bound is decoded exactly as `FullCapture` would decode it. A byte-exact
+  (`run_bytes()`) capture is never trimmed.
+- A head-bounded text capture is **not** subject to the encoding restriction
+  that bounds `BoundedCapture`. The head begins at the stream's first byte and
+  is always a prefix; only its trailing edge can be cut, and the decoder's own
+  pending-byte report repairs that edge for every text codec. The encoding
+  guard (`cuprum/_bounded_encoding.py`) must therefore *not* reject a
+  `HeadBoundedCapture`; a case pins that asymmetry.
+- The head accumulator keeps draining after the bound is reached. It must not
+  stop reading, close the pipe, or shorten what echo, live delivery, line
+  observation, or a downstream pipeline stage receives.
+- `make check-fmt`, `make lint`, `make typecheck`, and `make test` all pass.
+  Markdown changes also require `make markdownlint` and, if diagrams change,
+  `make nixie`. Documentation changes require `make fmt` afterwards.
+- All spelling is en-GB-oxendict; the spelling gate covers every tracked file.
+- No new runtime dependency. No change to Rust, transport, timeout, or the
+  subprocess lifecycle.
+
+## Tolerances (exception triggers)
+
+- Net production code (files under `cuprum/`, excluding `cuprum/unittests/`)
+  must not exceed 260 net lines. This covers the new leaf policy module, the new
+  accumulator, the `build_accumulator` arm, the encoding-guard update, the
+  resolution-match arm, and the re-exports.
+- Net test code (files under `cuprum/unittests/` and `tests/`) must not exceed
+  520 net lines. The property, edge, seam, live-delivery, and behavioural
+  coverage for a new policy is the bulk of the work.
+- Net documentation (Markdown outside `cuprum/` and `tests/`, excluding this
+  ExecPlan) must not exceed 220 net lines.
+- Configuration (manifests, `pyproject.toml` incl. any duplication allowance,
+  workflow files) must not exceed 40 net lines.
+- This ExecPlan file is excluded from all of the above budgets.
+- If any budget is exceeded, or if the existing `_is_positive_int` must move in
+  a way that changes `capture_policy.py`'s public surface, stop and escalate via
+  the Decision log rather than raising a limit.
+
+## Risks
+
+- **Trim direction is wrong.** A head is cut at its trailing edge. A naive
+  reuse of `_trim_to_code_point` (which repairs a *leading* edge) would corrupt
+  a prefix. Mitigation: the trailing-edge repair needs only the
+  decoder-reported pending bytes that `_capture_decode._pending_bytes` already
+  computes; the leading-edge logic is not applied. A property test over
+  generated text asserts the retained text is always a prefix of the stream and
+  contains no replacement character.
+- **Stateful codecs.** Escape-family codecs (`iso2022_jp`, `hz`, `utf-7`) can
+  end a prefix inside a shift sequence. A trailing pending-byte trim covers the
+  partial escape, and the prefix property has been probed across every text
+  codec the registry exposes with zero failures. Mitigation: a parameterized
+  test exercises a spread of multi-byte and escape-family codecs to confirm the
+  head capture is admitted (not refused) and still yields a clean prefix, which
+  is the opposite of the tail policy's behaviour.
+- **Duplicate accumulator logic.** `_HeadAccumulator` shares shape with
+  `_BoundedAccumulator`. Mitigation: they differ in which end they keep, in the
+  offset bookkeeping, and in whether they keep a BOM prefix; if the nose
+  duplication gate flags them, record a reasoned per-location exception rather
+  than manufacturing a base class, following the existing
+  `cuprum/_capture_accumulators.py::cleanup` precedent.
+- **Export drift.** Adding a name to `cuprum.__all__`/`cuprum.sh.__all__`
+  without the other drifts the surface test. Mitigation: update both, and extend
+  `test_capture_policy_types_are_public_surface`.
+- **Wheel snapshot.** A new shipped module under `cuprum/` changes the maturin
+  wheel manifest snapshot. Mitigation: add the new leaf module's entry in sorted
+  position in `cuprum/unittests/__snapshots__/test_maturin_build.ambr`.
+- **Line-cap pressure.** Adding to `_capture_accumulators.py` risks the 400-line
+  cap late in `make lint`. Mitigation: measure with `wc -l` first; give the head
+  accumulator its own module if the combined file would approach the cap.
+
+## Plan of work
+
+The work is three coherent milestones. Each ends in a validated repository
+state safe to continue from.
+
+**Milestone EP-M1 — vocabulary and accumulator (production code).** Add the
+`HeadBoundedCapture` type in a private leaf module, re-export it through
+`capture_policy.py`, add `CapturePolicyKind.HEAD_BOUNDED`, add it to the
+`CapturePolicy` union, add the `_HeadAccumulator` and its `build_accumulator`
+arm, extend `policy_kind`, extend the resolution `match` in
+`cuprum/sh/_capture_options.py`, confirm the encoding guard leaves the head
+policy admitted (it keys on `BoundedCapture`, so it already does — a case pins
+this), and export the name from `cuprum/__init__.py` and `cuprum/sh/__init__.py`.
+Acceptance: the package imports; `HeadBoundedCapture(max_bytes=4)` resolves on a
+stream; a direct accumulator run over a payload longer than the bound returns
+the prefix and an exact drop count.
+
+**Milestone EP-M2 — coverage (tests).** Add a headline unit module
+`cuprum/unittests/test_head_bounded_capture.py` (retention arithmetic, prefix
+semantics, chunking, byte mode, drop count, repeated finalize), a property test
+module for generated input, extend the surface test, extend the encoding-guard
+test to pin that the head policy is *admitted* where the tail policy is refused,
+add a drain-seam case, and add a behavioural scenario to
+`tests/features/bounded_capture.feature` with its binding in
+`tests/behaviour/test_bounded_capture.py`. Acceptance: every new case fails when
+the head retention is replaced by tail retention, and passes with the
+implementation.
+
+**Milestone EP-M3 — documentation.** Add a "Head-bounded capture" subsection to
+`docs/users-guide.md` with an executable `tested-example`, update the capture
+policy table, add a `CHANGELOG.md` "Added" entry under the unreleased heading,
+extend the `docs/cuprum-design.md` policy discussion, and add a
+`docs/roadmap.md` sub-entry under phase 14. Acceptance: `make markdownlint`,
+`make nixie`, and the documentation-example behaviour test all pass.
+
+## Concrete steps
+
+Run every command from the worktree root
+`/home/leynos/.lody/repos/github---leynos---cuprum/worktrees/fb3131e5-bb7b-4b27-8616-822076d6da91`.
+
+Red-Green-Refactor applies. For EP-M1, first add the smallest failing unit test
+in `cuprum/unittests/test_head_bounded_capture.py` that constructs
+`HeadBoundedCapture(max_bytes=4)`, builds its accumulator through
+`build_accumulator`, absorbs `b"abcdefghij"`, and asserts the payload is
+`"abcd"` and `dropped_bytes == 6`. Run it and observe it fail on the missing
+name. Then implement.
+
+After implementaton of EP-M1:
+
+```sh
+uv run pytest -q cuprum/unittests/test_head_bounded_capture.py
+```
+
+expect the new cases to pass. Then the focused wider set from the issue's plan:
+
+```sh
+make build
+uv run pytest -q \
+  cuprum/unittests/test_capture_policy.py \
+  cuprum/unittests/test_capture_policy_surface.py \
+  cuprum/unittests/test_bounded_capture_seam.py \
+  cuprum/unittests/test_bounded_capture_edges.py \
+  cuprum/unittests/test_bounded_capture_properties.py \
+  cuprum/unittests/test_capture_accumulator.py \
+  cuprum/unittests/test_bounded_encoding_guard.py \
+  cuprum/unittests/test_live_byte_stream_capture.py \
+  cuprum/unittests/test_timeout_capture_contract.py \
+  cuprum/unittests/test_head_bounded_capture.py \
+  tests/behaviour/test_head_bounded_capture.py
+```
+
+For the live-delivery Python/Rust parity case, the suite provides the
+`stream_backend` fixture; the change must not alter the Rust path, and the case
+asserts the head policy behaves identically under both backends. The compiled
+extension is exercised by `make develop` then `make test-extension`.
+
+The full gate before any CodeRabbit review:
+
+```sh
+make check-fmt && make lint && make typecheck && make test
+make markdownlint && make nixie
+```
+
+Capture each to a log under `/tmp` per the repository convention and read the
+log rather than re-running on failure.
+
+## Validation and acceptance
+
+Acceptance is observable behaviour, not code shape:
+
+1. With `capture_stdout=HeadBoundedCapture(max_bytes=4)` and a child that writes
+   `'abcdefghij'`, `result.stdout == 'abcd'`; `result.captures[0]` reports
+   `policy == 'head_bounded'`, `total_bytes == 10`, `dropped_bytes == 6`,
+   `truncated is True`, `storage == 'memory'`.
+2. A child that writes less than the bound reports `dropped_bytes == 0` and
+   `truncated is False`, and the whole stream is returned.
+3. A multi-byte payload cut at the trailing edge decodes without a replacement
+   character and without raising under `errors="strict"`; the retained text is a
+   prefix of the full decode.
+4. A byte-exact run returns exactly the first `max_bytes` bytes, untrimmed.
+5. The bound does not shorten what an echo sink receives, what a live reader
+   receives, or what a downstream pipeline stage receives.
+6. A head-bounded *text* capture under a multi-byte East Asian encoding is
+   **admitted** (not refused, unlike `BoundedCapture`) and still yields a clean
+   prefix of the stream, because only its trailing edge can be cut.
+7. `RunOutputOptions().resolved_capture` is still `(FullCapture(),
+   FullCapture())`; every existing test passes unchanged.
+
+Before acceptance, run a mutation check: replace the head accumulator's prefix
+retention with suffix retention and confirm the headline tests fail; restore and
+confirm they pass. This is the non-vacuity evidence for the retention property.
+
+## Idempotence and recovery
+
+Every step is additive and re-runnable. The new leaf module, the new accumulator
+class, the new `CapturePolicyKind` member, the new `build_accumulator` arm, and
+the new tests can be removed as a unit if abandoned; nothing existing is deleted
+or renamed. If the encoding-guard refactor is reverted, the head policy would be
+admitted under unsafe codecs — so the guard change and its test land together in
+EP-M1. If a `make` gate fails, read its `/tmp` log, fix, and re-run only that
+gate.
+
+## Artefacts and notes
+
+The probe that justified the trailing-only trim: every text codec the registry
+exposes was exercised across ASCII, accented Latin, CJK, Korean, emoji, mixed,
+and escape-family samples, cut at every byte offset (5,020 cut positions).
+Trimming only the decoder-reported pending bytes and then decoding under the
+caller's encoding raised on no cut, never produced text that was not a prefix of
+the stream's full decode, and never introduced a replacement character the full
+decode lacked. Over 1,000 of those positions sat under codecs the tail policy
+refuses (`shift_jis`, `euc_jp`, `gbk`, `big5`, `iso2022_*`, `hz`, `utf-7`,
+`cp932`, `euc_kr`, `johab`, `cp949`), which is why the head policy needs no
+encoding restriction.
+
+## Outcomes & retrospective
+
+Filled in at completion.
+
+## Progress
+
+- [ ] EP-M1: `HeadBoundedCapture` type in a leaf module, re-exported; new kind;
+      union member; accumulator; build arm; policy_kind; resolution match;
+      encoding guard; package exports.
+- [ ] EP-M2: unit, property, edge, seam, surface, encoding-guard, live-delivery
+      (both backends), and behavioural coverage.
+- [ ] EP-M3: users' guide recipe and table, design discussion, roadmap entry,
+      CHANGELOG entry.
+- [ ] Gates: `make check-fmt`, `make lint`, `make typecheck`, `make test`,
+      `make markdownlint`, `make nixie`.
+- [ ] Mutation check (prefix retained, not suffix) rejects and restores.
+
+## Surprises & discoveries
+
+- Observation: `cuprum/capture_policy.py` is 398 lines against a 400-line cap,
+  confirming the extraction to a leaf module is required, not optional.
+- Observation: `_capture_decode._pending_bytes` already computes exactly the
+  trailing incomplete-code-point length a head needs, so the trailing trim is a
+  small function that reuses it rather than new codec logic.
+
+## Decision log
+
+- Decision: the head trim repairs the **trailing** edge only. Rationale: a head
+  is cut at its end; its leading edge is the stream's own first byte and needs
+  no repair. Reusing the leading-edge logic would corrupt a valid prefix.
+  Evidence: the 91-codec probe in Artefacts and notes.
+- Decision: the head policy is **not** subject to `BoundedCapture`'s encoding
+  restriction. Rationale: a head always starts at the stream's first byte and
+  is a prefix, so only its trailing edge is ever cut, and the decoder's
+  pending-byte report repairs that for every text codec. The 5,020-position
+  probe in Artefacts found no codec where the trailing trim failed, including
+  every codec the tail policy refuses. The encoding guard therefore keeps
+  checking only `BoundedCapture`.
+- Decision: the new type lives in `cuprum/_capture_head_policy.py` and is
+  re-exported. Rationale: the 400-line cap on `capture_policy.py`.
+- Decision: the accumulator keeps draining rather than stopping at the bound.
+  Rationale: the drain serves echo, live delivery, and downstream stages from
+  the same chunks; stopping would change their behaviour. Only retention is
+  bounded.
+
+## Verification plan
+
+Invariants and obligations:
+
+- INV-1 retention is a prefix within the bound: the retained bytes are a prefix
+  of the stream and `len(retained) <= max_bytes`. Verified by a property test
+  over generated text and binary payloads and by named edge cases; witness a
+  stream strictly longer than the bound so the drop path is reached.
+- INV-2 exact accounting: `retained + dropped == total` on every finalize, and a
+  repeated finalize reports the same count. Verified by a named repeated-read
+  case and a property assertion.
+- INV-3 clean trailing edge: a strict decode of the retained prefix never raises
+  and never contains U+FFFD for a text capture, under every codec including the
+  ones the tail policy refuses. Verified by property and edge cases over
+  multibyte corpora and a parameterized multi-codec case.
+- INV-4 independence: the bound does not shorten echo, live bytes, or a
+  downstream stage. Verified by the behavioural scenario and the live-delivery
+  case, comparing the second view against the full payload.
+- INV-5 defaults unchanged: a bare `RunOutputOptions()` still resolves both
+  streams to `FullCapture`. Verified by the existing surface test.
+- LEM-1 the trailing trim connects the raw prefix to decodable text: trimming
+  only the decoder-reported pending bytes yields text whose decode equals the
+  source prefix. Verified by the property over generated text and the codec
+  probe.
+- AXIOM-1 `codecs` incremental decoders report a partial trailing sequence
+  through `getstate()` pending bytes; `_is_single_byte` already relies on this.
+  Treated as a documented standard-library contract and exercised against the
+  real registry.
+
+Non-vacuity: each property names witnesses (a stream longer than the bound, a
+stream shorter, an exactly-fitting stream, a prefix cut inside a code point) and
+publishes them via `hypothesis.event`; the deterministic corpus pins that each
+class is reachable. The mutation check (prefix swapped for suffix) is required
+to fail the headline tests.
+
+## Revision note (required when editing an ExecPlan)
+
+- Initial draft for issue `#825`. Subsequent revisions append a dated note here
+  describing what changed, why, and how it affects remaining work.
