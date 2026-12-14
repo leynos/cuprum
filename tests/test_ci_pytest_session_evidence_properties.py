@@ -18,11 +18,15 @@ and which was verified separately against `load`, `loadscope` and `loadfile`.
 from __future__ import annotations
 
 import collections
+import typing as typ
 
 from hypothesis import given
 from hypothesis import strategies as st
 
 from tests.helpers.pytest_session_evidence import SessionEvidence
+
+if typ.TYPE_CHECKING:
+    from _pytest.config import Config
 
 #: Node IDs as pytest builds them: a path, `::`, a name, and optionally a
 #: parametrization suffix. Duplicates are permitted because `--keep-duplicates`
@@ -39,9 +43,21 @@ _NODE_IDS = st.lists(
 
 
 def _session() -> SessionEvidence:
-    """Return a record with the configuration argument it discards."""
-    # `SessionEvidence.__init__` deletes its argument; any object stands in.
-    return SessionEvidence(object())  # type: ignore[arg-type]
+    """Return a record built against the real pytest configuration object.
+
+    ``SessionEvidence.__init__`` discards its argument, but the signature names
+    a ``pytest.Config``, so use the real one rather than a stand-in: a double
+    would only be asserting the type annotation is untrue.
+
+    Returns
+    -------
+    SessionEvidence
+        A record that no hook has observed, ready to be fed reports.
+    """
+    from _pytest.config import get_config
+
+    config: Config = get_config()
+    return SessionEvidence(config)
 
 
 @given(collection=_NODE_IDS, workers=st.integers(min_value=1, max_value=6))
