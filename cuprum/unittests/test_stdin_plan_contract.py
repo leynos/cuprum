@@ -57,6 +57,7 @@ class _PlanCase:
         expected_stdin: int | None,
         owns_pipe: bool,
     ) -> None:
+        """Record the caller input and the spawn value it must produce."""
         self.name = name
         self.stdin = stdin
         self.output = output
