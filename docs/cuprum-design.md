@@ -698,6 +698,70 @@ Contract notes:
 contain partial output. A timeout can stop a child before its streams have been
 fully drained, so timeout exceptions do not use `CapturedResult`.
 
+#### 6.1.5a Shared typed output views
+
+Both result families expose one typed, non-owning view over their streams, so
+an adapter can read a text result and a byte result through the same operations
+without branching on the concrete class:
+
+```python
+@dataclass(frozen=True, slots=True)
+class StreamOutput[T]:
+    value: T | None
+    capture: CapturedStream | None
+
+    def require_value(self) -> T: ...
+    def value_or(self, default: T) -> T: ...
+    def as_text(self, *, encoding: str = "utf-8", errors: str = "replace") -> "StreamOutput[str]": ...
+
+
+@dataclass(frozen=True, slots=True)
+class OutputStreams[T]:
+    stdout: StreamOutput[T]
+    stderr: StreamOutput[T]
+
+    def require_values(self) -> tuple[T, T]: ...
+    def as_text(self, *, encoding: str = "utf-8", errors: str = "replace") -> "OutputStreams[str]": ...
+```
+
+`CommandResult.streams` and `CapturedResult.streams` are `OutputStreams[str]`;
+`BytesCommandResult.streams` is `OutputStreams[bytes]`. The views live in
+`cuprum.sh.output_views`, and `project_partial_outputs` in
+`cuprum.sh.partial_output_views` applies the same normalization to the two
+independently typed fields a `TimeoutExpired` carries.
+
+The contract is deliberately narrow.
+
+- A view is built on each access from the payloads and records the result
+  already holds. It adds no dataclass field, no cache, no payload copy, and no
+  cleanup duty. Reading `.streams` opens, stats, materializes, and deletes
+  nothing, so a result's equality, layout, and spill-file lifetime are
+  unaffected.
+- The operations are inline operations. `require_value` and `require_values`
+  check presence alone and preserve an empty payload; `value_or` substitutes
+  only for `None`; `as_text` decodes retained bytes under an explicit codec and
+  returns text and absence untouched. None of them reads a file or asserts that
+  a capture was complete. A bounded capture stays present and short, and a text
+  spill stays absent, both reported by the record beside the payload.
+- A capture record is provenance, not proof of capture. A hand-built public
+  result may carry a payload with `captures=()`, an uncaptured stream
+  contributes no record, and a recorded path does not guarantee a readable
+  file. The view reports the record it was given and invents no more precise
+  absence.
+- Text projection decodes the bytes the run retains. It cannot recreate a native
+  text run after truncation, cannot recover original bytes from a string, and
+  never re-applies a codec to text. The codec is validated only when bytes are
+  decoded, and a handler name only when they fail to decode.
+- The generic is invariant where `T` is consumed by `value_or(default: T)`. A
+  union of the two result families reaches one `OutputStreams[str]` through
+  `as_text`; no cast, `Any`, or widened field is required of the caller.
+
+The comprehensive stream, retention, storage, and outcome model is planned for
+v0.3.0 in [#835](https://github.com/leynos/cuprum/issues/835), coordinating with
+[#818](https://github.com/leynos/cuprum/issues/818). That design gives these
+views a coherent evolution path without making the limited v0.2.0 repair wait
+for heterogeneous pipeline execution.
+
 #### 6.1.6 Byte-exact results
 
 `SafeCmd.run_bytes` / `run_bytes_sync` and the matching `Pipeline` methods

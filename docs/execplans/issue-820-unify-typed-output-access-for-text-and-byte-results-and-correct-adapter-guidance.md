@@ -5,7 +5,7 @@ This ExecPlan (execution plan) is a living document. The sections `Constraints`,
 `Outcomes & retrospective`, `Conformance basis`, and `Verification plan` must
 be kept up to date as work proceeds.
 
-Status: DRAFT
+Status: IN PROGRESS
 
 ## Purpose / big picture
 
@@ -208,20 +208,39 @@ these is reached:
 
 ## Progress
 
-- [ ] (2026-12-14) Confirm baseline gates green before edits; record the head
-      SHA in this plan.
-- [ ] Milestone 1: implement `StreamOutput`/`OutputStreams` and the timeout
-      projection helper; wire `.streams` onto all four result classes.
-- [ ] Milestone 2: unit, static, and behavioural coverage for every required
-      operation, including the documented decode divergence.
-- [ ] Milestone 3: rewrite the affected documentation sections and add the
-      tested examples.
+- [x] (2026-12-14) Baseline confirmed: `make check-fmt` and `make typecheck`
+      green at `215b99bd1` before edits.
+- [x] Milestone 1: implemented `StreamOutput`/`OutputStreams` in
+      `cuprum/sh/output_views.py`, the timeout helper in
+      `cuprum/sh/partial_output_views.py`, and wired `.streams` onto
+      `CommandResult` and `BytesCommandResult` (inherited by `CapturedResult`).
+      Committed at `02c6c975a`.
+- [x] Milestone 2: unit tests (`test_output_views.py`,
+      `test_partial_output_views.py`), the typing fixture
+      `output_views_valid.py`, and negative ty cases added to
+      `test_sh_typing_contract.py`. All focused runs pass; `make typecheck`
+      green.
+- [x] Milestone 3: users' guide section, migration-guide policy rewrite, design
+      §6.1.5a, developers' guide, and CHANGELOG. Five new tested examples plus
+      one migration example, each executed standalone and green.
 - [ ] Milestone 4: full local gate set, then draft pull request.
 - [ ] Milestone 5: CodeRabbit review rounds and merge.
 
 ## Surprises & Discoveries
 
-(none yet)
+- CPython resolves an unknown `errors` handler lazily, only on the first decode
+  error. A test that named a bogus handler on decodable bytes did not raise.
+  The contract is therefore stated precisely: a codec name is validated when
+  bytes are decoded, and a handler name only when they fail to decode; a text
+  or absent payload never consults either. Pinned by
+  `test_an_unknown_handler_is_not_consulted_for_decodable_bytes`.
+- A union of the two result families reads `.streams.stdout.value` as
+  `str | None | bytes`, confirming that `as_text` is the only shared operation
+  that reaches text. This is pinned as a negative ty case.
+- `cuprum/sh/results.py` and the design's five-parameter helper forced two
+  modules rather than one: `output_views.py` sits at 388 lines, and the timeout
+  helper moved to `partial_output_views.py` so both stay under the 400-line
+  ceiling with headroom.
 
 ## Decision log
 
@@ -266,8 +285,9 @@ Deliver:
 Acceptance:
 
 - `make check-fmt` and `make typecheck` pass.
-- `python -c "from cuprum import CommandResult, ECHO; r = CommandResult(ECHO, (), 0, 1, 'a', None); print(r.streams.stdout.require_value(), r.streams.stderr.value_or('<none>'))"`
-  prints `a <none>`.
+- A one-line `python -c` probe constructs a `CommandResult` with
+  `stdout='a'`, `stderr=None`, and asserts `stdout.require_value() == 'a'` and
+  `stderr.value_or('<none>') == '<none>'`.
 - The existing layout, public-API, and narrowing tests pass unchanged.
 
 ### Milestone 2 — Verification coverage
