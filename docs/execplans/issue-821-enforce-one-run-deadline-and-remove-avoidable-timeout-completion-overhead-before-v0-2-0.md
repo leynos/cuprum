@@ -526,6 +526,13 @@ Acceptance: `make test-selection`, the focused suites, `make check-fmt`,
   was, and it would have misled a reader into thinking slow preparation is
   bounded. Corrected across the module docstrings, the design document, the
   developers' guide, the changelog, and this plan. Recorded 2026-12-14.
+- The first full pull-request CI run failed the CodeScene advisory code-health
+  gate: `_wait_for_exit_code_within_timeout` had become a Large Method once the
+  deadline work grew it (10.00 to 9.54). The fix was to extract
+  `_budget_for_exit_wait`, which owns the "which route, and how much time"
+  decision, leaving the original function to perform one bounded wait. That is
+  a genuine query/wait split rather than a size-only shuffle, and CodeScene
+  passed on the next run. Recorded 2026-12-14.
 
 ### Baseline sample, SIGTERM-immune child, timeout 1.0 s, n = 3
 
