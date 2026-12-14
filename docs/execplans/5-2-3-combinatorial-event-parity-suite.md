@@ -7,7 +7,8 @@ be kept up to date as work proceeds.
 
 Status: COMPLETE (expert review applied; scope decisions settled by the user on
 2026-12-12; rebased onto `main` at `215e4bfd9`; approved by the user on
-2026-12-14; implemented and documented on 2026-12-14)
+2026-12-14; implemented and documented on 2026-12-14; seven completeness gaps
+from review closed on 2026-12-14, see `Surprises & discoveries` and D13–D15)
 
 Branch: `5-2-3-combinatorial-event-parity-suite`
 
@@ -100,7 +101,11 @@ Violating one of these requires escalation, not a workaround.
   a new directory directly under `tests/` would not, and no guard would notice.
 - C9. Tests must not depend on real-time sleeps, real-time thresholds, a
   non-decreasing system clock, or the relative order of stdout and stderr,
-  which Cuprum does not guarantee.
+  which Cuprum does not guarantee. One bounded wait is a _child_ implementation
+  detail and is not asserted on: the concurrent workload's child polls for its
+  peer's witness file until an absolute deadline that only elapses if no peer
+  ever starts, so a peer that starts at all makes the child proceed and no
+  test's verdict depends on the interval (review repair G4).
 - C10. Python 3.12 is the oldest supported interpreter. CI runs the suite on
   3.12 and 3.14, coverage on its own interpreter, and an experimental 3.15 leg
   after merge; nothing may depend on one version.
@@ -291,6 +296,25 @@ Other triggers:
       earlier in bare parallel runs did not recur; they were host-load
       scheduling flakes. The 151 new tests pass in isolation and in that run.
 
+- [x] (2026-12-14) Review repair, seven gaps. G1 the awaitable hook returns
+      `_ParkedAwaitable` (an `__await__` object), and the matrix records and
+      asserts each result's dispatch shape so the general branch is proven
+      reached. G2 `time_rules.py` adds T4 (unused readings equal `started_at`)
+      and T5 (`LineEvent.at` non-negative and non-decreasing per stage), and
+      `run_bytes_sync`'s result is retained. G3 attribution reads only line
+      text and argv, pipeline tags are literals from the expectation, and
+      `env_mode` became a literal. G4 byte results, `lines()` deliveries, and
+      `saw_peer` are retained and checked; the mode rule checks every subject's
+      capture, echo, callback, and iterator. G5 the property draws capture, a
+      one-to-four hook sequence, and an awaitable callback, labels six classes,
+      and uses `hypothesis.find`; the module is 249 lines. G6 adds the
+      `project`, `env_mode`, and `capture_mode` faults, a MODE fault, a T5
+      fault, T4 negative controls, the `lines()` drain cell, per-cell
+      application counts, and a syrupy snapshot of `render`. G7 the full-product
+      guard states the eight modes independently, and each run's directory is
+      removed in a `finally` with an end-of-process sweep for the historical
+      driver.
+
 ## Surprises & discoveries
 
 - Observation: a Hypothesis strategy over arbitrary text must exclude the
@@ -361,6 +385,37 @@ Other triggers:
   Adding 200 yields does detect it. Impact: R8.
 - Observation: the profiling harness's `--line-callbacks` flag installs an
   _observe hook_, not `on_line`. Impact: see D4.
+
+- Observation: the property's labels were empty without a cardinality-aware
+  generator. Evidence: with a filter over a small alphabet for names and a
+  uniform chunk split, a 100-example run never reached `split-multibyte` or
+  `callback-awaitable` at a usable rate (0.44% and 0.88%), and 51.77% of
+  examples were discarded because the printable filter could not be satisfied.
+  Impact: names are drawn from printable ASCII, multi-byte characters are mixed
+  into the line alphabet, and the chunk split is drawn from a table naming the
+  classes it can hit; the same 100 examples now include 31.73%
+  `split-multibyte`, 46.15% `callback-awaitable`, and 50% `split-inside-line`.
+- Observation: the T4 count sees a dropped line as a lost reading. Evidence: a
+  dropped line event leaves its wall-clock reading unspent, so the readings no
+  event carries exceed one per stage and TIME rejects the row alongside LINES.
+  Impact: Table 3 now predicts `LINES, TIME` for `line_dropped` (D14).
+- Observation: altering a line's text also unattributes its event. Evidence: a
+  line event is attributed by its text; an upper-cased or CR-retaining line
+  matches no workload text, so the literal rule reports it as unattributable in
+  addition to LINES. Impact: `line_altered` and `cr_kept` now predict
+  `LINES, LITERAL` (D14).
+- Observation: the `lines()` driver publishes a placeholder `started_at`.
+  Evidence: `CommandResult.started_at` is `0.0` for a `lines()` run, because
+  the line-stream result assembly does not carry the start reference the spawn
+  took, while every other path reports a real wall-clock start. Impact: T4 is
+  checked in full where a start is reported, and line iteration is checked only
+  for stray readings (D13). The production gap is recorded as a residual, not
+  changed (C1).
+- Observation: an emitter-field fault composed before its block does not see
+  it. Evidence: the property's negative control composed its callback before
+  entering `faults.installed("env")`, so the callback held the real factory and
+  the fault never reached the emitter. Impact: the control composes inside the
+  block; the plain matrix runner already does.
 
 ## Decision log
 
@@ -467,6 +522,32 @@ take effect when the user approves the plan.
   children. `SafeCmd.lines()`, first recommended here as four items, is now a
   full subject of the matrix (D4).
 
+- D13. Decision (2026-12-14, review repair): T4's start-value comparison is
+  applied only where a result reports a real start. A command and a pipeline
+  report the wall-clock instant their child was spawned; a byte run reports the
+  same field on its own result class; a `lines()` run reports `0.0`, because
+  `cuprum._line_stream`'s result assembly does not carry the start reference
+  the spawn took. The last is a production inconsistency, not a test choice: C1
+  forbids changing it here, so the harness records it as a residual and still
+  checks that line iteration leaves no stray reading. Rationale: buying a
+  uniform rule by exempting the field would hide the very relation T4 exists to
+  check everywhere it can be checked.
+- D14. Decision (2026-12-14, review repair): three rows of Table 3 were
+  mispredicted and the table is corrected in place, with the reason recorded
+  here as the `Prediction` tolerance requires. `line_dropped` trips
+  `LINES, TIME`, because a dropped event leaves its reading unspent and T4
+  counts it. `line_altered` and `cr_kept` trip `LINES, LITERAL`, because an
+  altered line text no longer attributes to its stage by text and the literal
+  rule reports the event as unattributable. The rules were not weakened to
+  match the table, and the table's `line_dropped` row now reads `LINES, TIME`
+  as it should.
+- D15. Decision (2026-12-14, review repair): `env_mode` is checked as the
+  literal `overlay`. The harness supplies no per-call environment policy and
+  `ExecutionContext` defaults to `EnvMode.OVERLAY`, so every run composes
+  `OVERLAY` with the ambient context's mode and the observed value is exactly
+  `overlay`; the probe in `Surprises & discoveries` confirmed it on all six
+  representative cells.
+
 ## Outcomes & retrospective
 
 Complete. Every acceptance criterion in `Validation and acceptance` holds:
@@ -489,12 +570,13 @@ Complete. Every acceptance criterion in `Validation and acceptance` holds:
 What changed from the plan:
 
 - **Module split.** The harness became fifteen modules under
-  `tests/helpers/event_parity/`, not the four the plan sketched. The repository
-  caps every `tests/helpers/` module at 400 lines, and the specification, the
-  runner, and the faults each outgrew that. The split is by job: matrix,
-  workload, runner (with hooks, support, dispatch, types), spec, checks, rules
-  (with field and mode rules), and faults (with hook faults and support). Each
-  module's docstring names its job, and `docs/repository-layout.md` lists them.
+  `tests/helpers/event_parity/`, not the four the plan sketched (it is 21 after
+  the review repair, which split three more). The repository caps every
+  `tests/helpers/` module at 400 lines, and the specification, the runner, and
+  the faults each outgrew that. The split is by job: matrix, workload, runner
+  (with hooks, support, dispatch, types), spec, checks, rules (with field and
+  mode rules), and faults (with hook faults and support). Each module's
+  docstring names its job, and `docs/repository-layout.md` lists them.
 - **The `start`-count and lifecycle rules were added to `lines`.** The plan put
   a per-stage "exactly one plan/start/exit/settled" check inside `lines`; that
   is where it lives, and it is what makes a skipped drain visible without a
@@ -514,14 +596,16 @@ What changed from the plan:
 - **The `Tolerances` size budget was exceeded, and the cause is not scope
   creep.** The plan set code at ≤ 2,400 net lines and ≤ 26 non-ExecPlan files;
   the change is about 4,900 code lines across 30 non-ExecPlan files (25 of them
-  code). The cell count is exactly the plan's 96 plus 16, so nothing was added
-  to the matrix. The excess is documentation and structure the repository
-  requires and the plan's own `Context and orientation` adopts: every public
-  and private function needs a NumPy docstring (interrogate fails below 100%),
-  and `tests/helpers/` is capped at 400 lines per module, so the specification
-  alone splits across `spec.py`, `checks.py`, `rules.py`, `field_rules.py`, and
-  `mode_rules.py`. The plan's own estimate ("about 1,910, plus 25% for
-  docstrings, splits, and the D12 workloads") anticipated this but
+  code); the 2026-12-14 review repair took the harness to 21 modules and left
+  both figures unchanged, because it replaced and split existing code rather
+  than adding a new subject. The cell count is exactly the plan's 96 plus 16,
+  so nothing was added to the matrix. The excess is documentation and structure
+  the repository requires and the plan's own `Context and orientation` adopts:
+  every public and private function needs a NumPy docstring (interrogate fails
+  below 100%), and `tests/helpers/` is capped at 400 lines per module, so the
+  specification alone splits across `spec.py`, `checks.py`, `rules.py`,
+  `field_rules.py`, and `mode_rules.py`. The plan's own estimate ("about 1,910,
+  plus 25% for docstrings, splits, and the D12 workloads") anticipated this but
   under-counted the docstring overhead the gates mandate. No section was cut to
   fit; the budget figure was the part that was wrong.
 
@@ -529,6 +613,31 @@ The strongest red evidence remains EP-M1's: five hoisted fields were compared
 only as `None == None`, so a production change that emptied any of them passed
 the whole suite. That is now impossible, and the historical runs show the two
 optimizations changed nothing observable for the fields the item names.
+
+### Review repair (2026-12-14)
+
+Seven completeness gaps raised in review are closed. The cell count is
+unchanged at 96 cells plus 16 D12 items, and the within-pair identity semantics
+are unchanged; what changed is what the checks see, not which cells exist.
+
+| Gap | What was wrong                                                                                        | What closed it                                                                                                                                |
+| --- | ----------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| G1  | the awaitable hook returned a native coroutine, so the general `isawaitable` branch was never reached | `_ParkedAwaitable`, and `CellRun.dispatch` records each result's shape; a matrix test asserts `is_awaitable and not is_coroutine`             |
+| G2  | TIME checked only carried timestamps                                                                  | `time_rules.py` T4 (unused readings equal `started_at`) and T5 (`LineEvent.at`), `run_bytes_sync`'s result retained, T4 and T5 faults         |
+| G3  | attribution read the stage tag under test; pipeline tags were copied from the event                   | attribution by line text and argv only, literal pipeline tags, literal `env_mode`                                                             |
+| G4  | byte results and `lines()` deliveries discarded; `saw_peer` unchecked                                 | both retained, exact capture/echo/callback/iterator witnesses, overlap witness, `echo_dropped` MODE fault                                     |
+| G5  | property drew `capture` and ignored it; one fixed hook; no labels                                     | `property_inputs.py` and `property_support.py`; capture, hook sequences, an awaitable callback, six labels and `find` reachability; 249 lines |
+| G6  | missing faults, no MODE fault, no counts, no snapshot                                                 | `project`, `env_mode`, `capture_mode`, `extra_clock_read`, `line_at_decreasing`, `echo_dropped`; per-cell counts; syrupy `render` snapshot    |
+| G7  | full-product guard consulted the builder; temp dirs leaked                                            | the eight modes stated independently; `cleanup_workdir` in each `finally` and an `atexit` sweep for the historical driver                     |
+
+The repair split three modules that the new work pushed past the 400-line cap
+(`spec.py` → `expectation.py`, `rules.py` → `time_rules.py`, and the property
+module → `property_inputs.py` and `property_support.py`), and moved the fault
+tables to `fault_rows.py`. `docs/repository-layout.md` lists them.
+
+Two predictions differed from Table 3 and are recorded in D14. One production
+inconsistency was found and is recorded, not changed: a `lines()` run reports
+`started_at` `0.0` while every other path reports the spawn instant (D13).
 
 ## Context and orientation
 
@@ -1564,6 +1673,27 @@ specification; tests of retention extend `test_line_observe_support.py`.
 `tests/helpers/` is outside `PYLINT_TEST_TARGETS`, so its modules keep the
 400-line cap.
 
+### Verification plan, review repair
+
+The repair's checks, all run sequentially:
+
+- `uv run ruff check` and `uv run ruff format --check` over
+  `tests/helpers/event_parity/` and the three `test_event_parity_*` modules.
+- `uv run interrogate --fail-under 100` over the same paths.
+- The classic Pylint pass under PyPy 3.12 over the same paths, which is where
+  the 400-line ceiling and the complexity limits are enforced.
+- `uv run pytest -q` over `test_event_parity_matrix.py`,
+  `test_event_parity_seeded_faults.py`, `test_event_parity_properties.py`,
+  `tests/behaviour/test_event_parity_behaviour.py`, and every
+  `test_line_event_emission_*.py`.
+- `uv run pytest -q --hypothesis-show-statistics` over
+  `test_event_parity_properties.py`, to show every label is drawn at a usable
+  rate.
+- The historical driver re-run against a `git archive` of `HEAD` with
+  `python -P`, to show `fresh_workdir` still serves it and no directory leaks.
+- `cs delta 215e4bfd9 HEAD --output-format json` after committing, for no
+  introduced CodeScene findings.
+
 ## Revision note
 
 - 2026-11-25: initial draft from reconnaissance and feasibility probes.
@@ -1615,7 +1745,14 @@ specification; tests of retention extend `test_line_observe_support.py`.
   `cuprum/` outside the unit tests changed, so the probes recorded at
   `70e9535ad` stand. No section other than the framework list changed.
 - 2026-12-14: implemented. EP-M1 through EP-M6 are complete; the status is
-  COMPLETE. The harness is fifteen modules under `tests/helpers/event_parity/`,
-  each within the 400-line cap, and the historical runs are recorded in
-  `Artefacts and notes`. The outcomes, the four deviations from the plan, and
-  the users'-guide decision are in `Outcomes & retrospective`.
+  COMPLETE. The harness is fifteen modules under `tests/helpers/event_parity/`
+  (21 after the review repair), each within the 400-line cap, and the
+  historical runs are recorded in `Artefacts and notes`. The outcomes, the four
+  deviations from the plan, and the users'-guide decision are in
+  `Outcomes & retrospective`.
+- 2026-12-14: review repair. Seven completeness gaps in the suite were closed
+  without changing the cell count or the within-pair identity semantics; the
+  cheques are stated in `Outcomes & retrospective` under "Review repair", the
+  new discoveries in `Surprises & discoveries`, and the three decisions they
+  forced in D13–D15. Three modules split to stay within the 400-line ceiling,
+  and the property module is 249 lines against EP-M4's 250.
