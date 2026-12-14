@@ -287,11 +287,12 @@ observation, but it is not five pairs and this record does not claim it is.
   the three batches and timing still open.** The three selected batches keep
   `PYTEST_PURE_WORKERS` and `--dist loadfile`. Full fidelity - collected
   multiset, outcomes, skips and xfails all equal - is confirmed for the
-  `tests/test_ci_*` and `tests/behaviour` batches. For `cuprum/unittests` only
-  *collection* fidelity is confirmed; its outcome, skip and xfail fidelity
-  remain unresolved, for the reason stated above. The timing criterion is unmet
-  for all three. A reader should therefore treat the adoption as partially
-  fidelity-justified and performance-unproven, not as fully evidenced.
+  `tests/test_ci_*` and `tests/behaviour` batches. For `cuprum/unittests` its
+  node inventory agrees between two local collections, but worker-collection
+  fidelity, outcome fidelity, skips and xfails all remain unresolved, for the
+  reasons stated above. The timing criterion is unmet for all three. A reader
+  should therefore treat the adoption as partially fidelity-justified and
+  performance-unproven, not as fully evidenced.
 
 ### Owner, review and rollback
 
