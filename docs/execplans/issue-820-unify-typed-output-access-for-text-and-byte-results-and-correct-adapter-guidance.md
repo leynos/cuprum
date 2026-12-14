@@ -221,9 +221,16 @@ these is reached:
       `test_sh_typing_contract.py`. All focused runs pass; `make typecheck`
       green.
 - [x] Milestone 3: users' guide section, migration-guide policy rewrite, design
-      §6.1.5a, developers' guide, and CHANGELOG. Five new tested examples plus
-      one migration example, each executed standalone and green.
-- [ ] Milestone 4: full local gate set, then draft pull request.
+      §6.1.5a, developers' guide, and CHANGELOG. Six new users-guide examples
+      (strict text, lossy default, diagnostic projection, common diagnostic
+      outcome, independent stream capture, partial-timeout normalization) plus
+      one migration example, each executed by the documentation-example suite.
+- [x] Milestone 4: full local gate set and draft pull request. Draft PR #843
+      opened; CodeScene's two new-code findings (helper arity, fixture
+      duplication) resolved by taking the codec policy as one `TextDecoding`
+      value and folding the fixture's repeated probes; CodeScene then passed.
+      Hosted CI green on the candidate except the still-running coverage,
+      benchmark-ratchet, and Python 3.15 jobs.
 - [ ] Milestone 5: CodeRabbit review rounds and merge.
 
 ## Surprises & Discoveries
