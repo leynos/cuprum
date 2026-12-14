@@ -114,8 +114,9 @@ class StreamOutput[T: _Payload]:
         Raises
         ------
         ValueError
-            If no payload is inline. The message names the stream so a
-            diagnostic can say which one was missing.
+            If no payload is inline. A single stream does not know its own
+            name, so use :meth:`OutputStreams.require_values` when a diagnostic
+            must name every unavailable stream.
 
         Examples
         --------
