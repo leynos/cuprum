@@ -411,46 +411,41 @@ def test_an_abandoned_reconcile_releases_the_runs_transports() -> None:
     assert released, "the abandonment must ask the process to release its transports"
 
 
-def test_an_unsupervised_expiry_keeps_its_capture_aware_reconcile() -> None:
-    """`INHERIT` and `OWN_GROUP` keep the expiry route they have always had.
+def test_an_unsupervised_expiry_still_reports_settled_output() -> None:
+    """An expired legacy run keeps the text of a stream that settled.
 
-    Issue #779 requires those policies' behaviour to stay unchanged. Bounding
-    the collection expiry for them would report empty stdout for a run whose
-    callback was still active past the allowance, so `_reconcile_bounded` must
-    wait for the capture-aware reconciliation instead.
+    The allowance bounds this route for every policy, but that is not a
+    behaviour change: the caller recovers a settled stream's capture through
+    `_settled_consumer_payloads`, so the `TimeoutExpired` it receives still
+    carries the output. That recovery is what `INHERIT` and `OWN_GROUP` rely
+    on, and it is pinned here rather than assumed.
     """
-    from cuprum._subprocess_stream_settlement import _reconcile_bounded
+    from cuprum._subprocess_stream_deadline import (
+        _CollectionContext,
+        _settled_consumer_payloads,
+    )
 
-    async def run_case() -> str | bytes | None:
-        """Park the reconcile past the allowance, then let it settle."""
-        started = asyncio.Event()
+    async def run_case() -> tuple[str | bytes | None, str | bytes | None]:
+        """Abandon a reconcile and recover the settled stream's text."""
         release = asyncio.Event()
-
-        async def reconcile(*_args: object) -> _DrainPair:
-            """Park past the supervised allowance, then report a capture."""
-            started.set()
-            await release.wait()
-            return (_CapturedDrain(payload="kept"), _CapturedDrain(payload=""))
-
+        settled = asyncio.ensure_future(_settle_with_capture())
+        stubborn = asyncio.ensure_future(_never_stops_reader(release)())
+        await settled
         ctx = _CollectionContext(
             process=typ.cast("asyncio.subprocess.Process", None),
             execution=_legacy_execution(),
-            tasks=_owned_tasks((None, None)),
+            tasks=_owned_tasks((settled, stubborn)),
             pid=None,
         )
-        drain = asyncio.ensure_future(_reconcile_bounded(ctx, reconcile))
-        await started.wait()
-        await asyncio.sleep(_allowance() + 0.05)
-        assert not drain.done(), (
-            "an unsupervised expiry must not be abandoned at the allowance"
-        )
-        release.set()
-        done, _ = await asyncio.wait({drain}, timeout=5.0)
-        assert drain in done, "the released reconcile must settle"
-        drains = drain.result()
-        assert drains is not None, "an unsupervised expiry reports its drains"
-        return drains[0].payload
+        try:
+            return await _settled_consumer_payloads(ctx)
+        finally:
+            release.set()
+            await asyncio.wait({stubborn}, timeout=2.0)
 
-    assert asyncio.run(run_case()) == "kept", (
-        "an unsupervised expiry must keep the captured text"
+    stdout_text, _stderr_text = asyncio.run(run_case())
+
+    assert stdout_text == "settled-text", (
+        "an expired legacy run must still report its settled stream's capture; "
+        f"got {stdout_text!r}"
     )

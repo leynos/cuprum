@@ -14,6 +14,7 @@ import asyncio
 import logging
 import typing as typ
 
+from cuprum._process_lifecycle import _shielded_cleanup
 from cuprum._subprocess_stdin_reclaim import _retrieve_task_outcome
 from cuprum._subprocess_stream_post_exit import _INCOMPLETE_CLEANUP_DRAIN_S
 from cuprum._subprocess_stream_settlement import (
@@ -139,47 +140,25 @@ async def _reconcile_within_allowance(
 async def _reconcile_unbounded(
     ctx: _CollectionContext,
     reconcile: _Reconcile,
-) -> _DrainPair | None:
+) -> _DrainPair:
     """Reconcile a run's tasks under the unbounded shield every other policy uses.
 
-    This is the historical behaviour: a caller's cancellation is deferred until
-    the drain finishes, with no cleanup allowance. It is kept for ``INHERIT``,
-    ``OWN_GROUP``, ``lines()``, pipelines, and owned handles, whose contracts
-    issue #779 leaves unchanged.
+    This is the historical behaviour: the drain runs to completion with no
+    cleanup allowance, and a caller's cancellation is deferred until it does.
+    It is kept for ``INHERIT``, ``OWN_GROUP``, ``lines()``, pipelines, and
+    owned handles, whose contracts issue #779 leaves unchanged.
 
     Returns
     -------
-    _DrainPair | None
-        The drained results, records included. The ``None`` case is
-        unreachable here and exists so both routes share one return type.
+    _DrainPair
+        The drained results, records included.
     """
-    settle = _start_settle(ctx, reconcile)
-    cancelled = await _await_unbounded_work(settle)
-    return _settled_or_cancelled(settle, cancelled)
-
-
-async def _await_unbounded_work(
-    settle: asyncio.Task[_DrainPair],
-) -> asyncio.CancelledError | None:
-    """Wait for *settle* with no bound, absorbing a caller cancellation.
-
-    A cancellation of this wait is handed back rather than raised, so the
-    caller's cancellation still propagates only once the drain it shielded has
-    finished. That is the unbounded shield the other policies have always had.
-
-    Returns
-    -------
-    asyncio.CancelledError | None
-        The first cancellation the wait absorbed, or ``None`` when it was not
-        cancelled.
-    """
-    cancelled: asyncio.CancelledError | None = None
-    while not settle.done():
-        try:
-            await asyncio.wait({settle})
-        except asyncio.CancelledError as error:
-            cancelled = cancelled or error
-    return cancelled
+    # Deliberately a direct await of the shielded task, not the bounded route's
+    # settle-and-maybe-abandon dance: this route never abandons, so a
+    # cancellation must reach the caller as a cancellation rather than be
+    # reported as an abandoned drain. The old code awaited the same coroutine
+    # here, which is what keeps these policies' behaviour unchanged.
+    return await _shielded_cleanup(_start_settle(ctx, reconcile))
 
 
 async def _await_bounded_work(
