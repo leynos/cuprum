@@ -19,6 +19,7 @@ itself in ``pipes`` when it owns no pipe, fails here.
 from __future__ import annotations
 
 import asyncio
+import dataclasses as dc
 import typing as typ
 
 import pytest
@@ -45,24 +46,15 @@ class _EmptyProducer:
         raise StopAsyncIteration
 
 
+@dc.dataclass(frozen=True, slots=True)
 class _PlanCase:
     """One caller configuration and the spawn value it must produce."""
 
-    def __init__(
-        self,
-        name: str,
-        *,
-        stdin: StdinInput | StdinStream | None,
-        output: RunOutputOptions | None,
-        expected_stdin: int | None,
-        owns_pipe: bool,
-    ) -> None:
-        """Record the caller input and the spawn value it must produce."""
-        self.name = name
-        self.stdin = stdin
-        self.output = output
-        self.expected_stdin = expected_stdin
-        self.owns_pipe = owns_pipe
+    name: str
+    stdin: StdinInput | StdinStream | None
+    output: RunOutputOptions | None
+    expected_stdin: int | None
+    owns_pipe: bool
 
     def stdio(self) -> _ResolvedStdio:
         """Resolve the whole stdio bundle exactly as a run would."""
@@ -77,35 +69,35 @@ class _PlanCase:
 
 _CASES = [
     _PlanCase(
-        "omitted",
+        name="omitted",
         stdin=None,
         output=None,
         expected_stdin=asyncio.subprocess.DEVNULL,
         owns_pipe=False,
     ),
     _PlanCase(
-        "explicit-inherit",
+        name="explicit-inherit",
         stdin=None,
         output=RunOutputOptions(stdin=StdioTarget.inherit()),
         expected_stdin=None,
         owns_pipe=False,
     ),
     _PlanCase(
-        "payload",
+        name="payload",
         stdin=StdinInput(text="payload"),
         output=None,
         expected_stdin=asyncio.subprocess.PIPE,
         owns_pipe=True,
     ),
     _PlanCase(
-        "producer",
+        name="producer",
         stdin=StdinStream(chunks=_EmptyProducer()),
         output=None,
         expected_stdin=asyncio.subprocess.PIPE,
         owns_pipe=True,
     ),
     _PlanCase(
-        "explicit-pipe",
+        name="explicit-pipe",
         stdin=None,
         output=RunOutputOptions(stdin=StdioTarget.pipe()),
         expected_stdin=asyncio.subprocess.PIPE,

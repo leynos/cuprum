@@ -13,15 +13,18 @@ block until its deadline. The child records what it read into a file, which
 keeps the observation independent of capture and echo — the owned byte handle
 in particular may truncate a live reader once settlement begins.
 
-Each scenario is bounded by its own deadline. The owned byte handle's wait is
-awaited *before* its readers are drained, because a child blocked on an
-inherited pipe never closes its streams and a reader-first order would park the
-scenario where no deadline could reach it.
+Every entry point shares one assertion and one driver, so the cases differ only
+in the method they call. The owned byte handle's wait is awaited *before* its
+readers are drained, because a child blocked on an inherited pipe never closes
+its streams and a reader-first order would park the scenario where no deadline
+could reach it.
 """
 
 from __future__ import annotations
 
 import asyncio
+import collections.abc as cabc
+import functools
 import sys
 import typing as typ
 
@@ -38,107 +41,36 @@ from tests.helpers.stdin_default_scenarios import (
 )
 
 if typ.TYPE_CHECKING:
-    import collections.abc as cabc
     from pathlib import Path
 
-
-async def _run_once(record: Path) -> None:
-    """Drive ``run()`` once."""
-    await command(record).run(timeout=INNER_DEADLINE_S)
+    from cuprum.sh import SafeCmd
 
 
-def _run_reads_eof() -> None:
-    """Assert the asynchronous text route reads zero bytes."""
-    with ParentStdinPipe(), TempDir() as directory:
-        record = record_path(directory, "run")
-        asyncio.run(_run_once(record))
-        observed = read_record(record)
-    require(
-        observed == EMPTY_REPR,
-        f"run() must read zero bytes, but the child read {observed}",
-    )
+async def _drive_run(cmd: SafeCmd) -> None:
+    """Drive ``run()`` to completion."""
+    await cmd.run(timeout=INNER_DEADLINE_S)
 
 
-async def _run_bytes_once(record: Path) -> None:
-    """Drive ``run_bytes()`` once."""
-    await command(record).run_bytes(timeout=INNER_DEADLINE_S)
+async def _drive_run_bytes(cmd: SafeCmd) -> None:
+    """Drive ``run_bytes()`` to completion."""
+    await cmd.run_bytes(timeout=INNER_DEADLINE_S)
 
 
-def _run_bytes_reads_eof() -> None:
-    """Assert the asynchronous byte route reads zero bytes."""
-    with ParentStdinPipe(), TempDir() as directory:
-        record = record_path(directory, "run-bytes")
-        asyncio.run(_run_bytes_once(record))
-        observed = read_record(record)
-    require(
-        observed == EMPTY_REPR,
-        f"run_bytes() must read zero bytes, but the child read {observed}",
-    )
-
-
-def _run_sync_reads_eof() -> None:
-    """Assert the synchronous text route reads zero bytes."""
-    with ParentStdinPipe(), TempDir() as directory:
-        record = record_path(directory, "run-sync")
-        command(record).run_sync(timeout=INNER_DEADLINE_S)
-        observed = read_record(record)
-    require(
-        observed == EMPTY_REPR,
-        f"run_sync() must read zero bytes, but the child read {observed}",
-    )
-
-
-def _run_bytes_sync_reads_eof() -> None:
-    """Assert the synchronous byte route reads zero bytes."""
-    with ParentStdinPipe(), TempDir() as directory:
-        record = record_path(directory, "run-bytes-sync")
-        command(record).run_bytes_sync(timeout=INNER_DEADLINE_S)
-        observed = read_record(record)
-    require(
-        observed == EMPTY_REPR,
-        f"run_bytes_sync() must read zero bytes, but the child read {observed}",
-    )
-
-
-async def _lines_once(record: Path) -> None:
+async def _drive_lines(cmd: SafeCmd) -> None:
     """Drive ``lines()`` to completion."""
-    async for _event in command(record).lines(timeout=INNER_DEADLINE_S):
+    async for _event in cmd.lines(timeout=INNER_DEADLINE_S):
         pass
 
 
-def _lines_reads_eof() -> None:
-    """Assert line iteration reads zero bytes and completes."""
-    with ParentStdinPipe(), TempDir() as directory:
-        record = record_path(directory, "lines")
-        asyncio.run(_lines_once(record))
-        observed = read_record(record)
-    require(
-        observed == EMPTY_REPR,
-        f"lines() must read zero bytes, but the child read {observed}",
-    )
-
-
-async def _start_once(record: Path) -> None:
-    """Drive the owned text handle."""
-    handle = await command(record).start()
+async def _drive_start(cmd: SafeCmd) -> None:
+    """Drive the owned text handle to completion."""
+    handle = await cmd.start()
     await handle.wait(timeout=INNER_DEADLINE_S)
 
 
-def _start_reads_eof() -> None:
-    """Assert the owned text handle reads zero bytes."""
-    with ParentStdinPipe(), TempDir() as directory:
-        record = record_path(directory, "start")
-        asyncio.run(_start_once(record))
-        observed = read_record(record)
-    require(
-        observed == EMPTY_REPR,
-        f"start() must read zero bytes, but the child read {observed}",
-    )
-
-
-async def _start_bytes_once(record: Path) -> None:
+async def _drive_start_bytes(cmd: SafeCmd) -> None:
     """Drive the owned byte handle, waiting before draining its readers."""
-    handle = await command(record).start_bytes()
+    handle = await cmd.start_bytes()
     await handle.wait(timeout=INNER_DEADLINE_S)
     async for _chunk in handle.stdout:
         pass
@@ -146,15 +78,57 @@ async def _start_bytes_once(record: Path) -> None:
         pass
 
 
-def _start_bytes_reads_eof() -> None:
-    """Assert the owned byte handle reads zero bytes."""
+#: An async driver: it takes the command and completes one entry point.
+type _AsyncDriver = cabc.Callable[[SafeCmd], cabc.Coroutine[object, object, None]]
+
+#: The asynchronous entry points, keyed by the method a scenario names. Each is
+#: driven inside ``asyncio.run`` because it needs a running loop.
+_ASYNC_DRIVERS: dict[str, _AsyncDriver] = {
+    "run": _drive_run,
+    "run_bytes": _drive_run_bytes,
+    "lines": _drive_lines,
+    "start": _drive_start,
+    "start_bytes": _drive_start_bytes,
+}
+
+
+def _drive_run_sync(cmd: SafeCmd) -> None:
+    """Drive ``run_sync()`` to completion."""
+    cmd.run_sync(timeout=INNER_DEADLINE_S)
+
+
+def _drive_run_bytes_sync(cmd: SafeCmd) -> None:
+    """Drive ``run_bytes_sync()`` to completion."""
+    cmd.run_bytes_sync(timeout=INNER_DEADLINE_S)
+
+
+#: The synchronous entry points. They create and own a loop, so they refuse to
+#: run under ``asyncio.run`` and are called directly instead.
+_SYNC_DRIVERS: dict[str, cabc.Callable[[SafeCmd], None]] = {
+    "run_sync": _drive_run_sync,
+    "run_bytes_sync": _drive_run_bytes_sync,
+}
+
+
+def _drive(record: Path, method: str) -> None:
+    """Drive the entry point named by *method* against the recording child."""
+    cmd = command(record)
+    sync_driver = _SYNC_DRIVERS.get(method)
+    if sync_driver is not None:
+        sync_driver(cmd)
+        return
+    asyncio.run(_ASYNC_DRIVERS[method](cmd))
+
+
+def _assert_reads_eof(label: str, record_name: str, method: str) -> None:
+    """Assert one entry point's child reads zero bytes on a held-open parent."""
     with ParentStdinPipe(), TempDir() as directory:
-        record = record_path(directory, "start-bytes")
-        asyncio.run(_start_bytes_once(record))
+        record = record_path(directory, record_name)
+        _drive(record, method)
         observed = read_record(record)
     require(
         observed == EMPTY_REPR,
-        f"start_bytes() must read zero bytes, but the child read {observed}",
+        f"{label} must read zero bytes, but the child read {observed}",
     )
 
 
@@ -175,10 +149,8 @@ def _pipeline_head_reads_eof() -> None:
 
     with ParentStdinPipe(), TempDir() as directory:
         record = record_path(directory, "pipeline-head")
-        catalogue = ProgramCatalogue.from_programs(
-            Program(sys.executable), name="stdin-pipeline"
-        )
         program = Program(sys.executable)
+        catalogue = ProgramCatalogue.from_programs(program, name="stdin-pipeline")
         python = sh.make(program, catalogue=catalogue)
         head = python("-c", _PIPELINE_HEAD_SOURCE, str(record))
         tail = python("-c", "pass")
@@ -191,16 +163,29 @@ def _pipeline_head_reads_eof() -> None:
     )
 
 
-_SCENARIOS: dict[str, cabc.Callable[[], None]] = {
-    "run_reads_eof": _run_reads_eof,
-    "run_bytes_reads_eof": _run_bytes_reads_eof,
-    "run_sync_reads_eof": _run_sync_reads_eof,
-    "run_bytes_sync_reads_eof": _run_bytes_sync_reads_eof,
-    "lines_reads_eof": _lines_reads_eof,
-    "start_reads_eof": _start_reads_eof,
-    "start_bytes_reads_eof": _start_bytes_reads_eof,
-    "pipeline_head_reads_eof": _pipeline_head_reads_eof,
+#: Scenario name to ``(label, record name, entry-point method)``. The table is
+#: the whole difference between the entry-point cases; the assertion and the
+#: driver above are shared, so a new entry point is one row rather than another
+#: near-identical function.
+_ENTRY_POINTS: dict[str, tuple[str, str, str]] = {
+    "run_reads_eof": ("run()", "run", "run"),
+    "run_bytes_reads_eof": ("run_bytes()", "run-bytes", "run_bytes"),
+    "run_sync_reads_eof": ("run_sync()", "run-sync", "run_sync"),
+    "run_bytes_sync_reads_eof": (
+        "run_bytes_sync()",
+        "run-bytes-sync",
+        "run_bytes_sync",
+    ),
+    "lines_reads_eof": ("lines()", "lines", "lines"),
+    "start_reads_eof": ("start()", "start", "start"),
+    "start_bytes_reads_eof": ("start_bytes()", "start-bytes", "start_bytes"),
 }
+
+_SCENARIOS: dict[str, cabc.Callable[[], None]] = {
+    name: functools.partial(_assert_reads_eof, label, record_name, method)
+    for name, (label, record_name, method) in _ENTRY_POINTS.items()
+}
+_SCENARIOS["pipeline_head_reads_eof"] = _pipeline_head_reads_eof
 
 
 if __name__ == "__main__":
