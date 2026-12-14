@@ -642,7 +642,10 @@ _Table 3: Standard-stream targets._
 
 When a stream is left unset, Cuprum uses a pipe if something needs to read it
 and discards the output otherwise. `inherit()` is therefore the way to let an
-unobserved stream reach the parent's terminal.
+unobserved stream reach the parent's terminal. For `stdin`, an unset target
+gives the child `devnull`, which reads end-of-file at once; `inherit()` is the
+way to hand it the parent's own input. See
+[A command with no input reads end-of-file](#a-command-with-no-input-reads-end-of-file).
 
 Any target other than `pipe()` counts as a redirect. Capture is on by default,
 so pass `capture=False` when redirecting stdout:
@@ -798,7 +801,10 @@ to `run_sync()` or `run()` rather than to the builder:
 - **Input:** `stdin=StdinInput(text=...)` sends text, encoded with the
   context's encoding; `StdinInput(data=...)` sends bytes. Specify only one. For
   input too large to hold in memory, stream it instead; see
-  [Stream input from a producer](#stream-input-from-a-producer).
+  [Stream input from a producer](#stream-input-from-a-producer). A command
+  given no input reads `devnull` and sees end-of-file at once, so it never
+  waits on the parent's terminal, redirected file, or open pipe; see
+  [A command with no input reads end-of-file](#a-command-with-no-input-reads-end-of-file).
 - **Environment and directory:** `context=ExecutionContext(...)` carries `env`,
   `cwd`, and the other per-run settings. `env` is layered over the live parent
   environment under the default `EnvMode.OVERLAY`, so an empty mapping still
@@ -889,6 +895,58 @@ size when peak memory matters.
   producer whose `aclose()` takes longer is cancelled, and one that ignores the
   cancellation may still be cleaning up after the run returns. A generator
   needs no closing by the caller.
+
+### A command with no input reads end-of-file
+
+A run that supplies no `stdin=` source and no `RunOutputOptions.stdin` target
+gives the child `devnull`. The child reads zero bytes and sees end-of-file
+immediately, whatever the parent's own stdin is: a terminal, a redirected file,
+or a pipe whose writer stays open. A command given no input therefore never
+waits on input that will not arrive, and concurrent runs cannot compete for the
+same parent stream.
+
+<!-- tested-example: stdin-default -->
+
+```python
+import sys
+
+from cuprum import Program, ProgramCatalogue, sh
+
+catalogue = ProgramCatalogue.from_programs(sys.executable, name="stdin-default")
+python = sh.make(Program(sys.executable), catalogue=catalogue)
+reader = python("-c", "import sys; print(repr(sys.stdin.read()))")
+result = reader.run_sync(timeout=5)
+assert result.stdout == "''\n"
+```
+
+This is a deliberate difference from `subprocess`, which inherits the parent's
+stdin when no `stdin` argument is given. Inherit explicitly when the child
+should read the parent's own input, such as a wrapper passing a redirected file
+through:
+
+<!-- tested-example: stdin-inherit -->
+
+```python
+import sys
+
+from cuprum import Program, ProgramCatalogue, RunOutputOptions, StdioTarget, sh
+
+catalogue = ProgramCatalogue.from_programs(sys.executable, name="stdin-inherit")
+python = sh.make(Program(sys.executable), catalogue=catalogue)
+reader = python("-c", "import sys; print(repr(sys.stdin.read()))")
+result = reader.run_sync(
+    output=RunOutputOptions(stdin=StdioTarget.inherit()),
+    timeout=5,
+)
+assert result.ok
+```
+
+`StdioTarget.inherit()` is the only way to hand a child the parent's stdin. An
+explicit `StdioTarget.pipe()` with no source is different again: the child gets
+a library-owned pipe that is closed at once, so it also reads end-of-file, but
+the run owns a pipe rather than passing `/dev/null`. Naming `inherit()` beside
+a `stdin=` source is refused before the child starts, because the two disagree
+about where input comes from.
 
 ## Connect a pipeline
 

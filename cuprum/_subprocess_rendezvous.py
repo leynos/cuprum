@@ -299,8 +299,8 @@ async def _await_exit_or_writer_failure(
     exit_wait : collections.abc.Coroutine[Any, Any, tuple[int, float]]
         The child's exit wait, not yet started.
     stdin_task : asyncio.Task[object] | None
-        The run's stdin writer, or ``None`` for an inherited stdin, which has
-        no pipe of cuprum's that can fail.
+        The run's stdin writer, or ``None`` for a run that started none, which
+        has no pipe of cuprum's that can fail.
     consumers : collections.abc.Sequence[asyncio.Task[object] | None], default=()
         The run's stdout and stderr consumers, in that order. A stream with no
         pipe of cuprum's has ``None`` in its slot and is skipped.

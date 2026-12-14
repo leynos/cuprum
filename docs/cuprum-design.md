@@ -1934,7 +1934,12 @@ For a single `SafeCmd`:
 
 - `cmd.run()` starts the process and awaits its completion;
 - stdin can be provided as a bytes object, string, or async iterator (design
-  detail);
+  detail). A run that supplies no source and no `RunOutputOptions.stdin` target
+  hands the child `devnull`, so it reads end-of-file at once;
+  `StdioTarget.inherit()` is the only way to pass the parent's stdin through,
+  and `StdioTarget.pipe()` gives a library-owned pipe closed at once. The
+  reasoning is recorded in
+  [ADR-034](adrs/adr-0034-default-standalone-command-stdin-to-end-of-file.md);
 - stdout/stderr are read asynchronously, optionally feeding tee sinks and
   capture buffers;
 - on completion, `run()` returns the captured output (or a richer result

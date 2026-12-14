@@ -170,10 +170,11 @@ class StdioTarget:
       whenever capture, echo, idle reporting, or line observation needs it.
       Cuprum creates it, consumes or writes it, and closes it.
     - :meth:`inherit` — the parent's stream, passed straight through. This is
-      the default for stdin, and the explicit way to let an unobserved stdout
-      or stderr through: an unset stdout or stderr whose pipe nobody reads
-      resolves to ``/dev/null`` instead, so the child cannot write into the
-      caller's terminal. Cuprum touches nothing either way.
+      the only way to give a child the parent's stdin, and the explicit way to
+      let an unobserved stdout or stderr through: an unset stdout or stderr
+      whose pipe nobody reads resolves to ``/dev/null`` instead, so the child
+      cannot write into the caller's terminal. Cuprum touches nothing either
+      way.
     - :meth:`path` — a file **cuprum owns**. The file is opened immediately
       before the spawn, its descriptor is handed to the child, and cuprum's
       copy is closed in a ``finally`` right after the spawn returns, so the

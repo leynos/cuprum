@@ -130,11 +130,11 @@ async def _write_stdin(
     """Write caller-provided stdin bytes and close the pipe.
 
     *stdin_data* is always a real ``bytes`` value: the only caller is
-    :func:`_spawn_stdin_writer`, which returns before starting this task for an
-    inherited stdin and routes a producer to the streaming writer instead. The
-    payload is empty only for a run that explicitly asked for a stdin pipe and
-    supplied no source, and writing nothing before closing is exactly the
-    child-side view that request describes.
+    :func:`_spawn_stdin_writer`, which starts no writer at all when the child
+    reads end-of-file or inherits, and routes a producer to the streaming
+    writer instead. The payload is empty only for a run that explicitly asked
+    for a stdin pipe and supplied no source, and writing nothing before closing
+    is exactly the child-side view that request describes.
 
     A failure escaping the write — the observation is caller code — is
     published to *log* before the close begins, because that close can stay
@@ -330,8 +330,8 @@ def _spawn_stdin_writer(
     Returns
     -------
     asyncio.Task[None] | None
-        The writer task, or ``None`` for an inherited stdin, which has no pipe
-        of cuprum's to write to or close.
+        The writer task, or ``None`` when the plan leaves the child a stream
+        cuprum neither owns nor writes to.
     """
     # The streaming writer imports this module back for the pipe primitives, so
     # a module-level import of it would close a cycle at load time, when neither
@@ -372,8 +372,8 @@ def _spawn_run_stdin_writer(
     Returns
     -------
     tuple[asyncio.Task[None] | None, _StdinWriterLog]
-        The writer task — ``None`` for an inherited stdin, which has no pipe of
-        cuprum's — and the log its failure is published to.
+        The writer task — ``None`` when the plan starts no writer — and the log
+        its failure is published to.
     """
     log = _StdinWriterLog()
     # Deferred for the same reason the dispatcher defers the writer itself:
