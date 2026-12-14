@@ -18,6 +18,8 @@ and would not prove the mechanism anyway.
 from __future__ import annotations
 
 import importlib
+import json
+import typing as typ
 
 import pytest
 
@@ -87,12 +89,15 @@ def test_an_unpublished_name_is_absent_from_hasattr_and_dir() -> None:
         "a lazy module must not answer True for an unpublished name"
     )
     advertised = set(dir(cuprum))
-    assert set(cuprum.__all__) <= advertised, (
-        "dir(cuprum) must advertise every published name, got "
-        f"{sorted(set(cuprum.__all__) - advertised)}"
-    )
     assert "definitely_not_here" not in advertised, (
         "dir(cuprum) must not advertise an unpublished name"
+    )
+    # Read in a fresh interpreter: this suite imports `cuprum.sh` elsewhere, and
+    # a bound submodule would make the check pass without `__dir__` naming it.
+    # A bare import is the only state in which "advertised but not yet bound" is
+    # the property actually under test.
+    assert _missing_from_dir_in_fresh_process() == [], (
+        "dir(cuprum) must advertise every published name in a fresh interpreter"
     )
 
 
@@ -170,3 +175,30 @@ def _package_root() -> object:
     import pathlib
 
     return pathlib.Path(cuprum.__file__).resolve().parent.parent
+
+
+def _missing_from_dir_in_fresh_process() -> list[str]:
+    """List published names absent from ``dir(cuprum)`` in a fresh interpreter.
+
+    Returns
+    -------
+    list[str]
+        The missing names, empty when ``dir`` advertises the whole surface.
+    """
+    import subprocess  # ruff: ignore[suspicious-subprocess-import] - the child code is a fixed literal
+    import sys
+
+    script = (
+        "import json\n"
+        "import cuprum\n"
+        "missing = [n for n in cuprum.__all__ if n not in dir(cuprum)]\n"
+        "print(json.dumps(missing))\n"
+    )
+    completed = subprocess.run(  # ruff: ignore[subprocess-without-shell-equals-true] - argv form; the child code is a fixed literal
+        [sys.executable, "-P", "-c", script],
+        capture_output=True,
+        text=True,
+        check=True,
+        env={"PYTHONPATH": str(_package_root()), "PATH": "/usr/bin:/bin"},
+    )
+    return typ.cast("list[str]", json.loads(completed.stdout))
