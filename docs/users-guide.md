@@ -4433,11 +4433,15 @@ Most applications should leave the backend on `auto`. The
   logger, whose `resolved_backend` field names the pathway.
 - `python`: forces the pure Python pathway, for example when debugging or
   reproducing an issue from a pure Python installation.
-- `rust`: requires the native extension. Pipeline execution raises
-  `ImportError` if it is unavailable, rather than silently falling back. The
-  error surfaces when the first hop reaches the resolver, so a pipeline whose
-  upstream stage keeps writing can appear to stall until its own deadline
-  expires. Set `timeout=` on any pipeline a test runs with `rust`.
+- `rust`: requires the native extension. When the extension is available the
+  hop runs natively; when it is not, the hop's own task raises `ImportError`
+  and the run never silently falls back to Python. The timing of that error
+  depends on the pipeline's shape: an upstream stage that exits promptly lets
+  the `ImportError` reach the caller, while one that keeps writing leaves the
+  failing hop's task unable to drain, so the run ends at its own `timeout=` with
+  `TimeoutExpired` and the `ImportError` is only logged. Give any pipeline a
+  test runs with `rust` a deadline, and catch `TimeoutExpired` as well as
+  `ImportError` around it.
 
 Set `CUPRUM_STREAM_BACKEND` before first backend resolution in the process.
 Cuprum resolves the backend once and caches it, so later changes have no
@@ -4554,10 +4558,12 @@ raises `TimeoutExpired` once `timeout` elapses. Give the child its own
 deadline, as above, and rely on the pipeline's own `timeout=` when a hung hop
 must not outlive the run.
 
-The child's own `CUPRUM_STREAM_BACKEND` is what decides its backend; the
-parent's setting never reaches it unless the parent passes it through. Use one
-child per value of the variable, and check the child's exit status and recorded
-backend rather than assuming the run took the path the value names.
+Pass the value through explicitly, as above: a child started with no `env`
+argument inherits the parent's `CUPRUM_STREAM_BACKEND`, so without an explicit
+mapping it would silently run under the parent's backend instead of the one the
+test names. Use one child per value of the variable, and check the child's exit
+status and recorded backend rather than assuming the run took the path the
+value names.
 
 Setting the variable with `monkeypatch.setenv` inside a running test is not
 enough once a hop has resolved the backend: the cached answer wins. The cache
@@ -5095,12 +5101,14 @@ the extension is not installed, instead of silently using the fallback. Check
 the installation with `is_rust_available()`, or set `CUPRUM_STREAM_BACKEND` to
 `auto` to fall back to the Python pathway automatically.
 
-The error is raised when the first inter-stage hop reaches the resolver, which
-is after the stages have started. If the upstream stage keeps writing, its
-output has nowhere to go until the failing hop closes the connection, so the
-run can look hung and only end at its own `timeout=`. This is why a pipeline a
-test runs with `rust` should always carry a deadline: without one, a missing
-extension is reported as a stalled run rather than as an error.
+The error is raised in the failing hop's task, after the stages have started,
+and whether the caller sees it depends on the pipeline's shape. With an
+upstream stage that exits promptly, the pipe closes and `ImportError` reaches
+the caller. With an upstream stage that keeps writing, that task cannot drain,
+so the run ends at its own `timeout=` and the caller sees `TimeoutExpired`
+instead; the `ImportError` appears only in the `cuprum._backend` warning log.
+Give such a pipeline a deadline, and handle `TimeoutExpired` alongside
+`ImportError`. Without a deadline the run does not end at all.
 
 #### Hops use the Python fallback on Windows
 
