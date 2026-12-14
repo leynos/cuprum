@@ -333,16 +333,18 @@ Documentation that states the old default: `cuprum/sh/safe_cmd.py`,
 Trace links:
 
 ```plaintext
-#819/REQ-omitted-eof -> EP-M1 -> test_stdin_default_eof::test_default_reads_zero_bytes_from_a_held_open_parent_pipe
-#819/REQ-omitted-eof -> EP-M1 -> test_stdin_default_eof::test_every_entry_point_sees_eof[run|run_sync|run_bytes|run_bytes_sync|lines|start|start_bytes]
+#819/REQ-omitted-eof -> EP-M1 -> test_stdin_default_eof::test_omitted_input_reads_end_of_file[omitted]
+#819/REQ-omitted-eof -> EP-M1 -> test_stdin_default_eof::test_omitted_input_reads_end_of_file[explicit-none]
 #819/REQ-supplied    -> EP-M2 -> test_safe_cmd_stdin::test_input_feeds_stdin (existing)
-#819/REQ-inherit     -> EP-M1 -> test_stdin_default_eof::test_explicit_inheritance_delivers_parent_bytes
+#819/REQ-inherit     -> EP-M1 -> test_stdin_default_eof::test_explicit_inheritance_delivers_the_parent_bytes
+#819/REQ-inherit     -> EP-M1 -> test_stdin_default_eof::test_the_default_consumes_nothing_from_the_parent
 #819/REQ-conflict    -> EP-M2 -> test_safe_cmd_stdin::test_an_inherited_stdin_beside_a_source_is_refused (existing)
-#819/REQ-pipe        -> EP-M2 -> test_stdin_default_eof::test_explicit_empty_pipe_keeps_its_contract
-#819/REQ-invariant   -> EP-M3 -> test_stdin_default_eof::test_default_is_independent_of_output_settings
-#819/REQ-owned       -> EP-M3 -> test_stdin_default_eof::test_default_run_emits_no_stdin_event
-#819/REQ-entrypoints -> EP-M1 -> test_stdin_default_eof::test_every_entry_point_sees_eof
-#819/REQ-pipeline    -> EP-M4 -> test_pipeline_stdio_policy::test_pipeline_head_reads_end_of_file
+#819/REQ-pipe        -> EP-M2 -> test_stdin_plan_contract::test_spawn_value_matches_the_caller_intention[explicit-pipe]
+#819/REQ-invariant   -> EP-M3 -> test_stdin_default_eof::test_capture_and_echo_do_not_change_the_default
+#819/REQ-owned       -> EP-M3 -> test_stdin_default_no_writer::test_omitted_input_emits_no_stdin_phase
+#819/REQ-owned       -> EP-M3 -> test_stdin_plan_contract::test_pipe_ownership_matches_the_spawn_value
+#819/REQ-entrypoints -> EP-M1 -> test_stdin_default_eof::test_every_entry_point_reads_end_of_file
+#819/REQ-pipeline    -> EP-M4 -> test_stdin_default_eof::test_a_pipeline_head_reads_end_of_file_under_a_held_open_parent
 #819/REQ-pipeline    -> EP-M4 -> test_pipeline_stdio_policy::test_pipeline_docstrings_describe_the_head_default
 #819/REQ-docs        -> EP-M5 -> docs/users-guide.md, docs/v0-2-0-migration-guide.md, CHANGELOG.md, adr-0034
 #819/REQ-downstream  -> EP-M6 -> ExecPlan "Downstream assessment" section
@@ -530,11 +532,72 @@ then push and open the draft pull request naming `(#819)` and `Closes #819`.
 
 Acceptance: each gate's log ends green and the pull request exists.
 
+## Downstream assessment
+
+Searched 2026-12-14 with `gh search code`, authenticated as `leynos`, against
+the known adoption candidates and every repository importing `cuprum`.
+
+- **BeatCue (`leynos/beatcue`)** — **Does not rely on inheritance.**
+  `beatcue/adapters/outbound/commands_cuprum.py` passes
+  `stdin=StdinInput(text=request.stdin_text or "")` on both `run_sync()` and
+  `run_bytes_sync()`, and its module docstring already stated that Cuprum
+  leaves stdin inherited when no source is given and that the adapter therefore
+  always supplies one. The new default changes nothing for it. Its adoption
+  postmortem (`docs/postmortems/cuprum-v0-2-0-beta3-adoption.md`) is the source
+  of the motivating evidence and needs no edit.
+- **CmdMox (`leynos/cmd-mox`)** — **Not a consumer.** Its repository refers to
+  Cuprum only for structure and release-pipeline precedent; it does not depend
+  on or import the package. The shim-reads-stdin observation is the motivating
+  evidence, not a downstream migration, and its fidelity question is out of
+  scope by the issue.
+- **claude-q (`leynos/claude-q`)** — **Cannot be affected yet.**
+  `claude_q/command_runner.py` calls `cmd.run_sync(context=..., echo=...,
+  capture=...)` with no `stdin`, so it would take the new default, but its
+  `pyproject.toml` pins `cuprum>=0.1.0, <0.2.0`, which excludes every 0.2.0
+  prerelease. It adopts the change only when it moves to 0.2.0, at which point
+  the migration guide covers it.
+- **zamburak (`leynos/zamburak`)** — **Takes the new default; no regression
+  expected, unverified at runtime.** `scripts/monty_sync.py` calls
+  `command(*args).run_sync(context=context)` with no `stdin`, and
+  `scripts/_cuprum_helpers.py` builds the commands. Its commands are `tofu`
+  and `monty`, which do not read stdin, so end-of-file is the correct input for
+  them. This was established by reading the call sites and the command
+  catalogue, not by running zamburak, so it is recorded as unverified at
+  runtime.
+- **Scripting-standards copies** — the remaining search hits are vendored copies
+  of `docs/scripting-standards.md` and `docs/cuprum-users-guide.md` in other
+  repositories. They are documentation, not call sites, and none of them
+  describes the omitted-stdin default.
+
+No follow-up issue is required: no adopter relies on the former default, and the
+one that takes the new default runs only commands that do not read stdin. The
+BeatCue postmortem's evidence is preserved unchanged.
+
 ## Outcomes & retrospective
 
-Not yet complete.
+The default is implemented and locally green. A command that supplies no input
+now reads `/dev/null` and sees end-of-file at once across `run`, `run_sync`,
+`run_bytes`, `run_bytes_sync`, `lines`, `start`, and `start_bytes`; explicit
+inheritance and the explicit empty pipe are unchanged; the pipeline head keeps
+its own default and its docstrings now state it.
+
+Three mutations confirmed the tests are not vacuous: mapping the default plan
+to `None` fails the held-open-pipe cases and the plan-mapping contract; mapping
+it to `PIPE` fails the no-writer-event case; and mapping the pipeline head to
+`None` fails the pipeline-head scenario. The BeatCue adoption evidence is
+preserved and no adopter depends on the removed default.
+
+Lesson: the harness had to own the parent's descriptor 0 in a supervised
+interpreter. pytest's own stdin is usually already at end-of-file, so an
+in-process test of the old default passed by accident and could not distinguish
+it from the new one. A pre-loaded pipe also had to be *released*, not merely
+written to, before a correct inheritance could observe end-of-file.
 
 ## Revision note
 
 Initial draft, 2026-12-14: authored from the verified current behaviour, the
 issue's public contract, and the coding plan supplied with the task.
+
+Second revision, 2026-12-14: recorded the downstream assessment and the
+implemented outcome, and noted the mutation checks that establish the tests are
+not vacuous.
