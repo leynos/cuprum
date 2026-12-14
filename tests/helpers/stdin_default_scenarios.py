@@ -29,6 +29,7 @@ hangs. The scenario reports through its exit status and standard output.
 
 from __future__ import annotations
 
+import os
 import sys
 import tempfile
 import typing as typ
@@ -231,15 +232,37 @@ SCENARIOS: dict[str, cabc.Callable[[], None]] = {
     "output_settings": _output_settings_cannot_change_the_default,
 }
 
+#: The environment variable that selects the asyncio spawn route. It matches
+#: the name the live-byte scenarios already use, so one supervisor convention
+#: covers both suites. When it equals ``fallback`` the scenario forces
+#: ``create_subprocess_exec``; otherwise the ``wait4`` route runs when the host
+#: provides it.
+_WAIT_ROUTE_ENV = "CUPRUM_LIVE_SCENARIO_WAIT_ROUTE"
+_FALLBACK_ROUTE = "fallback"
+
 
 def main(argv: list[str], scenarios: dict[str, cabc.Callable[[], None]]) -> int:
-    """Dispatch one scenario by name and report success on standard output."""
+    """Dispatch one scenario by name, on the route the environment selects."""
     if len(argv) != _EXPECTED_ARGV or argv[1] not in scenarios:
         print(f"usage: {argv[0]} <{'|'.join(sorted(scenarios))}>", file=sys.stderr)
         return 2
     name = argv[1]
+    if os.environ.get(_WAIT_ROUTE_ENV) == _FALLBACK_ROUTE:
+        from cuprum import _wait4_spawn
+
+        # The dispatch reads this at call time, so patching it selects the
+        # asyncio fallback for this scenario alone, without replacing the
+        # branch under test.
+        vars(_wait4_spawn)["wait4_resource_measurement_available"] = lambda: False
     scenarios[name]()
-    print(f"SCENARIO-OK:{name}")
+    # Report the route the host actually has, so the caller can assert the arm
+    # it asked for rather than reading a label the scenario never took.
+    from cuprum import _wait4_spawn
+
+    route = (
+        "wait4" if _wait4_spawn.wait4_resource_measurement_available() else "asyncio"
+    )
+    print(f"SCENARIO-OK:{name} route={route}")
     return 0
 
 
