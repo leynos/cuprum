@@ -38,37 +38,23 @@ from pytest_bdd import given, scenario, then, when
 from cuprum import ExecutionContext
 from cuprum.capture_policy import BoundedCapture, FullCapture
 from cuprum.sh import PipelineResult, RunOutputOptions
+from tests.behaviour._bounded_capture_steps import ANNOUNCEMENT as _ANNOUNCEMENT
+from tests.behaviour._bounded_capture_steps import BOUND as _BOUND
+from tests.behaviour._bounded_capture_steps import DROPPED as _DROPPED
+from tests.behaviour._bounded_capture_steps import PAYLOAD as _PAYLOAD
+from tests.behaviour._bounded_capture_steps import PAYLOAD_LEN as _PAYLOAD_LEN
 from tests.behaviour._bounded_capture_steps import (
-    ANNOUNCEMENT,
-    BOUND,
-    DROPPED,
-    PAYLOAD,
-    PAYLOAD_LEN,
-    PRODUCER_SOURCE,
-    RELAY_SOURCE,
-    REPORTER_SOURCE,
-    STDERR_LEN,
-    STDERR_TEXT,
-    TAIL,
+    PRODUCER_SOURCE as _PRODUCER_SOURCE,
 )
+from tests.behaviour._bounded_capture_steps import RELAY_SOURCE as _RELAY_SOURCE
 from tests.behaviour._bounded_capture_steps import (
-    capture as _capture,
+    REPORTER_SOURCE as _REPORTER_SOURCE,
 )
-from tests.behaviour._bounded_capture_steps import (
-    run_pipeline as _run_pipeline,
-)
-
-_BOUND = BOUND
-_PAYLOAD = PAYLOAD
-_PAYLOAD_LEN = PAYLOAD_LEN
-_TAIL = TAIL
-_DROPPED = DROPPED
-_ANNOUNCEMENT = ANNOUNCEMENT
-_STDERR_LEN = STDERR_LEN
-_STDERR_TEXT = STDERR_TEXT
-_PRODUCER_SOURCE = PRODUCER_SOURCE
-_RELAY_SOURCE = RELAY_SOURCE
-_REPORTER_SOURCE = REPORTER_SOURCE
+from tests.behaviour._bounded_capture_steps import STDERR_LEN as _STDERR_LEN
+from tests.behaviour._bounded_capture_steps import STDERR_TEXT as _STDERR_TEXT
+from tests.behaviour._bounded_capture_steps import TAIL as _TAIL
+from tests.behaviour._bounded_capture_steps import capture as _capture
+from tests.behaviour._bounded_capture_steps import run_pipeline as _run_pipeline
 
 
 @scenario(
