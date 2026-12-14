@@ -254,7 +254,7 @@ def test_generated_lines_reach_the_hook_with_the_drawn_payload(
 
     expected_lines = _decoded_lines(case.lines)
     if not payload:
-        assert captured == [], "an empty payload must emit no line events"
+        assert not captured, "an empty payload must emit no line events"
         return
     observed = [event.line for event in captured]
     assert observed == expected_lines, (
