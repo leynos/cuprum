@@ -383,3 +383,47 @@ def test_a_version_2_session_whose_counts_do_not_match_is_refused() -> None:
     assert "collected_counts" in raised.value.reason, (
         f"the refusal must name the mismatched field, got {raised.value.reason}"
     )
+
+
+def test_a_version_2_session_with_a_repeated_id_is_refused() -> None:
+    """Refuse a flat list that repeats a node beside a count.
+
+    A counts-bearing document states multiplicity in the counts, so a repeated
+    entry in its flat list is malformed evidence rather than a genuine
+    duplicate. Reading both would multiply the node by its count and inflate
+    the fidelity comparison's multiset, which is exactly what the counts exist
+    to prevent.
+    """
+    from scripts.pytest_layout_loader import EvidenceError
+    from scripts.pytest_layout_session_adapter import run_record_from_session
+
+    session = _v2_session({"a": 2})
+    session["collected"] = ["a", "a"]
+
+    with pytest.raises(EvidenceError) as raised:
+        run_record_from_session(session, _identity())
+    assert "collected_counts" in raised.value.reason, (
+        f"the refusal must name the counts field, got {raised.value.reason}"
+    )
+
+
+def test_a_legacy_session_may_repeat_a_node() -> None:
+    """Keep a repeated ID valid where the flat list is the only multiplicity.
+
+    A version 1 document carries its multiplicity by repeating entries, so
+    rejecting a repeat there would erase a genuine duplicate.
+    """
+    from scripts.pytest_layout_session_adapter import run_record_from_session
+
+    session = {
+        "collected": ["a", "a", "b"],
+        "outcomes": {},
+        "skip_reasons": {},
+        "xfail_reasons": {},
+        "exit_status": 0,
+    }
+
+    record = run_record_from_session(session, _identity())
+    assert record.node_ids == ("a", "a", "b"), (
+        f"a legacy document keeps its repeated entry, got {record.node_ids}"
+    )

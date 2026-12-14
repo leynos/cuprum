@@ -224,13 +224,15 @@ def _expanded_from_counts(
     ------
     EvidenceError
         If the counts do not describe exactly the collected nodes with positive
-        integer counts. A count that named a node the session did not collect,
-        or omitted one it did, would silently change the comparison's sample.
+        integer counts, or ``collected`` itself repeats a node. A counts-bearing
+        document states multiplicity in the counts, so a repeated entry in its
+        flat list is malformed evidence rather than a genuine duplicate: reading
+        both would multiply the node by the count and inflate the multiset.
     """
     if not _is_count_map(counts):
         raise EvidenceError(_session_field_message("collected_counts"))
     decoded = typ.cast("dict[str, int]", counts)
-    if set(decoded) != set(collected):
+    if set(decoded) != set(collected) or len(decoded) != len(collected):
         raise EvidenceError(_counts_mismatch_message())
     return tuple(node for node in collected for _ in range(decoded[node]))
 
