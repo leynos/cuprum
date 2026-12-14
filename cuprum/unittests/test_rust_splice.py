@@ -91,10 +91,17 @@ class TestSpliceOptimization:
         assert transferred == len(payload), "expected all bytes transferred"
 
     @staticmethod
-    def test_broken_pipe_drains_reader(
+    def test_broken_pipe_stops_and_returns_promptly(
         rust_streams: ModuleType,
     ) -> None:
-        """Verify BrokenPipe handling drains the reader to avoid upstream deadlock."""
+        """Verify BrokenPipe stops the transfer without blocking on a drain.
+
+        The pump must not keep reading after the downstream hangs up: holding
+        the upstream read end open is what keeps a producer alive, so the
+        caller releases it instead. The regression is that the pump *returns*;
+        a drain-to-EOF would keep it reading a source nobody is writing to and
+        hang here.
+        """
         total_bytes = 1024 * 1024  # 1 MiB
 
         # Use _pipe_pair for resource management. The context manager creates:
@@ -108,10 +115,15 @@ class TestSpliceOptimization:
                     stack.callback(_safe_close, src_write_fd)
                     remaining = total_bytes
                     chunk = b"x" * 8192
-                    while remaining > 0:
-                        to_write = min(len(chunk), remaining)
-                        os.write(src_write_fd, chunk[:to_write])
-                        remaining -= to_write
+                    try:
+                        while remaining > 0:
+                            to_write = min(len(chunk), remaining)
+                            os.write(src_write_fd, chunk[:to_write])
+                            remaining -= to_write
+                    except BrokenPipeError:
+                        # The pump stopped and its caller released the reader,
+                        # exactly as the contract requires.
+                        return
 
             writer_thread = threading.Thread(target=writer)
             writer_thread.start()
@@ -121,21 +133,34 @@ class TestSpliceOptimization:
             # handles double-close gracefully.
             _safe_close(dst_read_fd)
 
-            # rust_pump_stream should:
-            # - return promptly
-            # - report the number of bytes actually written
-            # - drain the remaining data from src_read_fd so the writer is not blocked
-            bytes_pumped = rust_streams.rust_pump_stream(
-                src_read_fd,
-                dst_write_fd,
-                buffer_size=64 * 1024,
+            # rust_pump_stream must return promptly with a partial count. Bound
+            # the call so a drain that keeps reading fails instead of hanging.
+            outcome: dict[str, int] = {}
+
+            def pump() -> None:
+                """Run the pump, recording its count for the assertion below."""
+                outcome["bytes_pumped"] = rust_streams.rust_pump_stream(
+                    src_read_fd,
+                    dst_write_fd,
+                    buffer_size=64 * 1024,
+                )
+
+            pump_thread = threading.Thread(target=pump, daemon=True)
+            pump_thread.start()
+            pump_thread.join(timeout=5.0)
+            assert not pump_thread.is_alive(), (
+                "the pump must return at a broken pipe, not drain the reader"
             )
 
-            writer_thread.join(timeout=2.0)
+            # Release the reader so the writer thread cannot outlive the test
+            # blocked on a full pipe; the closes happen at _pipe_pair exit.
+            _safe_close(src_read_fd)
+            writer_thread.join(timeout=5.0)
             assert not writer_thread.is_alive(), (
-                "writer blocked because splice did not drain the reader"
+                "releasing the reader must release the producer"
             )
 
+            bytes_pumped = outcome["bytes_pumped"]
             assert 0 <= bytes_pumped < total_bytes, (
                 "expected partial transfer count due to broken pipe"
             )

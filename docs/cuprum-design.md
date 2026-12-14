@@ -5292,10 +5292,11 @@ reach the machine at all.
 Keeping the decision `io::Error`-free is what makes it verifiable: proptests
 fold random event scripts through `advance`, and Kani proves the same
 invariants — the total is monotonic, the writer never reopens once latched, a
-closed writer drains without accruing bytes, and the loop stops exactly on a
-zero-length read — over unbounded byte counts and arbitrary starting states.
-That is deliberately unlike the splice path, whose `io::Error` values are not
-Kani-tractable; the developers' guide records the commands and the bounds.
+closed writer accrues no further bytes and stops the loop, and the loop stops
+exactly on end of input or a downstream close — over unbounded byte counts and
+arbitrary starting states. That is deliberately unlike the splice path, whose
+`io::Error` values are not Kani-tractable; the developers' guide records the
+commands and the bounds.
 
 ### 13.8 Build and Distribution
 

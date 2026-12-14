@@ -5,8 +5,10 @@ This ExecPlan is a living document. The sections `Constraints`, `Tolerances`,
 `Outcomes & retrospective`, `Conformance basis`, and `Verification plan` must
 be kept up to date as work proceeds.
 
-Status: IN PROGRESS — planning complete, EP-M1 (Rust transfer-policy change)
-not yet started.
+Status: IN PROGRESS — EP-M1 (Rust transfer policy) and EP-M2 (Python hand-off
+wiring) are implemented and committed as `9c73d57bd`; their Rust and Python
+gate suites pass locally. EP-M3 (documentation review, extension build and the
+end-to-end regression) and EP-M4 (full gates, CodeRabbit, draft PR) remain.
 
 Issue: [#822](https://github.com/leynos/cuprum/issues/822).
 
