@@ -17,6 +17,7 @@ and would not prove the mechanism anyway.
 
 from __future__ import annotations
 
+import ast
 import importlib
 import json
 import typing as typ
@@ -122,27 +123,48 @@ def test_type_checking_block_matches_the_export_table() -> None:
     completion, and the omission has no runtime symptom. Reading the module's
     source is the only way to see it.
     """
-    import ast
     import inspect
 
     source = inspect.getsource(cuprum)
-    tree = ast.parse(source)
-    declared: set[str] = set()
-    for node in tree.body:
-        if not isinstance(node, ast.If):
-            continue
-        is_type_checking = (
-            isinstance(node.test, ast.Attribute) and node.test.attr == "TYPE_CHECKING"
-        )
-        if not is_type_checking:
-            continue
-        for statement in node.body:
-            if isinstance(statement, ast.ImportFrom):
-                declared.update(alias.asname or alias.name for alias in statement.names)
+    declared = _type_checking_imports(ast.parse(source))
 
     assert declared == set(cuprum.__all__), (
         "the TYPE_CHECKING block must declare exactly the published names; the "
         f"symmetric difference is {sorted(declared ^ set(cuprum.__all__))}"
+    )
+
+
+def _type_checking_imports(tree: ast.Module) -> set[str]:
+    """Collect the names a module's ``if TYPE_CHECKING:`` blocks import.
+
+    Returns
+    -------
+    set[str]
+        The names bound in every ``TYPE_CHECKING`` block, by the alias a caller
+        would import.
+    """
+    declared: set[str] = set()
+    for node in tree.body:
+        if not _is_type_checking_guard(node):
+            continue
+        for statement in node.body:
+            if isinstance(statement, ast.ImportFrom):
+                declared.update(alias.asname or alias.name for alias in statement.names)
+    return declared
+
+
+def _is_type_checking_guard(node: ast.AST) -> bool:
+    """Report whether *node* is an ``if TYPE_CHECKING:`` statement.
+
+    Returns
+    -------
+    bool
+        ``True`` when the node tests ``typ.TYPE_CHECKING``.
+    """
+    return (
+        isinstance(node, ast.If)
+        and isinstance(node.test, ast.Attribute)
+        and node.test.attr == "TYPE_CHECKING"
     )
 
 

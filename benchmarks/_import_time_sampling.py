@@ -355,20 +355,7 @@ def compare_trees(
     """
     _require_positive(config.repeat)
     resolved_roots = [_resolve_root(root) for root in roots]
-    # Keyed by position, not by (root, statement) value, so two identical
-    # ``--statement`` arguments stay two measurements rather than sharing one
-    # sample sequence.
-    samples: dict[tuple[int, int], list[ImportSample]] = {
-        (root_index, statement_index): []
-        for root_index in range(len(resolved_roots))
-        for statement_index in range(len(statements))
-    }
-    for _ in range(config.repeat):
-        for root_index, root in enumerate(resolved_roots):
-            for statement_index, statement in enumerate(statements):
-                samples[root_index, statement_index].append(
-                    measure_once(root, statement, config.timeout_s)
-                )
+    samples = _interleaved_samples(resolved_roots, statements, config)
     return tuple(
         ImportMeasurement(
             label=root.name,
@@ -379,3 +366,33 @@ def compare_trees(
         for root_index, root in enumerate(resolved_roots)
         for statement_index in range(len(statements))
     )
+
+
+def _interleaved_samples(
+    roots: cabc.Sequence[pth.Path],
+    statements: cabc.Sequence[str],
+    config: SampleConfig,
+) -> dict[tuple[int, int], list[ImportSample]]:
+    """Collect samples round by round across *roots* and *statements*.
+
+    Keyed by position, not by ``(root, statement)`` value, so two identical
+    ``--statement`` arguments stay two measurements rather than sharing one
+    sample sequence.
+
+    Returns
+    -------
+    dict[tuple[int, int], list[ImportSample]]
+        The samples for each ``(root_index, statement_index)`` pair.
+    """
+    samples: dict[tuple[int, int], list[ImportSample]] = {
+        (root_index, statement_index): []
+        for root_index in range(len(roots))
+        for statement_index in range(len(statements))
+    }
+    for _ in range(config.repeat):
+        for root_index, root in enumerate(roots):
+            for statement_index, statement in enumerate(statements):
+                samples[root_index, statement_index].append(
+                    measure_once(root, statement, config.timeout_s)
+                )
+    return samples
