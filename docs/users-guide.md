@@ -4467,17 +4467,20 @@ its scenarios.
 A test that must exercise one named backend should start a fresh process with
 `CUPRUM_STREAM_BACKEND` already set. Each backend then gets its own interpreter
 and its own resolution cache. Running the same tests twice, once per value,
-covers both pathways, but note what the second run does and does not prove: a
-`rust` value only requests the Rust pathway, and the per-hop fall-back
-described above still applies, so a green run there does not by itself
-establish that any hop ran natively.
+covers both selections, not necessarily both pathways: a `rust` value only
+requests the Rust pathway, and the per-hop fall-back described above still
+applies, so a green run there does not by itself establish that any hop ran
+natively.
 
 A test that must prove native execution should register an `observe_pump` hook
-and assert the routing decision for each hop: a `declined` event means that hop
-fell back, and only a `handoff` event reports that the Rust worker took the
-transfer. That assertion cannot pass on a hop that always falls back, such as
-every Windows asyncio subprocess pipe, so a native-coverage test must skip or
-mark that case rather than fail on it. See
+and assert, for each hop, that a `handoff` event carries
+`RustPumpHandoffOutcome.SUBMITTED`. The phase alone is not enough: the pump
+emits it for abandoned and failed hand-offs too, so check the outcome. A
+`submitted` outcome means the executor accepted the submission; it does not
+mean the worker has started or finished. A `declined` event means that hop fell
+back instead. This assertion cannot pass on a hop that always falls back, such
+as every Windows asyncio subprocess pipe, so a native-coverage test must skip
+or mark that case rather than fail on it. See
 [Counting pump routing decisions](#counting-pump-routing-decisions).
 
 <!-- shell-example: backend-per-process -->
