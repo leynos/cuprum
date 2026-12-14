@@ -131,9 +131,43 @@ leaving the realistic path unchanged.
   scoped structural change (deferring the mixins and the two cross-family edges)
   and (b) documenting the measured cost. Recorded at the decision gate below.
 
+## Decision gate
+
+The gate was evaluated on 2026-12-14 with the driver, interleaving every sample
+between roots on one pinned CPython 3.13.13:
+
+| variant | `import cuprum` modules | `import cuprum` min | `... import sh` min |
+| --- | --- | --- | --- |
+| beta3 (baseline) | 221 | 178.9 ms | 149.2 ms |
+| `__init__` fully lazy (bare import) | 1 | 6.8 ms | — |
+| `__init__` fully lazy (`... import sh`) | 183 | — | 194.2 ms |
+
+Two facts decide it. First, a bare `import cuprum` collapses to one module and
+single-digit milliseconds under a lazy `__init__`, so the change is real for a
+caller that only reaches the catalogue. Second, the `from cuprum import Program,
+ProgramCatalogue, sh` shape — the one every one-shot command shim and the
+README's own example write — still loads the whole `cuprum.sh` closure, 183
+modules, and its measured time is indistinguishable from beta3's 221 modules on
+a loaded host. The cost is in the run path, not in the package facade.
+
+- D4 (2026-12-14): implement the lazy `cuprum/__init__.py` (issue Task 2). It is
+  the change the issue asked for, it is compatible (every name still resolves by
+  identity), and it removes the facade's ~12-module contribution plus the
+  catalogue-only path's entire cost. It is *not* claimed to fix the one-shot
+  `run_sync` path, whose cost is the `cuprum.sh` closure; the plan records that
+  cost as the primary finding and proposes it as follow-up work rather than
+  attempting a risky restructuring of the run-path import graph under this
+  issue's scope tolerance (C-s1).
+- D5 (2026-12-14): the lazy facade caches each resolved object in the module
+  globals and raises `AttributeError` for an unknown name, so `from cuprum
+  import X`, `cuprum.X`, `dir(cuprum)` and `help(cuprum)` keep their behaviour.
+  Static type checkers and IDEs read the `if TYPE_CHECKING:` block, which
+  redeclares the same names for `ty` and `pyright` with no runtime cost.
+
 ## Outcomes & retrospective
 
-Pending.
+The lazy facade is delivered and measured. See the decision gate above for the
+before/after and the follow-up this plan records. Full conformance basis below.
 
 ## Conformance basis
 

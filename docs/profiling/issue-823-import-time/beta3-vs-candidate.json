@@ -1,0 +1,908 @@
+{
+  "repeat": 20,
+  "statements": [
+    "import cuprum",
+    "from cuprum import Program",
+    "from cuprum import Program, ProgramCatalogue, sh",
+    "import cuprum.sh"
+  ],
+  "interpreter": "3.13.13 (main, Apr 14 2026, 14:28:56) [Clang 22.1.3 ]",
+  "measurements": [
+    {
+      "label": "beta3",
+      "root": "/tmp/issue823-final/beta3",
+      "statement": "import cuprum",
+      "modules": 221,
+      "min_import_ms": 183.822974,
+      "median_import_ms": 250.96388000000002,
+      "min_total_ms": 222.0715560913086,
+      "median_total_ms": 287.101505279541,
+      "samples": [
+        {
+          "import_ms": 1123.100469,
+          "total_ms": 1486.0768413543701,
+          "modules": 221
+        },
+        {
+          "import_ms": 1015.777904,
+          "total_ms": 1354.9736986160278,
+          "modules": 221
+        },
+        {
+          "import_ms": 253.30592,
+          "total_ms": 295.27174282073975,
+          "modules": 221
+        },
+        {
+          "import_ms": 258.535412,
+          "total_ms": 302.29476261138916,
+          "modules": 221
+        },
+        {
+          "import_ms": 258.310128,
+          "total_ms": 294.4645595550537,
+          "modules": 221
+        },
+        {
+          "import_ms": 237.873341,
+          "total_ms": 285.74995517730713,
+          "modules": 221
+        },
+        {
+          "import_ms": 250.353306,
+          "total_ms": 288.4530553817749,
+          "modules": 221
+        },
+        {
+          "import_ms": 265.684524,
+          "total_ms": 303.75960540771484,
+          "modules": 221
+        },
+        {
+          "import_ms": 230.957185,
+          "total_ms": 277.4590358734131,
+          "modules": 221
+        },
+        {
+          "import_ms": 197.950291,
+          "total_ms": 238.90321731567383,
+          "modules": 221
+        },
+        {
+          "import_ms": 215.508345,
+          "total_ms": 269.7211561203003,
+          "modules": 221
+        },
+        {
+          "import_ms": 251.574454,
+          "total_ms": 282.30898094177246,
+          "modules": 221
+        },
+        {
+          "import_ms": 217.516076,
+          "total_ms": 265.0313024520874,
+          "modules": 221
+        },
+        {
+          "import_ms": 206.082748,
+          "total_ms": 240.02889442443848,
+          "modules": 221
+        },
+        {
+          "import_ms": 266.661098,
+          "total_ms": 305.8797359466553,
+          "modules": 221
+        },
+        {
+          "import_ms": 263.793594,
+          "total_ms": 300.8455400466919,
+          "modules": 221
+        },
+        {
+          "import_ms": 231.23654,
+          "total_ms": 259.10875129699707,
+          "modules": 221
+        },
+        {
+          "import_ms": 183.822974,
+          "total_ms": 222.0715560913086,
+          "modules": 221
+        },
+        {
+          "import_ms": 212.731581,
+          "total_ms": 277.82794189453125,
+          "modules": 221
+        },
+        {
+          "import_ms": 255.718769,
+          "total_ms": 361.4993896484375,
+          "modules": 221
+        }
+      ]
+    },
+    {
+      "label": "beta3",
+      "root": "/tmp/issue823-final/beta3",
+      "statement": "from cuprum import Program",
+      "modules": 221,
+      "min_import_ms": 147.838044,
+      "median_import_ms": 181.56382250000001,
+      "min_total_ms": 179.03292846679688,
+      "median_total_ms": 218.58461666107178,
+      "samples": [
+        {
+          "import_ms": 1581.099187,
+          "total_ms": 1909.187307357788,
+          "modules": 221
+        },
+        {
+          "import_ms": 1196.318755,
+          "total_ms": 1375.2070417404175,
+          "modules": 221
+        },
+        {
+          "import_ms": 154.698621,
+          "total_ms": 186.02484703063965,
+          "modules": 221
+        },
+        {
+          "import_ms": 192.05758,
+          "total_ms": 240.56720352172852,
+          "modules": 221
+        },
+        {
+          "import_ms": 309.313999,
+          "total_ms": 384.3606958389282,
+          "modules": 221
+        },
+        {
+          "import_ms": 253.92864,
+          "total_ms": 302.3124313354492,
+          "modules": 221
+        },
+        {
+          "import_ms": 174.158713,
+          "total_ms": 212.59356784820557,
+          "modules": 221
+        },
+        {
+          "import_ms": 249.615954,
+          "total_ms": 286.9516134262085,
+          "modules": 221
+        },
+        {
+          "import_ms": 168.118169,
+          "total_ms": 204.50540351867676,
+          "modules": 221
+        },
+        {
+          "import_ms": 159.357093,
+          "total_ms": 200.01432418823242,
+          "modules": 221
+        },
+        {
+          "import_ms": 205.057342,
+          "total_ms": 259.7158613204956,
+          "modules": 221
+        },
+        {
+          "import_ms": 166.534415,
+          "total_ms": 211.37893104553223,
+          "modules": 221
+        },
+        {
+          "import_ms": 188.757679,
+          "total_ms": 221.58171939849854,
+          "modules": 221
+        },
+        {
+          "import_ms": 159.548117,
+          "total_ms": 194.57518005371094,
+          "modules": 221
+        },
+        {
+          "import_ms": 168.73855,
+          "total_ms": 209.84423732757568,
+          "modules": 221
+        },
+        {
+          "import_ms": 160.708615,
+          "total_ms": 199.731219291687,
+          "modules": 221
+        },
+        {
+          "import_ms": 147.838044,
+          "total_ms": 179.03292846679688,
+          "modules": 221
+        },
+        {
+          "import_ms": 174.369966,
+          "total_ms": 215.58751392364502,
+          "modules": 221
+        },
+        {
+          "import_ms": 213.557394,
+          "total_ms": 311.5832462310791,
+          "modules": 221
+        },
+        {
+          "import_ms": 396.414772,
+          "total_ms": 483.37367248535156,
+          "modules": 221
+        }
+      ]
+    },
+    {
+      "label": "beta3",
+      "root": "/tmp/issue823-final/beta3",
+      "statement": "from cuprum import Program, ProgramCatalogue, sh",
+      "modules": 221,
+      "min_import_ms": 164.168808,
+      "median_import_ms": 209.5282965,
+      "min_total_ms": 198.38955783843994,
+      "median_total_ms": 252.12482690811157,
+      "samples": [
+        {
+          "import_ms": 908.301536,
+          "total_ms": 1282.0640964508057,
+          "modules": 221
+        },
+        {
+          "import_ms": 400.381064,
+          "total_ms": 479.21570587158203,
+          "modules": 221
+        },
+        {
+          "import_ms": 171.855017,
+          "total_ms": 211.3238697052002,
+          "modules": 221
+        },
+        {
+          "import_ms": 181.988173,
+          "total_ms": 228.49151611328125,
+          "modules": 221
+        },
+        {
+          "import_ms": 207.449589,
+          "total_ms": 261.04926013946533,
+          "modules": 221
+        },
+        {
+          "import_ms": 211.607004,
+          "total_ms": 243.2003936767578,
+          "modules": 221
+        },
+        {
+          "import_ms": 221.515607,
+          "total_ms": 262.0199861526489,
+          "modules": 221
+        },
+        {
+          "import_ms": 190.898763,
+          "total_ms": 236.90070819854736,
+          "modules": 221
+        },
+        {
+          "import_ms": 212.874724,
+          "total_ms": 268.2430238723755,
+          "modules": 221
+        },
+        {
+          "import_ms": 164.168808,
+          "total_ms": 198.38955783843994,
+          "modules": 221
+        },
+        {
+          "import_ms": 270.817343,
+          "total_ms": 315.4032745361328,
+          "modules": 221
+        },
+        {
+          "import_ms": 170.896173,
+          "total_ms": 205.36915683746338,
+          "modules": 221
+        },
+        {
+          "import_ms": 196.948597,
+          "total_ms": 231.40294075012207,
+          "modules": 221
+        },
+        {
+          "import_ms": 219.15279,
+          "total_ms": 263.9558563232422,
+          "modules": 221
+        },
+        {
+          "import_ms": 235.457054,
+          "total_ms": 289.39176082611084,
+          "modules": 221
+        },
+        {
+          "import_ms": 172.193312,
+          "total_ms": 214.46230792999268,
+          "modules": 221
+        },
+        {
+          "import_ms": 188.608278,
+          "total_ms": 216.60407161712646,
+          "modules": 221
+        },
+        {
+          "import_ms": 173.129987,
+          "total_ms": 215.33634185791016,
+          "modules": 221
+        },
+        {
+          "import_ms": 251.639856,
+          "total_ms": 314.2675476074219,
+          "modules": 221
+        },
+        {
+          "import_ms": 281.214654,
+          "total_ms": 372.4190902709961,
+          "modules": 221
+        }
+      ]
+    },
+    {
+      "label": "beta3",
+      "root": "/tmp/issue823-final/beta3",
+      "statement": "import cuprum.sh",
+      "modules": 221,
+      "min_import_ms": 164.403621,
+      "median_import_ms": 224.292956,
+      "min_total_ms": 204.79497814178467,
+      "median_total_ms": 265.5062007904053,
+      "samples": [
+        {
+          "import_ms": 1269.551382,
+          "total_ms": 1420.0237674713135,
+          "modules": 221
+        },
+        {
+          "import_ms": 217.960753,
+          "total_ms": 264.8243598937988,
+          "modules": 221
+        },
+        {
+          "import_ms": 654.01381,
+          "total_ms": 701.2330026626587,
+          "modules": 221
+        },
+        {
+          "import_ms": 255.037388,
+          "total_ms": 299.792742729187,
+          "modules": 221
+        },
+        {
+          "import_ms": 323.712013,
+          "total_ms": 385.3129196166992,
+          "modules": 221
+        },
+        {
+          "import_ms": 186.581235,
+          "total_ms": 225.48425960540771,
+          "modules": 221
+        },
+        {
+          "import_ms": 183.346924,
+          "total_ms": 216.05392360687256,
+          "modules": 221
+        },
+        {
+          "import_ms": 246.048138,
+          "total_ms": 277.53459644317627,
+          "modules": 221
+        },
+        {
+          "import_ms": 306.82037,
+          "total_ms": 376.54541301727295,
+          "modules": 221
+        },
+        {
+          "import_ms": 181.789711,
+          "total_ms": 226.1702995300293,
+          "modules": 221
+        },
+        {
+          "import_ms": 170.76034,
+          "total_ms": 220.55839252471924,
+          "modules": 221
+        },
+        {
+          "import_ms": 281.874863,
+          "total_ms": 333.81349086761475,
+          "modules": 221
+        },
+        {
+          "import_ms": 164.403621,
+          "total_ms": 204.79497814178467,
+          "modules": 221
+        },
+        {
+          "import_ms": 230.625159,
+          "total_ms": 266.1880416870117,
+          "modules": 221
+        },
+        {
+          "import_ms": 206.16611,
+          "total_ms": 246.21544075012207,
+          "modules": 221
+        },
+        {
+          "import_ms": 215.081178,
+          "total_ms": 249.6625747680664,
+          "modules": 221
+        },
+        {
+          "import_ms": 189.126125,
+          "total_ms": 221.84990406036377,
+          "modules": 221
+        },
+        {
+          "import_ms": 187.912405,
+          "total_ms": 234.88302421569824,
+          "modules": 221
+        },
+        {
+          "import_ms": 321.241146,
+          "total_ms": 387.5889844894409,
+          "modules": 221
+        },
+        {
+          "import_ms": 446.769663,
+          "total_ms": 549.7092218399048,
+          "modules": 221
+        }
+      ]
+    },
+    {
+      "label": "issue823-cand",
+      "root": "/tmp/issue823-cand",
+      "statement": "import cuprum",
+      "modules": 2,
+      "min_import_ms": 6.45907,
+      "median_import_ms": 9.03809,
+      "min_total_ms": 16.696640014648438,
+      "median_total_ms": 22.09111213684082,
+      "samples": [
+        {
+          "import_ms": 14.242731,
+          "total_ms": 61.6576566696167,
+          "modules": 2
+        },
+        {
+          "import_ms": 10.88703,
+          "total_ms": 23.409993171691895,
+          "modules": 2
+        },
+        {
+          "import_ms": 17.692764,
+          "total_ms": 39.22005844116211,
+          "modules": 2
+        },
+        {
+          "import_ms": 11.55685,
+          "total_ms": 25.178470611572266,
+          "modules": 2
+        },
+        {
+          "import_ms": 12.753787,
+          "total_ms": 29.50458812713623,
+          "modules": 2
+        },
+        {
+          "import_ms": 10.466922,
+          "total_ms": 23.560405731201172,
+          "modules": 2
+        },
+        {
+          "import_ms": 9.356875,
+          "total_ms": 22.218974113464355,
+          "modules": 2
+        },
+        {
+          "import_ms": 6.528392,
+          "total_ms": 16.696640014648438,
+          "modules": 2
+        },
+        {
+          "import_ms": 8.787066,
+          "total_ms": 21.963250160217285,
+          "modules": 2
+        },
+        {
+          "import_ms": 7.858573,
+          "total_ms": 21.75078773498535,
+          "modules": 2
+        },
+        {
+          "import_ms": 11.637662,
+          "total_ms": 24.54093074798584,
+          "modules": 2
+        },
+        {
+          "import_ms": 7.05146,
+          "total_ms": 18.33136558532715,
+          "modules": 2
+        },
+        {
+          "import_ms": 8.088805,
+          "total_ms": 18.70680046081543,
+          "modules": 2
+        },
+        {
+          "import_ms": 6.45907,
+          "total_ms": 17.373760223388672,
+          "modules": 2
+        },
+        {
+          "import_ms": 9.218433,
+          "total_ms": 20.40586757659912,
+          "modules": 2
+        },
+        {
+          "import_ms": 9.373596,
+          "total_ms": 22.629291534423828,
+          "modules": 2
+        },
+        {
+          "import_ms": 6.482812,
+          "total_ms": 19.472302436828613,
+          "modules": 2
+        },
+        {
+          "import_ms": 8.857747,
+          "total_ms": 21.651156425476074,
+          "modules": 2
+        },
+        {
+          "import_ms": 7.271343,
+          "total_ms": 21.812129020690918,
+          "modules": 2
+        },
+        {
+          "import_ms": 8.625064,
+          "total_ms": 23.19130039215088,
+          "modules": 2
+        }
+      ]
+    },
+    {
+      "label": "issue823-cand",
+      "root": "/tmp/issue823-cand",
+      "statement": "from cuprum import Program",
+      "modules": 3,
+      "min_import_ms": 5.555557,
+      "median_import_ms": 7.1143705,
+      "min_total_ms": 14.82335090637207,
+      "median_total_ms": 18.700270652770996,
+      "samples": [
+        {
+          "import_ms": 9.511918,
+          "total_ms": 27.533865928649902,
+          "modules": 3
+        },
+        {
+          "import_ms": 7.710689,
+          "total_ms": 18.424606323242188,
+          "modules": 3
+        },
+        {
+          "import_ms": 9.419696,
+          "total_ms": 22.84538459777832,
+          "modules": 3
+        },
+        {
+          "import_ms": 7.185602,
+          "total_ms": 20.73354148864746,
+          "modules": 3
+        },
+        {
+          "import_ms": 6.300218,
+          "total_ms": 15.935526847839355,
+          "modules": 3
+        },
+        {
+          "import_ms": 6.912558,
+          "total_ms": 17.16927719116211,
+          "modules": 3
+        },
+        {
+          "import_ms": 8.001043,
+          "total_ms": 21.14537811279297,
+          "modules": 3
+        },
+        {
+          "import_ms": 6.384268,
+          "total_ms": 15.447259902954102,
+          "modules": 3
+        },
+        {
+          "import_ms": 7.74615,
+          "total_ms": 20.392616271972656,
+          "modules": 3
+        },
+        {
+          "import_ms": 6.777145,
+          "total_ms": 18.917224884033203,
+          "modules": 3
+        },
+        {
+          "import_ms": 7.043139,
+          "total_ms": 18.887112617492676,
+          "modules": 3
+        },
+        {
+          "import_ms": 7.200942,
+          "total_ms": 19.266538619995117,
+          "modules": 3
+        },
+        {
+          "import_ms": 6.630513,
+          "total_ms": 16.868430137634277,
+          "modules": 3
+        },
+        {
+          "import_ms": 5.916132,
+          "total_ms": 16.39449405670166,
+          "modules": 3
+        },
+        {
+          "import_ms": 7.196851,
+          "total_ms": 18.513428688049316,
+          "modules": 3
+        },
+        {
+          "import_ms": 5.555557,
+          "total_ms": 14.82335090637207,
+          "modules": 3
+        },
+        {
+          "import_ms": 6.316428,
+          "total_ms": 16.952094078063965,
+          "modules": 3
+        },
+        {
+          "import_ms": 6.023305,
+          "total_ms": 16.701590538024902,
+          "modules": 3
+        },
+        {
+          "import_ms": 18.772032,
+          "total_ms": 34.10201930999756,
+          "modules": 3
+        },
+        {
+          "import_ms": 8.687685,
+          "total_ms": 23.410503387451172,
+          "modules": 3
+        }
+      ]
+    },
+    {
+      "label": "issue823-cand",
+      "root": "/tmp/issue823-cand",
+      "statement": "from cuprum import Program, ProgramCatalogue, sh",
+      "modules": 210,
+      "min_import_ms": 156.649942,
+      "median_import_ms": 238.82312100000001,
+      "min_total_ms": 200.92011833190918,
+      "median_total_ms": 277.62462854385376,
+      "samples": [
+        {
+          "import_ms": 1205.889674,
+          "total_ms": 1491.6113681793213,
+          "modules": 210
+        },
+        {
+          "import_ms": 367.898569,
+          "total_ms": 412.6837148666382,
+          "modules": 210
+        },
+        {
+          "import_ms": 256.580501,
+          "total_ms": 323.42184829711914,
+          "modules": 210
+        },
+        {
+          "import_ms": 229.993359,
+          "total_ms": 267.58531284332275,
+          "modules": 210
+        },
+        {
+          "import_ms": 239.432865,
+          "total_ms": 277.1069507598877,
+          "modules": 210
+        },
+        {
+          "import_ms": 238.213377,
+          "total_ms": 273.19699001312256,
+          "modules": 210
+        },
+        {
+          "import_ms": 243.312175,
+          "total_ms": 280.73187732696533,
+          "modules": 210
+        },
+        {
+          "import_ms": 204.022036,
+          "total_ms": 242.6962661743164,
+          "modules": 210
+        },
+        {
+          "import_ms": 259.731841,
+          "total_ms": 298.8186569213867,
+          "modules": 210
+        },
+        {
+          "import_ms": 231.552225,
+          "total_ms": 269.5819025039673,
+          "modules": 210
+        },
+        {
+          "import_ms": 246.651358,
+          "total_ms": 285.0949239730835,
+          "modules": 210
+        },
+        {
+          "import_ms": 214.880555,
+          "total_ms": 249.8821086883545,
+          "modules": 210
+        },
+        {
+          "import_ms": 200.587843,
+          "total_ms": 226.14717864990234,
+          "modules": 210
+        },
+        {
+          "import_ms": 227.293077,
+          "total_ms": 278.1423063278198,
+          "modules": 210
+        },
+        {
+          "import_ms": 255.8192,
+          "total_ms": 296.515832901001,
+          "modules": 210
+        },
+        {
+          "import_ms": 217.201961,
+          "total_ms": 246.52972602844238,
+          "modules": 210
+        },
+        {
+          "import_ms": 224.113378,
+          "total_ms": 262.48534297943115,
+          "modules": 210
+        },
+        {
+          "import_ms": 156.649942,
+          "total_ms": 200.92011833190918,
+          "modules": 210
+        },
+        {
+          "import_ms": 249.036554,
+          "total_ms": 319.0710210800171,
+          "modules": 210
+        },
+        {
+          "import_ms": 315.517196,
+          "total_ms": 395.44249725341797,
+          "modules": 210
+        }
+      ]
+    },
+    {
+      "label": "issue823-cand",
+      "root": "/tmp/issue823-cand",
+      "statement": "import cuprum.sh",
+      "modules": 210,
+      "min_import_ms": 147.859174,
+      "median_import_ms": 176.203305,
+      "min_total_ms": 174.9462251663208,
+      "median_total_ms": 215.99423217773438,
+      "samples": [
+        {
+          "import_ms": 880.486004,
+          "total_ms": 1023.813458442688,
+          "modules": 210
+        },
+        {
+          "import_ms": 155.538145,
+          "total_ms": 193.8402681350708,
+          "modules": 210
+        },
+        {
+          "import_ms": 176.454408,
+          "total_ms": 215.67801666259766,
+          "modules": 210
+        },
+        {
+          "import_ms": 170.886472,
+          "total_ms": 216.3104476928711,
+          "modules": 210
+        },
+        {
+          "import_ms": 150.984953,
+          "total_ms": 182.76611614227295,
+          "modules": 210
+        },
+        {
+          "import_ms": 174.807983,
+          "total_ms": 205.64605140686035,
+          "modules": 210
+        },
+        {
+          "import_ms": 185.186294,
+          "total_ms": 230.6301393508911,
+          "modules": 210
+        },
+        {
+          "import_ms": 175.952202,
+          "total_ms": 216.87816429138184,
+          "modules": 210
+        },
+        {
+          "import_ms": 167.795883,
+          "total_ms": 202.7928867340088,
+          "modules": 210
+        },
+        {
+          "import_ms": 150.260592,
+          "total_ms": 188.40704441070557,
+          "modules": 210
+        },
+        {
+          "import_ms": 183.243045,
+          "total_ms": 323.48529148101807,
+          "modules": 210
+        },
+        {
+          "import_ms": 154.308124,
+          "total_ms": 188.92506217956543,
+          "modules": 210
+        },
+        {
+          "import_ms": 147.859174,
+          "total_ms": 174.9462251663208,
+          "modules": 210
+        },
+        {
+          "import_ms": 201.097202,
+          "total_ms": 256.49517917633057,
+          "modules": 210
+        },
+        {
+          "import_ms": 177.463714,
+          "total_ms": 209.94317817687988,
+          "modules": 210
+        },
+        {
+          "import_ms": 167.976228,
+          "total_ms": 206.4889144897461,
+          "modules": 210
+        },
+        {
+          "import_ms": 240.921739,
+          "total_ms": 278.4124708175659,
+          "modules": 210
+        },
+        {
+          "import_ms": 193.469012,
+          "total_ms": 244.80212879180908,
+          "modules": 210
+        },
+        {
+          "import_ms": 221.66237,
+          "total_ms": 294.06640338897705,
+          "modules": 210
+        },
+        {
+          "import_ms": 353.028819,
+          "total_ms": 428.4463291168213,
+          "modules": 210
+        }
+      ]
+    }
+  ]
+}
