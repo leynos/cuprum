@@ -50,7 +50,7 @@ _MEASUREMENT_FIELD_COUNT = 2
 
 #: How long any one child may run before it is killed. A correct import finishes
 #: in well under a second; this is a backstop against a module that blocks in
-#: its own initialisation, which would otherwise hang the whole measurement.
+#: its own initialization, which would otherwise hang the whole measurement.
 DEFAULT_SAMPLE_TIMEOUT_S: float = 120.0
 
 #: The most child output retained per stream. The parser needs only the final
