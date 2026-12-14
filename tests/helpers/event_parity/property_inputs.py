@@ -244,7 +244,7 @@ def classify(case: _Case) -> tuple[str, ...]:
     payload = "".join(case.lines).encode("utf-8")
     split = case.split
     if split is not None and 0 < split < len(payload):
-        if payload[split - 1] != b"\n" and payload[split] != b"\n":
+        if _splits_inside_line(payload, split):
             labels.append("split-inside-line")
         if _splits_a_character(payload, split):
             labels.append("split-multibyte")
@@ -257,6 +257,23 @@ def classify(case: _Case) -> tuple[str, ...]:
         f"hook-mix-{len(case.hooks)}",
         f"callback-{case.callback}",
     )
+
+
+def _splits_inside_line(payload: bytes, split: int) -> bool:
+    r"""Whether ``split`` falls between two bytes that are not a line boundary.
+
+    Indexing ``bytes`` yields an ``int``, so the comparison must be against the
+    integer newline value; comparing against ``b"\\n"`` is never equal and would
+    label every split as inside a line. A split immediately after a newline
+    starts a new line, and one immediately before a newline ends the current
+    line, so neither is inside a line.
+
+    Returns
+    -------
+    bool
+        ``True`` when neither byte adjacent to the split is the newline.
+    """
+    return _NEWLINE_BYTE not in {payload[split - 1], payload[split]}
 
 
 def _splits_a_character(payload: bytes, split: int) -> bool:
