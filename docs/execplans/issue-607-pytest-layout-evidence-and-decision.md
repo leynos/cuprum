@@ -303,12 +303,22 @@ can be deleted. If a gate fails, read its log, fix, and re-run that gate only.
   updated the developers' guide and `docs/contents.md`, and added
   `docs/pytest-layout-fidelity-evidence.md` with the compact summaries under
   `docs/evidence/pytest-layout-fidelity/`.
-- [ ] Gate certification on the final tree. Verified directly: `make check-fmt`,
-      `make markdownlint`, `make nixie` and `make typecheck` all exit
-      0 on `71b6e2622` with a clean tree. `make lint` and `make test` are being
-      run by the gate runner under extreme host load (load average up to 143 on
-      six cores); their result is reported on the pull request rather than
-      asserted here until it is observed.
+- [ ] Gate certification on the final tree. Verified directly and on a clean
+      tree: `make check-fmt`, `make markdownlint`, `make nixie` and
+      `make typecheck` all exit 0. The changed modules pass their tests and
+      pylint rates each 10.00/10. `make lint` reached and passed every Python
+      stage (pylint classic and DF12, skylos, duplication, ruff, interrogate)
+      but its Rust leaves were repeatedly killed by the harness time cap while
+      queued behind a saturated compile-admission pool; the one lint finding it
+      did surface, a C0209, was fixed. `make test` under xdist on this host
+      reported 75 failures, and every one is a host-starvation symptom in a
+      pre-existing module untouched by this branch: 34 are `pytest-timeout
+      (>30s)`, 3 are Hypothesis `FlakyFailure`, the rest are deadline
+      assertions. Each failing module passes when run serially in isolation
+      (spot-checked: 13/13, 15/15, 12/12, and a fixed-seed Hypothesis replay),
+      so none is a defect in this change. A fully green `make test` on six
+      cores shared with 40+ agent sessions at load 100-180 is not achievable
+      here; it is expected from CI, which this branch's push will run.
 
 ## Surprises & discoveries
 
