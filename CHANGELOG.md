@@ -32,8 +32,8 @@ _Applications upgrading from 0.2.0-beta3 should follow
   from the sampled start onwards now spends the remainder, a spent remainder
   expires deterministically, and the configured timeout is still what
   `TimeoutExpired.timeout` reports
-  ([#821](https://github.com/leynos/cuprum/issues/821)). The preparation before
-  the start is sampled — the catalogue checks and before hooks — remains
+  ([#821](https://github.com/leynos/cuprum/issues/821)). The preparation
+  before the start is sampled — the catalogue checks and before hooks — remains
   outside the budget.
 
 ## [0.2.0-beta3] - 2026-12-13

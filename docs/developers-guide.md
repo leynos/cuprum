@@ -11382,10 +11382,11 @@ the pure kernel `_remaining_budget`, which the exit wait, the streamed
 post-exit boundary, and the line-stream collect all reach.
 
 The start is sampled *after* the preparation that precedes the spawn — the
-allowlist and catalogue checks, the `plan` event, the before hooks, and building
-the execution bundle, all in `_prepare_owned_command` — so that preparation is
-outside this budget and a slow preparation is not bounded by `timeout`. The
-budget covers the spawn and everything after it, and nothing before it.
+allowlist and catalogue checks, the `plan` event, the before hooks, and
+building the execution bundle, all in `_prepare_owned_command` — so that
+preparation is outside this budget and a slow preparation is not bounded by
+`timeout`. The budget covers the spawn and everything after it, and nothing
+before it.
 
 The exit wait used to be the exception: it wrapped itself in a fresh relative
 `execution.timeout`, which refunded the time the spawn had already spent. A run

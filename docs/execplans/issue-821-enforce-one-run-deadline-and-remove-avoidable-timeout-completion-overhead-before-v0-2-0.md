@@ -347,16 +347,15 @@ extension, and `cuprum/unittests/test_loom_model_conformance.py` is *skipped*
 in this worktree's venv because the Rust extension is not installed there; the
 change neither enables nor disables it, and the CI lane that runs it with the
 extension present is the authority. It changes no Rust accounting or ownership
-kernel, so there is no Kani harness
-to extend; adding a Rust rewrite of a two-term Python subtraction would be the
-disconnected assurance the issue warns against. The Kani inventory therefore
-stays as it is.
+kernel, so there is no Kani harness to extend; adding a Rust rewrite of a
+two-term Python subtraction would be the disconnected assurance the issue warns
+against. The Kani inventory therefore stays as it is.
 
 No lifecycle model is required either. The orchestration grows no new protocol
 — the state machine a run walks on expiry is the one that already existed, with
-the same expired/terminated/reaped ordering — so a FizzBee model would re-encode
-a protocol this change did not touch. The presentation transitions remain
-[#826](https://github.com/leynos/cuprum/issues/826)'s model.
+the same expired/terminated/reaped ordering — so a FizzBee model would
+re-encode a protocol this change did not touch. The presentation transitions
+remain [#826](https://github.com/leynos/cuprum/issues/826)'s model.
 
 ## Milestones
 
@@ -442,8 +441,8 @@ Acceptance: `make test-selection`, the focused suites, `make check-fmt`,
   `check_states`, so an inconclusive result would fail) and the documentation
   are green locally. Both new test modules are collected by the existing
   `PYTEST_TARGETS` glob (`cuprum/unittests/test_*.py`), and the new script's
-  tests are named explicitly in the selector, so no new CI lane was needed.
-  A full `make` gate run is in flight on the candidate commit.
+  tests are named explicitly in the selector, so no new CI lane was needed. A
+  full `make` gate run is in flight on the candidate commit.
 
 ## Surprises & discoveries
 
@@ -540,9 +539,8 @@ almost nothing when it does not.
 The concrete accounting defect is fixed and measured. The exit wait now spends
 the run's remaining budget, so a slow spawn — and any earlier phase from the
 sampled start onwards — debits the timeout instead of being refunded; a probe
-that left 0.06 s of a 1.0 s budget saw the exit wait fall from 1.010 s to
-0.102 s. The preparation before the start is sampled remains outside the
-budget.
+that left 0.06 s of a 1.0 s budget saw the exit wait fall from 1.010 s to 0.102
+s. The preparation before the start is sampled remains outside the budget.
 
 The phase trace also settled the larger question the issue raised. For a
 `SIGTERM`-immune child with `timeout=1.0`, the whole call is about 1.55 s and
