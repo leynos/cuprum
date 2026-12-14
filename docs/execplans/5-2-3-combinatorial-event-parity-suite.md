@@ -258,7 +258,15 @@ Other triggers:
       per-cell examined counts match exactly; the five emitter-field faults are
       rejected in every non-silent cell on both post-optimization trees;
       `AXIOM-HISTORY` re-verified. Evidence in `Artefacts and notes`.
-- [ ] `EP-M4` Generated workloads keep the same payloads.
+- [x] (2026-12-14) `EP-M4` Generated workloads keep the same payloads.
+      `test_event_parity_properties.py` drives the composed callback through
+      `_consume_stream` with drawn lines, chunk splits, callback shapes,
+      capture, echo, and populated metadata, and compares each line event with
+      an oracle built from the drawn inputs (never calling `emit`). At least
+      100 examples. A negative control runs the same comparison with the `env`
+      fault installed and requires the divergence. The oracle's "a trailing
+      empty unterminated string is not a line" rule was found by Hypothesis and
+      matches the drain.
 - [ ] `EP-M5` The behavioural feature passes through the public API.
 - [ ] `EP-M6` Documentation and roadmap are reconciled; all gates pass.
 
