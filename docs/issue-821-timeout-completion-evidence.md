@@ -109,7 +109,7 @@ Everything after the child is gone is small and bounded. `timeout_to_exit`,
 `exit_to_settled` and `settled_to_return` are each in the tens of milliseconds
 at most, so the post-exit draining, group settlement and loop shutdown are not
 where a caller's time goes. A correction aimed at those segments would be
-optimising the noise.
+optimizing the noise.
 
 ## Remaining, unexplained delay
 

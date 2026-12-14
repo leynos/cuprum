@@ -108,5 +108,5 @@ def test_summary_reports_none_for_a_field_no_record_reached() -> None:
     summary = bench._summarize(records)
 
     assert summary["budget_to_timeout_s"] is None, (
-        "a field no record reached must be absent, not summarised as zero"
+        "a field no record reached must be absent, not summarized as zero"
     )
