@@ -15,6 +15,7 @@ extension-gated modules, because it skips without the compiled wheel.
 from __future__ import annotations
 
 import asyncio
+import typing as typ
 
 from cuprum._streams_pump import (
     _POST_CLOSE_DRAIN_TIMEOUT_S,
@@ -33,12 +34,16 @@ from cuprum.unittests._stream_pump_support import (
 _SETTLE_DEADLINE_S = _POST_CLOSE_DRAIN_TIMEOUT_S * 8
 
 
-def _settle(reader: object) -> StreamOperationOutcome:
+def _settle(
+    reader: _StallingPumpReader | _StubPumpReader,
+) -> StreamOperationOutcome:
     """Run the shared window against ``reader`` under a watchdog."""
 
     async def run() -> StreamOperationOutcome:
+        # The doubles implement `read`; the cast presents them at the seam's
+        # parameter type, as every other stream-double test in the suite does.
         return await _settle_downstream_close(
-            reader,  # the doubles implement read()
+            typ.cast("asyncio.StreamReader", reader),
             read_size=64,
         )
 
