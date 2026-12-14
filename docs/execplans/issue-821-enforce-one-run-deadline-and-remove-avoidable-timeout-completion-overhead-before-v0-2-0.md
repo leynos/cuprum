@@ -458,6 +458,21 @@ Acceptance: `make test-selection`, the focused suites, `make check-fmt`,
   compile-slot queue rather than failing. They must be green in CI before
   merge.
 
+  A full `make test` on this host reported two failures, and both are load
+  flakes outside this change rather than regressions. They were
+  `test_pipeline_native_pump_runtime.py::test_pooled_native_pump_executor_does_not_join_at_exit`
+  (a 5 s `subprocess.run` of a thread-shutdown script timing out, importing
+  only `_PooledNativePumpExecutor` and never cuprum's run) and
+  `test_direct_start_fallback_ownership.py::test_public_run_releases_the_fallback_pipes_a_descendant_holds`
+  (a 10 s wait for a forked child's pid file under a load average above 100,
+  as the test's own comment anticipates: "this host is shared"). Both pass
+  repeatedly in isolation. The second is decisive on scope: it drives
+  `command.run(output=...)` with no `timeout=`, so the exit wait is
+  `timeout=None`, and for that value both the base and this branch execute
+  exactly `asyncio.timeout(None)` around the same wait. The two test files are
+  byte-identical between `origin/main` and this branch, and neither reaches the
+  changed arithmetic.
+
 ## Surprises & discoveries
 
 - The defect is not only a missing feature; it is a live inconsistency, and it
