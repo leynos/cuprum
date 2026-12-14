@@ -4480,14 +4480,21 @@ and assert, for each hop, that a `handoff` event carries
 `RustPumpHandoffOutcome.SUBMITTED`. The phase alone is not enough: the pump
 emits it for abandoned and failed hand-offs too, so check the outcome. Note
 what that outcome does and does not prove: it means the executor accepted the
-submission, not that the worker has started, finished, or moved any bytes. To
-show the hop actually ran natively, also require a span from
-`observe_pump_span` with `cuprum.outcome` of `succeeded` and a
-`cuprum.total_bytes` attribute. A `declined` event means that hop fell back
-instead. These assertions cannot pass on a hop that always falls back, such as
-every Windows asyncio subprocess pipe, so a native-coverage test must skip or
-mark that case rather than fail on it. See
-[Counting pump routing decisions](#counting-pump-routing-decisions).
+submission, not that the worker has started, finished, or moved any bytes. A
+`declined` event means that hop fell back instead. These assertions cannot pass
+on a hop that always falls back, such as every Windows asyncio subprocess pipe,
+so a native-coverage test must skip or mark that case rather than fail on it.
+See [Counting pump routing decisions](#counting-pump-routing-decisions).
+
+To show that more than submission happened, also register `observe_pump_span`
+and require a span with `cuprum.outcome` of `succeeded` and a
+`cuprum.total_bytes` attribute. Be precise about what that span proves. Its
+attributes are `cuprum.operation`, `cuprum.buffer_size`, `cuprum.outcome`, and
+`cuprum.total_bytes`, and none of them identifies which hop it belongs to. In a
+pipeline with several hops, a succeeded span proves that _some_ hop ran
+natively; it cannot be paired with a particular hop's `handoff` event. For a
+per-hop guarantee, keep the pipeline to a single inter-stage hop, where the
+only span can only describe that hop.
 
 The fresh-process rule is easiest to follow from the test that needs it. Here a
 parent process pins `CUPRUM_STREAM_BACKEND` for a child interpreter, the child
