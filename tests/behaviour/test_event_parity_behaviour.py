@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import typing as typ
+from collections import Counter
 
 import pytest
 from pytest_bdd import given, parsers, scenario, then, when
@@ -302,9 +303,22 @@ def _lifecycle(parity_state: _Retention) -> None:
 
 @then("both hooks retain the same event objects for each stage and phase")
 def _same_objects(parity_state: _Retention) -> None:
-    """Assert both hooks received the same event objects."""
+    """Assert both hooks received the same event objects, over a full population.
+
+    Identity alone is vacuously true over two empty lists, so each hook's
+    retained population is first required to be the phases the two-stage
+    pipeline must produce. Only then does comparing identity say that one
+    event object reached both hooks rather than that nothing reached either.
+    """
     sync_events = parity_state["sync_events"]
     async_events = parity_state["async_events"]
+    expected = _expected_phase_counts()
+    for name, events in (("sync", sync_events), ("async", async_events)):
+        counts = Counter(str(event.phase) for event in events)
+        assert counts == expected, (
+            f"the {name} hook must retain the pipeline's own phases before "
+            f"identity means anything: expected {dict(expected)}, got {dict(counts)}"
+        )
     assert len(sync_events) == len(async_events), (
         f"both hooks must retain the same count: {len(sync_events)} vs "
         f"{len(async_events)}"
@@ -314,3 +328,30 @@ def _same_objects(parity_state: _Retention) -> None:
             "both hooks must receive the same event object, "
             f"not two equal ones: {left.phase}"
         )
+
+
+def _expected_phase_counts() -> Counter[str]:
+    """Return the phase population a two-stage pipeline must emit.
+
+    Each stage emits one ``plan``, ``start``, ``exit``, and ``settled``; its
+    lines become ``stdout`` and ``stderr`` events. A pipeline's interior stdout
+    is relayed and discarded, so it produces no line event.
+
+    Returns
+    -------
+    Counter[str]
+        The expected count of each phase across both stages.
+    """
+    counts: Counter[str] = Counter()
+    for stage, stream in (
+        (0, "stderr"),
+        (1, "stdout"),
+        (1, "stderr"),
+    ):
+        lines = workload.literal_lines("pipeline", stage)[stream]
+        counts[stream] += len(lines)
+    counts["plan"] += 2
+    counts["start"] += 2
+    counts["exit"] += 2
+    counts["settled"] += 2
+    return counts
