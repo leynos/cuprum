@@ -1,0 +1,276 @@
+"""What a head-bounded capture retains, and what it reports retaining.
+
+``HeadBoundedCapture`` is the mirror of :class:`~cuprum.capture_policy.BoundedCapture`:
+where the tail policy keeps the most recent bytes, this one keeps the first
+bytes and drains the rest. Both bound the parent's retention; they differ only
+in which end survives, so a caller that validates the head of a command's
+output — a version banner, a first-error line — can bound memory without
+retaining the whole stream.
+
+The cases here drive the accumulator directly, because the question is
+retention arithmetic: how many bytes were dropped, whether the retained prefix
+still decodes, and whether a stream that fits the bound is left untouched. A
+real child would make every one of those answers depend on how the pipe
+happened to partition the stream.
+"""
+
+from __future__ import annotations
+
+import typing as typ
+
+import pytest
+
+from cuprum._capture_accumulators import build_accumulator
+from cuprum._capture_decode import _DecodeSettings
+from cuprum.capture_policy import CapturePolicyKind, HeadBoundedCapture
+from cuprum.unittests._capture_sink_support import _absorb, _finalize
+
+if typ.TYPE_CHECKING:
+    from cuprum._capture_types import CaptureSink
+    from cuprum.capture_policy import CaptureStreamName
+
+_TEXT = _DecodeSettings(encoding="utf-8", errors="strict", capture_bytes=False)
+# The same decode, but the child's own bytes are the payload. Both modes are
+# exercised by the same cases, so a mode that quietly decoded — or a text mode
+# that quietly returned bytes — cannot pass by running only its own arm.
+_BYTES = _DecodeSettings(encoding="utf-8", errors="strict", capture_bytes=True)
+
+# Corpora chosen for what a retention bug would have to do to pass them. The
+# multibyte and split-code-point entries are the ones a length-based trim gets
+# wrong; the empty entry catches a "both empty" degeneracy.
+_CORPUS: tuple[bytes, ...] = (
+    b"",
+    b"a",
+    b"plain ascii payload",
+    "café 中文 \U0001f600".encode(),
+    # One code point's bytes, so a bound landing mid-sequence lands inside the
+    # only character there is.
+    "\U0001f600".encode(),
+    bytes(range(0x20, 0x7F)),
+)
+
+
+def _chunks(payload: bytes, size: int) -> list[bytes]:
+    """Split *payload* into chunks of *size* bytes, in stream order."""
+    return [payload[start : start + size] for start in range(0, len(payload), size)]
+
+
+def _sink(
+    policy: HeadBoundedCapture,
+    *,
+    stream: CaptureStreamName = "stdout",
+    settings: _DecodeSettings = _TEXT,
+) -> CaptureSink:
+    """Build the accumulator for *policy*, through the drain's own entry point."""
+    sink = build_accumulator(policy, stream=stream, settings=settings)
+    assert sink is not None, "a named policy must build an accumulator"
+    return sink
+
+
+def test_a_head_bounded_capture_reports_the_prefix_and_the_drop_count() -> None:
+    """The headline promise: the first bytes survive, the rest are counted.
+
+    The payload is written whole, so the drop happens at finalization rather
+    than depending on how a reader partitions it. The retained text is compared
+    against the payload's own prefix, not against an arithmetic reconstruction,
+    so a policy that kept the wrong end fails here.
+    """
+    payload = b"abcdefghij"
+    sink = _sink(HeadBoundedCapture(max_bytes=4))
+
+    _absorb(sink, [payload])
+    final = _finalize(sink)
+
+    assert final.payload == "abcd", (
+        f"a head-bounded capture must retain the stream's prefix; got "
+        f"{final.payload!r}"
+    )
+    record = final.capture
+    assert record.policy is CapturePolicyKind.HEAD_BOUNDED, (
+        f"the record must name the head-bounded policy; got {record.policy!r}"
+    )
+    assert record.total_bytes == len(payload), (
+        f"the record must count the whole stream; got {record.total_bytes}"
+    )
+    assert record.dropped_bytes == len(payload) - 4, (
+        f"the record must count the discarded suffix; got {record.dropped_bytes}"
+    )
+    assert record.truncated is True, "a bound that dropped bytes is truncated"
+    assert record.storage == "memory", "a head-bounded capture stays on the heap"
+    assert final.handle is None, "a memory-backed bound owns no file"
+
+
+@pytest.mark.parametrize("payload", _CORPUS)
+@pytest.mark.parametrize("max_bytes", [1, 2, 3, 4, 5, 8, 64, 4096])
+def test_a_head_bounded_capture_retains_a_prefix_within_its_bound(
+    payload: bytes,
+    max_bytes: int,
+) -> None:
+    """The retained head is a prefix of the stream, and never over the bound.
+
+    Every bound from 1 to 4096 is exercised over a corpus whose multibyte
+    entries are longer than several of those bounds, so the trailing trim has
+    real work to do rather than passing on payloads that fit whole. The bound is
+    checked on the bytes the payload encodes back to, not on the record's own
+    counts.
+    """
+    sink = _sink(HeadBoundedCapture(max_bytes=max_bytes))
+
+    _absorb(sink, _chunks(payload, 1))
+    final = _finalize(sink)
+    record = final.capture
+    assert isinstance(final.payload, str), "text mode must decode to text"
+    retained = final.payload.encode()
+
+    assert record.total_bytes == len(payload), (
+        "the record must count the whole stream, not just the retained head"
+    )
+    assert record.dropped_bytes + len(retained) == len(payload), (
+        "the lemma dropped + retained == total must hold; "
+        f"got dropped={record.dropped_bytes}, retained={len(retained)}, "
+        f"total={record.total_bytes}"
+    )
+    assert len(retained) <= max_bytes, (
+        f"retention must stay within the bound; got {len(retained)} bytes for "
+        f"max_bytes={max_bytes}"
+    )
+    # The retained bytes are a prefix: keeping the first ``retained`` bytes of
+    # the stream must equal what the payload decodes to. A trim that took bytes
+    # off the wrong end fails here even while keeping its length.
+    assert retained == payload[: len(retained)], (
+        f"the retained head must be the stream's prefix; got {final.payload!r}"
+    )
+
+
+@pytest.mark.parametrize("max_bytes", [1, 2, 3, 5, 7])
+def test_a_head_bounded_capture_never_splits_a_trailing_code_point(
+    max_bytes: int,
+) -> None:
+    """A strict decoder reads the retained head without raising.
+
+    The head is cut at an arbitrary byte offset, so it can *end* inside a
+    multi-byte character. Decoding is where that would surface — as a
+    ``UnicodeDecodeError`` under the run's strict policy, or as a trailing
+    replacement character under a lenient one — and this asserts the first
+    cannot happen for any bound. The payload is nothing but four-byte code
+    points, so every bound below its length lands mid-character.
+    """
+    payload = "\U0001f600\U0001f601\U0001f602".encode()
+    sink = _sink(HeadBoundedCapture(max_bytes=max_bytes))
+
+    _absorb(sink, [payload])
+    final = _finalize(sink)
+
+    assert isinstance(final.payload, str), "text mode must decode to text"
+    assert "�" not in final.payload, (
+        "a trimmed head must not grow a replacement character at its trailing "
+        f"edge; got {final.payload!r}"
+    )
+    assert payload.startswith(final.payload.encode()), (
+        f"the decoded head must be the stream's prefix; got {final.payload!r}"
+    )
+
+
+@pytest.mark.parametrize("max_bytes", [1, 2, 3, 6])
+def test_a_head_bounded_capture_in_bytes_mode_is_never_longer_than_the_bound(
+    max_bytes: int,
+) -> None:
+    """Byte mode keeps the raw head untrimmed, and the bound still holds.
+
+    Byte-exact capture asks for the child's own bytes, so the trim is skipped:
+    a binary head ending in a continuation-shaped byte is data, not a broken
+    character. The front-keep in ``absorb`` alone holds the bound.
+    """
+    payload = "\U0001f600\U0001f601\U0001f602".encode()
+    sink = _sink(HeadBoundedCapture(max_bytes=max_bytes), settings=_BYTES)
+
+    _absorb(sink, [payload])
+    final = _finalize(sink)
+
+    assert isinstance(final.payload, bytes), "byte mode must return bytes"
+    assert len(final.payload) <= max_bytes, (
+        f"byte mode must not exceed the bound; got {len(final.payload)} bytes"
+    )
+    assert payload.startswith(final.payload), (
+        f"byte mode must retain a prefix; got {final.payload!r}"
+    )
+
+
+@pytest.mark.parametrize("chunk_size", [1, 2, 7, 4096])
+def test_a_head_bounded_capture_keeps_the_front_not_the_back(
+    chunk_size: int,
+) -> None:
+    """The retained bytes are the *earliest* ones, however they arrived.
+
+    A bound of ``len(payload) - 1`` is the sharpest case: exactly one byte must
+    be dropped, so an accumulator that dropped a whole chunk, or kept the tail
+    instead of the head, is visible in the payload itself rather than in a
+    count. This is the case that tells a head policy from a tail policy.
+    """
+    payload = b"abcdefghij"
+    sink = _sink(HeadBoundedCapture(max_bytes=len(payload) - 1))
+
+    _absorb(sink, _chunks(payload, chunk_size))
+    final = _finalize(sink)
+
+    assert final.payload == payload[:-1].decode(), (
+        f"the head must be kept and the tail dropped; got {final.payload!r}"
+    )
+    assert final.capture.dropped_bytes == 1, (
+        f"exactly one byte is over the bound; got {final.capture.dropped_bytes}"
+    )
+
+
+@pytest.mark.parametrize("max_bytes", [1, 2, 3])
+def test_a_repeated_finalize_reports_the_same_drop_count(max_bytes: int) -> None:
+    """Reading the capture twice may not count the trim twice.
+
+    A bound that lands inside a multibyte code point makes ``finalize`` drop
+    the torn trailing bytes, and a caller that reads the payload and the record
+    from two calls would see the second call report a larger ``dropped_bytes``
+    than the first — breaking ``dropped + retained == total`` for the record it
+    actually holds.
+    """
+    sink = _sink(HeadBoundedCapture(max_bytes=max_bytes))
+
+    _absorb(sink, ["\U0001f600\U0001f601".encode()])
+    first = _finalize(sink)
+    second = _finalize(sink)
+
+    assert second.capture.dropped_bytes == first.capture.dropped_bytes, (
+        "a repeated read must not accumulate the trim cost; "
+        f"first reported {first.capture.dropped_bytes}, second "
+        f"{second.capture.dropped_bytes}"
+    )
+    for final in (first, second):
+        assert isinstance(final.payload, str), "text mode must decode to text"
+        retained = len(final.payload.encode())
+        assert final.capture.dropped_bytes + retained == final.capture.total_bytes, (
+            "dropped + retained must equal the recorded total on every read; "
+            f"got {final.capture.dropped_bytes} + {retained} != "
+            f"{final.capture.total_bytes}"
+        )
+
+
+def test_a_stream_that_fits_the_bound_drops_nothing() -> None:
+    """A stream no longer than the bound is returned whole and untruncated.
+
+    The policy is still applied, so the record names ``head_bounded``; only the
+    drop count and the truncation flag follow the actual bytes. This is what
+    distinguishes a stream that happens to fit from one that never had a policy.
+    """
+    payload = b"exactly the bound"
+    sink = _sink(HeadBoundedCapture(max_bytes=len(payload)))
+
+    _absorb(sink, [payload])
+    final = _finalize(sink)
+
+    assert final.payload == payload.decode(), (
+        f"a stream within the bound must be returned whole; got {final.payload!r}"
+    )
+    assert final.capture.dropped_bytes == 0, (
+        f"a stream within the bound drops nothing; got {final.capture.dropped_bytes}"
+    )
+    assert final.capture.truncated is False, (
+        "a capture that dropped nothing must not report truncation"
+    )

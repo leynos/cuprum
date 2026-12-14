@@ -19,6 +19,7 @@ from cuprum.capture_policy import (
     CapturePolicy,
     FileBackedCapture,
     FullCapture,
+    HeadBoundedCapture,
 )
 
 
@@ -57,7 +58,12 @@ def _resolve_capture(
             return FullCapture() if shorthand else None
         case bool():
             return FullCapture() if declared else None
-        case FullCapture() | BoundedCapture() | FileBackedCapture():
+        case (
+            FullCapture()
+            | BoundedCapture()
+            | HeadBoundedCapture()
+            | FileBackedCapture()
+        ):
             return declared
     msg = (
         f"RunOutputOptions {field} must be a capture policy, a bool, or None, "

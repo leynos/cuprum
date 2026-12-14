@@ -32,6 +32,7 @@ __all__ = [
     "_DecodeSettings",
     "_bounded_settings",
     "_render",
+    "_trim_head_to_code_point",
     "_trim_to_code_point",
 ]
 
@@ -153,12 +154,33 @@ def _bounded_settings(settings: _DecodeSettings, prefix: bytes) -> _DecodeSettin
         unchanged.
     """
     family = _canonical_encoding(settings.encoding)
-    if family == "utf-8-sig":
-        return dc.replace(settings, encoding="utf-8")
     if family not in _BOM_SELECTED_CODECS:
         return settings
-    codec = _mark_selected_codec(family, prefix) or _native_codec(family)
-    return dc.replace(settings, encoding=codec)
+    return dc.replace(settings, encoding=_resolved_codec(settings.encoding, prefix))
+
+
+def _resolved_codec(encoding: str, prefix: bytes) -> str:
+    """Return the concrete codec *encoding* resolves to given *prefix* bytes.
+
+    A mark-selected family (``utf-16``, ``utf-32``, ``utf-8-sig``) names a codec
+    whose byte order or identity is fixed by a leading mark, so the concrete
+    codec depends on the bytes in hand. ``utf-8-sig`` collapses to plain
+    ``utf-8`` once its mark can no longer be seen; the other families resolve by
+    the mark *prefix* opens with, or, mark-less, by the platform's native order
+    a whole-stream decode would have assumed. Every other encoding already fixes
+    its own order and is returned unchanged.
+
+    Returns
+    -------
+    str
+        The concrete codec for *encoding* given *prefix*.
+    """
+    family = _canonical_encoding(encoding)
+    if family == "utf-8-sig":
+        return "utf-8"
+    if family not in _BOM_SELECTED_CODECS:
+        return encoding
+    return _mark_selected_codec(family, prefix) or _native_codec(family)
 
 
 def _native_codec(family: str) -> str:
@@ -274,6 +296,57 @@ def _trim_to_code_point(
     retained = tail[cut:]
     pending = _pending_bytes(retained, settings.encoding)
     return retained[: len(retained) - pending] if pending else retained
+
+
+def _trim_head_to_code_point(head: bytes, settings: _DecodeSettings) -> bytes:
+    """Return the longest prefix of *head* that decodes cleanly to its end.
+
+    The mirror of :func:`_trim_to_code_point`, for the policy that keeps a
+    stream's *head* rather than its tail. A head always begins at the stream's
+    first byte, so its leading edge is the stream's own and never needs repair;
+    only its trailing edge can be cut, and the decoder itself reports the
+    partial code point there. That asymmetry is why a head needs none of the
+    encoding restriction a tail does: UTF-8's continuation bytes, a fixed-width
+    unit's alignment, and a stateful codec's half-finished escape sequence are
+    all visible from the *pending* bytes the decoder holds, without any bytes
+    before the cut that the bound might have thrown away.
+
+    A codec that cannot describe its own trailing unit — a transform codec such
+    as ``base64``, which is not a text encoding at all — is left untrimmed. The
+    decode that follows raises its own ``LookupError``, which is the same error
+    a full capture of the same stream would raise; inventing a different one
+    here would move the caller's failure for no gain.
+
+    Parameters
+    ----------
+    head : bytes
+        The first bytes of the child's stream, as the bound retained them.
+    settings : _DecodeSettings
+        The run's decoding, whose encoding decides where the trailing cut is
+        safe.
+
+    Returns
+    -------
+    bytes
+        A prefix of *head*, never longer than the input, losing at most the
+        one partial code point the cut left at the trailing edge. Nothing is
+        removed from the middle.
+
+    Examples
+    --------
+    >>> settings = _DecodeSettings("utf-8", "strict", capture_bytes=False)
+    >>> _trim_head_to_code_point("aé中".encode()[:-1], settings)
+    b'a\\xc3\\xa9'
+    """
+    codec = _resolved_codec(settings.encoding, head)
+    try:
+        pending = _pending_bytes(head, codec)
+    except (LookupError, TypeError, AssertionError, UnicodeError):
+        # A codec with no incremental decoder, or one that asserts instead of
+        # reporting state, cannot describe its trailing unit. Trimming nothing
+        # keeps the caller's failure where it belongs, in the decode.
+        return head
+    return head[: len(head) - pending] if pending else head
 
 
 def _canonical_encoding(encoding: str) -> str:

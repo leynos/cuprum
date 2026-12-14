@@ -5,9 +5,13 @@ This ExecPlan (execution plan) is a living document. The sections `Constraints`,
 `Outcomes & retrospective`, `Conformance basis`, and `Verification plan` must
 be kept up to date as work proceeds.
 
-Status: DRAFT
+Status: IN PROGRESS
 
 Revision note (initial draft): created for issue `#825`. No prior revision.
+Revision note (2026-12-14): EP-M1 red test written and observed failing on the
+missing `HeadBoundedCapture`, then implemented to green. Probe evidence recorded
+under `Artefacts and notes` and the design decisions settled; the head policy is
+confirmed to need no encoding restriction.
 
 ## Purpose / big picture
 
@@ -369,9 +373,13 @@ Filled in at completion.
 
 ## Progress
 
-- [ ] EP-M1: `HeadBoundedCapture` type in a leaf module, re-exported; new kind;
-      union member; accumulator; build arm; policy_kind; resolution match;
-      encoding guard; package exports.
+- [x] EP-M1: `HeadBoundedCapture` type in `cuprum/_capture_head_policy.py`,
+      re-exported through `capture_policy.py`; new `HEAD_BOUNDED` kind; union
+      member; `_HeadAccumulator` in `cuprum/_capture_head_accumulator.py`;
+      `build_accumulator` arm; `policy_kind` arm; resolution match;
+      `_trim_head_to_code_point` in `_capture_decode.py`; shared
+      `_is_positive_int` in `cuprum/_capture_bound.py`; wheel snapshot; package
+      exports. 66 new unit cases green; 249 focused capture cases green.
 - [ ] EP-M2: unit, property, edge, seam, surface, encoding-guard, live-delivery
       (both backends), and behavioural coverage.
 - [ ] EP-M3: users' guide recipe and table, design discussion, roadmap entry,

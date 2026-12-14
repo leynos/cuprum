@@ -7,12 +7,14 @@ nothing. That forces a bad choice on a long-running, noisy child, whose total
 output the parent would have to hold in memory for the run's lifetime just to
 be able to report why it failed.
 
-Three policies replace the boolean. :class:`FullCapture` is today's behaviour
+Four policies replace the boolean. :class:`FullCapture` is today's behaviour
 and stays the default. :class:`BoundedCapture` retains a byte tail — the most
 recent ``max_bytes`` of the stream — and reports exactly how much it dropped.
-:class:`FileBackedCapture` keeps the stream on the parent heap until it passes
-a threshold and then spills it to a temporary file, so a caller can hold a
-complete artefact without the parent's memory tracking the child's output.
+:class:`HeadBoundedCapture` is its mirror, retaining the first ``max_bytes`` for
+a caller who validates the *head* of a stream and fails closed when it reaches
+the cap. :class:`FileBackedCapture` keeps the stream on the parent heap until it
+passes a threshold and then spills it to a temporary file, so a caller can hold
+a complete artefact without the parent's memory tracking the child's output.
 
 Two boundaries are load-bearing.
 
@@ -39,6 +41,8 @@ import enum
 import pathlib
 import typing as typ
 
+from cuprum._capture_bound import _is_positive_int
+from cuprum._capture_head_policy import HeadBoundedCapture
 from cuprum._constants import DEFAULT_CAPTURE_SPILL_THRESHOLD_BYTES
 
 __all__ = [
@@ -50,6 +54,7 @@ __all__ = [
     "CapturedStream",
     "FileBackedCapture",
     "FullCapture",
+    "HeadBoundedCapture",
     "policy_kind",
 ]
 
@@ -67,6 +72,7 @@ class CapturePolicyKind(enum.StrEnum):
 
     FULL = "full"
     BOUNDED = "bounded"
+    HEAD_BOUNDED = "head_bounded"
     FILE_BACKED = "file_backed"
 
 
@@ -216,7 +222,9 @@ class FileBackedCapture:
             raise ValueError(msg)
 
 
-type CapturePolicy = FullCapture | BoundedCapture | FileBackedCapture
+type CapturePolicy = (
+    FullCapture | BoundedCapture | HeadBoundedCapture | FileBackedCapture
+)
 
 
 @dc.dataclass(frozen=True, slots=True)
@@ -337,22 +345,6 @@ class CapturedStream:
         return self.path.read_text(encoding=encoding, errors=errors)
 
 
-def _is_positive_int(value: object) -> bool:
-    """Whether *value* is a positive integer rather than a ``bool``.
-
-    ``bool`` is an ``int`` subclass, so ``True`` would otherwise pass as a
-    one-byte budget for something the caller never documented as a number.
-    ``RunOutputOptions.max_echo_line_bytes`` draws the same line for the same
-    reason.
-
-    Returns
-    -------
-    bool
-        Whether *value* is an ``int``, is not a ``bool``, and is positive.
-    """
-    return isinstance(value, int) and not isinstance(value, bool) and value > 0
-
-
 def policy_kind(policy: CapturePolicy) -> CapturePolicyKind:
     """Classify a resolved policy for the metadata a run reports.
 
@@ -378,7 +370,7 @@ def policy_kind(policy: CapturePolicy) -> CapturePolicyKind:
     Raises
     ------
     TypeError
-        If ``policy`` is not one of the three policy types. The parameter is
+        If ``policy`` is not one of the four policy types. The parameter is
         typed, so this can only be reached by a caller that bypassed the type
         checker; saying so beats silently reporting the wrong kind.
 
@@ -386,12 +378,16 @@ def policy_kind(policy: CapturePolicy) -> CapturePolicyKind:
     --------
     >>> policy_kind(BoundedCapture(max_bytes=8))
     <CapturePolicyKind.BOUNDED: 'bounded'>
+    >>> policy_kind(HeadBoundedCapture(max_bytes=8))
+    <CapturePolicyKind.HEAD_BOUNDED: 'head_bounded'>
     """
     match policy:
         case FullCapture():
             return CapturePolicyKind.FULL
         case BoundedCapture():
             return CapturePolicyKind.BOUNDED
+        case HeadBoundedCapture():
+            return CapturePolicyKind.HEAD_BOUNDED
         case FileBackedCapture():
             return CapturePolicyKind.FILE_BACKED
     msg = f"not a capture policy: {policy!r}"
