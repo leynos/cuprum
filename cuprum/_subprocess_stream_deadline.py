@@ -263,6 +263,35 @@ class _DrainState:
     preserve: bool = False
 
 
+def _eof_bound(
+    execution: _SubprocessExecution,
+    state: _DrainState,
+) -> float:
+    """Return the remaining pipe-window budget, restarting it after work.
+
+    The pipe window bounds a survivor-held pipe; it does not time the caller's
+    work. A callback that begins during the window and finishes before the
+    drain resumes is invisible to `_work_active` — the round only ever sees it
+    idle — so the recorded completion is the evidence that the window must
+    start again from there. A callback that never ran leaves the window
+    untouched, so a pipe held open by a descendant still expires on schedule.
+
+    Returns
+    -------
+    float
+        The seconds left in the pipe window.
+    """
+    activity = getattr(execution, "line_activity", None)
+    completed = getattr(activity, "last_completed", None)
+    started = state.settled_since
+    if started is None:
+        started = state.clock()
+    if completed is not None and completed > started:
+        state.settled_since = completed
+        started = completed
+    return started + _INCOMPLETE_CLEANUP_DRAIN_S - state.clock()
+
+
 def _supervised_deadline_expired(
     execution: _SubprocessExecution,
     remaining: float | None,
@@ -293,7 +322,7 @@ def _drain_bound(
             if state.settled_since is None:
                 state.settled_since = state.clock()
             state.preserve = True
-            bound = state.settled_since + _INCOMPLETE_CLEANUP_DRAIN_S - state.clock()
+            bound = _eof_bound(execution, state)
             return bound, True
         return remaining, False
     if _work_active(execution, tasks):
@@ -303,8 +332,7 @@ def _drain_bound(
     if state.settled_since is None:
         state.settled_since = state.clock()
     state.preserve = True
-    bound = state.settled_since + _INCOMPLETE_CLEANUP_DRAIN_S - state.clock()
-    return bound, True
+    return _eof_bound(execution, state), True
 
 
 def _continue_after_wait(
