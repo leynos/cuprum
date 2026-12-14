@@ -231,7 +231,13 @@ these is reached:
       value and folding the fixture's repeated probes; CodeScene then passed.
       Hosted CI green on the candidate except the still-running coverage,
       benchmark-ratchet, and Python 3.15 jobs.
-- [ ] Milestone 5: CodeRabbit review rounds and merge.
+- [ ] Milestone 5: CodeRabbit review rounds and merge. Two assessment rounds
+      are addressed: five findings from the ExecPlan assessment and four from
+      the original-issue assessment, then a fifth CodeRabbit pre-merge error
+      (an untested non-UTF-8 codec path) and warning (no property tests), then
+      two second-round findings (a defaultable stream label reverted, and a
+      debug-build test skip). Confirmation on the final head and the merge
+      remain.
 
 ## Surprises & Discoveries
 
@@ -469,7 +475,34 @@ make nixie
 
 ## Outcomes & retrospective
 
-(to be completed)
+Implementation is complete and hosted CI is green on the candidate; the merge
+is pending the final assessment confirmation.
+
+What landed: `StreamOutput[T]` and `OutputStreams[T]` give `CommandResult`,
+`CapturedResult`, and `BytesCommandResult` one typed, non-owning output
+interface; `TextDecoding` and `project_partial_outputs` normalize a
+`TimeoutExpired`'s independently typed partial fields. The addition is
+compatibility-preserving: result layout, equality, overloads, and
+`require_captured()` are unchanged, and reading a view performs no file I/O.
+
+Lessons.
+
+- The initial per-stream `stream` label on `StreamOutput` was a footgun and was
+  reverted. A public dataclass field with a default is a source of false facts
+  when a caller can build the pair directly; `require_values`, which owns the
+  pair, is the right place to name streams.
+- Docstring volume, not logic, dominates a small public API in this repository;
+  the production-line budget must account for mandatory NumPy docstrings.
+- The full local `make test-python` is unreliable on this host under compile
+  saturation; hosted CI on clean runners is the trustworthy full-suite signal,
+  and focused local suites remain usable.
+- Hosted CI caught a docstring-coverage regression (an interrogate miss on a
+  nested test helper) that a focused local run did not, reinforcing the value
+  of running the complete `lint-test` before a milestone push.
+
+Deferred, as the issue bounds: file materialization and iteration, spill
+readback and cleanup changes, completeness guarantees, generic result
+replacements, and pipeline aggregation remain for #835 (v0.3.0) and #818.
 
 ## Conformance basis
 
