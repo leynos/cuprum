@@ -128,7 +128,12 @@ class _Case:
 # by its own properties in the drain tests.
 _LINE_TEXT = st.text(
     alphabet=st.characters(
+        # Exclude the drain's line boundaries and the surrogate range: a lone
+        # surrogate is a valid Python ``str`` but cannot be UTF-8 encoded, and
+        # a child writes bytes. Generators elsewhere in the suite exclude it
+        # the same way.
         blacklist_characters="".join(_LINE_BOUNDARY_CHARACTERS),
+        blacklist_categories=("Cs",),
     ),
     max_size=20,
 )
