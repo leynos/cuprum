@@ -486,6 +486,19 @@ What changed from the plan:
   than added there.
 - **Roadmap item 5.2.3 is ticked** with an outcome line naming the harness and
   the historical result.
+- **The `Tolerances` size budget was exceeded, and the cause is not scope
+  creep.** The plan set code at ≤ 2,400 net lines and ≤ 26 non-ExecPlan files;
+  the change is about 4,900 code lines across 30 non-ExecPlan files (25 of them
+  code). The cell count is exactly the plan's 96 plus 16, so nothing was added
+  to the matrix. The excess is documentation and structure the repository
+  requires and the plan's own `Context and orientation` adopts: every public
+  and private function needs a NumPy docstring (interrogate fails below 100%),
+  and `tests/helpers/` is capped at 400 lines per module, so the specification
+  alone splits across `spec.py`, `checks.py`, `rules.py`, `field_rules.py`, and
+  `mode_rules.py`. The plan's own estimate ("about 1,910, plus 25% for
+  docstrings, splits, and the D12 workloads") anticipated this but
+  under-counted the docstring overhead the gates mandate. No section was cut to
+  fit; the budget figure was the part that was wrong.
 
 The strongest red evidence remains EP-M1's: five hoisted fields were compared
 only as `None == None`, so a production change that emptied any of them passed
