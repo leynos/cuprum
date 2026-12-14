@@ -252,8 +252,12 @@ Other triggers:
       the full product (96 cells) plus 16 D12 items — 112 items, all passing in
       ~3 s. Twenty seeded faults are rejected with the predicted rule set,
       primary field, and application count.
-- [ ] `EP-M3` Each optimization is shown equivalent within its own pair of
-      trees.
+- [x] (2026-12-14) `EP-M3` Each optimization is shown equivalent within its own
+      pair of trees. The committed harness ran against all four historical trees
+      on Python 3.12 and 3.14: zero violations on each; within each pair the
+      per-cell examined counts match exactly; the five emitter-field faults are
+      rejected in every non-silent cell on both post-optimization trees;
+      `AXIOM-HISTORY` re-verified. Evidence in `Artefacts and notes`.
 - [ ] `EP-M4` Generated workloads keep the same payloads.
 - [ ] `EP-M5` The behavioural feature passes through the public API.
 - [ ] `EP-M6` Documentation and roadmap are reconciled; all gates pass.
@@ -1167,6 +1171,44 @@ git rev-parse c0e871fc5^   4419c7c65ca514d52f10a034dd6756173500542a
 c0e871fc5 production diff  cuprum/_observability.py    +34 -16  (only file)
 71aaf3ebe..4419c7c6        106 commits; emission path: 9 files, +1451 -698
 c0e871fc5..b35537bad       emission path: cuprum/_stream_line_consumer.py +20 -2
+```
+
+EP-M3 historical validation, run 2026-12-14 with the committed harness. Each
+tree is a `git archive` of the named commit, extracted under a scratch
+directory; the driver is `tests/helpers/event_parity`'s committed harness,
+invoked with `python -P` from outside the repository and guarded to refuse any
+tree but the one expected. `AXIOM-HISTORY` re-verified:
+
+```plaintext
+git rev-parse 71aaf3ebe^   7b86b904b99140c041c28a6258efd4fb4c8d6186
+git rev-parse c0e871fc5^   4419c7c65ca514d52f10a034dd6756173500542a
+71aaf3ebe production diff  cuprum/_line_callbacks.py  (only file)
+c0e871fc5 production diff  cuprum/_observability.py   (only file)
+```
+
+Runs, one pass per tree and interpreter. "Items" is the number of cells the
+tree can run: 100 on the 5.2.1 pair (the byte-mode items need `run_bytes_sync`,
+which appears later), 112 on the 5.2.2 pair:
+
+```plaintext
+tree       role           Python 3.12        Python 3.14        items  violations
+7b86b904   before 5.2.1   0 violations       0 violations       100    0
+71aaf3ebe  after 5.2.1    0 violations       0 violations       100    0
+4419c7c6   before 5.2.2   0 violations       0 violations       112    0
+c0e871fc5  after 5.2.2    0 violations       0 violations       112    0
+```
+
+Within each pair the per-cell examined counts are identical for every common
+cell (`7b86b904` vs `71aaf3ebe`: 100 common cells, 0 examined mismatches;
+`4419c7c6` vs `c0e871fc5`: 112 common cells, 0 examined mismatches), which is
+what makes "the two trees emit the same values" follow from "both satisfy the
+specification". The five emitter-field faults are rejected on both
+post-optimization trees, in every non-silent cell:
+
+```plaintext
+tree       program        argv           cwd            env            pid
+71aaf3ebe  92 of 100      92 of 100      92 of 100      92 of 100      92 of 100
+c0e871fc5  104 of 112     104 of 112     104 of 112     104 of 112     104 of 112
 ```
 
 Specification prototype (`spec.py` in scratch: the D5 literals, Table 2's

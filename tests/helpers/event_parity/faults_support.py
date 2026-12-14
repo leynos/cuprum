@@ -18,12 +18,7 @@ from __future__ import annotations
 import dataclasses as dc
 import typing as typ
 
-from cuprum import (
-    _command_finalization,
-    _line_callbacks,
-    _line_stream_finalization,
-    _pipeline_finalize,
-)
+from cuprum import _line_callbacks
 from cuprum.events import ExecEvent
 from tests.helpers.event_parity import workload
 
@@ -185,14 +180,37 @@ def _drain_import_sites() -> tuple[object, ...]:
     tuple[object, ...]
         The finalization modules that reach the drain, on this tree.
     """
-    modules = (
-        _command_finalization,
-        _pipeline_finalize,
-        _line_stream_finalization,
+    # Imported here, not at module scope: the two oldest historical trees have
+    # no finalization modules, and this harness is imported there too. A module
+    # that is absent simply does not appear among the sites.
+    modules = tuple(
+        module
+        for name in (
+            "cuprum._command_finalization",
+            "cuprum._pipeline_finalize",
+            "cuprum._line_stream_finalization",
+        )
+        if (module := _import_optional(name)) is not None
     )
     return tuple(
         module for module in modules if hasattr(module, "_wait_for_exec_hook_tasks")
     )
+
+
+def _import_optional(name: str) -> object | None:
+    """Import ``name`` if this tree has it, else return ``None``.
+
+    Returns
+    -------
+    object | None
+        The imported module, or ``None`` when it is absent on this tree.
+    """
+    import importlib
+
+    try:
+        return importlib.import_module(name)
+    except ModuleNotFoundError:
+        return None
 
 
 def _base_tags_import_sites() -> tuple[object, ...]:
