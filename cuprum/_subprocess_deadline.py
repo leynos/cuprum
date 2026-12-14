@@ -324,10 +324,14 @@ def _remaining_budget(
 
     The pure arithmetic behind :func:`_deadline_for_collection`, extracted so it
     can be checked symbolically rather than only sampled. The property that
-    matters is monotonicity: as *now* advances with the other two fixed, the
-    result can only fall. A version that reset the budget, or that measured from
-    a phase boundary instead of ``started_at``, breaks exactly that, and a
-    bounded symbolic search over the three inputs finds it.
+    matters is exactness: the result is the timeout less the elapsed time, and
+    nothing else. Monotonicity alone is too weak to state it, which is worth
+    recording because the obvious contract gets it wrong. A kernel that
+    returned a *constant* full budget — the defect this work removed — is still
+    bounded by the timeout and still non-increasing, so a monotonicity-only
+    contract passes on it. Only equality against ``timeout - (now - started_at)``
+    distinguishes a spent budget from a refunded one; a re-based budget, which
+    measures from a later phase boundary, an equality also rejects.
 
     The three arguments are keyword-only because two of them are floats that
     mean different things; a positional call would let ``started_at`` and
