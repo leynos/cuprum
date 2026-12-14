@@ -6,9 +6,13 @@ a run record needs ``node_ids`` and the workflow facts a session cannot know.
 This module is the single place that translation happens, so the two shapes
 cannot drift apart unnoticed.
 
-``collected`` is read as a list, so a node a session collected twice stays
-twice; that multiplicity is what the fidelity comparison uses to detect a
-duplicate collection.
+A schema version 2 session lists each node once in ``collected`` and carries a
+``collected_counts`` mapping holding each node's genuine count. The adapter
+rebuilds ``node_ids`` from those counts, so a node the suite really collected
+twice stays twice and the fidelity comparison still detects a duplicate
+collection, while the worker count no longer multiplies anything. A version 1
+document, whose ``collected`` list already carried its multiplicity, is read as
+it was written.
 """
 
 from __future__ import annotations
@@ -26,6 +30,10 @@ if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
 __all__ = ("SessionIdentity", "run_record_from_session")
+
+#: The session schema version that states collection multiplicity separately
+#: from the node-ID list. Earlier documents carry it by repeating list entries.
+_COUNTS_SCHEMA_VERSION = 2
 
 
 class SessionIdentity(typ.NamedTuple):
@@ -73,9 +81,10 @@ def run_record_from_session(
     needs ``node_ids`` and the pairing keys. This adapter is the single place
     that translation happens, so the two cannot drift apart unnoticed.
 
-    ``collected`` is read as a list, so a node a session collected twice stays
-    twice. That multiplicity is what the fidelity comparison uses to detect a
-    duplicate collection.
+    ``node_ids`` keeps the suite's genuine multiplicity, because that is what
+    the fidelity comparison uses to detect a duplicate collection. A version 2
+    document states it in ``collected_counts``; a version 1 document states it
+    by repeating an entry in ``collected``.
 
     Parameters
     ----------
@@ -94,15 +103,12 @@ def run_record_from_session(
     Raises
     ------
     EvidenceError
-        If the session's collected or reason fields are not the shapes the
-        plugin writes. Reporting the field is more useful than a later
-        comparison that silently treats a mapping as empty.
-    """
-    collected = session.get("collected", [])
-    if not isinstance(collected, list) or not all(
-        isinstance(node, str) for node in collected
-    ):
-        raise EvidenceError(_session_field_message("collected"))
+        If the session's collected, count or reason fields are not the shapes
+        the plugin writes, or a version 2 document omits its counts. Reporting
+        the field is more useful than a later comparison that silently treats
+        a mapping as empty.
+    """  # ruff: ignore[docstring-extraneous-exception] - EvidenceError propagates from the field helpers.
+    node_ids = _node_ids(session)
     return RunRecord(
         run_id=identity.run_id,
         layout=identity.layout,
@@ -110,7 +116,7 @@ def run_record_from_session(
         cache_state=identity.cache_state,
         step_seconds=identity.step_seconds,
         job_seconds=identity.job_seconds,
-        node_ids=tuple(collected),
+        node_ids=node_ids,
         exit_status=int(typ.cast("int", session.get("exit_status", 0))),
         failed=int(typ.cast("int", session.get("exit_status", 0))) != 0,
         outcomes=_session_pairs(session, "outcomes"),
@@ -129,3 +135,109 @@ def _session_pairs(
     if not _is_string_map(raw):
         raise EvidenceError(_session_field_message(key))
     return tuple(sorted(typ.cast("dict[str, str]", raw).items()))
+
+
+def _node_ids(session: cabc.Mapping[str, object]) -> tuple[str, ...]:
+    """Return the collected nodes with the multiplicity the producer recorded.
+
+    A version 1 document repeats a truly duplicated node in ``collected``. A
+    version 2 document lists each node once there and states the real count in
+    ``collected_counts``, so its ``node_ids`` are expanded from those counts.
+    Reading a version 2 document's flat list as if it carried multiplicity
+    would erase a genuine duplicate; reading a missing counts field as empty
+    would erase the whole suite, which is why a version 2 document that omits
+    the field is refused rather than defaulted.
+
+    Counts are honoured whenever the field is present, not only when the
+    document declares version 2. A producer that wrote counts has stated the
+    multiplicity explicitly, and ignoring that statement in favour of a flat
+    list would understate it.
+
+    Parameters
+    ----------
+    session : collections.abc.Mapping of str to object
+        One decoded session-evidence document.
+
+    Returns
+    -------
+    tuple of str
+        Node IDs repeated according to their genuine collection count.
+
+    Raises
+    ------
+    EvidenceError
+        If ``collected`` is not a list of strings, or ``collected_counts`` is
+        malformed or absent where a version 2 document requires it.
+    """
+    collected = session.get("collected", [])
+    if not isinstance(collected, list) or not all(
+        isinstance(node, str) for node in collected
+    ):
+        raise EvidenceError(_session_field_message("collected"))
+    counts = session.get("collected_counts")
+    if counts is not None:
+        return _expanded_from_counts(counts, typ.cast("list[str]", collected))
+    if _schema_version(session) >= _COUNTS_SCHEMA_VERSION:
+        raise EvidenceError(_session_field_message("collected_counts"))
+    return tuple(collected)
+
+
+def _schema_version(session: cabc.Mapping[str, object]) -> int:
+    """Return the document's schema version, treating a non-integer as absent."""
+    version = session.get("schema_version")
+    if isinstance(version, bool) or not isinstance(version, int):
+        return 0
+    return version
+
+
+def _expanded_from_counts(
+    counts: object, collected: cabc.Sequence[str]
+) -> tuple[str, ...]:
+    """Expand a document's node IDs by their recorded counts.
+
+    Parameters
+    ----------
+    counts : object
+        The document's ``collected_counts`` field, still undecoded.
+    collected : Sequence of str
+        Its ``collected`` list, already checked to be strings.
+
+    Returns
+    -------
+    tuple of str
+        Node IDs repeated according to their genuine collection count.
+
+    Raises
+    ------
+    EvidenceError
+        If the counts do not describe exactly the collected nodes with positive
+        integer counts. A count that named a node the session did not collect,
+        or omitted one it did, would silently change the comparison's sample.
+    """
+    if not _is_count_map(counts):
+        raise EvidenceError(_session_field_message("collected_counts"))
+    decoded = typ.cast("dict[str, int]", counts)
+    if set(decoded) != set(collected):
+        raise EvidenceError(_counts_mismatch_message())
+    return tuple(node for node in collected for _ in range(decoded[node]))
+
+
+def _is_count_map(value: object) -> bool:
+    """Return whether ``value`` maps node IDs to positive integers."""
+    if not isinstance(value, dict):
+        return False
+    return all(
+        isinstance(node, str)
+        and not isinstance(count, bool)
+        and isinstance(count, int)
+        and count > 0
+        for node, count in value.items()
+    )
+
+
+def _counts_mismatch_message() -> str:
+    """Return the refusal text for counts that do not describe the collection."""
+    return (
+        "collected_counts does not describe exactly the collected node IDs, so "
+        "the genuine multiplicity is unknown"
+    )

@@ -161,6 +161,17 @@ deferred. Retaining the current layout is a valid, expected outcome.
 - [ ] Stage 2A: accumulate matched CI pairs and decide.
 - [ ] Stage 2B: attempt only if Stage 2A names an independent subset; otherwise
   record "not attempted".
+- [x] (2026-12-14) Made the evidence plugin xdist-aware (#798). Under #784 the
+  three pure batches run under xdist by default, and the plugin was not: every
+  worker registered its own `SessionEvidence` and wrote its own record, and the
+  controller folded each worker's full ID list into `collected`. A `-n 4` run
+  produced five records with each node listed once per worker, which makes
+  ADR-0030's layout comparison invalid. The plugin now registers only on the
+  controller (no `config.workerinput`), and session schema version 2 lists each
+  node once in `collected` and states its genuine count in `collected_counts`.
+  The adapter expands counts back into `node_ids`, so a real duplicate still
+  registers and a malformed or absent version 2 counts field is refused rather
+  than read as complete evidence.
 - [ ] Commit the decision record (ADR) and remove unused experimental wiring.
 
 ## Surprises & discoveries

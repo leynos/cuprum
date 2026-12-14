@@ -16,6 +16,13 @@ failures; workers attach no record of their own, so one pytest invocation
 produces one evidence file rather than one per worker. Collection is therefore
 read from the workers' reports, because the controller collects nothing itself.
 
+Each worker collects the whole session, so summing the workers' reports would
+list every node once per worker. The record keeps, per node, the count from the
+single report that saw it most often: a suite that really collected a node
+twice still says so, while four workers each reporting it once still says one.
+The node IDs are sorted, so the same suite produces the same list whichever
+worker finished first.
+
 A failure to write is reported once and swallowed. Evidence is a diagnostic, so
 it must never turn a green suite red; a full disk failing the build would make
 the instrumentation more dangerous than the problem it studies.
@@ -29,7 +36,8 @@ import time
 import typing as typ
 import uuid
 
-from scripts.atomic_write import write_json
+from tests.helpers.pytest_session_collection import CollectionTally
+from tests.helpers.pytest_session_evidence_writer import record_path, write_record
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
@@ -43,6 +51,7 @@ __all__ = (
     "evidence_directory",
     "record_path",
     "register",
+    "write_record",
 )
 
 #: The variable that turns the plugin on. An empty or absent value leaves the
@@ -50,8 +59,10 @@ __all__ = (
 EVIDENCE_ENV = "CUPRUM_PYTEST_EVIDENCE_DIR"
 
 #: Bumped when a field changes meaning, so an old artefact is not silently
-#: compared against a new one.
-SCHEMA_VERSION = 1
+#: compared against a new one. Version 2 adds ``collected_counts`` and makes
+#: ``collected`` list each node once; under version 1 an xdist run could list a
+#: node once per worker, so the two versions are not interchangeable.
+SCHEMA_VERSION = 2
 
 #: Skip and xfail reasons come from arbitrary test code, so they are bounded
 #: before they enter a record a reviewer reads.
@@ -78,6 +89,26 @@ def evidence_directory() -> pth.Path | None:
     """
     configured = os.environ.get(EVIDENCE_ENV, "").strip()
     return pth.Path(configured) if configured else None
+
+
+def _is_xdist_worker(config: pytest.Config) -> bool:
+    """Return whether this process is an xdist worker rather than a controller.
+
+    xdist attaches ``workerinput`` to a worker's configuration before that
+    worker's ``pytest_configure`` hooks run, so the attribute is available
+    wherever registration happens. xdist itself uses the same test.
+
+    Parameters
+    ----------
+    config : pytest.Config
+        The configuration to inspect.
+
+    Returns
+    -------
+    bool
+        Whether the current process is one of xdist's workers.
+    """
+    return hasattr(config, "workerinput")
 
 
 def _truncate(reason: object) -> str:
@@ -140,7 +171,7 @@ class SessionEvidence:
         self.started = time.time()
         self._monotonic_started = time.monotonic()
         self._collection_seconds: float | None = None
-        self._collected: list[str] = []
+        self._collected = CollectionTally()
         self._outcomes: dict[str, str] = {}
         self._phase_seconds: dict[str, float] = {"setup": 0.0, "call": 0.0}
         self._skip_reasons: dict[str, str] = {}
@@ -150,8 +181,8 @@ class SessionEvidence:
 
     @property
     def collected(self) -> tuple[str, ...]:
-        """The node IDs this session collected, sorted."""
-        return tuple(sorted(self._collected))
+        """The node IDs this session collected, sorted, one entry per node."""
+        return self._collected.node_ids
 
     @property
     def worker_failures(self) -> int:
@@ -168,13 +199,17 @@ class SessionEvidence:
             statement of what this process will run. Under xdist the controller
             collects nothing, so the worker hook supplies the same fact.
         """
-        self._collected.extend(item.nodeid for item in session.items)
+        self._collected.add(item.nodeid for item in session.items)
         self._mark_collected()
 
     def pytest_xdist_node_collection_finished(
         self, node: object, ids: cabc.Sequence[str]
     ) -> None:
         """Record one worker's collected node IDs.
+
+        Every worker collects the whole session, so folding each report in
+        independently — rather than extending one list — is what stops the
+        worker count from turning into collection multiplicity.
 
         Parameters
         ----------
@@ -184,7 +219,7 @@ class SessionEvidence:
             The node IDs that worker collected.
         """
         del node
-        self._collected.extend(ids)
+        self._collected.add(ids)
         self._mark_collected()
 
     def pytest_testnodedown(self, node: object, error: object | None) -> None:
@@ -274,7 +309,8 @@ class SessionEvidence:
             "finished": time.time(),
             "wall_seconds": round(time.monotonic() - self._monotonic_started, 3),
             "collection_seconds": self._collection_seconds,
-            "collected": sorted(self._collected),
+            "collected": list(self._collected.node_ids),
+            "collected_counts": self._collected.counts,
             "outcomes": dict(sorted(self._outcomes.items())),
             "failures": sorted(self._failures),
             "phase_seconds": {
@@ -288,63 +324,16 @@ class SessionEvidence:
         }
 
 
-def record_path(directory: pth.Path, invocation_id: str) -> pth.Path:
-    """Return the file name a record is written to.
-
-    Parameters
-    ----------
-    directory : pathlib.Path
-        Destination directory.
-    invocation_id : str
-        The record's identifier.
-
-    Returns
-    -------
-    pathlib.Path
-        The path the record occupies once written.
-    """
-    return directory / f"pytest-evidence-{invocation_id}.json"
-
-
-def write_record(
-    directory: pth.Path, record: cabc.Mapping[str, object]
-) -> pth.Path | None:
-    """Write one record atomically into ``directory``.
-
-    The write goes to a temporary file in the same directory and is then
-    renamed, so an interrupted run leaves either the previous artefact or a
-    complete new one. A failure to write is reported once and swallowed, since
-    a diagnostic must not fail the suite it describes.
-
-    Parameters
-    ----------
-    directory : pathlib.Path
-        Destination directory, created if it does not exist.
-    record : collections.abc.Mapping of str to object
-        The record to serialize as JSON.
-
-    Returns
-    -------
-    pathlib.Path or None
-        The written path, or ``None`` when the write failed.
-    """
-    invocation_id = str(record.get("invocation_id", "unknown"))
-    destination = record_path(directory, invocation_id)
-    try:
-        directory.mkdir(parents=True, exist_ok=True)
-        write_json(destination, record)
-    except OSError as error:
-        print(f"cuprum pytest evidence: could not write to {directory}: {error}")
-        return None
-    return destination
-
-
 def register(config: pytest.Config) -> SessionEvidence | None:
     """Attach the evidence plugin when the environment asks for it.
 
     The plugin is registered as an instance rather than declared as module-level
     hooks, because a hook that receives only a report cannot otherwise reach the
     session it belongs to without a module-level global.
+
+    Only the controller registers. A worker that registered too would write its
+    own record for the same invocation, so a `-n 4` run would produce five
+    files where the module promises one.
 
     Parameters
     ----------
@@ -355,9 +344,10 @@ def register(config: pytest.Config) -> SessionEvidence | None:
     -------
     SessionEvidence or None
         The registered plugin, or ``None`` when evidence collection is
-        disabled or the plugin was already registered.
+        disabled, this process is a worker, or the plugin was already
+        registered.
     """
-    if evidence_directory() is None:
+    if evidence_directory() is None or _is_xdist_worker(config):
         return None
     if config.pluginmanager.has_plugin(PLUGIN_NAME):
         existing = config.pluginmanager.get_plugin(PLUGIN_NAME)

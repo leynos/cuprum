@@ -194,6 +194,41 @@ adoption criteria above, and this record does not claim they are met:
 The consolidation question this record defers is unchanged. Rollback is
 `PYTEST_PURE_WORKERS=0`.
 
+## Addendum, 2026-12-14: the evidence plugin is xdist-aware
+
+The addendum above makes three batches run under xdist by default, but the
+session-evidence plugin was not distributed-aware, so an evidence run under
+xdist produced a record the comparison above could not use:
+
+- every worker registers the plugin through the root `conftest.py`, and each
+  wrote its own record, so a `-n 4` run produced five files where the module
+  promises one;
+- `pytest_xdist_node_collection_finished` extended one list with each worker's
+  full collection, and every worker collects the whole session, so each node
+  appeared once per worker.
+
+Both defects are fixed in the same change (issue #798):
+
+- Only the controller registers. A worker sees `config.workerinput` and is
+  skipped, which leaves exactly one writer per invocation.
+- Session schema version 2 lists each node once in `collected` and states its
+  genuine count in `collected_counts`. The record-keeping takes the largest
+  count any one collection report gave a node, so copies that exist only
+  because several workers collected the same session collapse to one while a
+  node a suite really collected twice still says two. Node IDs are sorted, so
+  the same suite produces the same list whichever worker finished first.
+- `scripts/pytest_layout_session_adapter.py` expands `collected_counts` back
+  into `node_ids`, so the fidelity comparison keeps its multiset semantics. A
+  version 2 document whose counts are missing or do not describe exactly the
+  collected nodes is refused, because a defaulted count would make an
+  incomplete record look like complete evidence.
+
+Version 1 records remain readable — their `collected` list already carried its
+multiplicity — but a version 1 record produced under xdist still has the
+duplicates this addendum removes, so it must not be compared with a version 2
+record. Rollback is unchanged: no workflow sets `CUPRUM_PYTEST_EVIDENCE_DIR`,
+so ordinary CI is unaffected.
+
 ## References
 
 - Issue #607, "Experiment: reduce pytest session churn and qualify selective

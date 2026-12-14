@@ -11,7 +11,10 @@ from __future__ import annotations
 import json
 import typing as typ
 
+import pytest
+
 from scripts.pytest_layout_evidence_cli import main
+from scripts.pytest_layout_session_adapter import SessionIdentity
 
 if typ.TYPE_CHECKING:
     import pathlib as pth
@@ -309,3 +312,74 @@ def test_the_cli_reports_a_missing_fidelity_input_as_evidence(
     ])
 
     assert status == 1, f"a missing input must exit 1, got {status}"
+
+
+def _v2_session(counts: dict[str, int]) -> dict[str, object]:
+    """Return one version 2 session document with the given counts."""
+    return {
+        "schema_version": 2,
+        "collected": sorted(counts),
+        "collected_counts": counts,
+        "outcomes": dict.fromkeys(counts, "passed"),
+        "skip_reasons": {},
+        "xfail_reasons": {},
+        "exit_status": 0,
+    }
+
+
+def _identity() -> SessionIdentity:
+    """Return the workflow facts a produced session needs, minus timings."""
+    return SessionIdentity(
+        run_id="r1", layout="baseline", python_version="3.12", cache_state="warm"
+    )
+
+
+def test_a_version_2_session_keeps_its_genuine_multiplicity() -> None:
+    """Read a version 2 count as the multiplicity, not as the flat list.
+
+    Under xdist the flat list is deliberately unique, so reading it as the
+    multiset would erase a genuinely duplicated node. The counts field is what
+    the comparison must trust.
+    """
+    from scripts.pytest_layout_session_adapter import run_record_from_session
+
+    record = run_record_from_session(_v2_session({"a": 2, "b": 1}), _identity())
+
+    assert record.node_ids == ("a", "a", "b"), (
+        f"a genuine duplicate must survive a version 2 document, got {record.node_ids}"
+    )
+
+
+def test_a_version_2_session_without_counts_is_refused() -> None:
+    """Refuse a document whose multiplicity cannot be known.
+
+    Treating a missing counts field as an empty one would drop the whole suite
+    from the comparison, and treating it as one-per-node would erase a genuine
+    duplicate. Either way the sample would be wrong without saying so.
+    """
+    from scripts.pytest_layout_loader import EvidenceError
+    from scripts.pytest_layout_session_adapter import run_record_from_session
+
+    session = _v2_session({"a": 1})
+    del session["collected_counts"]
+
+    with pytest.raises(EvidenceError) as raised:
+        run_record_from_session(session, _identity())
+    assert "collected_counts" in raised.value.reason, (
+        f"the refusal must name the missing field, got {raised.value.reason}"
+    )
+
+
+def test_a_version_2_session_whose_counts_do_not_match_is_refused() -> None:
+    """Refuse counts that name a node the session did not collect."""
+    from scripts.pytest_layout_loader import EvidenceError
+    from scripts.pytest_layout_session_adapter import run_record_from_session
+
+    session = _v2_session({"a": 1})
+    session["collected_counts"] = {"a": 1, "ghost": 1}
+
+    with pytest.raises(EvidenceError) as raised:
+        run_record_from_session(session, _identity())
+    assert "collected_counts" in raised.value.reason, (
+        f"the refusal must name the mismatched field, got {raised.value.reason}"
+    )
