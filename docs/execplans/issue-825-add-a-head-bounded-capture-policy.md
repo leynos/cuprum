@@ -572,5 +572,12 @@ required to fail the headline tests.
 
 ## Revision note (required when editing an ExecPlan)
 
+Revision note (2026-12-15): added the empty-head case and steered every
+Markdown edit through `mdtablefix`/`markdownlint`; repaired a code span that
+`mdtablefix` had split across a line in `docs/cuprum-design.md`, and turned a
+bare PR URL into a link the lint accepts. Recorded the CodeRabbit round and the
+precise Rust-gate status. Remaining work is only the long-running Rust gates at
+the final HEAD; the change itself is complete and its own tests are green.
+
 - Initial draft for issue `#825`. Subsequent revisions append a dated note here
   describing what changed, why, and how it affects remaining work.
