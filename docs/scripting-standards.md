@@ -899,7 +899,9 @@ Plumbum's default non-zero-exit exception becomes an explicit result check.
 Preserve the original command's success criteria and test both failed child
 results and exceptions that prevent completion.
 
-1. Replace `plumbum` with the exact `cuprum==0.2.0b3` dependency pin.
+1. Replace `plumbum` with a `cuprum` dependency pin. An early adopter migrating
+   before the release pins the current prerelease, `cuprum==0.2.0b3`; a script
+   migrated in the adoption wave pins the released version, `cuprum==0.2.0`.
 2. Declare each executable as a `Program` and construct the shared or local
    `ProgramCatalogue` with `from_programs()`.
 3. Activate `scoped(catalogue=CATALOGUE)` and use `sh.make(GIT)` or explicitly
