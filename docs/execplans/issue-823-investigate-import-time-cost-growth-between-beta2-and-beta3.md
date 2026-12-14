@@ -81,10 +81,19 @@ attribution so a downstream author can budget for it.
   implemented; `test_public_api_lazy_exports.py` pins the contract.
 - [x] (2026-12-14) Measured: 221 modules / 183.8 ms -> 2 modules / 6.5 ms for a
   bare import, interleaved against beta3.
+- [x] (2026-12-14) Developers' guide section on the facade and its measured
+  limits; ExecPlan indexed in `docs/contents.md`.
+- [x] (2026-12-14) First CodeRabbit `--agent` pass: six findings, all fixed
+  (deadline, output bound, relative-root resolution, duplicate statements,
+  submodule-order test, interleaving-order test).
+- [x] (2026-12-14) CodeScene delta: three complexity findings, refactored to
+  clean (`_interleaved_samples`, `_type_checking_imports`, `_is_type_checking_guard`).
+- [x] (2026-12-14) First full hosted CI run exposed two deterministic defects,
+  both fixed: the native-wheel snapshot was missing `cuprum/_exports.py`, and
+  `interrogate` fell to 99.9% for an undocumented nested test stub.
 - [ ] Full local gates (`check-fmt`, `typecheck`, `lint`, `test`,
-  `markdownlint`, `nixie`) and CodeRabbit review.
-- [ ] Documentation (developers' guide note on the facade) and the issue
-  comment recording the run-path finding.
+  `markdownlint`, `nixie`) on the final head, then a full hosted CI run.
+- [ ] CodeRabbit formal review and merge.
 
 ## Surprises & discoveries
 
