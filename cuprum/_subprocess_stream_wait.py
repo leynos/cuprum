@@ -152,12 +152,16 @@ async def _await_consumers_bounded(
         When the work window or the EOF window expires.
     """
     clock = _drain_clock(ctx.execution)
+    started = clock()
     state = _DrainState(
         unproven=unproven,
-        work_started=clock(),
+        work_started=started,
         clock=clock,
         writer=writer,
     )
+    # The post-drain checks need this instant: with ``timeout=None`` it is the
+    # only deadline the drain has, and they run after this frame has gone.
+    writer.work_started = started
     activity = typ.cast(
         "_IdleActivity | None",
         getattr(ctx.execution, "line_activity", None),
