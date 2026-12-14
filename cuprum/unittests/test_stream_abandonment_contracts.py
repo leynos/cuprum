@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses as dc
 import os
 import sys
 import types
@@ -34,6 +35,7 @@ from cuprum._subprocess_stream_settlement import (
 )
 from cuprum._subprocess_wait import _drain_context
 from cuprum.capture_policy import FileBackedCapture
+from cuprum.sh import ProcessGroupPolicy
 from cuprum.unittests._startup_abandon_support import _execution
 from cuprum.unittests._stream_contract_support import (
     _owned_tasks,
@@ -227,7 +229,13 @@ def test_a_cancelled_production_reconcile_releases_the_run(
         )
         reader, handling, release = _park_a_reader_that_never_stops()
         tasks = _owned_tasks((reader, None), (sink, None))
-        execution = _execution(policy)
+        # The allowance applies only to the supervised policy; without this the
+        # reconciliation is correctly unbounded and the case would hang. The
+        # bundle is frozen, so the policy is replaced rather than assigned.
+        execution = dc.replace(
+            _execution(policy),
+            process_group=ProcessGroupPolicy.SUPERVISE_DESCENDANTS,
+        )
         ctx = _CollectionContext(
             process=process,
             execution=execution,
@@ -537,17 +545,24 @@ def test_a_cancellation_during_the_stdin_close_is_not_swallowed(
 #: The graceful close therefore cannot flush, and only an abort releases the
 #: parent's descriptor — the state the abandonment path exists for.
 _HELD_STDIN_CHILD = """
-import os, time
+import os, signal, time
 read_fd, write_fd = os.pipe()
 pid = os.fork()
 if pid == 0:
+    # The grandchild holds the read end and never drains it. It waits for the
+    # parent to die, so nothing outlives the test by more than a moment.
     os.close(write_fd)
-    time.sleep(30)
+    while True:
+        try:
+            os.kill(os.getppid(), 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.05)
     os._exit(0)
 os.close(read_fd)
 os.dup2(write_fd, 0)
 os.close(write_fd)
-time.sleep(30)
+time.sleep(60)
 """
 
 
@@ -610,6 +625,9 @@ def test_an_in_progress_stdin_close_releases_the_real_descriptor(
             await asyncio.sleep(0)
             return _stdin_descriptor_is_open(transport)
         finally:
+            # SIGKILL the direct child and wait, so the pipe closes and the
+            # grandchild's own sleep is what ends it; nothing here owns the
+            # grandchild, and killing the child releases the write end.
             process.kill()
             await process.wait()
 
