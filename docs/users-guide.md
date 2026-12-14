@@ -4560,10 +4560,10 @@ assert json.loads(child.stdout) == ["python"]
 ```
 
 The deadlines matter as much as the value, and there are two of them. The
-pipeline's own `timeout=30` lets Cuprum tear the stages down inside the child,
-so no stage outlives the run. The child's outer `timeout=60` then bounds the
-interpreter itself: `subprocess.run` kills only its direct child on timeout, so
-a pipeline deadline that never fires would leave the child's stages running.
+pipeline's own `timeout=30` asks Cuprum to tear the stages down inside the
+child. The child's outer `timeout=60` then bounds the interpreter itself:
+`subprocess.run` kills only its direct child on timeout, so a pipeline deadline
+that never fires would leave the child's stages running.
 
 Leave the child's deadline a margin above the pipeline's, not merely larger.
 When the pipeline deadline fires, each running stage gets a termination signal
@@ -4573,10 +4573,12 @@ is `TerminateProcess`, which is already a forced termination, so there is no
 second signal to escalate to but the grace window still applies to the wait. If
 the child's timeout expired inside that window it would kill only the
 interpreter and leave the stages behind. A margin comfortably above the grace
-period — the 30 seconds here against 0.5 — lets the pipeline teardown finish
-before the outer timeout can interrupt it, so both layers clean up after
-themselves whenever the pipeline deadline fires. When it never fires, only the
-outer timeout applies, and it still kills just the child interpreter.
+period — the 30 seconds here against 0.5 — makes it far more likely that the
+pipeline teardown finishes before the outer timeout fires. It reduces the risk
+of orphaned stages; it does not guarantee cleanup. The pipeline deadline starts
+after the stages are spawned, and teardown adds its own time on top, so an
+outer timeout can still win the race. When the pipeline deadline never fires,
+only the outer timeout applies, and it kills just the child interpreter.
 
 Pass the value through explicitly, as above: a child started with no `env`
 argument inherits the parent's `CUPRUM_STREAM_BACKEND`, so without an explicit
