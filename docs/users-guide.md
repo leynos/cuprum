@@ -1566,7 +1566,7 @@ upgrading from Cuprum 0.1 should also read the
 | `ForbiddenProgramError`                                    | Inspect the active scope and parent allowlist; see [Two enforcement points](#two-enforcement-points).                     |
 | `TypeError` while building a command                       | The message names the problem: an unsupported value type, `None`, or a reserved execution option.                         |
 | `FileNotFoundError`                                        | Confirm the executable path or inherited `PATH`.                                                                          |
-| `ExecutableResolutionError`                                | An executable-binding resolver failed; its own exception is chained as `__cause__`.                                       |
+| `ExecutableResolutionError`                                | An executable-binding resolver failed; its own exception is chained as `__cause__`. Import it from `cuprum`.              |
 | `TimeoutExpired`                                           | Set an appropriate deadline; inspect the child for slow or blocked work.                                                  |
 | `ValueError` naming a redirected stream                    | See the rejected combinations in [Send a stream to a file](#send-a-stream-to-a-file-or-the-parent).                       |
 | `StdinSourceError`                                         | The stdin producer failed; its own exception is chained as `__cause__`.                                                   |
@@ -3186,11 +3186,12 @@ pipeline that reaches the same resolver raises `ExecutableResolutionError`
 instead, with that `TypeError` chained as `__cause__`. At the execution
 boundary, whatever a resolver raises or returns wrongly is reported as
 `ExecutableResolutionError`, which names the logical program and chains the
-resolver's own exception as its `__cause__`. Import it from
-`cuprum.executable_binding`. It subclasses `RuntimeError`, so
-`except FileNotFoundError` around the call no longer catches a resolver that
-failed to find its virtual environment, and `except TypeError` does not catch a
-resolver that returned the wrong type.
+resolver's own exception as its `__cause__`. Import it from `cuprum` (or from
+`cuprum.sh`), beside the other refusals a caller classifies together; its
+definition site, `cuprum.executable_binding`, remains importable too. It
+subclasses `RuntimeError`, so `except FileNotFoundError` around the call no
+longer catches a resolver that failed to find its virtual environment, and
+`except TypeError` does not catch a resolver that returned the wrong type.
 
 <!-- tested-example: executable-bindings -->
 
@@ -3222,6 +3223,69 @@ still be replaced between that check and the `exec`. Keeping the bound path
 unwritable to the executing user, and read-only where binaries must not change,
 is the operator's responsibility; see
 [§5.1.2 of the design document](cuprum-design.md#512-executable-bindings).
+
+A program can also fail to reach the point of starting a child for two reasons
+that have nothing to do with a binding: the catalogue does not list it, or the
+active scope forbids it. All three refusals are importable from `cuprum`, so an
+adapter that classifies _why a command never ran_ needs one import line rather
+than one per module.
+
+<!-- tested-example: preparation-refusals -->
+
+```python
+from cuprum import (
+    ExecutableResolutionError,
+    ForbiddenProgramError,
+    Program,
+    ProgramCatalogue,
+    ScopeConfig,
+    UnknownProgramError,
+    bind_executable,
+    scoped,
+    sh,
+)
+
+PYTHON = Program("python")
+ABSENT = Program("not-in-this-catalogue")
+catalogue = ProgramCatalogue.from_programs(PYTHON, name="preparation-refusals")
+PREPARATION_REFUSALS = (
+    UnknownProgramError,
+    ForbiddenProgramError,
+    ExecutableResolutionError,
+)
+
+
+def missing_toolchain() -> str:
+    msg = "no toolchain is selected"
+    raise FileNotFoundError(msg)
+
+
+def refusal(build) -> str:
+    """Run what *build* returns and name the preparation refusal it hits."""
+    try:
+        build().run_sync()
+    except PREPARATION_REFUSALS as exc:
+        return type(exc).__name__
+    return "none"
+
+
+assert refusal(lambda: sh.make(ABSENT, catalogue=catalogue)()) == (
+    "UnknownProgramError"
+), "a catalogue miss is caught by the same handler"
+
+with scoped(ScopeConfig(allowlist=frozenset([ABSENT]))):
+    assert refusal(lambda: sh.make(PYTHON, catalogue=catalogue)()) == (
+        "ForbiddenProgramError"
+    ), "so is a scope refusal"
+
+with (
+    scoped(ScopeConfig(allowlist=frozenset([PYTHON]))),
+    bind_executable(PYTHON, missing_toolchain),
+):
+    assert refusal(lambda: sh.make(PYTHON, catalogue=catalogue)()) == (
+        "ExecutableResolutionError"
+    ), "and so is a resolver that fails"
+```
 
 ### Choose how a child environment is composed
 

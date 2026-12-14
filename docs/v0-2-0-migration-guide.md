@@ -1115,11 +1115,14 @@ A resolver must return a `str`; anything else is rejected, which keeps `None`
 meaning only "no binding". At an execution boundary, any resolver failure — a
 wrong return type, a virtual environment that was never created, a toolchain
 that is not installed — surfaces as `ExecutableResolutionError` (a
-`RuntimeError`, imported from `cuprum.executable_binding`), naming the logical
-program with the original exception chained as `__cause__`. Callers migrating a
-hand-rolled resolver should note that a `FileNotFoundError` raised inside one
-no longer escapes as itself. A malformed path is rejected when the binding is
-made, with `InvalidExecutableBindingError`, a `ValueError`.
+`RuntimeError`), naming the logical program with the original exception chained
+as `__cause__`. Import it from `cuprum` or `cuprum.sh`, together with
+`UnknownProgramError` and `ForbiddenProgramError` when a caller classifies
+preparation failures in one place; `cuprum.executable_binding` still exports
+it. Callers migrating a hand-rolled resolver should note that a
+`FileNotFoundError` raised inside one no longer escapes as itself. A malformed
+path is rejected when the binding is made, with
+`InvalidExecutableBindingError`, a `ValueError`.
 
 Two limits apply. Path validation is advisory — construction rejects malformed
 paths, but the file at the bound path may be replaced between the check and the
