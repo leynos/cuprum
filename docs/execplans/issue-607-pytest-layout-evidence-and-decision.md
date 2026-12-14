@@ -369,6 +369,12 @@ it. Tests that assert only "one record exists" would not have caught either
 defect, which is why the lane tests assert the node multiset and the absence of
 nesting.
 
+The full suite is green in pull-request CI but could not be run green on the
+development host: the same suite that failed 75 times at load 100-180 passed
+every leg (Python 3.13, 3.14, 3.15, and `lint-test`) on a dedicated runner.
+That is a real finding about the local environment, not about the change, and
+it is why the gate result is taken from CI rather than from this machine.
+
 ## Revision note
 
 - 2026-12-14: Final for this branch. Records the three completed milestones, the
