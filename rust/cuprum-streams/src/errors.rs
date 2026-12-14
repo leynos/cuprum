@@ -1,7 +1,31 @@
-//! Semantic errors for safe stream orchestration.
+//! Semantic errors and terminal results for safe stream orchestration.
 use std::io;
 
 use thiserror::Error;
+
+/// What a completed pump transfer terminated on.
+///
+/// A pump stops for one of two reasons, and they are not the same fact. The
+/// reader reached end of input, so every byte the producer wrote was
+/// considered; or a write found the downstream reader gone, so the transfer
+/// stopped early. The caller can do nothing useful without that distinction: a
+/// pipeline hop must release an upstream producer when its consumer has
+/// exited, and must not do so after an ordinary end of input.
+///
+/// The breakdown is a value rather than an error because an early downstream
+/// close is an ordinary outcome for a pipe hop, not a failure of the pump. The
+/// bytes written before the close are still real and still reported.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PumpSummary {
+    /// Bytes the downstream writer accepted before the transfer ended.
+    pub bytes_written: u64,
+    /// Whether the transfer ended because the downstream stopped reading.
+    ///
+    /// `false` means the reader reached end of input with the writer still
+    /// open. `true` means a write failed with a broken pipe or connection
+    /// reset, so the pump stopped without draining the rest of the reader.
+    pub downstream_closed: bool,
+}
 
 /// Semantic error for stream pump and consume operations.
 #[derive(Debug, Error)]

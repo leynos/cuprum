@@ -52,13 +52,13 @@ Feature: Public Unix stream entry points
     When the public consume runs with buffer size 1
     Then the consume output equals the decoded payload
 
-  Scenario: Pump drains the reader after the destination hangs up
+  Scenario: Pump stops when the destination hangs up
     Given a source pipe preloaded with the hangup payload
     And a sink pipe whose reader is closed
     When the public pump runs with buffer size 8
     Then the pump reports nothing transferred
-    And the pump logged the broken-pipe drain
-    And the source is drained to end of input
+    And the pump reported a downstream close
+    And the pump stopped before draining the source
 
   Scenario: Pump reports a read failure from the source
     Given a source write end serving as the reader

@@ -22,6 +22,7 @@ from cuprum._pipeline_native_pump_runtime import _NativePumpRuntime
 from cuprum.adapters.pump_metrics import RUST_PUMP_HANDOFF_TOTAL, PumpMetricsHook
 from cuprum.pump_events import PumpEvent, RustPumpHandoffOutcome
 from cuprum.pump_observation import observe_pump
+from cuprum.unittests._pump_stream_dispatch_support import SETTLED_READER
 from cuprum.unittests._rust_pump_test_helpers import RecordingCollector
 
 if typ.TYPE_CHECKING:
@@ -146,7 +147,7 @@ def test_blocking_setup_failure_emits_its_bounded_handoff_outcome(
     with _pipe_fds() as (reader_fd, writer_fd), observe_pump(events.append):
         result = asyncio.run(
             _pipeline_streams._pump_over_raw_fds(
-                reader=typ.cast("asyncio.StreamReader", object()),
+                reader=SETTLED_READER,
                 writer=None,
                 handoff=_pipeline_stream_native_cleanup._RustPumpHandoff(
                     reader_fd=reader_fd,

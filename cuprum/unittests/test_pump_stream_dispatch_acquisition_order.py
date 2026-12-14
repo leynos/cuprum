@@ -19,6 +19,7 @@ from cuprum import (
     _pipeline_streams,
 )
 from cuprum.unittests._pump_stream_dispatch_support import (
+    SETTLED_READER,
     _run_with_inline_executor,
     clear_backend_caches,
 )
@@ -119,7 +120,7 @@ def _run_pump(reader_fd: int, writer_fd: int) -> None:
     asyncio.run(
         _run_with_inline_executor(
             _pipeline_streams._run_rust_pump(
-                reader=typ.cast("asyncio.StreamReader", object()),
+                reader=SETTLED_READER,
                 writer=None,
                 handoff=_pipeline_streams._RustPumpHandoff(
                     reader_fd=reader_fd,
@@ -194,7 +195,7 @@ class TestAcquisitionOrder:
             task = asyncio.create_task(
                 _run_with_inline_executor(
                     _pipeline_streams._run_rust_pump(
-                        reader=typ.cast("asyncio.StreamReader", object()),
+                        reader=SETTLED_READER,
                         writer=None,
                         handoff=_pipeline_streams._RustPumpHandoff(
                             reader_fd=reader_fd,

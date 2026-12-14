@@ -16,6 +16,7 @@ from cuprum import (
     _pipeline_streams,
 )
 from cuprum.unittests._pump_stream_dispatch_support import (
+    SETTLED_READER,
     _nonblocking_pipe_pair,
     _run_with_inline_executor,
     clear_backend_caches,
@@ -168,7 +169,7 @@ class TestRustPumpFailures:
         with pytest.raises(_DrainBaseException, match=_DRAIN_FAILURE_MESSAGE):
             asyncio.run(
                 _pipeline_streams._run_rust_pump(
-                    reader=typ.cast("asyncio.StreamReader", object()),
+                    reader=SETTLED_READER,
                     writer=None,
                     handoff=_pipeline_streams._RustPumpHandoff(
                         reader_fd=1,
@@ -208,7 +209,7 @@ class TestRustPumpFailures:
                 asyncio.run(
                     _run_with_inline_executor(
                         _pipeline_streams._run_rust_pump(
-                            reader=typ.cast("asyncio.StreamReader", object()),
+                            reader=SETTLED_READER,
                             writer=None,
                             handoff=_pipeline_streams._RustPumpHandoff(
                                 reader_fd=read_fd,
@@ -270,7 +271,7 @@ class TestRustPumpFailures:
                 asyncio.run(
                     _run_with_native_load_failure(
                         _pipeline_streams._run_rust_pump(
-                            reader=typ.cast("asyncio.StreamReader", object()),
+                            reader=SETTLED_READER,
                             writer=None,
                             handoff=_pipeline_streams._RustPumpHandoff(
                                 reader_fd=read_fd,

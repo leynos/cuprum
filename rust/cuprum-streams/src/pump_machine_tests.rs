@@ -14,10 +14,19 @@ use super::{Flow, PumpState, WriteEvent, advance, drive};
 const CHUNK_LEN: usize = 4;
 
 #[test]
-fn advance_skips_the_write_once_the_writer_is_closed() {
+fn advance_stops_after_the_writer_is_closed() {
     let mut state = PumpState::start();
     // Latch the writer closed with a non-fatal short write.
-    drive(&mut state, CHUNK_LEN, WriteEvent::Closed { bytes: 2 });
+    let (latch_flow, latch_invoked) = drive(&mut state, CHUNK_LEN, WriteEvent::Closed { bytes: 2 });
+    assert_eq!(
+        latch_flow,
+        Flow::DownstreamClosed,
+        "the write that latches the writer closed must stop the loop",
+    );
+    assert!(
+        latch_invoked,
+        "the latching write itself must run before the loop stops",
+    );
     assert!(
         !state.writer_open(),
         "the broken pipe must latch the writer"
@@ -25,32 +34,38 @@ fn advance_skips_the_write_once_the_writer_is_closed() {
 
     let (flow, invoked) = drive(&mut state, CHUNK_LEN, WriteEvent::Complete { bytes: 9 });
 
-    assert_eq!(flow, Flow::Continue, "a drained chunk keeps the loop going");
+    assert_eq!(
+        flow,
+        Flow::DownstreamClosed,
+        "a closed writer must stop the loop, not drain the reader",
+    );
     assert!(
         !invoked,
-        "a closed writer must not be written to again; the chunk only drains the reader",
+        "a closed writer must not be written to again; the caller releases the reader",
     );
     assert_eq!(
         state.total_written(),
         2,
-        "draining must not accrue further bytes",
+        "a stopped loop must not accrue further bytes",
     );
 }
 
 /// From the starting state the read length alone decides whether the write
 /// runs: a non-empty read drives it, a zero-length read stops the loop.
 #[rstest]
-#[case::chunk_while_open(CHUNK_LEN, Flow::Continue, true, 4)]
-#[case::eof(0, Flow::Stop, false, 0)]
+#[case::chunk_while_open(CHUNK_LEN, WriteEvent::Complete { bytes: 4 }, Flow::Continue, true, 4)]
+#[case::eof(0, WriteEvent::Complete { bytes: 4 }, Flow::Stop, false, 0)]
+#[case::latching_close(CHUNK_LEN, WriteEvent::Closed { bytes: 4 }, Flow::DownstreamClosed, true, 4)]
 fn advance_writes_only_for_a_chunk_while_open(
     #[case] read_len: usize,
+    #[case] write: WriteEvent,
     #[case] expected_flow: Flow,
     #[case] expected_invoked: bool,
     #[case] expected_total: u64,
 ) {
     let mut state = PumpState::start();
 
-    let (flow, invoked) = drive(&mut state, read_len, WriteEvent::Complete { bytes: 4 });
+    let (flow, invoked) = drive(&mut state, read_len, write);
 
     assert_eq!(
         flow, expected_flow,
@@ -122,7 +137,7 @@ proptest! {
 
     /// Across any script of iterations the running total never decreases, the
     /// writer never reopens once closed, a closed writer accrues no further
-    /// bytes, and the loop stops exactly on a zero-length read.
+    /// bytes, and a stop is either end of input or a downstream close.
     #[test]
     fn invariants_hold_across_iterations(
         script in prop::collection::vec((read_len(), write_event()), 0..64),
@@ -155,10 +170,17 @@ proptest! {
                     "a closed writer must accrue no further bytes",
                 );
             }
+            // The loop stops exactly when the read hit EOF or the writer is
+            // closed, and continues otherwise.
+            prop_assert_eq!(
+                flow != Flow::Continue,
+                read_len == 0 || !state.writer_open(),
+                "the loop stops on EOF or a downstream close, and only then",
+            );
             prop_assert_eq!(
                 flow == Flow::Stop,
                 read_len == 0,
-                "the loop stops exactly on a zero-length read",
+                "only a zero-length read reports end of input",
             );
             // EOF halts the loop before any further state change.
             if read_len == 0 {
@@ -168,8 +190,8 @@ proptest! {
     }
 
     /// Once a broken-pipe write latches the writer closed, no later write
-    /// outcome — however large — can increase the total again, and no further
-    /// write is even attempted.
+    /// outcome — however large — can increase the total again, no further
+    /// write is attempted, and every later iteration reports the close.
     #[test]
     fn writes_stop_after_broken_pipe(
         accepted in 0_u64..=1 << 20,
@@ -177,13 +199,23 @@ proptest! {
     ) {
         let mut state = PumpState::start();
         // First chunk latches the writer closed via a non-fatal short write.
-        drive(&mut state, CHUNK_LEN, WriteEvent::Closed { bytes: accepted });
+        let (latch_flow, _) = drive(&mut state, CHUNK_LEN, WriteEvent::Closed { bytes: accepted });
+        prop_assert_eq!(
+            latch_flow,
+            Flow::DownstreamClosed,
+            "the latching write must stop the loop",
+        );
         prop_assert!(!state.writer_open());
         let latched_total = state.total_written();
 
         for write in tail {
-            let (_, invoked) = drive(&mut state, CHUNK_LEN, write);
+            let (flow, invoked) = drive(&mut state, CHUNK_LEN, write);
             prop_assert!(!invoked, "a closed writer is never written to again");
+            prop_assert_eq!(
+                flow,
+                Flow::DownstreamClosed,
+                "a closed writer keeps the loop stopped",
+            );
             prop_assert!(!state.writer_open(), "writer stays closed");
             prop_assert_eq!(
                 state.total_written(),

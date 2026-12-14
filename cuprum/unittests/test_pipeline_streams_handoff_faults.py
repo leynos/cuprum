@@ -28,7 +28,10 @@ from cuprum.adapters.pump_metrics import (
 )
 from cuprum.pump_events import PumpEvent, RustPumpHandoffOutcome
 from cuprum.pump_observation import observe_pump
-from cuprum.unittests._pump_stream_dispatch_support import clear_backend_caches
+from cuprum.unittests._pump_stream_dispatch_support import (
+    SETTLED_READER,
+    clear_backend_caches,
+)
 from cuprum.unittests._rust_pump_test_helpers import RecordingCollector, owned_fds
 
 __all__ = ["clear_backend_caches"]
@@ -154,7 +157,7 @@ class _GuardConstructionFailure:
                 ):
                     return asyncio.run(
                         _pipeline_streams._run_rust_pump(
-                            reader=typ.cast("asyncio.StreamReader", object()),
+                            reader=SETTLED_READER,
                             writer=None,
                             handoff=handoff,
                         )
@@ -340,7 +343,7 @@ class _FailedSettleSignalHarness:
             ):
                 asyncio.run(
                     _pipeline_streams._run_rust_pump(
-                        reader=typ.cast("asyncio.StreamReader", object()),
+                        reader=SETTLED_READER,
                         writer=None,
                         handoff=handoff,
                     )

@@ -168,6 +168,15 @@ _Applications upgrading from 0.2.0-beta3 should follow
   relied on `"./name"` falling back to `PATH` must opt into an intentional
   bare-name lookup by binding `"name"` instead; see
   [Upgrading from 0.2.0-beta3](docs/v0-2-0-migration-guide.md#upgrading-from-020-beta3).
+- **A Rust-backend hop now releases an early-closed producer:** a pipeline whose
+  later stage exits before an earlier one finishes writing settles under the
+  Rust stream backend instead of running until its own `timeout=`. The native
+  transfer stops at the downstream close and the dispatcher runs the same
+  bounded post-close window the pure-Python pump runs, so a still-writing
+  producer meets a broken pipe under either backend. The standalone
+  `rust_pump_stream` entry point still returns the byte count, and an ordinary
+  downstream close remains a success rather than an error
+  ([#822](https://github.com/leynos/cuprum/issues/822)).
 
 ## [0.2.0-beta3] - 2026-12-13
 

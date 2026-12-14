@@ -34,6 +34,7 @@ from cuprum._pipeline_stream_fds import (
 )
 from cuprum.adapters.pump_metrics import PumpMetricsHook
 from cuprum.pump_observation import observe_pump
+from cuprum.unittests._pump_stream_dispatch_support import SETTLED_READER
 from cuprum.unittests._rust_pump_test_helpers import (
     DECLINE_PATHS,
     RecordingCollector,
@@ -329,7 +330,7 @@ def test_a_writer_close_that_fails_after_the_pump_is_recorded(
     with caplog.at_level(logging.DEBUG, logger=_LOGGER_NAME):
         result = asyncio.run(
             _pipeline_streams._run_rust_pump(
-                reader=typ.cast("asyncio.StreamReader", object()),
+                reader=SETTLED_READER,
                 writer=writer,
                 handoff=_pipeline_streams._RustPumpHandoff(
                     reader_fd=-1,

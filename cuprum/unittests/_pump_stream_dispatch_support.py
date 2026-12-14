@@ -125,6 +125,26 @@ class _ReaderWithoutPause:
         self.transport = _TransportWithoutPause(fd)
 
 
+class _SettledReader:
+    """A reader that already reached end of input.
+
+    After a native hop settles, the dispatcher runs the shared bounded window
+    over the transport's reader. A hop that delivered its whole payload leaves
+    that reader at end of input, so the window returns immediately and releases
+    nothing. Tests that drive the hand-off seams directly use this to stand in
+    for a reader the pump finished with, without a real pipe.
+    """
+
+    async def read(self, size: int) -> bytes:
+        """Report end of input, whatever size the caller asks for."""
+        del size
+        return b""
+
+
+SETTLED_READER = _SettledReader()
+"""The one stateless reader double for a hop that finished cleanly."""
+
+
 class _WriterWithoutPause:
     """Test writer object holding a transport without pause support."""
 

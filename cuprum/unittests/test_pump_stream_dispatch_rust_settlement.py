@@ -18,6 +18,7 @@ from cuprum import (
     _pipeline_streams,
 )
 from cuprum.unittests._pump_stream_dispatch_support import (
+    SETTLED_READER,
     _nonblocking_pipe_pair,
     _run_with_inline_executor_returning,
     clear_backend_caches,
@@ -161,7 +162,7 @@ class TestRustPumpSettlement:
             result = asyncio.run(
                 _run_with_inline_executor_returning(
                     _pipeline_streams._run_rust_pump(
-                        reader=typ.cast("asyncio.StreamReader", object()),
+                        reader=SETTLED_READER,
                         writer=None,
                         handoff=_pipeline_streams._RustPumpHandoff(
                             reader_fd=read_fd,
@@ -280,7 +281,7 @@ async def _cancel_before_native_worker_settles(
         ):
             task = asyncio.create_task(
                 _pipeline_streams._run_rust_pump(
-                    reader=typ.cast("asyncio.StreamReader", object()),
+                    reader=SETTLED_READER,
                     writer=None,
                     handoff=_pipeline_streams._RustPumpHandoff(
                         reader_fd=read_fd,

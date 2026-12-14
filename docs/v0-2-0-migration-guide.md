@@ -273,6 +273,14 @@ best-effort, so a pipeline that must end whatever its producer does still needs
 a `timeout=`. See
 [When a stage stops reading early](users-guide.md#when-a-stage-stops-reading-early).
 
+The release now applies under the Rust stream backend as well as the pure-Python
+one. In beta3 the window was a property of the Python pump only, so a producer
+whose consumer exited early on a Rust-backend hop kept that hop busy until the
+pipeline's own `timeout=` — or for ever without one. Such a pipeline now settles
+on both backends, and the same `ok == False` consequence applies. Code that
+relied on the Rust backend's earlier behaviour to leave a producer running has
+none to rely on now; use a `timeout=` if the run must outlive its producer.
+
 ### GitHub Actions group titles no longer include arguments
 
 In beta2, a single command's log group was titled with its program and every
