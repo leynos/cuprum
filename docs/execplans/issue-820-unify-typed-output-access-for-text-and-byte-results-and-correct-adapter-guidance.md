@@ -250,6 +250,17 @@ these is reached:
   `results.py` would cross the 400-line ceiling, and the views are independent
   of execution, retention, and file lifecycle by requirement. Planned path:
   `cuprum/sh/output_views.py`.
+- (2026-12-14) Put the timeout helper in its own module,
+  `cuprum/sh/partial_output_views.py`, rather than alongside the views.
+  Rationale: with both classes and all their docstrings, `output_views.py`
+  reached 400 lines once the helper was added; splitting keeps each module well
+  under the ceiling and lets the helper depend on the views without a cycle.
+  The helper is a thin `stream_outputs(...).as_text(...)`, so no decoding logic
+  is duplicated.
+- (2026-12-14) Keep the generic type parameter invariant. Rationale: the issue
+  warns that `value_or(default: T)` consumes `T`, which forbids covariance. The
+  union case the issue cares about is served by `as_text` returning
+  `OutputStreams[str]`, verified by the static fixture and negative ty cases.
 
 ## Milestones
 
