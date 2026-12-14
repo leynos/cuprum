@@ -121,6 +121,7 @@ from cuprum.sh.output import sinks as sinks
 from cuprum.sh.output import typ as typ
 from cuprum.sh.output_views import OutputStreams as OutputStreams
 from cuprum.sh.output_views import StreamOutput as StreamOutput
+from cuprum.sh.partial_output_views import TextDecoding as TextDecoding
 from cuprum.sh.partial_output_views import (
     project_partial_outputs as project_partial_outputs,
 )
@@ -178,6 +179,7 @@ __all__ = [
     "StdioTarget",
     "StreamClosure",
     "StreamOutput",
+    "TextDecoding",
     "TimeoutExpired",
     "UnknownProgramError",
     "UnsupportedSignalError",

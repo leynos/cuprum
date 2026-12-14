@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import pytest
 
-from cuprum import TimeoutExpired, project_partial_outputs
+from cuprum import TextDecoding, TimeoutExpired, project_partial_outputs
 from cuprum.capture_policy import CapturedStream, CapturePolicyKind
 
 _REPLACEMENT = "�"
@@ -64,7 +64,11 @@ def test_projection_decodes_undecodable_bytes_by_default() -> None:
 def test_projection_surfaces_a_strict_decode_failure() -> None:
     """An explicit strict policy reports the failure rather than hiding it."""
     with pytest.raises(UnicodeDecodeError):
-        project_partial_outputs(stdout=b"cut\xc3", stderr=None, errors="strict")
+        project_partial_outputs(
+            stdout=b"cut\xc3",
+            stderr=None,
+            decoding=TextDecoding(errors="strict"),
+        )
 
 
 def test_projection_attaches_supplied_provenance() -> None:

@@ -730,9 +730,11 @@ class OutputStreams[T]:
 
 `CommandResult.streams` and `CapturedResult.streams` are `OutputStreams[str]`;
 `BytesCommandResult.streams` is `OutputStreams[bytes]`. The views live in
-`cuprum.sh.output_views`, and `project_partial_outputs` in
-`cuprum.sh.partial_output_views` applies the same normalization to the two
-independently typed fields a `TimeoutExpired` carries.
+`cuprum.sh.output_views`. `cuprum.sh.partial_output_views` holds
+`project_partial_outputs`, which applies the same normalization to the two
+independently typed fields a `TimeoutExpired` carries, and `TextDecoding`, the
+codec-and-error policy value it takes so the decode choice travels as one
+parameter.
 
 The contract is deliberately narrow.
 

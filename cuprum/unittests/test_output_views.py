@@ -558,3 +558,16 @@ def test_the_view_types_are_exported_from_both_facades() -> None:
         )
         assert name in root.__all__, f"cuprum.__all__ must export {name}"
         assert name in sh.__all__, f"cuprum.sh.__all__ must export {name}"
+
+
+def test_the_projection_types_are_exported_from_both_facades() -> None:
+    """The timeout helper and its decode policy are public from both facades."""
+    import cuprum as root
+    from cuprum.sh import partial_output_views
+
+    for name in ("TextDecoding", "project_partial_outputs"):
+        assert getattr(root, name) is getattr(partial_output_views, name), (
+            f"{name} must come from cuprum.sh.partial_output_views through both facades"
+        )
+        assert name in root.__all__, f"cuprum.__all__ must export {name}"
+        assert name in sh.__all__, f"cuprum.sh.__all__ must export {name}"

@@ -676,7 +676,7 @@ to that pair, taking each field's own union and preserving absence:
 <!-- tested-example: partial-timeout-normalization -->
 
 ```python
-from cuprum import TimeoutExpired, project_partial_outputs
+from cuprum import TextDecoding, TimeoutExpired, project_partial_outputs
 
 error = TimeoutExpired(cmd=("python", "-c", "pass"), timeout=0.5, output=b"part")
 error.stderr = "problem"
@@ -684,8 +684,7 @@ error.stderr = "problem"
 views = project_partial_outputs(
     stdout=error.output,
     stderr=error.stderr,
-    encoding="utf-8",
-    errors="replace",
+    decoding=TextDecoding(encoding="utf-8", errors="replace"),
 )
 assert views.stdout.value == "part"
 assert views.stderr.value == "problem"
