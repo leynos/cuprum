@@ -61,7 +61,7 @@ def test_hard_linked_backup_is_never_cleared_or_removed(
 
     assert removed is False, "a hard-linked backup must not be reported removed"
     assert backup.exists(), "the shared inode must survive"
-    assert chmods == [], "the live inode's mode must not be changed"
+    assert not chmods, "the live inode's mode must not be changed"
     assert stat.S_IMODE(live.stat().st_mode) == 0o640, (
         "the live file's permission mode must be unchanged"
     )

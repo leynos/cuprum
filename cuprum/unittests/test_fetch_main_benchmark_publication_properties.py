@@ -2,7 +2,7 @@
 
 `_classify_ownership` is the one pure decision that stands between a failed
 publication and overwriting a file another writer now owns. These properties
-generalise the named example table in
+generalize the named example table in
 `test_fetch_main_benchmark_publication_rollback.py`: whatever the signature
 values, rollback may restore only a destination it still owns.
 """
