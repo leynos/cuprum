@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import typing as typ
 
+import pytest
+
 from scripts.pytest_layout_session_adapter import (
     SessionIdentity,
     run_record_from_session,
@@ -29,6 +31,13 @@ from tests.test_ci_pytest_session_evidence import (
 
 if typ.TYPE_CHECKING:
     import pathlib as pth
+
+#: The nested session starts a controller and two workers, so its own startup is
+#: heavier than the suite-wide ``timeout = 30`` allows even before the child
+#: session's work. ``_run`` already bounds that child at 180 seconds; giving the
+#: test slightly more lets a slow worker hand-off fail as the child's timeout
+#: rather than the outer one, which is the more useful diagnostic.
+_NESTED_SESSION_TIMEOUT_SECONDS = 210
 
 _TWO_TEST_SUITE = '''"""Two passing tests, so each worker collects a real session."""
 
@@ -63,6 +72,7 @@ def test_a_worker_report_keeps_a_genuine_duplicate() -> None:
     )
 
 
+@pytest.mark.timeout(_NESTED_SESSION_TIMEOUT_SECONDS)
 def test_an_xdist_session_writes_one_record_the_comparison_can_read(
     tmp_path: pth.Path,
 ) -> None:
