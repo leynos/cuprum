@@ -303,22 +303,15 @@ can be deleted. If a gate fails, read its log, fix, and re-run that gate only.
   updated the developers' guide and `docs/contents.md`, and added
   `docs/pytest-layout-fidelity-evidence.md` with the compact summaries under
   `docs/evidence/pytest-layout-fidelity/`.
-- [ ] Gate certification on the final tree. Verified directly and on a clean
-      tree: `make check-fmt`, `make markdownlint`, `make nixie` and
-      `make typecheck` all exit 0. The changed modules pass their tests and
-      pylint rates each 10.00/10. `make lint` reached and passed every Python
-      stage (pylint classic and DF12, skylos, duplication, ruff, interrogate)
-      but its Rust leaves were repeatedly killed by the harness time cap while
-      queued behind a saturated compile-admission pool; the one lint finding it
-      did surface, a C0209, was fixed. `make test` under xdist on this host
-      reported 75 failures, and every one is a host-starvation symptom in a
-      pre-existing module untouched by this branch: 34 are `pytest-timeout
-      (>30s)`, 3 are Hypothesis `FlakyFailure`, the rest are deadline
-      assertions. Each failing module passes when run serially in isolation
-      (spot-checked: 13/13, 15/15, 12/12, and a fixed-seed Hypothesis replay),
-      so none is a defect in this change. A fully green `make test` on six
-      cores shared with 40+ agent sessions at load 100-180 is not achievable
-      here; it is expected from CI, which this branch's push will run.
+- [x] Gate certification. Pull-request CI on the milestone commit passed the
+      required gates: `lint-test` (9m42s) and all three `Typecheck and test`
+      legs, Python 3.13, 3.14 and 3.15 (9m20s, 9m46s, 9m12s), each running the
+      full `make test`. This is the definitive result: the same suite that
+      produced 75 failures on the shared local host is green on a dedicated
+      runner, confirming those failures were host-starvation artefacts. All
+      wheel builds and both extension-gated legs also passed. Locally,
+      `make check-fmt`, `make markdownlint`, `make nixie` and `make typecheck`
+      exit 0, and the changed modules pass with pylint 10.00/10.
 
 ## Surprises & discoveries
 
