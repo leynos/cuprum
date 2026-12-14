@@ -71,7 +71,10 @@ def test_head_bounded_capture_coexists_with_live_delivery(
     tail policy at the live boundary: a run that swapped the two would satisfy
     the live-reader half and fail the captured half.
     """
-    payload = "abcdefgh" * 512  # 4096 bytes, every byte distinct from its tail
+    # The head and tail are disjoint byte values, so an accumulator that kept
+    # the wrong end could not pass the captured-half assertion by coincidence:
+    # with a repeated pattern the first and last 1024 bytes would be identical.
+    payload = "H" * 1024 + "T" * 3072  # 4096 bytes
 
     async def scenario() -> None:
         """Deliver a payload live while its capture keeps only the head."""

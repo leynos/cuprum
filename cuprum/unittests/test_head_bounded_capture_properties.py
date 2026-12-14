@@ -130,6 +130,17 @@ def test_a_head_bounded_capture_retains_exactly_a_prefix_within_its_bound(
         "the lemma dropped + retained == total must hold; "
         f"got {record.dropped_bytes} dropped of {record.total_bytes}"
     )
+    # The retained text must be the *longest* complete prefix that fits the
+    # bound, not merely *a* prefix. The generated text is valid UTF-8, so
+    # dropping an incomplete trailing code point under ``errors="ignore"`` is
+    # exactly what the trim does; an implementation that discarded multibyte
+    # text wholesale would return a shorter prefix (down to "") and still
+    # satisfy the bounds and accounting assertions above.
+    expected = raw[:max_bytes].decode("utf-8", errors="ignore")
+    assert retained.text() == expected, (
+        "the retained text must be the longest UTF-8 prefix within the bound; "
+        f"got {retained.text()!r}, expected {expected!r} for max_bytes={max_bytes}"
+    )
 
 
 @given(payload=_BINARY_PAYLOADS, max_bytes=_BOUNDS, cuts=_BINARY_CUTS)

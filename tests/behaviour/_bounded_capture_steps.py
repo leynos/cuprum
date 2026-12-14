@@ -110,7 +110,25 @@ def run_pipeline(
 
 
 def capture(result: PipelineResult, stream: str) -> CapturedStream:
-    """Return the record *result* reports for *stream*, asserting there is one."""
+    """Return the single capture record *result* reports for *stream*.
+
+    A run reports exactly one record per captured stream, so a caller asking
+    for one is stating a precondition: this asserts the record is present and
+    unique rather than returning the first match, because a run that reported
+    two records for one stream would be a defect the caller must not paper over.
+
+    Parameters
+    ----------
+    result : PipelineResult
+        The completed run whose ``captures`` this reads.
+    stream : str
+        The stream name to match, ``"stdout"`` or ``"stderr"``.
+
+    Returns
+    -------
+    CapturedStream
+        The one record whose ``stream`` equals *stream*.
+    """
     matching = [record for record in result.captures if record.stream == stream]
     assert len(matching) == 1, (
         f"the run must report exactly one {stream} capture; "

@@ -42,7 +42,9 @@ The observable shape, in a REPL with the package importable:
 
 ```python
 >>> from cuprum import HeadBoundedCapture, RunOutputOptions
->>> options = RunOutputOptions(capture_stdout=HeadBoundedCapture(max_bytes=4))
+>>> options = RunOutputOptions(
+...     capture_stdout=HeadBoundedCapture(max_bytes=4), capture_stderr=False
+... )
 >>> options.resolved_capture
 (HeadBoundedCapture(max_bytes=4), None)
 ```

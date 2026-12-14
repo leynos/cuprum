@@ -55,7 +55,14 @@ def given_curated_command() -> None:
     target_fixture="stages",
 )
 def given_producer_stage() -> list[str]:
-    """Start a stage list whose producer writes more than the bound allows."""
+    """Start a stage list whose producer writes more than the bound allows.
+
+    Returns
+    -------
+    list[str]
+        A one-element stage list holding the producer's source. It seeds the
+        ``stages`` fixture the later ``And`` steps append to.
+    """
     assert PAYLOAD_LEN > BOUND, (
         "these scenarios need a payload strictly larger than the bound, or a "
         "retained head would be indistinguishable from a whole stream"
@@ -65,7 +72,14 @@ def given_producer_stage() -> list[str]:
 
 @given("a stage that relays its input to stdout and to stderr")
 def given_relay_stage(stages: list[str]) -> None:
-    """Append a stage that relays its input and announces its length."""
+    """Append a stage that relays its input and announces its length.
+
+    Parameters
+    ----------
+    stages : list[str]
+        The scenario's mutable stage list, which this step appends to in place
+        so the run sees a two-stage pipeline.
+    """
     stages.append(RELAY_SOURCE)
 
 
@@ -74,7 +88,18 @@ def given_relay_stage(stages: list[str]) -> None:
     target_fixture="result",
 )
 def when_run_with_head_bound(stages: list[str]) -> PipelineResult:
-    """Run with the final stage's stdout kept as a bounded head."""
+    """Run with the final stage's stdout kept as a bounded head.
+
+    Parameters
+    ----------
+    stages : list[str]
+        The stages to run, in pipeline order, produced by the ``Given`` steps.
+
+    Returns
+    -------
+    PipelineResult
+        The completed run, whose final stage's stdout the ``Then`` steps assert.
+    """
     return _run_pipeline(
         stages,
         RunOutputOptions(
@@ -91,6 +116,12 @@ def then_stdout_is_the_head(result: PipelineResult) -> None:
     The payload's head and tail are different values, so this is what tells a
     head policy from a tail policy at the behaviour level: the retained text
     must be the *front* of what the child wrote.
+
+    Parameters
+    ----------
+    result : PipelineResult
+        The run under test, whose final-stage stdout and capture record this
+        step inspects.
     """
     assert result.stdout == HEAD, (
         f"a head-bounded stdout must report the payload's head {HEAD!r}; "
@@ -114,6 +145,11 @@ def then_stdout_counts_dropped(result: PipelineResult) -> None:
     A caller bounding output to keep memory flat treats "the capture reached
     the cap" as a truncation signal, so the count has to name what was
     discarded rather than merely that something was.
+
+    Parameters
+    ----------
+    result : PipelineResult
+        The run under test, whose final-stage capture record this step inspects.
     """
     record = _capture(result, "stdout")
     assert record.dropped_bytes == DROPPED, (
