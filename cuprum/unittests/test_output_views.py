@@ -307,6 +307,14 @@ def test_as_text_validates_the_codec_only_for_bytes(
         "a text-only projection must not consult the codec names"
     )
 
+    # An absent payload decodes nothing either, so the same names are harmless.
+    absent = BytesCommandResult(ECHO, (), 0, 1, None, None)
+    absent_text = absent.streams.as_text(encoding=encoding, errors=errors)
+
+    assert absent_text.stdout.value is None, (
+        "an absent payload must project to absence without consulting the codec"
+    )
+
 
 @pytest.mark.skipif(
     sys.flags.dev_mode,
