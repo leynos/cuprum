@@ -285,19 +285,38 @@ def test_a_cancelled_production_reconcile_releases_the_run(
 
 def test_cancelling_during_the_close_still_removes_the_spill(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A cancellation mid-close must not leave the spill file behind.
 
     A spill handle marks itself closed before it awaits the file close, so a
     cancellation landing inside that await would skip the unlink and leave a
-    retry that is already a no-op. The capture close is therefore shielded: the
-    file is removed first, and the caller's cancellation lands afterwards.
+    retry that is already a no-op. The close is gated at its first suspension
+    point so the cancellation provably lands while it is in progress, rather
+    than before it starts.
     """
+    from cuprum._capture_types import SpillHandle
+
+    entered = asyncio.Event()
+    gate = asyncio.Event()
+    real_close = SpillHandle.close
+
+    async def gated_close(
+        self: SpillHandle,
+        *,
+        remove: bool = True,
+    ) -> None:
+        """Signal that the close has begun, wait for the gate, then close."""
+        entered.set()
+        await gate.wait()
+        await real_close(self, remove=remove)
+
+    monkeypatch.setattr(SpillHandle, "close", gated_close)
     policy = FileBackedCapture(spill_threshold_bytes=None, directory=tmp_path)
     settings = _DecodeSettings("utf-8", "strict", capture_bytes=False)
 
     async def run_case() -> list[str]:
-        """Cancel the release during its close and report what remains."""
+        """Cancel the release mid-close and report what remains."""
         sink = build_accumulator(policy, stream="stdout", settings=settings)
         assert sink is not None, "the file-backed policy must build a sink"
         await sink.absorb(b"spilled")
@@ -311,8 +330,10 @@ def test_cancelling_during_the_close_still_removes_the_spill(
             pid=None,
         )
         release = asyncio.ensure_future(_release_abandoned_run(ctx))
-        await asyncio.sleep(0)
+        await asyncio.wait_for(entered.wait(), 5.0)
         release.cancel()
+        await asyncio.sleep(0)
+        gate.set()
         with pytest.raises(asyncio.CancelledError):
             await asyncio.wait_for(release, 5.0)
         return typ.cast("list[str]", await asyncio.to_thread(os.listdir, tmp_path))
