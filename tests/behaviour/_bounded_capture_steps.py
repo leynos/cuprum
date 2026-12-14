@@ -17,10 +17,14 @@ enough to keep the runs identical.
 
 from __future__ import annotations
 
+import typing as typ
+
 from cuprum import ExecutionContext, ScopeConfig, scoped
-from cuprum.capture_policy import CapturedStream
 from cuprum.sh import Pipeline, PipelineResult, RunOutputOptions, SafeCmd
 from tests.helpers.catalogue import build_python_catalogue_env
+
+if typ.TYPE_CHECKING:
+    from cuprum.capture_policy import CapturedStream
 
 # The payload the producer writes, the bound applied to it, and what follows
 # from the two: the tail a bounded capture must retain, the head a head-bounded

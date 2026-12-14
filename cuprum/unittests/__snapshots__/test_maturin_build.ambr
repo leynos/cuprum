@@ -27,6 +27,7 @@
       'cuprum/_capture_file.py',
       'cuprum/_capture_head_accumulator.py',
       'cuprum/_capture_head_policy.py',
+      'cuprum/_capture_outcome.py',
       'cuprum/_capture_spill_io.py',
       'cuprum/_capture_types.py',
       'cuprum/_catalogue_defaults.py',

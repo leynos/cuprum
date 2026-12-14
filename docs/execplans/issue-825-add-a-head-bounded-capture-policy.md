@@ -402,6 +402,20 @@ Filled in at completion.
 
 ## Surprises & discoveries
 
+- Discovery (gate round 3): the gate's `ruff check` (ruff 0.16.4 via
+  `make python-lint`) runs a stricter rule set than a bare `uv run ruff check`,
+  and flagged five findings on branch-touched files: a docstring backslash
+  (`_capture_decode.py`), a broad `pytest.raises` without `match`, a
+  type-only import, and two `assert`s in the shared behaviour-step helpers.
+  Fixed with `r"""`, an added `match=`, a `TYPE_CHECKING` move, and a narrow
+  per-file assert ignore for `tests/behaviour/_bounded_capture_steps.py`
+  (mirroring the existing `_documentation_examples_support.py` exemption in the
+  same directory).
+- Discovery (gate round 3): extracting `cuprum/_capture_outcome.py` added a
+  shipped module the wheel-manifest snapshot did not list, so
+  `test_maturin_wheel_build_snapshot` failed deterministically. Added the entry
+  in sorted position.
+
 - Discovery (gate round 1): the behaviour scenario pushed
   `tests/behaviour/test_bounded_capture.py` to 423 lines, over the 400-line cap
   the strict `pylint-classic` walk enforces on `PYLINT_TEST_TARGETS` (the

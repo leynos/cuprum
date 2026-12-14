@@ -299,7 +299,7 @@ def _trim_to_code_point(
 
 
 def _trim_head_to_code_point(head: bytes, settings: _DecodeSettings) -> bytes:
-    """Return the longest prefix of *head* that decodes cleanly to its end.
+    r"""Return the longest prefix of *head* that decodes cleanly to its end.
 
     The mirror of :func:`_trim_to_code_point`, for the policy that keeps a
     stream's *head* rather than its tail. A head always begins at the stream's
@@ -336,7 +336,7 @@ def _trim_head_to_code_point(head: bytes, settings: _DecodeSettings) -> bytes:
     --------
     >>> settings = _DecodeSettings("utf-8", "strict", capture_bytes=False)
     >>> _trim_head_to_code_point("aé中".encode()[:-1], settings)
-    b'a\\xc3\\xa9'
+    b'a\xc3\xa9'
     """
     codec = _resolved_codec(settings.encoding, head)
     try:

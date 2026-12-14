@@ -223,7 +223,9 @@ def test_head_bounded_capture_rejects_a_bound_naming_the_wrong_policy() -> None:
     never named, so the head type's own name is asserted rather than the shared
     suffix alone.
     """
-    with pytest.raises(ValueError) as info:
+    with pytest.raises(
+        ValueError, match="HeadBoundedCapture max_bytes must be a positive integer"
+    ) as info:
         HeadBoundedCapture(max_bytes=0)
 
     # ``BoundedCapture`` is a *suffix* of ``HeadBoundedCapture``, so a

@@ -153,6 +153,11 @@ extend-ignore = [
 # behalf of the behaviour tests that call it, so its failures are test
 # assertions just as they were before the parser moved out of the test module.
 "tests/behaviour/_documentation_examples_support.py" = ["assert"]
+# The shared capture-scenario helpers assert the pipeline fold produced a
+# Pipeline and that a stream has exactly one record. Both are the test's own
+# preconditions, enforced on behalf of the behaviour modules that import them,
+# exactly as they were before the helpers moved out of the test module.
+"tests/behaviour/_bounded_capture_steps.py" = ["assert"]
 
 [tool.ruff.lint.flake8-import-conventions]
 # Declare the banned `from` imports.
