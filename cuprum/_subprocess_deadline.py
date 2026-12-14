@@ -178,29 +178,35 @@ async def _wait_for_exit_code_within_timeout(
         already spent before this wait began; the process is terminated first.
     """
     timeout = execution.timeout
-    # A configured non-positive timeout is answered without reading the clock.
-    # That is deliberate rather than incidental: the route is already decided by
-    # the configuration, so consulting a clock could only make a decision the
-    # caller already made depend on scheduling. It is also the property the
-    # unconfigured case asserts, and it keeps `timeout=0` deterministic.
-    if timeout is not None and timeout <= 0:
-        await _expire_exit_wait(
-            process,
-            execution,
-            configured_timeout=timeout,
-            mode="non_positive_immediate",
-        )
-    # A positive timeout is a *run* budget, so the wait gets what the setup has
-    # not already spent. Measuring here, rather than when the run started, is
-    # the point: the remainder is only meaningful at the instant it bounds.
-    remaining = _deadline_for_collection(execution)
-    if remaining is not None and remaining <= 0:
-        await _expire_exit_wait(
-            process,
-            execution,
-            configured_timeout=_require_timeout(timeout, TimeoutError()),
-            mode="elapsed_deadline",
-        )
+    # ``None`` for a run with no configured timeout, which stays unbounded here
+    # exactly as it is everywhere else; otherwise it is the run's remainder.
+    remaining: float | None = None
+    if timeout is not None:
+        # A configured non-positive timeout is answered without reading the
+        # clock. That is deliberate rather than incidental: the route is already
+        # decided by the configuration, so consulting a clock could only make a
+        # decision the caller already made depend on scheduling. It is also the
+        # property the unconfigured case asserts, and it keeps `timeout=0`
+        # deterministic.
+        if timeout <= 0:
+            await _expire_exit_wait(
+                process,
+                execution,
+                configured_timeout=timeout,
+                mode="non_positive_immediate",
+            )
+        # A positive timeout is a *run* budget, so the wait gets what the setup
+        # has not already spent. Measuring here, rather than when the run
+        # started, is the point: the remainder is only meaningful at the
+        # instant it bounds.
+        remaining = _deadline_for_collection(execution)
+        if remaining is not None and remaining <= 0:
+            await _expire_exit_wait(
+                process,
+                execution,
+                configured_timeout=timeout,
+                mode="elapsed_deadline",
+            )
     try:
         async with asyncio.timeout(remaining):
             return await _wait_for_exit_code(
