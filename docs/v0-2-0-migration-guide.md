@@ -512,7 +512,8 @@ Default `SafeCmd.run()` and `run_sync()` calls, including explicit
 strings. An empty stream is `""`. A type checker still sees `CommandResult` for
 a call with explicit `RunOutputOptions`, because those options can disable
 capture. At runtime such a call also returns a `CapturedResult` whenever both
-text streams were captured in full.
+text streams are present as decoded text, which includes a bounded capture
+whose tail is still text; presence is not a promise that the output is complete.
 
 `result.stdout or ""` was the old idiom for "the text, or nothing". It is not
 wrong for every call, but it silently turns a forgotten capture request, a
@@ -525,12 +526,14 @@ a policy instead of coalescing blindly:
   was disabled, one an interior pipeline stage forwarded rather than captured,
   or one a `FileBackedCapture` spilled to a file. It is the right check for a
   caller that requires the text itself.
-- **Deliberately lossy.** Use `result.streams.stdout.value_or("")` when an empty
-  string is genuinely acceptable. It substitutes only for an absent payload, so
-  a real empty stream stays `""`, and it is lossy on purpose: a text stream
-  spilled to a file has no inline payload and takes the default even though the
-  child wrote a whole stream. A defaulted string is not evidence the child
-  produced no output; read the `captures` record when that distinction matters.
+- **Deliberately lossy.** From 0.2.0, use `result.streams.stdout.value_or("")`
+  when an empty string is genuinely acceptable. It substitutes only for an
+  absent payload, so a real empty stream stays `""`, and it is lossy on
+  purpose: a text stream spilled to a file has no inline payload and takes the
+  default even though the child wrote a whole stream. A defaulted string is not
+  evidence the child produced no output; read the `captures` record when that
+  distinction matters. On `0.2.0b3`, which lacks `streams`, the equivalent is a
+  local `result.stdout if result.stdout is not None else ""`.
 
 Both policies narrow to text payloads and neither proves the output is
 complete. A bounded capture is present and short, and its record reports the
@@ -545,6 +548,12 @@ and `as_text(...)`. A byte result's views carry `bytes`; project them to text
 only where a diagnostic needs it, rather than turning a binary success payload
 into text. See
 [Read any result through one typed output interface](users-guide.md#read-any-result-through-one-typed-output-interface).
+
+> [!NOTE]
+> The `streams` interface is new in the upcoming 0.2.0 release and is **not**
+> present in `0.2.0b3`. An application still pinned to `0.2.0b3` keeps the
+> `require_captured()` guidance and gains `streams` when it upgrades to 0.2.0.
+> The strict-versus-lossy choice holds either way; only `streams` itself is new.
 
 `CapturedResult` is a distinct dataclass, and a `CapturedResult` never compares
 equal to a `CommandResult` with the same fields. Exact type checks and equality

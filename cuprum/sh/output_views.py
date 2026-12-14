@@ -1,10 +1,10 @@
 """Typed, non-owning views over a command result's captured output.
 
 A text run and a byte run report the same facts in payload fields whose types
-differ, so an adapter that handles both had to branch on the concrete result
-class to read either stream. This module gives both families one vocabulary for
-the four things such an adapter asks: what is inline, is it present, what
-should I use if it is not, and what does it look like as text.
+differ, so an adapter handling both had to branch on the concrete result class to
+read either stream. This module gives both families one vocabulary for the four
+things such an adapter asks: what is inline, is it present, what should I use if
+it is not, and what does it look like as text.
 
 The views add nothing to a result and take nothing from one. They are built on
 demand from the payload values and the capture records the result already
@@ -18,14 +18,13 @@ capture record is *provenance*, not proof of capture: a hand-built result may
 carry a payload with ``captures=()``, an uncaptured stream contributes no record
 at all, and a recorded path does not guarantee a readable file. And these are
 *inline* operations: a present value says the payload reached this result, not
-that the child's whole stream was retained. A bounded capture is present and
-short, a spilling text capture is absent with its text at a path, and a spilling
-byte capture is present with ``storage == "file"`` recorded beside it.
+that the whole stream was retained. A bounded capture is present and short, a
+spilling text capture is absent with its text at a path, and a spilling byte
+capture is present with ``storage == "file"`` beside it.
 
-``as_text`` decodes the bytes currently retained. It cannot recreate a native
-text run after truncation, cannot recover original bytes from an existing
-string, and never re-applies a codec to text. See
-:meth:`StreamOutput.as_text` for its limits, and
+``as_text`` decodes the bytes currently retained: it cannot recreate a native
+text run after truncation, recover original bytes from a string, or re-apply a
+codec to text. See :meth:`StreamOutput.as_text`, and
 :func:`cuprum.sh.partial_output_views.project_partial_outputs` for the same
 normalization applied to independently typed payloads.
 """
@@ -33,7 +32,7 @@ normalization applied to independently typed payloads.
 import dataclasses as dc
 import typing as typ
 
-from cuprum.capture_policy import CapturedStream
+from cuprum.capture_policy import CapturedStream, CaptureStreamName
 
 __all__ = [
     "OutputStreams",
@@ -77,16 +76,19 @@ class StreamOutput[T: _Payload]:
     Attributes
     ----------
     value:
-        The stream's inline payload, or ``None`` when no payload is inline. An
-        empty stream the run captured is ``""`` or ``b""``, which is present.
-        ``None`` does not say *why* it is absent: capture may have been
-        disabled, a text-mode spill may have moved the bytes to a file, or a
-        hand-built result may simply carry no payload.
+        The stream's inline payload, or ``None`` when none is inline. An empty
+        captured stream is ``""`` or ``b""``, which is present. ``None`` does
+        not say *why* it is absent: capture may have been disabled, a text-mode
+        spill may have moved the bytes to a file, or a hand-built result may
+        simply carry no payload.
     capture:
         The capture record this result reported for the stream, or ``None`` when
         it reported none. See :class:`cuprum.capture_policy.CapturedStream` for
         the fields, and note that its path is a locator, not a guarantee that
         the file still exists.
+    stream:
+        Which stream this view describes, so a :meth:`require_value` failure
+        can name it; a view built by :func:`stream_outputs` sets it.
 
     Examples
     --------
@@ -98,6 +100,7 @@ class StreamOutput[T: _Payload]:
 
     value: T | None = None
     capture: CapturedStream | None = None
+    stream: CaptureStreamName = "stdout"
 
     def require_value(self) -> T:
         """Return the inline value, refusing an absent one.
@@ -114,9 +117,8 @@ class StreamOutput[T: _Payload]:
         Raises
         ------
         ValueError
-            If no payload is inline. A single stream does not know its own
-            name, so use :meth:`OutputStreams.require_values` when a diagnostic
-            must name every unavailable stream.
+            If no payload is inline. The message names the stream, so a
+            diagnostic can say which one was missing.
 
         Examples
         --------
@@ -127,7 +129,7 @@ class StreamOutput[T: _Payload]:
         value = self.value
         if value is None:
             msg = (
-                "this stream has no inline value to require; check its "
+                f"{self.stream} has no inline value to require; check its "
                 "`capture` record, and request capture with "
                 "RunOutputOptions(capture=True) if none was asked for"
             )
@@ -197,8 +199,8 @@ class StreamOutput[T: _Payload]:
         encoding : str, default="utf-8"
             Text encoding used to decode a ``bytes`` payload.
         errors : str, default="replace"
-            Error policy used to decode a ``bytes`` payload. The default keeps
-            an undecodable child stream from raising.
+            Error policy used to decode a ``bytes`` payload; the default keeps an
+            undecodable child stream from raising.
 
         Returns
         -------
@@ -223,12 +225,12 @@ class StreamOutput[T: _Payload]:
         """  # ruff: ignore[docstring-extraneous-exception] - LookupError and UnicodeDecodeError propagate from bytes.decode
         value = self.value
         if not isinstance(value, bytes):
-            # ``str`` passes through by identity and ``None`` stays absent, so
-            # a text-only view never consults the codec it was handed.
-            return StreamOutput(value=value, capture=self.capture)
+            # ``str`` and ``None`` pass through; a text view never consults the codec.
+            return StreamOutput(value=value, capture=self.capture, stream=self.stream)
         return StreamOutput(
             value=value.decode(encoding, errors),
             capture=self.capture,
+            stream=self.stream,
         )
 
 
@@ -388,9 +390,11 @@ def stream_outputs[T: _Payload](
         stdout=StreamOutput(
             value=stdout,
             capture=_capture_for("stdout", captures),
+            stream="stdout",
         ),
         stderr=StreamOutput(
             value=stderr,
             capture=_capture_for("stderr", captures),
+            stream="stderr",
         ),
     )

@@ -15,6 +15,7 @@ is evidence the operation is implemented rather than merely callable.
 from __future__ import annotations
 
 import dataclasses as dc
+import sys
 import typing as typ
 
 import pytest
@@ -116,18 +117,24 @@ def test_require_value_preserves_an_empty_payload(payload: str | bytes) -> None:
 
 
 @pytest.mark.parametrize(
-    "result",
+    ("result", "stream"),
     [
-        pytest.param(CommandResult(ECHO, (), 0, 1, None, ""), id="absent-text"),
-        pytest.param(BytesCommandResult(ECHO, (), 0, 1, None, b""), id="absent-bytes"),
+        pytest.param(CommandResult(ECHO, (), 0, 1, None, ""), "stdout", id="text-out"),
+        pytest.param(
+            BytesCommandResult(ECHO, (), 0, 1, None, b""), "stdout", id="byte-out"
+        ),
+        pytest.param(CommandResult(ECHO, (), 0, 1, "", None), "stderr", id="text-err"),
+        pytest.param(
+            BytesCommandResult(ECHO, (), 0, 1, b"", None), "stderr", id="byte-err"
+        ),
     ],
 )
-def test_require_value_refuses_an_absent_payload(
-    result: CommandResult | BytesCommandResult,
+def test_require_value_names_the_absent_stream(
+    result: CommandResult | BytesCommandResult, stream: str
 ) -> None:
-    """Only a missing payload raises, and the failure says what to check."""
-    with pytest.raises(ValueError, match="no inline value"):
-        result.streams.stdout.require_value()
+    """A single-stream failure names its own stream and says what to check."""
+    with pytest.raises(ValueError, match=f"{stream} has no inline value"):
+        getattr(result.streams, stream).require_value()
 
 
 @pytest.mark.parametrize(
@@ -203,6 +210,15 @@ def test_value_or_default_keeps_the_payload_type() -> None:
 
     assert result.streams.stdout.value_or(b"<none>") == b"<none>", (
         "the default must keep the view's payload type"
+    )
+
+
+def test_empty_byte_payload_never_takes_a_non_empty_default() -> None:
+    """An empty ``b""`` byte payload is present and wins over a default."""
+    result = BytesCommandResult(ECHO, (), 0, 1, b"", None)
+
+    assert result.streams.stdout.value_or(b"fallback") == b"", (
+        "b'' is a real payload and must not be replaced by the default"
     )
 
 
@@ -292,12 +308,18 @@ def test_as_text_validates_the_codec_only_for_bytes(
     )
 
 
+@pytest.mark.skipif(
+    sys.flags.dev_mode,
+    reason="CPython validates error-handler names up front under -X dev",
+)
 def test_an_unknown_handler_is_not_consulted_for_decodable_bytes() -> None:
     """An unused error handler is never looked up, so its name is never checked.
 
-    CPython resolves the handler lazily, on the first decode error. This is the
-    documented limit of the validation: a codec name is checked whenever bytes
-    are decoded, and a handler name only when they fail to decode.
+    In a normal run CPython resolves the handler lazily, on the first decode
+    error, so decodable bytes decode under an unknown handler. Development mode
+    (``-X dev``) and debug builds validate handler names eagerly instead and
+    raise ``LookupError``, which is why this case is skipped there; the codec
+    name, by contrast, is checked whenever bytes are decoded.
     """
     result = BytesCommandResult(ECHO, (), 0, 1, b"plain ascii", b"")
 

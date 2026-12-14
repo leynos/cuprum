@@ -439,10 +439,15 @@ returns the same object if already narrowed, copies a result whose two streams
 are strings, or raises `ValueError` with the missing stream names when capture
 was off. The error points to `RunOutputOptions(capture=True)`.
 
-Use checked narrowing instead of coalescing optional streams with `or ""`. That
-fallback turns a forgotten capture request into an apparently empty diagnostic.
+`require_captured()` is the strict choice: use it, rather than coalescing an
+optional stream with `or ""`, when the text itself is required. A blanket
+`or ""` turns a forgotten capture request into an apparently empty diagnostic.
+When an empty string is genuinely acceptable,
+`result.streams.stdout.value_or("")` is the explicit lossy choice instead; both
+are described together under
+[Read any result through one typed output interface](#read-any-result-through-one-typed-output-interface).
 `require_captured()` keeps an empty captured stream distinct from a stream that
-was never captured.
+was never captured, and neither choice proves the output was untruncated.
 
 `CapturedResult` is a distinct dataclass, so it does not compare equal to a
 `CommandResult` with the same fields. Exact checks such as

@@ -756,8 +756,11 @@ The contract is deliberately narrow.
   absence.
 - Text projection decodes the bytes the run retains. It cannot recreate a native
   text run after truncation, cannot recover original bytes from a string, and
-  never re-applies a codec to text. The codec is validated only when bytes are
-  decoded, and a handler name only when they fail to decode.
+  never re-applies a codec to text. The codec name is validated whenever bytes
+  are decoded. An error-handler name is consulted only when a decode fails, so
+  an unknown handler escapes notice on decodable bytes in a normal run; CPython
+  validates handler names eagerly, and so raises earlier, under development mode
+  (`-X dev`) and in debug builds.
 - The generic is invariant where `T` is consumed by `value_or(default: T)`. A
   union of the two result families reaches one `OutputStreams[str]` through
   `as_text`; no cast, `Any`, or widened field is required of the caller.
