@@ -82,8 +82,7 @@ def test_a_head_bounded_capture_reports_the_prefix_and_the_drop_count() -> None:
     final = _finalize(sink)
 
     assert final.payload == "abcd", (
-        f"a head-bounded capture must retain the stream's prefix; got "
-        f"{final.payload!r}"
+        f"a head-bounded capture must retain the stream's prefix; got {final.payload!r}"
     )
     record = final.capture
     assert record.policy is CapturePolicyKind.HEAD_BOUNDED, (

@@ -1636,9 +1636,12 @@ neither a policy nor a `bool` is rejected with `ValueError` before the spawn
 rather than at the drain, so a caller learns of a typo before a child runs
 rather than after it has captured something unintended.
 
-Three policies exist. `FullCapture` retains the stream completely in the
+Four policies exist. `FullCapture` retains the stream completely in the
 parent's memory and is what `capture=True` and the default resolve to.
 `BoundedCapture(max_bytes=N)` retains the last `N` bytes in memory.
+`HeadBoundedCapture(max_bytes=N)` is its mirror, retaining the first `N` bytes
+for a caller that validates the head of a stream and treats a full capture as a
+fail-closed truncation signal.
 `FileBackedCapture(spill_threshold_bytes=…, directory=…, keep_file=…)` retains
 the stream on the heap until it passes the threshold, then moves it to a file
 and appends there, so retention stops tracking the child's output.
@@ -1704,6 +1707,24 @@ as text can use `FullCapture` or `FileBackedCapture`, which do not truncate the
 leading edge. Both the single-command and the pipeline paths consult the same
 check before spawning, so no entry point can reach the drain with a policy the
 other refuses.
+
+`HeadBoundedCapture` keeps the leading `N` bytes and is the mirror of
+`BoundedCapture` in everything a caller reasons about: the same byte bound, the
+same exact `dropped_bytes`, and the same guarantee that memory does not track
+the child's output. Its one structural difference decides its treatment of
+encodings. A tail can begin inside a code point, so the tail path must find a
+boundary the bound has already discarded, and the repair covers only two
+families. A head always begins at the stream's first byte and is only ever cut
+at its *end*, where the decoder itself reports the incomplete trailing code
+point through its pending bytes. That is why
+`cuprum._capture_decode. _trim_head_to_code_point` needs only `_pending_bytes`,
+applies no leading-edge realignment, and confines the byte-exact exemption to
+the same place the tail path does. It is also why a head-bounded text capture
+is admitted under every text codec, including the Shift-JIS and ISO-2022
+families the tail policy refuses: the failure the tail refusal guards against
+cannot arise when the retained bytes are a prefix. A head keeps the front of
+the stream and discards the back, so the trimming it needs is strictly simpler
+than the tail's.
 
 A capture policy governs what the *result* retains. It does not govern what a
 pipeline stage hands to the next stage: an interior stage's stdout is the

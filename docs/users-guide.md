@@ -786,8 +786,9 @@ Capture holds a child's whole output in the parent's memory. That is the right
 default for the short output most commands produce, and the wrong one for a
 command that can write far more than the caller will read. A capture policy
 bounds what the result keeps: `BoundedCapture` retains only the tail of a
-stream, and `FileBackedCapture` moves a long stream to a file. Each stream can
-have its own policy, and the result says what was dropped or moved. See
+stream, `HeadBoundedCapture` retains only its head, and `FileBackedCapture`
+moves a long stream to a file. Each stream can have its own policy, and the
+result says what was dropped or moved. See
 [Capture policies](#capture-policies).
 
 ## Supply input, environment, and a deadline
@@ -2363,13 +2364,14 @@ are kept. `capture=True` and `capture=False` are the shorthands for the
 whole-run switch, and each stream can name its own policy with `capture_stdout`
 and `capture_stderr`:
 
-| Policy                        | What the run reports                                     |
-| ----------------------------- | -------------------------------------------------------- |
-| `True`                        | Complete text, held in the parent's memory. The default. |
-| `False`                       | Nothing: `None` for that stream, and no record.          |
-| `FullCapture()`               | The same as `True`, stated explicitly.                   |
-| `BoundedCapture(max_bytes=N)` | The last `N` bytes, held in memory.                      |
-| `FileBackedCapture(...)`      | Text in memory until the threshold, then a named file.   |
+| Policy                            | What the run reports                                     |
+| --------------------------------- | -------------------------------------------------------- |
+| `True`                            | Complete text, held in the parent's memory. The default. |
+| `False`                           | Nothing: `None` for that stream, and no record.          |
+| `FullCapture()`                   | The same as `True`, stated explicitly.                   |
+| `BoundedCapture(max_bytes=N)`     | The last `N` bytes, held in memory.                      |
+| `HeadBoundedCapture(max_bytes=N)` | The first `N` bytes, held in memory.                     |
+| `FileBackedCapture(...)`          | Text in memory until the threshold, then a named file.   |
 
 _Table 7: Capture policies and what each stream reports._
 
@@ -2440,6 +2442,51 @@ own. A run that pairs `BoundedCapture` with such an encoding is refused with
 `ValueError` before the child is spawned, rather than returning text the child
 never wrote. Use `FullCapture` or `FileBackedCapture` for those encodings, or
 capture the stream as bytes, where nothing is decoded and no cut can be misread.
+
+### Head-bounded capture
+
+`BoundedCapture` keeps the _end_ of a stream. A caller who validates the
+beginning — a version banner, a first-error line, the opening of a document —
+needs the other end, and slicing the head off a fully captured stream would
+defeat the memory bound. `HeadBoundedCapture` keeps the first `max_bytes` of
+the stream, keeps draining the rest so the child is never blocked, and reports
+the exact dropped byte count on the same `CapturedStream` record:
+
+<!-- tested-example: users-guide-head-bounded-capture -->
+
+```python
+import sys
+
+from cuprum import HeadBoundedCapture, Program, ProgramCatalogue, RunOutputOptions, sh
+
+catalogue = ProgramCatalogue.from_programs(sys.executable, name="head-bounded")
+command = sh.make(Program(sys.executable), catalogue=catalogue)(
+    "-c", "import sys; sys.stdout.write('abcdefghij')"
+)
+options = RunOutputOptions(
+    capture_stdout=HeadBoundedCapture(max_bytes=4), capture_stderr=False
+)
+result = command.run_sync(output=options)
+assert result.stdout == "abcd"
+
+# The record says how much of the stream the result does not show.
+(record,) = result.captures
+assert record.stream == "stdout"
+assert record.policy == "head_bounded"
+assert record.total_bytes == 10
+assert record.dropped_bytes == 6
+assert record.truncated is True
+```
+
+Like the tail policy, a head bound is a byte count and a decision about what
+the _result_ keeps: it never shortens the relay to a downstream stage or the
+mirror an echo sink receives, and a byte-exact run (`run_bytes()`) keeps the
+child's own bytes untrimmed. It differs in one consequence worth knowing: a
+head always begins at the stream's first byte and is only ever cut at its
+_end_, so its trailing edge is all a decoder has to repair. That repair works
+for every text encoding, so unlike `BoundedCapture` a `HeadBoundedCapture`
+places no restriction on the encoding and admits the multi-byte East Asian
+codecs the tail policy refuses.
 
 ### File-backed capture
 
@@ -2536,17 +2583,17 @@ stdout-then-stderr order, and a stream that was not captured contributes none.
 The record is how a caller learns that a result is a tail rather than the whole
 stream, or that the payload is a file rather than text:
 
-| Field            | Meaning                                       |
-| ---------------- | --------------------------------------------- |
-| `stream`         | `"stdout"` or `"stderr"`.                     |
-| `policy`         | `"full"`, `"bounded"`, or `"file_backed"`.    |
-| `total_bytes`    | What the drain received, not what was kept.   |
-| `dropped_bytes`  | What the bound discarded. `0` for the others. |
-| `storage`        | `"memory"` or `"file"`.                       |
-| `path`           | The spill file, when the storage is a file.   |
-| `owned`          | Whether this run still must remove that file. |
-| `storage_failed` | Whether the spill failed, as above.           |
-| `truncated`      | Derived: `dropped_bytes > 0`.                 |
+| Field            | Meaning                                                      |
+| ---------------- | ------------------------------------------------------------ |
+| `stream`         | `"stdout"` or `"stderr"`.                                    |
+| `policy`         | `"full"`, `"bounded"`, `"head_bounded"`, or `"file_backed"`. |
+| `total_bytes`    | What the drain received, not what was kept.                  |
+| `dropped_bytes`  | What the bound discarded. `0` for the others.                |
+| `storage`        | `"memory"` or `"file"`.                                      |
+| `path`           | The spill file, when the storage is a file.                  |
+| `owned`          | Whether this run still must remove that file.                |
+| `storage_failed` | Whether the spill failed, as above.                          |
+| `truncated`      | Derived: `dropped_bytes > 0`.                                |
 
 _Table 8: Fields of a captured stream record._
 
@@ -4998,8 +5045,8 @@ to read the full benchmark output.
 - **Capture:** keeping a child's output on the result as `stdout` and
   `stderr`. On by default; independent of echo.
 - **Capture policy:** the rule for how one stream's capture is retained: in
-  full, as a bounded tail (`BoundedCapture`), or spilled to a file
-  (`FileBackedCapture`).
+  full, as a bounded tail (`BoundedCapture`), as a bounded head
+  (`HeadBoundedCapture`), or spilled to a file (`FileBackedCapture`).
 - **Catalogue:** a `ProgramCatalogue`, the set of programs for which builders
   may be created, grouped into projects with metadata. Checked when a builder
   is created. `sh.make()` uses an explicit `catalogue` argument first, then the

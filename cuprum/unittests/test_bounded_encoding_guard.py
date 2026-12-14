@@ -182,7 +182,11 @@ def _guard_call(
         # codec. The head policy therefore admits what the tail policy refuses,
         # and the two arms below differ only in the policy to pin that.
         pytest.param(
-            HeadBoundedCapture(max_bytes=8), False, "shift_jis", False, id="head-bounded"
+            HeadBoundedCapture(max_bytes=8),
+            False,
+            "shift_jis",
+            False,
+            id="head-bounded",
         ),
         # Byte mode never trims, so the encoding names only how a drain
         # renders text it no longer produces.

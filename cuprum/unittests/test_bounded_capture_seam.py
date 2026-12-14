@@ -375,8 +375,7 @@ def test_head_bounded_capture_does_not_shorten_chunks_sent_to_on_chunk() -> None
         f"got {b''.join(relayed_chunks)!r}"
     )
     assert result.payload == payload[:8].decode("utf-8"), (
-        "the capture tap must retain only the bounded head; "
-        f"got {result.payload!r}"
+        f"the capture tap must retain only the bounded head; got {result.payload!r}"
     )
     assert result.capture is not None, "a head-bounded drain must report metadata"
     assert result.capture.dropped_bytes == len(payload) - 8, (

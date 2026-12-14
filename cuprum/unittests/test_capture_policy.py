@@ -349,9 +349,9 @@ def test_the_head_policy_is_frozen_and_hashable() -> None:
     assert hash(policy) == hash(HeadBoundedCapture(max_bytes=8)), (
         "equal head policies must hash alike"
     )
-    assert len({HeadBoundedCapture(max_bytes=8), HeadBoundedCapture(max_bytes=8)}) == 1, (
-        "equal head policies must collapse in a set"
-    )
+    assert (
+        len({HeadBoundedCapture(max_bytes=8), HeadBoundedCapture(max_bytes=8)}) == 1
+    ), "equal head policies must collapse in a set"
 
 
 @pytest.mark.parametrize(
