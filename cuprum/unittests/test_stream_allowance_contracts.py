@@ -56,6 +56,27 @@ def _bare_execution() -> _SubprocessExecution:
     )
 
 
+def _legacy_execution() -> _SubprocessExecution:
+    """Return an `INHERIT` bundle, the policy the allowance must not apply to.
+
+    Returns
+    -------
+    _SubprocessExecution
+        The bundle, marked as an unsupervised run.
+    """
+    return typ.cast(
+        "_SubprocessExecution",
+        types.SimpleNamespace(
+            capture_stdout=None,
+            capture_stderr=None,
+            capture_bytes=False,
+            observation=None,
+            timeout=None,
+            supervises_descendants=False,
+        ),
+    )
+
+
 def test_the_exit_route_abandons_a_reconciliation_that_never_finishes() -> None:
     """The exit route's shielded reconcile returns and releases its captures.
 
@@ -388,3 +409,48 @@ def test_an_abandoned_reconcile_releases_the_runs_transports() -> None:
     assert drains is None, "the abandoned reconcile reports no drains"
 
     assert released, "the abandonment must ask the process to release its transports"
+
+
+def test_an_unsupervised_expiry_keeps_its_capture_aware_reconcile() -> None:
+    """`INHERIT` and `OWN_GROUP` keep the expiry route they have always had.
+
+    Issue #779 requires those policies' behaviour to stay unchanged. Bounding
+    the collection expiry for them would report empty stdout for a run whose
+    callback was still active past the allowance, so `_reconcile_bounded` must
+    wait for the capture-aware reconciliation instead.
+    """
+    from cuprum._subprocess_stream_settlement import _reconcile_bounded
+
+    async def run_case() -> str | bytes | None:
+        """Park the reconcile past the allowance, then let it settle."""
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def reconcile(*_args: object) -> _DrainPair:
+            """Park past the supervised allowance, then report a capture."""
+            started.set()
+            await release.wait()
+            return (_CapturedDrain(payload="kept"), _CapturedDrain(payload=""))
+
+        ctx = _CollectionContext(
+            process=typ.cast("asyncio.subprocess.Process", None),
+            execution=_legacy_execution(),
+            tasks=_owned_tasks((None, None)),
+            pid=None,
+        )
+        drain = asyncio.ensure_future(_reconcile_bounded(ctx, reconcile))
+        await started.wait()
+        await asyncio.sleep(_allowance() + 0.05)
+        assert not drain.done(), (
+            "an unsupervised expiry must not be abandoned at the allowance"
+        )
+        release.set()
+        done, _ = await asyncio.wait({drain}, timeout=5.0)
+        assert drain in done, "the released reconcile must settle"
+        drains = drain.result()
+        assert drains is not None, "an unsupervised expiry reports its drains"
+        return drains[0].payload
+
+    assert asyncio.run(run_case()) == "kept", (
+        "an unsupervised expiry must keep the captured text"
+    )
