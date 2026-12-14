@@ -303,6 +303,12 @@ can be deleted. If a gate fails, read its log, fix, and re-run that gate only.
   updated the developers' guide and `docs/contents.md`, and added
   `docs/pytest-layout-fidelity-evidence.md` with the compact summaries under
   `docs/evidence/pytest-layout-fidelity/`.
+- [ ] Gate certification on the final tree. Verified directly: `make check-fmt`,
+      `make markdownlint`, `make nixie` and `make typecheck` all exit
+      0 on `71b6e2622` with a clean tree. `make lint` and `make test` are being
+      run by the gate runner under extreme host load (load average up to 143 on
+      six cores); their result is reported on the pull request rather than
+      asserted here until it is observed.
 
 ## Surprises & discoveries
 
