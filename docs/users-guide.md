@@ -2356,8 +2356,8 @@ shutdown, and external termination still end the worker.
 ### Capture policies
 
 By default a run keeps all of a child's output in memory, as
-[Capture and echo](#capture-and-echo) describes. This recipe and the three
-after it are for commands whose output is too large for that.
+[Capture and echo](#capture-and-echo) describes. This recipe and the four after
+it are for commands whose output is too large for that.
 
 Capture is configured per stream, and a stream's policy decides where its bytes
 are kept. `capture=True` and `capture=False` are the shorthands for the
