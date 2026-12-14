@@ -526,7 +526,7 @@ same thing without the class. Neither proves the output is untruncated: a
 bounded capture is present and short, and its `capture` record reports the
 shortfall.
 
-When a default is what you want, `value_or` substitutes it only for an absent
+When a default is required, `value_or` substitutes it only for an absent
 payload. It is deliberately lossy: a text stream spilled to a file has no
 inline payload, so it takes the default even though the child wrote a whole
 stream. A defaulted string is therefore never evidence that the child produced

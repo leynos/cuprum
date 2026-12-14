@@ -443,14 +443,8 @@ def test_a_file_only_payload_takes_the_explicit_default(
     )
 
 
-def test_a_view_performs_no_file_access_for_a_deleted_spill(
-    tmp_path: pathlib.Path,
-) -> None:
-    """Reading a view must not open, stat, or clean up a recorded path.
-
-    The path is deliberately removed before the view is read, so any file
-    operation on the view path would raise rather than pass silently.
-    """
+def test_a_deleted_spill_still_exposes_its_view(tmp_path: pathlib.Path) -> None:
+    """An unavailable spill file does not prevent access to value and record."""
     spill = tmp_path / "gone.txt"
     record = _record("stdout", storage="file", path=spill)
     assert not spill.exists(), "the path must be absent before the view is read"
@@ -460,7 +454,39 @@ def test_a_view_performs_no_file_access_for_a_deleted_spill(
 
     assert view.value is None, "an absent payload stays absent"
     assert view.capture is record, "the record is exposed without touching the path"
-    assert not spill.exists(), "reading a view must not create the spill file"
+
+
+def test_reading_a_view_performs_no_filesystem_operations(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Constructing and reading a view touches no path operation at all.
+
+    A recorded spill file is present on disk, but every filesystem entry point a
+    reader might reach is made to fail. Reading the view must still succeed, so
+    a stray ``open``, ``stat``, ``exists``, ``read_text``, or ``unlink`` on the
+    view path is caught rather than passing silently on an absent file.
+    """
+    import pathlib
+
+    spill = tmp_path / "spill.bin"
+    spill.write_bytes(b"payload")
+    record = _record("stdout", storage="file", path=spill)
+    result = CommandResult(ECHO, (), 0, 1, None, None, captures=(record,))
+
+    def _forbidden(*_args: object, **_kwargs: object) -> typ.NoReturn:
+        pytest.fail("a view read must not touch the filesystem")
+
+    for name in ("open", "stat", "exists", "read_text", "read_bytes", "unlink"):
+        monkeypatch.setattr(pathlib.Path, name, _forbidden)
+
+    views = result.streams
+    stdout = views.stdout
+
+    assert stdout.value is None, "an absent payload stays absent"
+    assert stdout.capture is record, "the record is exposed without touching disk"
+    assert views.as_text(encoding="utf-8", errors="replace").stdout.value is None, (
+        "projecting an absent payload must not touch disk either"
+    )
 
 
 def test_a_hand_built_result_without_records_still_has_views() -> None:

@@ -102,7 +102,8 @@ def project_partial_outputs(
     Raises
     ------
     LookupError
-        If a ``bytes`` payload names an unknown encoding or error handler.
+        If a decoded ``bytes`` payload names an unknown encoding, or an error
+        handler that a decode failure consults.
     UnicodeDecodeError
         If a ``bytes`` payload cannot be decoded under the policy.
 

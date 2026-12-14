@@ -177,16 +177,20 @@ class StreamOutput[T: _Payload]:
 
         The projection decodes the bytes the run retains, which is not the same
         guarantee as native bounded text capture. Native capture trims a byte
-        tail forwards to a code point boundary before decoding, so the last two
-        bytes of ``"AéB".encode("utf-8")`` are trimmed away entirely; decoding
-        those same two bytes with ``errors="replace"`` yields ``"�B"`` instead.
-        Neither answer restores bytes the bound discarded. The returned view's
+        tail forwards to a code point boundary before decoding, so of the last
+        two bytes of ``"AéB".encode("utf-8")`` it drops the stray continuation
+        byte and keeps ``"B"``; decoding those same two bytes here with
+        ``errors="replace"`` yields ``"�B"`` instead. Neither answer restores
+        bytes the bound discarded, and the two differ. The returned view's
         :attr:`capture` is the *original* record, so its byte counts and storage
         describe the capture rather than this decoding.
 
-        The codec and error-handler names are validated only when a ``bytes``
-        payload is decoded. A text-only or absent stream succeeds even when
-        *encoding* names an unknown codec, because no codec is applied.
+        The codec name is validated whenever a ``bytes`` payload is decoded. An
+        error-handler name is consulted only when a decode actually fails, so an
+        unknown handler escapes notice on decodable bytes; Python also validates
+        handler names up front in development mode and debug builds. A text-only
+        or absent stream consults neither, so it succeeds even when *encoding*
+        names an unknown codec.
 
         Parameters
         ----------
@@ -205,7 +209,8 @@ class StreamOutput[T: _Payload]:
         Raises
         ------
         LookupError
-            If a ``bytes`` payload names an unknown encoding or error handler.
+            If a decoded ``bytes`` payload names an unknown encoding, or an error
+            handler that a decode failure consults.
         UnicodeDecodeError
             If a ``bytes`` payload cannot be decoded under *errors*.
 
@@ -325,14 +330,15 @@ class OutputStreams[T: _Payload]:
         Raises
         ------
         LookupError
-            If a ``bytes`` payload names an unknown encoding or error handler.
+            If a decoded ``bytes`` payload names an unknown encoding, or an error
+            handler that a decode failure consults.
         UnicodeDecodeError
             If a ``bytes`` payload cannot be decoded under *errors*.
 
         Examples
         --------
-        >>> from cuprum import ECHO, CommandResult
-        >>> views = CommandResult(ECHO, (), 0, 1, b"out", None).streams
+        >>> from cuprum import ECHO, BytesCommandResult
+        >>> views = BytesCommandResult(ECHO, (), 0, 1, b"out", None).streams
         >>> text = views.as_text(encoding="utf-8", errors="replace")
         >>> (text.stdout.value, text.stderr.value)
         ('out', None)
