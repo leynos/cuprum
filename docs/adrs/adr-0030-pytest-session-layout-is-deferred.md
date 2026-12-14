@@ -276,13 +276,15 @@ observation, but it is not five pairs and this record does not claim it is.
 - **Serial consolidation (Stage 2A): deferred, unchanged.** No independent
   subset was established that would justify merging process boundaries, and the
   consolidation question is not what this addendum measured.
-- **Selective xdist (Stage 2B): retained, with fidelity now confirmed and
-  timing still open.** The three build-free batches keep `PYTEST_PURE_WORKERS`
-  and `--dist loadfile`. The layout change that was adopted under the
-  estate-wide rule now also has the collection, outcome, skip and xfail
-  fidelity the record required. The timing criterion remains unmet, so a reader
-  should treat the adoption as fidelity-justified and performance-unproven
-  rather than fully evidenced.
+- **Selective xdist (Stage 2B): retained, with fidelity confirmed for two of
+  the three batches and timing still open.** The three build-free batches keep
+  `PYTEST_PURE_WORKERS` and `--dist loadfile`. Full fidelity - collected
+  multiset, outcomes, skips and xfails all equal - is confirmed for the
+  `tests/test_ci_*` and `tests/behaviour` batches. For `cuprum/unittests` only
+  *collection* fidelity is confirmed; its outcome, skip and xfail fidelity
+  remain unresolved, for the reason stated above. The timing criterion is unmet
+  for all three. A reader should therefore treat the adoption as partially
+  fidelity-justified and performance-unproven, not as fully evidenced.
 
 ### Owner, review and rollback
 

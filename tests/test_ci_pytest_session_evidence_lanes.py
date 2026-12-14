@@ -257,3 +257,38 @@ def test_a_nested_pytest_does_not_write_into_the_parent_lane(
     assert _nodes(record) == ["test_nested.py::test_spawns_a_nested_pytest"], (
         f"the parent lane must hold only the parent run's node, got {_nodes(record)}"
     )
+
+
+def test_a_kept_duplicate_is_recorded_twice(tmp_path: pth.Path) -> None:
+    """Preserve multiplicity so a real duplicate selection stays visible.
+
+    ``--keep-duplicates`` makes pytest collect one node twice. A record that
+    stored node names in a set would collapse that to one entry, and the
+    fidelity comparison would lose the duplicate it exists to detect. A
+    deliberate duplicate in one process, and the same selection under xdist,
+    must both keep the node twice.
+    """
+    suite = _write(
+        tmp_path,
+        "test_duplicate.py",
+        '"""One passing test, collected twice on request."""\n\n\n'
+        "def test_only() -> None:\n"
+        '    """Pass once per collection."""\n',
+    )
+
+    serial_evidence = tmp_path / "serial-evidence"
+    serial = _run(suite, serial_evidence, "--keep-duplicates", str(suite))
+    assert serial.returncode == 0, serial.stdout + serial.stderr
+    serial_nodes = _nodes(_only_record(serial_evidence))
+    assert serial_nodes.count("test_duplicate.py::test_only") == 2, (
+        f"a kept duplicate must be recorded twice, got {serial_nodes}"
+    )
+
+    xdist_evidence = tmp_path / "xdist-evidence"
+    xdist = _run(suite, xdist_evidence, "--keep-duplicates", "-n", "2", str(suite))
+    assert xdist.returncode == 0, xdist.stdout + xdist.stderr
+    xdist_nodes = _nodes(_only_record(xdist_evidence))
+    assert xdist_nodes.count("test_duplicate.py::test_only") == 2, (
+        "xdist must take one worker's collection with its multiplicity, got "
+        f"{xdist_nodes}"
+    )

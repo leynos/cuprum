@@ -185,8 +185,9 @@ Append one dated addendum to ADR-0030 recording: the two defects and their fix,
 the fidelity result, the timing evidence status (expected `inconclusive`, with
 the reason that the serial arm no longer runs in ordinary CI), the per-arm
 decision (serial consolidation: deferred; selective xdist: adopted under the
-estate rule with the fidelity now confirmed and the five-pair timing criterion
-still open), the owner, the review date, and rollback.
+estate rule with full fidelity confirmed for two of the three batches, unit
+outcome fidelity unresolved, and the five-pair timing criterion still open),
+the owner, the review date, and rollback.
 
 Update `docs/developers-guide.md`'s test-selection section to state that the
 session-evidence plugin is fidelitous under xdist.

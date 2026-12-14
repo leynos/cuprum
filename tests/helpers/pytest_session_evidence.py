@@ -14,11 +14,12 @@ the thing it measures is worth nothing.
 Under `pytest-xdist` only the controller records. Workers attach no record of
 their own, so one pytest invocation produces one evidence file rather than one
 per worker. The controller collects nothing itself, so it reads collection from
-the workers' reports. Under `--dist loadfile` every worker collects the whole
-suite, and the controller hears each worker's collection; the record therefore
-holds a *set* of nodes, so a node every worker collected appears once. A
-multiset would report a duplicate collection that the run never made, and the
-fidelity comparison would read that artefact as a real difference.
+the workers' reports. Every worker collects the whole suite - verified for
+`load`, `loadscope` and `loadfile` - so the reports are identical and the
+record takes *one* of them. Concatenating them would report every node once per
+worker, a duplicate collection the run never made. Taking one report, rather
+than a set of node names, keeps the multiplicity a genuine duplicate selection
+produces under `--keep-duplicates`.
 
 A pytest process started inside a running test is not recorded. A Make-recipe
 contract or a packaging test inherits this module's environment variable and
@@ -168,10 +169,13 @@ class SessionEvidence:
         self.started = time.time()
         self._monotonic_started = time.monotonic()
         self._collection_seconds: float | None = None
-        # A multiset would record every node once per worker that collected it,
-        # which under `--dist loadfile` is every worker. The record describes
-        # the suite, so a node is counted once however many workers saw it.
-        self._collected: set[str] = set()
+        # Multiplicity is evidence: `--keep-duplicates` collecting one node
+        # twice is a real duplicate selection the fidelity comparison must see.
+        # Under xdist every worker reports the whole collection, so the whole
+        # list is taken from one worker rather than concatenated; see
+        # `pytest_xdist_node_collection_finished`.
+        self._collected: list[str] = []
+        self._worker_collection_taken = False
         self._outcomes: dict[str, str] = {}
         self._phase_seconds: dict[str, float] = {"setup": 0.0, "call": 0.0}
         self._skip_reasons: dict[str, str] = {}
@@ -181,7 +185,7 @@ class SessionEvidence:
 
     @property
     def collected(self) -> tuple[str, ...]:
-        """The node IDs this session collected, sorted."""
+        """The node IDs this session collected, sorted, with multiplicity kept."""
         return tuple(sorted(self._collected))
 
     @property
@@ -199,23 +203,34 @@ class SessionEvidence:
             statement of what this process will run. Under xdist the controller
             collects nothing, so the worker hook supplies the same fact.
         """
-        self._collected.update(item.nodeid for item in session.items)
+        self._collected.extend(item.nodeid for item in session.items)
         self._mark_collected()
 
     def pytest_xdist_node_collection_finished(
         self, node: object, ids: cabc.Sequence[str]
     ) -> None:
-        """Record one worker's collected node IDs.
+        """Record the collection reported by the first worker to finish.
+
+        Under xdist every worker collects the whole suite - verified for
+        ``load``, ``loadscope`` and ``loadfile`` - so the reports are identical
+        and one of them is the authoritative inventory. Taking one keeps the
+        node multiplicity that ``--keep-duplicates`` produces, which a union
+        across workers would either multiply or collapse. Later reports are
+        ignored rather than merged, so a worker cannot double a node.
 
         Parameters
         ----------
         node : object
             The worker that finished collecting. Unused; the IDs are the fact.
         ids : Sequence of str
-            The node IDs that worker collected.
+            The node IDs that worker collected, with any duplicates pytest was
+            asked to keep.
         """
         del node
-        self._collected.update(ids)
+        if self._worker_collection_taken:
+            return
+        self._worker_collection_taken = True
+        self._collected.extend(ids)
         self._mark_collected()
 
     def pytest_testnodedown(self, node: object, error: object | None) -> None:
