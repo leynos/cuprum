@@ -241,6 +241,16 @@ these is reached:
   modules rather than one: `output_views.py` sits at 388 lines, and the timeout
   helper moved to `partial_output_views.py` so both stay under the 400-line
   ceiling with headroom.
+- A full `make test-python` run under heavy host load produced failures that
+  are environmental, not regressions. The evidence: every failing module is a
+  subprocess-transport, deadline, process-group, stdio, or release-simulation
+  suite; none of them references `.streams`, `output_views`, or
+  `project_partial_outputs`; and the failure count rose in step with the shared
+  compile queue (dozens of jobs ahead). A pure simulation module that normally
+  finishes in about two seconds ran past four hundred seconds at under two per
+  cent CPU, which is starvation rather than a code defect. The failing modules
+  must be rerun on a quiet host before this increment is called green; the
+  focused suites for the changed code all pass.
 
 ## Decision log
 
