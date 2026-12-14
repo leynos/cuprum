@@ -334,13 +334,26 @@ owning reaper. The clock-domain boundary between `perf_counter` and the loop
 clock is *not* assumed away — it is tested separately, because an integer-clock
 model does not establish production timestamp correctness.
 
-Loom and Kani applicability is reviewed explicitly. If no native-pump
-cancellation, completion or ownership transition changes, and no concrete Rust
-accounting or ownership kernel changes, the plan records why those boundaries
-remain unaffected rather than adding a disconnected Rust rewrite of Python
-arithmetic. A lifecycle model is required only if the orchestration grows a
-substantial new protocol beyond the pure reducers; the presentation transitions
-reuse #826's model.
+Loom and Kani applicability is reviewed explicitly, and for this change both
+boundaries are unaffected. The correction is pure Python: it changes which
+relative duration the exit wait hands `asyncio.timeout`, and extracts the
+subtraction into `_remaining_budget`. It adds no native-pump cancellation,
+completion or ownership transition, so there is nothing for the Loom model to
+explore that it does not already. Nothing in this change touches the Rust
+extension, and `cuprum/unittests/test_loom_model_conformance.py` is *skipped*
+in this worktree's venv because the Rust extension is not installed there; the
+change neither enables nor disables it, and the CI lane that runs it with the
+extension present is the authority. It changes no Rust accounting or ownership
+kernel, so there is no Kani harness
+to extend; adding a Rust rewrite of a two-term Python subtraction would be the
+disconnected assurance the issue warns against. The Kani inventory therefore
+stays as it is.
+
+No lifecycle model is required either. The orchestration grows no new protocol
+— the state machine a run walks on expiry is the one that already existed, with
+the same expired/terminated/reaped ordering — so a FizzBee model would re-encode
+a protocol this change did not touch. The presentation transitions remain
+[#826](https://github.com/leynos/cuprum/issues/826)'s model.
 
 ## Milestones
 
