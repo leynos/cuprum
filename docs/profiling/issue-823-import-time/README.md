@@ -29,6 +29,6 @@ uv run python benchmarks/import_time_benchmark.py --repeat 20 \
 
 which interleaves every sample between the roots, so a drifting host load
 biases each root equally. The host was loaded by other work throughout, so the
-absolute times are indicative and the module counts and the interleaved
-minimum are the comparable figures. The minimum is quoted rather than the
-median because contention can only make a run slower.
+absolute times are indicative and the module counts and the interleaved minimum
+are the comparable figures. The minimum is quoted rather than the median
+because contention can only make a run slower.

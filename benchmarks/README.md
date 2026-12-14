@@ -180,9 +180,9 @@ Cuprum, which the throughput harnesses deliberately amortize away. Each sample
 runs in a fresh interpreter started with `-P` and `-S` and a cleared
 environment, so a warm interpreter or a developer's editable install cannot
 stand in for the tree under test. The harness reports the fastest (`min`) and
-median sample beside the number of `cuprum.*` modules the statement loaded;
-the minimum is the figure to quote on a loaded host, because contention can
-only make a run slower.
+median sample beside the number of `cuprum.*` modules the statement loaded; the
+minimum is the figure to quote on a loaded host, because contention can only
+make a run slower.
 
 Measure the default entry points of the working tree:
 
@@ -199,9 +199,9 @@ uv run python benchmarks/import_time_benchmark.py --repeat 30 \
   --compare /tmp/trees/beta2 --compare /tmp/trees/beta3
 ```
 
-`--compare` interleaves the roots' samples round by round, so a host whose
-load drifts biases each root equally; that is what makes the comparison
-trustworthy on a shared machine. The harness asserts no threshold. It produces
-the samples and the summary; whether a delta justifies a code change is a
-decision for the reader, and should rest on a profile (`-X importtime`) that
-attributes the delta to specific modules rather than on module counts alone.
+`--compare` interleaves the roots' samples round by round, so a host whose load
+drifts biases each root equally; that is what makes the comparison trustworthy
+on a shared machine. The harness asserts no threshold. It produces the samples
+and the summary; whether a delta justifies a code change is a decision for the
+reader, and should rest on a profile (`-X importtime`) that attributes the
+delta to specific modules rather than on module counts alone.
