@@ -23,18 +23,15 @@ import pytest
 import cuprum._command_internals as command_internals
 import cuprum._pipeline_observation as pipeline_observation
 from tests.helpers.event_parity import checks, faults, matrix, runner
+from tests.helpers.event_parity.checks import Rule
 from tests.helpers.event_parity.fault_rows import (
     ASYNC_MODE_CELLS,
     BASE,
-    LINES,
     LINES_AWAITABLE,
-    LITERAL,
     MODE_FAULTS,
-    ORDER_RULE,
     ORDERED,
     PIPELINE_AWAITABLE,
     ROWS,
-    TIME,
     ModeFault,
     Row,
 )
@@ -100,7 +97,7 @@ def test_callback_before_hook_is_rejected_by_order() -> None:
     assert applied == 8, (
         f"the fault must apply once per delivered line; it applied {applied} times"
     )
-    assert {violation.rule for violation in report.violations} == {ORDER_RULE}, (
+    assert {violation.rule for violation in report.violations} == {Rule.ORDER}, (
         "a reordered callback must be caught by the order rule and nothing else"
     )
     assert {violation.field for violation in report.violations} == {"order"}, (
@@ -119,7 +116,7 @@ def test_tags_every_phase_is_rejected_by_the_literal_rule() -> None:
     report, applied = _run_under("tags_every_phase", BASE)
 
     assert applied >= 1, "the tag fault must have been applied at least once"
-    assert {violation.rule for violation in report.violations} == {LITERAL}, (
+    assert {violation.rule for violation in report.violations} == {Rule.LITERAL}, (
         "a tag inverted on every phase must be caught by the literal rule alone"
     )
     assert {violation.field for violation in report.violations} == {"tags"}, (
@@ -147,7 +144,7 @@ def test_skipped_final_drain_is_rejected() -> None:
         covered.append((cell.cell_id, frozenset(v.rule for v in report.violations)))
 
     for cell_id, rejected_by in covered:
-        assert LINES in rejected_by, (
+        assert Rule.LINES in rejected_by, (
             f"{cell_id}: a skipped drain must lose records; it was caught only "
             f"by {sorted(r.value for r in rejected_by)}"
         )
@@ -165,7 +162,7 @@ def test_a_t5_stamp_fault_is_rejected_by_the_time_rule_alone() -> None:
     assert applied == 8, (
         f"the fault must apply once per delivered line; it applied {applied}"
     )
-    assert {violation.rule for violation in report.violations} == {TIME}, (
+    assert {violation.rule for violation in report.violations} == {Rule.TIME}, (
         "a decreasing stamp must be caught by the time rule alone"
     )
     assert {violation.field for violation in report.violations} == {"at"}, (
@@ -336,4 +333,8 @@ def test_the_rendered_report_is_stable(snapshot: SnapshotAssertion) -> None:
     )
     assert "] cwd at " in rendered, "a rendered violation must name its field"
     assert "got None" in rendered, "a rendered violation must show the value it found"
-    assert snapshot == rendered
+    assert snapshot == rendered, (
+        "the rendered report must match the pinned snapshot; a change here is a "
+        "format change a reader would see, so update the snapshot only when the "
+        "new shape is the intended one"
+    )

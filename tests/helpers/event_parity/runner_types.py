@@ -74,10 +74,6 @@ class _Journal:
             JournalEntry(source="callback", stream=str(event.stream), text=event.text)
         )
 
-    def record_iterated(self, event: LineEvent) -> None:
-        """Retain one line the ``lines()`` iterator yielded, unwitnessed by ORDER."""
-        self.iterated_lines.append(event)
-
 
 @dc.dataclass(frozen=True, slots=True)
 class JournalEntry:

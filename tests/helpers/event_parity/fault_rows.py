@@ -21,14 +21,6 @@ from tests.helpers.event_parity import checks, matrix
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
-F = checks.Rule.FIELD
-LITERAL = checks.Rule.LITERAL
-LINES = checks.Rule.LINES
-TIME = checks.Rule.TIME
-HOOK = checks.Rule.HOOK
-ORDER_RULE = checks.Rule.ORDER
-MODE = checks.Rule.MODE
-
 
 class Row(typ.NamedTuple):
     """One seeded fault and the rejection the plan predicts.
@@ -89,33 +81,101 @@ PIPELINE_AWAITABLE = matrix.Cell(
 # stderr of each of the two stages, minus the interior stage's unobserved
 # stdout), and one per line for the line-level rewrites.
 ROWS: tuple[Row, ...] = (
-    Row("program", BASE, frozenset({F, LITERAL}), "program", 3),
-    Row("argv", BASE, frozenset({F, LITERAL}), "argv", 3),
-    Row("cwd", BASE, frozenset({F, LITERAL}), "cwd", 3),
-    Row("env", BASE, frozenset({F, LITERAL}), "env", 3),
-    Row("pid", BASE, frozenset({F, LITERAL}), "pid", 3),
-    Row("tags", BASE, frozenset({F, LITERAL}), "tags", 3),
-    Row("project", BASE, frozenset({F, LITERAL}), "project", 3),
-    Row("env_mode", BASE, frozenset({F, LITERAL}), "env_mode", 3),
-    Row("capture_mode", BASE, frozenset({F, LITERAL}), "capture_mode", 3),
-    Row("exec_id", BASE, frozenset({F}), "exec_id", 3),
-    Row("stage_pids_swapped", BASE, frozenset({F, LITERAL}), "pid", 3),
+    Row(
+        "program",
+        BASE,
+        frozenset({checks.Rule.FIELD, checks.Rule.LITERAL}),
+        "program",
+        3,
+    ),
+    Row("argv", BASE, frozenset({checks.Rule.FIELD, checks.Rule.LITERAL}), "argv", 3),
+    Row("cwd", BASE, frozenset({checks.Rule.FIELD, checks.Rule.LITERAL}), "cwd", 3),
+    Row("env", BASE, frozenset({checks.Rule.FIELD, checks.Rule.LITERAL}), "env", 3),
+    Row("pid", BASE, frozenset({checks.Rule.FIELD, checks.Rule.LITERAL}), "pid", 3),
+    Row("tags", BASE, frozenset({checks.Rule.FIELD, checks.Rule.LITERAL}), "tags", 3),
+    Row(
+        "project",
+        BASE,
+        frozenset({checks.Rule.FIELD, checks.Rule.LITERAL}),
+        "project",
+        3,
+    ),
+    Row(
+        "env_mode",
+        BASE,
+        frozenset({checks.Rule.FIELD, checks.Rule.LITERAL}),
+        "env_mode",
+        3,
+    ),
+    Row(
+        "capture_mode",
+        BASE,
+        frozenset({checks.Rule.FIELD, checks.Rule.LITERAL}),
+        "capture_mode",
+        3,
+    ),
+    Row("exec_id", BASE, frozenset({checks.Rule.FIELD}), "exec_id", 3),
+    Row(
+        "stage_pids_swapped",
+        BASE,
+        frozenset({checks.Rule.FIELD, checks.Rule.LITERAL}),
+        "pid",
+        3,
+    ),
     # An altered line text no longer attributes to its stage, so the literal
     # rule reports the same event as unattributed (D14).
-    Row("line_altered", BASE, frozenset({LINES, LITERAL}), "line", 8),
+    Row(
+        "line_altered",
+        BASE,
+        frozenset({checks.Rule.LINES, checks.Rule.LITERAL}),
+        "line",
+        8,
+    ),
     # Dropping a line leaves the event's reading unspent, so T4 rejects it as
-    # well as LINES (D14).
-    Row("line_dropped", BASE, frozenset({LINES, TIME}), "line", 8),
-    Row("line_duplicated", BASE, frozenset({LINES, TIME}), "line", 8),
-    Row("line_swapped", BASE, frozenset({LINES, TIME}), "line", 8),
-    Row("cr_kept", BASE, frozenset({LINES, LITERAL}), "line", 8),
-    Row("clock_prepared", BASE, frozenset({TIME}), "timestamp", 3),
-    Row("clock_other", BASE, frozenset({TIME}), "timestamp", 3),
+    # well as checks.Rule.LINES (D14).
+    Row(
+        "line_dropped",
+        BASE,
+        frozenset({checks.Rule.LINES, checks.Rule.TIME}),
+        "line",
+        8,
+    ),
+    Row(
+        "line_duplicated",
+        BASE,
+        frozenset({checks.Rule.LINES, checks.Rule.TIME}),
+        "line",
+        8,
+    ),
+    Row(
+        "line_swapped",
+        BASE,
+        frozenset({checks.Rule.LINES, checks.Rule.TIME}),
+        "line",
+        8,
+    ),
+    Row(
+        "cr_kept", BASE, frozenset({checks.Rule.LINES, checks.Rule.LITERAL}), "line", 8
+    ),
+    Row("clock_prepared", BASE, frozenset({checks.Rule.TIME}), "timestamp", 3),
+    Row("clock_other", BASE, frozenset({checks.Rule.TIME}), "timestamp", 3),
     # A second wall-clock reading per stream leaves readings no event carries,
     # which is exactly what T4 counts (D14).
-    Row("extra_clock_read", BASE, frozenset({TIME}), "started_at", 2),
-    Row("event_replayed", BASE, frozenset({LINES, TIME}), "line", 8),
-    Row("awaitable_dropped", BASE, frozenset({LINES, HOOK}), "line", 16),
+    Row("extra_clock_read", BASE, frozenset({checks.Rule.TIME}), "started_at", 2),
+    Row(
+        "event_replayed",
+        BASE,
+        frozenset({checks.Rule.LINES, checks.Rule.TIME}),
+        "line",
+        8,
+    ),
+    Row(
+        "awaitable_dropped",
+        BASE,
+        frozenset({checks.Rule.LINES, checks.Rule.HOOK}),
+        "line",
+        16,
+    ),
 )
 
 # The callbacks and delivered lines below are more than one item, so ORDER is
@@ -159,25 +219,25 @@ MODE_FAULTS: tuple[ModeFault, ...] = (
     ModeFault(
         "no_emission_with_callback",
         lambda cell: cell.mode.line_callback,
-        frozenset({LINES}),
+        frozenset({checks.Rule.LINES}),
         "line",
     ),
     ModeFault(
         "no_emission_when_capture_off",
         lambda cell: not cell.mode.capture and not cell.mode.is_silent,
-        frozenset({LINES}),
+        frozenset({checks.Rule.LINES}),
         "line",
     ),
     ModeFault(
         "no_emission_when_echo_on",
         lambda cell: cell.mode.echo,
-        frozenset({LINES}),
+        frozenset({checks.Rule.LINES}),
         "line",
     ),
     ModeFault(
         "echo_dropped",
         lambda cell: cell.mode.echo,
-        frozenset({MODE}),
+        frozenset({checks.Rule.MODE}),
         "echo",
     ),
 )
@@ -185,19 +245,12 @@ MODE_FAULTS: tuple[ModeFault, ...] = (
 __all__ = [
     "ASYNC_MODE_CELLS",
     "BASE",
-    "HOOK",
-    "LINES",
     "LINES_AWAITABLE",
-    "LITERAL",
-    "MODE",
     "MODE_FAULTS",
     "ORDERED",
-    "ORDER_RULE",
     "PIPELINE_AWAITABLE",
     "ROW",
     "ROWS",
-    "TIME",
-    "F",
     "ModeFault",
     "Row",
 ]

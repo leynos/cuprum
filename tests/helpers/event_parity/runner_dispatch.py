@@ -122,7 +122,7 @@ def _run_lines(inputs: _RunInputs) -> tuple[CommandResult | None, ...]:
         """Iterate the stream to its end and return the run's result."""
         async with command.lines(output=output, context=inputs.context) as stream:
             async for event in stream:
-                inputs.journal.record_iterated(event)
+                inputs.journal.iterated_lines.append(event)
             return stream.result
 
     return (asyncio.run(drive()),)
