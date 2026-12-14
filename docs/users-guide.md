@@ -4573,8 +4573,10 @@ is `TerminateProcess`, which is already a forced termination, so there is no
 second signal to escalate to but the grace window still applies to the wait. If
 the child's timeout expired inside that window it would kill only the
 interpreter and leave the stages behind. A margin comfortably above the grace
-period — the 30 seconds here against 0.5 — lets the teardown finish first, so
-both layers of a stalled test clean up after themselves.
+period — the 30 seconds here against 0.5 — lets the pipeline teardown finish
+before the outer timeout can interrupt it, so both layers clean up after
+themselves whenever the pipeline deadline fires. When it never fires, only the
+outer timeout applies, and it still kills just the child interpreter.
 
 Pass the value through explicitly, as above: a child started with no `env`
 argument inherits the parent's `CUPRUM_STREAM_BACKEND`, so without an explicit
@@ -4589,14 +4591,10 @@ is process-wide, so one resolved hop fixes the backend for every later test in
 that interpreter. A fixture that sets the variable before the process's first
 pipeline still takes effect, because resolution is lazy.
 
-No public API resets the resolved backend. Cuprum's own suite uses the private
-`cuprum._testing.set_rust_availability_for_testing` for the in-process case. It
-sets an availability override that beats the install probe and clears both the
-availability and backend caches, so the next call re-reads the environment
-variable. It is a seam for this repository's tests, not supported public API,
-and it does not override an explicit `CUPRUM_STREAM_BACKEND=python` or `=rust`:
-the environment variable still decides which backend is requested. Downstream
-tests should use a fresh process rather than reach for it.
+There is no public in-process reset. Cuprum's own tests use a private
+`cuprum._testing` seam, but it is not supported API, and it does not override
+an explicit `CUPRUM_STREAM_BACKEND=python` or `=rust`. A downstream test that
+must change backends should use a fresh process.
 
 ### Checking the native extension
 
