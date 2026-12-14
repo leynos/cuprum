@@ -19,6 +19,7 @@ from cuprum import ScopeConfig, scoped, sh
 from cuprum.sh import ExecutionContext
 from tests.helpers.catalogue import build_python_catalogue_env
 from tests.helpers.event_parity import matrix, workload
+from tests.helpers.event_parity.backend_pin import pinned_backend
 from tests.helpers.event_parity.runner_dispatch import (
     _run_inputs,
     _RunInputs,
@@ -312,7 +313,7 @@ def _run_under_clock(
                 time=wall, monotonic=monotonic, perf_counter=monotonic
             )
         with contextlib.ExitStack() as stack:
-            stack.enter_context(_pinned_backend())
+            stack.enter_context(pinned_backend())
             stack.enter_context(
                 scoped(ScopeConfig(allowlist=staged.catalogue.allowlist))
             )
@@ -323,52 +324,6 @@ def _run_under_clock(
         for module, original in saved:
             # Restoring the same seam, for the reason above.
             module.time = original  # ty: ignore[unresolved-attribute] - injection seam
-
-
-@contextlib.contextmanager
-def _pinned_backend() -> cabc.Iterator[None]:
-    """Pin the pure-Python stream backend for one cell, then restore the prior one.
-
-    The backend is resolved from ``CUPRUM_STREAM_BACKEND`` and cached for the
-    process, so a cell run would otherwise depend on the ambient environment and
-    on whether the optional extension happens to be installed: an ``auto``
-    resolution would choose Rust where the extension is present and Python where
-    it is not (plan D11). Pinning makes every cell run the pure-Python pump, as
-    the historical trees do.
-
-    The seam is the parser that reads the variable, not ``os.environ``: it is
-    replaced to answer ``PYTHON`` for the duration and restored on exit, and the
-    resolver caches are cleared on both edges so neither the pinned choice leaks
-    into a later test nor an earlier choice leaks into this cell. Nothing in the
-    process environment is read or written, so the repository's rule against
-    in-process environment mutation does not apply.
-    """
-    from cuprum import _backend
-
-    # The replacement deliberately has a different signature from the
-    # production parser (it ignores the environment), so a scoped ignore is the
-    # honest way to say "this is a seam", as fault_support does for its own.
-    original = _backend._read_backend_env
-
-    def pinned() -> _backend.StreamBackend:
-        """Report the pure-Python backend whatever the environment says."""
-        return _backend.StreamBackend.PYTHON
-
-    _backend._read_backend_env = pinned  # ty: ignore[invalid-assignment] - seam
-    _clear_backend_caches()
-    try:
-        yield
-    finally:
-        _backend._read_backend_env = original
-        _clear_backend_caches()
-
-
-def _clear_backend_caches() -> None:
-    """Clear the two cached backend resolutions after the seam changes."""
-    from cuprum import _backend
-
-    _backend._check_rust_available.cache_clear()
-    _backend.get_stream_backend.cache_clear()
 
 
 def _hook_is_active(kind: matrix.HookKind, name: str) -> bool:
