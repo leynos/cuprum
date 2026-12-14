@@ -450,6 +450,12 @@ was never captured.
 `isinstance(result, CommandResult)` for base-result checks and compare fields
 individually when comparing results across these types.
 
+> [!NOTE]
+> A hand-built `CommandResult` test double does not compare equal to a real
+> captured run, even when every field matches, because `==` also compares the
+> class. Build the double as the type the real path returns, or compare the
+> fields that matter instead of the results.
+
 The narrowed type is promised only when both streams are decoded text. A run
 that captures one stream and leaves the other uncaptured returns a
 `CommandResult` with `None` for the stream it did not capture. A run whose
@@ -1197,15 +1203,24 @@ Table 4 maps the other common `subprocess` arguments.
 | `input=...`                              | `stdin=StdinInput(text=...)` or `StdinInput(data=...)`                                            |
 | `timeout=...`                            | `timeout=...`; catch `cuprum.TimeoutExpired`, a `TimeoutError`                                    |
 | A shell pipe, `a \| b`                   | `(a_cmd \| b_cmd).run_sync()`; see [Connect a pipeline](#connect-a-pipeline)                      |
-| `stdout=None` (inherit the terminal)     | `output=RunOutputOptions(capture=False, echo=True)`                                               |
+| `stdout=None` (inherit the terminal)     | `output=RunOutputOptions(capture=False, stdout=StdioTarget.inherit())`                            |
 | `subprocess.Popen` and `.terminate()`    | `await cmd.start()`; see [Hold a running child](#hold-a-running-child-and-decide-when-to-stop-it) |
 
 _Table 4: Where each `subprocess` argument goes in Cuprum._
 
 Note the environment row: `subprocess` replaces the child's environment with
 `env=`, whereas Cuprum layers `ExecutionContext.env` over the parent's unless
-`EnvMode.REPLACE` (from `cuprum.context`) asks for a replacement. Keep flags
-positional unless the tool accepts `--name=value`; see
+`EnvMode.REPLACE` (from `cuprum.context`) asks for a replacement.
+
+Note also the inherited-stdout row. `StdioTarget.inherit()` passes the child's
+stream straight to the parent's own descriptor, as `stdout=None` does, so
+arbitrarily long lines arrive intact. `echo=True` is not equivalent: it mirrors
+parsed lines through a sink and truncates each mirrored line at
+`max_echo_line_bytes`, which defaults to 64 KiB. A `subprocess` call that
+leaves stderr at its inherited default needs `stderr=StdioTarget.inherit()` as
+well, because an unset stream whose pipe nobody reads is discarded.
+
+Keep flags positional unless the tool accepts `--name=value`; see
 [Build arguments deliberately](#build-arguments-deliberately). Applications
 upgrading from Cuprum 0.1 should also read the
 [0.2.0 migration guide](v0-2-0-migration-guide.md).
@@ -4422,7 +4437,9 @@ Most applications should leave the backend on `auto`. The
   `ImportError` if it is unavailable, rather than silently falling back.
 
 Set `CUPRUM_STREAM_BACKEND` before first backend resolution in the process.
-Cuprum resolves the backend once and caches it, so later changes have no effect.
+Cuprum resolves the backend once and caches it, so later changes have no
+effect. Resolution is lazy: it happens at the first inter-stage pipeline hop,
+not when `cuprum` is imported.
 
 The backend applies only to inter-stage pipeline pumping. The Rust pathway runs
 outside the global interpreter lock (GIL) on a dedicated worker pool that
@@ -4444,6 +4461,35 @@ Measure a representative workload before standardizing on `rust`: from a source
 checkout, `make benchmark-e2e` runs the end-to-end throughput suite, and the
 [developers' guide](developers-guide.md#running-the-benchmark-suite) explains
 its scenarios.
+
+#### Testing a specific backend
+
+A test that must exercise one named backend should start a fresh process with
+`CUPRUM_STREAM_BACKEND` already set. Each backend then gets its own interpreter
+and its own resolution cache. Running the same tests twice, once per value, is
+the supported way to cover both pathways:
+
+<!-- shell-example: backend-per-process -->
+
+```shell
+CUPRUM_STREAM_BACKEND=python python -m pytest tests/test_my_pipeline.py
+CUPRUM_STREAM_BACKEND=rust python -m pytest tests/test_my_pipeline.py
+```
+
+Setting the variable with `monkeypatch.setenv` inside a running test is not
+enough once a hop has resolved the backend: the cached answer wins. The cache
+is process-wide, so one resolved hop fixes the backend for every later test in
+that interpreter. A fixture that sets the variable before the process's first
+pipeline still takes effect, because resolution is lazy.
+
+No public API resets the resolved backend. Cuprum's own suite uses the private
+`cuprum._testing.set_rust_availability_for_testing` for the in-process case. It
+sets an availability override that beats the install probe and clears both the
+availability and backend caches, so the next call re-reads the environment
+variable. It is a seam for this repository's tests, not supported public API,
+and it does not override an explicit `CUPRUM_STREAM_BACKEND=python` or `=rust`:
+the environment variable still decides which backend is requested. Downstream
+tests should use a fresh process rather than reach for it.
 
 ### Checking the native extension
 
