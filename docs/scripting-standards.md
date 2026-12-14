@@ -39,11 +39,11 @@ as a default.
   starts the interpreter directly and, as observed with uv 0.13.2, does not
   install the script's inline dependencies.
 - External processes are invoked via [`plumbum`][plumbum-docs] until
-  [`cuprum`][cuprum-releases] v0.2.0 is released, tracked by the
-  [v0.2.0 milestone][cuprum-milestone]. After that release, new scripts use
-  cuprum, and existing plumbum scripts migrate in the adoption wave described
-  below. Dated 2026-12-14. Section [Adoption sequence](#adoption-sequence)
-  records the interim and post-release phases; read it before choosing a runner.
+  [`cuprum`][cuprum-releases] v0.2.0 is published on the
+  [releases page][cuprum-releases]. After that release, new scripts use cuprum,
+  and existing plumbum scripts migrate in the adoption wave described below.
+  Dated 2026-12-14. Section [Adoption sequence](#adoption-sequence) records the
+  interim and post-release phases; read it before choosing a runner.
 - Either runner exists to provide typed, structured command execution rather
   than ad‑hoc shell strings. A catalogue or command table reduces accidental
   invocation of unregistered executables, but registering an interpreter such as
@@ -57,8 +57,10 @@ as a default.
 ## Adoption sequence
 
 This policy is dated 2026-12-14 and is deliberately two‑phase. A reader who
-finds this document after the release date should confirm the phase against the
-[v0.2.0 milestone][cuprum-milestone] rather than trusting the date alone.
+finds this document after the release date should confirm the phase by checking
+whether v0.2.0 appears on the [releases page][cuprum-releases], rather than
+trusting the date alone. The [v0.2.0 milestone][cuprum-milestone] tracks the
+work; a milestone is not a publication, so its status does not settle the phase.
 
 ### Phase 1: before cuprum v0.2.0 (current)
 
@@ -288,16 +290,15 @@ are the ones the released surface provides:
 
 - The catalogue class is `ProgramCatalogue`. There is no `Catalogue`.
 - `ProgramCatalogue.from_programs(...)` exists and builds a single-project
-  catalogue. The explicit form takes all four `ProjectSettings` fields, which
-  are required:
+  catalogue. The explicit form requires `name` and `programs`; the other two
+  `ProjectSettings` fields default to empty tuples:
 
   <!-- illustrative-example: project-settings-fields -->
   ```python
   ProjectSettings(
       name="project",
       programs=(Program("git"),),
-      documentation_locations=("docs/developers-guide.md",),
-      noise_rules=(),
+      # documentation_locations=() and noise_rules=() by default
   )
   ```
 
