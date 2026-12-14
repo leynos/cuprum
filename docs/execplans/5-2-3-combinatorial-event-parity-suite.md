@@ -332,7 +332,8 @@ Other triggers:
       150 runs bounds the per-run failure rate at about 2% at 95% confidence,
       which is the evidence the `Flakiness` tolerance asks for. No retry was
       added. The pinned set also measures the run-time tolerance: the four new
-      and modified modules take 10.4 s for all 161 items on `taskset -c 0,1`,
+      and modified modules take 10.4 s for all 161 of their items (118 matrix,
+      30 fault, 3 property, 10 behaviour) on `taskset -c 0,1`,
       well inside the 60 s limit, and no single item approaches 10 s.
 
 ## Surprises & discoveries
