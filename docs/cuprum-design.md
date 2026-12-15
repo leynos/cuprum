@@ -2489,25 +2489,27 @@ within its own pair of single-commit trees (`7b86b904`/`71aaf3ebe` for 5.2.1,
 checked, in every cell, so by that determination each pair emits the same
 values for the fields the item names. Which clauses those were is part of the
 result, and the pairs were re-run three times as the checker was repaired. The
-first pass covered the per-field literals, line semantics, and which clock
-readings occur — not their multiplicities — because its time rule compared the
-readings as a set. The second added T4 as a multiset, T5 on `at`, and the
-non-circular attribution and exact witnesses. The third, and only the third,
-added the reading-sequence relation (T6) described above, together with the
-iterator, raw-byte, and pinned-backend checks. So the sequence relation is
-established by the third pass alone, and the earlier passes' identical figures
-show that the stricter checker found nothing the looser ones missed — they do
-not extend what the looser ones proved. The timestamp clause is the one
-relation that is not a per-field literal: it ties each event to the reading
-taken for that emission in the order the hooks observed the events, so two
-trees emit the same timestamp for the same emitted event. It does not order
-stdout against stderr — Cuprum does not guarantee that — so a named line on
-each stream may carry either reading depending on which stream the run drained
-first; both are the correct reading of the emission that delivered it. The
-wall-clock invariant carries a per-child term as well as a per-event one,
-because `wall_clock_started_at` is read once when a child is spawned, over and
-above the once-per-event reading a line takes. The full commands, counts, and
-results are in
+first pass covered the per-field literals except `env_mode`, the line
+semantics, and which clock readings occur — not their multiplicities — because
+its time rule compared the readings as a set; it also copied the pipeline stage
+tags from the event it was judging, so it establishes nothing about those tags.
+The second added the `env_mode` literal, the independent tag expectation and
+attribution, T4 as a multiset, and T5 on `at`, plus the exact witnesses. The
+third, and only the third, added the reading-sequence relation (T6) described
+above, together with the iterator, raw-byte, and pinned-backend checks. So the
+sequence relation is established by the third pass alone, and the earlier
+passes' identical figures show that the stricter checker found nothing the
+looser ones missed — they do not extend what the looser ones proved. The
+timestamp clause is the one relation that is not a per-field literal: it ties
+each event to the reading taken for that emission in the order the hooks
+observed the events, so two trees emit the same timestamp for the same emitted
+event. It does not order stdout against stderr — Cuprum does not guarantee that
+— so a named line on each stream may carry either reading depending on which
+stream the run drained first; both are the correct reading of the emission that
+delivered it. The wall-clock invariant carries a per-child term as well as a
+per-event one, because `wall_clock_started_at` is read once when a child is
+spawned, over and above the once-per-event reading a line takes. The full
+commands, counts, and results are in
 [the developers' guide](developers-guide.md#proving-event-parity-across-hooks-and-output-modes)
 and the completed execution plan
 `docs/execplans/5-2-3-combinatorial-event-parity-suite.md`.

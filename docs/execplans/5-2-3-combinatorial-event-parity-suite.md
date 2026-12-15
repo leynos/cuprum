@@ -561,8 +561,11 @@ take effect when the user approves the plan.
   _sequence_, not merely the same reading set, so D2's inference holds for the
   field it names. The `docs/cuprum-design.md` §8.1.3 claim now states the
   sequence relation rather than leaving it to be inferred. D2's inference is
-  earned by the historical pass that contains T6 — pass 3 in
-  `Artefacts and notes` — not by the earlier passes, whose checkers could not
+  earned by the historical passes that actually check each clause, and the
+  passes differ: pass 1 compares the literals except `env_mode` and reads the
+  stage tags from the event under test, so it cannot carry the inference for
+  those; pass 2 adds `env_mode`, the stage tags, T4 and T5; and the
+  reading-sequence relation is carried by pass 3 alone. Passes 1 and 2 cannot
   see the difference T6 closes.
 - D3. Decision: no projection or trace type. Rationale: D2 removed the only
   consumer. A prototype digest of projected fields matched within each pair
@@ -751,10 +754,9 @@ the reasons and the escalation are recorded in this section and in
    the split labels, and the behaviour module, 229 items in all. Pinned to two
    processors they took 28.92 s at load average 48-68 on 2026-12-15 — inside
    the plan's 60-second budget, and the slowest single item was 1.68 s, well
-   inside the ten-second trigger. Under the heavier contention recorded
-   earlier the same set reached 112 s at load average 132, and that is the run
-   that breached the budget. The cause is measured, not inferred: a bare
-   interpreter
+   inside the ten-second trigger. Under the heavier contention recorded earlier
+   the same set reached 112 s at load average 132, and that is the run that
+   breached the budget. The cause is measured, not inferred: a bare interpreter
    spawn cost about 470 ms against about 30 ms idle, and only about 10 seconds
    of the elapsed time was user CPU. The suite spawns a real child per cell, so
    its wall time tracks spawn cost, not the size of the change. Hosted CI ran
@@ -1633,14 +1635,30 @@ numbered here, and every later passage refers to them by these numbers:
 | 2    | the paragraph after the fault table   | `829a3f917`   |
 | 3    | the second paragraph after that table | `9277075e7`   |
 
-Pass 1 is the baseline, taken before any review repair. Its time rule matched
-readings as a _set_, which fixes which readings occur but not their
-multiplicities (T4) or their order (T6), and it never checked `at` at all (T5).
-Its docstring claimed the unspent-readings relation its body did not implement,
-and that gap was itself one of the defects the first repair closed.
+Pass 1 is the baseline, taken before any review repair, and its literal and
+attribution coverage has three holes that matter to what it can claim:
+
+- Its time rule matched readings as a _set_, which fixes which readings occur
+  but not their multiplicities (T4) or their order (T6), and it never checked
+  `at` at all (T5). Its docstring claimed the unspent-readings relation its
+  body did not implement, and that gap was itself one of the defects the first
+  repair closed.
+- Its literal table has no `env_mode` row, so that field was never compared at
+  all in the pass-1 runs.
+- Its tag expectation copied `pipeline_stage_index` and `pipeline_stages` from
+  the very event under test, and its attribution read the stage tag, so those
+  two checks were circular in pass 1: an event carrying a wrong stage tag would
+  have agreed with itself.
+
+So pass 1 establishes the per-field literals _except_ `env_mode`, the line
+semantics, and which readings occur. It cannot establish the stage tags, and it
+cannot establish `env_mode`. Both holes were closed by the first repair, and
+pass 2 is where those two clauses are first checked independently.
 
 Pass 2 followed the first review repair, which added T4 as a multiset, T5 on
-`at`, the non-circular attribution, and the exact mode and overlap witnesses.
+`at`, the `env_mode` literal row, the non-circular attribution and tag
+expectation, and the exact mode and overlap witnesses. It is the first pass
+that can claim the stage tags or `env_mode`.
 
 Pass 3 followed the second review repair, which added T6, the iterator witness,
 exact fault counts, the raw-byte comparison, and the pure-Python backend pin
@@ -1649,17 +1667,18 @@ exact fault counts, the raw-byte comparison, and the pure-Python backend pin
 
 All three passes report identical figures on all four trees. They are not
 interchangeable evidence, though: a clause is established only by a pass whose
-checker actually checks it. So the tables below establish the per-field
-literals, line semantics, and which readings occur; the second pass establishes
-T4, T5, and the attribution and witness checks as well; and the
-reading-sequence relation (T6) is established by the third pass alone. The
-third review repair's rewritten echo witness and corrected split classifier
-came after all three passes, so those two behaviours are evidenced by their own
-tests rather than by a historical run. D2 does not require repeating any pass.
-Each tree is a `git archive` of the named commit, extracted under a scratch
-directory; the driver is `tests/helpers/event_parity`'s committed harness,
-invoked with `python -P` from outside the repository and guarded to refuse any
-tree but the one expected. `AXIOM-HISTORY` re-verified:
+checker actually checks it. The tables below establish the per-field literals
+except `env_mode`, the line semantics, and which readings occur — and not the
+stage tags, which pass 1 read from the event it was judging. The second pass
+establishes `env_mode`, the stage tags, T4, T5, and the attribution and witness
+checks. The reading-sequence relation (T6) is established by the third pass
+alone. The third review repair's rewritten echo witness and corrected split
+classifier came after all three passes, so those two behaviours are evidenced
+by their own tests rather than by a historical run. D2 does not require
+repeating any pass. Each tree is a `git archive` of the named commit, extracted
+under a scratch directory; the driver is `tests/helpers/event_parity`'s
+committed harness, invoked with `python -P` from outside the repository and
+guarded to refuse any tree but the one expected. `AXIOM-HISTORY` re-verified:
 
 ```plaintext
 git rev-parse 71aaf3ebe^   7b86b904b99140c041c28a6258efd4fb4c8d6186
@@ -1686,10 +1705,12 @@ cell (`7b86b904` vs `71aaf3ebe`: 100 common cells, 0 examined mismatches;
 what makes "the two trees emit the same values" follow from "both satisfy the
 specification". That inference is only as strong as the pass it comes from.
 These are pass 1's figures, and pass 1's checker had no `time_rules.py`: its
-time rule compared readings as a set, so it establishes the per-field literals,
-the line semantics, and which clock readings occur — not their multiplicities
-(T4), not `at` (T5), not their order (T6), and not the iterator, raw-byte, or
-pinned-backend checks. Pass 3, recorded two paragraphs below, is the one that
+time rule compared readings as a set, so it establishes the per-field literals
+except `env_mode`, the line semantics, and which clock readings occur — not
+their multiplicities (T4), not `at` (T5), not their order (T6), not `env_mode`,
+not the stage tags (which it read from the event under test), and not the
+iterator, raw-byte, or pinned-backend checks. Pass 2, recorded below, is the
+first pass that can claim `env_mode` or the stage tags; pass 3 is the one that
 establishes the reading-sequence relation. The five emitter-field faults are
 rejected on both post-optimization trees, in every non-silent cell:
 
@@ -1700,15 +1721,16 @@ c0e871fc5  104 of 112     104 of 112     104 of 112     104 of 112     104 of 11
 ```
 
 Pass 2, re-run on 2026-12-14 with the checker as it stood after the first
-review repair (T4 as a multiset, T5 on `at`, non-circular attribution, exact
-mode and overlap witnesses), from `git archive` trees, so the table above is
-not inherited from the incomplete one. The figures are identical: 0 violations
-on all four trees at 3.12 and 3.14; within-pair examined counts 100/100 and
-112/112 with 0 mismatches; faults rejected in 92 of 100 and 104 of 112. The
-only change needed was resolving the echo fault's call site per tree
-(`cuprum._stream_drain_loop` is HEAD-only; the historical trees call
-`_echo_chunk` from `cuprum._streams`), which the ordinary suite cannot see
-because it never imports the harness against an old tree.
+review repair (T4 as a multiset, T5 on `at`, the `env_mode` literal row,
+non-circular attribution and tag expectation, exact mode and overlap
+witnesses), from `git archive` trees, so the table above is not inherited from
+the incomplete one. The figures are identical: 0 violations on all four trees
+at 3.12 and 3.14; within-pair examined counts 100/100 and 112/112 with 0
+mismatches; faults rejected in 92 of 100 and 104 of 112. The only change needed
+was resolving the echo fault's call site per tree (`cuprum._stream_drain_loop`
+is HEAD-only; the historical trees call `_echo_chunk` from `cuprum._streams`),
+which the ordinary suite cannot see because it never imports the harness
+against an old tree.
 
 Pass 3, re-run once more after the second review repair, which added T6, the
 iterator witness, exact fault counts, the raw-byte comparison, and the pinned
