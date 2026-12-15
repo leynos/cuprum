@@ -578,6 +578,20 @@ differs; injected-double tests assert the double was actually called.
   prose; only `make lint` does. The docstring now says the same in two fewer
   lines, and the lesson is that a rebased tree needs `make lint`, not the
   sub-targets that stand in for it during a quick loop.
+- The fiftieth round found a gap in the round-48 spill fix. `_spill` checked
+  `_released` only after `_create_published_spill` returned, but that helper
+  adopts the file and then re-raises the cancellation it recorded, so a cleanup
+  that ran during the create closed nothing and the adopted handle had no owner.
+  `_spill` now releases the provisional spill on its cancellation paths when —
+  and only when — cleanup has already run; releasing unconditionally broke the
+  two existing cases that pin the opposite contract, and that half was
+  reverted. The new case coordinates the create on a thread event, cancels the
+  absorb, releases the accumulator while the create is parked, then resumes,
+  and fails without the guard. The guard also pushed `_spill` past ruff's
+  complexity limit until it was extracted, and the read-back half of
+  `cuprum/_capture_file.py` moved to `cuprum/_capture_file_finalize.py` to stay
+  under the Pylint line cap. Three ADR references the same round found still
+  said 0034 now say 0035.
 
 ## Decision log
 
