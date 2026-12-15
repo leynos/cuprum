@@ -4801,10 +4801,12 @@ containment check; a link loop is rejected. From that point the resolved output
 root must be symlink-free: the output root is created one component at a time
 below a verified parent, so a symlink swapped in before a `mkdir` is rejected
 rather than followed. The created root's descriptor is held across lock
-acquisition, so the locked root is the one this extraction created rather than
-a later lookup of the path. All existing destinations are preflighted before
-the first replacement, and each is checked again immediately before its rename;
-the pinned root is revalidated before every member-parent creation, and the
+acquisition: the lock opens a fresh readable descriptor (`flock` requires one)
+and rejects it unless its identity matches the prepared root, so the locked
+root is the directory this extraction created rather than one that replaced it
+at the path. All existing destinations are preflighted before the first
+replacement, and each is checked again immediately before its rename; the
+pinned root is revalidated before every member-parent creation, and the
 member's parent is rewalked by path and compared with the descriptor about to
 receive the rename. Components are created and opened relative to their parent,
 symlinked components and non-regular destinations (symlinks, FIFOs, sockets,
@@ -4887,8 +4889,14 @@ when changing extraction are:
   verified directory descriptors, after an all-target preflight. Transactional
   backups and rollback are tracked in
   [#785](https://github.com/leynos/cuprum/issues/785).
-- The archive and artefact modules, their responsibilities, and their public
-  names are recorded in the [repository layout](repository-layout.md).
+- `extract_artefact_archive` takes a `token_factory` (`TokenFactory`) that
+  supplies the generated staging and payload basenames. The only production
+  default is `secrets.token_hex`, supplied at the composition root; tests
+  inject a deterministic source instead of reading randomness a second way. The
+  returned value must be a single path component, and a member may not claim
+  the staging prefix `.artefact-` under any case folding.
+- The archive and artefact modules and their responsibilities are recorded in
+  the [repository layout](repository-layout.md).
 
 - `benchmarks/_github_http.py` — authenticated GitHub request construction,
   bounded response reads, retries, and cross-origin redirect policy for

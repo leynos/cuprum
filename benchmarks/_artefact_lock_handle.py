@@ -62,9 +62,11 @@ def output_directory_lock_handle(
     output_root : pathlib.Path
         Directory whose staged extraction and publication are serialized.
     prepared : int
-        Borrowed descriptor for the root the caller just created. The lock is
-        taken on this descriptor, not on a new lookup of *output_root*, so a
-        directory substituted at the path cannot become the locked root.
+        Borrowed descriptor for the root the caller just created. ``flock``
+        needs a readable descriptor, so a fresh one is opened for the lock and
+        rejected when its identity differs from *prepared*. The locked root is
+        therefore the directory this extraction created, not one that replaced
+        it at the path.
 
     Yields
     ------
