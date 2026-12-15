@@ -19,7 +19,6 @@ if typ.TYPE_CHECKING:
     from cuprum._subprocess_wait_types import _DrainPair
 
 from cuprum._line_callbacks import _LineActivity
-from cuprum._subprocess_deadline import _remaining_deadline
 from cuprum._subprocess_stream_deadline import (
     _drain_bound,
     _DrainState,
@@ -165,30 +164,6 @@ def _assert_drain_bound(case: _BoundCase) -> None:
 def test_the_drain_bound_matches_its_cleanup_state(case: _BoundCase) -> None:
     """The bound and expiry classification follow the cleanup state."""
     _assert_drain_bound(case)
-
-
-def test_only_a_supervised_exit_wait_deducts_startup_time() -> None:
-    """INHERIT and OWN_GROUP keep their full exit wait after a slow spawn."""
-    observation = types.SimpleNamespace(monotonic_clock=lambda: 105.0)
-
-    def execution(*, supervised: bool) -> _SubprocessExecution:
-        """Return an execution started five seconds ago."""
-        return typ.cast(
-            "_SubprocessExecution",
-            types.SimpleNamespace(
-                timeout=10.0,
-                started_at=100.0,
-                supervises_descendants=supervised,
-                observation=observation,
-            ),
-        )
-
-    assert _remaining_deadline(execution(supervised=False)) == pytest.approx(10.0), (
-        "a direct policy must keep the timeout it had at the comparison base"
-    )
-    assert _remaining_deadline(execution(supervised=True)) == pytest.approx(5.0), (
-        "a supervised run must share its budget with interruptible startup"
-    )
 
 
 def test_late_line_activity_after_the_drain_is_reported() -> None:

@@ -183,6 +183,7 @@ async def _budget_for_exit_wait(
         )
     return remaining
 
+
 async def _expire_exit_wait(
     process: asyncio.subprocess.Process,
     execution: _SubprocessExecution,
@@ -213,9 +214,12 @@ async def _expire_exit_wait(
     """
     await _terminate_all_shielded(
         (process,),
-        _TeardownPolicy(
-            execution.ctx.cancel_grace,
-            owns_group=execution.owns_process_group,
+        teardown_policy_for(
+            execution.ctx,
+            ownership=_OwnershipFacts(
+                owns_group=execution.owns_process_group,
+                supervised=execution.supervises_descendants,
+            ),
         ),
         observations=(execution.observation,),
     )
@@ -226,6 +230,8 @@ async def _expire_exit_wait(
         mode=mode,
     )
     raise TimeoutError
+
+
 async def _wait_for_exit_code_within_timeout(
     process: asyncio.subprocess.Process,
     execution: _SubprocessExecution,
