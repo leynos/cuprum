@@ -59,7 +59,9 @@ def test_rust_pump_receives_a_duplicate_not_the_transport_fd(
             )
         )
 
-        assert handled is True, "expected the native pump path to report success"
+        assert handled is not _pipeline_streams._RustHopResult.DECLINED, (
+            "expected the native pump path to report success"
+        )
         assert received["writer_fd"] != write_fd, (
             "Rust must receive a duplicate, never the transport's descriptor"
         )
