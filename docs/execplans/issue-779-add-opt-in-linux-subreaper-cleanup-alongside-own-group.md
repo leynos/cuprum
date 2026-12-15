@@ -545,11 +545,11 @@ differs; injected-double tests assert the double was actually called.
   window from any recorded completion, so a callback that finished *after* the
   work deadline got a fresh two-second window; a survivor writing a line every
   couple of seconds kept the drain open past the deadline it had overrun.
-  ADR-0034 requires late work to raise, so only an on-time completion
-  re-anchors now. Two capture defects were on the same abandonment path: a
-  released accumulator that had already spilled forwarded the next chunk to a
-  closed file (`ValueError` into the reader), and a spill whose create outlived
-  the release published a handle nothing closed. The stdin writer had a third:
+  ADR-035 requires late work to raise, so only an on-time completion re-anchors
+  now. Two capture defects were on the same abandonment path: a released
+  accumulator that had already spilled forwarded the next chunk to a closed file
+  (`ValueError` into the reader), and a spill whose create outlived the
+  release published a handle nothing closed. The stdin writer had a third:
   `finished_at` is filled by the task's done callback, which asyncio schedules
   for a later loop pass, so a drain round could see the writer done with the
   field unset and judge it pending. The review's remaining Minor findings were
@@ -562,6 +562,15 @@ differs; injected-double tests assert the double was actually called.
   reproduced: the described scenario reports `'captured-line\n'` on both this
   head and the base, and the suggested fix reproduces the hosted failures the
   earlier gate caused.
+- The forty-ninth step was the rebase onto `main` at `751fa997d`. `main` had
+  taken ADR-034 for the standalone-stdin policy while this branch was open, so
+  the same number named two documents and `docs/contents.md` conflicted. The
+  branch's ADR is now 035, with every reference following it and the ADR's own
+  heading recording both renumbers. The rebase also merged `main`'s stdin
+  default-EOF change into `_subprocess_stdin.py` and `cuprum/sh/execution.py`;
+  the stdin suites (237 cases) and the drain suites all pass on the result. The
+  formal review's evidence was invalidated by the rebase, so a fresh review and
+  both assessments were requested against the new head.
 
 ## Decision log
 
