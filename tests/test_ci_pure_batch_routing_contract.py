@@ -62,6 +62,11 @@ def _deselect_arguments() -> list[str]:
     glob, so a loop session that did not drop it would run it beside the others
     again. The list is read from the Makefile rather than restated, so a change
     to it is a change to this expectation.
+
+    Returns
+    -------
+    list of str
+        The `--deselect` arguments, one module per pair, in selector order.
     """
     modules = variable_expansion("PYTEST_BUILDING_UNIT_TARGETS")
     return [word for module in modules for word in ("--deselect", module)]

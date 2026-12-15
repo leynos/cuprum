@@ -161,10 +161,10 @@ def _gate_selections(
 ) -> list[str]:
     """Return the command-line assignments that stub the recipe's tools."""
     tool_path = f"{bin_directory}{os.pathsep}{os.environ.get('PATH', '')}"
+    targets = f"{selectors.individual} {selectors.grouped} {selectors.building}"
     selections = [
         f"LOCAL_TOOL_PATH={tool_path}",
-        f"PYTEST_TARGETS={selectors.individual} {selectors.grouped} "
-        f"{selectors.building}",
+        f"PYTEST_TARGETS={targets}",
         f"PYTEST_GROUPED_TARGETS={selectors.grouped}",
         f"PYTEST_BUILDING_UNIT_TARGETS={selectors.building}",
         "PYTEST_WORKERS=0",

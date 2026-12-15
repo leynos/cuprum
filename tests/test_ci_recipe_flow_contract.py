@@ -191,7 +191,8 @@ def test_individual_targets_filter_grouped_invocations() -> None:
         f"$(filter-out $(PYTEST_GROUPED_TARGETS) \\\n"
         f"  $(PYTEST_BUILDING_UNIT_TARGETS),$({SELECTOR}))"
     ), (
-        "individual pytest targets must exclude exactly the modules with their own session"
+        "individual pytest targets must exclude exactly the modules with their "
+        "own session"
     )
 
     selected = _variable_record(variables, "PYTEST_SELECTED_TARGETS")
