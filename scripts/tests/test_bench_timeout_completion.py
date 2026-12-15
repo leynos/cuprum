@@ -14,6 +14,7 @@ below pins.
 
 from __future__ import annotations
 
+import json
 import typing as typ
 
 import pytest
@@ -22,6 +23,7 @@ from scripts import bench_timeout_completion as bench
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
+    import pathlib
 
 
 class _Recorder(bench._PhaseRecorder):
@@ -33,6 +35,22 @@ class _Recorder(bench._PhaseRecorder):
         self.stamps.extend(stamps)
 
 
+def _span(
+    started_wall: float,
+    finished_wall: float,
+    *,
+    outcome: str = "ok",
+    ready: bool = True,
+) -> bench._RunSpan:
+    """Build the whole-call span a record is measured against."""
+    return bench._RunSpan(
+        started_wall=started_wall,
+        finished_wall=finished_wall,
+        outcome=outcome,
+        ready=ready,
+    )
+
+
 def test_record_reports_each_phase_delta() -> None:
     """Each delta is the gap between the stamps that boundary names."""
     recorder = _Recorder([
@@ -42,12 +60,7 @@ def test_record_reports_each_phase_delta() -> None:
         ("settled", 101.6),
     ])
 
-    record = bench._record(
-        recorder,
-        started_wall=99.0,
-        finished_wall=102.0,
-        outcome="x",
-    )
+    record = bench._record(recorder, _span(99.0, 102.0, outcome="x"))
 
     assert record["budget_to_timeout_s"] == pytest.approx(1.0), (
         "the budget must be measured from the start event to the timeout event"
@@ -67,7 +80,7 @@ def test_record_leaves_unreached_phases_as_none() -> None:
     """A run that never timed out reports no timeout delta rather than a zero."""
     recorder = _Recorder([("start", 10.0), ("exit", 10.2), ("settled", 10.3)])
 
-    record = bench._record(recorder, started_wall=9.0, finished_wall=10.5, outcome="ok")
+    record = bench._record(recorder, _span(9.0, 10.5))
 
     assert record["budget_to_timeout_s"] is None, (
         "a run with no timeout event must report no budget delta"
@@ -109,4 +122,71 @@ def test_summary_reports_none_for_a_field_no_record_reached() -> None:
 
     assert summary["budget_to_timeout_s"] is None, (
         "a field no record reached must be absent, not summarized as zero"
+    )
+
+
+def test_record_intervals_partition_the_whole_call() -> None:
+    """The recorded intervals, including the opening one, sum to the whole call."""
+    recorder = _Recorder([
+        ("start", 100.5),
+        ("timeout", 101.5),
+        ("exit", 101.6),
+        ("settled", 101.7),
+    ])
+
+    record = bench._record(recorder, _span(100.0, 102.0, outcome="x", ready=True))
+
+    total = sum(
+        typ.cast("float", record[field])
+        for field in (
+            "call_to_start_s",
+            "budget_to_timeout_s",
+            "timeout_to_exit_s",
+            "exit_to_settled_s",
+            "settled_to_return_s",
+        )
+    )
+    assert total == pytest.approx(record["whole_call_s"]), (
+        "the phase intervals, including the opening interval, must partition the "
+        f"whole call; got {total!r} against {record['whole_call_s']!r}"
+    )
+
+
+def test_main_writes_a_json_report_with_one_record(tmp_path: pathlib.Path) -> None:
+    """The CLI writes valid JSON for a run that exits without timing out.
+
+    This exercises the executable boundary rather than the arithmetic: a
+    regression that stopped ``main`` writing the requested file, or that
+    dropped a settings or lifecycle field, would pass every other test here and
+    fail this one. It runs the ``noop`` child, which exits at once, so no
+    latency threshold is asserted and nothing waits on a deadline.
+    """
+    destination = tmp_path / "report.json"
+
+    exit_code = bench.main([
+        "--scenario",
+        "noop",
+        "--repetitions",
+        "1",
+        "--timeout",
+        "5.0",
+        "--output",
+        str(destination),
+    ])
+
+    assert exit_code == 0, "the tool reports measurements and always exits 0"
+    report = json.loads(destination.read_text(encoding="utf-8"))
+    assert report["settings"]["timeout_s"] == pytest.approx(5.0), (
+        "the report must echo the requested timeout"
+    )
+    assert report["settings"]["repetitions"] == 1, (
+        "the report must echo the requested repetition count"
+    )
+    records = report["scenarios"]["noop"]["records"]
+    assert len(records) == 1, f"one repetition must yield one record, got {records!r}"
+    record = records[0]
+    for field in ("outcome", "ready", "whole_call_s", "call_to_start_s", "phases"):
+        assert field in record, f"the record must carry {field!r}: {record!r}"
+    assert record["outcome"] == "ok", (
+        f"a noop child must complete without timing out, got {record['outcome']!r}"
     )

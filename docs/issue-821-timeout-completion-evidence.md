@@ -26,7 +26,10 @@ run as `uv run --group dev python scripts/bench_timeout_completion.py ...`.
 Each run's whole `run_sync()` duration is measured around the call; the phase
 stamps come from a hook registered with the public `sh.observe()` API, whose
 `ExecEvent.timestamp` is wall-clock. Subtracting those within one run places
-the deadline expiry, the child exit and the terminal settle on one timeline.
+the phases on one timeline. The current tool also records the opening interval
+from the call start to the child's `start` event (`call_to_start_s`), so a
+fresh run's intervals partition `whole_call_s`; the records below predate that
+field and carry the opening cost inside their `whole_call_s`-minus-sum residual.
 
 ## The accounting defect, measured directly
 
@@ -92,9 +95,14 @@ whole=1.767 budget_to_timeout=1.724 ->exit=0.000 ->settled=0.000 ->return=0.021
 ## What the numbers say
 
 Read the sum, not the whole-call figure alone. The phases account for the whole
-call almost exactly: `budget_to_timeout` plus the three completion segments
-equals `whole_call_s` to within sampling noise. There is no hidden 0.4 s
-penalty.
+call once the *opening* interval is included. The individual records below were
+produced by an earlier revision of the tool that did not record the interval
+from the wall-clock call start to the child's `start` event; that interval —
+the spawn and announcement — is the 0.15–0.19 s that separates the
+`whole_call_s` column from the sum of the listed intervals. The current tool
+records it as `call_to_start_s`, so a fresh run's intervals partition
+`whole_call_s` with no residual. There is no hidden 0.4 s penalty either way;
+the gap was an unrecorded phase, not a mystery.
 
 The dominant term is `budget_to_timeout`, about 1.5 s for a 1.0 s timeout. That
 is not the accounting defect — the budget reset was fixed and measured above —
@@ -138,8 +146,8 @@ uv run --group dev python scripts/bench_timeout_completion.py \
 ```
 
 The JSON record carries the environment, the settings, and every raw sample, so
-a reader can recompute the summary rather than trust it. Run the reference
-workload (a coarse `subprocess.run` with the same timeout and child)
-interleaved if you need a comparison across implementations; an immediate-kill
-reference is a different workload and explaining that difference is part of the
-comparison, not a footnote to it.
+a reader can recompute the summary rather than trust it. For a comparison
+across implementations, run the reference workload (a coarse `subprocess.run`
+with the same timeout and child) interleaved with the Cuprum runs; an
+immediate-kill reference is a different workload, and explaining that
+difference is part of the comparison rather than a footnote to it.

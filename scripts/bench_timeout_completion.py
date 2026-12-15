@@ -22,12 +22,21 @@ The measurement has two layers, and both use supported seams:
   cannot avoid.
 - Lifecycle phase stamps, from a hook registered with the public ``sh.observe()``
   API. Each ``ExecEvent`` carries a wall-clock ``timestamp``; subtracting them
-  within one run places the deadline expiry, the exit and the terminal settle
-  on one timeline. That separates "the budget ran out" from "the teardown took a
-  while" without a public API change and without reaching into private state.
+  within one run places the phases on one timeline. The intervals are a
+  partition of the whole call: ``call_to_start`` (spawn), then each gap between
+  consecutive stamps, then the return.
+
+The one place the stamps do *not* separate two things is the expiry. Cuprum
+emits its ``timeout`` event after the child has been terminated, not at the
+instant the budget was first found spent, so ``budget_to_timeout`` is the
+combined interval — budget expiry plus teardown — and cannot divide them. The
+evidence document records that limitation rather than papering over it; a
+separate expiry observation would be needed to remove it.
 
 Telemetry is bounded: the hook records only the phase name and its timestamp.
-It never keeps argv, child output, or any per-line payload.
+It never keeps argv, child output, or any per-line payload. The one output read
+the tool performs is a readiness marker from an immune child, kept as a boolean
+and never stored.
 
 Usage
 -----
@@ -55,6 +64,7 @@ this investigation lost hours to exactly that omission.
 from __future__ import annotations
 
 import argparse
+import dataclasses as dc
 import json
 import pathlib as pth
 import platform
@@ -71,19 +81,31 @@ if typ.TYPE_CHECKING:
 
 # The child scripts, as ``-c`` payloads. Each is written to be obvious rather
 # than clever: the point is that a reader can tell what the child did.
+#
+# The immune child prints a readiness marker *after* installing the ignore
+# handler and before it starts sleeping. Without it, a child terminated before
+# the handler was installed would be indistinguishable in the report from one
+# that genuinely required escalation — the same ``TimeoutExpired`` either way.
+# ``_run_once`` looks for the marker in the captured output and records whether
+# immunity was actually established.
+_READINESS_MARKER = "immune-ready"
 _SCENARIOS: dict[str, str] = {
     "cooperative": "import time; time.sleep(30)",
     "immune": (
-        "import signal, time\n"
+        "import signal, sys, time\n"
         "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+        f"print({_READINESS_MARKER!r}, flush=True)\n"
         "time.sleep(30)\n"
     ),
     "noop": "pass",
 }
 
-# The lifecycle phases this tool reports. ``timeout`` is the deadline expiry,
-# ``exit`` the child's exit event and ``settled`` the terminal outcome; the rest
-# bracket the run so a reader can see where the time went.
+# The lifecycle phases this tool reports. ``timeout`` is emitted *after* the
+# child has been terminated, not at the instant expiry was first handled, so
+# ``budget_to_timeout`` below is the combined interval — budget expiry plus
+# teardown — and cannot separate the two. The evidence document records that
+# limitation. ``exit`` is the child's exit event and ``settled`` the terminal
+# outcome; the rest bracket the run so a reader can see where the time went.
 _PHASES = ("plan", "start", "timeout", "exit", "settled")
 
 
@@ -159,32 +181,79 @@ def _run_once(cmd: _SafeCmd, *, timeout: float, group: str) -> dict[str, object]
             else ProcessGroupPolicy.INHERIT
         )
     )
+    # Captured rather than discarded so the immune child's readiness marker can
+    # be found in the output afterwards. Capture is off the hot path here: the
+    # tool measures one run at a time.
     output = RunOutputOptions(capture=True, echo=False)
     # Wall clock, not ``perf_counter``: ``ExecEvent.timestamp`` is seconds
     # since the epoch, and subtracting a ``perf_counter`` reading from it would
     # be the difference between two clocks rather than a duration.
     started_wall = time.time()
     outcome = "ok"
+    stdout_text = ""
     # The hook is registered for the duration of the call only, through the
     # public API, so this script measures the production path rather than a
     # re-implementation of it.
     with sh.observe(recorder):
         try:
-            cmd.run_sync(timeout=timeout, context=context, output=output)
+            result = cmd.run_sync(timeout=timeout, context=context, output=output)
         except Exception as error:  # ruff: ignore[blind-except] - the outcome is the measurement
             outcome = type(error).__name__
+            # A ``TimeoutExpired`` carries the partial output it captured; that
+            # is where a terminated-early immune child's marker would still be
+            # absent even if it printed before the kill.
+            stdout_text = getattr(error, "stdout", "") or ""
+        else:
+            stdout_text = result.stdout or ""
         finally:
             finished_wall = time.time()
-    return _record(recorder, started_wall, finished_wall, outcome)
+    ready = _READINESS_MARKER in stdout_text
+    span = _RunSpan(
+        started_wall=started_wall,
+        finished_wall=finished_wall,
+        outcome=outcome,
+        ready=ready,
+    )
+    return _record(recorder, span)
+
+
+@dc.dataclass(frozen=True, slots=True)
+class _RunSpan:
+    """The whole-call boundaries and outcome one run recorded.
+
+    Grouped so :func:`_record` takes the stamps and this span rather than four
+    loose values, two of which are floats that mean opposite ends of the call
+    and would be silently swappable positionally.
+    """
+
+    started_wall: float
+    finished_wall: float
+    outcome: str
+    ready: bool
 
 
 def _record(
     recorder: _PhaseRecorder,
-    started_wall: float,
-    finished_wall: float,
-    outcome: str,
+    span: _RunSpan,
 ) -> dict[str, object]:
-    """Turn one run's phase stamps into a record with its phase deltas."""
+    """Turn one run's phase stamps into a record with its phase deltas.
+
+    The deltas are a partition of ``whole_call_s``: the opening interval from
+    the wall-clock call start to the child's ``start`` event, then every gap
+    between consecutive phase stamps, then the closing interval from the last
+    stamp to the call's return. ``span.ready`` records whether an immune child
+    reached its ignore handler before any termination, so a run that did not
+    cannot be mistaken for one that exercised the escalation allowance.
+
+    Returns
+    -------
+    dict[str, object]
+        One run's record: its outcome, readiness, whole-call duration, the
+        interval fields (``None`` where a boundary was not reached), and the
+        raw phase stamps.
+    """
+    started_wall = span.started_wall
+    finished_wall = span.finished_wall
     start = recorder.first("start")
     timeout = recorder.first("timeout")
     exit_at = recorder.first("exit")
@@ -197,8 +266,13 @@ def _record(
         return target - origin
 
     return {
-        "outcome": outcome,
+        "outcome": span.outcome,
+        "ready": span.ready,
         "whole_call_s": finished_wall - started_wall,
+        # From the wall-clock call start to the child's own start event: the
+        # cost of spawning and announcing the child, which the earlier draft
+        # silently dropped from the breakdown.
+        "call_to_start_s": None if start is None else start - started_wall,
         "budget_to_timeout_s": _since(start, timeout),
         "timeout_to_exit_s": _since(timeout, exit_at),
         "exit_to_settled_s": _since(exit_at, settled),
@@ -227,6 +301,7 @@ def _summarize(
     """
     numeric = (
         "whole_call_s",
+        "call_to_start_s",
         "budget_to_timeout_s",
         "timeout_to_exit_s",
         "exit_to_settled_s",
