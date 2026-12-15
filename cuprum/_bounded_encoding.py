@@ -152,10 +152,11 @@ def _reject_unsupported_bounded_encoding(
     """  # ruff: ignore[docstring-extraneous-exception] - raised by the helpers this delegates to
     if capture_bytes:
         return
-    if isinstance(capture, BoundedCapture):
-        _reject_unrepairable_tail(encoding)
-    elif isinstance(capture, HeadBoundedCapture):
-        _reject_nonprefix_head(encoding)
+    match capture:
+        case BoundedCapture():
+            _reject_unrepairable_tail(encoding)
+        case HeadBoundedCapture():
+            _reject_nonprefix_head(encoding)
 
 
 def _reject_unrepairable_tail(encoding: str) -> None:
