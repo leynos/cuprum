@@ -172,7 +172,9 @@ class SafeCmd(
             holds bytes of its own. The payload is never held whole, and
             retained memory is roughly the chunk currently being written plus
             those buffers, so yield bounded-size chunks when that matters.
-            ``None`` inherits the parent's stdin.
+            ``None`` gives the child an empty stream that reads end-of-file at
+            once; pass ``RunOutputOptions(stdin=StdioTarget.inherit())`` to hand
+            it the parent's own stdin instead.
 
         Returns
         -------

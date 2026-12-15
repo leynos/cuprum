@@ -10335,19 +10335,24 @@ defines them.
 
 `cuprum/_stdio_plan.py` owns the stdio *plan* for one direct command run: it
 turns the caller's `StdioTarget` values and resolved stdin into the per-stream
-values the spawn layer binds. `_ResolvedStdio` carries a stdin plan (`_NoStdin`,
-`_PayloadStdin`, `_StreamStdin`, or `_PipeStdin`) and one `_StdioBinding` per
-output stream, and its `pipes` frozenset names the streams cuprum really holds
-a parent-side pipe for — the one piece of the resolution neither backend can
-re-derive. Resolution happens when the run is *prepared*, before the child
-exists, which is what keeps the spawn layer a translation rather than a
-decision; the one deliberate exception is the owned path, where
-`_resolve_stdio_binding` records the path and the spawn layer opens it
-immediately before the spawn and closes cuprum's copy immediately after. A
-borrowed file object travels on the binding for the same reason: it still owes
-a flush at the fork, and only the object can perform it. The module is small on
-purpose, and `_subprocess_spawn.py` imports from it rather than the other way
-round.
+values the spawn layer binds. `_ResolvedStdio` carries a stdin plan
+(`_DefaultStdin`, `_InheritStdin`, `_PayloadStdin`, `_StreamStdin`, or
+`_PipeStdin`) and one `_StdioBinding` per output stream, and its `pipes`
+frozenset names the streams cuprum really holds a parent-side pipe for — the
+one piece of the resolution neither backend can re-derive. The two no-writer
+plans are deliberately separate: `_DefaultStdin` is reached when no source and
+no target were supplied and hands the child `DEVNULL`, while `_InheritStdin` is
+reached only through `StdioTarget.inherit()` and hands it the parent's
+descriptor. Neither appears in `pipes`, so neither starts a writer; see
+[ADR-034](adrs/adr-0034-default-standalone-command-stdin-to-end-of-file.md).
+Resolution happens when the run is *prepared*, before the child exists, which
+is what keeps the spawn layer a translation rather than a decision; the one
+deliberate exception is the owned path, where `_resolve_stdio_binding` records
+the path and the spawn layer opens it immediately before the spawn and closes
+cuprum's copy immediately after. A borrowed file object travels on the binding
+for the same reason: it still owes a flush at the fork, and only the object can
+perform it. The module is small on purpose, and `_subprocess_spawn.py` imports
+from it rather than the other way round.
 
 `cuprum/_subprocess_rendezvous.py` owns the race that ends a run on a stream
 task's failure rather than on the child's exit.
@@ -11376,13 +11381,12 @@ executes:
    targets — in `_build_subprocess_execution`, which stores the result as
    `_SubprocessExecution.stdio: _ResolvedStdio`.
 3. `_spawn_subprocess` writes the binding through as `_stdin_stdio(...)`, which
-   returns `asyncio.subprocess.PIPE` for every plan but `_NoStdin` and `None`
-   for `_NoStdin`. Only a run with no source *and* no explicitly requested
-   stdin pipe resolves to `_NoStdin`, so that one case is precisely the run
-   whose child should inherit the parent's stdin. Omitting `StdinInput` is
-   therefore not by itself enough to inherit: a run that asks
-   `RunOutputOptions` for an explicit stdin pipe resolves to `_PipeStdin` and
-   gets an empty pipe instead.
+   is explicit per plan: `DEVNULL` for `_DefaultStdin`, `None` for
+   `_InheritStdin`, and `PIPE` for the three plans cuprum writes to. Omission is
+   `_DefaultStdin`, so a run with no source and no target gives its child an
+   empty stream at end-of-file; a run that asks `RunOutputOptions` for an
+   explicit stdin pipe resolves to `_PipeStdin` instead, and one that asks for
+   `StdioTarget.inherit()` resolves to `_InheritStdin`.
 4. `_spawn_stdin_writer` dispatches on the resolved plan and creates an
    `asyncio.Task` for whichever writer it names. A payload goes to
    `_write_stdin`, which writes the bytes, drains the pipe, and closes it. A

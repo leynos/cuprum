@@ -378,6 +378,93 @@ so they keep working on the same Python versions as before. See
 [build prerequisites for native extensions](users-guide.md#build-prerequisites-for-native-extensions)
 for the full toolchain requirements.
 
+## Upgrading from 0.2.0-beta3
+
+The next prerelease changes one default that beta3 shipped, and the change is
+deliberate: a standalone command given no input used to inherit the parent's
+stdin and now reads end-of-file. Audit the application against the single row
+in Table 3 before upgrading.
+
+| Obligation        | Change                                                                                  | Affects code that…                                                                   |
+| ----------------- | --------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| Review if enabled | [A command with no input reads end-of-file](#a-command-with-no-input-reads-end-of-file) | runs a command that reads its own stdin and relied on inheriting the parent's stream |
+
+_Table 3: Upgrade checklist for applications using 0.2.0-beta3._
+
+### A command with no input reads end-of-file
+
+In beta3, a `run()`, `run_sync()`, `run_bytes()`, `run_bytes_sync()`, `lines()`,
+`start()`, or `start_bytes()` call that supplied neither a `stdin=` source nor
+a `RunOutputOptions.stdin` target inherited the parent's stdin. That matched
+Python's `subprocess` convention, but it made an invocation with no input
+depend on whatever the parent's stdin was. When that was a terminal, a
+redirected file, or an open pipe whose writer stayed alive, a child reading to
+end-of-file could wait until its own deadline, or for ever when it had none.
+During the BeatCue adoption of beta3 this was the single largest source of
+debugging time for a command-runner adapter, and command-mocking shims that
+read stdin to record invocations hit the same stall.
+
+The default now hands the child `devnull`. It reads zero bytes and sees
+end-of-file at once, whatever the parent's stdin is, and concurrent runs never
+compete for the same parent stream. The child is not given an invalid
+descriptor: `/dev/null` reads as an ordinary, immediately finished stream.
+
+A command that intentionally reads the parent's input, such as a wrapper
+passing a redirected file or a pipe through, must now say so. Inheritance is
+still available and is the only way to select it. The example builds a child
+that reports what it read, runs it once with the new default and once with
+inheritance, and shows that only the second is asked for explicitly:
+
+<!-- tested-example: migration-stdin-inherit -->
+
+```python
+import os
+import sys
+import tempfile
+from pathlib import Path
+
+from cuprum import Program, ProgramCatalogue, RunOutputOptions, StdioTarget, sh
+
+catalogue = ProgramCatalogue.from_programs(sys.executable, name="stdin-inherit")
+python = sh.make(Program(sys.executable), catalogue=catalogue)
+reader = python("-c", "import sys; sys.stdout.write(repr(sys.stdin.read()))")
+
+default = reader.run_sync(timeout=5)
+assert default.stdout == "''", "the default reads end-of-file, not the parent's stdin"
+
+# Inheritance reads the parent's own descriptor 0. Redirect this process's
+# stdin from a file so the example terminates anywhere, then run the inherited
+# child and restore the descriptor afterwards.
+payload = Path(tempfile.mkdtemp()) / "parent-stdin.txt"
+payload.write_text("redirected parent input", encoding="utf-8")
+saved = os.dup(0)
+with payload.open(encoding="utf-8") as handle:
+    os.dup2(handle.fileno(), 0)
+    try:
+        inherited = reader.run_sync(
+            output=RunOutputOptions(stdin=StdioTarget.inherit()),
+            timeout=5,
+        )
+    finally:
+        os.dup2(saved, 0)
+        os.close(saved)
+assert inherited.stdout == repr("redirected parent input")
+```
+
+Before the change, the first call read the parent's stdin; after it, only the
+second call, which asks for inheritance, would. Audit for commands that forward
+terminal, file, or piped input rather than only for obviously interactive ones.
+A command that succeeds with unexpectedly empty input, rather than failing, is
+the symptom to look for: the child read end-of-file where it used to wait.
+
+Nothing else about stdin changes. A `StdinInput` payload and a `StdinStream`
+producer deliver their bytes as before, an explicit `StdioTarget.pipe()` with
+no source still gives an immediately closed library pipe, naming `inherit()`
+beside a source is still refused before the child starts, and pipelines are
+untouched: the first stage has always read `/dev/null`. See
+[A command with no input reads end-of-file](users-guide.md#a-command-with-no-input-reads-end-of-file)
+for the full contract.
+
 ## Breaking changes
 
 ### Capture and echo moved to `RunOutputOptions`

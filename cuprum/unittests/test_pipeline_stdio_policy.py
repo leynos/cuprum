@@ -241,3 +241,19 @@ def test_pipeline_on_line_composes_with_capture_and_echo() -> None:
     assert stdout_sink.getvalue() == "p-out\np-out\n", (
         f"echo must still reach the configured sink, got {stdout_sink.getvalue()!r}"
     )
+
+
+def test_pipeline_docstrings_describe_the_head_default() -> None:
+    """``Pipeline``'s docstrings name ``/dev/null`` and not inheritance."""
+    class_doc = Pipeline.__doc__ or ""
+    bytes_doc = Pipeline.run_bytes.__doc__ or ""
+    assert "end-of-file" in class_doc, (
+        "Pipeline's class docstring must state the head reads end-of-file"
+    )
+    assert "end-of-file" in bytes_doc, (
+        "Pipeline.run_bytes must document the head's end-of-file"
+    )
+    for doc, name in ((class_doc, "Pipeline"), (bytes_doc, "run_bytes")):
+        assert "parent process's stdin" not in doc, (
+            f"{name}'s docstring still claims first-stage stdin is inherited"
+        )

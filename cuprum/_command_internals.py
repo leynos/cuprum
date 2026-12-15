@@ -96,11 +96,13 @@ class _ExecutionState:
     context: ExecutionContext
     output: RunOutputOptions
     # A payload already resolved against the context's encoding, a producer the
-    # writer pulls during the run, or ``None`` for the parent's own stdin.
+    # writer pulls during the run, or ``None`` when no source was supplied.
     # ``SafeCmd.run``/``lines`` resolve the payload half before constructing
     # this bundle, so nothing downstream re-encodes a ``StdinInput``; the stdio
     # plan and the stream bindings are resolved from it, together with
-    # ``output``'s targets, in ``_build_subprocess_execution``.
+    # ``output``'s targets, in ``_build_subprocess_execution``. A ``None`` here
+    # is not yet a decision: whether it becomes end-of-file, an explicit pipe,
+    # or inheritance depends on ``output.stdin``.
     stdin_data: bytes | StdinStream | None
     timeout: float | None
     # Whether captures are reported as bytes rather than decoded text, carried
