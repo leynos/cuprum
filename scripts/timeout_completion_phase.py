@@ -83,11 +83,21 @@ def _record(
     """Turn one run's phase stamps into a record with its phase deltas.
 
     The deltas are a partition of ``whole_call_s``: the opening interval from
-    the wall-clock call start to the child's ``start`` event, then every gap
-    between consecutive phase stamps, then the closing interval from the last
-    stamp to the call's return. ``span.ready`` records whether an immune child
-    reached its ignore handler before any termination, so a run that did not
-    cannot be mistaken for one that exercised the escalation allowance.
+    the wall-clock call start to the child's ``start`` event, the execution
+    interval, the closing interval from the child's exit to the call's return
+    (via the settle stamp when present), and nothing else. ``span.ready``
+    records whether an immune child reached its ignore handler before any
+    termination, so a run that did not cannot be mistaken for one that
+    exercised the escalation allowance.
+
+    The execution interval is split differently depending on whether the run
+    timed out, and exactly one of the two shapes is populated. A run that
+    reached ``timeout`` reports ``budget_to_timeout_s`` plus
+    ``timeout_to_exit_s``; a run that exited without one reports the single
+    ``start_to_exit_s``. Both satisfy ``applicable intervals sum to
+    whole_call_s``, which :func:`applicable_interval_total` makes checkable, so
+    a normal ``noop`` run is partitioned just as a timed-out one is rather than
+    leaving a gap where the timeout stamp would have been.
 
     Returns
     -------
@@ -109,6 +119,7 @@ def _record(
             return None
         return target - origin
 
+    timed_out = timeout is not None
     return {
         "outcome": span.outcome,
         "ready": span.ready,
@@ -117,12 +128,53 @@ def _record(
         # cost of spawning and announcing the child, which the earlier draft
         # silently dropped from the breakdown.
         "call_to_start_s": None if start is None else start - started_wall,
+        # The timed-out shape: start -> timeout -> exit. Both are ``None`` for
+        # a run that never timed out.
         "budget_to_timeout_s": _since(start, timeout),
         "timeout_to_exit_s": _since(timeout, exit_at),
+        # The did-not-time-out shape: one start -> exit interval, so a normal
+        # run's execution time is still on the timeline. It is ``None`` for a
+        # timed-out run, whose execution is covered by the two fields above.
+        "start_to_exit_s": None if timed_out else _since(start, exit_at),
         "exit_to_settled_s": _since(exit_at, settled),
         "settled_to_return_s": None if settled is None else finished_wall - settled,
         "phases": {name: recorder.first(name) for name in _PHASES},
     }
+
+
+def applicable_interval_total(record: cabc.Mapping[str, object]) -> float:
+    """Sum the interval fields that apply to one run's record.
+
+    Exactly one execution shape is populated — the split deadline pair for a
+    timed-out run, or ``start_to_exit_s`` for one that was not — so summing
+    every interval field would double-count in one case and miss the interval
+    in the other. This picks the applicable set and adds it, giving the figure
+    that must equal ``whole_call_s``.
+
+    Parameters
+    ----------
+    record:
+        One run's record, as :func:`_record` produced it.
+
+    Returns
+    -------
+    float
+        The sum of the interval fields present for this run's shape. A field
+        that is ``None`` — a phase the run did not reach — contributes zero.
+    """
+    total = 0.0
+    for field in (
+        "call_to_start_s",
+        "budget_to_timeout_s",
+        "timeout_to_exit_s",
+        "start_to_exit_s",
+        "exit_to_settled_s",
+        "settled_to_return_s",
+    ):
+        value = record.get(field)
+        if value is not None:
+            total += typ.cast("float", value)
+    return total
 
 
 def _summarize(
@@ -148,6 +200,7 @@ def _summarize(
         "call_to_start_s",
         "budget_to_timeout_s",
         "timeout_to_exit_s",
+        "start_to_exit_s",
         "exit_to_settled_s",
         "settled_to_return_s",
     )
@@ -183,4 +236,5 @@ __all__ = [
     "_RunSpan",
     "_record",
     "_summarize",
+    "applicable_interval_total",
 ]

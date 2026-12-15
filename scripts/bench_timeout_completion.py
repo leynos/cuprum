@@ -63,13 +63,17 @@ this investigation lost hours to exactly that omission.
 
 from __future__ import annotations
 
-import argparse
 import json
-import pathlib as pth
+
+# Runtime, not TYPE_CHECKING: Cyclopts resolves the ``output: pth.Path``
+# annotation when it builds the command, so the name must exist at runtime.
+import pathlib as pth  # ruff: ignore[typing-only-standard-library-import]
 import platform
 import sys
 import time
 import typing as typ
+
+import cyclopts
 
 from scripts.timeout_completion_phase import (
     # Re-exported rather than imported privately: this module's tests and any
@@ -89,6 +93,9 @@ from scripts.timeout_completion_phase import (
 )
 from scripts.timeout_completion_phase import (
     _summarize as _summarize,
+)
+from scripts.timeout_completion_phase import (
+    applicable_interval_total as applicable_interval_total,
 )
 
 if typ.TYPE_CHECKING:
@@ -203,84 +210,124 @@ def _run_once(cmd: _SafeCmd, *, timeout: float, group: str) -> dict[str, object]
     return _record(recorder, span)
 
 
-def _parse_args(argv: cabc.Sequence[str]) -> argparse.Namespace:
-    """Parse the command line."""
-    parser = argparse.ArgumentParser(
-        description=(
-            "Measure where a timed-out Cuprum run spends its time, phase by "
-            "phase. Spawns real children; no output is a pass/fail verdict."
-        )
-    )
-    parser.add_argument(
-        "--timeout",
-        type=float,
-        default=1.0,
-        help="Configured timeout in seconds (default: 1.0).",
-    )
-    parser.add_argument(
-        "--repetitions",
-        type=int,
-        default=5,
-        help="Runs per scenario (default: 5).",
-    )
-    parser.add_argument(
-        "--scenario",
-        choices=(*_SCENARIOS, "all"),
-        default="all",
-        help="Which child to run (default: all).",
-    )
-    parser.add_argument(
-        "--group",
-        choices=("inherit", "owned"),
-        default="inherit",
-        help="Process-group policy (default: inherit).",
-    )
-    parser.add_argument(
-        "--output",
-        type=pth.Path,
-        default=None,
-        help="Write the JSON report here instead of standard output.",
-    )
-    return parser.parse_args(argv)
+def _build_report(
+    *,
+    timeout: float,
+    repetitions: int,
+    scenario: str,
+    group: str,
+) -> dict[str, object]:
+    """Run the selected scenarios and assemble the JSON report.
 
-
-def main(argv: cabc.Sequence[str] | None = None) -> int:
-    """Run the requested scenarios and emit a JSON report.
+    Separated from the Cyclopts entry point so the measurement is testable
+    without invoking the CLI framework, and so the entry point stays a thin
+    adapter over typed parameters.
 
     Returns
     -------
-    int
-        Always ``0``. The tool reports measurements, not verdicts.
+    dict[str, object]
+        The full report: environment, settings, and one entry per scenario
+        with its summary and raw records.
     """
-    args = _parse_args(sys.argv[1:] if argv is None else argv)
-    scenarios = tuple(_SCENARIOS) if args.scenario == "all" else (args.scenario,)
+    scenarios = tuple(_SCENARIOS) if scenario == "all" else (scenario,)
     scenario_reports: dict[str, object] = {}
-    for scenario in scenarios:
-        cmd = _build_command(_SCENARIOS[scenario])
+    for name in scenarios:
+        cmd = _build_command(_SCENARIOS[name])
         records = [
-            _run_once(cmd, timeout=args.timeout, group=args.group)
-            for _ in range(args.repetitions)
+            _run_once(cmd, timeout=timeout, group=group) for _ in range(repetitions)
         ]
-        scenario_reports[scenario] = {
+        scenario_reports[name] = {
             "summary": _summarize(records),
             "records": records,
         }
-    report: dict[str, object] = {
+    return {
         "environment": _environment(),
         "settings": {
-            "timeout_s": args.timeout,
-            "repetitions": args.repetitions,
-            "group": args.group,
+            "timeout_s": timeout,
+            "repetitions": repetitions,
+            "group": group,
             "capture": True,
             "echo": False,
         },
         "scenarios": scenario_reports,
     }
+
+
+# The CLI is a Cyclopts application, per the repository's scripting standards.
+# `Env("INPUT_")` lets a CI caller configure it through `INPUT_*` variables
+# without glue, matching the pattern the standards prescribe for new scripts.
+_app = cyclopts.App(
+    name="bench_timeout_completion",
+    help=(
+        "Measure where a Cuprum run spends its time, phase by phase. Spawns "
+        "real children; the output is measurements, not a pass/fail verdict."
+    ),
+    config=cyclopts.config.Env("INPUT_", command=False),
+)
+type _ScenarioChoice = typ.Literal["cooperative", "immune", "noop", "all"]
+type _GroupChoice = typ.Literal["inherit", "owned"]
+
+
+@_app.default
+def _cli(  # ruff: ignore[too-many-arguments] - Cyclopts maps one keyword parameter per CLI flag.
+    *,
+    timeout: float = 1.0,
+    repetitions: int = 5,
+    scenario: _ScenarioChoice = "all",
+    group: _GroupChoice = "inherit",
+    output: pth.Path | None = None,
+) -> None:
+    """Run the requested scenarios and emit a JSON report.
+
+    The ``scenario`` and ``group`` parameters are ``Literal`` types, so
+    Cyclopts rejects an unknown value with its own usage error before this body
+    runs; there is no handwritten validation to drift from the accepted set.
+
+    Parameters
+    ----------
+    timeout:
+        Configured timeout in seconds.
+    repetitions:
+        Runs per scenario.
+    scenario:
+        Which child to run: ``cooperative``, ``immune``, ``noop`` or ``all``.
+    group:
+        Process-group policy: ``inherit`` or ``owned``.
+    output:
+        Write the JSON report here instead of standard output.
+    """
+    report = _build_report(
+        timeout=timeout,
+        repetitions=repetitions,
+        scenario=scenario,
+        group=group,
+    )
     text = json.dumps(report, indent=2, sort_keys=True)
-    if args.output is None:
+    if output is None:
         print(text)
     else:
-        args.output.write_text(text + "\n", encoding="utf-8")
+        output.write_text(text + "\n", encoding="utf-8")
+
+
+def main(argv: cabc.Sequence[str] | None = None) -> int:
+    """Run the CLI on *argv* and return its exit code.
+
+    Cyclopts reports its result by raising ``SystemExit``; catching it here
+    turns the application into a function the end-to-end test can call and
+    assert on, rather than one that tears down the test process. A usage error
+    still surfaces: its non-zero code is returned, and the message Cyclopts
+    printed has already reached standard error.
+
+    Returns
+    -------
+    int
+        The exit code the application produced: ``0`` on success, non-zero for
+        a usage error.
+    """
+    try:
+        _app(sys.argv[1:] if argv is None else list(argv))
+    except SystemExit as exit_signal:
+        return typ.cast("int", exit_signal.code or 0)
     return 0
 
 

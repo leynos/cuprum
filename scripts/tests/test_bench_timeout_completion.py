@@ -125,8 +125,8 @@ def test_summary_reports_none_for_a_field_no_record_reached() -> None:
     )
 
 
-def test_record_intervals_partition_the_whole_call() -> None:
-    """The recorded intervals, including the opening one, sum to the whole call."""
+def test_record_intervals_partition_the_whole_call_when_timed_out() -> None:
+    """A timed-out run's split intervals, with the opening one, sum to the call."""
     recorder = _Recorder([
         ("start", 100.5),
         ("timeout", 101.5),
@@ -136,19 +136,40 @@ def test_record_intervals_partition_the_whole_call() -> None:
 
     record = bench._record(recorder, _span(100.0, 102.0, outcome="x", ready=True))
 
-    total = sum(
-        typ.cast("float", record[field])
-        for field in (
-            "call_to_start_s",
-            "budget_to_timeout_s",
-            "timeout_to_exit_s",
-            "exit_to_settled_s",
-            "settled_to_return_s",
-        )
-    )
+    total = bench.applicable_interval_total(record)
     assert total == pytest.approx(record["whole_call_s"]), (
         "the phase intervals, including the opening interval, must partition the "
         f"whole call; got {total!r} against {record['whole_call_s']!r}"
+    )
+    assert record["start_to_exit_s"] is None, (
+        "a timed-out run uses the split deadline pair, not the execution interval"
+    )
+
+
+def test_record_intervals_partition_the_whole_call_when_not_timed_out() -> None:
+    """A run that exits without a timeout still partitions the whole call.
+
+    Without a ``timeout`` stamp both split intervals are ``None``; the record
+    falls back to one ``start``-to-``exit`` interval so the execution time is
+    not simply lost from the breakdown.
+    """
+    recorder = _Recorder([("start", 100.5), ("exit", 101.5), ("settled", 101.6)])
+
+    record = bench._record(recorder, _span(100.0, 102.0))
+
+    assert record["budget_to_timeout_s"] is None, (
+        "a run with no timeout must not fabricate a deadline interval"
+    )
+    assert record["timeout_to_exit_s"] is None, (
+        "a run with no timeout must not fabricate a timeout-to-exit interval"
+    )
+    assert record["start_to_exit_s"] == pytest.approx(1.0), (
+        "a run with no timeout must report its execution interval instead"
+    )
+    total = bench.applicable_interval_total(record)
+    assert total == pytest.approx(record["whole_call_s"]), (
+        "the execution interval must complete the partition; got "
+        f"{total!r} against {record['whole_call_s']!r}"
     )
 
 
