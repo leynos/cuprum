@@ -91,9 +91,14 @@ xdist figures are described as bounds.
       requests from other agents for most of the run, and the supervisor stayed
       healthy throughout. A separate run had earlier reached 18 sessions with
       no failure before this session replaced it for a HEAD change.
-- [ ] (2026-12-15) The building session is being run directly, without the rest
-      of the suite, so its 13 tests can finish in one budget. That is the
-      session this change is about.
+- [x] (2026-12-15) The authoritative evidence came from CI, not this host. All
+      three `Typecheck and test` legs (Python 3.13, 3.14 and 3.15) passed on the
+      GitHub-hosted runners. In the 3.14 leg the building session ran as one
+      process with no xdist worker line, collected 13 items, and passed
+      `test_maturin_build.py` and `test_rust_pump_debug_abort.py`;
+      `test_cargo_build_warnings_contract.py` skipped as designed because that
+      leg has no modern-stable toolchain. The same run's only failure was
+      mdtablefix on the ADR, a wrap already corrected in a later commit.
 - [ ] Move the PR to ready and merge.
 
 ## Surprises & discoveries
