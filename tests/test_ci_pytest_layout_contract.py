@@ -4,11 +4,10 @@ Issue #607 compares pytest *groupings*, so the one thing a layout must never do
 is change what runs. The baseline layout is the Make recipe written as data, and
 these tests hold it to that claim: it must select exactly what `test-python`
 selects, it must keep every compiler-invoking module out of a merged group, and
-it must leave the default target untouched.
-
-The tests read the Makefile the way `make` does, through `tests/helpers`, rather
-than pasting the expected file list. A pasted list would agree with the driver
-on the day it was written and disagree silently afterwards.
+it must leave the default target untouched. The tests read the Makefile the way
+`make` does, through `tests/helpers`, rather than pasting the expected file
+list: a pasted list would agree with the driver on the day it was written and
+disagree silently afterwards.
 """
 
 from __future__ import annotations
@@ -141,23 +140,21 @@ def test_the_baseline_layout_has_one_group_per_recipe_session() -> None:
     """Keep a process per selector entry, plus one for each extra session.
 
     Counting processes is the measurement, so the baseline must have the same
-    number the recipe starts; otherwise the comparison has a different control.
-    The recipe starts one session per individual entry, then one for the grouped
-    modules and one for the building unit modules (issue #799), so the expected
-    count is derived from the same variables the recipe consults rather than
-    written as a total that would have to be re-derived by hand.
+    number the recipe starts. The recipe starts one session per individual
+    entry, then one each for the grouped modules and the building unit modules
+    (issue #799), so the count is derived from the variables the recipe reads.
     """
     layout = _baseline_layout(pth.Path.cwd())
     individual = _make_value("PYTEST_INDIVIDUAL_TARGETS").split()
-    extra_sessions = [
-        variable
-        for variable in ("PYTEST_GROUPED_TARGETS", "PYTEST_BUILDING_UNIT_TARGETS")
-        if _make_value(variable).split()
+    extra = [
+        name
+        for name in ("PYTEST_GROUPED_TARGETS", "PYTEST_BUILDING_UNIT_TARGETS")
+        if _make_value(name).split()
     ]
 
-    assert len(layout.groups) == len(individual) + len(extra_sessions), (
-        f"expected {len(individual)} individual groups plus one for each of "
-        f"{extra_sessions}, got {len(layout.groups)}"
+    assert len(layout.groups) == len(individual) + len(extra), (
+        f"expected {len(individual)} individual groups plus one per {extra}, "
+        f"got {len(layout.groups)}"
     )
 
 

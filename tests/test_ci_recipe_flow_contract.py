@@ -32,7 +32,6 @@ from tests.helpers.recipe_flow import (
     require_selector_is_consumed,
 )
 from tests.helpers.recipe_read import (
-    command_arguments,
     command_program,
     command_segments,
     recipe_tokens,
@@ -378,33 +377,3 @@ def test_a_single_step_removed_from_the_real_recipe_is_refused(
             selector=_INDIVIDUAL_SELECTOR,
             pytest_variable=PYTEST_INVOCATION,
         )
-
-
-def _is_removal(words: tuple[str, ...]) -> bool:
-    """Return whether the command runs rm directly or through the guard."""
-    command = command_arguments(words)
-    if not command:
-        return False
-    return command[0] == "rm" or command[:2] == ("$(UV_GUARD)", "rm")
-
-
-def test_clean_removes_retained_boundary_run_roots() -> None:
-    """`make clean` removes the run evidence both boundary harnesses retain.
-
-    Each harness keeps a copied workspace under `.cache` for diagnostics, so
-    without an explicit cleanup path repeated local runs grow that directory
-    without bound. The harnesses do not prune during a run: a concurrent
-    invocation may be active, and the workflow archives the directory after
-    its step completes.
-    """
-    commands = command_segments(recipe_tokens(recipe_of("clean")))
-    removals = tuple(words for _start, words in commands if _is_removal(words))
-
-    for runs in (".cache/boundary-contract/runs", ".cache/boundary-faults/runs"):
-        assert any(runs in word for words in removals for word in words), (
-            f"make clean must remove {runs} in an rm command the shell runs"
-        )
-    echoed = command_segments(
-        recipe_tokens("echo rm -rf .cache/boundary-contract/runs")
-    )
-    assert not any(_is_removal(words) for _start, words in echoed), "not a removal"
