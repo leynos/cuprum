@@ -32,7 +32,7 @@ jobs:
     # closes #591) and the bounded failure diagnostics it publishes under
     # always(), so a failing baseline keeps its first actionable error without
     # a second local run.
-    uses: leynos/shared-actions/.github/workflows/mutation-mutmut.yml@a9e83dc3b9692e13912aeef001968007f99d232f
+    uses: leynos/shared-actions/.github/workflows/mutation-mutmut.yml@2d901a5632dcd7540800be299ce56f3251945a21
     with:
       # Flat layout: the mutable source is the cuprum/ package at the
       # repository root, so change detection watches it directly.
