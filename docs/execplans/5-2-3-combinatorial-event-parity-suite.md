@@ -1630,7 +1630,11 @@ Within each pair the per-cell examined counts are identical for every common
 cell (`7b86b904` vs `71aaf3ebe`: 100 common cells, 0 examined mismatches;
 `4419c7c6` vs `c0e871fc5`: 112 common cells, 0 examined mismatches), which is
 what makes "the two trees emit the same values" follow from "both satisfy the
-specification". The five emitter-field faults are rejected on both
+specification". That inference holds for the clauses the recorded checker
+exercised; the reading-sequence relation (T6) and the iterator, raw-byte, and
+pinned-backend checks were added by later repairs and are not part of these
+runs, so the equivalence they establish is the per-field literals, line
+semantics, and reading set. The five emitter-field faults are rejected on both
 post-optimization trees, in every non-silent cell:
 
 ```plaintext
