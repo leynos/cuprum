@@ -465,26 +465,14 @@ def test_backup_open_failure_still_cleans_up_its_temporary(
     state = _RollbackState()
     real_open = pth.Path.open
 
-    def refuse_backup_open(
-        self: pth.Path,
-        mode: str = "r",
-        buffering: int = -1,
-        encoding: str | None = None,
-        errors: str | None = None,
-        newline: str | None = None,
-    ) -> object:
+    def refuse_backup_open(self: pth.Path, *args: object, **kwargs: object) -> object:
         """Refuse opening the backup, after the temporary already exists."""
         if self == backup:
             msg = "backup unreadable"
             raise OSError(msg)
-        return real_open(
-            self,
-            mode=mode,
-            buffering=buffering,
-            encoding=encoding,
-            errors=errors,
-            newline=newline,
-        )
+        # The caller uses `Path.open("rb")`; forwarding the same args keeps the
+        # real overload selection exactly as the production code performs it.
+        return real_open(self, *args, **kwargs)  # ty: ignore[no-matching-overload] - forwards the caller's own mode
 
     monkeypatch.setattr(pth.Path, "open", refuse_backup_open)
 
