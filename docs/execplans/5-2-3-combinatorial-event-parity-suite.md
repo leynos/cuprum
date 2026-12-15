@@ -954,6 +954,11 @@ returning to this document needs them more than the code changes:
   table. Criterion 6 records both halves: the `Run time` measurement, and the
   full `make test` run that passed once the host quietened, with the earlier
   red runs kept and attributed to load rather than to the change.
+- One later finding was a defect in a _check_, not in this document: T4
+  compared the unspent readings with the results' `started_at` after sorting
+  both, which accepted two stages exchanging their start timestamps. The
+  comparison is now by position, and a negative control drives a real pipeline
+  and proves the swap is rejected (D21).
 
 None of those rounds changed production code under `cuprum/` outside
 `cuprum/unittests/`, and none changed the cell count of 96 plus 16.
