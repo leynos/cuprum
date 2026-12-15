@@ -199,7 +199,7 @@ excluded from all budgets.
   Make fixtures plus the additional benchmark consumers the inventory found. At
   the assessed head `fbc466fb5` the measured result was 5,412 net lines
   excluding documentation, the Makefile, and workflow YAML; at the final head
-  it is 7,977, because the post-review remediation added the Hypothesis
+  it is 7,979, because the post-review remediation added the Hypothesis
   property and state-machine contracts, the Windows job-object integration
   test, the Windows suspended-start supervision, the lock-byte separation, the
   kill-on-close job limit, and the named lingering-process diagnostic with its
@@ -1551,7 +1551,7 @@ checkout with another gate. A hosted mutation run cannot share this worktree's
   main's current table plus this branch's `.cache/` row and its `scripts/`
   guard description, and the formatter commit reapplied its own table.
   `range-diff` shows the other 78 commits replaying identically. Totals against
-  the new base, after the pre-merge remediation, are 52 files, 7,977 net
+  the new base, after the pre-merge remediation, are 52 files, 7,979 net
   source/test lines, 473 net documentation lines, 42 net Makefile lines, and 35
   net configuration lines.
 
