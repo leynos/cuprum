@@ -160,15 +160,16 @@ was waiting only for pipes the cleanup released, so it gets a brief settle
 window instead. Unproven cleanup separates the two waits and re-evaluates them
 as work changes state: active callbacks and a stdin producer settle under a
 work window (the remaining run deadline, or five seconds when no timeout is
-configured); a callback that starts during the pipe window returns to that
+configured); a callback that starts during the pipe window returns to the work
 window; and once the work has settled, the wait for a survivor-held pipe is
 bounded by a two-second window. A work-window expiry with active work raises
 (reporting the synthetic window when no timeout was configured); the pipe
 window preserves the result, and reconciliation after either expiry is bounded
 by the work window so a fragment callback cannot outlive it; drains already
-settled are still reported, and cancellation during reconciliation settles the
-run's tasks before it propagates. `INHERIT` and `OWN_GROUP` keep their previous
-drain behaviour.
+settled are still reported, and a settlement abandoned at that bound releases
+the run's captures and output transports before a cancellation propagates. That
+release is bounded resource cleanup rather than proof the tasks finished.
+`INHERIT` and `OWN_GROUP` keep their previous drain behaviour.
 
 The host allows the supervisor `cancel_grace` plus a further two seconds for
 its own cleanup. If that expires, it sends a forced request and waits one

@@ -101,12 +101,23 @@ async def _cancel_resistant_reader(
     cancelling: asyncio.Event,
     released: asyncio.Event,
 ) -> None:
-    """Read a real stream and absorb the first cancellation until released."""
+    """Read a real stream and absorb cancellations until released.
+
+    A later cancellation must not end this reader early: the reconciliation
+    cases rely on it staying parked so their release is what lets it finish,
+    and one absorbed cancellation would let it unwind before the case released
+    it. Every request is therefore absorbed until *released* is set, and the
+    reader then re-raises as a cancelled task.
+    """
     try:
         await stream.read()
     except asyncio.CancelledError:
         cancelling.set()
-        await released.wait()
+        while not released.is_set():
+            try:
+                await released.wait()
+            except asyncio.CancelledError:
+                continue
         raise
 
 

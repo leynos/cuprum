@@ -72,9 +72,13 @@ class ProcessGroupPolicy(enum.StrEnum):
     descendants are stopped on ordinary exit too, so a process that must
     outlive its launcher belongs on ``launch_detached()``. The supervisor
     signals only its own unreaped children, so a recycled identifier cannot be
-    signalled. It is not a sandbox: a process outside the subtree is out of
-    reach. The policy is Linux-only and available only through ``run()`` /
-    ``run_sync()`` and their byte counterparts; other entry points reject it.
+    signalled. Cleanup is bounded, not absolute: a descendant in
+    uninterruptible sleep outlasts the bound, and a tracer that reparents one
+    moves it outside the subtree, so either is reported as incomplete cleanup
+    rather than reaped. It is not a sandbox: a process outside the subtree is
+    out of reach. The policy is Linux-only and available only through
+    ``run()`` / ``run_sync()`` and their byte counterparts; other entry points
+    reject it.
 
     ``OWN_GROUP`` is rejected with a :class:`ValueError` at spawn on Windows,
     which has no POSIX process group and no way to assign a Job Object

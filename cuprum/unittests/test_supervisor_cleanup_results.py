@@ -15,7 +15,7 @@ import typing as typ
 
 import pytest
 
-from cuprum import _supervisor_process, _supervisor_teardown
+from cuprum import _supervisor_teardown
 from cuprum._supervised_cleanup_report import (
     SupervisedCleanupReport,
     report_supervised_cleanup,
@@ -32,6 +32,7 @@ from cuprum.events import GroupTeardownOutcome
 
 if typ.TYPE_CHECKING:
     from cuprum._pipeline_types import _EventDetails, _StageObservation
+    from cuprum._supervisor_teardown import _SupervisedView
 
 # ``signal.SIGKILL`` is Unix-only, and the module's constants and fakes use it
 # at import or test time.
@@ -170,16 +171,21 @@ def test_a_missing_final_record_is_reported(
 
 
 class _StuckProcess:
-    """A process double whose wait never completes."""
+    """A supervised process double whose wait never completes."""
 
     pid = 4_000_006
     returncode: int | None = None
+    cleanup_task = None
+    cleanup_allowance = 5.0
+    allowance_expired = False
+    observation = None
 
     def __init__(self) -> None:
         """Record the signals the teardown attempted."""
         self.terminated = False
         self.killed = False
         self.hard_killed = False
+        self.marks: list[tuple[bool, bool]] = []
 
     def terminate(self) -> None:
         """Record the graceful request."""
@@ -192,6 +198,15 @@ class _StuckProcess:
     def hard_kill(self) -> None:
         """Record the last-resort kill of the supervisor itself."""
         self.hard_killed = True
+
+    def mark_cleanup(
+        self,
+        *,
+        incomplete: bool = False,
+        allowance_expired: bool = False,
+    ) -> None:
+        """Record the cleanup marks the teardown applies."""
+        self.marks.append((incomplete, allowance_expired))
 
     async def wait(self) -> int:
         """Never complete, so the bounded waits must expire."""
@@ -209,11 +224,11 @@ def test_an_allowance_expiry_is_reported(
     async def run_case() -> bool:
         """Run the teardown against a process that never settles."""
         return await terminate_supervised_process(
-            typ.cast("asyncio.subprocess.Process", process),
+            typ.cast("_SupervisedView", process),
             0.0,
         )
 
-    monkeypatch.setattr(_supervisor_process, "_SUPERVISED_CLEANUP_ALLOWANCE_S", 0.01)
+    monkeypatch.setattr(_supervisor_teardown, "_SUPERVISED_CLEANUP_ALLOWANCE_S", 0.01)
     monkeypatch.setattr(_supervisor_teardown, "_FORCED_EXIT_WAIT_S", 0.01)
     with caplog.at_level(logging.WARNING, logger="cuprum._supervisor_process"):
         settled = asyncio.run(run_case())

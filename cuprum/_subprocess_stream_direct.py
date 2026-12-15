@@ -34,6 +34,8 @@ _LOGGER = logging.getLogger(__name__)
 def _start_settle(
     ctx: _CollectionContext,
     reconcile: _Reconcile,
+    *,
+    preserve: bool = False,
 ) -> asyncio.Task[_DrainPair]:
     """Start the reconciliation, closing a parked writer's stdin when it ends.
 
@@ -42,6 +44,11 @@ def _start_settle(
     during the cleanup window, and one that is abandoned — and every one of them
     can finish while `_cancel_stdin_writer` has already spent its budget on a
     producer that is still parked. Wrapping the coroutine covers them once.
+
+    *preserve* is the caller's choice of drain context, not this helper's: the
+    routes that re-raise some other error settle without capturing, while the
+    collection-expiry route for a legacy policy keeps the text its
+    ``TimeoutExpired`` reports.
 
     Returns
     -------
@@ -55,7 +62,7 @@ def _start_settle(
                 ctx.process,
                 ctx.execution,
                 ctx.tasks,
-                _drain_context(ctx.execution, ctx.tasks, ctx.pid, preserve=False),
+                _drain_context(ctx.execution, ctx.tasks, ctx.pid, preserve=preserve),
             ),
             ctx,
         )
@@ -140,6 +147,8 @@ async def _reconcile_within_allowance(
 async def _reconcile_unbounded(
     ctx: _CollectionContext,
     reconcile: _Reconcile,
+    *,
+    preserve: bool = False,
 ) -> _DrainPair:
     """Reconcile a run's tasks under the unbounded shield every other policy uses.
 
@@ -147,6 +156,10 @@ async def _reconcile_unbounded(
     cleanup allowance, and a caller's cancellation is deferred until it does.
     It is kept for ``INHERIT``, ``OWN_GROUP``, ``lines()``, pipelines, and
     owned handles, whose contracts issue #779 leaves unchanged.
+
+    *preserve* forwards the caller's drain context: a collection-expiry route
+    on a legacy policy asks for the text its ``TimeoutExpired`` reports, while
+    the error routes settle without capturing.
 
     Returns
     -------
@@ -158,7 +171,7 @@ async def _reconcile_unbounded(
     # cancellation must reach the caller as a cancellation rather than be
     # reported as an abandoned drain. The old code awaited the same coroutine
     # here, which is what keeps these policies' behaviour unchanged.
-    return await _shielded_cleanup(_start_settle(ctx, reconcile))
+    return await _shielded_cleanup(_start_settle(ctx, reconcile, preserve=preserve))
 
 
 async def _await_bounded_work(

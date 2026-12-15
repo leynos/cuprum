@@ -27,6 +27,7 @@ from cuprum.unittests._supervised_descendants_support import (
     python_command,
     start_tree,
     supervised_context,
+    tree_command,
     wait_dead,
 )
 
@@ -78,31 +79,45 @@ def test_echoed_output_and_exit_mapping(
     )
 
 
-def test_run_sync_uses_the_supervised_policy() -> None:
-    """The synchronous entry point reaches the same supervisor route."""
-    result = python_command("-c", "print('sync')").run_sync(
-        context=supervised_context(),
-    )
+def test_run_sync_uses_the_supervised_policy(tmp_path: Path) -> None:
+    """The synchronous entry point reaches the same supervisor route.
 
-    assert (result.stdout or "").strip() == "sync", (
-        f"run_sync must preserve captured output; got {result.stdout!r}"
-    )
+    Output alone proves nothing here: every policy would print it. The
+    sessioned ``SIGTERM``-immune worker is what supervision changes — under
+    ``INHERIT`` it survives the timeout, and only the supervisor's subtree
+    cleanup ends it.
+    """
+    pid_file = tmp_path / "run-sync.pid"
+
+    with pytest.raises(TimeoutExpired):
+        tree_command(pid_file, "sleep").run_sync(
+            context=supervised_context(cancel_grace=0.2, timeout=1.0),
+            output=RunOutputOptions(capture=True),
+        )
+
+    worker_pid = int(pid_file.read_text(encoding="utf-8"))
+    asyncio.run(wait_dead(worker_pid, context="run_sync timeout worker"))
 
 
-def test_run_bytes_uses_the_supervised_policy() -> None:
-    """The byte entry point reaches the same supervisor route."""
+def test_run_bytes_uses_the_supervised_policy(tmp_path: Path) -> None:
+    """The byte entry point reaches the same supervisor route.
 
-    async def run_case() -> bytes | None:
-        """Run one byte command under the supervised policy."""
-        result = await python_command(
-            "-c",
-            "import sys; sys.stdout.buffer.write(b'\\x00ok')",
-        ).run_bytes(context=supervised_context())
-        return result.stdout
+    As with ``run_sync``, the proof is the sessioned worker dying with the
+    timed-out run; a byte round trip would pass on every policy.
+    """
+    pid_file = tmp_path / "run-bytes.pid"
 
-    assert asyncio.run(run_case()) == b"\x00ok", (
-        "the supervised run_bytes path must preserve captured bytes"
-    )
+    async def run_case() -> None:
+        """Time out a byte run and require its sessioned worker to die."""
+        with pytest.raises(TimeoutExpired):
+            await tree_command(pid_file, "sleep").run_bytes(
+                context=supervised_context(cancel_grace=0.2, timeout=1.0),
+                output=RunOutputOptions(capture=True),
+            )
+        worker_pid = int(pid_file.read_text(encoding="utf-8"))
+        await wait_dead(worker_pid, context="run_bytes timeout worker")
+
+    asyncio.run(run_case())
 
 
 def test_ordinary_exit_stops_a_worker_left_behind(tmp_path: Path) -> None:
@@ -144,12 +159,15 @@ def test_an_unrelated_child_survives_and_keeps_its_wait_status(
             "-c",
             "import time; time.sleep(60)",
         )
-        # pylint: disable-next=consider-using-with  # it must stay unreaped until after cleanup
-        exited = subprocess.Popen(  # ruff: ignore[create-subprocess-in-async-function] - asyncio must not watch this child.
-            [sys.executable, "-c", "raise SystemExit(5)"],
-            shell=False,
-        )
+        # The sibling's own cleanup owns everything started after it, so the
+        # exited child is created inside this scope rather than outside: a
+        # failure before either is armed would otherwise strand both.
         try:
+            # pylint: disable-next=consider-using-with  # it must stay unreaped until after cleanup
+            exited = subprocess.Popen(  # ruff: ignore[create-subprocess-in-async-function] - asyncio must not watch this child.
+                [sys.executable, "-c", "raise SystemExit(5)"],
+                shell=False,
+            )
             run = await start_tree(pid_file, run_timeout=3.0)
             with pytest.raises(TimeoutExpired):
                 await run.task
@@ -167,7 +185,7 @@ def test_an_unrelated_child_survives_and_keeps_its_wait_status(
             if sibling.returncode is None:
                 sibling.kill()
                 await sibling.wait()
-            if exited.returncode is None:
+            if "exited" in locals() and exited.returncode is None:
                 exited.kill()
                 await asyncio.to_thread(exited.wait)
 

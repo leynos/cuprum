@@ -983,7 +983,7 @@ the users' guide teaches them from the start:
 - An opt-in Linux supervised-descendant policy,
   `ProcessGroupPolicy.SUPERVISE_DESCENDANTS`, that reclaims a descendant which
   leaves the command's session or group; see
-  [Reclaim a descendant that leaves the group](users-guide.md#reclaim-a-descendant-that-leaves-the-group).
+  [Reclaim a descendant that leaves the group][ug-reclaim].
 - Live byte streams from a running child with `SafeCmd.start_bytes()`; see
   [Consume output from a running child as bytes](users-guide.md#consume-output-from-a-running-child-as-bytes).
 - Detached launch with `launch_detached()`, for a worker that must outlive the
@@ -1570,8 +1570,8 @@ timeout, cancellation, and ordinary exit. It is opt-in, applies to collected
 `run()`, `run_sync()`, and their byte counterparts, and is rejected for
 `lines()`, pipelines, owned handles, and detached launch. It is not a sandbox:
 a descendant reparented outside the supervisor's subtree is out of reach. See
-[Reclaim a descendant that leaves the group](users-guide.md#reclaim-a-descendant-that-leaves-the-group).
-Ancestors and siblings are outside either policy for the same reason.
+[Reclaim a descendant that leaves the group][ug-reclaim]. Ancestors and
+siblings are outside either policy for the same reason.
 
 `OWN_GROUP` is rejected with `ValueError` at spawn on Windows, which has no
 POSIX process groups. The nearest equivalent, a Job Object, cannot be assigned
@@ -2124,3 +2124,5 @@ For the full description, see
 developers' guide and `docs/cuprum-design.md` (§13.9), which also links
 [the noise measurements](debugging/debugging-plan-2026-09-16-ratchet-overhead-noise.md)
 behind the change.
+
+[ug-reclaim]: users-guide.md#reclaim-a-descendant-that-leaves-the-group

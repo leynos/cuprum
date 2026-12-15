@@ -4,7 +4,8 @@ The supervisor is a child of Cuprum's host process and the parent of the real
 command. Before starting that command it makes itself a child subreaper with
 ``PR_SET_CHILD_SUBREAPER``, so it adopts an orphaned descendant that has called
 ``setsid()`` or ``setpgid()`` and left the command's session or process group.
-The descendant cleanup itself lives in ``cuprum._supervisor_cleanup``.
+The descendant cleanup itself lives in ``cuprum._supervisor_cleanup`` and the
+process-wide signal dispositions in ``cuprum._supervisor_signals``.
 
 Only the standard library is imported: ``cuprum._supervise`` loads this module
 in a fresh interpreter that has not run Cuprum's package initializer.
@@ -16,7 +17,6 @@ import contextlib
 import ctypes
 import os
 import select
-import signal
 import socket
 import subprocess  # ruff: ignore[suspicious-subprocess-import] - argv is validated; shell=False is passed explicitly.
 import sys
@@ -36,7 +36,7 @@ from cuprum._supervisor_control import (
     _force_requested,
     _Received,
 )
-from cuprum._supervisor_fds import _LAST_STANDARD_FD, above_standard
+from cuprum._supervisor_fds import above_standard
 from cuprum._supervisor_messages import _exited_message, final_message
 from cuprum._supervisor_protocol import (
     _MAX_SPAWN_REQUEST_BYTES,
@@ -46,15 +46,18 @@ from cuprum._supervisor_protocol import (
     decode_spawn_request,
     encode_frame,
 )
+from cuprum._supervisor_signals import (
+    close_standard_streams,
+    install_signal_handlers,
+    reclaim_after_failure,
+    restore_signal_handlers,
+)
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
 # From ``linux/prctl.h``; stable across kernel versions.
 _PR_SET_CHILD_SUBREAPER = 36
-# Bound the last-resort wait after SIGKILLing a command whose scan failed.
-_COMMAND_REAP_TIMEOUT_S = 1.0
-# The three descriptors every child inherits.
 
 
 def _set_subreaper() -> None:
@@ -152,64 +155,6 @@ def _spawn_command(request: _SpawnRequest) -> subprocess.Popen[bytes]:
     )
 
 
-def _close_standard_streams(protected: int) -> None:
-    """Release the supervisor's inherited copies of the command's streams.
-
-    *protected* is the control channel, which must survive even on a host that
-    left one of its standard descriptors closed.
-    """
-    for descriptor in range(_LAST_STANDARD_FD + 1):
-        if descriptor == protected:
-            continue
-        with contextlib.suppress(OSError):
-            os.close(descriptor)
-
-
-def _install_signal_handlers(flags: dict[str, bool]) -> int:
-    """Install termination handlers and return the wake-up pipe's read end.
-
-    The handlers only set *flags*. ``set_wakeup_fd`` writes the signal number to
-    the pipe, so a signal wakes the supervisor's ``select``. ``SIGCHLD`` is
-    included so a command exit wakes the wait promptly.
-
-    Returns
-    -------
-    int
-        The read end of the wake-up pipe.
-    """
-    read_fd, write_fd = os.pipe()
-    # A host that left one of its standard descriptors closed can make the
-    # request memfd reuse that number; after it is closed the wake-up pipe
-    # would otherwise reuse the same slot and be closed by
-    # ``_close_standard_streams``. Keep both ends above the standard streams.
-    read_fd = above_standard(read_fd)
-    write_fd = above_standard(write_fd)
-    os.set_blocking(write_fd, False)
-
-    def _terminate(_number: int, _frame: object) -> None:
-        """Record that a termination signal asked for cleanup."""
-        flags["terminate"] = True
-
-    for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
-        signal.signal(number, _terminate)
-    signal.signal(signal.SIGCHLD, lambda _number, _frame: None)
-    signal.set_wakeup_fd(write_fd)
-    return read_fd
-
-
-def _restore_signal_handlers(wake_fd: int) -> None:
-    """Restore default dispositions and close the wake-up pipe."""
-    signal.set_wakeup_fd(-1)
-    for number in (
-        signal.SIGTERM,
-        signal.SIGINT,
-        signal.SIGHUP,
-        signal.SIGCHLD,
-    ):
-        signal.signal(number, signal.SIG_DFL)
-    os.close(wake_fd)
-
-
 def _supervise(
     awaiting: _Awaiting,
     request: _SpawnRequest,
@@ -218,8 +163,8 @@ def _supervise(
     """Wait for the command, then clean up its subtree and report the result.
 
     *ledger* is created once by :func:`main` and shared with its exception
-    handler, so a recovery after the command has been reaped can see that
-    reap rather than treating the command as still running.
+    handler, so a recovery after the command has been reaped can see that reap
+    rather than treating the command as still running.
 
     Returns
     -------
@@ -330,8 +275,68 @@ def _prepare_run(descriptor_fd: int) -> _SpawnRequest:
     return request
 
 
+def _run_supervised(
+    control: socket.socket,
+    request: _SpawnRequest,
+) -> cabc.Mapping[str, object] | None:
+    """Supervise one command, returning the final record to publish.
+
+    Signal handlers are installed and restored here, so the caller that
+    sequences the run never holds one across the supervision itself.
+
+    Returns
+    -------
+    collections.abc.Mapping[str, object] | None
+        The final record, or ``None`` when a spawn failure was already
+        reported and the process must exit non-zero.
+
+    Raises
+    ------
+    _SupervisionError
+        When supervision failed after the command existed, carrying the error
+        the host is told about.
+    """
+    flags = {"terminate": False}
+    wake_fd = install_signal_handlers(flags)
+    command: subprocess.Popen[bytes] | None = None
+    ledger: _Ledger | None = None
+    try:
+        try:
+            command = _spawn_command(request)
+        except OSError as error:
+            _send(control, _failure("spawn", error))
+            return None
+        ledger = _Ledger(command_pid=command.pid)
+        _send(control, {"type": "started", "pid": command.pid})
+        close_standard_streams(control.fileno())
+        final = _supervise(_Awaiting(control, wake_fd, flags), request, ledger)
+    except BaseException as error:
+        # Every failure escapes as the report the host is owed. The category is
+        # deliberately broad: a permission error, a protocol error, and a
+        # cancellation all have to leave a terminal record behind.
+        reclaim_after_failure(command, ledger, request)
+        raise _SupervisionError(error) from error
+    finally:
+        restore_signal_handlers(wake_fd)
+    return final_message(final)
+
+
+class _SupervisionError(Exception):
+    """A failure after the command existed, to be reported to the host."""
+
+    def __init__(self, error: BaseException) -> None:
+        """Record the error the host is told about."""
+        super().__init__("supervision failed")
+        self.error = error
+
+
 def main(argv: cabc.Sequence[str] | None = None) -> int:
-    """Run the supervisor process.
+    """Run the supervisor process, reporting each stage's outcome.
+
+    Sequencing only: parse the arguments, open the control channel, prepare the
+    run, supervise it, and send what the stages produced. Installing and
+    restoring the signal handlers belongs to :func:`_run_supervised`, and every
+    report belongs to the helper that learned the fact it carries.
 
     Returns
     -------
@@ -348,46 +353,27 @@ def main(argv: cabc.Sequence[str] | None = None) -> int:
         return 64
     control = socket.socket(fileno=above_standard(control_fd))
     try:
-        request = _prepare_run(descriptor_fd)
-    except _StartupError as failure:
-        _send(control, _failure(failure.stage, failure.error))
-        return 70
-    flags = {"terminate": False}
-    wake_fd = _install_signal_handlers(flags)
-    command: subprocess.Popen[bytes] | None = None
-    ledger: _Ledger | None = None
-    try:
         try:
-            command = _spawn_command(request)
-        except OSError as error:
-            _send(control, _failure("spawn", error))
+            request = _prepare_run(descriptor_fd)
+        except _StartupError as failure:
+            _send(control, _failure(failure.stage, failure.error))
             return 70
-        ledger = _Ledger(command_pid=command.pid)
-        _send(control, {"type": "started", "pid": command.pid})
-        _close_standard_streams(control.fileno())
-        final = _supervise(_Awaiting(control, wake_fd, flags), request, ledger)
-    except BaseException as error:  # ruff: ignore[blind-except] - the host must receive a terminal record before this process exits
-        if command is not None and ledger is not None:
-            # A supervision failure must not leave a command that was already
-            # created running unsupervised. The ledger is the one supervision
-            # used, so a command it already reaped is visible here and is
-            # neither signalled again nor assumed alive.
-            with contextlib.suppress(Exception):
-                _cleanup(ledger, grace=request.grace, force=True)
-            if ledger.status is None:
-                # Cleanup could not reap the command; it is still this
-                # supervisor's child, so its pid cannot have been recycled.
-                with contextlib.suppress(OSError):
-                    command.kill()
-                with contextlib.suppress(Exception):
-                    command.wait(timeout=_COMMAND_REAP_TIMEOUT_S)
-        _send(control, _failure("supervision", error))
-        return 70
+        try:
+            final = _run_supervised(control, request)
+        except _SupervisionError as failure:
+            _send(control, _failure("supervision", failure.error))
+            return 70
+        if final is None:
+            # The spawn failure was already reported; the process must still
+            # exit non-zero so the host sees a supervisor that never supervised.
+            return 70
+        _send(control, final)
+        return 0
     finally:
-        _restore_signal_handlers(wake_fd)
-    _send(control, final_message(final))
-    control.close()
-    return 0
+        # Released on every path, so a caller that owns the descriptor — the
+        # spawn handshake in a test, or the host in a real run — is not left
+        # holding one the supervisor is done with.
+        control.close()
 
 
 __all__ = ["main"]

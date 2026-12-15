@@ -3145,12 +3145,19 @@ returns at once when an earlier settlement already spent the allowance.
 `settle_supervised_cleanup` wraps that in the shared `_shielded_cleanup` so a
 caller's cancellation cannot abandon the wait, and
 `terminate_supervised_process` stops a supervised run through the same request
-rather than a group signal. `_SupervisedProcess` exposes `cleanup_task`,
-`cleanup_allowance`, `allowance_expired`, `cleanup_incomplete`,
-`attach_observation`, and `mark_cleanup`; the drain reads those, so a run's
-result is not published until its cleanup has been settled or abandoned. The
-wrapper takes its clock from the observation it is attached to, so tests can
-inject time instead of waiting on `time.monotonic`.
+rather than a group signal. Both take a `_SupervisedView`, a runtime-checkable
+protocol, so `supervised_view` is the single explicit test that narrows a
+process to one; no production call site casts a process it has not checked.
+`_SupervisedProcess` exposes `cleanup_task`, `cleanup_allowance`,
+`allowance_expired`, `cleanup_incomplete`, `attach_observation`, and
+`mark_cleanup`; the drain reads those, so a run's result is not published until
+its cleanup has been settled or abandoned. The wrapper takes its clock from the
+observation it is attached to, so tests can inject time instead of waiting on
+`time.monotonic`. The wrapper is the process handle; `_supervisor_record.py`
+owns what the supervisor's records mean — the command's status and usage, the
+cleanup bookkeeping, and the final-record read — and `_supervisor_signals.py`
+owns the process-wide signal dispositions, wake-up pipe, and standard-stream
+release.
 
 [layout-supervised]: repository-layout.md#supervised-descendant-modules
 

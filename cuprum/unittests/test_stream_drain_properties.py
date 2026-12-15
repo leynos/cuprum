@@ -152,6 +152,10 @@ def _assert_bound(
         )
         return
     assert preserve is True, "settled work must preserve the result"
+    assert case.state.settled_since == pytest.approx(case.anchor()), (
+        "the EOF anchor must be the one the events imply, not one re-sampled "
+        f"on an idle round; got {case.state.settled_since!r}"
+    )
     if not was_settled:
         assert case.state.settled_since == pytest.approx(case.clock.now), (
             "the first settlement must sample the current clock"
@@ -198,7 +202,14 @@ def _assert_expiry(
 
 @dc.dataclass(slots=True)
 class _Case:
-    """The mutable drain state one generated sequence runs against."""
+    """The mutable drain state one generated sequence runs against.
+
+    ``expected_anchor`` is the EOF window's start as the *generated events*
+    imply it, tracked independently of ``state``. Predicting expiry from the
+    state the drain mutates would let a faulty re-anchor — resetting
+    ``settled_since`` on every idle round — predict its own wrong answer and
+    still pass.
+    """
 
     clock: _Clock
     activity: _Activity
@@ -207,11 +218,51 @@ class _Case:
     state: _DrainState
     execution: _SubprocessExecution
     tasks: typ.Any
+    expected_anchor: float | None = None
+
+    def anchor(self) -> float:
+        """Return the implied EOF anchor, which settlement always sets."""
+        assert self.expected_anchor is not None, (
+            "a settled drain must have an implied EOF anchor"
+        )
+        return self.expected_anchor
+
+
+def _expected_anchor(
+    previous: float | None,
+    completed: float | None,
+    now: float,
+) -> float:
+    """Return the EOF anchor the generated events imply.
+
+    The drain samples the anchor at settlement and re-anchors only to a
+    completion later than the anchor it already holds. This mirrors that rule
+    from the recorded events alone — never from the state the drain mutates —
+    so a drain that re-sampled on an idle round would disagree with it.
+
+    Returns
+    -------
+    float
+        The anchor the generated events imply.
+    """
+    started = now if previous is None else previous
+    if completed is not None and completed > started:
+        return completed
+    return started
 
 
 def _run_step(case: _Case, step: str, delta: float) -> None:
     """Apply one step and assert the drain's invariants for the new state."""
     _apply_step(case, step, delta)
+    work_active = case.activity.in_flight > 0 or not case.stdin.done()
+    if work_active:
+        case.expected_anchor = None
+    else:
+        case.expected_anchor = _expected_anchor(
+            case.expected_anchor,
+            case.activity.last_completed,
+            case.clock.now,
+        )
     was_settled = case.state.settled_since is not None
     bound, preserve = _drain_bound(case.execution, case.tasks, case.state)
     _assert_bound(
@@ -221,10 +272,11 @@ def _run_step(case: _Case, step: str, delta: float) -> None:
         preserve=preserve,
     )
 
-    expired = case.state.settled_since is not None and case.clock.now >= (
-        case.state.settled_since + _INCOMPLETE_CLEANUP_DRAIN_S
+    expired = (
+        not work_active
+        and case.expected_anchor is not None
+        and case.clock.now >= case.expected_anchor + _INCOMPLETE_CLEANUP_DRAIN_S
     )
-    work_active = case.activity.in_flight > 0 or not case.stdin.done()
     work_expired = work_active and (
         case.clock.now >= case.state.work_started + _INCOMPLETE_WORK_SETTLE_S
     )

@@ -1,0 +1,69 @@
+"""Run a supervised command with the caller's real descriptors inherited.
+
+Both contract-verification scripts check the same thing: a supervised run that
+is handed *our* stdout and stderr descriptors really writes into them, and its
+descendants keep writing into them while cleanup runs. That check needs the
+process's own descriptors redirected to a pipe for the duration of one run, and
+redirected back however the run ends — including when the run raises.
+
+It lives here rather than in either script because the two scripts are separate
+entry points that must not import each other, and because getting the redirect
+wrong is invisible until a later case reads the wrong descriptor.
+
+Only the standard library is imported, and nothing here imports ``cuprum``: the
+caller supplies the run as a thunk.
+"""
+
+from __future__ import annotations
+
+import os
+import typing as typ
+
+if typ.TYPE_CHECKING:
+    import collections.abc as cabc
+
+
+def run_with_inherited_output(run: cabc.Callable[[], typ.Any]) -> tuple[typ.Any, str]:
+    """Run *run* with stdout and stderr redirected into a pipe, and read it back.
+
+    Both real descriptors are saved, redirected to one pipe, and restored in a
+    ``finally`` that also closes the pipe's write end, so a failure inside
+    *run* leaves the process's descriptors as it found them. The read end is
+    closed on every path that reaches the read.
+
+    Parameters
+    ----------
+    run:
+        A zero-argument callable that performs the supervised run and returns
+        its result. It must not touch the process's descriptors itself.
+
+    Returns
+    -------
+    tuple[typing.Any, str]
+        Whatever *run* returned, and everything written to the inherited
+        descriptors, decoded as UTF-8 with replacement.
+    """
+    read_fd, write_fd = os.pipe()
+    saved_out, saved_err = os.dup(1), os.dup(2)
+    redirected = False
+    try:
+        os.dup2(write_fd, 1)
+        os.dup2(write_fd, 2)
+        redirected = True
+        os.close(write_fd)
+        result = run()
+    finally:
+        if not redirected:
+            os.close(write_fd)
+        os.dup2(saved_out, 1)
+        os.dup2(saved_err, 2)
+        os.close(saved_out)
+        os.close(saved_err)
+    try:
+        data = os.read(read_fd, 65536).decode("utf-8", "replace")
+    finally:
+        os.close(read_fd)
+    return result, data
+
+
+__all__ = ["run_with_inherited_output"]
