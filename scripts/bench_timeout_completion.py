@@ -64,19 +64,36 @@ this investigation lost hours to exactly that omission.
 from __future__ import annotations
 
 import argparse
-import dataclasses as dc
 import json
 import pathlib as pth
 import platform
-import statistics
 import sys
 import time
 import typing as typ
 
+from scripts.timeout_completion_phase import (
+    # Re-exported rather than imported privately: this module's tests and any
+    # consumer reach the measurement layer through this entry point, which is
+    # the one the CLI documents. The definitions live in the phase module so
+    # its pure arithmetic stays separable from process spawning.
+    _PHASES as _PHASES,
+)
+from scripts.timeout_completion_phase import (
+    _PhaseRecorder as _PhaseRecorder,
+)
+from scripts.timeout_completion_phase import (
+    _record as _record,
+)
+from scripts.timeout_completion_phase import (
+    _RunSpan as _RunSpan,
+)
+from scripts.timeout_completion_phase import (
+    _summarize as _summarize,
+)
+
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
-    from cuprum.events import ExecEvent as _ExecEvent
     from cuprum.sh import SafeCmd as _SafeCmd
 
 # The child scripts, as ``-c`` payloads. Each is written to be obvious rather
@@ -99,37 +116,6 @@ _SCENARIOS: dict[str, str] = {
     ),
     "noop": "pass",
 }
-
-# The lifecycle phases this tool reports. ``timeout`` is emitted *after* the
-# child has been terminated, not at the instant expiry was first handled, so
-# ``budget_to_timeout`` below is the combined interval — budget expiry plus
-# teardown — and cannot separate the two. The evidence document records that
-# limitation. ``exit`` is the child's exit event and ``settled`` the terminal
-# outcome; the rest bracket the run so a reader can see where the time went.
-_PHASES = ("plan", "start", "timeout", "exit", "settled")
-
-
-class _PhaseRecorder:
-    """An ``sh.observe()`` hook that stamps each lifecycle phase once.
-
-    It keeps only ``(phase, timestamp)`` pairs, and only for the phases in
-    :data:`_PHASES`. Bounded deliberately: an observe hook sees every event a
-    run emits, including per-line ones for a chatty child, and this tool must
-    not accumulate them.
-    """
-
-    def __init__(self) -> None:
-        """Start with no recorded phases."""
-        self.stamps: list[tuple[str, float]] = []
-
-    def __call__(self, event: _ExecEvent) -> None:
-        """Record the phase and timestamp of a lifecycle event."""
-        if event.phase in _PHASES:
-            self.stamps.append((event.phase, event.timestamp))
-
-    def first(self, phase: str) -> float | None:
-        """Return the first instant recorded for *phase*, or ``None``."""
-        return next((at for name, at in self.stamps if name == phase), None)
 
 
 def _environment() -> dict[str, object]:
@@ -215,122 +201,6 @@ def _run_once(cmd: _SafeCmd, *, timeout: float, group: str) -> dict[str, object]
         ready=ready,
     )
     return _record(recorder, span)
-
-
-@dc.dataclass(frozen=True, slots=True)
-class _RunSpan:
-    """The whole-call boundaries and outcome one run recorded.
-
-    Grouped so :func:`_record` takes the stamps and this span rather than four
-    loose values, two of which are floats that mean opposite ends of the call
-    and would be silently swappable positionally.
-    """
-
-    started_wall: float
-    finished_wall: float
-    outcome: str
-    ready: bool
-
-
-def _record(
-    recorder: _PhaseRecorder,
-    span: _RunSpan,
-) -> dict[str, object]:
-    """Turn one run's phase stamps into a record with its phase deltas.
-
-    The deltas are a partition of ``whole_call_s``: the opening interval from
-    the wall-clock call start to the child's ``start`` event, then every gap
-    between consecutive phase stamps, then the closing interval from the last
-    stamp to the call's return. ``span.ready`` records whether an immune child
-    reached its ignore handler before any termination, so a run that did not
-    cannot be mistaken for one that exercised the escalation allowance.
-
-    Returns
-    -------
-    dict[str, object]
-        One run's record: its outcome, readiness, whole-call duration, the
-        interval fields (``None`` where a boundary was not reached), and the
-        raw phase stamps.
-    """
-    started_wall = span.started_wall
-    finished_wall = span.finished_wall
-    start = recorder.first("start")
-    timeout = recorder.first("timeout")
-    exit_at = recorder.first("exit")
-    settled = recorder.first("settled")
-
-    def _since(origin: float | None, target: float | None) -> float | None:
-        """Return the gap between two stamps when both exist."""
-        if origin is None or target is None:
-            return None
-        return target - origin
-
-    return {
-        "outcome": span.outcome,
-        "ready": span.ready,
-        "whole_call_s": finished_wall - started_wall,
-        # From the wall-clock call start to the child's own start event: the
-        # cost of spawning and announcing the child, which the earlier draft
-        # silently dropped from the breakdown.
-        "call_to_start_s": None if start is None else start - started_wall,
-        "budget_to_timeout_s": _since(start, timeout),
-        "timeout_to_exit_s": _since(timeout, exit_at),
-        "exit_to_settled_s": _since(exit_at, settled),
-        "settled_to_return_s": None if settled is None else finished_wall - settled,
-        "phases": {name: recorder.first(name) for name in _PHASES},
-    }
-
-
-def _summarize(
-    records: cabc.Sequence[cabc.Mapping[str, object]],
-) -> dict[str, object]:
-    """Summarize the numeric fields of *records* with counts and spread.
-
-    A read-only ``Mapping`` rather than ``dict``: the function only reads, and a
-    caller's records may be typed more narrowly than ``object`` (a
-    ``dict[str, float]`` from a test, say). ``dict`` is invariant in its value
-    type, so accepting ``dict`` would force those callers to widen a mapping
-    they never mutate.
-
-    Returns
-    -------
-    dict[str, object]
-        The record count, and for each numeric field either a summary (its own
-        count, mean, median, minimum, maximum and spread) or ``None`` when no
-        record reached it.
-    """
-    numeric = (
-        "whole_call_s",
-        "call_to_start_s",
-        "budget_to_timeout_s",
-        "timeout_to_exit_s",
-        "exit_to_settled_s",
-        "settled_to_return_s",
-    )
-    summary: dict[str, object] = {"count": len(records)}
-    for field in numeric:
-        # ``.get`` rather than indexing: a record produced by an older run, or
-        # one assembled by a caller that only reached the phases it cared
-        # about, must contribute to the fields it has and simply be absent from
-        # the rest. Indexing would turn a partial record into a crash, which is
-        # the opposite of what an evidence tool should do.
-        values = [
-            typ.cast("float", reading)
-            for record in records
-            if (reading := record.get(field)) is not None
-        ]
-        if not values:
-            summary[field] = None
-            continue
-        summary[field] = {
-            "n": len(values),
-            "mean": statistics.mean(values),
-            "median": statistics.median(values),
-            "min": min(values),
-            "max": max(values),
-            "stdev": statistics.stdev(values) if len(values) > 1 else 0.0,
-        }
-    return summary
 
 
 def _parse_args(argv: cabc.Sequence[str]) -> argparse.Namespace:
