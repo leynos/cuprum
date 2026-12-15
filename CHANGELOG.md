@@ -5,6 +5,7 @@
 _Applications upgrading from 0.2.0-beta3 should follow
 [Upgrading from 0.2.0-beta3](docs/v0-2-0-migration-guide.md#upgrading-from-020-beta3)._
 
+<!-- markdownlint-disable-next-line MD024 -->
 ### Added
 
 - **Head-bounded capture policy:** `RunOutputOptions` accepts
@@ -53,6 +54,18 @@ _Applications upgrading from 0.2.0-beta3 should follow
   `TimeoutExpired.output` and `.stderr` fields through the same projection,
   taking each field's own `str | bytes | None` union and preserving absence
   ([#820](https://github.com/leynos/cuprum/issues/820)).
+
+- **`ExecutableResolutionError` is importable from the package root:**
+  `cuprum` re-exports it beside `UnknownProgramError` and
+  `ForbiddenProgramError`, so a caller that classifies preparation failures
+  catches all three from one import. `cuprum.sh` re-exports it too, next to
+  `UnknownProgramError` (import `ForbiddenProgramError` from `cuprum` when a
+  facade importer needs that one as well). Previously only
+  `cuprum.executable_binding`, the definition site, exported it, which meant an
+  adapter distinguishing catalogue, scope, and resolver refusals had to know
+  which module each name came from. `cuprum.executable_binding` still exports
+  it, with unchanged object identity. No behaviour changes
+  ([#827](https://github.com/leynos/cuprum/issues/827)).
 
 <!-- markdownlint-disable-next-line MD024 -->
 ### Changed

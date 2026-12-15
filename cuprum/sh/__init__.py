@@ -86,6 +86,9 @@ from cuprum.context import current_context as current_context
 from cuprum.context import observe as observe
 from cuprum.context import scoped as scoped
 from cuprum.echo_events import RelayFallback as RelayFallback
+from cuprum.executable_binding import (
+    ExecutableResolutionError as ExecutableResolutionError,
+)
 from cuprum.program import Program as Program
 from cuprum.sh._deprecated import IOOptions
 from cuprum.sh._sync_entry import RunningEventLoopError as RunningEventLoopError
@@ -154,6 +157,7 @@ __all__ = [
     "CommandResult",
     "ConsumerCancelledError",
     "DetachedLaunch",
+    "ExecutableResolutionError",
     "ExecutionContext",
     "FileBackedCapture",
     "FullCapture",

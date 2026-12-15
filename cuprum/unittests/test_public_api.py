@@ -252,6 +252,67 @@ def test_executable_binding_surface_is_exported() -> None:
         assert name in c.__all__, f"{name} is public surface; __all__ must name it"
 
 
+def test_executable_resolution_error_is_exported_beside_its_siblings() -> None:
+    """A caller classifying preparation failures needs one import, not two.
+
+    ``UnknownProgramError`` comes from catalogue lookup and
+    ``ForbiddenProgramError`` from allowlist enforcement; neither is an
+    executable-binding failure, yet all three are refusals a caller reaches for
+    together. When the third had to be imported from
+    ``cuprum.executable_binding``, an adapter catching the triple had to know
+    which module each came from — a discovery round-trip for no behavioural
+    reason. Checked by identity so a facade cannot grow a look-alike class that
+    would make ``except ExecutableResolutionError`` miss the raised one.
+    """
+    from cuprum import executable_binding as binding_module
+
+    assert c.ExecutableResolutionError is binding_module.ExecutableResolutionError, (
+        "the root export must be the class cuprum.executable_binding raises"
+    )
+    assert "ExecutableResolutionError" in c.__all__, (
+        "the error is public surface; __all__ must name it"
+    )
+
+
+def test_the_preparation_refusals_are_importable_from_one_module() -> None:
+    """The trio an adapter catches together is reachable from one import line.
+
+    This is the lading adoption's shape (issue #827): catalogue membership,
+    scope policy, and resolver failure are classified as one
+    ``CommandPreparationError``. The assertion is the import itself — it fails
+    at collection if any name stops being a package-root export.
+    """
+    from cuprum import (
+        ExecutableResolutionError,
+        ForbiddenProgramError,
+        UnknownProgramError,
+    )
+
+    refusals = (UnknownProgramError, ForbiddenProgramError, ExecutableResolutionError)
+    assert all(issubclass(error, Exception) for error in refusals), (
+        f"every preparation refusal must be a catchable exception, got {refusals!r}"
+    )
+
+
+def test_executable_resolution_error_is_one_object_across_both_facades() -> None:
+    """``cuprum`` and ``cuprum.sh`` expose the one class the binding raises.
+
+    The facade re-exports the errors a *run* reports — ``LiveStreamError`` and
+    ``ConsumerCancelledError`` are the precedent — and resolver failure is
+    reported at the same boundary, so it belongs on the same surface. Identity,
+    not presence: a second class of the same name would make ``except
+    ExecutableResolutionError`` in a caller miss the raised one.
+    """
+    from cuprum import executable_binding as binding_module
+
+    assert c.sh.ExecutableResolutionError is binding_module.ExecutableResolutionError, (
+        "cuprum.sh must re-export the defining class itself"
+    )
+    assert "ExecutableResolutionError" in c.sh.__all__, (
+        "cuprum.sh.__all__ must publish the error"
+    )
+
+
 def test_executable_overlay_merge_is_exported_where_its_sibling_is() -> None:
     """``merge_executable_bindings`` mirrors ``merge_env_overlays``' surface.
 
