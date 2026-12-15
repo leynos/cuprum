@@ -357,10 +357,13 @@ def require_staging_namespace_clear(members: cabc.Iterable[MemberPath]) -> None:
     Raises
     ------
     ValueError
-        If a member's first component claims the staging prefix.
+        If a member's first component claims the staging prefix. The comparison
+        folds case, because a case-insensitive volume resolves the uppercase
+        spelling to the same directory.
     """
+    folded_prefix = STAGING_PREFIX.casefold()
     for member in members:
-        if member.parts and member.parts[0].startswith(STAGING_PREFIX):
+        if member.parts and member.parts[0].casefold().startswith(folded_prefix):
             msg = (
                 f"archive member {member.archive_name!r} claims the reserved "
                 f"staging path prefix {STAGING_PREFIX!r}"

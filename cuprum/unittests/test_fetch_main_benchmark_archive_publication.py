@@ -298,3 +298,20 @@ def test_extract_rejects_a_deterministic_token_that_collides_with_a_destination(
         )
 
     assert not output_dir.exists(), "nothing may be created before the rejection"
+
+
+@_POSIX_ONLY
+def test_extract_rejects_a_case_alias_of_the_staging_prefix(
+    tmp_path: pth.Path,
+) -> None:
+    """A case-insensitive volume resolves the uppercase prefix to the same path."""
+    output_dir = tmp_path / "output"
+
+    with pytest.raises(ValueError, match="reserved staging path prefix"):
+        extract_artefact_archive(
+            archive_bytes=_zip_bytes({".ARTEFACT-demo/payload/result.json": b"{}"}),
+            output_dir=output_dir,
+            limits=_limits(),
+        )
+
+    assert not output_dir.exists(), "the rejection must precede output creation"
