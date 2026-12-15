@@ -5,11 +5,13 @@ This ExecPlan is a living document. The sections `Constraints`, `Tolerances`,
 `Outcomes & retrospective`, `Conformance basis`, and `Verification plan` must
 be kept up to date as work proceeds.
 
-Status: COMPLETE — all four milestones are implemented. The continuing-producer
-pipeline settles under both backends, and the deterministic gate suite and
-pull-request CI verify the change. The residual limit is the release's own: it
-is best-effort, so a run that must settle whatever its producer does still
-needs a pipeline `timeout=`.
+Status: IN PROGRESS — the implementation was reworked (see the decision log) to
+follow the approved Coding Plan's private pipeline entry point, keeping the
+standalone pump's drain-to-end-of-input contract. `make check-fmt`,
+`make typecheck`, `make markdownlint` and `make nixie` pass; `make lint` and
+`make test` had not yet completed at the last revision recorded here. The
+residual limit is the release's own: it is best-effort, so a run that must
+settle whatever its producer does still needs a pipeline `timeout=`.
 
 Issue: [#822](https://github.com/leynos/cuprum/issues/822).
 
@@ -198,6 +200,22 @@ close; the standalone pump contract is simply "stop at the close, report it".
   its boundary), so the standalone entry point never needs to expose it and no
   exported API changes. A separate `rust_pump_stream_summary` was considered
   and superseded by this. **Date:** 2026-12-14.
+
+- **Decision (supersedes the previous entry):** add a private pipeline entry
+  point, `rust_pump_pipeline_stream`, returning
+  `(bytes_written, downstream_closed)`, and restore the standalone
+  `rust_pump_stream` to draining its source to end of input. **Rationale:** the
+  previous decision changed the standalone pump's behaviour to stop at the
+  close, which broke a documented contract its callers rely on: a caller that
+  expects the pump to consume the reader no longer gets that. The approved
+  Coding Plan (design choice 2) chose a private pipeline entry point precisely
+  so the two contracts stay separate. `cuprum-streams` therefore carries a
+  `TransferMode`: `DrainToEof` is the standalone default and `StopAtClose` is
+  the pipeline one, so the read/write loop and the Linux splice path remain a
+  single loop rather than two copies. The dispatcher probes `has_pipeline_pump`
+  per hop and declines with `pipeline_pump_unavailable` on a wheel that
+  predates the entry point, falling back to the Python pump rather than
+  silently draining a pipeline hop. **Date:** 2026-12-15.
 
 - **Decision:** perform the reader release on the event loop, from
   `_pump_stream_dispatch`, after `_run_rust_pump_with_blocking_fds` has
