@@ -86,8 +86,8 @@ async def _reconcile_shielded(
     """
     # Imported here: the settlement module imports the drain records this file
     # also re-exports, and a module-level import would close that cycle.
-    from cuprum._subprocess_stream_deadline import _settled_consumer_results
     from cuprum._subprocess_stream_direct import _reconcile_within_allowance
+    from cuprum._subprocess_stream_recovery import _settled_consumer_results
 
     drains = await _reconcile_within_allowance(
         ctx,

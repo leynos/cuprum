@@ -235,8 +235,10 @@ def test_an_expired_reconciliation_reports_settled_capture(
         await asyncio.gather(gone, return_exceptions=True)
 
     monkeypatch.setattr("cuprum._subprocess_stream_deadline._reconcile_bounded", expire)
+    # The recovery module owns `_drain_context`'s binding for the settled-payload
+    # read, so this is the one its `_settled_consumer_payloads` resolves.
     monkeypatch.setattr(
-        "cuprum._subprocess_stream_deadline._drain_context",
+        "cuprum._subprocess_stream_recovery._drain_context",
         lambda *_args, **_kwargs: types.SimpleNamespace(
             captures=(None, None), capture_bytes=False
         ),

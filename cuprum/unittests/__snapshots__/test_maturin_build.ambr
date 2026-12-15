@@ -171,6 +171,7 @@
       'cuprum/_subprocess_stream_direct.py',
       'cuprum/_subprocess_stream_exit.py',
       'cuprum/_subprocess_stream_post_exit.py',
+      'cuprum/_subprocess_stream_recovery.py',
       'cuprum/_subprocess_stream_run.py',
       'cuprum/_subprocess_stream_settlement.py',
       'cuprum/_subprocess_stream_wait.py',
