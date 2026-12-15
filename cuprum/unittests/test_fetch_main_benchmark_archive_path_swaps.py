@@ -131,12 +131,38 @@ def test_anchored_publication_uses_directory_descriptors_on_both_sides(
             destination_fd=destination_fd,
         )
 
+    reached: list[tuple[tuple[int, int], tuple[int, int]]] = []
+    real_os_rename = os.rename
+
+    def recording_os_rename(
+        src: str,
+        dst: str,
+        *,
+        src_dir_fd: int | None = None,
+        dst_dir_fd: int | None = None,
+    ) -> None:
+        """Record the identities of the descriptors reaching os.rename."""
+        assert src_dir_fd is not None, "os.rename must receive a source descriptor"
+        assert dst_dir_fd is not None, (
+            "os.rename must receive a destination descriptor"
+        )
+        reached.append(
+            (archive_fs.identity(src_dir_fd), archive_fs.identity(dst_dir_fd)),
+        )
+        real_os_rename(src, dst, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd)
+
     monkeypatch.setattr(publication, "rename_entry", recording_rename)
+    monkeypatch.setattr(archive_fs.os, "rename", recording_os_rename)
 
     extract_artefact_archive(
         archive_bytes=_zip_bytes({"nested/baseline.json": b"{}"}),
         output_dir=output_dir,
         limits=_limits(),
+    )
+
+    assert reached, "the rename must reach os.rename"
+    assert reached == observed, (
+        "the descriptors reaching os.rename must name the helper's directories"
     )
 
     assert observed, "publication should rename one staged member"

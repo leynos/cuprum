@@ -193,6 +193,32 @@ def test_extract_fails_closed_without_anchored_operations(
     )
 
 
+@pytest.mark.skipif(
+    archive_fs.operations_available(),
+    reason="this host supports anchored operations",
+)
+def test_extract_fails_closed_on_this_host(tmp_path: pth.Path) -> None:
+    """On a host that cannot anchor, the real capability check refuses."""
+    from benchmarks._artefact_archive import extract_artefact_archive
+    from cuprum.unittests._artefact_archive_support import (
+        archive_limits as _limits,
+    )
+    from cuprum.unittests._artefact_archive_support import zip_bytes as _zip_bytes
+
+    output_dir = tmp_path / "output"
+
+    with pytest.raises(RuntimeError, match="dir_fd"):
+        extract_artefact_archive(
+            archive_bytes=_zip_bytes({"baseline.json": b"{}"}),
+            output_dir=output_dir,
+            limits=_limits(),
+        )
+
+    assert not output_dir.exists(), (
+        "a host without anchored operations must not create any output"
+    )
+
+
 @_POSIX_ONLY
 @_ANCHORED_ONLY
 def test_verify_opened_chain_detects_a_replaced_parent(tmp_path: pth.Path) -> None:

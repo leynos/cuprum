@@ -85,8 +85,14 @@ def _plant_special_file(
         os.mkfifo(path)
         return lambda: None
     server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    monkeypatch.chdir(path.parent)
-    server.bind(path.name)
+    try:
+        monkeypatch.chdir(path.parent)
+        server.bind(path.name)
+    except BaseException:
+        # `bind` failed, so this helper never returns the cleanup that would
+        # release the socket; release it here instead.
+        server.close()
+        raise
     return server.close
 
 

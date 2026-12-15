@@ -3,14 +3,21 @@
 A staging area is created under the pinned output root, holds the staged
 payloads, and is removed before the extraction returns. Cleanup removes only
 the entries this extraction created, so an unrelated entry placed in the
-private staging tree is left alone. A setup failure cleans up the entries it
-created and preserves the original error.
+private staging tree is left alone.
+
+Removal is best effort, not a guarantee. A directory whose identity cannot be
+established is deliberately left in place, and a removal that fails is reported
+rather than retried: the staging and payload directories can therefore outlive
+the extraction, and the failure is surfaced rather than swallowed. A setup
+failure cleans up what it created and preserves the original error, attaching
+any cleanup failure as a note.
 """
 
 from __future__ import annotations
 
 import dataclasses as dc
 import secrets
+import sys
 import typing as typ
 from contextlib import contextmanager
 
@@ -90,6 +97,14 @@ def _cleanup_after_success(area: StagingArea) -> None:
     remove_owned_entries(area.payload_fd, area.owned)
     _remove_payload_entry(area)
     _remove_staging_entry(area)
+
+
+def _close_preserving(error: BaseException, descriptor: int) -> None:
+    """Close *descriptor*, noting a failure instead of replacing *error*."""
+    try:
+        close_descriptor(descriptor)
+    except OSError as close_error:
+        error.add_note(f"descriptor {descriptor} could not be closed: {close_error}")
 
 
 def _note_cleanup_failure(error: BaseException, action: str, failure: OSError) -> None:
@@ -210,22 +225,27 @@ def _open_staging_tree(root_fd: int, name: str) -> StagingArea:
             f"staging directory entry {name!r} has an unverified identity; "
             "it has been left in place"
         )
-        close_descriptor(staging_fd)
+        _close_preserving(error, staging_fd)
         raise
     payload_fd: int | None = None
     payload_expected: tuple[int, int] | None = None
+    payload_created = False
     try:
         mkdir_entry(staging_fd, PAYLOAD_DIRECTORY_NAME, mode=_STAGING_MODE)
+        payload_created = True
         payload_fd = _open_created_payload(staging_fd)
         payload_expected = identity(payload_fd)
     except BaseException as error:
         if payload_fd is not None:
             # The identity was never established, so the entry stays, but the
             # descriptor this extraction opened is still its to close.
-            close_descriptor(payload_fd)
-        _remove_payload_entry_if_owned(staging_fd, payload_expected, error)
+            _close_preserving(error, payload_fd)
+        # Only a payload entry that was actually created can be unverified; a
+        # failed `mkdir` leaves nothing to describe.
+        if payload_created:
+            _remove_payload_entry_if_owned(staging_fd, payload_expected, error)
         _remove_staging_entry_if_owned(root_fd, name, expected, error)
-        close_descriptor(staging_fd)
+        _close_preserving(error, staging_fd)
         raise
     return StagingArea(root_fd, name, staging_fd, payload_fd)
 
@@ -269,5 +289,14 @@ def staging_area(
             raise
         _cleanup_after_success(area)
     finally:
-        close_descriptor(area.payload_fd)
-        close_descriptor(area.staging_fd)
+        # Both descriptors are this extraction's to close regardless of which
+        # cleanup step failed, so attempt each one independently.
+        for descriptor in (area.payload_fd, area.staging_fd):
+            try:
+                close_descriptor(descriptor)
+            except OSError as close_error:
+                _note_cleanup_failure(
+                    sys.exception() or close_error,
+                    "descriptor",
+                    close_error,
+                )

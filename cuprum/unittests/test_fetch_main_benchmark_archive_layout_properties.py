@@ -136,7 +136,7 @@ def _directory_and_file_names() -> st.SearchStrategy[tuple[str, str]]:
         operator.add,
         st.sampled_from(string.ascii_lowercase),
         st.text(alphabet=_SAFE_ALPHABET, min_size=0, max_size=5),
-    ).filter(lambda part: not _archive_layout._is_windows_device_component(part))
+    ).filter(lambda part: not _archive_layout._is_windows_reserved_name(part))
     return st.tuples(
         st.lists(component, min_size=1, max_size=2).map("/".join),
         component,

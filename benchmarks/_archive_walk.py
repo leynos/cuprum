@@ -119,6 +119,9 @@ def open_directory_chain(
         context closes it, so the caller must not.
     """
     current = os.dup(root_fd)
+    # Identities are only consumed by a recheck, which only a creating walk
+    # supplies, so a read-only walk records nothing.
+    tracking = request.create and request.recheck is not None
     identities: list[tuple[int, int]] = []
     try:
         for index, part in enumerate(parts):
@@ -130,7 +133,8 @@ def open_directory_chain(
             )
             os.close(current)
             current = child
-            identities.append(identity(current))
+            if tracking:
+                identities.append(identity(current))
         yield current
     finally:
         os.close(current)

@@ -228,11 +228,18 @@ def test_extract_accepts_an_in_root_directory_record(tmp_path: pth.Path) -> None
     output_dir.mkdir()
 
     extracted = extract_artefact_archive(
-        archive_bytes=_zip_bytes({"reports/": b"", "reports/baseline.json": b"{}"}),
+        archive_bytes=_zip_bytes({
+            "reports/": b"",
+            "reports/baseline.json": b"{}",
+            "empty/": b"",
+        }),
         output_dir=output_dir,
         limits=_limits(),
     )
 
     assert [path.name for path in extracted] == ["baseline.json"], (
         "only the file member is published"
+    )
+    assert not (output_dir / "empty").exists(), (
+        "a directory record with no file beneath it must not be created"
     )

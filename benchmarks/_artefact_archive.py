@@ -313,6 +313,11 @@ def extract_artefact_archive(
 ) -> tuple[pth.Path, ...]:
     """Extract a downloaded artefact zip into *output_dir* safely.
 
+    Extraction is POSIX-only. It anchors every directory operation to a
+    descriptor with ``dir_fd``, ``O_DIRECTORY``, and ``O_NOFOLLOW``, and a
+    platform that lacks them is refused before any output exists rather than
+    falling back to path-based writes that cannot be contained.
+
     Parameters
     ----------
     archive_bytes : bytes

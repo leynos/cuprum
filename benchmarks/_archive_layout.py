@@ -91,40 +91,39 @@ def _reject_non_portable(name: str, part: str) -> typ.NoReturn:
     _reject(name, _MEMBER_NON_PORTABLE, part=part)
 
 
-#: Superscript digits Win32 folds onto ASCII when matching device names.
-_SUPERSCRIPT_DIGITS = str.maketrans("¹²³", "123")
-_WINDOWS_DEVICE_NAMES = frozenset(
-    {"con", "prn", "aux", "nul"}
-    | {f"com{digit}" for digit in "123456789"}
-    | {f"lpt{digit}" for digit in "123456789"},
-)
-
-
-def _is_windows_device_component(part: str) -> bool:
-    """Return whether Win32 would open *part* as a device rather than a file."""
-    # Windows matches the stem before the first dot, so ``NUL.json`` names the
-    # same device as ``NUL``, and folds superscript digits, so ``COM¹`` names
-    # ``COM1``. A stem such as ``null-summary`` stays valid.
-    stem = part.split(".", 1)[0]
-    normalized = unicodedata.normalize("NFKC", stem).casefold()
-    return normalized.translate(_SUPERSCRIPT_DIGITS) in _WINDOWS_DEVICE_NAMES
-
-
 #: Characters Win32 rejects in a filename, plus the C0 control range.
 _WINDOWS_FORBIDDEN = frozenset('<>:"|?*') | {chr(code) for code in range(0x20)}
+
+#: Device names Win32 reserves, mirroring CPython's ``_WIN_RESERVED_NAMES``.
+#: ``PureWindowsPath.is_reserved`` holds this table but was removed in 3.13,
+#: so the policy is restated here to behave the same on every supported
+#: interpreter.
+_WINDOWS_RESERVED_NAMES = frozenset(
+    {"AUX", "CON", "CONIN$", "CONOUT$", "NUL", "PRN"}
+    | {f"COM{digit}" for digit in "123456789¹²³"}
+    | {f"LPT{digit}" for digit in "123456789¹²³"},
+)
 
 
 def _is_windows_ambiguous_component(part: str) -> bool:
     """Return whether Windows would name *part* differently, or cannot name it."""
-    # Win32 strips trailing dots and spaces, resolves device names, rejects the
-    # characters in `_WINDOWS_FORBIDDEN` and the C0 control range, so a
-    # spelling it would merge or refuse must not reach a destination.
-    stripped = part != part.rstrip(" .")
+    # Win32 strips trailing dots and spaces, reserves device names (including
+    # names with an extension, a trailing space, console aliases, and
+    # superscript digits), and rejects the characters in `_WINDOWS_FORBIDDEN`,
+    # so a spelling it would merge or refuse must not reach a destination.
     return (
-        stripped
+        part != part.rstrip(" .")
         or bool(_WINDOWS_FORBIDDEN.intersection(part))
-        or _is_windows_device_component(part)
+        or _is_windows_reserved_name(part)
     )
+
+
+def _is_windows_reserved_name(part: str) -> bool:
+    """Return whether Win32 reserves *part*, mirroring CPython's rule."""
+    # A trailing space or an extension does not lift the reservation, and Win32
+    # compares the stem case-insensitively.
+    stem = part.partition(".")[0].rstrip(" ")
+    return stem.upper() in _WINDOWS_RESERVED_NAMES
 
 
 def _member_parts(name: str) -> tuple[str, ...]:
@@ -171,7 +170,7 @@ class _DirectoryNode:
 
     spelling: str
     name: str
-    explicit: bool = False
+    explicit: str | None = None
 
 
 @dc.dataclass(slots=True)
@@ -239,11 +238,13 @@ class _LayoutIndex:
     def _mark_explicit(self, node_id: int, *, name: str) -> None:
         """Reject a duplicate directory record, allowing an implied directory."""
         node = self.nodes[node_id]
-        if node.explicit:
+        if node.explicit is not None:
             # A differing spelling is rejected by _enter_directory first, so a
-            # record that reaches here duplicates the earlier one exactly.
-            _reject_collision(name, node.name, _DUPLICATE_NAME)
-        node.explicit = True
+            # record that reaches here duplicates the earlier one exactly. The
+            # earlier member named here is the first *explicit* claimant, not
+            # whichever member first implied the directory.
+            _reject_collision(name, node.explicit, _DUPLICATE_NAME)
+        node.explicit = name
 
 
 def _register_member(

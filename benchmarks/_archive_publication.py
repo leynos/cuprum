@@ -70,17 +70,24 @@ def _preflight_targets(
     """Reject every existing non-regular destination before publication."""
     for output in outputs:
         relative = output.destination.relative_to(output_root)
-        with open_existing_parent(
-            output_fd,
-            relative.parts[:-1],
-            destination=output.destination,
-        ) as parent_fd:
-            if parent_fd is None:
-                continue
-            require_regular_leaf(
-                leaf_mode(parent_fd, relative.parts[-1]),
+        try:
+            with open_existing_parent(
+                output_fd,
+                relative.parts[:-1],
                 destination=output.destination,
-            )
+            ) as parent_fd:
+                if parent_fd is None:
+                    continue
+                require_regular_leaf(
+                    leaf_mode(parent_fd, relative.parts[-1]),
+                    destination=output.destination,
+                )
+        except OSError as exc:
+            # The descriptor-relative stat reports only the basename, so attach
+            # the full destination: two `baseline.json` members in different
+            # directories are otherwise indistinguishable.
+            exc.add_note(f"while preflighting {output.destination}")
+            raise
 
 
 @contextmanager

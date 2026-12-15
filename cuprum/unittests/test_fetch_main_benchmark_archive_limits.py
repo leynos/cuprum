@@ -40,13 +40,12 @@ if typ.TYPE_CHECKING:
 # cannot extract cannot distinguish these ceilings, so the whole module is
 # gated; the fail-closed regression lives in
 # `test_fetch_main_benchmark_archive_root_creation`.
-_ANCHORED = pytest.mark.skipif(
+pytestmark = pytest.mark.skipif(
     not archive_fs.operations_available(),
     reason="artefact extraction requires anchored directory operations",
 )
 
 
-@_ANCHORED
 def test_extract_rejects_member_declaring_more_than_member_budget(
     tmp_path: pth.Path,
 ) -> None:
@@ -63,7 +62,6 @@ def test_extract_rejects_member_declaring_more_than_member_budget(
     )
 
 
-@_ANCHORED
 def test_extract_rejects_declared_total_above_archive_budget(
     tmp_path: pth.Path,
 ) -> None:
@@ -83,7 +81,6 @@ def test_extract_rejects_declared_total_above_archive_budget(
     )
 
 
-@_ANCHORED
 def test_extract_counts_directory_entries_in_the_declared_size(
     tmp_path: pth.Path,
 ) -> None:
@@ -105,7 +102,6 @@ def test_extract_counts_directory_entries_in_the_declared_size(
     )
 
 
-@_ANCHORED
 def test_extract_rejects_excess_members_before_constructing_the_zip(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: pth.Path,
@@ -124,7 +120,6 @@ def test_extract_rejects_excess_members_before_constructing_the_zip(
     )
 
 
-@_ANCHORED
 def test_extract_rejects_high_ratio_member_before_decompression(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: pth.Path,
@@ -165,7 +160,6 @@ def test_extract_rejects_high_ratio_member_before_decompression(
     [zipfile.ZIP_BZIP2, zipfile.ZIP_LZMA],
     ids=["bzip2", "lzma"],
 )
-@_ANCHORED
 def test_extract_rejects_compression_without_a_bounded_read(
     tmp_path: pth.Path,
     compression: int,
@@ -186,7 +180,6 @@ def test_extract_rejects_compression_without_a_bounded_read(
     )
 
 
-@_ANCHORED
 def test_extract_removes_partial_outputs_after_a_write_failure(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: pth.Path,
@@ -237,7 +230,6 @@ def test_extract_removes_partial_outputs_after_a_write_failure(
     )
 
 
-@_ANCHORED
 def test_extract_accepts_a_multi_chunk_member_within_both_budgets(
     tmp_path: pth.Path,
 ) -> None:
@@ -267,7 +259,6 @@ def test_extract_accepts_a_multi_chunk_member_within_both_budgets(
     )
 
 
-@_ANCHORED
 def test_extract_writes_ordinary_baseline_artefacts_within_budgets(
     tmp_path: pth.Path,
 ) -> None:
@@ -297,7 +288,6 @@ def test_extract_writes_ordinary_baseline_artefacts_within_budgets(
     )
 
 
-@_ANCHORED
 def test_staging_cleanup_failure_is_reported(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: pth.Path,
@@ -328,7 +318,6 @@ def test_staging_cleanup_failure_is_reported(
     )
 
 
-@_ANCHORED
 def test_staging_cleanup_failure_preserves_the_extraction_error(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: pth.Path,
