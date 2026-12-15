@@ -343,6 +343,11 @@ Other triggers:
       zero failures, each reporting 118 items, which is the 150-run evidence the
       `Flakiness` tolerance asks for: zero failures in 150 runs bounds the
       per-run failure rate at about 2% at 95% confidence. No retry was added.
+      Re-measured for `Run time` at `9e7f7076`: the six modules now present,
+      229 items, take 28.92 s pinned to two processors at load average 48-68,
+      with the slowest single item at 1.68 s. Earlier figures in this log --
+      10.4 s for 161 items and about 112 s for 165 at load 132 -- measured
+      smaller sets and are not comparable with it (D20).
       The loop had earlier been recorded as a 20-run sample because sustained
       host load above 100 made it unachievable; it completed once the host
       quietened.
