@@ -187,15 +187,23 @@ def test_a_settlement_that_ignores_cancellation_is_abandoned(
         reconciliation = asyncio.ensure_future(_reconcile_bounded(ctx, reconcile))
         await started.wait()
         reconciliation.cancel()
-        # Observe the cancellation rather than awaiting it: an unbounded wait
-        # never finishes, and the case must fail instead of hanging the suite.
-        done, _ = await asyncio.wait({reconciliation}, timeout=2.0)
-        returned = reconciliation in done
-        # Release the parked settlement so the loop can shut down cleanly even
-        # when the case is about to fail.
-        swallow.set()
-        await asyncio.gather(reconciliation, return_exceptions=True)
-        return returned
+        try:
+            # Observe the cancellation rather than awaiting it: an unbounded
+            # wait never finishes, and the case must fail instead of hanging.
+            done, _ = await asyncio.wait({reconciliation}, timeout=2.0)
+            returned = reconciliation in done
+            if returned:
+                # Completion alone would also admit an ordinary return or an
+                # unrelated error, so require the cancellation itself.
+                assert reconciliation.cancelled(), (
+                    "the reconciliation must end cancelled, not return a result"
+                )
+            return returned
+        finally:
+            # Release the parked settlement so the loop shuts down cleanly even
+            # when the assertion above is what ends the case.
+            swallow.set()
+            await asyncio.gather(reconciliation, return_exceptions=True)
 
     monkeypatch.setattr(
         "cuprum._subprocess_stream_settlement._drain_context",

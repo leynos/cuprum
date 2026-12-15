@@ -130,11 +130,16 @@ class _FileAccumulator:
     async def absorb(self, chunk: bytes) -> None:
         """Buffer, spill, or append the chunk; ignore it once released."""
         self._total += len(chunk)
+        # Checked before the spill branch, not only inside it: a released
+        # accumulator that already spilled would otherwise hand this chunk to
+        # `_append`, which writes to the file `cleanup` has just closed.
+        if self._released:
+            return
         if self._path is not None:
             await self._append(chunk)
             return
         buffered = self._buffer
-        if buffered is None or self._released:
+        if buffered is None:
             return
         buffered.extend(chunk)
         if self._should_spill(len(buffered)):
@@ -197,6 +202,14 @@ class _FileAccumulator:
         except OSError as exc:
             self._fail_storage(exc, CaptureEventCategory.STORAGE_WRITE_FAILED)
             return
+        if self._released:
+            # Cleanup ran while the create was in flight: it saw no handle to
+            # close, and the one just published has no other owner. Close and
+            # unlink here rather than leave a file the caller's timeout cannot
+            # account for. This runs before the cancellation can escape, which
+            # is why the create and this release both stay on the shielded path.
+            await self._release_unowned_spill(file)
+            return
         try:
             # ``bytes`` rather than the live buffer: the worker must see the
             # prefix as it stood when the spill was decided, not whatever a
@@ -238,6 +251,23 @@ class _FileAccumulator:
         if provisional is not None:
             provisional.keep = self._policy.keep_file
             self._provisional = None
+
+    async def _release_unowned_spill(self, handle: typ.IO[bytes]) -> None:
+        """Close and unlink a spill published after the accumulator was released.
+
+        The normal owner is `cleanup`, which closes `self._handle`. When
+        cleanup has already run, the handle this call was given was never in
+        that slot when it looked, so nothing else will close it. This is not a
+        storage failure, so it records none; the file is simply one the caller
+        will never read.
+        """
+        with contextlib.suppress(OSError):
+            await self._io.run(handle.close)
+        with contextlib.suppress(OSError):
+            await self._io.run(pathlib.Path(handle.name).unlink, missing_ok=True)
+        if self._handle is self._provisional:
+            self._handle = None
+        self._provisional = None
 
     async def _discard_failed_spill(
         self,
