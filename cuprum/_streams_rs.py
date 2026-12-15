@@ -3,11 +3,9 @@
 This module provides a thin wrapper around the optional Rust extension. Import
 or use it only when the Rust backend is installed.
 
-Integration status: pipeline hops are wired to ``rust_pump_pipeline_stream``
-through ``_pump_stream_dispatch`` (``cuprum/_pipeline_streams.py``), which
-probes ``has_pipeline_pump`` first and falls back to the Python pump when the
-installed wheel predates that entry point. ``rust_pump_stream`` remains the
-standalone entry point and keeps its drain-to-end-of-input contract.
+Integration status: pipeline hops use ``rust_pump_pipeline_stream`` from
+``cuprum._pipeline_pump_entry``; ``rust_pump_stream`` here remains the
+standalone entry point with its drain-to-end-of-input contract.
 ``rust_consume_stream`` is **implemented but not yet integrated** — no
 production code routes a consume through it; every consume currently uses the
 pure-Python ``_consume_stream``. Consume-side dispatch is deliberately
@@ -392,11 +390,9 @@ def rust_consume_stream(
     return native.rust_consume_stream(reader, buffer_size=validated_buffer_size)
 
 
-# The pipeline entry point lives in ``cuprum._pipeline_pump_entry`` so this
-# module stays within its size budget. Tests and callers substitute it *here*,
-# because this is where every other native entry point is substituted, so the
-# entry module consults these before asking the loaded extension. ``None``
-# means "ask the extension".
+# Substitution seams for the pipeline entry point, which lives in
+# ``cuprum._pipeline_pump_entry``: tests replace these because this is where
+# every other entry point is replaced. ``None`` means "ask the extension".
 rust_pump_pipeline_stream: cabc.Callable[[int, int], tuple[int, bool]] | None = None
 has_pipeline_pump: cabc.Callable[[], bool] | None = None
 

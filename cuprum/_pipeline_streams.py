@@ -206,7 +206,7 @@ async def _pump_over_raw_fds(
         reader_pause,
         lambda: _drain_reader_buffer(reader, writer),
     )
-    if prefix_closed:
+    if prefix_closed is True:
         # The close is already known, so submitting a worker would only make
         # it block on a read nothing will satisfy. Release the pair we just
         # acquired and let the dispatcher run the bounded settle instead.

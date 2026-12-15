@@ -49,12 +49,19 @@ def load_pipeline_pump() -> cabc.Callable[[int, int], tuple[int, bool]]:
     # callable, and a bound attribute is also what every other entry point in
     # this module uses. Consult it first, then fall back to the loaded
     # extension so the loader stays the seam for a real installation.
-    local = globals().get("rust_pump_pipeline_stream")
-    if callable(local):
-        return local
-    if _streams_rs.rust_pump_pipeline_stream is not None:
-        return _streams_rs.rust_pump_pipeline_stream
-    native = _streams_rs._load_native()
+    # Import the shim module on every call rather than holding the reference
+    # imported at module load: a missing shim must surface as a load failure
+    # here, which is the contract the caller's rollback relies on.
+    import cuprum._streams_rs as native_shim
+
+    # A substituted module attribute is the caller's stand-in for this
+    # installation; a real substitution also covers the raw backend, which is
+    # what an older wheel would lack. The shim is imported per call so a
+    # missing module still surfaces here as a load failure.
+    substituted = getattr(native_shim, "rust_pump_pipeline_stream", None)
+    if callable(substituted):
+        return substituted
+    native = native_shim._load_native()
     pipeline_pump = getattr(native, "rust_pump_pipeline_stream", None)
     if not callable(pipeline_pump):
         msg = "the installed Rust extension has no pipeline pump entry point"
@@ -81,11 +88,14 @@ def has_pipeline_pump() -> bool:
     # A substituted wrapper attribute is the caller's answer for this
     # installation; otherwise ask the loaded extension, which is what a real
     # older wheel would lack.
-    if _streams_rs.has_pipeline_pump is not None:
-        return bool(_streams_rs.has_pipeline_pump())
-    if _streams_rs.rust_pump_pipeline_stream is not None:
+    import cuprum._streams_rs as native_shim
+
+    forced = getattr(native_shim, "has_pipeline_pump", None)
+    if forced is not None:
+        return bool(forced())
+    if getattr(native_shim, "rust_pump_pipeline_stream", None) is not None:
         return True
-    native = _streams_rs._load_native()
+    native = native_shim._load_native()
     return callable(getattr(native, "rust_pump_pipeline_stream", None))
 
 

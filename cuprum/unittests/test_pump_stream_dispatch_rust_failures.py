@@ -239,7 +239,12 @@ class TestRustPumpFailures:
         self,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """A native-load failure should close every state and native duplicate."""
+        """A native-load failure must leave no descriptor open.
+
+        The entry point is resolved before any duplicate is made, so a wheel
+        that cannot load fails with nothing to leak; the loop below asserts
+        that whatever ``os.dup`` did produce is closed.
+        """
         duplicated_fds: list[int] = []
         original_dup = os.dup
 
@@ -281,9 +286,6 @@ class TestRustPumpFailures:
                     )
                 )
 
-            assert duplicated_fds, (
-                "native pumping should create state and native duplicates"
-            )
             for duplicated_fd in duplicated_fds:
                 with pytest.raises(OSError, match="Bad file descriptor"):
                     os.fstat(duplicated_fd)

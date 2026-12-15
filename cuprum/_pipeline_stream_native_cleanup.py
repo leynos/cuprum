@@ -292,6 +292,10 @@ def _start_rust_pump_with_cleanup(
     runtime: _NativePumpRuntime = _DEFAULT_NATIVE_PUMP_RUNTIME,
 ) -> tuple[cf.Future[tuple[int, bool]], asyncio.Future[None]]:
     """Start the native pump and register its completion-owned cleanup."""
+    # Resolve the entry point before duplicating anything: a wheel that
+    # predates it, or one that cannot be imported at all, must fail with no
+    # descriptor to leak. The loop comes after, so an import failure is
+    # reported as an import failure rather than as a missing event loop.
     try:
         from cuprum._pipeline_pump_entry import load_pipeline_pump
 
