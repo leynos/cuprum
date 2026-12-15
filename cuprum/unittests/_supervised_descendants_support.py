@@ -42,6 +42,7 @@ from tests.helpers.timeouts import (
 )
 
 if typ.TYPE_CHECKING:
+    import collections.abc as cabc
     from pathlib import Path
 
     from cuprum.sh import CommandResult, SafeCmd
@@ -274,9 +275,27 @@ def os_kill_and_wait(pid_file: Path, *, context: str) -> None:
     asyncio.run(wait_dead(pid, context=context))
 
 
+@contextlib.contextmanager
+def _reap_on_failure(pid_file: Path, *, context: str) -> cabc.Iterator[None]:
+    """Give a case a fallback reap that runs however its body ends.
+
+    A run that returns unexpectedly, or an assertion that fails before the
+    case reaches its own cleanup, would otherwise leave the sessioned worker
+    alive for the rest of the session. The fallback only kills a survivor, so
+    a case that already proved the worker dead is unaffected; a case that
+    asserts the worker is gone does so inside this context, before the
+    fallback can mask a leak.
+    """
+    try:
+        yield
+    finally:
+        os_kill_and_wait(pid_file, context=context)
+
+
 __all__ = [
     "_TreeRun",
     "_linux_only",
+    "_reap_on_failure",
     "assert_running",
     "captured_text",
     "os_kill_and_wait",

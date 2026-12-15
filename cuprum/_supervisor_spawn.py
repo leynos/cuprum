@@ -192,12 +192,21 @@ async def _spawn_attached_supervisor(
     child_fd: int,
     parent_sock: socket.socket,
 ) -> asyncio.subprocess.Process:
-    """Write the request and spawn a supervisor attached to the channel."""
-    delegate: asyncio.subprocess.Process | None = None
+    """Write the request and spawn a supervisor attached to the channel.
+
+    A spawn that fails leaves no process to reclaim: ``spawn_direct_process``
+    either returns a started supervisor or reports the failure after its own
+    reclamation, so this frame's only cleanup is the channel's.
+
+    Returns
+    -------
+    asyncio.subprocess.Process
+        The started supervisor.
+    """
     try:
         _write_all(descriptor_fd, _spawn_request_payload(config))
         os.lseek(descriptor_fd, 0, os.SEEK_SET)
-        delegate = await spawn_direct_process(
+        return await spawn_direct_process(
             DirectProcessConfig(
                 argv=_supervisor_argv(descriptor_fd, child_fd),
                 stdin=config.stdin,
@@ -212,15 +221,8 @@ async def _spawn_attached_supervisor(
             )
         )
     except BaseException:
-        if delegate is not None:
-            await _reclaim_supervisor(
-                delegate,
-                parent_sock,
-                observation=config.observation,
-            )
         parent_sock.close()
         raise
-    return delegate
 
 
 async def _start_supervisor(
@@ -348,6 +350,13 @@ async def spawn_supervised_process(
                         delegate,
                         parent_sock,
                         observation=config.observation,
+                        # The supervisor may have published a final record
+                        # before exiting with a startup failure; carry it to
+                        # the report, since it is the only evidence of what
+                        # the cleanup did. The command's pid is whatever the
+                        # record's own status names, so the report does not
+                        # invent one.
+                        reader=reader,
                     )
                 )
             finally:

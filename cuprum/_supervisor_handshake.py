@@ -18,11 +18,13 @@ from cuprum._subprocess_timeout import _raise_timeout_expired, _TimeoutContext
 from cuprum._supervised_cleanup_report import (
     SupervisedCleanupReport,
     report_supervised_cleanup,
+    report_supervised_final,
 )
 from cuprum._supervisor_channel import _AsyncFrameReader, send_terminate_request
 from cuprum._supervisor_failures import _raise_failure
 from cuprum._supervisor_protocol import (
     _Failure,
+    _Final,
     _ProtocolError,
     _Started,
     decode_record,
@@ -55,6 +57,7 @@ async def _reclaim_supervisor(
     control: socket.socket | None = None,
     *,
     observation: _StageObservation | None = None,
+    reader: _AsyncFrameReader | None = None,
 ) -> int | None:
     """Stop and reap a supervisor whose startup did not produce a command.
 
@@ -63,6 +66,12 @@ async def _reclaim_supervisor(
     command still running. ``SIGKILL`` remains the last resort for a supervisor
     that does not settle.
 
+    *reader* lets the reclaim recover the supervisor's own final record within
+    the same budget. That record is the only evidence of whether the command it
+    had already created was cleaned up, so dropping it would leave a startup
+    failure reporting no cleanup outcome at all — not even the survivors the
+    supervisor named.
+
     Returns
     -------
     int | None
@@ -70,19 +79,75 @@ async def _reclaim_supervisor(
     """
     if control is not None:
         _request_termination(control)
+    status, final = await _reap_within_budget(delegate, reader)
+    if final is not None:
+        # A startup failure can still leave descendants behind, and the final
+        # record is the only place the supervisor names them. The report is
+        # silent when the record carries no cleanup diagnostics.
+        report_supervised_final(observation, delegate.pid, final, status)
+    if status is not None:
+        return status
+    report_supervised_cleanup(
+        observation,
+        SupervisedCleanupReport.reclaim_failed(delegate.pid),
+    )
+    return None
+
+
+async def _reap_within_budget(
+    delegate: asyncio.subprocess.Process,
+    reader: _AsyncFrameReader | None,
+) -> tuple[int | None, _Final | None]:
+    """Reap the supervisor, collecting its final record while it settles.
+
+    Returns
+    -------
+    tuple[int | None, _Final | None]
+        The supervisor's status and the final record it published, either of
+        which may be missing.
+    """
+    final: _Final | None = None
     try:
-        return await asyncio.wait_for(delegate.wait(), _RECLAIM_TIMEOUT_S)
+        status = await asyncio.wait_for(delegate.wait(), _RECLAIM_TIMEOUT_S)
     except TimeoutError:
         with contextlib.suppress(OSError):
             delegate.kill()
         try:
-            return await asyncio.wait_for(delegate.wait(), _RECLAIM_TIMEOUT_S)
+            status = await asyncio.wait_for(delegate.wait(), _RECLAIM_TIMEOUT_S)
         except TimeoutError:
-            report_supervised_cleanup(
-                observation,
-                SupervisedCleanupReport.reclaim_failed(delegate.pid),
+            return None, None
+    if reader is not None:
+        final = await _drain_final(reader)
+    return status, final
+
+
+async def _drain_final(reader: _AsyncFrameReader) -> _Final | None:
+    """Read the supervisor's remaining records, keeping only its final one.
+
+    The channel may hold a started announcement the handshake never consumed,
+    so records are read until the stream ends rather than assuming the next one
+    is final. A channel that fails or ends early simply yields no record; the
+    reclaim's own report covers that case.
+
+    Returns
+    -------
+    _Final | None
+        The final record, when the supervisor published one.
+    """
+    final: _Final | None = None
+    try:
+        while True:
+            message = await asyncio.wait_for(
+                reader.next_message(),
+                _RECLAIM_TIMEOUT_S,
             )
-            return None
+            if message is None:
+                return final
+            record = decode_record(message)
+            if isinstance(record, _Final):
+                final = record
+    except (TimeoutError, OSError, _ProtocolError):
+        return final
 
 
 async def _read_first_message(

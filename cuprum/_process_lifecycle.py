@@ -27,6 +27,7 @@ from cuprum._process_signal import (
 )
 from cuprum._signal_reporting import signal_target_or_report
 from cuprum._supervisor_process import terminate_supervised_process
+from cuprum._supervisor_teardown import supervised_view
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
@@ -146,9 +147,7 @@ async def _terminate_process_with_wait(
     *observation* is the execution this teardown is acting for, so a target
     that could not be reached is reported against the span and the metric of
     the run it belongs to. It defaults to ``None`` because several teardown
-    routes have no execution to correlate with — the spawn-failure and
-    abandoned-run paths reach here before any observation exists — and those
-    keep the log record without inventing an identity for the event.
+    routes have no execution to correlate with.
 
     Returns
     -------
@@ -212,7 +211,12 @@ async def _terminate_supervised(
     """
     if process.returncode is not None:
         return _NO_STOP
-    settled = await terminate_supervised_process(process, policy.grace_period)
+    supervised = supervised_view(process)
+    if supervised is None:
+        # The policy says supervised but the process carries no cleanup record:
+        # an inconsistent bundle, reported as an undelivered stop.
+        return _NO_STOP
+    settled = await terminate_supervised_process(supervised, policy.grace_period)
     # The supervisor reports whether its own cleanup compelled a descendant
     # with SIGKILL; the host-side `settled` says only whether the supervisor
     # itself stayed within the allowance. A command that ignored SIGTERM can

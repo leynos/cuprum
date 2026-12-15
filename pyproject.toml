@@ -871,6 +871,7 @@ members = [
     "cuprum/_process_handle/settlement.py",
     "cuprum/_stdio_ownership.py",
     "cuprum/_stream_line_consumer.py",
+    "cuprum/_supervisor_process.py",
     "cuprum/_subprocess_stream_exit.py",
     "cuprum/_subprocess_stream_deadline.py",
     "cuprum/_subprocess_stream_settlement.py",
@@ -1023,9 +1024,9 @@ members = [
     "cuprum/_pipeline_stream_fds.py::_close_rust_reader_fd",
     "cuprum/_pipeline_stream_fds.py::_close_rust_state_fd",
     "cuprum/_streams_rs.py::_close_writer_after_pre_native_failure",
-    "cuprum/_supervisor_runtime.py",
+    "cuprum/_supervisor_signals.py::restore_signal_handlers",
 ]
-reason = "Five one-line fd closers plus the supervisor's standard-stream close loop. Each named closer documents one descriptor's ownership boundary, and four of the five are monkeypatch seams that the cleanup tests patch by name; a single closer parameterized by descriptor would delete the names the tests target. The supervisor closes descriptors 0, 1, and 2 in one loop with `contextlib.suppress`, so its fragment is the same ownership idiom in a different control shape, not a sixth named seam."
+reason = "Five one-line fd closers plus the supervisor's wake-up pipe close. Each named closer documents one descriptor's ownership boundary, and four of the five are monkeypatch seams that the cleanup tests patch by name; a single closer parameterized by descriptor would delete the names the tests target. The supervisor's close rides on the restore that also resets the dispositions, so its fragment is the same ownership idiom in a different control shape, not a sixth named seam. The member moved from `_supervisor_runtime.py` to `_supervisor_signals.py` when the process-wide dispositions were split out."
 
 [[tool.duplication_gate.allow]]
 members = [
@@ -1237,8 +1238,12 @@ members = ["cuprum/_subprocess_context.py::_cwd_arg", "cuprum/adapters/_support.
 reason = "Two total functions that map an optional value through `str`, one `str(cwd) if cwd is not None else None` and one `None if value is None else str(value)`. The matched text is the None-tolerance idiom this codebase uses at every optional-parameter boundary — the same idiom the None-guard entries above adjudicate — not a shared operation: one converts a path for a spawn keyword, the other renders an event field, and a helper accepting either would have to be generic over both meanings."
 
 [[tool.duplication_gate.allow]]
-members = ["cuprum/_rusage.py", "cuprum/sh/stdio_rules.py"]
-reason = "One two-line conjunction guard in each module: a resource delta refused when either snapshot is missing, a contested-stdin check refused when either stream is missing. The shared text is `if a is None or b is None`, the None-tolerance idiom recorded throughout this list, not a shared operation; the bodies that follow compute a child's CPU delta and compare two stdio targets, and neither can use the other's."
+members = [
+    "cuprum/_rusage.py",
+    "cuprum/sh/stdio_rules.py",
+    "cuprum/_supervisor_signals.py",
+]
+reason = "One two-line conjunction guard in each module: a resource delta refused when either snapshot is missing, a contested-stdin check refused when either stream is missing, and a reclaim refused when either the command or its ledger is missing. The shared text is `if a is None or b is None`, the None-tolerance idiom recorded throughout this list, not a shared operation; the bodies that follow compute a child's CPU delta, compare two stdio targets, and stop a command a failed supervision would otherwise leave running, and none can use another's. The supervisor's guard moved into `_reclaim_after_failure` when `main` was reduced to sequencing, so this entry follows it."
 
 [[tool.duplication_gate.allow]]
 members = ["cuprum/_pipeline_stream_fds.py", "cuprum/redaction.py"]
@@ -1335,3 +1340,18 @@ members = [
     "cuprum/_subprocess_stream_post_exit.py",
 ]
 reason = "Two teardown helpers in the streamed run and its post-exit module share the `process`/`execution` prologue and the prose documenting the one-shield rule, which is what the token window matches. Their bodies do different work: the run module's helper reconciles every owned task around `_reconcile_run_tasks`, while the post-exit helper terminates an owned group through `_terminate_all_shielded`, composing into the other. Extracting one body would couple the two phases and force the run module to import the teardown policy; the overlap is the shared teardown contract, not one operation written twice. Scoped by file because nose reports these as fragments without unit names."
+
+[[tool.duplication_gate.allow]]
+members = [
+    "cuprum/_supervisor_record.py",
+    "cuprum/_supervisor_handshake.py",
+]
+reason = "Two supervisor-side modules binding the protocol names they decode plus the same `TYPE_CHECKING` block. `_supervisor_handshake.py` reads the startup records and `_supervisor_record.py` reads the exit and final records, so each decodes a genuinely different subset (`_Started` and `_Failure` against `_Exited`, `_Final`, `_Started`, and `_Failure`) and cannot share one binding. Imports must bind in each module namespace; a common re-export would add an indirect dependency without removing those bindings."
+
+[[tool.duplication_gate.allow]]
+members = [
+    "cuprum/_pipeline_stream_fds.py",
+    "cuprum/_streams_rs.py",
+    "cuprum/_supervisor_signals.py",
+]
+reason = "The detector reports this family's supervisor span as an unnamed fragment (`_supervisor_signals.py:84-84`), so the exception names the three exact paths rather than the unit-keyed entry above. The named closers and the supervisor's wake-up pipe close are the same `os.close(descriptor)` ownership idiom in different control shapes; the named entry above records the full reasoning, and this one covers the unnamed span the detector emits."

@@ -5017,13 +5017,14 @@ for a survivor-held pipe is bounded by a two-second window, so a survivor
 cannot hold the run for the rest of its budget. Expiry of the work window with
 active work raises `TimeoutExpired` (reporting the work window when no timeout
 was configured); expiry of the pipe window preserves the command's recorded
-result. Reconciliation after either expiry is bounded by the work window, so a
+result. Reconciliation after either expiry receives a bounded wait, so a
 fragment callback started while a reader is being cancelled cannot hold the run
-open; any drains it had already settled are still reported. A caller
-cancellation during that reconciliation settles the run's tasks before the
-cancellation propagates. Cleanup that could not be observed is treated as
-unproven, never as settled. `INHERIT` and `OWN_GROUP` keep their previous drain
-behaviour.
+open; any drains it had already settled are still reported. If settlement is
+abandoned at that bound, the run releases its captures and output transports
+before the caller's cancellation propagates — that release is bounded resource
+cleanup, not proof that the tasks have finished. Cleanup that could not be
+observed is treated as unproven, never as settled. `INHERIT` and `OWN_GROUP`
+keep their previous drain behaviour.
 
 Cleanup on ordinary exit is part of the contract: when the command exits,
 bounded cleanup stops and reaps its descendants before `run()` returns, because
@@ -5104,13 +5105,15 @@ to a Cuprum logger at `WARNING`:
   by the `cuprum._group_teardown` logger for a run using
   `SUPERVISE_DESCENDANTS`.
 - `cuprum.supervised_record_missing` — a supervisor ended without sending its
-  final record, so descendant cleanup and the command's reported usage are
-  unproven. This is what a supervisor that a host or an operator killed
+  final record, so descendant cleanup is unproven. The command's reported usage
+  is unproven too when no valid exit record arrived; one that did arrive is
+  still reported. This is what a supervisor that a host or an operator killed
   directly looks like; it is distinct from a recorded incomplete cleanup.
 - `cuprum.supervised_supervisor_failed` — a supervisor sent a failure record
   after the command had started, instead of a final record. The message names
-  the stage, errno, and reason; cleanup and the command's reported usage are
-  unproven, and `cuprum.supervised_record_missing` follows.
+  the stage, errno, and reason; descendant cleanup is unproven, the command's
+  usage is unproven unless a valid exit record arrived, and
+  `cuprum.supervised_record_missing` follows.
 - `cuprum.supervised_cleanup_allowance_expired` — the host's wait for the
   supervisor expired even after the forced request. The host force-killed the
   supervisor and recorded the allowance it used, because the subtree may have
