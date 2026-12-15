@@ -32,12 +32,12 @@ the order the executor happened to run them in.
 
 from __future__ import annotations
 
-import contextlib
 import pathlib
 import typing as typ
 
 from cuprum._capture_decode import _DecodeSettings, _render
 from cuprum._capture_spill_io import (
+    _close_and_unlink_spill,
     _create_published_spill,
     _publish_spill,
     _SpillIo,
@@ -130,9 +130,8 @@ class _FileAccumulator:
     async def absorb(self, chunk: bytes) -> None:
         """Buffer, spill, or append the chunk; ignore it once released."""
         self._total += len(chunk)
-        # Checked before the spill branch, not only inside it: a released
-        # accumulator that already spilled would otherwise hand this chunk to
-        # `_append`, which writes to the file `cleanup` has just closed.
+        # Before the spill branch: a released accumulator that already spilled
+        # would otherwise hand this chunk to `_append`'s closed file.
         if self._released:
             return
         if self._path is not None:
@@ -188,9 +187,8 @@ class _FileAccumulator:
 
         The handle is published before the prefix is written, so a cancellation
         during those awaits still leaves teardown a way to remove what was
-        created. The caller's keep policy is applied by
-        :meth:`_promote_provisional_spill` once the spill has succeeded, since
-        only a file that took the prefix has earned it.
+        created. `_promote_provisional_spill` applies the keep policy once the
+        spill has succeeded, since only a file that took the prefix earned it.
         """
         buffered = self._buffer
         if buffered is None:
@@ -203,12 +201,9 @@ class _FileAccumulator:
             self._fail_storage(exc, CaptureEventCategory.STORAGE_WRITE_FAILED)
             return
         if self._released:
-            # Cleanup ran while the create was in flight: it saw no handle to
-            # close, and the one just published has no other owner. Close and
-            # unlink here rather than leave a file the caller's timeout cannot
-            # account for. This runs before the cancellation can escape, which
-            # is why the create and this release both stay on the shielded path.
-            await self._release_unowned_spill(file)
+            # Cleanup ran while the create was in flight, so it saw no handle
+            # to close and this one has no owner. Release it here and now.
+            await self._release_spill(file)
             return
         try:
             # ``bytes`` rather than the live buffer: the worker must see the
@@ -252,37 +247,12 @@ class _FileAccumulator:
             provisional.keep = self._policy.keep_file
             self._provisional = None
 
-    async def _close_and_unlink_spill(self, handle: typ.IO[bytes]) -> None:
-        """Close a spill file, unlink it, and drop its now-dead publication.
-
-        Both calls are housekeeping on the way out of a transition that will
-        not keep this file, so each tolerates its own failure: the descriptor
-        or the name may already be gone, and holding the caller up over either
-        buys nothing. They still go through `run`, because closing on the loop
-        is the same blocking call that took the spill off it.
-
-        Dropping the reference afterwards matters for the same reason: the
-        provisional handle was published so teardown could reach the file, and
-        once the file is gone a later close would only duplicate the one here.
-        """
-        with contextlib.suppress(OSError):
-            await self._io.run(handle.close)
-        with contextlib.suppress(OSError):
-            await self._io.run(pathlib.Path(handle.name).unlink, missing_ok=True)
+    async def _release_spill(self, handle: typ.IO[bytes]) -> None:
+        """Close, unlink, and unpublish a spill this accumulator will not keep."""
+        await _close_and_unlink_spill(self._io, handle)
         if self._handle is self._provisional:
             self._handle = None
         self._provisional = None
-
-    async def _release_unowned_spill(self, handle: typ.IO[bytes]) -> None:
-        """Close and unlink a spill published after the accumulator was released.
-
-        The normal owner is `cleanup`, which closes `self._handle`. When
-        cleanup has already run, the handle this call was given was never in
-        that slot when it looked, so nothing else will close it. This is not a
-        storage failure, so it records none; the file is simply one the caller
-        will never read.
-        """
-        await self._close_and_unlink_spill(handle)
 
     async def _discard_failed_spill(
         self,
@@ -290,7 +260,7 @@ class _FileAccumulator:
         exc: OSError,
     ) -> None:
         """Remove a spill file that never took the prefix, and stop retrying."""
-        await self._close_and_unlink_spill(handle)
+        await self._release_spill(handle)
         self._fail_storage(exc, CaptureEventCategory.STORAGE_WRITE_FAILED)
 
     def _fail_storage(
