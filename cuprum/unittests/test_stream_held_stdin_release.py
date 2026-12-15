@@ -19,9 +19,13 @@ import typing as typ
 import pytest
 
 if typ.TYPE_CHECKING:
+    import collections.abc as cabc
+
     from cuprum._subprocess_execution import _SubprocessExecution
+    from cuprum._subprocess_stream_deadline import _Reconcile
     from cuprum._subprocess_wait_types import _DrainPair
 
+import cuprum._subprocess_stream_settlement as settlement_module
 from cuprum._subprocess_stream_deadline import _CollectionContext
 from cuprum.unittests._stream_contract_support import _owned_tasks
 from cuprum.unittests._supervisor_review_support import _posix_only
@@ -95,11 +99,84 @@ async def _spawn_held_stdin_child() -> asyncio.subprocess.Process:
     )
 
 
+def _outliving_reconcile(release: asyncio.Event) -> _Reconcile:
+    """Return a settlement that absorbs cancellation until *release* is set.
+
+    A double that settled on the caller's cancellation would leave the
+    settlement done, and the route would correctly skip the abandonment
+    release. This case is about that release, so the settlement has to survive
+    the cancellation to reach it.
+
+    Returns
+    -------
+    _Reconcile
+        The settlement the case hands to `_reconcile_bounded`.
+    """
+
+    async def reconcile(*_args: object) -> _DrainPair:
+        """Absorb cancellation until released, then settle with nothing.
+
+        Returns
+        -------
+        _DrainPair
+            The empty pair this double settles with, never reached by the
+            route it is abandoned through.
+        """
+        while not release.is_set():
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                continue
+        return typ.cast("_DrainPair", None)
+
+    return reconcile
+
+
+async def _cancel_while_parked(
+    ctx: _CollectionContext,
+    reconcile: _Reconcile,
+    closing: asyncio.Event,
+    read_descriptor: cabc.Callable[[], bool],
+) -> bool:
+    """Cancel a bounded reconcile once its writer's close has begun.
+
+    The synchronisation is *closing*, which the writer sets after it has
+    started a close that cannot flush — not the settlement double, which starts
+    before the close and would let the case read a descriptor nobody had tried
+    to release yet.
+
+    Returns
+    -------
+    bool
+        Whether the descriptor was still open once the cancellation returned,
+        read with no intervening yield.
+    """
+    from cuprum._subprocess_stream_settlement import _reconcile_bounded
+
+    reconciliation = asyncio.ensure_future(_reconcile_bounded(ctx, reconcile))
+    await asyncio.wait_for(closing.wait(), 10.0)
+    assert read_descriptor(), (
+        "the descriptor must be open when the close begins, or the case is "
+        "about a pipe that was never held"
+    )
+    reconciliation.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await reconciliation
+    return read_descriptor()
+
+
 async def _parked_writer(
     stdin: asyncio.StreamWriter,
     transport: object,
+    closing: asyncio.Event,
 ) -> None:
-    """Fill the pipe and start the close that cannot flush, then park."""
+    """Fill the pipe and start the close that cannot flush, then park.
+
+    *closing* is set once the graceful close has been started and the
+    descriptor is still open, which is the state the abandonment has to
+    resolve. The case waits on it rather than on the reconciliation double, so
+    the descriptor it later reads really is one a close left behind.
+    """
     stdin.write(b"x" * (1 << 20))
     with contextlib.suppress(TimeoutError):
         await asyncio.wait_for(stdin.drain(), 0.5)
@@ -108,6 +185,7 @@ async def _parked_writer(
     assert _stdin_descriptor_is_open(transport), (
         "the descendant must hold the read end, so the close cannot flush"
     )
+    closing.set()
     await asyncio.Event().wait()
 
 
@@ -124,8 +202,6 @@ def test_an_in_progress_stdin_close_releases_the_real_descriptor(
     real pipe, and it drives `_reconcile_bounded` rather than calling the close
     helper directly — the helper under test is the route, not the method.
     """
-    from cuprum._subprocess_stream_settlement import _reconcile_bounded
-
     monkeypatch.setattr(
         "cuprum._subprocess_stream_settlement._INCOMPLETE_CLEANUP_DRAIN_S",
         0.05,
@@ -137,51 +213,58 @@ def test_an_in_progress_stdin_close_releases_the_real_descriptor(
         Returns
         -------
         tuple[bool, bool]
-            Whether the descriptor was open when the close began, and whether
-            it was still open once the cancellation had propagated.
+            Whether the descriptor was still open once the cancellation had
+            propagated, and whether the abandonment release ran at all.
         """
+        seen: list[str] = []
+        release = asyncio.Event()
+        original_release = settlement_module._release_abandoned_run
+
+        async def tracking_release(context: _CollectionContext) -> None:
+            """Record that the route reached its release, then release."""
+            seen.append("released")
+            await original_release(context)
+
+        monkeypatch.setattr(
+            settlement_module,
+            "_release_abandoned_run",
+            tracking_release,
+        )
         process = await _spawn_held_stdin_child()
         stdin = process.stdin
         assert stdin is not None, "the case needs a real stdin pipe"
         transport = stdin.transport
-        writer = asyncio.ensure_future(_parked_writer(stdin, transport))
+        closing = asyncio.Event()
+        writer = asyncio.ensure_future(_parked_writer(stdin, transport, closing))
         ctx = _CollectionContext(
             process=process,
             execution=_supervised_execution(),
             tasks=_owned_tasks((None, None), stdin_task=writer),
             pid=None,
         )
-        held = asyncio.Event()
-
-        async def reconcile(*_args: object) -> _DrainPair:
-            """Hold the settlement so the cancellation is what ends it."""
-            held.set()
-            await asyncio.Event().wait()
-            msg = "the abandoned reconcile owes no drains"
-            raise AssertionError(msg)
-
         try:
-            reconciliation = asyncio.ensure_future(_reconcile_bounded(ctx, reconcile))
-            await held.wait()
-            # The close has begun but cannot flush; the descriptor is open now.
-            opened = _stdin_descriptor_is_open(transport)
-            reconciliation.cancel()
-            with pytest.raises(asyncio.CancelledError):
-                await reconciliation
-            # Read immediately: no yield, so this is what the route left behind.
-            return opened, _stdin_descriptor_is_open(transport)
+            # The return value is read with no yield after it, so it really is
+            # the state the route left behind rather than a later loop pass.
+            still_open = await _cancel_while_parked(
+                ctx,
+                _outliving_reconcile(release),
+                closing,
+                lambda: _stdin_descriptor_is_open(transport),
+            )
         finally:
             # SIGKILL the direct child and wait, so the pipe closes and the
             # grandchild's watch pipe reaches end-of-file; nothing here owns the
             # grandchild.
+            release.set()
             process.kill()
             await process.wait()
             writer.cancel()
             await asyncio.gather(writer, return_exceptions=True)
+        return still_open, bool(seen)
 
-    opened, still_open = asyncio.run(run_case())
+    still_open, released = asyncio.run(run_case())
 
-    assert opened, "the descendant must hold the read end, so the close cannot flush"
+    assert released, "the cancellation must reach the abandonment release"
     assert not still_open, (
         "the abandonment must close the real stdin descriptor before the "
         "cancellation returns"
