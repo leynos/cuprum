@@ -160,8 +160,7 @@ def test_skipped_final_drain_is_rejected(predicted: SkippedDrain) -> None:
     )
     named = {violation.field for violation in report.violations}
     assert predicted.field in named, (
-        f"{cell_id}: the rejection must name {predicted.field!r}; it named "
-        f"{named!r}"
+        f"{cell_id}: the rejection must name {predicted.field!r}; it named {named!r}"
     )
 
 
