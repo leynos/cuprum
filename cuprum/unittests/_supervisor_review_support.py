@@ -26,6 +26,7 @@ if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
 _COMMAND_PID = 4_100_001
+_SUPERVISOR_PID = 4_100_009
 _WORKER_PID = 4_100_002
 _linux_only = pytest.mark.skipif(
     not sys.platform.startswith("linux"),
@@ -370,9 +371,13 @@ class _UnreapableDelegate:
 
 
 class _ReapedDelegate:
-    """A supervisor delegate that has already exited."""
+    """A supervisor delegate that has already exited.
 
-    pid = _COMMAND_PID
+    Its pid is deliberately *not* the command's, so a report that attributes
+    cleanup to the supervisor rather than the command is detectable.
+    """
+
+    pid = _SUPERVISOR_PID
 
     def kill(self) -> None:
         """Accept a forced kill that is never needed."""
@@ -396,3 +401,18 @@ class _StartedThenEndReader:
             self._sent = True
             return {"type": "started", "pid": _COMMAND_PID}
         return None
+
+
+class _MalformedThenEndReader:
+    """A control reader that yields an undecodable frame, then ends."""
+
+    def __init__(self) -> None:
+        """Start before the malformed frame."""
+        self._sent = False
+
+    async def next_message(self) -> dict[str, object]:
+        """Return a frame the protocol cannot decode, then end the channel."""
+        if not self._sent:
+            self._sent = True
+            return {"type": "not-a-record-type"}
+        raise OSError
