@@ -63,7 +63,15 @@ pub(crate) fn try_splice_pump(
         tracing::debug!("splice unsupported for these descriptors; using read/write fallback");
         return None;
     }
-    Some(splice_loop(reader_fd, writer_fd, chunk_size, first, mode))
+    Some(splice_loop(
+        SpliceEnds {
+            source: reader_fd,
+            sink: writer_fd,
+        },
+        chunk_size,
+        first,
+        mode,
+    ))
 }
 
 /// Perform a single splice call, retrying on `EINTR`.
@@ -103,6 +111,16 @@ fn splice_once_with(
     }
 }
 
+/// The two descriptor ends one splice transfer moves bytes between.
+///
+/// Grouped rather than passed separately so the loop's parameters stay a
+/// readable set of distinct facts instead of two interchangeable descriptors.
+#[derive(Clone, Copy)]
+struct SpliceEnds<'a> {
+    source: BorrowedStream<'a>,
+    sink: BorrowedStream<'a>,
+}
+
 /// Splice until EOF, downstream close, or error, from a pre-computed first
 /// outcome.
 ///
@@ -113,17 +131,16 @@ fn splice_once_with(
 /// transfer; whether the reader is then drained or left to the caller is the
 /// transfer mode's decision, and the two contracts differ only there.
 fn splice_loop(
-    fd_in: BorrowedStream<'_>,
-    fd_out: BorrowedStream<'_>,
+    ends: SpliceEnds<'_>,
     chunk_size: usize,
     first: Result<usize, PumpError>,
     mode: TransferMode,
 ) -> Result<PumpSummary, PumpError> {
     accumulate_splices(
         first,
-        || splice_once(fd_in, fd_out, chunk_size),
+        || splice_once(ends.source, ends.sink, chunk_size),
         mode,
-        || drain_reader(fd_in, chunk_size),
+        || drain_reader(ends.source, chunk_size),
     )
 }
 

@@ -4108,7 +4108,7 @@ category, registered in the dispatcher and in the portable or POSIX tuple; it
 communicates only through the child's actual bytes and closures, and gets its
 deadline from the supervisor rather than an in-process sleep.
 
-### Aggregate stream-operation observation
+### Aggregate Python stream-operation observation
 
 The stream paths expose opt-in aggregate completion telemetry through
 `cuprum.stream_observation.observe_stream_operation`. Registration is
