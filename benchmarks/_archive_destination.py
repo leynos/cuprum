@@ -63,10 +63,10 @@ def resolve_destination(destination: pth.Path, name: str) -> pth.Path:
     """  # ruff: ignore[docstring-extraneous-exception] - callees raise these.
     try:
         return destination.resolve(strict=True)
-    except RuntimeError:
+    except RuntimeError as exc:
         # Python 3.12 raises RuntimeError rather than OSError for a loop.
         msg = _SYMLINK_LOOP.format(name=name)
-        raise ValueError(msg) from None
+        raise ValueError(msg) from exc
     except OSError as exc:
         _raise_for_classified(exc, destination, name=name)
     return destination.resolve()

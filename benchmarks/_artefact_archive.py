@@ -1,16 +1,12 @@
 """Bounded extraction of GitHub Actions artefact archives.
 
 The HTTP layer caps the compressed download, so this module owns the matching
-expanded-size policy: only STORED and DEFLATED members are accepted, a bounded
-preflight counts central-directory records before ``ZipFile`` allocates them,
-and per-member, whole-archive, and member-count ceilings bound the rest.
+expanded-size policy: only STORED and DEFLATED members are accepted, and a
+bounded preflight counts records before ``ZipFile`` allocates them.
 
 Central-directory parsing lives in :mod:`benchmarks._archive_preflight`, and
-raw-name, layout, and lock-path policy in :mod:`benchmarks._archive_layout`.
-An exclusive output-directory lock pins the output root across staging and
-publication, and every staging and destination operation is relative to a
-verified descriptor. Extraction therefore fails before creating any output
-directory on a platform without anchored directory operations.
+raw-name policy in :mod:`benchmarks._archive_layout`. An exclusive lock pins the
+output root, and every staging and destination operation is descriptor-relative.
 """
 
 from __future__ import annotations
@@ -141,6 +137,14 @@ def _resolve_output_directory(output_dir: pth.Path) -> pth.Path:
         raise ValueError(msg) from exc
 
 
+def _close_noting(sink: typ.IO[bytes], primary: BaseException) -> None:
+    """Close *sink*, noting a failure on *primary* rather than raising it."""
+    try:
+        sink.close()
+    except OSError as exc:
+        primary.add_note(f"staged stream close failed: {exc}")
+
+
 def _require_single_component(value: str, *, source: str) -> None:
     """Reject an injected basename that is not one path component."""
     if value in {"", ".", ".."} or "/" in value:
@@ -172,7 +176,6 @@ class _DiscardingSink:
 
     @staticmethod
     def write(chunk: bytes, /) -> int:
-        """Discard *chunk* and report it as written."""
         return len(chunk)
 
 
@@ -210,17 +213,17 @@ class _MemberStager:
         payload_name = self.tokens(16)
         _require_single_component(payload_name, source="token_factory")
         descriptor = open_payload_file(self.payload_fd, payload_name)
-        # Record ownership only after exclusive creation succeeds, so a
-        # pre-existing file with this generated name is never cleaned up.
+        # Record ownership only after exclusive creation succeeds.
         self.staging.owned.append(payload_name)
-        # The extraction owns the descriptor for its whole life; the stream
-        # borrows it (`closefd=False`), so a buffered-construction failure
-        # cannot close it behind this context and leave a double close.
-        with (
-            closing_descriptor(descriptor),
-            open_file_descriptor(descriptor, mode="wb") as sink,
-        ):
-            stream_member_to_disk(compressed, member, sink, self.budget)
+        # Borrowed `closefd=False` keeps a failed flush from replacing the error.
+        with closing_descriptor(descriptor):
+            sink = open_file_descriptor(descriptor, mode="wb")
+            try:
+                stream_member_to_disk(compressed, member, sink, self.budget)
+            except BaseException as stream_error:
+                _close_noting(sink, stream_error)
+                raise
+            sink.close()
         return StagedOutput(
             destination=destination,
             payload_parts=(payload_name,),
@@ -332,10 +335,9 @@ def extract_artefact_archive(
 ) -> tuple[pth.Path, ...]:
     """Extract a downloaded artefact zip into *output_dir* safely.
 
-    Extraction is POSIX-only. It anchors every directory operation to a
-    descriptor with ``dir_fd``, ``O_DIRECTORY``, and ``O_NOFOLLOW``, and a
-    platform that lacks them is refused before any output exists rather than
-    falling back to path-based writes that cannot be contained.
+    Extraction is POSIX-only: it anchors every directory operation to a
+    descriptor with ``dir_fd``, ``O_DIRECTORY``, and ``O_NOFOLLOW``, refusing a
+    platform that lacks them before any output exists.
 
     Parameters
     ----------
@@ -367,18 +369,16 @@ def extract_artefact_archive(
         contains a NUL or backslash,
         uses a non-portable or ambiguous spelling, claims the reserved lock
         entry, or the archive exceeds a member-count or expanded-byte ceiling.
-        The lexical, member-count, and declared-size checks run before the
-        output directory exists; header and CRC checks run while staging.
-        Nothing is published until every member has validated.
+        Lexical, member-count, and declared-size checks run before the output
+        directory exists; header and CRC checks run while staging.
     zipfile.BadZipFile
         If *archive_bytes* is not a valid ZIP archive. Nothing is published.
     OSError
         If the output-directory lock cannot be acquired or publication fails.
     """  # ruff: ignore[docstring-extraneous-exception] - helpers raise these for the public contract.
     require_operations()
-    # Lexical validation, the member-count ceiling, and the declared-size
-    # ceiling run before the output directory is created. Local-header and CRC
-    # checks run while staging, which is still before publication.
+    # Lexical, count, and declared-size checks run before the output directory
+    # exists; header and CRC checks run while staging, still before publication.
     with _validated_contents(archive_bytes, limits) as contents:
         # Resolve once, so the record check and publication agree on the root.
         output_root = _resolved_output_root(output_dir)

@@ -12,10 +12,9 @@ the extraction, and the failure is surfaced rather than swallowed. A setup
 failure cleans up what it created and preserves the original error, attaching
 any cleanup failure as a note.
 
-Creation and the extractor's first `open` of the staging entry are separate
-calls too, so a writer that already has write access inside the private
-staging directory could race them. That window is outside the concurrency
-guarantee; the identity recorded at creation is what cleanup later compares.
+Creation and the extractor's first `open` are separate calls, so a writer
+already inside the private staging directory could race them; that window is
+outside the concurrency guarantee.
 """
 
 from __future__ import annotations
