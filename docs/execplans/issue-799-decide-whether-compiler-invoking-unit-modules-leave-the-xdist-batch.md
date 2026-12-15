@@ -99,6 +99,20 @@ xdist figures are described as bounds.
       `test_cargo_build_warnings_contract.py` skipped as designed because that
       leg has no modern-stable toolchain. The same run's only failure was
       mdtablefix on the ADR, a wrap already corrected in a later commit.
+
+- [ ] (2026-12-15) State at hand-off. Head is `278a416c3`, a marker-free commit
+      that started the `pull_request` runs the ruleset needs. Of the checks on
+      it, every one that exercises this change passed: `lint-test`, all three
+      `Typecheck and test` legs (3.13, 3.14, 3.15), the extension-gated jobs,
+      the modern-stable job and four of the five wheel builds. `coverage` and
+      `benchmark-ratchet` were still running. The one failure is
+      `build-wheels / build-native-wheels (macos-latest, arm64)`, whose
+      compile step failed in 1m55s; that same job succeeded in both earlier
+      runs on this branch, so it is a runner-side transient and should be
+      re-run rather than investigated. To finish: wait for `coverage` and
+      `benchmark-ratchet`, re-run the failed macOS job with
+      `gh run rerun 49601341093 --failed` once the run completes, then
+      `gh pr merge 851 --squash`.
 - [ ] Move the PR to ready and merge. Note that the `main-required-checks`
       ruleset requires `lint-test`, `coverage`, `benchmark-ratchet` and the
       wheel jobs. `coverage` and `benchmark-ratchet` are `pull_request`-only, so
