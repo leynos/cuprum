@@ -23,6 +23,7 @@ import typing as typ
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
+    from cuprum._subprocess_execution import _SubprocessExecution
     from cuprum.sh import ExecutionContext
 
 
@@ -55,6 +56,29 @@ def teardown_policy_for(
         ctx.cancel_grace,
         owns_group=ownership.owns_group,
         supervised=ownership.supervised,
+    )
+
+
+def teardown_policy_for_execution(
+    execution: _SubprocessExecution,
+) -> _TeardownPolicy:
+    """Return the teardown policy this run's own recorded facts imply.
+
+    The single-command teardown sites — the deadline's exit-expiry and the
+    startup abandonment — both read the same two facts off the execution, so
+    deriving them here keeps those sites from restating the pair.
+
+    Returns
+    -------
+    _TeardownPolicy
+        The policy this run's ``cancel_grace`` and ownership facts describe.
+    """
+    return teardown_policy_for(
+        execution.ctx,
+        ownership=_OwnershipFacts(
+            owns_group=execution.owns_process_group,
+            supervised=execution.supervises_descendants,
+        ),
     )
 
 

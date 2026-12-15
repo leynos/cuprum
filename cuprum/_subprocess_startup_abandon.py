@@ -72,7 +72,9 @@ from cuprum._process_lifecycle import _shielded_cleanup, _terminate_all_shielded
 from cuprum._reclaim_reporting import _ReclaimFailure, _report_reclaim_failure
 from cuprum._stream_transport import _stream_transport
 from cuprum._subprocess_output_discard import _discard_outputs
-from cuprum._teardown_policy import _OwnershipFacts, teardown_policy_for
+from cuprum._teardown_policy import (
+    teardown_policy_for_execution,
+)
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
@@ -147,13 +149,7 @@ async def _stop_child(
     try:
         await _terminate_all_shielded(
             (process,),
-            teardown_policy_for(
-                execution.ctx,
-                ownership=_OwnershipFacts(
-                    owns_group=execution.owns_process_group,
-                    supervised=execution.supervises_descendants,
-                ),
-            ),
+            teardown_policy_for_execution(execution),
             observations=(execution.observation,),
         )
     except Exception as error:  # ruff: ignore[blind-except] - a cleanup failure is reported and the sequence continues, so the caller's own error survives.

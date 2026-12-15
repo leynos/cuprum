@@ -649,6 +649,18 @@ differs; injected-double tests assert the double was actually called.
   completes." That is a service-side precondition, not something the branch can
   fix: the remedy is a full review, so one was queued through `comenq`, and the
   pre-merge check will be retried once it completes.
+- A third rebase followed onto `main` at `ad74c78a6`, whose #847 made one run
+  deadline the single budget source and replaced the exit wait's inline
+  arithmetic with `_budget_for_exit_wait` and `_expire_exit_wait`. Three
+  remnants of this branch's pre-#847 code conflicted and were resolved to the
+  unified form: the exit wait keeps main's `_budget_for_exit_wait` call plus
+  this branch's `_OwnershipFacts`; `_expire_exit_wait` builds its policy through
+  `teardown_policy_for` so a supervised expiry still passes `supervised=True`;
+  and `test_only_a_supervised_exit_wait_deducts_startup_time` is deleted,
+  because #847 deducts startup for every policy and main's own
+  `test_one_run_deadline` suites cover the unified behaviour. The `pyproject`
+  type-guard family took main's count plus this branch's
+  `_subprocess_stream_post_exit.py` member.
 
 ## Decision log
 

@@ -52,7 +52,11 @@ import typing as typ
 from cuprum._process_exit import _await_process_exit
 from cuprum._process_lifecycle import _terminate_all_shielded
 from cuprum._subprocess_timeout import _require_timeout
-from cuprum._teardown_policy import _OwnershipFacts, teardown_policy_for
+from cuprum._teardown_policy import (
+    _OwnershipFacts,
+    teardown_policy_for,
+    teardown_policy_for_execution,
+)
 from cuprum._timeout_reporting import _report_timeout_expiry
 
 if typ.TYPE_CHECKING:
@@ -214,13 +218,7 @@ async def _expire_exit_wait(
     """
     await _terminate_all_shielded(
         (process,),
-        teardown_policy_for(
-            execution.ctx,
-            ownership=_OwnershipFacts(
-                owns_group=execution.owns_process_group,
-                supervised=execution.supervises_descendants,
-            ),
-        ),
+        teardown_policy_for_execution(execution),
         observations=(execution.observation,),
     )
     _report_timeout_expiry(
