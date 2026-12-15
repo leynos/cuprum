@@ -74,8 +74,14 @@ pub(super) fn rust_pump_stream(
     writer_fd: i64,
     buffer_size: i64,
 ) -> PyResult<u64> {
-    run_pump(py, reader_fd, writer_fd, buffer_size, pump_stream)
-        .map(|summary| summary.bytes_written)
+    run_pump(
+        py,
+        reader_fd,
+        writer_fd,
+        buffer_size,
+        |source, writer, size| pump_stream(source, writer, size),
+    )
+    .map(|summary| summary.bytes_written)
 }
 
 /// Pump one pipeline hop outside the GIL, stopping at a downstream close.
@@ -102,8 +108,14 @@ pub(super) fn rust_pump_pipeline_stream(
     writer_fd: i64,
     buffer_size: i64,
 ) -> PyResult<(u64, bool)> {
-    run_pump(py, reader_fd, writer_fd, buffer_size, pump_pipeline_stream)
-        .map(|summary| (summary.bytes_written, summary.downstream_closed))
+    run_pump(
+        py,
+        reader_fd,
+        writer_fd,
+        buffer_size,
+        |source, writer, size| pump_pipeline_stream(source, writer, size),
+    )
+    .map(|summary| (summary.bytes_written, summary.downstream_closed))
 }
 
 /// Share the descriptor hand-off and GIL release between both pump entry points.
