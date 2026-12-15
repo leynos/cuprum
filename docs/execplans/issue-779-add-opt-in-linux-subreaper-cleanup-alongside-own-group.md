@@ -632,6 +632,23 @@ differs; injected-double tests assert the double was actually called.
   matrices passing, and `mergeStateStatus` reading `CLEAN`. The two assessments
   and the formal review were re-requested against this head, since the earlier
   requests were bound to the pre-renumber base/head.
+- The renumber pass itself was incomplete: it updated every *documentation*
+  reference but missed four inline Python comments — two in
+  `_subprocess_stream_deadline.py` and one each in the two drain tests — that
+  still attributed the late-work rule to ADR-0035. An assessment caught them.
+  The lesson is that a renumber is a repository-wide identifier change and must
+  be swept by symbol, not by file type; `grep -rn "ADR-00NN"` over every
+  tracked file is the check, and the plan's own doc-only sweep was not.
+- Both assessments came back clear against `ea3471e44`: the ExecPlan one after
+  the ADR-comment fix, and the original-issue one recording "no verified new
+  `INHERIT` or `OWN_GROUP` regression" and retaining the earlier withdrawal of
+  the legacy-expiry claim. The only remaining blocker CodeRabbit names is the
+  *saved pre-merge assessment*, and `@coderabbitai run pre-merge checks` failed
+  three times with "repository configuration was unavailable for this revision.
+  Trigger a full review … then rerun pre-merge checks after the review
+  completes." That is a service-side precondition, not something the branch can
+  fix: the remedy is a full review, so one was queued through `comenq`, and the
+  pre-merge check will be retried once it completes.
 
 ## Decision log
 
