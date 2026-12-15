@@ -666,3 +666,13 @@ clippy, Whittaker, and Rust-test paths.
   `RunOutputOptions` docstring, and this plan's Constraints, Risks, Decision
   log, and Artefacts). The change is otherwise unchanged; the whole-required-CI
   green result stands subject to a re-run on the new head.
+
+- Revision note (2026-12-15, CodeRabbit review round 3): the app review found
+  three further soundness gaps. UTF-7 *over-reports* pending bytes, so the trim
+  now returns the longest prefix a strict final decode accepts rather than the
+  head minus its pending bytes; the ``unicode-escape`` family is not
+  prefix-monotonic and joins IDNA and punycode in the head refusal; the roadmap
+  14.1.4 criterion, the users' guide, the design doc, the CHANGELOG, the
+  `RunOutputOptions` docstring, and the refusal message were aligned to the
+  admitted set. The UTF-7 test now feeds the whole payload so truncation and
+  the repair actually run. `make python-lint` returns 0 with these changes.
