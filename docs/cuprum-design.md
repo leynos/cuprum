@@ -3163,7 +3163,7 @@ launcher belongs on `launch_detached()`. The policy is Linux-only and is
 refused on `lines()`, pipelines, owned handles, and detached launch before a
 child exists. The accepted rationale, the rejected alternatives, and the
 residual limits are recorded in
-[ADR-034](adrs/adr-0034-opt-in-supervised-descendants.md).
+[ADR-035](adrs/adr-0035-opt-in-supervised-descendants.md).
 
 The group teardown path uses `cuprum/_group_teardown.py`, which owns the
 unsettled-teardown reports and the `group_teardown` execution event, and
