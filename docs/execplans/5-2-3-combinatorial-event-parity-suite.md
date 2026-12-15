@@ -336,7 +336,9 @@ Other triggers:
       and modified modules take 10.4 s for all 161 of their items (118 matrix,
       30 fault, 3 property, 10 behaviour) on `taskset -c 0,1`,
       well inside the 60 s limit, and no single item approaches 10 s.
-- [x] (2026-12-15) The plan's full stability loop ran on the final checker. One
+- [x] (2026-12-15) The plan's full stability loop ran on the final checker, at
+      `4965f9abd`, whose only later change is a formatting-only edit to one test
+      file. One
       hundred unpinned runs and fifty pinned to two processors all passed with
       zero failures, each reporting 118 items, which is the 150-run evidence the
       `Flakiness` tolerance asks for: zero failures in 150 runs bounds the
