@@ -346,13 +346,16 @@ Other triggers:
       and modified modules take 10.4 s for all 161 of their items (118 matrix,
       30 fault, 3 property, 10 behaviour) on `taskset -c 0,1`,
       well inside the 60 s limit, and no single item approaches 10 s.
-- [x] (2026-12-15) The plan's full stability loop ran on the final checker, at
-      `4965f9abd`, whose only later change is a formatting-only edit to one test
-      file. One
-      hundred unpinned runs and fifty pinned to two processors all passed with
+- [x] (2026-12-15) The plan's full stability loop ran at `4965f9abd`: one
+      hundred unpinned runs and fifty pinned to two processors, all passing with
       zero failures, each reporting 118 items, which is the 150-run evidence the
-      `Flakiness` tolerance asks for: zero failures in 150 runs bounds the
-      per-run failure rate at about 2% at 95% confidence. No retry was added.
+      `Flakiness` tolerance asks for — zero failures in 150 runs bounds the
+      per-run failure rate at about 2% at 95% confidence, and no retry was
+      added. That checker predates the T4 start-readings fix (D21), so the run
+      is evidence for the matrix and checker as they stood then, not for the
+      sequence comparison added afterwards. It has not been repeated, because
+      the later change touches one clause and the matrix still executes all 118
+      items.
       Re-measured for `Run time` at `9e7f7076`: the six modules now present,
       229 items, take 28.92 s pinned to two processors at load average 48-68,
       with the slowest single item at 1.68 s. Earlier figures in this log --
@@ -742,11 +745,13 @@ take effect when the user approves the plan.
   and the earlier over-budget figure is recorded as a saturation observation
   rather than as a breach of the trigger. The trigger says "stop if the new
   modules add more than 60 seconds to a serial run confined to two processors".
-  Measured that way, all six modules and 229 items take 28.92 s at load average
-  48-68, with the slowest single item at 1.68 s, so neither half of the trigger
-  fires. The over-budget run was about 112 s at load average 132 on the same
-  machine, where a bare interpreter spawn alone cost about 470 ms against about
-  30 ms idle; it also covered a smaller set, the four modules then present, 165
+  Measured that way, all eight modules and 233 items take 12.21 s at load
+  average 10.76, with the slowest single item at 0.82 s, so neither half of the
+  trigger fires. (An earlier six-module, 229-item set took 28.92 s at load
+  48-68; the controls added since are cheaper than the matrix they sit beside.)
+  The over-budget run was about 112 s at load average 132 on the same machine,
+  where a bare interpreter spawn alone cost about 470 ms against about 30 ms
+  idle; it also covered a smaller set, the four modules then present, 165
   items. That load is a property of the host, not of the modules, and
   reproducing it would measure the host's queue rather than the suite. Both
   figures stay in the plan with the load and item count each was taken at, so a
@@ -794,15 +799,15 @@ take effect when the user approves the plan.
 
 Complete, with one tolerance exceeded and escalated rather than waived.
 Criteria 1-6 hold as stated below. Criterion 6's `Run time` half holds on the
-measurement the trigger specifies — 28.92 s for 229 items pinned to two
-processors, with the heavier-contention figure recorded beside it and its load
-(D20) — and its `make test` half passed in full at `6a8194841` once the host
-quietened: **5,844 passed, 307 skipped, 2 warnings, zero failures** for the
-Python suite, 312 of 312 nextest tests, and every doctest, at load average
-16.96, exiting 0. Earlier runs on the same code had failed deadline-sensitive
-concurrency tests at load average 40 and 128.75; those are recorded here
-because they show why the green run needed a quiet host, not because they
-implicated the change.
+measurement the trigger specifies — 12.21 s for 233 items pinned to two
+processors, with the heavier-contention figures recorded beside it and their
+load (D20) — and its `make test` half passed in full at `81b9a422b`, the head
+that carries the sequence comparison: **5,846 passed, 307 skipped, 2 warnings,
+zero failures** for the Python suite, 312 of 312 nextest tests, and every
+doctest, at load average 5.99, exiting 0. Earlier runs on the same code had
+failed deadline-sensitive concurrency tests at load average 40 and 128.75;
+those are recorded here because they show why the green run needed a quiet
+host, not because they implicated the change.
 
 The `Tolerances` size limits are exceeded, and the disposition is an
 escalation, not a waiver: the change is 8,170 net code lines over 40 files
@@ -832,31 +837,32 @@ than declaring it met.
    3.12 and 3.14, with matching examined counts within each pair, and rejects
    the five emitter-field faults on `71aaf3ebe` and `c0e871fc5` (EP-M3).
 6. `make test` passes, and the `Run time` trigger is met on
-   the measurement it names. The suite is six event-parity modules, not four:
+   the measurement it names. The suite is eight event-parity modules, not four:
    the matrix, the seeded faults, the properties, the echo witness, the split
-   labels, and the behaviour module, 229 items in all. Pinned to two processors
-   they took 28.92 s at load average 48-68 on 2026-12-15 — inside the plan's
-   60-second budget — and the slowest single item was 1.68 s, well inside the
-   ten-second trigger. An earlier run at load average 132 took about 112 s, but
-   that was the then-current four modules and 165 items, not this set; it is
-   recorded with its load (D20) as an observation about the host rather than as
-   a breach of the trigger, because a bare interpreter spawn alone cost about
-   470 ms there against about 30 ms idle and only about 10 seconds of the
-   elapsed time was user CPU. The suite spawns a real child per cell, so its
-   wall time tracks spawn cost, not the size of the change. Hosted CI ran the
-   same commit (`8846fd550`, whose tree is byte-identical to the one that local
-   run used) and passed every Python test job.
+   labels, the start-swap control, the checker-hardening controls, and the
+   behaviour module, 233 items in all. Pinned to two processors they took 12.21
+   s at load average 10.76 on 2026-12-15 — inside the plan's 60-second budget —
+   and the slowest single item was 0.82 s, well inside the ten-second trigger.
+   An earlier run at load average 132 took about 112 s, but that was the
+   then-current four modules and 165 items, not this set; it is recorded with
+   its load (D20) as an observation about the host rather than as a breach of
+   the trigger, because a bare interpreter spawn alone cost about 470 ms there
+   against about 30 ms idle and only about 10 seconds of the elapsed time was
+   user CPU. The suite spawns a real child per cell, so its wall time tracks
+   spawn cost, not the size of the change. Hosted CI ran the same commit
+   (`8846fd550`, whose tree is byte-identical to the one that local run used)
+   and passed every Python test job.
 
    The whole-suite `make test` gate passed in full at `6a8194841` on 2026-12-15
    at load average 16.96, exiting 0: 5,844 passed, 307 skipped and 2 warnings
    for the Python suite; 312 of 312 nextest tests; every doctest.
 
    That run predates the T4 start-readings fix and its negative control, so it
-   is _not_ a run of this head's code: between `6a8194841` and this head,
-   `tests/helpers/event_parity/time_rules.py` changed and
-   `cuprum/unittests/test_event_parity_start_swapped.py` was added. A later
-   whole-suite run at the current head is recorded in the paragraph after next;
-   the earlier figure stands as the run it was.
+   is not a run of the code the fix touched. `make test` was therefore run
+   again at `81b9a422b`, whose tree contains the fix and the swap control, and
+   passed: **5,846 passed, 307 skipped, 2 warnings, zero failures, exiting 0**
+   at load average 5.99. The `6a8194841` figure stands as the run it was; the
+   later run is the one that covers the sequence comparison.
 
    Earlier runs of the same code were not green, and the difference was the
    host. At load average 128.75 the suite ran 5,836 passed and 8 failed; at
@@ -1725,7 +1731,7 @@ Acceptance, as behaviour:
    3.12 and 3.14, with matching examined counts within each pair, and rejects
    the five emitter-field faults on `71aaf3ebe` and `c0e871fc5`.
 6. The new modules add less than 60 s serially on two processors: they take
-   28.92 s for 229 items, with a 1.68 s slowest item. `make test` passes; the
+   12.21 s for 233 items, with a 0.82 s slowest item. `make test` passes; the
    run, its load and the earlier red runs under saturation are recorded in
    `Outcomes & retrospective`.
 
@@ -1814,7 +1820,16 @@ agreement for every field, the literals for all of them except `env_mode`, the
 line semantics, and which readings occur — and not the stage tags, which pass 1
 read from the event it was judging. The second pass establishes `env_mode`'s
 literal value, the stage tags, T4, T5, and the attribution and witness checks.
-The reading-sequence relation (T6) is established by the third pass alone. The
+The reading-sequence relation (T6) is established by the third pass alone.
+
+T4 in all three passes is the _multiset_ form, not the sequence form: every
+pass sorted the unspent readings and the results' `started_at` before comparing
+them, so none of them could detect two stages exchanging their start
+timestamps. That gap was found in review and fixed afterwards (D21), and it is
+not covered by any historical pass; the negative control in
+`cuprum/unittests/test_event_parity_start_swapped.py` is the evidence for it.
+So the historical passes establish T4 only as far as "each stage's start is one
+of the readings no event carries", not "each stage owns its own start". The
 third review repair's rewritten echo witness and corrected split classifier
 came after all three passes, so those two behaviours are evidenced by their own
 tests rather than by a historical run. D2 does not require repeating any pass.
