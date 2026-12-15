@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses as dc
+import inspect
 import typing as typ
 
 from cuprum import _line_callbacks, _observability
@@ -117,6 +118,42 @@ class _HookFaults:
             return emit_callback_first
 
         self._patch(_line_callbacks, "_compose_line_callbacks", reordered)
+
+    def _install_callback_awaitable_discarded(self) -> None:
+        """Drop the awaitable the caller's callback returns.
+
+        A callback that records its delivery after a suspension point is only
+        witnessed if something awaits the coroutine it returns. Returning
+        ``None`` in its place is the defect the delivery comparison exists to
+        catch: the line reached the callback, so nothing but the awaitable
+        distinguishes this from a correct run.
+        """
+        original = _line_callbacks._compose_line_callbacks
+        counter = self.counter
+
+        def discarding(
+            observation: _StageObservation,
+            context: _LineEmissionContext,
+        ) -> cabc.Callable[[str], _LineHookOutcome] | None:
+            """Return a callback that discards its ``on_line`` result."""
+            callback = original(observation, context)
+            if callback is None or context.on_line is None:
+                return callback
+
+            def drop_awaitable(line: str) -> _LineHookOutcome:
+                """Deliver the line, discarding whatever the callback returned."""
+                counter.record()
+                outcome = callback(line)
+                # Close a discarded coroutine so the fault models a drain that
+                # ignores the awaitable, rather than leaving an un-awaited
+                # object behind for the garbage collector to complain about.
+                if inspect.iscoroutine(outcome):
+                    outcome.close()
+                return None
+
+            return drop_awaitable
+
+        self._patch(_line_callbacks, "_compose_line_callbacks", discarding)
 
     def _install_line_at_decreasing(self) -> None:
         """Stamp a later line of a stream earlier than the one before it (T5).

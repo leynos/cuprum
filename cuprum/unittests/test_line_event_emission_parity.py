@@ -168,6 +168,25 @@ class TestEveryHoistedFieldIsPopulated:
             f"would compare equal; collided: {collisions!r}"
         )
 
+    def test_a_partial_hoist_is_caught_by_the_population_guard(self) -> None:
+        """Empting one field while the others stay set is still rejected.
+
+        A guard that only distinguished the wholly-absent shape from the
+        wholly-present one would accept this: ``env`` is set, so the run looks
+        bound, yet ``cwd`` was silently dropped. The check above reads each
+        field on its own, which is what catches it.
+        """
+        values = dict(_fields(_observed_event()))
+        values["env"] = {"PARITY": "prop"}  # a bound run
+        values["cwd"] = None  # the field a partial hoist drops
+
+        emptied = sorted(name for name in _SHARED_FIELDS if values[name] is None)
+
+        assert emptied == ["cwd"], (
+            "the guard must name exactly the field that was emptied, not accept "
+            f"it because its neighbour is bound; it reported {emptied!r}"
+        )
+
     def test_the_absent_fixture_reports_none_rather_than_substituting(self) -> None:
         """A genuinely unbound run still reports ``None`` for each field.
 

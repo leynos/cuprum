@@ -144,7 +144,7 @@ Each category is enforced alone; spare capacity in one does not offset another.
 The survey behind these figures is in `Context and orientation`.
 
 Two limits were exceeded and the escalation is recorded rather than waived:
-code at 8,288 net lines over 41 files against 2,400, and 47 non-ExecPlan files
+code at 8,294 net lines over 41 files against 2,400, and 47 non-ExecPlan files
 against 26. Documentation (153 of 220), snapshots (8 of 80) and configuration
 (0 of 20) are within their limits. The measured table, the decomposition of the
 added lines into docstring, blank, comment and executable, and the reasons the
@@ -810,7 +810,7 @@ those are recorded here because they show why the green run needed a quiet
 host, not because they implicated the change.
 
 The `Tolerances` size limits are exceeded, and the disposition is an
-escalation, not a waiver: the change is 8,288 net code lines over 41 files
+escalation, not a waiver: the change is 8,294 net code lines over 41 files
 against a 2,400 limit, and 47 non-ExecPlan files against 26. Documentation (153
 of 220), snapshots (8 of 80) and configuration (0 of 20) are within their
 limits. Of the 8,273 added Python lines about 4,299 are executable — still over
@@ -911,7 +911,7 @@ What changed from the plan:
 
   | Category                             | Limit | Measured                | Verdict       |
   | ------------------------------------ | ----- | ----------------------- | ------------- |
-  | Code (`*.py`, `*.feature`)           | 2,400 | 8,288 net over 41 files | over by 5,888 |
+  | Code (`*.py`, `*.feature`)           | 2,400 | 8,294 net over 41 files | over by 5,894 |
   | Documentation (`*.md`, no ExecPlans) | 220   | 153 net over 5 files    | within        |
   | Snapshots (`*.ambr`)                 | 80    | 8 net over 1 file       | within        |
   | Configuration                        | 20    | 0                       | within        |
@@ -1822,11 +1822,14 @@ read from the event it was judging. The second pass establishes `env_mode`'s
 literal value, the stage tags, T4, T5, and the attribution and witness checks.
 The reading-sequence relation (T6) is established by the third pass alone.
 
-T4 in all three passes is the _multiset_ form, not the sequence form: every
-pass sorted the unspent readings and the results' `started_at` before comparing
-them, so none of them could detect two stages exchanging their start
-timestamps. That gap was found in review and fixed afterwards (D21), and it is
-not covered by any historical pass; the negative control in
+Where T4 is checked at all, it is the _multiset_ form, not the sequence form.
+Pass 1 had no T4: its time rule compared readings as a set, which checks which
+readings occur but not their multiplicities, so the clause was simply absent.
+Passes 2 and 3 both sorted the unspent readings and the results' `started_at`
+before comparing them, so neither could detect two stages exchanging their
+start timestamps. So no historical pass establishes the sequence form: pass 1
+has no T4, and passes 2 and 3 have the multiset form only. That gap was found
+in review and fixed afterwards (D21), and the negative control in
 `cuprum/unittests/test_event_parity_start_swapped.py` is the evidence for it.
 So the historical passes establish T4 only as far as "each stage's start is one
 of the readings no event carries", not "each stage owns its own start". The

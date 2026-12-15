@@ -109,3 +109,23 @@ def test_the_env_fault_is_caught_by_the_same_comparison() -> None:
     assert any("env" in problem for problem in problems), (
         f"the divergence must name env; it reported {problems!r}"
     )
+
+
+def test_a_discarded_callback_awaitable_is_caught() -> None:
+    """Dropping the awaitable the callback returns loses its deliveries.
+
+    The callback records each delivery *after* its suspension point, so the
+    only thing that makes the delivery observable is something awaiting the
+    coroutine. A control that never discards it would pass whether or not the
+    recording happened at all.
+    """
+    case = _NEGATIVE._replace(callback="awaitable")
+
+    baseline = property_checks.run_case(case)
+    assert not property_checks.divergences(case, baseline), (
+        "the control's clean run must diverge in nothing before the fault is added"
+    )
+
+    faulty = property_checks.run_case(case, "callback_awaitable_discarded")
+    problems = property_checks.divergences(case, faulty)
+    assert problems, "dropping the callback's awaitable must be visible as a divergence"

@@ -7,33 +7,101 @@ key, so sorting the multiset raised ``TypeError`` rather than producing a
 report; and a fault installer that raised midway left its earlier patch in
 place, because the block never started and ``__exit__`` never ran.
 
-The non-finite ``at`` case is covered where it belongs: the ``at`` rule rejects
-``nan`` before comparing it, and ``nan`` is the value every comparison answers
-``False`` to. The seeded-fault suite already proves the ordering half fires.
+Both are driven through the function that carries the defect, not a helper
+beside it: the callback case runs a real cell and injects one delivery whose
+text no stage wrote, which is the only way a ``None`` stage key arises.
 """
 
 from __future__ import annotations
 
 import dataclasses as dc
+import sys
+import typing as typ
 
 import pytest
 
-from tests.helpers.event_parity import faults, mode_rules
+import cuprum._command_internals as command_internals
+import cuprum._pipeline_observation as pipeline_observation
+from cuprum.lines import LineEvent
+from tests.helpers.event_parity import checks, faults, matrix, mode_rules, runner
+
+if typ.TYPE_CHECKING:
+    import pathlib
+
+_CLOCK_MODULES = (command_internals, pipeline_observation)
+
+pytestmark = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="a Windows launcher stub reports a different pid, so the run differs",
+)
+
+_CALLBACK_CELL = matrix.Cell(
+    subject=matrix.Subject.COMMAND,
+    hook=matrix.HookKind.SYNC,
+    mode=matrix.OutputMode(capture=True, echo=True, line_callback=True),
+)
 
 
-def test_an_unattributable_delivery_is_reported_not_raised() -> None:
-    """A ``None`` stage key is compared as a multiset, never sorted."""
-    delivered: list[tuple[int | None, str, str]] = [
-        (None, "stdout", "orphan"),
-        (0, "stdout", "a-one"),
-    ]
-    expected: list[tuple[int | None, str, str]] = [(0, "stdout", "a-one")]
+def _run(tmp_path: pathlib.Path) -> checks.CellRun:
+    """Run the callback cell in a directory of the test's own.
 
-    findings = mode_rules._order_findings(delivered, expected)
+    Returns
+    -------
+    checks.CellRun
+        The completed run.
+    """
+    workdir = tmp_path / "cell"
+    workdir.mkdir()
+    try:
+        return runner.run_cell(_CALLBACK_CELL, workdir, _CLOCK_MODULES)
+    finally:
+        runner.cleanup_workdir(workdir)
 
-    assert not findings, (
-        "the per-(stage, stream) comparison must not raise or invent a finding "
-        f"for a stage it never expected; got {findings!r}"
+
+def test_an_unattributable_delivery_is_reported_not_raised(
+    tmp_path: pathlib.Path,
+) -> None:
+    """A delivery no stage wrote yields a MODE finding, not a ``TypeError``."""
+    run = _run(tmp_path)
+    assert not checks.check(run).violations, "the untouched run must be clean"
+
+    # A line whose text belongs to no stage: attribution returns ``None``, and
+    # the multiset comparison is where a ``sorted`` call would raise on it.
+    orphan = LineEvent(stream="stdout", at=0.0, text="no-stage-wrote-this")
+    tampered = dc.replace(run, callback_lines=(*run.callback_lines, orphan))
+
+    findings, _examined = mode_rules._callback_witness(tampered)
+
+    rules = {finding.rule for finding in findings}
+    assert checks.Rule.MODE in rules, (
+        f"the unattributable delivery must be reported by MODE; got {rules!r}"
+    )
+    named = [finding for finding in findings if finding.field == "callback"]
+    assert named, f"the finding must name the callback; got {findings!r}"
+
+
+def test_a_non_finite_callback_stamp_is_reported(tmp_path: pathlib.Path) -> None:
+    """A ``nan`` stamp fails the finiteness check, not both comparisons."""
+    from tests.helpers.event_parity import time_rules
+
+    run = _run(tmp_path)
+    assert not checks.check(run).violations, "the untouched run must be clean"
+
+    # The text is a real line, so attribution succeeds and the rule reaches the
+    # stamp comparisons — where ``nan`` answers False to both.
+    real = run.callback_lines[0]
+    tampered = dc.replace(run, callback_lines=(dc.replace(real, at=float("nan")),))
+
+    findings, examined = time_rules._line_stamps_rule(tampered)
+
+    assert examined == 1, f"one delivery must be examined; got {examined}"
+    named = [finding for finding in findings if finding.field == "at"]
+    assert named, (
+        "a nan stamp must be reported on 'at'; "
+        f"got {sorted(finding.field for finding in findings)}"
+    )
+    assert "finite" in named[0].expected, (
+        f"the finding must name the finiteness expectation; got {named[0].expected!r}"
     )
 
 
