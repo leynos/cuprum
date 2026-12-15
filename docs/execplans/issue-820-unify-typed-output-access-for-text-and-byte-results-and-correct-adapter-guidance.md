@@ -237,7 +237,12 @@ these is reached:
       the original-issue assessment, then a fifth CodeRabbit pre-merge error
       (an untested non-UTF-8 codec path) and warning (no property tests), then
       two second-round findings (a defaultable stream label reverted, and a
-      debug-build test skip). Confirmation on the final head and the merge
+      debug-build test skip). The branch was then rebased onto `main` (which
+      had advanced through the head-bounded capture policy, the stdin
+      end-of-file change, and the one-run deadline) to clear a conflict; the
+      replay was mechanical, `CapturedStream` and `CapturedResult` are unchanged
+      on `main`, and the CHANGELOG entries were folded into `main`'s
+      `[0.2.0-beta4]` section. Confirmation on the rebased head and the merge
       remain.
 
 ## Surprises & Discoveries
