@@ -124,7 +124,10 @@ def _outliving_reconcile(release: asyncio.Event) -> _Reconcile:
         """
         while not release.is_set():
             try:
-                await asyncio.Event().wait()
+                # Waiting on *release* is what lets the case's own ``set()``
+                # end this settlement; a private event would leave it parked
+                # until some later cancellation happened to arrive.
+                await release.wait()
             except asyncio.CancelledError:
                 continue
         return typ.cast("_DrainPair", None)

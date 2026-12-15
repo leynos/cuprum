@@ -29,6 +29,7 @@ from cuprum.unittests._supervised_descendants_support import (
     supervised_context,
     tree_command,
     wait_dead,
+    wait_reaped,
 )
 
 if typ.TYPE_CHECKING:
@@ -137,6 +138,9 @@ def test_ordinary_exit_stops_a_worker_left_behind(tmp_path: Path) -> None:
             f"the command's own success must be preserved; got {result.exit_code}"
         )
         await wait_dead(run.worker_pid, context="worker left by an exited leader")
+        # The policy promises the worker is reaped, not merely stopped; the
+        # zombie-tolerant probe above cannot tell those apart.
+        await wait_reaped(run.worker_pid, context="worker left by an exited leader")
 
     asyncio.run(run_case())
 

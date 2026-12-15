@@ -249,6 +249,40 @@ async def wait_dead(pid: int, *, context: str) -> None:
     )
 
 
+async def wait_reaped(pid: int, *, context: str) -> None:
+    """Fail unless *pid* has been reaped within the helper's window.
+
+    ``wait_dead`` is zombie-tolerant because a supervised worker is not this
+    process's child, so it can only prove the worker stopped. The
+    ordinary-exit contract also promises the supervisor *reaps* it, and an
+    unreaped zombie still answers a null signal. This probe therefore waits
+    for ``ProcessLookupError``, which only a reaped pid produces.
+    """
+    reaped = await asyncio.to_thread(_reaped_within, pid, _EXIT_WINDOW_S)
+    if reaped is None:
+        pytest.skip(f"{context}: the host cannot observe whether pid {pid} was reaped")
+    assert reaped, (
+        f"{context}: process {pid} must be reaped, not merely exited; an "
+        "unreaped zombie still answers a null signal"
+    )
+
+
+def _reaped_within(pid: int, seconds: float) -> bool | None:
+    """Poll a null signal until it reports *pid* gone; ``None`` if unobservable."""
+    deadline = time.monotonic() + seconds
+    while True:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        except PermissionError:
+            # Not this run's to inspect, so the probe proves nothing either way.
+            return None
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.05)
+
+
 def _observe_exit_within(pid: int, seconds: float) -> ExitObservation:
     """Poll *pid* until it stops running or *seconds* elapse; return the answer."""
     deadline = time.monotonic() + seconds
@@ -304,6 +338,7 @@ __all__ = [
     "supervised_context",
     "tree_command",
     "wait_dead",
+    "wait_reaped",
 ]
 
 
