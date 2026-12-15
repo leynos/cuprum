@@ -235,12 +235,6 @@ def test_work_is_judged_by_the_fixed_window_without_a_timeout(
     start is the only deadline a run has, so a callback or writer finishing
     past it is late and one finishing inside it is not.
     """
-    from cuprum._subprocess_stream_post_exit import (
-        _INCOMPLETE_WORK_SETTLE_S,
-        _io_finished_late,
-        _WriterCompletion,
-    )
-
     started = 100.0
     completed = (
         started if offset is None else started + _INCOMPLETE_WORK_SETTLE_S + offset
