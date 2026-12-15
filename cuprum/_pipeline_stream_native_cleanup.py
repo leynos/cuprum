@@ -364,6 +364,12 @@ async def _run_rust_pump_with_blocking_fds(
         transfer reached end of input, which needs no post-close window: the
         reader is already exhausted and releasing it would be a no-op with a
         misleading record.
+
+    Raises
+    ------
+    asyncio.CancelledError
+        When the caller cancels the wait; the worker's cleanup is still awaited
+        before the cancellation propagates.
     """
     native_pump, cleanup_complete = _start_rust_pump_with_cleanup(
         state,
