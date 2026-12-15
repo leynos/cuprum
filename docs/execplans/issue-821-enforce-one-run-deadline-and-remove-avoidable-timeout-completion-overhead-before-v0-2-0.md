@@ -604,18 +604,19 @@ smoke test, modern-stable validation, Rust boundary verification, native
 contracts, the macOS and POSIX lifecycle legs, CodeScene and Gecko all passed.
 That is the authoritative verdict the starved local Rust leaves could not give.
 
-Three lint-gate rounds followed, each caught by CI rather than review, and
-each fixed in one commit: the deadline module joined the type-only import
-family after gaining one typed name (fixed by extending the family's reasoned
-exception); Pylint's 400-line ceiling tripped on `scripts/bench_timeout_
-completion.py` once the review fixes grew it to 418 lines (fixed by splitting
-the pure measurement layer into `scripts/timeout_completion_phase.py`); and the
-new module's docstring used `summarising`, which the oxendict spelling gate
-rejects (fixed to `summarizing`). The first and third were one-word or
-one-line changes; the second was a genuine cohesion improvement. A macOS wheel
-build on one run failed for a `static.rust-lang.org` DNS outage while
-installing the Rust toolchain — a provider fault unrelated to a Python-only
-change, and it passed on the surrounding runs.
+Three lint-gate rounds followed, each caught by CI rather than review, and each
+fixed in one commit: the deadline module joined the type-only import family
+after gaining one typed name (fixed by extending the family's reasoned
+exception); Pylint's 400-line ceiling tripped on
+`scripts/bench_timeout_ completion.py` once the review fixes grew it to 418
+lines (fixed by splitting the pure measurement layer into
+`scripts/timeout_completion_phase.py`); and the new module's docstring used
+`summarising`, which the oxendict spelling gate rejects (fixed to
+`summarizing`). The first and third were one-word or one-line changes; the
+second was a genuine cohesion improvement. A macOS wheel build on one run
+failed for a `static.rust-lang.org` DNS outage while installing the Rust
+toolchain — a provider fault unrelated to a Python-only change, and it passed
+on the surrounding runs.
 
 ## Revision note
 
