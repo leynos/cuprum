@@ -111,11 +111,14 @@ no wheel and no developer install can shadow the tree) and counting
 - The *entire* contract of `cuprum.builders` — the class the closure is meant to
   avoid — is already inside the 221: `import cuprum.builders` pulls 214
   modules, and `cuprum.builders` is itself loaded by the bare import.
-- With an empty `__init__.py` (so the package facade imports nothing), beta3
-  already reaches **209** modules from `cuprum.sh`; only **12** modules are
-  attributable to `__init__.py`'s re-exports. Deferring the whole of
-  `cuprum/__init__.py` alone therefore removes roughly 12 modules, not the 62
-  the issue attributes to it.
+- With an empty `__init__.py` (so the package facade imports nothing), an
+  `import cuprum.sh` still reaches **209** modules; only **12** modules are
+  attributable to `__init__.py`'s re-exports. That 12-module figure is the
+  saving on the `cuprum.sh` import path specifically: deferring the whole of
+  `cuprum/__init__.py` removes roughly 12 of the 221 modules a caller who also
+  imports `cuprum.sh` loads, not the 62 the issue attributes to it. On the bare
+  `import cuprum` path — no `cuprum.sh` — the saving is the entire closure, as
+  the Outcomes table records.
 - Deferring every heavy-family re-export in `cuprum/sh/__init__.py` *and*
   `cuprum/__init__.py`, with the `SafeCmd` mixins left intact, still reaches
   **209** modules. The heavy families enter through `cuprum.sh.safe_cmd`'s
@@ -148,12 +151,15 @@ unchanged.
 - D2 (2026-12-14): the driver asserts no threshold. A measurement establishes a
   number; a human decides. This keeps the gate honest on a loaded host, where a
   wall-clock threshold is flaky.
-- D3 (2026-12-14): a lazy `__init__.py` alone is **not** material. Deferring
-  `cuprum/__init__.py`'s re-exports removes about 12 modules of 221, because
-  the closure of `cuprum.sh` dominates. The remaining decision is between (a) a
-  scoped structural change (deferring the mixins and the two cross-family
-  edges) and (b) documenting the measured cost. Recorded at the decision gate
-  below.
+- D3 (2026-12-14, historical): a lazy `__init__.py` alone is **not** material
+  *on the `cuprum.sh` import path*. There, deferring `cuprum/__init__.py`'s
+  re-exports removes about 12 of 221 modules, because the closure of
+  `cuprum.sh` dominates. The remaining decision was between (a) a scoped
+  structural change (deferring the mixins and the two cross-family edges) and
+  (b) documenting the measured cost. The bare `import cuprum` path, where no
+  `cuprum.sh` is imported, is a separate case: there the lazy facade removes the
+  whole closure, which is why D4 still delivers it. Recorded at the decision
+  gate below.
 
 ## Decision gate
 

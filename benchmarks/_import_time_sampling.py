@@ -14,12 +14,9 @@ interleaved round by round so a drifting load biases each equally.
 from __future__ import annotations
 
 import dataclasses as dc
-import os
-import subprocess  # ruff: ignore[suspicious-subprocess-import] - the child runs argv-built, locally generated code
-import sys
-import time
 import typing as typ
 
+from benchmarks._import_time_child import DEFAULT_SAMPLE_TIMEOUT_S, invoke_child
 from benchmarks._import_time_models import ImportMeasurement, ImportSample
 
 if typ.TYPE_CHECKING:
@@ -45,20 +42,6 @@ DEFAULT_STATEMENTS: tuple[str, ...] = (
     "import cuprum.sh",
 )
 
-#: The number of whitespace-separated fields on the child's measurement line.
-_MEASUREMENT_FIELD_COUNT = 2
-
-#: How long any one child may run before it is killed. A correct import finishes
-#: in well under a second; this is a backstop against a module that blocks in
-#: its own initialization, which would otherwise hang the whole measurement.
-DEFAULT_SAMPLE_TIMEOUT_S: float = 120.0
-
-#: The most child output retained per stream. The parser needs only the final
-#: measurement line and the child writes at most a traceback, so an import that
-#: prints continuously is a broken tree, not a large one; bounding this means a
-#: runaway child cannot exhaust memory before the deadline fires.
-_MAX_CHILD_OUTPUT_BYTES = 256 * 1024
-
 
 @dc.dataclass(frozen=True, slots=True)
 class SampleConfig:
@@ -76,23 +59,6 @@ class SampleConfig:
     timeout_s: float = DEFAULT_SAMPLE_TIMEOUT_S
 
 
-#: The child's own measurement, printed on one line as ``import=<ms>
-#: modules=<n>``. Kept minimal so the child does no work the parent would have
-#: to subtract.
-_CHILD_TEMPLATE = """\
-import sys
-import time
-
-_started = time.perf_counter()
-{statement}
-_elapsed_ms = (time.perf_counter() - _started) * 1000.0
-_modules = sum(
-    1 for name in sys.modules if name == "cuprum" or name.startswith("cuprum.")
-)
-print(f"import={{_elapsed_ms:.6f}} modules={{_modules}}")
-"""
-
-
 def _resolve_root(root: pth.Path) -> pth.Path:
     """Resolve *root* to an absolute path before it reaches the child.
 
@@ -107,137 +73,6 @@ def _resolve_root(root: pth.Path) -> pth.Path:
         The absolute, symlink-resolved import root.
     """
     return root.expanduser().resolve()
-
-
-def _child_env(root: pth.Path) -> dict[str, str]:
-    """Build the child environment: just the import root and a minimal PATH.
-
-    An editable install on the developer's machine would otherwise win over the
-    tree under test whenever the tree is a copy rather than the working copy.
-    ``PYTHONNOUSERSITE`` keeps a user ``site-packages`` out of the picture, and
-    ``PYTHONDONTWRITEBYTECODE`` stops the measurement from littering the tree it
-    measures.
-
-    Returns
-    -------
-    dict[str, str]
-        The environment mapping for the child process.
-    """
-    return {
-        "PYTHONPATH": str(root),
-        "PATH": os.defpath,
-        "PYTHONNOUSERSITE": "1",
-        "PYTHONDONTWRITEBYTECODE": "1",
-    }
-
-
-def _invoke_child(
-    root: pth.Path,
-    statement: str,
-    timeout_s: float,
-) -> tuple[float, int, float]:
-    """Run one measurement in a fresh interpreter.
-
-    Returns
-    -------
-    tuple[float, int, float]
-        The statement time in milliseconds, the module count, and the whole
-        child-process wall time in milliseconds.
-
-    Raises
-    ------
-    ImportError
-        If the statement fails; the child's stderr is included so a broken
-        tree reports its own traceback rather than a parse failure here.
-    TimeoutExpired
-        If the child outlives *timeout_s*; the message names the root and
-        statement. ``subprocess.run`` kills and reaps the child.
-    """
-    code = _CHILD_TEMPLATE.format(statement=statement)
-    started = time.perf_counter() * 1000.0
-    try:
-        completed = subprocess.run(  # ruff: ignore[subprocess-without-shell-equals-true] - argv form; the child code is generated here, not caller input
-            [sys.executable, "-P", "-S", "-c", code],
-            capture_output=True,
-            text=True,
-            check=False,
-            cwd=os.sep,
-            env=_child_env(root),
-            timeout=timeout_s,
-        )
-    except subprocess.TimeoutExpired as exc:
-        # Re-raise with the tree and statement named, keeping the original as
-        # the cause so a caller can see what timed out and for how long.
-        msg = (
-            f"importing {statement!r} from {root} did not finish within "
-            f"{timeout_s:.0f}s"
-        )
-        raise subprocess.TimeoutExpired(str(msg), timeout_s) from exc
-    total_ms = time.perf_counter() * 1000.0 - started
-    if completed.returncode != 0:
-        msg = f"importing {statement!r} from {root} failed:\n{completed.stderr.strip()}"
-        raise ImportError(msg)
-    stdout = _bounded(completed.stdout, "stdout", statement)
-    return _parse_child_stdout(statement, stdout, total_ms)
-
-
-def _bounded(text: str, stream: str, statement: str) -> str:
-    """Refuse child output larger than :data:`_MAX_CHILD_OUTPUT_BYTES`.
-
-    ``capture_output`` accumulates until the child exits, so a deadline alone
-    does not bound the allocation. The child's only job is to print one line, so
-    an oversized stream is a broken tree rather than a large result, and it is
-    reported instead of silently truncated: the measurement line the parser
-    needs could be in the part that was dropped.
-
-    Returns
-    -------
-    str
-        *text* unchanged when it is within the bound.
-
-    Raises
-    ------
-    ValueError
-        If *text* exceeds the bound; the message names the stream and statement.
-    """
-    size = len(text.encode("utf-8", errors="replace"))
-    if size > _MAX_CHILD_OUTPUT_BYTES:
-        msg = (
-            f"importing {statement!r} wrote {size} bytes to {stream}, over the "
-            f"{_MAX_CHILD_OUTPUT_BYTES}-byte bound; the tree is not a "
-            "measurement subject"
-        )
-        raise ValueError(msg)
-    return text
-
-
-def _parse_child_stdout(
-    statement: str,
-    stdout: str,
-    total_ms: float,
-) -> tuple[float, int, float]:
-    """Parse the child's ``import=... modules=...`` line.
-
-    Returns
-    -------
-    tuple[float, int, float]
-        The statement time, module count, and whole-process time.
-
-    Raises
-    ------
-    ValueError
-        If the line is missing or malformed.
-    """
-    fields: dict[str, str] = {}
-    for line in reversed(stdout.splitlines()):
-        parts = line.split()
-        if len(parts) == _MEASUREMENT_FIELD_COUNT and parts[0].startswith("import="):
-            fields = dict(part.split("=", 1) for part in parts)
-            break
-    if "import" not in fields or "modules" not in fields:
-        msg = f"cannot parse measurement for {statement!r} from {stdout!r}"
-        raise ValueError(msg)
-    return float(fields["import"]), int(fields["modules"]), total_ms
 
 
 def measure_once(
@@ -263,7 +98,7 @@ def measure_once(
         The single measurement.
     """
     resolved = _resolve_root(root)
-    import_ms, modules, total_ms = _invoke_child(resolved, statement, timeout_s)
+    import_ms, modules, total_ms = invoke_child(resolved, statement, timeout_s)
     return ImportSample(
         statement=statement,
         import_ms=import_ms,

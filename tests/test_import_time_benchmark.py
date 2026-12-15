@@ -16,6 +16,7 @@ import typing as typ
 
 import pytest
 
+from benchmarks import _import_time_child as child
 from benchmarks import _import_time_reporting as reporting
 from benchmarks import _import_time_sampling as sampling
 from benchmarks import import_time_benchmark as bench
@@ -301,7 +302,7 @@ def test_parse_child_stdout_takes_the_last_measurement_line() -> None:
     """Child noise before the measurement line does not confuse the parser."""
     stdout = "warning: something\nimport=12.5 modules=7\n"
 
-    import_ms, modules, total_ms = sampling._parse_child_stdout(
+    import_ms, modules, total_ms = child._parse_stdout(
         "import cuprum", stdout, total_ms=99.0
     )
 
@@ -317,7 +318,7 @@ def test_parse_child_stdout_takes_the_last_measurement_line() -> None:
 def test_parse_child_stdout_rejects_unparsable_output() -> None:
     """Missing output is a parser error, not a zero measurement."""
     with pytest.raises(ValueError, match="cannot parse measurement"):
-        sampling._parse_child_stdout("import cuprum", "", total_ms=1.0)
+        child._parse_stdout("import cuprum", "", total_ms=1.0)
 
 
 def test_typed_json_document_is_serializable(tmp_path: pth.Path) -> None:
@@ -345,7 +346,7 @@ def test_measure_once_honours_the_sample_deadline(tmp_path: pth.Path) -> None:
         '"""Package."""\n\nimport time\n\ntime.sleep(30)\n',
     )
 
-    with pytest.raises(sampling.subprocess.TimeoutExpired, match=r"did not finish"):
+    with pytest.raises(child.subprocess.TimeoutExpired, match=r"did not finish"):
         bench.measure_once(root, "import cuprum", timeout_s=0.2)
 
 
@@ -358,4 +359,16 @@ def test_measure_once_refuses_oversized_child_output(tmp_path: pth.Path) -> None
     )
 
     with pytest.raises(ValueError, match=r"over the .* bound"):
+        bench.measure_once(root, "import cuprum", timeout_s=30.0)
+
+
+def test_measure_once_refuses_oversized_child_stderr(tmp_path: pth.Path) -> None:
+    """A flood on stderr fails the sample too, not just stdout."""
+    root = _suite_root(
+        tmp_path,
+        "tree",
+        '"""Package."""\n\nimport sys\n\nsys.stderr.write(\'y\' * (1024 * 1024))\n',
+    )
+
+    with pytest.raises(ValueError, match=r"to stderr, over the .* bound"):
         bench.measure_once(root, "import cuprum", timeout_s=30.0)
