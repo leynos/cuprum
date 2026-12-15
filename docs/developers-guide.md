@@ -3932,10 +3932,14 @@ caller still learns that a file may remain. The two heap-backed accumulators
 answer without suspending, so awaiting costs one coroutine step per chunk; the
 file-backed one spills through `cuprum._capture_spill_io`, whose `_SpillIo`
 serializes that accumulator's blocking calls onto a worker thread so the loop
-stays free and the file's contents stay in the order the child wrote. A new
-accumulator implements the same three coroutines rather than a second
-synchronous protocol, because a policy test in the drain would be one place
-where a file-backed sink could be driven on the loop inadvertently.
+stays free and the file's contents stay in the order the child wrote. Its
+read-back and rendering half — the single flush, the byte-mode read, and the
+`CaptureFinal` it builds — lives in `cuprum._capture_file_finalize` as a mixin
+the accumulator inherits, so `cuprum._capture_file` stays within the module
+line budget while the two halves keep one owner. A new accumulator implements
+the same three coroutines rather than a second synchronous protocol, because a
+policy test in the drain would be one place where a file-backed sink could be
+driven on the loop inadvertently.
 
 The pipeline side uses the same keyword-only contract: `_pump_stream` and its
 `_relay_chunks`, `_drain_stream_reader`, and `_drain_stream_reader_bounded`
