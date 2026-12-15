@@ -66,8 +66,13 @@ xdist figures are described as bounds.
 - [x] (2026-12-15) Moved the modules to `PYTEST_BUILDING_UNIT_TARGETS` with a
       pinned serial session; updated ADR-0030's addendum.
 - [x] (2026-12-15) Updated the routing, layout, colour and recipe-flow
-      contracts; the full CI-contract set passes on the rebased tree (1357
+      contracts; the full CI-contract set passes on the rebased tree (1359
       passed, 2 pre-existing Windows-only skips).
+- [x] (2026-12-15) Addressed the first CodeRabbit round's five minor findings.
+      Two were genuine test blind spots: both pinned-worker cases drove the
+      recipe with `PYTEST_WORKERS=0`, which is also the pinned value, so a
+      recipe reading the wrong variable would have passed. Each now sets the
+      caller's value non-zero and was checked to fail against that regression.
 - [x] (2026-12-15) Rebased onto current `origin/main` after upstream advanced by
       eight commits; resolved a both-sides addition in the developers' guide and
       reordered the ADR addenda chronologically.
