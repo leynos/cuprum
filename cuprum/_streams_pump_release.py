@@ -226,12 +226,25 @@ def _release_stream_reader_transport(
     discarded_bytes : int | None
         Bytes the bounded window discarded before giving up, when known.
     """
-    context = {
+    context: dict[str, object] = {
         "cuprum_operation": "close",
         "cuprum_timeout_s": _POST_CLOSE_DRAIN_TIMEOUT_S,
         "cuprum_discarded_bytes": discarded_bytes,
         "cuprum_exec_id": _current_pump_event_exec_id(),
     }
+    _attempt_reader_close(reader, context)
+
+
+def _attempt_reader_close(
+    reader: asyncio.StreamReader,
+    context: dict[str, object],
+) -> None:
+    """Close the reader's transport, reporting which terminal result occurred.
+
+    A transport that is absent or already closing is reported as a skipped
+    release rather than treated as success, because in both cases nothing was
+    released and a still-writing producer keeps its pipe.
+    """
     transport = _stream_transport(reader)
     close = getattr(transport, "close", None)
     if not callable(close):
@@ -258,8 +271,8 @@ def _release_stream_reader_transport(
     _LOGGER.warning(
         "%s operation=close timeout_s=%s discarded_bytes=%s",
         _READER_RELEASED_EVENT,
-        _POST_CLOSE_DRAIN_TIMEOUT_S,
-        discarded_bytes,
+        context["cuprum_timeout_s"],
+        context["cuprum_discarded_bytes"],
         extra=context,
     )
 
