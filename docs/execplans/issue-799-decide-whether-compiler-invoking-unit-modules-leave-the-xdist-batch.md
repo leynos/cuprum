@@ -5,18 +5,19 @@ This ExecPlan is a living document. The sections `Constraints`, `Tolerances`,
 `Outcomes & retrospective`, `Conformance basis`, and `Verification plan` must
 be kept up to date as work proceeds.
 
-Status: IN PROGRESS. Evidence collection is complete; the routing change and the
-ADR addendum amendment are in progress.
+Status: IN PROGRESS. Evidence collection is complete, the routing change and
+the ADR addendum are landed, and the contract tests pass. The commit gates,
+push and draft pull request remain.
 
 ## Purpose / big picture
 
 Pull request #784 put the `cuprum/unittests` batch under `pytest-xdist` with
-`-n 4 --dist loadfile`. `loadfile` keeps each module whole on one worker, but it
-does not give a module a fresh process, and two building modules on different
-workers can compile at the same time. Three modules in that batch invoke a
-compiler when the Rust toolchain is present. ADR-0030's 2026-12-10 addendum
-records this as a relaxation of the decision driver that a building module runs
-in a fresh process, and defers the question to issue #799.
+`-n 4 --dist loadfile`. `loadfile` keeps each module whole on one worker, but
+it does not give a module a fresh process, and two building modules on
+different workers can compile at the same time. Three modules in that batch
+invoke a compiler when the Rust toolchain is present. ADR-0030's 2026-12-10
+addendum records this as a relaxation of the decision driver that a building
+module runs in a fresh process, and defers the question to issue #799.
 
 This change answers #799. After it, either the three modules run in their own
 serial `PYTEST_TARGETS` entry, deselected from the xdist batch, or the addendum
@@ -60,8 +61,12 @@ xdist figures are described as bounds.
       the modules capture subprocess output.
 - [x] (2026-12-14) Measured contention directly with a Cargo shim and with
       alternating serial and 4-worker runs.
-- [ ] Decide routing; edit `Makefile` and ADR-0030's addendum.
-- [ ] Add or update the contract tests that hold the routing.
+- [x] (2026-12-15) Confirmed without any observing shim: six of six serial runs
+      passed, three of six four-worker runs failed on the shared staging path.
+- [x] (2026-12-15) Moved the modules to `PYTEST_BUILDING_UNIT_TARGETS` with a
+      pinned serial session; updated ADR-0030's addendum.
+- [x] (2026-12-15) Updated the routing, layout, colour and recipe-flow
+      contracts; 1175 CI-contract tests pass.
 - [ ] Run the gates; push; open the draft PR.
 
 ## Surprises & discoveries
@@ -83,15 +88,47 @@ admission pool was saturated for much of the exercise. Serial wall time for the
 same three modules varied from 37 s to 368 s. ADR-0030 already recorded this
 hazard for local compiler-invoking runs.
 
+A bash wrapper placed in front of Cargo to count lock waits tripled the build
+time and would have invalidated every measurement it produced. The replacement
+was a Python shim that forwards both streams unchanged, and its records were
+used only to establish concurrency, never to claim a duration. The decisive
+comparison used no wrapper at all.
+
+An xdist verbose log cannot be read for durations. The controller defers the
+start line to the moment it next writes, so a test that builds a wheel appears
+to take 0.5 ms. Measuring completion-to-completion per worker gives a sound
+bound instead, and it is the only reading available in both arms because a
+serial `-v` run prints no start line.
+
 ## Decision log
 
+- **Decision:** move the three modules to their own serial session rather than
+  accept the relaxation. **Rationale:** the no-wrapper comparison showed hard
+  failures in half the four-worker runs, which is contention, not a slowdown.
+  **Alternative rejected:** keeping them in the xdist batch and recording the
+  relaxation as accepted; the evidence contradicts it.
 - **Decision:** measure by completion-to-completion gaps on one worker rather
-  than by verbose start lines.
-  **Rationale:** a serial `-v` run prints no start line at all, and an xdist run
-  defers it. Reading the same quantity in both arms is the only way to compare
-  them.
+  than by verbose start lines. **Rationale:** a serial `-v` run prints no start
+  line at all, and an xdist run defers it. Reading the same quantity in both
+  arms is the only way to compare them.
+- **Decision:** pin `PYTEST_BUILDING_UNIT_WORKERS` to `0` instead of letting the
+  session inherit `PYTEST_WORKERS`. **Rationale:** CI passes `auto`, which
+  would fan the session out again and restore the race.
 
 ## Outcomes & retrospective
+
+The modules contended, and the contention produced hard failures rather than
+slow builds, so they left the xdist batch. They now run in one pinned serial
+session named by `PYTEST_BUILDING_UNIT_TARGETS`, deselected from every other
+session. The opt-in layout keeps its fidelity claim at 774 files selected once
+each, now across 38 groups because the new session is a process of its own.
+
+The lesson worth carrying is that a green CI history could not have settled
+this. The failure is a race that CI runs often enough to hide and locally
+reproduces in half the attempts, and the instrumentation that would have shown
+lock waits is suppressed by the modules' own output capture. The decision came
+from a controlled local comparison, and the ADR says so rather than dressing it
+up as CI evidence.
 
 Not yet complete.
 
@@ -113,9 +150,9 @@ into exactly one process, and that the three building modules no longer share a
 Cargo build phase with one another.
 
 The obligation is that the `test-python` recipe routes those three modules to a
-serial mode and deselects them from the xdist batch. That is verified by driving
-the recipe with the stubbed `uv` from `tests/helpers/pytest_colour_gate.py` and
-reading the recorded argv, following
+serial mode and deselects them from the xdist batch. That is verified by
+driving the recipe with the stubbed `uv` from
+`tests/helpers/pytest_colour_gate.py` and reading the recorded argv, following
 `tests/test_ci_pure_batch_routing_contract.py`, and by asserting that the
 deselection list and the selector agree.
 

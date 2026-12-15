@@ -74,7 +74,9 @@ def test_pure_batches_run_under_the_pure_worker_defaults(tmp_path: Path) -> None
     serial = _first(_SERIAL_GLOB)
     argvs = drive_batches(tmp_path, [*pure, serial])
     skips = _deselect_arguments()
-    expected = [["-v", "-n", "4", "--dist", "loadfile", *skips, target] for target in pure]
+    expected = [
+        ["-v", "-n", "4", "--dist", "loadfile", *skips, target] for target in pure
+    ]
     expected.append(["-v", "-n", "0", *skips, serial])
     assert argvs == expected, (
         "pure batches must run with the pure worker count and distribution, "
