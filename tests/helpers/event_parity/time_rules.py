@@ -85,6 +85,35 @@ def _time_rule(run: CellRun) -> tuple[list[_Finding], int]:
     return violations, examined
 
 
+def _readings_outside(run: CellRun, carried: cabc.Set[float]) -> list[float]:
+    """Return the clock readings that events do not carry, in taken order.
+
+    Returns
+    -------
+    list[float]
+        Each reading the events do not carry, in the order the clock took it.
+    """
+    remaining = collections.Counter(run.clock_readings)
+    for reading in carried:
+        if remaining.get(reading):
+            remaining[reading] -= 1
+    return [reading for reading in run.clock_readings if remaining[reading]]
+
+
+def _expected_starts(run: CellRun) -> list[float]:
+    """Return the start readings this subject's results must publish, in order.
+
+    Returns
+    -------
+    list[float]
+        ``started_at`` in stage order, or an empty list for line iteration,
+        which takes no wall-clock reading before its spawn (D13).
+    """
+    if run.cell.subject is matrix.Subject.LINES:
+        return []
+    return list(run.started_at)
+
+
 def _emission_readings(run: CellRun) -> list[float]:
     """Return the wall-clock readings in emission order, spawn reads removed.
 
@@ -98,11 +127,7 @@ def _emission_readings(run: CellRun) -> list[float]:
     list[float]
         The readings the run's events must carry, in emission order.
     """
-    remaining = collections.Counter(run.clock_readings)
-    for start in run.started_at:
-        if remaining.get(start):
-            remaining[start] -= 1
-    return [reading for reading in run.clock_readings if remaining[reading]]
+    return _readings_outside(run, set(run.started_at))
 
 
 def _association_rule(
@@ -242,18 +267,9 @@ def _start_readings_rule(
     tuple[list[_Finding], int]
         The readings that diverged, and the number of items examined.
     """
-    remaining = collections.Counter(run.clock_readings)
-    for reading in carried:
-        if remaining.get(reading):
-            remaining[reading] -= 1
-    unused = [reading for reading in run.clock_readings if remaining[reading]]
+    unused = _readings_outside(run, carried)
     stages = _stage_count(run.cell)
-    if run.cell.subject is matrix.Subject.LINES:
-        # Line iteration takes no wall-clock reading before its spawn, so a
-        # stray reading is a defect but there is no start value to match.
-        expected: list[float] = []
-    else:
-        expected = list(run.started_at)
+    expected = _expected_starts(run)
     if unused == expected:
         return [], stages
     return (
