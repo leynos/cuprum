@@ -19,6 +19,7 @@ import typing as typ
 
 import pytest
 
+from cuprum import _pipeline_streams
 from cuprum.pump_events import (
     PumpEvent,
     RustPumpDeclineReason,
@@ -164,7 +165,7 @@ def test_a_raising_collector_leaves_the_fall_back_signal_intact(
     with observe_pump(_raise_boom):
         handled = run_raw_fd_pump()
 
-    assert handled is False, (
+    assert handled is _pipeline_streams._RustHopResult.DECLINED, (
         "a decline must still report the Python-fallback signal, or the hop "
         "silently transfers nothing"
     )

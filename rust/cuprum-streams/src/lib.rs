@@ -410,9 +410,12 @@ fn pump_stream_with_io(
         }
     }
 
+    // `downstream_closed` reports that the transfer *stopped* at the close, not
+    // merely that a close happened: the draining mode keeps reading to end of
+    // input, so it reports `false` exactly as the splice path does.
     let summary = PumpSummary {
         bytes_written: state.total_written(),
-        downstream_closed: !state.writer_open(),
+        downstream_closed: !state.writer_open() && mode == TransferMode::StopAtClose,
     };
     span.record("total_bytes", summary.bytes_written);
     span.record("read_retries", io_utils::read_retry_count());

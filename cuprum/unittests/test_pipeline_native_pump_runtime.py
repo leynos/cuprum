@@ -50,7 +50,10 @@ def test_submission_never_waits_behind_a_busy_worker() -> None:
         f"but only {started_count} of {submitted} started while all workers "
         f"were busy"
     )
-    assert [future.result(timeout=5.0) for future in futures] == [0] * submitted
+    assert [future.result(timeout=5.0) for future in futures] == [(0, False)] * submitted, (
+        "every worker must report the pipeline entry point's zero-byte, "
+        "clean-transfer summary"
+    )
 
 
 def test_idle_workers_are_reused_within_the_retention_limit() -> None:
