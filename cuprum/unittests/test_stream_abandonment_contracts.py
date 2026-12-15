@@ -558,8 +558,11 @@ def test_a_cancellation_during_the_stdin_close_is_not_swallowed(
             closing.set()
             await parked.wait()
 
+        # The release lives in its own module now, so that is where the close
+        # is resolved; patching the settlement module's re-export would leave
+        # the real close in place.
         monkeypatch.setattr(
-            "cuprum._subprocess_stream_settlement._close_child_stdin",
+            "cuprum._subprocess_stream_release._close_child_stdin",
             slow_close,
         )
         ctx = _CollectionContext(
