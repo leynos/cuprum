@@ -1596,14 +1596,19 @@ c0e871fc5 production diff  cuprum/_observability.py    +34 -16  (only file)
 c0e871fc5..b35537bad       emission path: cuprum/_stream_line_consumer.py +20 -2
 ```
 
-EP-M3 historical validation, run 2026-12-14 with the committed harness. The
-checker at that time included T4/T5 but predates the second and third review
-repairs (T6 timestamp association, the iterator witness, the raw-byte capture
-comparison, the pinned backend, the rewritten echo witness, the corrected split
-classifier, and exact fault counts), so these results are the evidence of that
-checker and are not a run of the current one. D2 does not require repeating
-them. Each tree is a `git archive` of the named commit, extracted under a
-scratch directory; the driver is `tests/helpers/event_parity`'s committed
+EP-M3 historical validation, run 2026-12-14 with the committed harness. Three
+checker versions produced the results in this section, and each table names the
+one it belongs to. The tables below are the first run, made before the second
+review repair, so their checker included T4/T5 but not T6, the iterator
+witness, the raw-byte capture comparison, the pinned backend, the exact fault
+counts, or the third repair's rewritten echo witness and corrected split
+classifier. The paragraph after the fault table records the second run, made
+after the second repair and therefore with T6 and the rest of that repair's
+checks; the figures were identical. Neither run covers the third repair's two
+changes, so the echo-witness and split-classifier behaviour is evidenced by
+their own tests rather than by a historical run. D2 does not require repeating
+any of them. Each tree is a `git archive` of the named commit, extracted under
+a scratch directory; the driver is `tests/helpers/event_parity`'s committed
 harness, invoked with `python -P` from outside the repository and guarded to
 refuse any tree but the one expected. `AXIOM-HISTORY` re-verified:
 
@@ -1999,9 +2004,12 @@ The repair's checks, all run sequentially:
   capture is compared as raw bytes rather than after lossy decoding; every cell
   pins the pure-Python stream backend (D11); and the behavioural identity check
   requires a real population first. Three new decisions follow (D16–D18). The
-  historical evidence was re-established with the changed checker and is
-  unchanged: zero violations on all four trees, matching examined counts, and
-  the emitter faults rejected in 92 of 100 and 104 of 112 items.
+  historical evidence was re-established with the second-repair checker (the
+  run the artefacts record as the second of the three) and is unchanged: zero
+  violations on all four trees, matching examined counts, and the emitter
+  faults rejected in 92 of 100 and 104 of 112 items. The third repair's echo
+  witness and split classifier came after that run and are evidenced by their
+  own tests, not by a historical run.
 - 2026-12-14: third review repair. Four verified defects closed. The
   multi-contributor echo witness accepted a duplicate and an omission because
   it counted substrings and a total length, both of which a duplicated

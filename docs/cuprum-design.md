@@ -2485,22 +2485,22 @@ after the per-stage spawn reads are removed, so two events that exchange their
 readings are rejected even though every reading is still a fresh, distinct one
 that the result's `started_at` accounts for. Each optimization was judged
 within its own pair of single-commit trees (`7b86b904`/`71aaf3ebe` for 5.2.1,
-`4419c7c6`/`c0e871fc5` for 5.2.2): both trees satisfy the specification in
-every cell, so by the specification's determination each pair emits the same
-values for the fields the item names. The recorded pair runs exercised the
-clauses the checker had when they were taken; the reading-sequence relation
-above was added later and is not part of that historical result, which covers
-the per-field literals, line semantics, and the reading set rather than the
-reading sequence. The timestamp clause is the one relation that is not a
-per-field literal: it ties each event to the reading taken for that emission in
-the order the hooks observed the events, so two trees emit the same timestamp
-for the same emitted event. It does not order stdout against stderr — Cuprum
-does not guarantee that — so a named line on each stream may carry either
-reading depending on which stream the run drained first; both are the correct
-reading of the emission that delivered it. The wall-clock invariant carries a
-per-child term as well as a per-event one, because `wall_clock_started_at` is
-read once when a child is spawned, over and above the once-per-event reading a
-line takes. The full commands, counts, and results are in
+`4419c7c6`/`c0e871fc5` for 5.2.2): both trees satisfy the clauses their runs
+checked, in every cell, so by that determination each pair emits the same
+values for the fields the item names. Which clauses those were is part of the
+result: the recorded pair runs cover the per-field literals, line semantics,
+and the reading set, and the reading-sequence relation above was added
+afterwards and is not something they establish. The timestamp clause is the one
+relation that is not a per-field literal: it ties each event to the reading
+taken for that emission in the order the hooks observed the events, so two
+trees emit the same timestamp for the same emitted event. It does not order
+stdout against stderr — Cuprum does not guarantee that — so a named line on
+each stream may carry either reading depending on which stream the run drained
+first; both are the correct reading of the emission that delivered it. The
+wall-clock invariant carries a per-child term as well as a per-event one,
+because `wall_clock_started_at` is read once when a child is spawned, over and
+above the once-per-event reading a line takes. The full commands, counts, and
+results are in
 [the developers' guide](developers-guide.md#proving-event-parity-across-hooks-and-output-modes)
 and the completed execution plan
 `docs/execplans/5-2-3-combinatorial-event-parity-suite.md`.
