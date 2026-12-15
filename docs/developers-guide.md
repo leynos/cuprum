@@ -11411,6 +11411,26 @@ Two rules follow, and both are why the code is shaped as it is:
   handle bounds one wait call, not the child's lifetime; ADR 0033 owns that
   contract and this accounting does not change it.
 
+#### Measuring timeout completion
+
+`scripts/bench_timeout_completion.py` is the timeout-completion measurement
+CLI. Its scenarios are `cooperative` (a sleep `SIGTERM` ends), `immune` (a
+child that ignores `SIGTERM`, so the escalation must fire), and `noop` (a child
+that exits at once), plus `all`; `--group inherit` or `--group owned` selects
+the process-group policy. It writes a JSON report and reports measurements
+without any pass/fail threshold, because latency depends on host load.
+
+`scripts/timeout_completion_phase.py` is the internal phase-record module: it
+owns the phase stamping, the interval calculation, and the summary, and it
+drives runs through the public `sh.observe()` hook rather than private state.
+
+Run it with
+`uv run --group dev python scripts/bench_timeout_completion.py --help`. Its own
+tests, `scripts/tests/test_bench_timeout_completion.py`, are selected through
+`PYTEST_TARGETS` in the `Makefile`. Recorded results and the environment they
+were taken on live in
+[the #821 evidence document](issue-821-timeout-completion-evidence.md).
+
 ## Subprocess stdin injection
 
 When `stdin: StdinInput` is passed to `SafeCmd.run()`, the following sequence
