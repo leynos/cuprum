@@ -9,7 +9,7 @@ use std::{
 
 use cuprum_native_io::{SynchronousOwnedStream, read_once, synchronous_pipe, write_once};
 
-use crate::{BufferSize, consume_stream, pump_stream};
+use crate::{BufferSize, consume_stream, pump_pipeline_stream, pump_stream};
 
 /// How long a pump may take to finish once its source writer has closed.
 ///
@@ -126,14 +126,18 @@ fn public_consume_stream_decodes_synchronous_pipe_bytes() {
     );
 }
 
-/// A broken Windows writer is non-fatal and stops the pump without draining.
+/// A broken Windows writer is non-fatal and stops a *pipeline* pump without
+/// draining.
 ///
 /// This pins two Windows-specific assumptions the Unix regression cannot: that
 /// `WriteFile` against a pipe whose reader has closed reports an error whose
 /// `ErrorKind` is `BrokenPipe` rather than a fatal condition, and that the pump
 /// then stops rather than draining the source. A wrong error kind would surface
 /// here as a failed pump instead of a reported close; a drain would consume the
-/// payload the test then expects to find.
+/// payload the test then expects to find. This is the pipeline entry point's
+/// contract: the standalone `pump_stream` deliberately drains, and
+/// `public_draining_pump_consumes_the_reader_after_the_writer_breaks` pins
+/// that.
 #[test]
 fn public_pump_stops_the_reader_after_the_writer_breaks() {
     let (source_reader, source_writer) =
@@ -154,7 +158,7 @@ fn public_pump_stops_the_reader_after_the_writer_breaks() {
     // Close the sink reader so every pump write fails with a broken pipe.
     drop(sink_reader);
 
-    let summary = pump_stream(
+    let summary = pump_pipeline_stream(
         source_reader.as_synchronous_borrowed(),
         sink_writer,
         buffer_size(BROKEN_PIPE_BUFFER).expect("buffer size should be valid"),
@@ -275,5 +279,50 @@ fn public_pump_waits_for_a_retained_source_writer_to_close() {
         drained.as_slice(),
         payload,
         "the destination must receive the whole payload once the writer closes",
+    );
+}
+
+/// A broken Windows writer is non-fatal and a standalone pump still drains.
+///
+/// This is the counterpart to the pipeline case: `pump_stream` keeps its
+/// documented contract of consuming the source whatever the destination does,
+/// so an existing caller is unaffected by the pipeline entry point's stopping
+/// behaviour.
+#[test]
+fn public_draining_pump_consumes_the_reader_after_the_writer_breaks() {
+    let (source_reader, source_writer) =
+        synchronous_pipe().expect("source synchronous pipe creation should succeed");
+    let (sink_reader, sink_writer) =
+        synchronous_pipe().expect("sink synchronous pipe creation should succeed");
+
+    let payload = b"payload-written-after-the-downstream-hangs-up";
+    let written = write_once(source_writer.as_synchronous_borrowed(), payload)
+        .expect("source write should succeed");
+    assert_eq!(
+        usize::try_from(written).expect("write count should fit usize"),
+        payload.len(),
+        "source pipe must accept the complete payload",
+    );
+    drop(source_writer);
+    drop(sink_reader);
+
+    let summary = pump_stream(
+        source_reader.as_synchronous_borrowed(),
+        sink_writer,
+        buffer_size(BROKEN_PIPE_BUFFER).expect("buffer size should be valid"),
+    )
+    .expect("a broken downstream pipe must not fail the pump");
+
+    // The drained chunk was discarded, so nothing reached the sink, but the
+    // source is exhausted: a later read finds no tail.
+    assert_eq!(
+        summary.bytes_written, 0,
+        "no bytes reach a downstream that hung up before the first write",
+    );
+    let remaining = read_to_eof(&source_reader).expect("source read should succeed");
+    assert!(
+        remaining.is_empty(),
+        "the standalone pump must consume the source, leaving {} bytes",
+        remaining.len(),
     );
 }

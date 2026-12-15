@@ -36,6 +36,7 @@ use super::{
 };
 use crate::{
     consume_stream,
+    pump_pipeline_stream,
     pump_stream,
     test_support::{make_pipe, read_to_eof_bounded, write_all_to},
     tracing_capture::capture,
@@ -117,6 +118,30 @@ fn a_panicking_reader_over_a_live_descriptor(context: &StreamContext) -> StepRes
     drop(writer);
     context.reader_raw.set(reader.as_raw_fd());
     context.reader.set(reader);
+    Ok(())
+}
+
+#[when("the public pipeline pump runs with buffer size {size}")]
+pub(super) fn the_public_pipeline_pump_runs(
+    context: &StreamContext,
+    size: isize,
+) -> StepResult<(), String> {
+    let buffer_size = buffer_size(size)?;
+    let writer = take(&context.sink_writer, "sink writer")?;
+    let mut pumped = None;
+    let captured = capture(Level::DEBUG, || {
+        pumped = context
+            .reader
+            .with_ref(|reader| pump_pipeline_stream(reader, writer, buffer_size));
+    });
+    let result = pumped
+        .ok_or_else(|| "no borrowed reader was recorded; a Given step must run first".to_owned())?;
+    context.hangup_logged.set(captured.event_matches(
+        Level::DEBUG,
+        "downstream closed; stopping transfer",
+        &[("bytes_transferred", "0")],
+    ));
+    context.pump_outcome.set(observe_pump(result));
     Ok(())
 }
 
