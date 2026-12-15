@@ -26,6 +26,15 @@ const PUMP_DEADLINE: Duration = Duration::from_secs(10);
 /// window only has to outlast the payload's own read.
 const RETAINED_WRITER_PROBE: Duration = Duration::from_millis(500);
 
+/// The buffer a broken-pipe scenario uses, chosen to be smaller than its
+/// payload.
+///
+/// The pump reads one chunk of this size *before* its first write, so the
+/// read is already spent when that write reports the downstream close. Keeping
+/// the size well below the payload length is what lets the scenario tell a
+/// stopped pump (a remaining tail) from a draining one (nothing left).
+const BROKEN_PIPE_BUFFER: i64 = 8;
+
 fn buffer_size(bytes: i64) -> Result<BufferSize, io::Error> {
     BufferSize::new(bytes).map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))
 }
@@ -148,7 +157,7 @@ fn public_pump_stops_the_reader_after_the_writer_breaks() {
     let summary = pump_stream(
         source_reader.as_synchronous_borrowed(),
         sink_writer,
-        buffer_size(8).expect("buffer size should be valid"),
+        buffer_size(BROKEN_PIPE_BUFFER).expect("buffer size should be valid"),
     )
     .expect("a broken downstream pipe must not fail the pump");
 
@@ -161,13 +170,26 @@ fn public_pump_stops_the_reader_after_the_writer_breaks() {
         "a broken downstream must be reported as a close, not an EOF transfer",
     );
 
-    // The pump stops without draining the reader, so the payload is still
-    // there for the caller to release the reader against.
+    // The pump reads one chunk before it attempts the write that reports the
+    // close, so exactly that chunk is gone from the source and the rest is
+    // still there for the caller to release the reader against. Asserting the
+    // particular tail, rather than the whole payload, keeps a *draining* pump
+    // detectable: it would leave nothing, and any later read would leave a
+    // strictly shorter tail.
+    let unread_chunk = usize::try_from(BROKEN_PIPE_BUFFER).expect("buffer size should fit usize");
+    let expected_tail = payload
+        .get(unread_chunk..)
+        .expect("the payload must exceed the buffer the pump reads before its first write");
+    assert!(
+        !expected_tail.is_empty(),
+        "the payload must leave a tail beyond the first chunk the pump reads",
+    );
+
     let remaining = read_to_eof(&source_reader).expect("source read should succeed");
     assert_eq!(
         remaining.as_slice(),
-        payload,
-        "the pump must leave the source unread after a downstream close",
+        expected_tail,
+        "the pump must stop after the one chunk it read, leaving the rest of the source unread",
     );
 }
 
