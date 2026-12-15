@@ -9,6 +9,7 @@ that difference so the layout policy stays version-independent.
 
 from __future__ import annotations
 
+import errno
 import typing as typ
 
 if typ.TYPE_CHECKING:
@@ -23,39 +24,56 @@ if typ.TYPE_CHECKING:
     type MemberParts = cabc.Iterable[typ.Any]
 
 
-def _symlink_loop(name: str) -> ValueError:
-    """Build the rejection for a destination that resolves through a loop."""
-    return ValueError(f"archive member destination is a symlink loop: {name!r}")
+_SYMLINK_LOOP = "archive member destination is a symlink loop: {name!r}"
 
 
 def resolve_destination(destination: pth.Path, name: str) -> pth.Path:
-    """Resolve a member destination, reporting a symlink loop as invalid."""
-    try:
-        resolved = destination.resolve()
-    except RuntimeError as exc:
-        # Python 3.12 raises RuntimeError here rather than an OSError.
-        raise _symlink_loop(name) from exc
-    # Python 3.13+ instead resolves a loop to the looping path, so a result that
-    # is itself a link, or that exists only through one, is the same invalid
-    # destination.
-    if _is_unresolved_loop(destination, resolved):
-        raise _symlink_loop(name)
+    """Resolve a member destination, reporting a symlink loop as invalid.
+
+    The returned path follows every symlink on the way, including one whose
+    target does not exist yet, so a link that aliases a reserved path is
+    detectable. Loop detection is separate, and strict: it is the only form
+    that reports a loop as `ELOOP` rather than silently returning the looping
+    path, and it reports an unsearchable ancestor as `EACCES` rather than as an
+    absent destination.
+
+    Returns
+    -------
+    pathlib.Path
+        The resolved destination.
+
+    Raises
+    ------
+    ValueError
+        If the destination resolves through a symlink loop.
+    OSError
+        If a component cannot be searched.
+    """  # ruff: ignore[docstring-extraneous-exception] - callees raise these.
+    resolved = destination.resolve()
+    _require_not_a_loop(destination, name=name)
     return resolved
 
 
-def _is_unresolved_loop(destination: pth.Path, resolved: pth.Path) -> bool:
-    """Return whether *resolved* is still a loop from *destination*."""
-    if resolved.is_symlink():
-        return not resolved.exists()
-    return not resolved.exists() and _contains_symlink(destination)
+def _require_not_a_loop(destination: pth.Path, *, name: str) -> None:
+    """Reject a destination that resolves through a symlink loop.
 
-
-def _contains_symlink(destination: pth.Path) -> bool:
-    """Return whether any existing ancestor of *destination* is a symlink."""
-    current = destination.parent
-    while not current.is_symlink() and current != current.parent:
-        current = current.parent
-    return current.is_symlink()
+    Raises
+    ------
+    ValueError
+        If the destination resolves through a symlink loop.
+    OSError
+        If a component cannot be searched.
+    """
+    try:
+        destination.resolve(strict=True)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            msg = _SYMLINK_LOOP.format(name=name)
+            raise ValueError(msg) from exc
+        if exc.errno != errno.ENOENT:
+            # A missing destination is expected: publication creates it. Any
+            # other failure, such as an unsearchable ancestor, is preserved.
+            raise
 
 
 def is_within(root: pth.Path, candidate: pth.Path) -> bool:

@@ -261,3 +261,40 @@ def test_extract_rejects_a_directory_record_that_is_a_symlink_loop(
             output_dir=output_dir,
             limits=_limits(),
         )
+
+
+@_POSIX_ONLY
+def test_extract_rejects_a_member_claiming_the_staging_prefix(
+    tmp_path: pth.Path,
+) -> None:
+    """An archive cannot plan a destination inside the staging namespace."""
+    output_dir = tmp_path / "output"
+
+    with pytest.raises(ValueError, match="reserved staging path prefix"):
+        extract_artefact_archive(
+            archive_bytes=_zip_bytes({".artefact-demo/payload/result.json": b"{}"}),
+            output_dir=output_dir,
+            limits=_limits(),
+        )
+
+    assert not output_dir.exists(), (
+        "the staging-namespace rejection must precede output creation"
+    )
+
+
+@_POSIX_ONLY
+def test_extract_rejects_a_deterministic_token_that_collides_with_a_destination(
+    tmp_path: pth.Path,
+) -> None:
+    """An injected token cannot make the staging tree share a destination."""
+    output_dir = tmp_path / "output"
+
+    with pytest.raises(ValueError, match="reserved staging path prefix"):
+        extract_artefact_archive(
+            archive_bytes=_zip_bytes({".artefact-demo/payload/result.json": b"{}"}),
+            output_dir=output_dir,
+            limits=_limits(),
+            token_factory=lambda number: "demo" if number == 8 else "result.json",
+        )
+
+    assert not output_dir.exists(), "nothing may be created before the rejection"

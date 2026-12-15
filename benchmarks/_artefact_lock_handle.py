@@ -17,7 +17,7 @@ from contextlib import contextmanager
 from benchmarks._archive_fs import (
     close_descriptor,
     identity,
-    open_directory_path,
+    open_lock_path,
 )
 from benchmarks._archive_verify import verify_path_chain
 from benchmarks._artefact_lock import LOCK_FILENAME, LockReservation
@@ -95,7 +95,7 @@ def output_directory_lock_handle(
     import fcntl
 
     root = output_root.absolute()
-    descriptor = open_directory_path(root)
+    descriptor = open_lock_path(root)
     try:
         if identity(descriptor) != identity(prepared):
             msg = f"output directory changed before the lock was acquired: {root}"

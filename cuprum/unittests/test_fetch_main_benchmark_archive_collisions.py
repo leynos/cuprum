@@ -210,13 +210,19 @@ def test_extract_accepts_ordinary_names_that_begin_like_a_device(
     output_dir = tmp_path / "output"
 
     extracted = extract_artefact_archive(
-        archive_bytes=_zip_bytes({f"reports/{ordinary_name}": b"{}"}),
+        archive_bytes=_zip_bytes({
+            f"reports/{ordinary_name}": b"first",
+            "reports/zz-last.json": b"second",
+        }),
         output_dir=output_dir,
         limits=_limits(),
     )
 
-    assert [path.name for path in extracted] == [ordinary_name], (
-        "an ordinary name must not be rejected as a device"
+    assert [path.name for path in extracted] == [ordinary_name, "zz-last.json"], (
+        "an ordinary name must not be rejected as a device, and order is kept"
+    )
+    assert [path.read_bytes() for path in extracted] == [b"first", b"second"], (
+        "both published files must carry their archived bytes"
     )
 
 

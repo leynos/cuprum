@@ -424,3 +424,37 @@ def test_staging_identity_failure_closes_the_descriptor(
     assert any("unverified identity" in note for note in excinfo.value.__notes__), (
         "the unverified entry must be reported on the primary error"
     )
+
+
+@_POSIX_ONLY
+@_ANCHORED_ONLY
+def test_extract_traverses_a_search_only_ancestor(tmp_path: pth.Path) -> None:
+    """An ancestor that grants search but not read is traversed, not refused."""
+    if not hasattr(os, "O_PATH"):
+        pytest.skip("O_PATH is required to open a search-only ancestor")
+    from benchmarks._artefact_archive import extract_artefact_archive
+    from cuprum.unittests._artefact_archive_support import (
+        archive_limits as _limits,
+    )
+    from cuprum.unittests._artefact_archive_support import zip_bytes as _zip_bytes
+
+    # The ancestor is search-only; the output root below it already exists and
+    # is writable, so only the traversal of the ancestor is under test.
+    ancestor = tmp_path / "search-only"
+    output_dir = ancestor / "output"
+    output_dir.mkdir(parents=True)
+    ancestor.chmod(0o111)
+    try:
+        if os.access(ancestor, os.R_OK):
+            pytest.skip("this user can still read the ancestor")
+        extracted = extract_artefact_archive(
+            archive_bytes=_zip_bytes({"baseline.json": b"{}"}),
+            output_dir=output_dir,
+            limits=_limits(),
+        )
+    finally:
+        ancestor.chmod(0o755)
+
+    assert [path.name for path in extracted] == ["baseline.json"], (
+        "a search-only ancestor must not block extraction"
+    )

@@ -28,7 +28,13 @@ if typ.TYPE_CHECKING:
 # platform without them; :func:`require_operations` then refuses extraction.
 _O_DIRECTORY = getattr(os, "O_DIRECTORY", 0)
 _O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
-_DIRECTORY_OPEN = os.O_RDONLY | _O_DIRECTORY | _O_NOFOLLOW
+# A walk only needs `fstat` and `dir_fd`-relative opens, both of which `O_PATH`
+# supports without read permission, so an ancestor that grants search but not
+# read still opens. The lock is different: `flock` needs a readable descriptor,
+# so `_LOCK_OPEN` stays `O_RDONLY`. Platforms without `O_PATH` fall back to it.
+_DIRECTORY_ACCESS = getattr(os, "O_PATH", os.O_RDONLY)
+_DIRECTORY_OPEN = _DIRECTORY_ACCESS | _O_DIRECTORY | _O_NOFOLLOW
+_LOCK_OPEN = os.O_RDONLY | _O_DIRECTORY | _O_NOFOLLOW
 _FILE_OPEN = os.O_WRONLY | os.O_CREAT | os.O_EXCL | _O_NOFOLLOW
 
 #: Flags for opening a directory descriptor without following a symlink.
@@ -134,6 +140,11 @@ _NOT_SYMLINK_FREE = "output directory path is not symlink-free: {path}"
 def _escape_error(destination: pth.Path) -> ValueError:
     """Build the rejection for a destination that left the output root."""
     return ValueError(ESCAPE_MESSAGE.format(destination=destination))
+
+
+def open_lock_path(path: pth.Path) -> int:
+    """Open a directory for `flock`, which needs a readable descriptor."""
+    return os.open(path, _LOCK_OPEN)
 
 
 def open_directory_path(path: pth.Path) -> int:

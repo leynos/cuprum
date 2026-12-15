@@ -32,7 +32,9 @@ from benchmarks._archive_fs import (
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
-_STAGING_PREFIX = ".artefact-"
+#: Prefix of the private staging entry's generated basename.
+STAGING_PREFIX = ".artefact-"
+_STAGING_PREFIX = STAGING_PREFIX
 _STAGING_MODE = 0o700
 PAYLOAD_DIRECTORY_NAME = "payload"
 
@@ -294,7 +296,13 @@ def staging_area(
             primary = extraction_error
             _cleanup_after_failure(area, extraction_error)
             raise
-        _cleanup_after_success(area)
+        try:
+            _cleanup_after_success(area)
+        except BaseException as cleanup_error:
+            # A cleanup failure on the success path is also in flight, so a
+            # later close failure is reported as a note rather than replacing it.
+            primary = cleanup_error
+            raise
     finally:
         _close_area(area, primary)
 

@@ -48,7 +48,11 @@ from benchmarks._archive_verify import verify_path_chain
 from benchmarks._artefact_lock import LOCK_FILENAME, LockReservation
 from benchmarks._artefact_lock_handle import LockedOutput, output_directory_lock_handle
 from benchmarks._artefact_ranges import _member_data_end, _parser_archive_bytes
-from benchmarks._artefact_staging import StagingArea, staging_area
+from benchmarks._artefact_staging import (
+    STAGING_PREFIX,
+    StagingArea,
+    staging_area,
+)
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
@@ -305,6 +309,29 @@ def _require_contents_containable(
         output_dir=output_dir,
         members=contents.planned,
     )
+    _require_staging_namespace_clear(contents.planned)
+
+
+def _require_staging_namespace_clear(members: cabc.Iterable[MemberPath]) -> None:
+    """Reject a member that would share a path with the staging tree.
+
+    The staging basename is generated, but an injected token source can make it
+    collide with a planned destination. A member beneath the staging prefix
+    could then be its own staged payload, and cleanup would delete the file
+    extraction just reported as published.
+
+    Raises
+    ------
+    ValueError
+        If a member's first component claims the staging prefix.
+    """
+    for member in members:
+        if member.parts and member.parts[0].startswith(STAGING_PREFIX):
+            msg = (
+                f"archive member {member.archive_name!r} claims the reserved "
+                f"staging path prefix {STAGING_PREFIX!r}"
+            )
+            raise ValueError(msg)
 
 
 def extract_artefact_archive(
