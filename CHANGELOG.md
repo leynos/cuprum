@@ -271,6 +271,7 @@ _Applications upgrading from 0.2.0-beta2 should follow
   tested recipe for bounding how long a `RunningCommand` may be held
   ([#707](https://github.com/leynos/cuprum/issues/707)).
 
+<!-- markdownlint-disable-next-line MD024 -->
 ### Fixed
 
 - **`git_checkout()` cannot restore a path by mistake (breaking):** the
