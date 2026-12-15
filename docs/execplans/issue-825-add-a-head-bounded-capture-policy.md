@@ -472,6 +472,13 @@ Gate status at the final HEAD, in detail:
 
 ## Surprises & discoveries
 
+- Discovery (gate round 5): the DF12 pylint plugin's
+  `prefer-structural-pattern- matching` rule (R9101) flagged the
+  `isinstance`/`elif` dispatch in
+  `_bounded_encoding._reject_unsupported_bounded_encoding`. `make python-lint`
+  failed on it in CI (`lint-test` exit 8), though a bare `ruff check` does not
+  run the DF12 plugins. Fixed by converting to a `match` statement; a full local
+  `make python-lint` then returned 0.
 - Discovery (gate round 3): the gate's `ruff check` (ruff 0.16.4 via
   `make python-lint`) runs a stricter rule set than a bare `uv run ruff check`,
   and flagged five findings on branch-touched files: a docstring backslash
