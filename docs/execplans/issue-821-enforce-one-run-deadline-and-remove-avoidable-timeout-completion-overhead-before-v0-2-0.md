@@ -624,3 +624,12 @@ Revision 2, 2026-12-14. Records the completed M1-M3 work, the measured
 before/after figures, and the decision not to correct the escalation allowance.
 The remaining work is the full gate run and CI lane placement; the plan's
 scope, constraints and verification obligations are unchanged.
+
+Revision 3, 2026-12-15. The pull request drew three review findings after its
+first green CI. Two were applied: the benchmark CLI now uses Cyclopts rather
+than argparse, because the scripting standards require Cyclopts for new CLIs,
+and a run that exits without timing out now records a `start_to_exit_s`
+interval so its intervals partition the whole call instead of leaving the
+execution time off the timeline. The third — CodeScene's excess-arguments flag
+on the Cyclopts command's five flags — is acknowledged as a deliberate,
+suppressed exception, since those parameters are exactly the CLI's flags.
