@@ -27,6 +27,7 @@ from cuprum.unittests._artefact_archive_support import (
 )
 
 if typ.TYPE_CHECKING:
+    import collections.abc as cabc
     import pathlib as pth
 
 pytestmark = pytest.mark.skipif(
@@ -263,55 +264,66 @@ def test_extract_rejects_a_directory_record_that_is_a_symlink_loop(
         )
 
 
-@_POSIX_ONLY
-def test_extract_rejects_a_member_claiming_the_staging_prefix(
-    tmp_path: pth.Path,
+_STAGING_NAMESPACE_CASES = pytest.mark.parametrize(
+    ("member_name", "token_factory"),
+    [
+        pytest.param(
+            ".artefact-demo/payload/result.json",
+            None,
+            id="lowercase-prefix",
+        ),
+        pytest.param(
+            ".ARTEFACT-demo/payload/result.json",
+            None,
+            id="case-alias",
+        ),
+        pytest.param(
+            ".artefact-demo/payload/result.json",
+            lambda number: "demo" if number == 8 else "result.json",
+            id="deterministic-token-collision",
+        ),
+    ],
+)
+
+
+def _extract_staging_case(
+    output_dir: pth.Path,
+    *,
+    member_name: str,
+    token_factory: cabc.Callable[[int], str] | None,
 ) -> None:
-    """An archive cannot plan a destination inside the staging namespace."""
+    """Extract one staging-namespace archive, optionally with a token source."""
+    kwargs = {} if token_factory is None else {"token_factory": token_factory}
+    extract_artefact_archive(
+        archive_bytes=_zip_bytes({member_name: b"{}"}),
+        output_dir=output_dir,
+        limits=_limits(),
+        **kwargs,
+    )
+
+
+@_POSIX_ONLY
+@_STAGING_NAMESPACE_CASES
+def test_extract_rejects_a_member_claiming_the_staging_namespace(
+    tmp_path: pth.Path,
+    member_name: str,
+    token_factory: cabc.Callable[[int], str] | None,
+) -> None:
+    """A member may not plan a destination inside the staging namespace.
+
+    The staging basename is generated, but an injected token source can make it
+    collide with a planned destination, and a case-insensitive volume resolves
+    the uppercase prefix to the same directory.
+    """
     output_dir = tmp_path / "output"
 
     with pytest.raises(ValueError, match="reserved staging path prefix"):
-        extract_artefact_archive(
-            archive_bytes=_zip_bytes({".artefact-demo/payload/result.json": b"{}"}),
-            output_dir=output_dir,
-            limits=_limits(),
+        _extract_staging_case(
+            output_dir,
+            member_name=member_name,
+            token_factory=token_factory,
         )
 
     assert not output_dir.exists(), (
         "the staging-namespace rejection must precede output creation"
     )
-
-
-@_POSIX_ONLY
-def test_extract_rejects_a_deterministic_token_that_collides_with_a_destination(
-    tmp_path: pth.Path,
-) -> None:
-    """An injected token cannot make the staging tree share a destination."""
-    output_dir = tmp_path / "output"
-
-    with pytest.raises(ValueError, match="reserved staging path prefix"):
-        extract_artefact_archive(
-            archive_bytes=_zip_bytes({".artefact-demo/payload/result.json": b"{}"}),
-            output_dir=output_dir,
-            limits=_limits(),
-            token_factory=lambda number: "demo" if number == 8 else "result.json",
-        )
-
-    assert not output_dir.exists(), "nothing may be created before the rejection"
-
-
-@_POSIX_ONLY
-def test_extract_rejects_a_case_alias_of_the_staging_prefix(
-    tmp_path: pth.Path,
-) -> None:
-    """A case-insensitive volume resolves the uppercase prefix to the same path."""
-    output_dir = tmp_path / "output"
-
-    with pytest.raises(ValueError, match="reserved staging path prefix"):
-        extract_artefact_archive(
-            archive_bytes=_zip_bytes({".ARTEFACT-demo/payload/result.json": b"{}"}),
-            output_dir=output_dir,
-            limits=_limits(),
-        )
-
-    assert not output_dir.exists(), "the rejection must precede output creation"
