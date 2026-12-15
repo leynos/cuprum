@@ -919,6 +919,12 @@ members = [
 ]
 reason = "Two overlap families kept together because both are one-line bodies whose difference is the whole point. The memory-backed accumulators' `cleanup` methods drop their retained bytes by rebinding the buffer; the classes are deliberately unrelated, the `CaptureSink` protocol is structural, and a common base would hold only these bodies. The supervisor protocol's frame-decoder `__init__` joins on the same one-line `bytearray()` rebind, though its lifetime is the opposite (an initial allocation, not a release), so it has no state to share with either accumulator. The file-backed accumulator's cleanup is different again — it awaits a spill handle."
 
+[[tool.duplication_gate.allow]]
+members = [
+    "cuprum/_capture_accumulators.py",
+    "cuprum/_capture_head_accumulator.py",
+]
+reason = "Two sibling bounded-capture accumulators: the tail policy (keeps the most recent bytes, dropping the head) and the head policy (keeps the first bytes, dropping the tail). What they genuinely share is already extracted — the record-and-event tail of `finalize` lives in `cuprum._capture_outcome._report_bounded_capture`, which both call. What the detector still matches is the class skeleton: the shared field declarations and the two methods whose bodies differ in the operation that defines each policy. `absorb` keeps the front in one and trims the back in the other; the tail tracks a BOM prefix and a stream offset for fixed-width realignment, which the head needs neither of, and the trim functions differ (leading/anchor repair for a tail versus trailing pending-byte repair for a head). A common base would have to hold `absorb` and `finalize` behind a retention-direction switch — the boolean-mode/inheritance helper the adoption boundary forbids — so the two classes stay unrelated and only the truly common reporting is shared."
 # --- Parallel structures -------------------------------------------------
 #
 # These are families whose members are genuinely similar in shape but are not
