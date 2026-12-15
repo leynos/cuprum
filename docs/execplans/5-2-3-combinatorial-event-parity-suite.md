@@ -900,6 +900,27 @@ Two predictions differed from Table 3 and are recorded in D14. One production
 inconsistency was found and is recorded, not changed: a `lines()` run reports
 `started_at` `0.0` while every other path reports the spawn instant (D13).
 
+Later rounds closed further findings, and the ones that changed what the plan
+_claims_ rather than what the code does are worth naming here, because a reader
+returning to this document needs them more than the code changes:
+
+- The second round added the checks the first had left implicit: T6 tying each
+  emission to its own clock reading, the iterator and raw-byte witnesses, exact
+  fault counts, and the pinned backend (D16–D18).
+- The third round corrected four verified defects: an echo witness that
+  accepted a duplicate contributor and an omission, a timestamp claim stated
+  more strongly than T6 establishes (D19), a split classifier comparing an
+  `int` with a newline byte, and two faults asserting "at least once".
+- Later rounds corrected this document's own account of its evidence. The three
+  historical passes are now distinguished, with the commit each checker stood
+  at and what each could see, including that the first pass had no literal row
+  for `env_mode` and read the stage tags from the event it was judging. The
+  run-time tolerance now has a decision (D20) and the size overrun a measured
+  table. Criterion 6 states which half holds and which does not.
+
+None of those rounds changed production code under `cuprum/` outside
+`cuprum/unittests/`, and none changed the cell count of 96 plus 16.
+
 ## Context and orientation
 
 Facts in this section were read at `c966dbf14` (`main`, 2026-11-25) and
