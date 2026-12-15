@@ -421,7 +421,7 @@ def test_restore_abandons_when_final_revalidation_fails(
 
     _restore_backup(destination, backup, published, state)
 
-    assert replaced == [], "the rename must not run once ownership is lost"
+    assert not replaced, "the rename must not run once ownership is lost"
     assert destination.read_text(encoding="utf-8") == "published", (
         "the destination must be left as it was"
     )
