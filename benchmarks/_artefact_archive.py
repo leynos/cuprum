@@ -176,6 +176,7 @@ class _DiscardingSink:
 
     @staticmethod
     def write(chunk: bytes, /) -> int:
+        """Discard *chunk* and report it as written."""
         return len(chunk)
 
 
@@ -213,8 +214,7 @@ class _MemberStager:
         payload_name = self.tokens(16)
         _require_single_component(payload_name, source="token_factory")
         descriptor = open_payload_file(self.payload_fd, payload_name)
-        # Record ownership only after exclusive creation succeeds.
-        self.staging.owned.append(payload_name)
+        self.staging.owned.append(payload_name)  # after exclusive creation
         # Borrowed `closefd=False` keeps a failed flush from replacing the error.
         with closing_descriptor(descriptor):
             sink = open_file_descriptor(descriptor, mode="wb")
