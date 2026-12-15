@@ -181,29 +181,29 @@ dispatcher against it, are described under
 The modules under `tests/helpers/event_parity/` run the combinatorial
 event-parity suite (roadmap item 5.2.3). They split by job:
 
-| Module                | Job                                                                                        |
-| --------------------- | ------------------------------------------------------------------------------------------ |
-| `matrix.py`           | the cell matrix: `HookKind`, `Subject`, `OutputMode`, `Cell`, and the items                |
-| `workload.py`         | the child scripts, literal lines, witness file, and command builders                       |
-| `runner.py`           | `run_cell` and `fresh_workdir`: one real run per cell, returning a `CellRun`               |
-| `runner_hooks.py`     | the recorders, the parking awaitable hook, and the injected step clocks                    |
-| `runner_support.py`   | preparing and running a cell: commands, context, clocks, and results                       |
-| `runner_dispatch.py`  | dispatching a cell's subject to the public entry point that runs it                        |
-| `runner_types.py`     | `StageWitness`, `JournalEntry`, `_Journal`, and `CellRun`                                  |
-| `spec.py`             | the vocabulary and non-circular event attribution                                          |
-| `expectation.py`      | the fixed literals one cell is judged against, and `build_expectation`                     |
-| `checks.py`           | `check`, `applies`, and `render`: run each rule where it has content, and render a failure |
-| `rules.py`            | the lines, hook, and order rules                                                           |
-| `time_rules.py`       | the time rule: T1–T5, including unused readings and each `LineEvent.at`                    |
-| `field_rules.py`      | the field and literal rules, and their helpers                                             |
-| `mode_rules.py`       | the mode rule: capture, echo, callback, iterator, and overlap each witness themselves      |
-| `echo_witness.py`     | the echo witness: the shared sink is one interleaving of every contributor, each once      |
-| `faults.py`           | the emitter and line fault installers, and `installed`                                     |
-| `hook_faults.py`      | the hook, drain, callback, and stamp fault installers                                      |
-| `faults_support.py`   | the shared counter, emitter wrapper, module lookups, and seam types                        |
-| `fault_rows.py`       | the seeded-fault tables: each row's cell, predicted rules, and application count           |
-| `property_inputs.py`  | the Hypothesis strategies, the oracle values, and the class labels                         |
-| `property_support.py` | the synthesized observation, stand-ins, and field reader the property drives               |
+| Module                | Job                                                                                                  |
+| --------------------- | ---------------------------------------------------------------------------------------------------- |
+| `matrix.py`           | the cell matrix: `HookKind`, `Subject`, `OutputMode`, `Cell`, and the items                          |
+| `workload.py`         | the child scripts, literal lines, witness file, and command builders                                 |
+| `runner.py`           | `run_cell` and `fresh_workdir`: one real run per cell, returning a `CellRun`                         |
+| `runner_hooks.py`     | the recorders, the parking awaitable hook, and the injected step clocks                              |
+| `runner_support.py`   | preparing and running a cell: commands, context, clocks, and results                                 |
+| `runner_dispatch.py`  | dispatching a cell's subject to the public entry point that runs it                                  |
+| `runner_types.py`     | `StageWitness`, `JournalEntry`, `_Journal`, and `CellRun`                                            |
+| `spec.py`             | the vocabulary and non-circular event attribution                                                    |
+| `expectation.py`      | the fixed literals one cell is judged against, and `build_expectation`                               |
+| `checks.py`           | `check`, `applies`, and `render`: run each rule where it has content, and render a failure           |
+| `rules.py`            | the lines, hook, and order rules                                                                     |
+| `time_rules.py`       | the time rule: T1–T6, including unused readings, the start-reading sequence, and each `LineEvent.at` |
+| `field_rules.py`      | the field and literal rules, and their helpers                                                       |
+| `mode_rules.py`       | the mode rule: capture, echo, callback, iterator, and overlap each witness themselves                |
+| `echo_witness.py`     | the echo witness: the shared sink is one interleaving of every contributor, each once                |
+| `faults.py`           | the emitter and line fault installers, and `installed`                                               |
+| `hook_faults.py`      | the hook, drain, callback, and stamp fault installers                                                |
+| `faults_support.py`   | the shared counter, emitter wrapper, module lookups, and seam types                                  |
+| `fault_rows.py`       | the seeded-fault tables: each row's cell, predicted rules, and application count                     |
+| `property_inputs.py`  | the Hypothesis strategies, the oracle values, and the class labels                                   |
+| `property_support.py` | the synthesized observation, stand-ins, and field reader the property drives                         |
 
 _Table 5: The event-parity harness modules and their jobs._
 

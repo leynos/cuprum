@@ -492,7 +492,8 @@ become opt-in. See tee-hotpath-profiling-baseline-2026-06-12.md §5 (Table 4).
     and concurrent items, each one real run judged against one specification.
     Each optimization was validated within its own pair of single-commit trees
     on Python 3.12 and 3.14 with zero violations and matching examined counts;
-    seeded faults are rejected in every non-silent cell. See the
+    the five emitter-field faults (programme, argv, cwd, env, pid) are rejected
+    in every non-silent cell of both post-optimization trees. See the
     [developers' guide](developers-guide.md#proving-event-parity-across-hooks-and-output-modes)
     and the completed execution plan
     `docs/execplans/5-2-3-combinatorial-event-parity-suite.md`.

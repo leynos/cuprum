@@ -223,12 +223,21 @@ def _on_line_for(
 
     def on_line(line_event: LineEvent) -> _LineHookOutcome:
         """Record a delivery, answering with an awaitable for that shape."""
-        delivered.append(line_event.text)
         if case.callback != "awaitable":
+            delivered.append(line_event.text)
             return None
 
         async def settle() -> None:
-            """Yield once, as the ``lines()`` sink does under backpressure."""
+            """Yield once, as the ``lines()`` sink does under backpressure.
+
+            The delivery is recorded *after* the suspension point, so a drain
+            that never awaits this coroutine -- the defect the skipped-drain
+            control exists for -- leaves the delivery unrecorded and the
+            callback witness fires. Recording before the first ``await`` would
+            make the witness blind to exactly that.
+            """
+            await asyncio.sleep(0)
+            delivered.append(line_event.text)
 
         return settle()
 

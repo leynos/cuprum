@@ -7,6 +7,7 @@ stops a cell passing because its mode never took effect.
 
 from __future__ import annotations
 
+import collections
 import dataclasses as dc
 import typing as typ
 
@@ -193,7 +194,10 @@ def _callback_witness(run: CellRun) -> tuple[list[_Finding], int]:
         return [], 1
     expected = _expected_deliveries(run)
     findings: list[_Finding] = []
-    if sorted(delivered) != sorted(expected):
+    # A delivery whose stage could not be attributed carries ``None``, which
+    # cannot be ordered against an ``int`` and would raise ``TypeError`` rather
+    # than report. ``collections.Counter`` compares multisets without ordering.
+    if collections.Counter(delivered) != collections.Counter(expected):
         findings.append(
             _Finding(
                 rule=Rule.MODE,

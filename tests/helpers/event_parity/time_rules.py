@@ -12,6 +12,7 @@ and T5 a callback's ``LineEvent.at`` is non-negative and non-decreasing per
 from __future__ import annotations
 
 import collections
+import math
 import typing as typ
 
 from tests.helpers.event_parity import matrix
@@ -308,6 +309,19 @@ def _line_stamps_rule(run: CellRun) -> tuple[list[_Finding], int]:
     for index, line in enumerate(run.callback_lines):
         stage = _stage_for_callback(line, expectation)
         where = f"callback stage={stage} stream={line.stream} index={index}"
+        # ``nan`` compares False against everything, so it would slip past both
+        # the non-negative and the ordering check unless it is rejected first.
+        if not math.isfinite(line.at):
+            violations.append(
+                _Finding(
+                    rule=Rule.TIME,
+                    field="at",
+                    location=where,
+                    expected="a finite number of seconds",
+                    actual=line.at,
+                )
+            )
+            continue
         if line.at < 0:
             violations.append(
                 _Finding(

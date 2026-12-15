@@ -220,12 +220,30 @@ def _metadata(draw: st.DrawFn) -> _Metadata:
             resolved_path=None,
             capture_mode=None,
         )
+    # Each field is drawn independently once the shape is not wholly absent.
+    # Drawing them all present together would make a *partial* hoist
+    # unreachable -- for instance one that clears ``cwd`` only when ``env`` is
+    # absent -- and the property exists to catch exactly that kind of slip.
     return _Metadata(
-        cwd=Path(draw(st.text(min_size=1, max_size=20))).joinpath("wd"),
-        env=types.MappingProxyType(
-            dict(draw(st.dictionaries(st.text(max_size=8), st.text(max_size=8))))
+        cwd=draw(
+            st.one_of(
+                st.none(),
+                st.builds(
+                    lambda name: Path(name).joinpath("wd"),
+                    st.text(min_size=1, max_size=20),
+                ),
+            )
         ),
-        env_mode=draw(st.sampled_from(list(EnvMode))),
+        env=draw(
+            st.one_of(
+                st.none(),
+                st.builds(
+                    types.MappingProxyType,
+                    st.dictionaries(st.text(max_size=8), st.text(max_size=8)),
+                ),
+            )
+        ),
+        env_mode=draw(st.one_of(st.none(), st.sampled_from(list(EnvMode)))),
         resolved_path=draw(st.one_of(st.none(), st.text(max_size=20))),
         capture_mode=draw(st.one_of(st.none(), st.sampled_from(list(CaptureMode)))),
     )

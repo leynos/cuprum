@@ -144,7 +144,7 @@ Each category is enforced alone; spare capacity in one does not offset another.
 The survey behind these figures is in `Context and orientation`.
 
 Two limits were exceeded and the escalation is recorded rather than waived:
-code at 8,064 net lines over 39 files against 2,400, and 45 non-ExecPlan files
+code at 8,170 net lines over 40 files against 2,400, and 46 non-ExecPlan files
 against 26. Documentation (153 of 220), snapshots (8 of 80) and configuration
 (0 of 20) are within their limits. The measured table, the decomposition of the
 added lines into docstring, blank, comment and executable, and the reasons the
@@ -770,6 +770,25 @@ take effect when the user approves the plan.
   still correct because the clock never repeats a reading. The clause now
   proves what its docstring always claimed: a reading assigned to the wrong
   stage is rejected.
+- D22. Decision (2026-12-15, CodeRabbit review): four checker and helper
+  behaviours found in review are closed, each with the smallest input that
+  distinguished the broken version from the fixed one. A callback stamp of
+  `nan` answers `False` to both `at < 0` and `at < last`, so it is now rejected
+  by an explicit `math.isfinite` check before either comparison. A delivery
+  whose stage cannot be attributed carries `None`, which cannot be ordered
+  against an `int` stage key, so the callback multiset is compared with
+  `collections.Counter` rather than `sorted`. `_FaultInstall.__enter__` now
+  restores its earlier patches when a later one raises, because without that
+  the block never starts, `__exit__` never runs, and a leaked patch corrupts
+  every later cell. The property's awaitable callback records its delivery
+  _after_ its suspension point, so a drain that never awaits it leaves the
+  delivery unrecorded and the witness fires — recording before the first
+  `await` made the witness blind to exactly the skipped-drain defect it exists
+  to catch. The metadata property now draws each hoisted field independently,
+  because drawing them all absent or all present leaves a partial hoist
+  unreachable. `cuprum/unittests/test_event_parity_checker_hardening.py` pins
+  the multiset and rollback cases; both are proven non-vacuous by reverting the
+  fix and watching them fail.
 
 ## Outcomes & retrospective
 
@@ -786,10 +805,10 @@ because they show why the green run needed a quiet host, not because they
 implicated the change.
 
 The `Tolerances` size limits are exceeded, and the disposition is an
-escalation, not a waiver: the change is 8,064 net code lines over 39 files
-against a 2,400 limit, and 45 non-ExecPlan files against 26. Documentation (153
+escalation, not a waiver: the change is 8,170 net code lines over 40 files
+against a 2,400 limit, and 46 non-ExecPlan files against 26. Documentation (153
 of 220), snapshots (8 of 80) and configuration (0 of 20) are within their
-limits. Of the 8,049 added Python lines about 4,189 are executable — still over
+limits. Of the 8,155 added Python lines about 4,268 are executable — still over
 the 2,400 budget — and the rest is the NumPy docstrings that
 `interrogate --fail-under 100` forces and the splitting that the 400-line
 module cap forces. No section was cut and no check dropped to fit. A decision
@@ -830,8 +849,14 @@ than declaring it met.
 
    The whole-suite `make test` gate passed in full at `6a8194841` on 2026-12-15
    at load average 16.96, exiting 0: 5,844 passed, 307 skipped and 2 warnings
-   for the Python suite; 312 of 312 nextest tests; every doctest. That is the
-   green run criterion 6 asks for, taken on code identical to this head's.
+   for the Python suite; 312 of 312 nextest tests; every doctest.
+
+   That run predates the T4 start-readings fix and its negative control, so it
+   is _not_ a run of this head's code: between `6a8194841` and this head,
+   `tests/helpers/event_parity/time_rules.py` changed and
+   `cuprum/unittests/test_event_parity_start_swapped.py` was added. A later
+   whole-suite run at the current head is recorded in the paragraph after next;
+   the earlier figure stands as the run it was.
 
    Earlier runs of the same code were not green, and the difference was the
    host. At load average 128.75 the suite ran 5,836 passed and 8 failed; at
@@ -880,11 +905,11 @@ What changed from the plan:
 
   | Category                             | Limit | Measured                | Verdict       |
   | ------------------------------------ | ----- | ----------------------- | ------------- |
-  | Code (`*.py`, `*.feature`)           | 2,400 | 8,064 net over 39 files | over by 5,664 |
+  | Code (`*.py`, `*.feature`)           | 2,400 | 8,170 net over 40 files | over by 5,770 |
   | Documentation (`*.md`, no ExecPlans) | 220   | 153 net over 5 files    | within        |
   | Snapshots (`*.ambr`)                 | 80    | 8 net over 1 file       | within        |
   | Configuration                        | 20    | 0                       | within        |
-  | Non-ExecPlan files                   | 26    | 45                      | over by 19    |
+  | Non-ExecPlan files                   | 26    | 46                      | over by 20    |
 
   The cause is not scope creep. The cell count is still exactly the plan's 96
   plus the 16 D12 items, so nothing was added to the matrix; what grew is what
@@ -897,10 +922,10 @@ What changed from the plan:
   NumPy docstring (interrogate fails below 100%), and `tests/helpers/` is
   capped at 400 lines per module, so the specification alone splits across
   `spec.py`, `checks.py`, `rules.py`, `field_rules.py`, and `mode_rules.py`. Of
-  the 8,049 Python lines the change adds, 1,350 are blank, 192 comments, and
-  about 2,318 docstring lines, leaving about 4,189 executable lines. That
+  the 8,155 Python lines the change adds, 1,380 are blank, 190 comments, and
+  about 2,354 docstring lines, leaving about 4,268 executable lines. That
   executable figure is the one nearest the 2,400 budget — still over, by about
-  1,789 — and the rest is documentation the `interrogate --fail-under 100` gate
+  1,868 — and the rest is documentation the `interrogate --fail-under 100` gate
   and the 400-line module cap force. No section was cut to fit, no rule was
   weakened, and no fault was dropped; the budget figure and the number of
   review rounds were what the plan under-estimated.

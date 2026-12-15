@@ -73,7 +73,16 @@ class _FaultInstall(_HookFaults):
         if installer is None:
             msg = f"unknown fault: {self._name!r}"
             raise ValueError(msg)
-        installer()
+        # A fault may patch more than one seam, and a later patch can raise
+        # after an earlier one has landed -- resolving a module that a
+        # historical tree spells differently, for instance. Without this
+        # guard the block never starts, so ``__exit__`` never runs and the
+        # earlier patch outlives the fault, corrupting every later cell.
+        try:
+            installer()
+        except BaseException:
+            self.__exit__(None, None, None)
+            raise
         return self.counter
 
     def __exit__(self, *_exc: object) -> None:
