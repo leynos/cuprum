@@ -165,9 +165,9 @@ if typ.TYPE_CHECKING:
         UnsupportedSignalError,
         project_partial_outputs,
     )
-    from cuprum.sh import sh as sh
 
     from . import builders as builders
+    from . import sh as sh
 
 __all__ = [
     "CORE_OPS_PROJECT",
