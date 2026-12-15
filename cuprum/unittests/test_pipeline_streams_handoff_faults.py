@@ -232,7 +232,7 @@ def test_a_guard_construction_refusal_falls_back(
 
     handled = harness.run()
 
-    assert handled is False, (
+    assert handled is _pipeline_streams._RustHopResult.DECLINED, (
         "a blocking-mode refusal must let the Python pump carry the hop"
     )
     _assert_failed_activation_settled(harness)
@@ -408,7 +408,9 @@ def test_a_mixed_sequence_of_failed_handoffs_settles_one_shared_gauge() -> None:
             )
             guard.install(patch)
             if is_refusal:
-                assert guard.run() is False, "a refusal must fall back to Python"
+                assert guard.run() is _pipeline_streams._RustHopResult.DECLINED, (
+                    "a refusal must fall back to Python"
+                )
             else:
                 with pytest.raises(type(failure)):
                     guard.run()
