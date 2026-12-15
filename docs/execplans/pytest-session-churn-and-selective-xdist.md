@@ -172,6 +172,23 @@ deferred. Retaining the current layout is a valid, expected outcome.
   The adapter expands counts back into `node_ids`, so a real duplicate still
   registers and a malformed or absent version 2 counts field is refused rather
   than read as complete evidence.
+- [ ] **Superseded, 2026-12-14: #607 fixed the same defects first.** Commit
+  `d7c63318e` ("Record pytest layout fidelity evidence and defer the timing
+  decision", PR #607) merged to `main` during this session and fixes the same
+  two defects the preceding entry records, with tests that fail on the
+  pre-fix plugin. Its mechanism differs: only the controller registers, the
+  controller takes **one** worker's whole collection rather than concatenating
+  every report, `--keep-duplicates` multiplicity is preserved by keeping the
+  list rather than a set, and a run that finds `PYTEST_CURRENT_TEST` already
+  set is not recorded. Reproducing #798's own `-n 2` case against
+  `origin/main` yields one record with unique node IDs, and
+  `test_xdist_writes_one_record_without_duplicating_nodes` (parametrized over
+  `load`, `loadscope`, `loadfile`) asserts exactly #798's required behaviour.
+  The #798 branch therefore duplicates a merged fix with a second mechanism
+  (the version 2 `collected_counts` schema) and conflicts with `main` in
+  `tests/helpers/pytest_session_evidence.py`, `docs/developers-guide.md` and
+  ADR-0030. It should not be merged over #607 without an explicit decision to
+  prefer the schema variant; the simpler merged fix is the one in force.
 - [ ] Commit the decision record (ADR) and remove unused experimental wiring.
 
 ## Surprises & discoveries
