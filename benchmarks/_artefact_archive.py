@@ -148,19 +148,23 @@ def _require_single_component(value: str, *, source: str) -> None:
         raise ValueError(msg)
 
 
-@contextmanager
-def _prepared_output_root(
-    output_dir: pth.Path,
-) -> cabc.Iterator[tuple[pth.Path, int]]:
-    """Resolve the destination and create it, yielding it with its descriptor."""
+def _resolved_output_root(output_dir: pth.Path) -> pth.Path:
+    """Validate and resolve the caller's destination exactly once."""
     if ".." in output_dir.parts:
         msg = f"output directory path must not contain parent traversal: {output_dir}"
         raise ValueError(msg)
-    output_root = _resolve_output_directory(output_dir)
+    return _resolve_output_directory(output_dir)
+
+
+@contextmanager
+def _prepared_output_root(
+    output_root: pth.Path,
+) -> cabc.Iterator[int]:
+    """Create the already-resolved output root, yielding its descriptor."""
     # The created root stays open until the lock context takes over, so no
     # path lookup can substitute a different directory in between.
     with create_output_root(output_root) as prepared:
-        yield output_root, prepared
+        yield prepared
 
 
 class _DiscardingSink:
@@ -299,9 +303,9 @@ def _validated_contents(
 def _require_contents_containable(
     contents: _ArchiveContents,
     *,
-    output_dir: pth.Path,
+    output_root: pth.Path,
 ) -> None:
-    """Run the lexical checks that need no output root."""
+    """Run the lexical checks that need no created output root."""
     # The reservation check is purely lexical, so it runs before the output
     # directory is created. The resolved-alias check still runs under the lock,
     # once destinations exist.
@@ -313,7 +317,7 @@ def _require_contents_containable(
         members=contents.planned,
     )
     require_directory_records_resolvable(
-        output_dir=output_dir,
+        output_dir=output_root,
         members=contents.planned,
     )
     require_staging_namespace_clear(contents.planned)
@@ -376,13 +380,16 @@ def extract_artefact_archive(
     # ceiling run before the output directory is created. Local-header and CRC
     # checks run while staging, which is still before publication.
     with _validated_contents(archive_bytes, limits) as contents:
-        _require_contents_containable(contents, output_dir=output_dir)
+        # Resolve once: the directory-record check and publication must agree
+        # on the root even if the caller's symlink changes in between.
+        output_root = _resolved_output_root(output_dir)
+        _require_contents_containable(contents, output_root=output_root)
         # The prepared root descriptor is held across the lock acquisition, so
         # no path lookup can substitute a different directory in between. The
         # lock then spans the reservation checks, staging, every publication
         # move, and staging cleanup so cooperating extractors cannot interleave.
-        prepared_root = _prepared_output_root(output_dir)
-        with prepared_root as (output_root, prepared):
+        prepared_root = _prepared_output_root(output_root)
+        with prepared_root as prepared:
             lock_handle = output_directory_lock_handle(output_root, prepared=prepared)
             with lock_handle as locked:
                 outputs = _publish_archive(

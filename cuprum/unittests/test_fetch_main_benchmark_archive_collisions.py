@@ -209,18 +209,22 @@ def test_extract_accepts_ordinary_names_that_begin_like_a_device(
     """A name whose stem merely starts like a device stays valid."""
     output_dir = tmp_path / "output"
 
+    # Archive order is deliberately the reverse of lexical order, so a fixture
+    # that sorted its result instead of preserving archive order would fail.
+    first_name = f"reports/{ordinary_name}"
     extracted = extract_artefact_archive(
         archive_bytes=_zip_bytes({
-            f"reports/{ordinary_name}": b"first",
-            "reports/zz-last.json": b"second",
+            first_name: b"first",
+            "reports/aaa-companion.json": b"second",
         }),
         output_dir=output_dir,
         limits=_limits(),
     )
 
-    assert [path.name for path in extracted] == [ordinary_name, "zz-last.json"], (
-        "an ordinary name must not be rejected as a device, and order is kept"
-    )
+    assert [path.name for path in extracted] == [
+        ordinary_name,
+        "aaa-companion.json",
+    ], "an ordinary name must not be rejected as a device, and order is kept"
     assert [path.read_bytes() for path in extracted] == [b"first", b"second"], (
         "both published files must carry their archived bytes"
     )

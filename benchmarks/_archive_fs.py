@@ -375,7 +375,12 @@ def remove_entry(
     *,
     expected: tuple[int, int],
 ) -> None:
-    """Remove a directory entry only while it still identifies *expected*.
+    """Remove a directory entry whose identity still matches *expected*.
+
+    The identity check rejects only a replacement it observes before the
+    removal: `stat` and `rmdir` are separate calls, so a writer that substitutes
+    an empty directory between them has that directory removed. The check is a
+    conservative guard, not protection against concurrent replacement.
 
     Parameters
     ----------

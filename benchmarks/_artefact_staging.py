@@ -11,6 +11,11 @@ rather than retried: the staging and payload directories can therefore outlive
 the extraction, and the failure is surfaced rather than swallowed. A setup
 failure cleans up what it created and preserves the original error, attaching
 any cleanup failure as a note.
+
+Creation and the extractor's first `open` of the staging entry are separate
+calls too, so a writer that already has write access inside the private
+staging directory could race them. That window is outside the concurrency
+guarantee; the identity recorded at creation is what cleanup later compares.
 """
 
 from __future__ import annotations

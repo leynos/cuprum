@@ -31,14 +31,22 @@ _ESCAPES = "extraction destination escapes output directory: {destination}"
 
 
 def resolve_destination(destination: pth.Path, name: str) -> pth.Path:
-    """Resolve a member destination, reporting a symlink loop as invalid.
+    """Resolve a member destination, classifying the outcome strictly.
 
-    The returned path follows every symlink on the way, including one whose
-    target does not exist yet, so a link that aliases a reserved path is
-    detectable. Loop detection is separate, and strict: it is the only form
-    that reports a loop as `ELOOP` rather than silently returning the looping
-    path, and it reports an unsearchable ancestor as `EACCES` rather than as an
-    absent destination.
+    The result follows every symlink on the way, including one whose target does
+    not exist yet, so a link that aliases a reserved path is detectable. The
+    first lookup is strict: only that form reports a loop as `ELOOP` rather than
+    silently returning the looping path, and an unsearchable ancestor as
+    `EACCES` rather than as an absent destination. A genuinely missing
+    destination is expected — publication creates it — so it is resolved
+    non-strictly afterwards.
+
+    Parameters
+    ----------
+    destination : pathlib.Path
+        Absolute member destination to resolve.
+    name : str
+        Member name used in the loop diagnostic.
 
     Returns
     -------
@@ -48,47 +56,45 @@ def resolve_destination(destination: pth.Path, name: str) -> pth.Path:
     Raises
     ------
     ValueError
-        If the destination resolves through a symlink loop.
+        If the destination resolves through a symlink loop, or a regular file
+        sits on its walk.
     OSError
         If a component cannot be searched.
     """  # ruff: ignore[docstring-extraneous-exception] - callees raise these.
     try:
-        resolved = destination.resolve()
+        return destination.resolve(strict=True)
     except RuntimeError:
-        # Python 3.12 raises RuntimeError rather than OSError for a loop, and
-        # does so from the non-strict call too.
+        # Python 3.12 raises RuntimeError rather than OSError for a loop.
         msg = _SYMLINK_LOOP.format(name=name)
         raise ValueError(msg) from None
-    _require_not_a_loop(destination, name=name)
-    return resolved
+    except OSError as exc:
+        _raise_for_classified(exc, destination, name=name)
+    return destination.resolve()
 
 
-def _require_not_a_loop(destination: pth.Path, *, name: str) -> None:
-    """Reject a destination that resolves through a symlink loop.
+def _raise_for_classified(
+    exc: OSError,
+    destination: pth.Path,
+    *,
+    name: str,
+) -> None:
+    """Translate the classified failures, and re-raise anything else.
 
     Raises
     ------
     ValueError
-        If the destination resolves through a symlink loop.
+        For a symlink loop or a regular file on the walk.
     OSError
-        If a component cannot be searched.
-    """
-    try:
-        destination.resolve(strict=True)
-    except OSError as exc:
-        if exc.errno == errno.ELOOP:
-            msg = _SYMLINK_LOOP.format(name=name)
-            raise ValueError(msg) from exc
-        if exc.errno == errno.ENOTDIR:
-            # A regular file on the walk is a destination escape, not a
-            # filesystem fault: report it like any other non-directory
-            # component so callers see the archive-specific diagnostic.
-            msg = _ESCAPES.format(destination=destination)
-            raise ValueError(msg) from exc
-        if exc.errno != errno.ENOENT:
-            # A missing destination is expected: publication creates it. Any
-            # other failure, such as an unsearchable ancestor, is preserved.
-            raise
+        For any other failure, such as an unsearchable component.
+    """  # ruff: ignore[docstring-extraneous-exception] - re-raises the input.
+    if exc.errno == errno.ELOOP:
+        msg = _SYMLINK_LOOP.format(name=name)
+        raise ValueError(msg) from exc
+    if exc.errno == errno.ENOTDIR:
+        msg = _ESCAPES.format(destination=destination)
+        raise ValueError(msg) from exc
+    if exc.errno != errno.ENOENT:
+        raise exc
 
 
 def is_within(root: pth.Path, candidate: pth.Path) -> bool:
