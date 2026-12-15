@@ -615,6 +615,17 @@ differs; injected-double tests assert the double was actually called.
   release inside it, and fails when the shield is removed. This is the third
   defect on the same abandonment path, and the pattern is the same each time:
   an ownership reference dropped before the effect it guards has completed.
+- The fifty-third step rebased onto `main` at `a9a3700dc`, which had taken
+  ADR-035 for the worktree-environment policy — the second number in a row
+  `main` claimed first. The rerere-replayed resolution from the earlier rebase
+  kept this branch's `[adr-035]` entry *and* accepted `main`'s, so
+  `docs/contents.md` had two definitions of one label and hosted "Lint
+  Markdown" rejected it with MD053; local markdownlint could not see it,
+  because the duplicate existed only in the merge of the two branches. The ADR
+  is now 036, its heading records all three renumbers, and every reference
+  follows it. The lesson is that a rerere-replayed resolution is a cached
+  *answer*, not a re-derived one: after the second rebase the answer was wrong
+  for the new base.
 
 ## Decision log
 
