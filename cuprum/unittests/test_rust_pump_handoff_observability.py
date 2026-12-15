@@ -25,6 +25,8 @@ from cuprum.pump_observation import observe_pump
 from cuprum.unittests._pump_stream_dispatch_support import SETTLED_READER
 from cuprum.unittests._rust_pump_test_helpers import (
     RecordingCollector,
+    close_writer_and_succeed,
+    install_fake_pump,
     install_pipeline_pump,
 )
 
@@ -175,6 +177,7 @@ def test_duplicate_writer_failure_emits_one_bounded_outcome(
 ) -> None:
     """A failed duplicate records its outcome without transferring ownership."""
     caplog.set_level(logging.DEBUG, logger="cuprum._pipeline_streams")
+    install_fake_pump(monkeypatch, close_writer_and_succeed)
     events: list[PumpEvent] = []
     collector = RecordingCollector()
     restore = mock.Mock()
@@ -238,6 +241,7 @@ def test_executor_rejection_emits_no_submitted_outcome(
 ) -> None:
     """A rejected submission records only the rejection outcome."""
     events: list[PumpEvent] = []
+    install_fake_pump(monkeypatch, close_writer_and_succeed)
 
     async def reject_submission(
         state: _pipeline_stream_native_cleanup._RustPumpState,

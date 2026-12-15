@@ -646,8 +646,14 @@ def install_pipeline_pump(
     """
     import cuprum._streams_rs as streams_rs
 
-    def pipeline_pump(reader_fd: int, writer_fd: int) -> tuple[int, bool]:
+    def pipeline_pump(
+        reader_fd: int,
+        writer_fd: int,
+        *,
+        buffer_size: int | None = None,
+    ) -> tuple[int, bool]:
         """Report the double's byte count with a clean-transfer verdict."""
+        del buffer_size
         written = pump(reader_fd, writer_fd)
         return (0 if written is None else written), False
 
