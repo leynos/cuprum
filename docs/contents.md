@@ -202,7 +202,6 @@ and the content boundary.
   environment operation, covering direct Make gates and repository-owned
   workflow entrypoints.
 
-
 ## Requests for comments
 
 - [RFC 0001: Execution interception][rfc-0001] - proposed backend seam so

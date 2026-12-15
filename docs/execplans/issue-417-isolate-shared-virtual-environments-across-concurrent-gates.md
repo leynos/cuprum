@@ -1573,3 +1573,13 @@ checkout with another gate. A hosted mutation run cannot share this worktree's
   `ERROR` with the failure attached; `try_hold_lock` is the boolean view, and
   three contracts in the state-machine module cover each state and prove the
   probe leaves no ownership behind.
+
+- 2026-12-15T04:40:00Z: Rebased onto `origin/main` `5500d7c65` (six commits,
+  including the head-bounded capture policy and EOF stdin default). Main took
+  ADR-034 for the stdin decision, so this branch's ADR is renumbered to ADR-035
+  in its filename, title, contents entry, and developers' guide link; the only
+  rebase conflict was `docs/contents.md`, resolved by keeping main's ADR-034
+  entry and adding this branch's ADR-035. `range-diff` shows the difference
+  confined to that renumber. A CodeRabbit review could not run because the
+  service is over its review quota, so the two earlier pre-merge findings were
+  implemented directly (`probe_lock` typed result; kill-on-close readback).
