@@ -4825,35 +4825,36 @@ still leave earlier files replaced. Directory descriptors prevent symlink
 redirection, but they cannot prevent a verified directory from being moved
 after the last check or a file from being replaced after publication.
 
-The concurrency guarantee covers non-cooperating writers that replace a path
-component with a symlink, substitute a destination, or plant a special file, as
-observed by the recheck that runs before each rename. Each check and the
-operation it guards are separate system calls, so a writer that acts in the
-interval after the last check can still land a member in a directory that has
-moved, or replace a leaf between the leaf check and the rename. Closing that
-interval needs a containment primitive the filesystem does not offer, so the
-guarantee is stated over changes the recheck can observe rather than over every
-concurrent move. The guarantee also does not cover a writer that already has
-write access inside the private staging directory and tampers with it: POSIX
-cannot atomically create-and-open a directory, so a writer could race creation
-and the extractor's first `open`. Within that excluded boundary, cleanup is
-conservative rather than a security control. The staging and payload
-directories are removed only after their descriptor matched the device and
-inode identity recorded at creation; a directory whose ownership cannot be
-established is left in place and the uncertainty is noted on the primary error.
-The identity comparison and the removal are separate calls, so the check does
-not guarantee the entry is still the same directory when it is removed: a
+#### Concurrency guarantee
+
+*Normative.* Publication is contained against a non-cooperating writer that
+replaces a path component with a symlink, substitutes a destination, or plants
+a special file, **as observed by the recheck that runs before each rename**.
+
+*Limit.* Each recheck and the operation it guards are separate system calls, so
+a writer acting in the interval after the last recheck can still land a member
+in a directory that has moved, or replace a leaf between the leaf check and the
+rename. Closing that interval needs a containment primitive the filesystem does
+not offer; the guarantee is therefore stated over changes the recheck can
+observe.
+
+*Excluded.* A writer that already has write access inside the private staging
+directory is outside the guarantee: POSIX cannot atomically create-and-open a
+directory, so a writer could race creation and the extractor's first `open`.
+
+#### Cleanup guarantee
+
+*Normative.* Cleanup removes only the entries this extraction created. A
+directory whose ownership cannot be established is left in place; an unlink
+failure after successful publication propagates rather than reporting success;
+on the failure path a cleanup error is attached as a note to the primary error.
+
+*Limit.* The identity comparison and the removal are separate calls, so cleanup
+does not guarantee the entry is still the same directory when it is removed; a
 writer that swaps in an empty directory between them can have that directory
-removed. Cleanup is best effort, reports a removal it could not complete, and
-does not promise the tree is gone. Payload files are recorded by their
-generated basename only after exclusive creation succeeds, and those basenames
-are unlinked at cleanup by basename without a further identity comparison, so
-the unlink can remove whatever now carries that basename. A file the extraction
-did not name is never removed. Removing the extraction's own payload files is
-attempted at cleanup. An unlink failure after successful publication propagates
-so a caller never treats a leftover private tree as success; on the failure
-path the same cleanup error is attached as a note to the primary error instead.
-Either way, staged files can remain after a cleanup that could not complete.
+removed. Payload basenames are unlinked by name, so the unlink can remove
+whatever now carries the basename. Cleanup is best effort and staged files can
+remain after a cleanup that could not complete.
 
 Transactional publication (backups, rollback, recovery manifests) is tracked as
 follow-up work in [#785](https://github.com/leynos/cuprum/issues/785).

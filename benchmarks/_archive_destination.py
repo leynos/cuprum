@@ -18,10 +18,12 @@ if typ.TYPE_CHECKING:
 
 
 if typ.TYPE_CHECKING:
-    #: The member fields destination resolution reads. A structural alias
-    #: rather than a class keeps this module independent of the layout policy
-    #: that owns ``MemberPath``, avoiding an import cycle.
-    type MemberParts = cabc.Iterable[typ.Any]
+    #: The member fields destination resolution reads. The concrete type is
+    #: imported only for checking: ``_archive_layout`` imports this module at
+    #: runtime, so a runtime import here would close the cycle.
+    from benchmarks._archive_layout import MemberPath
+
+    type MemberParts = cabc.Iterable[MemberPath]
 
 
 _SYMLINK_LOOP = "archive member destination is a symlink loop: {name!r}"
