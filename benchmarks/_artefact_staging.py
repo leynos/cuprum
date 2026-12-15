@@ -32,6 +32,8 @@ from benchmarks._archive_fs import (
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
+    from benchmarks._archive_layout import MemberPath
+
 #: Prefix of the private staging entry's generated basename.
 STAGING_PREFIX = ".artefact-"
 _STAGING_PREFIX = STAGING_PREFIX
@@ -342,3 +344,25 @@ def _report_close_failures(
             _note_cleanup_failure(primary, "descriptor", failure)
     elif failures:
         raise failures[0]
+
+
+def require_staging_namespace_clear(members: cabc.Iterable[MemberPath]) -> None:
+    """Reject a member that would share a path with the staging tree.
+
+    The staging basename is generated, but an injected token source can make it
+    collide with a planned destination. A member beneath the staging prefix
+    could then be its own staged payload, and cleanup would delete the file
+    extraction just reported as published.
+
+    Raises
+    ------
+    ValueError
+        If a member's first component claims the staging prefix.
+    """
+    for member in members:
+        if member.parts and member.parts[0].startswith(STAGING_PREFIX):
+            msg = (
+                f"archive member {member.archive_name!r} claims the reserved "
+                f"staging path prefix {STAGING_PREFIX!r}"
+            )
+            raise ValueError(msg)
