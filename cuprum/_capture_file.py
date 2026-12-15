@@ -252,14 +252,18 @@ class _FileAccumulator:
             provisional.keep = self._policy.keep_file
             self._provisional = None
 
-    async def _release_unowned_spill(self, handle: typ.IO[bytes]) -> None:
-        """Close and unlink a spill published after the accumulator was released.
+    async def _close_and_unlink_spill(self, handle: typ.IO[bytes]) -> None:
+        """Close a spill file, unlink it, and drop its now-dead publication.
 
-        The normal owner is `cleanup`, which closes `self._handle`. When
-        cleanup has already run, the handle this call was given was never in
-        that slot when it looked, so nothing else will close it. This is not a
-        storage failure, so it records none; the file is simply one the caller
-        will never read.
+        Both calls are housekeeping on the way out of a transition that will
+        not keep this file, so each tolerates its own failure: the descriptor
+        or the name may already be gone, and holding the caller up over either
+        buys nothing. They still go through `run`, because closing on the loop
+        is the same blocking call that took the spill off it.
+
+        Dropping the reference afterwards matters for the same reason: the
+        provisional handle was published so teardown could reach the file, and
+        once the file is gone a later close would only duplicate the one here.
         """
         with contextlib.suppress(OSError):
             await self._io.run(handle.close)
@@ -269,28 +273,24 @@ class _FileAccumulator:
             self._handle = None
         self._provisional = None
 
+    async def _release_unowned_spill(self, handle: typ.IO[bytes]) -> None:
+        """Close and unlink a spill published after the accumulator was released.
+
+        The normal owner is `cleanup`, which closes `self._handle`. When
+        cleanup has already run, the handle this call was given was never in
+        that slot when it looked, so nothing else will close it. This is not a
+        storage failure, so it records none; the file is simply one the caller
+        will never read.
+        """
+        await self._close_and_unlink_spill(handle)
+
     async def _discard_failed_spill(
         self,
         handle: typ.IO[bytes],
         exc: OSError,
     ) -> None:
         """Remove a spill file that never took the prefix, and stop retrying."""
-        # Both calls are housekeeping on the way out of a failed transition,
-        # so each tolerates its own failure: the capture has already lost the
-        # storage, and a close or unlink that also fails leaves nothing more
-        # to lose. They still go through `run`, because closing on the loop is
-        # the same blocking call that took the spill off it.
-        with contextlib.suppress(OSError):
-            await self._io.run(handle.close)
-        with contextlib.suppress(OSError):
-            await self._io.run(pathlib.Path(handle.name).unlink, missing_ok=True)
-        # The file is gone, so the provisional handle published for teardown
-        # must not be closed a second time by it. Dropping the reference
-        # leaves the sink nothing to clean up for this file; the descriptor
-        # was already closed above, so the handle would only duplicate that.
-        if self._handle is self._provisional:
-            self._handle = None
-        self._provisional = None
+        await self._close_and_unlink_spill(handle)
         self._fail_storage(exc, CaptureEventCategory.STORAGE_WRITE_FAILED)
 
     def _fail_storage(
