@@ -140,7 +140,7 @@ async def _cancel_while_parked(
 ) -> bool:
     """Cancel a bounded reconcile once its writer's close has begun.
 
-    The synchronisation is *closing*, which the writer sets after it has
+    The synchronization is *closing*, which the writer sets after it has
     started a close that cannot flush — not the settlement double, which starts
     before the close and would let the case read a descriptor nobody had tried
     to release yet.
