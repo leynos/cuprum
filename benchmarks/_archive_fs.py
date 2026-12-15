@@ -28,10 +28,9 @@ if typ.TYPE_CHECKING:
 # platform without them; :func:`require_operations` then refuses extraction.
 _O_DIRECTORY = getattr(os, "O_DIRECTORY", 0)
 _O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
-# A walk only needs `fstat` and `dir_fd`-relative opens, both of which `O_PATH`
-# supports without read permission, so an ancestor that grants search but not
-# read still opens. The lock is different: `flock` needs a readable descriptor,
-# so `_LOCK_OPEN` stays `O_RDONLY`. Platforms without `O_PATH` fall back to it.
+# A walk needs only `fstat` and `dir_fd`-relative opens, which `O_PATH` supports
+# without read permission, so a search-only ancestor still opens. The lock needs
+# a readable descriptor for `flock`, so `_LOCK_OPEN` stays `O_RDONLY`.
 _DIRECTORY_ACCESS = getattr(os, "O_PATH", os.O_RDONLY)
 _DIRECTORY_OPEN = _DIRECTORY_ACCESS | _O_DIRECTORY | _O_NOFOLLOW
 _LOCK_OPEN = os.O_RDONLY | _O_DIRECTORY | _O_NOFOLLOW
@@ -377,10 +376,8 @@ def remove_entry(
 ) -> None:
     """Remove a directory entry whose identity still matches *expected*.
 
-    The identity check rejects only a replacement it observes before the
-    removal: `stat` and `rmdir` are separate calls, so a writer that substitutes
-    an empty directory between them has that directory removed. The check is a
-    conservative guard, not protection against concurrent replacement.
+    The check rejects only a replacement it observes first: `stat` and `rmdir`
+    are separate calls.
 
     Parameters
     ----------

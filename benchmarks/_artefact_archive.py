@@ -380,8 +380,7 @@ def extract_artefact_archive(
     # ceiling run before the output directory is created. Local-header and CRC
     # checks run while staging, which is still before publication.
     with _validated_contents(archive_bytes, limits) as contents:
-        # Resolve once: the directory-record check and publication must agree
-        # on the root even if the caller's symlink changes in between.
+        # Resolve once, so the record check and publication agree on the root.
         output_root = _resolved_output_root(output_dir)
         _require_contents_containable(contents, output_root=output_root)
         # The prepared root descriptor is held across the lock acquisition, so
