@@ -27,7 +27,11 @@ from cuprum.pump_events import (
     RustPumpHandoffOutcome,
 )
 from cuprum.pump_observation import observe_pump
-from cuprum.unittests._rust_pump_test_helpers import owned_fds
+from cuprum.unittests._rust_pump_test_helpers import (
+    close_writer_and_succeed,
+    install_fake_pump,
+    owned_fds,
+)
 
 
 class _DeclineRecorder:
@@ -116,7 +120,7 @@ def test_worker_duplication_failure_declines_instead_of_raising(
 
     handle = recorder.run()
 
-    assert handle is False, (
+    assert handle is _pipeline_streams._RustHopResult.DECLINED, (
         "a failed worker-descriptor re-open must decline the fast path so the "
         f"Python pump carries the hop, found handled={handle!r}"
     )
@@ -170,6 +174,9 @@ def test_fatal_handoff_failure_closes_the_writer_transport(
         "_duplicate_native_pump_fds",
         fail_duplication,
     )
+    # The entry point resolves before the duplication this test fails, so a
+    # callable double has to exist for the failure to be the one under test.
+    install_fake_pump(monkeypatch, close_writer_and_succeed)
 
     writer = typ.cast("asyncio.StreamWriter", object())
     reader = typ.cast("asyncio.StreamReader", object())
