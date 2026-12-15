@@ -560,7 +560,10 @@ take effect when the user approves the plan.
   clause, a pair that both satisfy the specification emits the same timestamp
   _sequence_, not merely the same reading set, so D2's inference holds for the
   field it names. The `docs/cuprum-design.md` §8.1.3 claim now states the
-  sequence relation rather than leaving it to be inferred.
+  sequence relation rather than leaving it to be inferred. D2's inference is
+  earned by the historical pass that contains T6 — pass 3 in
+  `Artefacts and notes` — not by the earlier passes, whose checkers could not
+  see the difference T6 closes.
 - D3. Decision: no projection or trace type. Rationale: D2 removed the only
   consumer. A prototype digest of projected fields matched within each pair
   during planning; it is evidence, not a deliverable.
@@ -728,9 +731,9 @@ the reasons and the escalation are recorded in this section and in
 
 1. `make test`'s Python suite runs the matrix module, which collects 118 items
    (the 112 specification items and four guards), plus the seeded-fault,
-   property, and behavioural modules. On a quiet host the whole set passes; a
-   run under extreme host load can fail unrelated, deadline-sensitive modules
-   (see criterion 6).
+   property, echo-witness, split-label, and behavioural modules — 229 items
+   together, all of which pass as one focused run. Whether the whole suite is
+   green locally depends on host load; see criterion 6.
 2. Editing `_LineEventEmitter.emit_line` to pass `env=None` now fails three
    focused tests naming `env`; before this work nothing failed. The same holds
    for `cwd`, `env_mode`, `resolved_path`, and `capture_mode` (EP-M1).
@@ -741,15 +744,28 @@ the reasons and the escalation are recorded in this section and in
 5. The historical driver reports zero violations on all four trees on Python
    3.12 and 3.14, with matching examined counts within each pair, and rejects
    the five emitter-field faults on `71aaf3ebe` and `c0e871fc5` (EP-M3).
-6. `make test` passes. The run-time criterion is the one that did not hold under
-   contention: the four new modules take about 10-47 seconds on a quiet host,
-   but 112 seconds pinned to two processors while the host ran at load average
-   132, against the plan's 60-second budget. The cause is measured, not
-   inferred: a bare interpreter spawn cost about 470 ms against about 30 ms
-   idle, and only about 10 seconds of the elapsed time was user CPU. The suite
-   spawns a real child per cell, so its wall time tracks spawn cost. Hosted CI
-   ran the same commit (`8846fd550`, whose tree is byte-identical to the one
-   this local run used) and passed every Python test job.
+6. `make test` passes on a host that is not saturated. The run-time criterion
+   does not hold under host contention, and the record below is a measurement
+   rather than a waiver. The suite at this head is six event-parity modules,
+   not four: the matrix, the seeded faults, the properties, the echo witness,
+   the split labels, and the behaviour module, 229 items in all. Pinned to two
+   processors they took 28.92 s at load average 48-68 on 2026-12-15 — inside
+   the plan's 60-second budget, and the slowest single item was 1.68 s, well
+   inside the ten-second trigger. Under the heavier contention recorded
+   earlier the same set reached 112 s at load average 132, and that is the run
+   that breached the budget. The cause is measured, not inferred: a bare
+   interpreter
+   spawn cost about 470 ms against about 30 ms idle, and only about 10 seconds
+   of the elapsed time was user CPU. The suite spawns a real child per cell, so
+   its wall time tracks spawn cost, not the size of the change. Hosted CI ran
+   the same commit (`8846fd550`, whose tree is byte-identical to the one that
+   local run used) and passed every Python test job.
+
+   The reading is that the budget is met on a host that is busy but not
+   saturating, and exceeded when the machine runs at load average 132. The
+   suite's cost is dominated by child-process spawn, which no amount of test
+   restructuring removes; a serial run on an idle host is the condition the
+   plan intended, and this is the closest measurement to it available.
 
 What changed from the plan:
 
@@ -778,27 +794,37 @@ What changed from the plan:
   than added there.
 - **Roadmap item 5.2.3 is ticked** with an outcome line naming the harness and
   the historical result.
-- **The `Tolerances` size budget was exceeded, and the cause is not scope
-  creep.** The plan set code at ≤ 2,400 net lines and ≤ 26 non-ExecPlan files;
-  at `4c17809f9` the change is 6,562 net code lines across 36 non-ExecPlan
-  files (30 of them code); the 2026-12-14 review repair took the harness to 21
-  modules, and it did add code, because four of the seven gaps demanded checks
-  that had been missing (T4/T5, the iterator and overlap witnesses, half a
-  dozen seeded faults, and their negative controls). The cell count is still
-  exactly the plan's 96 plus 16, so nothing was added to the matrix. The excess
-  is documentation and structure the repository requires and the plan's own
+- **The `Tolerances` size budget was exceeded, and the escalation is recorded
+  rather than waived.** The plan set code at ≤ 2,400 net lines, documentation
+  at ≤ 220 net lines, and ≤ 26 non-ExecPlan files. Measured against the
+  comparison base `215e4bfd9` at this head:
+
+  | Category                             | Limit | Measured                | Verdict       |
+  | ------------------------------------ | ----- | ----------------------- | ------------- |
+  | Code (`*.py`, `*.feature`)           | 2,400 | 8,064 net over 39 files | over by 5,664 |
+  | Documentation (`*.md`, no ExecPlans) | 220   | 153 net over 5 files    | within        |
+  | Snapshots (`*.ambr`)                 | 80    | 8 net over 1 file       | within        |
+  | Configuration                        | 20    | 0                       | within        |
+  | Non-ExecPlan files                   | 26    | 45                      | over by 19    |
+
+  The cause is not scope creep. The cell count is still exactly the plan's 96
+  plus the 16 D12 items, so nothing was added to the matrix; what grew is what
+  the checks see. Six review rounds demanded checks that had been missing —
+  T4/T5 and then T6, the iterator and overlap witnesses, the raw-byte
+  comparison, exact fault counts instead of "at least once", the pinned
+  backend, and their negative controls — and each had to be proved to bite. The
+  rest is documentation and structure the repository requires and the plan's own
   `Context and orientation` adopts: every public and private function needs a
   NumPy docstring (interrogate fails below 100%), and `tests/helpers/` is
   capped at 400 lines per module, so the specification alone splits across
-  `spec.py`, `checks.py`, `rules.py`, `field_rules.py`, and `mode_rules.py`.
-  The plan's own estimate ("about 1,910, plus 25% for docstrings, splits, and
-  the D12 workloads") anticipated this but under-counted the docstring overhead
-  the gates mandate. Of the 7,534 Python lines the change adds, about 2,750 are
-  docstrings, 1,267 blank, and 154 comments, leaving about 3,363 executable
-  lines; that executable figure is the one nearest the 2,400 budget, and the
-  rest is the documentation the `interrogate --fail-under 100` gate and the
-  400-line module cap force. No section was cut to fit and no rule was
-  weakened; the budget figure was the part that was wrong.
+  `spec.py`, `checks.py`, `rules.py`, `field_rules.py`, and `mode_rules.py`. Of
+  the 8,049 Python lines the change adds, 1,350 are blank, 192 comments, and
+  about 2,318 docstring lines, leaving about 4,189 executable lines. That
+  executable figure is the one nearest the 2,400 budget — still over, by about
+  1,789 — and the rest is documentation the `interrogate --fail-under 100` gate
+  and the 400-line module cap force. No section was cut to fit, no rule was
+  weakened, and no fault was dropped; the budget figure and the number of
+  review rounds were what the plan under-estimated.
 
 The strongest red evidence remains EP-M1's: five hoisted fields were compared
 only as `None == None`, so a production change that emptied any of them passed
@@ -1596,21 +1622,44 @@ c0e871fc5 production diff  cuprum/_observability.py    +34 -16  (only file)
 c0e871fc5..b35537bad       emission path: cuprum/_stream_line_consumer.py +20 -2
 ```
 
-EP-M3 historical validation, run 2026-12-14 with the committed harness. Three
-checker versions produced the results in this section, and each table names the
-one it belongs to. The tables below are the first run, made before the second
-review repair, so their checker included T4/T5 but not T6, the iterator
-witness, the raw-byte capture comparison, the pinned backend, the exact fault
-counts, or the third repair's rewritten echo witness and corrected split
-classifier. The paragraph after the fault table records the second run, made
-after the second repair and therefore with T6 and the rest of that repair's
-checks; the figures were identical. Neither run covers the third repair's two
-changes, so the echo-witness and split-classifier behaviour is evidenced by
-their own tests rather than by a historical run. D2 does not require repeating
-any of them. Each tree is a `git archive` of the named commit, extracted under
-a scratch directory; the driver is `tests/helpers/event_parity`'s committed
-harness, invoked with `python -P` from outside the repository and guarded to
-refuse any tree but the one expected. `AXIOM-HISTORY` re-verified:
+EP-M3 historical validation, run 2026-12-14 with the committed harness, in
+three passes. Each pass used the checker as it stood after a different review
+repair, and each is recorded in its own paragraph below. The passes are
+numbered here, and every later passage refers to them by these numbers:
+
+| Pass | Recorded in                           | Checker as of |
+| ---- | ------------------------------------- | ------------- |
+| 1    | the result and fault tables below     | `0ef8a5625`   |
+| 2    | the paragraph after the fault table   | `829a3f917`   |
+| 3    | the second paragraph after that table | `9277075e7`   |
+
+Pass 1 is the baseline, taken before any review repair. Its time rule matched
+readings as a _set_, which fixes which readings occur but not their
+multiplicities (T4) or their order (T6), and it never checked `at` at all (T5).
+Its docstring claimed the unspent-readings relation its body did not implement,
+and that gap was itself one of the defects the first repair closed.
+
+Pass 2 followed the first review repair, which added T4 as a multiset, T5 on
+`at`, the non-circular attribution, and the exact mode and overlap witnesses.
+
+Pass 3 followed the second review repair, which added T6, the iterator witness,
+exact fault counts, the raw-byte comparison, and the pure-Python backend pin
+(at that commit a helper inside `runner_support.py`; it moved to
+`backend_pin.py` later, in a change that altered no behaviour).
+
+All three passes report identical figures on all four trees. They are not
+interchangeable evidence, though: a clause is established only by a pass whose
+checker actually checks it. So the tables below establish the per-field
+literals, line semantics, and which readings occur; the second pass establishes
+T4, T5, and the attribution and witness checks as well; and the
+reading-sequence relation (T6) is established by the third pass alone. The
+third review repair's rewritten echo witness and corrected split classifier
+came after all three passes, so those two behaviours are evidenced by their own
+tests rather than by a historical run. D2 does not require repeating any pass.
+Each tree is a `git archive` of the named commit, extracted under a scratch
+directory; the driver is `tests/helpers/event_parity`'s committed harness,
+invoked with `python -P` from outside the repository and guarded to refuse any
+tree but the one expected. `AXIOM-HISTORY` re-verified:
 
 ```plaintext
 git rev-parse 71aaf3ebe^   7b86b904b99140c041c28a6258efd4fb4c8d6186
@@ -1635,12 +1684,14 @@ Within each pair the per-cell examined counts are identical for every common
 cell (`7b86b904` vs `71aaf3ebe`: 100 common cells, 0 examined mismatches;
 `4419c7c6` vs `c0e871fc5`: 112 common cells, 0 examined mismatches), which is
 what makes "the two trees emit the same values" follow from "both satisfy the
-specification". That inference holds for the clauses the recorded checker
-exercised; the reading-sequence relation (T6) and the iterator, raw-byte, and
-pinned-backend checks were added by later repairs and are not part of these
-runs, so the equivalence they establish is the per-field literals, line
-semantics, and reading set. The five emitter-field faults are rejected on both
-post-optimization trees, in every non-silent cell:
+specification". That inference is only as strong as the pass it comes from.
+These are pass 1's figures, and pass 1's checker had no `time_rules.py`: its
+time rule compared readings as a set, so it establishes the per-field literals,
+the line semantics, and which clock readings occur — not their multiplicities
+(T4), not `at` (T5), not their order (T6), and not the iterator, raw-byte, or
+pinned-backend checks. Pass 3, recorded two paragraphs below, is the one that
+establishes the reading-sequence relation. The five emitter-field faults are
+rejected on both post-optimization trees, in every non-silent cell:
 
 ```plaintext
 tree       program        argv           cwd            env            pid
@@ -1648,21 +1699,26 @@ tree       program        argv           cwd            env            pid
 c0e871fc5  104 of 112     104 of 112     104 of 112     104 of 112     104 of 112
 ```
 
-Re-run on 2026-12-14 with the repaired checker (T4/T5, non-circular
-attribution, exact mode and overlap witnesses), from `git archive` trees, so
-the table above is not inherited from the incomplete one. The figures are
-identical: 0 violations on all four trees at 3.12 and 3.14; within-pair
-examined counts 100/100 and 112/112 with 0 mismatches; faults rejected in 92 of
-100 and 104 of 112. The only change needed was resolving the echo fault's call
-site per tree (`cuprum._stream_drain_loop` is HEAD-only; the historical trees
-call `_echo_chunk` from `cuprum._streams`), which the ordinary suite cannot see
+Pass 2, re-run on 2026-12-14 with the checker as it stood after the first
+review repair (T4 as a multiset, T5 on `at`, non-circular attribution, exact
+mode and overlap witnesses), from `git archive` trees, so the table above is
+not inherited from the incomplete one. The figures are identical: 0 violations
+on all four trees at 3.12 and 3.14; within-pair examined counts 100/100 and
+112/112 with 0 mismatches; faults rejected in 92 of 100 and 104 of 112. The
+only change needed was resolving the echo fault's call site per tree
+(`cuprum._stream_drain_loop` is HEAD-only; the historical trees call
+`_echo_chunk` from `cuprum._streams`), which the ordinary suite cannot see
 because it never imports the harness against an old tree.
 
-Re-run once more after the second review repair, which added T6, the iterator
-witness, exact fault counts, the raw-byte comparison, and the pinned backend —
-each of which changes what a run examines. The figures are again identical, so
-the equivalence conclusion does not depend on which of the three checker
-versions produced it.
+Pass 3, re-run once more after the second review repair, which added T6, the
+iterator witness, exact fault counts, the raw-byte comparison, and the pinned
+backend — each of which changes what a run examines. The figures are again
+identical. Three identical results from three different checkers are not three
+statements of the same fact: the equivalence conclusion is the conjunction of
+what each pass checked, and only pass 3 includes the reading-sequence relation.
+The identical figures do establish that the conclusion does not vary with the
+checker's strictness, because the stricter checker finds nothing the looser one
+did not.
 
 Specification prototype (`spec.py` in scratch: the D5 literals, Table 2's
 clauses, the hook, order, and mode rules) over 64 cells, three repetitions per
@@ -2004,12 +2060,12 @@ The repair's checks, all run sequentially:
   capture is compared as raw bytes rather than after lossy decoding; every cell
   pins the pure-Python stream backend (D11); and the behavioural identity check
   requires a real population first. Three new decisions follow (D16–D18). The
-  historical evidence was re-established with the second-repair checker (the
-  run the artefacts record as the second of the three) and is unchanged: zero
-  violations on all four trees, matching examined counts, and the emitter
-  faults rejected in 92 of 100 and 104 of 112 items. The third repair's echo
-  witness and split classifier came after that run and are evidenced by their
-  own tests, not by a historical run.
+  historical evidence was re-established with the second-repair checker (pass 3
+  in `Artefacts and notes`) and is unchanged: zero violations on all four
+  trees, matching examined counts, and the emitter faults rejected in 92 of 100
+  and 104 of 112 items. The third repair's echo witness and split classifier
+  came after that pass and are evidenced by their own tests, not by a
+  historical run.
 - 2026-12-14: third review repair. Four verified defects closed. The
   multi-contributor echo witness accepted a duplicate and an omission because
   it counted substrings and a total length, both of which a duplicated

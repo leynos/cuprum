@@ -2823,7 +2823,12 @@ without any edit. The historical validation (roadmap item 5.2.3) ran the same
 harness against the trees before and after each optimization, judged each
 optimization within its own pair of single-commit trees, and is recorded in
 [the design document](cuprum-design.md#813-structured-execution-events-observe-hooks)
-and `docs/execplans/5-2-3-combinatorial-event-parity-suite.md`.
+and `docs/execplans/5-2-3-combinatorial-event-parity-suite.md`. It ran three
+times as the checker was repaired, and the passes are not interchangeable: the
+first covered the per-field literals, line semantics, and the reading set; the
+second added T4, T5, and the attribution and witness checks; only the third
+added T6, so the reading-sequence relation rests on that pass alone. All three
+passes found zero violations.
 
 Stream pumping continues to drain the upstream reader after
 `_write_to_stream_writer` reports `_WriteOutcome.CLOSED`. `_pump_stream` closes

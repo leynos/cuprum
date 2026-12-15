@@ -2488,9 +2488,16 @@ within its own pair of single-commit trees (`7b86b904`/`71aaf3ebe` for 5.2.1,
 `4419c7c6`/`c0e871fc5` for 5.2.2): both trees satisfy the clauses their runs
 checked, in every cell, so by that determination each pair emits the same
 values for the fields the item names. Which clauses those were is part of the
-result: the recorded pair runs cover the per-field literals, line semantics,
-and the reading set, and the reading-sequence relation above was added
-afterwards and is not something they establish. The timestamp clause is the one
+result, and the pairs were re-run three times as the checker was repaired. The
+first pass covered the per-field literals, line semantics, and which clock
+readings occur — not their multiplicities — because its time rule compared the
+readings as a set. The second added T4 as a multiset, T5 on `at`, and the
+non-circular attribution and exact witnesses. The third, and only the third,
+added the reading-sequence relation (T6) described above, together with the
+iterator, raw-byte, and pinned-backend checks. So the sequence relation is
+established by the third pass alone, and the earlier passes' identical figures
+show that the stricter checker found nothing the looser ones missed — they do
+not extend what the looser ones proved. The timestamp clause is the one
 relation that is not a per-field literal: it ties each event to the reading
 taken for that emission in the order the hooks observed the events, so two
 trees emit the same timestamp for the same emitted event. It does not order
