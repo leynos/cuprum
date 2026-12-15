@@ -230,22 +230,30 @@ def _start_readings_rule(
     reading at all before its spawn and publishes a placeholder start, so its
     run has nothing to compare and is checked only for stray readings (D13).
 
+    The comparison is by *position*, not as two sorted multisets. Every stage
+    spawns once, in stage order, before any emission, so the unspent readings
+    in clock order are exactly ``run.started_at`` in stage order. Sorting both
+    sides would accept two stages exchanging their start timestamps, which is
+    the defect this clause exists to catch: the readings would still be the
+    right multiset, each one fresh, but attributed to the wrong stages.
+
     Returns
     -------
     tuple[list[_Finding], int]
         The readings that diverged, and the number of items examined.
     """
-    unused = sorted(
-        collections.Counter(run.clock_readings) - collections.Counter(carried)
-    )
+    remaining = collections.Counter(run.clock_readings)
+    for reading in carried:
+        if remaining.get(reading):
+            remaining[reading] -= 1
+    unused = [reading for reading in run.clock_readings if remaining[reading]]
     stages = _stage_count(run.cell)
-    starts = sorted(run.started_at)
     if run.cell.subject is matrix.Subject.LINES:
         # Line iteration takes no wall-clock reading before its spawn, so a
         # stray reading is a defect but there is no start value to match.
         expected: list[float] = []
     else:
-        expected = starts
+        expected = list(run.started_at)
     if unused == expected:
         return [], stages
     return (

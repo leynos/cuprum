@@ -753,6 +753,23 @@ take effect when the user approves the plan.
   reader can see which one the trigger is judged against. The suite's cost is
   dominated by one real child per cell, which is the property under test and
   cannot be reduced without weakening it.
+- D21. Decision (2026-12-15, Codex review): the start-readings clause compares
+  the unspent readings with the results' `started_at` _by position_, not as two
+  sorted multisets. The first implementation sorted both sides, which discards
+  which stage owns each reading: a two-stage pipeline and the same run with its
+  two `started_at` values exchanged produced zero violations under every rule,
+  because both stages still carried a fresh reading and the multiset was
+  unchanged. That is precisely the defect the clause exists to catch, so the
+  check now walks the clock readings in the order they were taken — spawn reads
+  are the first one per stage, before any emission — and compares that sequence
+  with `started_at` in stage order.
+  `cuprum/unittests/test_event_parity_start_swapped.py` drives a real pipeline,
+  swaps the two starts, and requires T4 to fire naming `started_at`; it fails
+  against the sorted comparison and passes against this one, so the control is
+  not vacuous. `_emission_readings` keeps removing starts by value, which is
+  still correct because the clock never repeats a reading. The clause now
+  proves what its docstring always claimed: a reading assigned to the wrong
+  stage is rejected.
 
 ## Outcomes & retrospective
 
