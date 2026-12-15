@@ -11167,11 +11167,14 @@ completion-ordered post-exit wait `_await_consumer_outcomes` — while
 `cuprum/_stream_consumer_errors.py` is the leaf that owns
 `ConsumerCancelledError` and `ConsumerStreamName`. Pipeline startup has its own
 boundary in `cuprum/_pipeline_spawn.py`, which starts the stages and tears down
-a partial spawn; `cuprum/_process_lifecycle.py` keeps termination and the shared
-`_shielded_cleanup` primitive, while `cuprum/_process_signal.py` owns the two
-decisions teardown makes about a single process — what a signal is delivered
-to, and what a completed teardown waits for. Keep the public observer API
-separate from private heartbeat timing and rendering. The
+a partial spawn; `cuprum/_process_lifecycle.py` keeps termination, while the
+shared `_shielded_cleanup` primitive lives in its own
+`cuprum/_shielded_cleanup.py` — the seam every teardown route imports, so no
+route's module owns another's cancellation policy — and
+`cuprum/_process_signal.py` owns the two decisions teardown makes about a
+single process — what a signal is delivered to, and what a completed teardown
+waits for. Keep the public observer API separate from private heartbeat timing
+and rendering. The
 [repository layout](repository-layout.md#idle-heartbeat-modules) records the
 dependency direction. See [Cuprum design](cuprum-design.md) §8.1.5 and
 [ADR-007](adrs/adr-0007-subprocess-execution-module-boundaries.md) for the
