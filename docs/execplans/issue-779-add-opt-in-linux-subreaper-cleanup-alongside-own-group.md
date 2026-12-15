@@ -951,6 +951,21 @@ differs; injected-double tests assert the double was actually called.
   Makefile targets run normally again. The three `[skip ci]` commits meant no
   CI had ever run on them, so `d1caea41b` was pushed without the marker and the
   required contexts finally dispatched.
+- 2026-12-15: Reconcile the head `04b540f10`. `verify-wheel-install` on the
+  earlier heads failed on `ModuleNotFoundError: No module named 'scripts'`,
+  because the contract scripts were imported as a package while the workflow
+  runs them by path from outside the checkout; a sibling import fixes it and
+  both scripts were run end-to-end here. Both CodeRabbit assessments returned
+  not clear on `896ce59c6` with two agreed findings: the wheel import, and a
+  reclaim that stayed silent for a supervisor stopped without a final record
+  while attributing a recovered record to the supervisor's pid. The reclaim now
+  drains its channel once for the command's pid and the final record, reports a
+  missing record, and has a regression that fails against the old behaviour.
+  `_LineActivity` remains a field on `_SubprocessExecution`. It was moved off
+  and the change reverted: the thread-through reaches the drain, post-exit, and
+  line-stream paths plus fifteen test constructions, and an incomplete attempt
+  failed twenty-four drain tests. It is recorded here as the one outstanding
+  item rather than landed half-done.
 
 ## Outcomes & retrospective
 
