@@ -591,7 +591,20 @@ differs; injected-double tests assert the double was actually called.
   complexity limit until it was extracted, and the read-back half of
   `cuprum/_capture_file.py` moved to `cuprum/_capture_file_finalize.py` to stay
   under the Pylint line cap. Three ADR references the same round found still
-  said 0034 now say 0035.
+  said 0034 now say 0035. CodeScene then measured `_spill` at exactly its
+  threshold of 9 even after the guard extraction, so the prefix write moved into
+  `_write_prefix` and `_spill` reads as create, write, publish.
+- The fifty-first step rebased onto `main` at `5500d7c65`, which had added the
+  head-bounded capture policy. Two conflicts were real overlaps rather than
+  textual ones. `pyproject.toml`: `main` widened the bounded-accumulator
+  `cleanup` allow block and added a second whole-module block for the class
+  skeleton, while this branch added the supervisor protocol's `__init__` to the
+  first block; the resolution keeps all of `main`'s entries plus this branch's
+  member. The wheel snapshot needed this branch's `_capture_file_finalize.py`
+  interleaved with `main`'s three head-policy modules. `make lint` and
+  `make markdownlint` both pass on the rebased head, which is the first time
+  the full lint gate has been green since the round-49 rebase exposed the
+  line-cap failure.
 
 ## Decision log
 
