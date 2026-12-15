@@ -540,6 +540,16 @@ Gate status at the final HEAD, in detail:
 - Discovery: `stream_backend`'s `rust` arm skips when the extension is not
   installed in the active environment. The Python arm runs under `uv run`; the
   Rust arm is exercised by `make test-extension` after `make develop`.
+- Discovery (CodeRabbit review round 2): the "every text codec" premise was
+  false. The decoder's *pending-byte* report is not a reliable test of an
+  incomplete trailing unit — UTF-7 holds a decodable open shift sequence
+  (`b"+AKM"` → `£`) that it reports as fully pending, so dropping every pending
+  byte discarded real text. And IDNA/punycode decode whole labels, so a
+  truncated head under them is not a prefix at all. The fix: finalize to decide
+  whether pending bytes are incomplete, and refuse the two non-prefix codecs.
+  Lesson: a "repair for every codec" claim needs a probe whose corpus includes
+  stateful shifts at the exact bound and the label-decoding codecs, not only
+  well-behaved multibyte text.
 
 ## Decision log
 
