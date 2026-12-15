@@ -21,6 +21,7 @@ from cuprum.unittests._pump_stream_dispatch_support import (
     _run_with_inline_executor,
     clear_backend_caches,
 )
+from cuprum.unittests._rust_pump_test_helpers import install_pipeline_pump
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
@@ -97,9 +98,7 @@ def _install_recording_native_failure(
     )
     monkeypatch.setattr(_pipeline_streams, "_close_stream_writer", close_writer)
 
-    import cuprum._streams_rs as streams_rs
-
-    monkeypatch.setattr(streams_rs, "rust_pump_stream", fail_rust_pump)
+    install_pipeline_pump(monkeypatch, fail_rust_pump)
 
 
 class _NativeLoadFailureExecutor:

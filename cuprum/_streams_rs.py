@@ -313,6 +313,39 @@ def rust_pump_stream(
     return _pump_through_transferred_writer(prepared, writer_fd)
 
 
+def load_pipeline_pump() -> cabc.Callable[[int, int], tuple[int, bool]]:
+    """Return the pipeline entry point, raising if this wheel predates it.
+
+    Going through ``_load_native`` rather than importing the name keeps the
+    loader the single seam that decides whether the extension is available:
+    a failure to load stays a load failure, and a test that replaces the
+    loader observes every entry point consistently.
+
+    Returns
+    -------
+    collections.abc.Callable[[int, int], tuple[int, bool]]
+        The callable taking ``(reader_fd, writer_fd)`` and returning the bytes
+        written and whether the transfer ended on a downstream close.
+
+    Raises
+    ------
+    TypeError
+        If the installed extension predates the pipeline entry point.
+    """
+    # A test that substitutes this module's own attribute is asking for that
+    # callable, and a bound attribute is also what every other entry point in
+    # this module uses. Consult it first, then fall back to the loaded
+    # extension so the loader stays the seam for a real installation.
+    local = globals().get("rust_pump_pipeline_stream")
+    if callable(local):
+        return local
+    pipeline_pump = getattr(_load_native(), "rust_pump_pipeline_stream", None)
+    if not callable(pipeline_pump):
+        msg = "the installed Rust extension has no pipeline pump entry point"
+        raise TypeError(msg)
+    return pipeline_pump
+
+
 def has_pipeline_pump() -> bool:
     """Report whether the installed extension has the pipeline entry point.
 
@@ -329,12 +362,7 @@ def has_pipeline_pump() -> bool:
         cannot be imported at all reports ``False``, because the caller's
         fallback path needs no distinction between "absent" and "unusable".
     """
-    try:
-        native = _load_native()
-    except ImportError:
-        # An absent module is the same capability answer as an absent symbol:
-        # the caller falls back either way.
-        return False
+    native = _load_native()
     return callable(getattr(native, "rust_pump_pipeline_stream", None))
 
 

@@ -18,7 +18,7 @@ from unittest import mock
 
 import pytest
 
-from cuprum import _pipeline_streams
+from cuprum import _pipeline_stream_fds, _pipeline_streams
 from cuprum.stream_events import (
     StreamOperation,
     StreamOperationEvent,
@@ -36,6 +36,22 @@ from cuprum.unittests._pump_stream_dispatch_support import (
 __all__ = ["clear_backend_caches"]
 
 pytestmark = pytest.mark.usefixtures("clear_backend_caches")
+
+
+class _StallingAfterPrefix:
+    """Reader that yields one chunk, then blocks: a still-writing producer."""
+
+    def __init__(self, chunks: list[bytes]) -> None:
+        """Queue ``chunks`` for successive reads."""
+        self._chunks = list(chunks)
+
+    async def read(self, size: int) -> bytes:
+        """Return a queued chunk, then wait as a producer that keeps writing."""
+        del size
+        if self._chunks:
+            return self._chunks.pop(0)
+        await asyncio.Event().wait()
+        return b""
 
 
 class _FinishedReader:
@@ -194,5 +210,67 @@ def test_a_clean_transfer_is_not_reported_as_a_downstream_close(
     ]
     assert not settles, (
         "a clean transfer must not run the post-close window, got "
+        f"{[event.outcome for event in settles]}"
+    )
+
+
+def test_a_prefix_close_settles_without_submitting_a_worker(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A close found while draining the buffered prefix never reaches Rust.
+
+    Submitting a worker after the prefix has already seen the downstream close
+    would leave it blocked on a read nothing can satisfy: the settle could not
+    start until the worker settled, which is the hang this path exists to
+    prevent. The hop must release the pair and settle from the coordinator.
+    """
+    install_closing_rust_pump(monkeypatch)
+    events: list[StreamOperationEvent] = []
+    reader = typ.cast("asyncio.StreamReader", _StallingAfterPrefix([b"payload"]))
+
+    async def closed_prefix(
+        _reader: asyncio.StreamReader,
+        _writer: asyncio.StreamWriter | None,
+    ) -> bool:
+        """Report that the buffered prefix found the downstream gone."""
+        await asyncio.sleep(0)
+        return True
+
+    monkeypatch.setattr(_pipeline_streams, "_drain_reader_buffer", closed_prefix)
+
+    with _nonblocking_pipe_pair() as (
+        read_fd,
+        read_write_fd,
+        write_read_fd,
+        write_fd,
+    ):
+        del read_write_fd, write_read_fd
+        writer = mock.MagicMock(spec=asyncio.StreamWriter)
+        writer.wait_closed = mock.AsyncMock()
+        monkeypatch.setattr(
+            _pipeline_streams,
+            "_extract_stream_fd",
+            lambda stream: read_fd if stream is reader else write_fd,
+        )
+        monkeypatch.setattr(
+            _pipeline_streams,
+            "_pause_reader_transport",
+            lambda _reader: _pipeline_stream_fds._ReaderPause(resume=lambda: None),
+        )
+
+        async def dispatch() -> None:
+            """Run the dispatcher under an observing hook."""
+            with observe_stream_operation(events.append):
+                await _pipeline_streams._pump_stream_dispatch(reader, writer)
+
+        asyncio.run(_run_with_inline_executor_returning(dispatch()))
+
+    settles = [
+        event
+        for event in events
+        if event.operation is StreamOperation.NATIVE_HOP_SETTLE
+    ]
+    assert len(settles) == 1, (
+        "a prefix close must still run exactly one bounded settle, got "
         f"{[event.outcome for event in settles]}"
     )

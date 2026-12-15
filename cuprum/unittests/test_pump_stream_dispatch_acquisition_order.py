@@ -22,7 +22,7 @@ from cuprum.unittests._pump_stream_dispatch_support import (
     _run_with_inline_executor,
     clear_backend_caches,
 )
-from cuprum.unittests._rust_pump_test_helpers import owned_fds
+from cuprum.unittests._rust_pump_test_helpers import install_pipeline_pump, owned_fds
 
 __all__ = ["clear_backend_caches"]
 
@@ -88,8 +88,6 @@ class _OrderingRecorder:
 
     def install(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Install every double that records one step of the hand-off."""
-        import cuprum._streams_rs as streams_rs
-
         monkeypatch.setattr(
             _pipeline_streams,
             "_pause_reader_transport",
@@ -111,7 +109,7 @@ class _OrderingRecorder:
             "_restore_stream_fd_blocking",
             self.restore,
         )
-        monkeypatch.setattr(streams_rs, "rust_pump_stream", self.submit)
+        install_pipeline_pump(monkeypatch, self.submit)
 
 
 def _run_pump(reader_fd: int, writer_fd: int) -> None:
@@ -185,9 +183,7 @@ class TestAcquisitionOrder:
 
         monkeypatch.setattr(_pipeline_streams, "_drain_reader_buffer", held_drain)
 
-        import cuprum._streams_rs as streams_rs
-
-        monkeypatch.setattr(streams_rs, "rust_pump_stream", record_submission)
+        install_pipeline_pump(monkeypatch, record_submission)
 
         async def exercise(reader_fd: int, writer_fd: int) -> None:
             """Start the pump, observe the held drain, then release it."""

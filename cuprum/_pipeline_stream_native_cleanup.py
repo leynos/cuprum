@@ -293,7 +293,9 @@ def _start_rust_pump_with_cleanup(
 ) -> tuple[cf.Future[tuple[int, bool]], asyncio.Future[None]]:
     """Start the native pump and register its completion-owned cleanup."""
     try:
-        from cuprum._streams_rs import rust_pump_pipeline_stream as rust_pump_stream
+        from cuprum._streams_rs import load_pipeline_pump
+
+        rust_pump_stream = load_pipeline_pump()
     except BaseException:
         _rollback_rust_pump_start(
             state,
