@@ -138,7 +138,7 @@ async def _cancel_stdin_writer(
     ----------
     stdin_task : asyncio.Task[None] | None
         The task to cancel and drain. ``None`` is a no-op, so a caller need not
-        test for the inherited-stdin case before calling.
+        test for a run that started no writer before calling.
     budget : float
         How long the task is given to finish its own cleanup after being
         cancelled.
@@ -271,8 +271,8 @@ async def _settle_stdin_writer(stdin_task: asyncio.Task[None] | None) -> None:
     Parameters
     ----------
     stdin_task : asyncio.Task[None] | None
-        The run's stdin writer. ``None`` for an inherited stdin, which has no
-        pipe of cuprum's and so nothing to reclaim.
+        The run's stdin writer. ``None`` for a run that started none, which
+        has no pipe of cuprum's and so nothing to reclaim.
 
     Raises
     ------

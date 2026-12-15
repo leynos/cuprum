@@ -11,10 +11,20 @@ no hook does work, no file is written, and no exit status changes. That is the
 property the experiment depends on, because a measurement tool that perturbs
 the thing it measures is worth nothing.
 
-Under `pytest-xdist` the controller writes the record and counts worker
-failures; workers attach no record of their own, so one pytest invocation
-produces one evidence file rather than one per worker. Collection is therefore
-read from the workers' reports, because the controller collects nothing itself.
+Under `pytest-xdist` only the controller records. Workers attach no record of
+their own, so one pytest invocation produces one evidence file rather than one
+per worker. The controller collects nothing itself, so it reads collection from
+the workers' reports. Every worker collects the whole suite - verified for
+`load`, `loadscope` and `loadfile` - so the reports are identical and the
+record takes *one* of them. Concatenating them would report every node once per
+worker, a duplicate collection the run never made. Taking one report, rather
+than a set of node names, keeps the multiplicity a genuine duplicate selection
+produces under `--keep-duplicates`.
+
+A pytest process started inside a running test is not recorded. A Make-recipe
+contract or a packaging test inherits this module's environment variable and
+would otherwise write its own suite into the parent's evidence directory,
+mixing two inventories that the comparison treats as one lane.
 
 A failure to write is reported once and swallowed. Evidence is a diagnostic, so
 it must never turn a green suite red; a full disk failing the build would make
@@ -24,12 +34,16 @@ the instrumentation more dangerous than the problem it studies.
 from __future__ import annotations
 
 import os
-import pathlib as pth
 import time
 import typing as typ
 import uuid
 
-from scripts.atomic_write import write_json
+from tests.helpers.pytest_session_storage import (
+    EVIDENCE_ENV,
+    evidence_directory,
+    record_path,
+    write_record,
+)
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
@@ -43,11 +57,8 @@ __all__ = (
     "evidence_directory",
     "record_path",
     "register",
+    "write_record",
 )
-
-#: The variable that turns the plugin on. An empty or absent value leaves the
-#: suite untouched, so a caller opts in per step rather than globally.
-EVIDENCE_ENV = "CUPRUM_PYTEST_EVIDENCE_DIR"
 
 #: Bumped when a field changes meaning, so an old artefact is not silently
 #: compared against a new one.
@@ -60,24 +71,42 @@ _MAX_REASON_CHARS = 200
 #: The plugin's registration name, so a caller can tell whether it is active.
 PLUGIN_NAME = "cuprum-pytest-session-evidence"
 
-#: The length of the ``(file, line, reason)`` tuple pytest uses for a skip
-#: longrepr. Naming it keeps the destructuring self-describing.
-_SKIP_LONGREPR_LENGTH = 3
+#: pytest sets this while a test executes. A pytest found inside a test is a
+#: nested run: a Make-recipe contract, a packaging test, or a driver probe. It
+#: inherits the parent's environment and would otherwise write its own suite
+#: into the parent's evidence directory, mixing two unrelated inventories.
+_RUNNING_TEST_ENV = "PYTEST_CURRENT_TEST"
 
 
-def evidence_directory() -> pth.Path | None:
-    """Return the configured evidence directory, or ``None`` when disabled.
+def _is_xdist_worker(config: pytest.Config) -> bool:
+    """Return whether this process is an ``xdist`` worker rather than the controller.
+
+    Only the controller collects every worker's report, so only the controller
+    can describe the whole invocation. A worker that also wrote a record would
+    publish a partial inventory that looks complete.
 
     Returns
     -------
-    pathlib.Path or None
-        The directory named by :data:`EVIDENCE_ENV`, or ``None`` when the
-        variable is unset or blank. A blank value is treated as absent so a
-        workflow that interpolates an unset variable does not create a record
-        in the working directory.
+    bool
+        ``True`` under an xdist worker, which carries ``workerinput``.
     """
-    configured = os.environ.get(EVIDENCE_ENV, "").strip()
-    return pth.Path(configured) if configured else None
+    return hasattr(config, "workerinput")
+
+
+def _is_nested_run() -> bool:
+    """Return whether this pytest is running inside a test of another pytest.
+
+    Returns
+    -------
+    bool
+        ``True`` when ``PYTEST_CURRENT_TEST`` is already set by a parent run.
+    """
+    return bool(os.environ.get(_RUNNING_TEST_ENV))
+
+
+#: The length of the ``(file, line, reason)`` tuple pytest uses for a skip
+#: longrepr. Naming it keeps the destructuring self-describing.
+_SKIP_LONGREPR_LENGTH = 3
 
 
 def _truncate(reason: object) -> str:
@@ -140,7 +169,13 @@ class SessionEvidence:
         self.started = time.time()
         self._monotonic_started = time.monotonic()
         self._collection_seconds: float | None = None
+        # Multiplicity is evidence: `--keep-duplicates` collecting one node
+        # twice is a real duplicate selection the fidelity comparison must see.
+        # Under xdist every worker reports the whole collection, so the whole
+        # list is taken from one worker rather than concatenated; see
+        # `pytest_xdist_node_collection_finished`.
         self._collected: list[str] = []
+        self._worker_collection_taken = False
         self._outcomes: dict[str, str] = {}
         self._phase_seconds: dict[str, float] = {"setup": 0.0, "call": 0.0}
         self._skip_reasons: dict[str, str] = {}
@@ -150,7 +185,7 @@ class SessionEvidence:
 
     @property
     def collected(self) -> tuple[str, ...]:
-        """The node IDs this session collected, sorted."""
+        """The node IDs this session collected, sorted, with multiplicity kept."""
         return tuple(sorted(self._collected))
 
     @property
@@ -174,16 +209,27 @@ class SessionEvidence:
     def pytest_xdist_node_collection_finished(
         self, node: object, ids: cabc.Sequence[str]
     ) -> None:
-        """Record one worker's collected node IDs.
+        """Record the collection reported by the first worker to finish.
+
+        Under xdist every worker collects the whole suite - verified for
+        ``load``, ``loadscope`` and ``loadfile`` - so the reports are identical
+        and one of them is the authoritative inventory. Taking one keeps the
+        node multiplicity that ``--keep-duplicates`` produces, which a union
+        across workers would either multiply or collapse. Later reports are
+        ignored rather than merged, so a worker cannot double a node.
 
         Parameters
         ----------
         node : object
             The worker that finished collecting. Unused; the IDs are the fact.
         ids : Sequence of str
-            The node IDs that worker collected.
+            The node IDs that worker collected, with any duplicates pytest was
+            asked to keep.
         """
         del node
+        if self._worker_collection_taken:
+            return
+        self._worker_collection_taken = True
         self._collected.extend(ids)
         self._mark_collected()
 
@@ -288,57 +334,6 @@ class SessionEvidence:
         }
 
 
-def record_path(directory: pth.Path, invocation_id: str) -> pth.Path:
-    """Return the file name a record is written to.
-
-    Parameters
-    ----------
-    directory : pathlib.Path
-        Destination directory.
-    invocation_id : str
-        The record's identifier.
-
-    Returns
-    -------
-    pathlib.Path
-        The path the record occupies once written.
-    """
-    return directory / f"pytest-evidence-{invocation_id}.json"
-
-
-def write_record(
-    directory: pth.Path, record: cabc.Mapping[str, object]
-) -> pth.Path | None:
-    """Write one record atomically into ``directory``.
-
-    The write goes to a temporary file in the same directory and is then
-    renamed, so an interrupted run leaves either the previous artefact or a
-    complete new one. A failure to write is reported once and swallowed, since
-    a diagnostic must not fail the suite it describes.
-
-    Parameters
-    ----------
-    directory : pathlib.Path
-        Destination directory, created if it does not exist.
-    record : collections.abc.Mapping of str to object
-        The record to serialize as JSON.
-
-    Returns
-    -------
-    pathlib.Path or None
-        The written path, or ``None`` when the write failed.
-    """
-    invocation_id = str(record.get("invocation_id", "unknown"))
-    destination = record_path(directory, invocation_id)
-    try:
-        directory.mkdir(parents=True, exist_ok=True)
-        write_json(destination, record)
-    except OSError as error:
-        print(f"cuprum pytest evidence: could not write to {directory}: {error}")
-        return None
-    return destination
-
-
 def register(config: pytest.Config) -> SessionEvidence | None:
     """Attach the evidence plugin when the environment asks for it.
 
@@ -355,9 +350,12 @@ def register(config: pytest.Config) -> SessionEvidence | None:
     -------
     SessionEvidence or None
         The registered plugin, or ``None`` when evidence collection is
-        disabled or the plugin was already registered.
+        disabled, the process is an xdist worker, or the plugin was already
+        registered.
     """
     if evidence_directory() is None:
+        return None
+    if _is_xdist_worker(config):
         return None
     if config.pluginmanager.has_plugin(PLUGIN_NAME):
         existing = config.pluginmanager.get_plugin(PLUGIN_NAME)
@@ -376,11 +374,18 @@ def pytest_configure(config: pytest.Config) -> None:
     when :data:`EVIDENCE_ENV` is unset, so declaring the module as a plugin does
     not start measuring a run that did not ask to be measured.
 
+    A run found inside a test of another pytest is not measured. Such a run is
+    a Make-recipe contract or a packaging test that inherited the parent's
+    environment; its suite is not the parent lane's suite, and recording it
+    would mix two inventories that the fidelity comparison treats as one.
+
     Parameters
     ----------
     config : pytest.Config
         The session configuration to register with.
     """
     if evidence_directory() is None:
+        return
+    if _is_nested_run():
         return
     register(config)

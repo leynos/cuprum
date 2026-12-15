@@ -19,8 +19,7 @@ that writer lives here. A producer (``StdinStream``) is pulled one chunk at a
 time and is handled by ``cuprum._subprocess_stdin_stream``, which this module's
 dispatcher starts when a caller supplies one. The dispatcher reads a resolved
 :class:`~cuprum._stdio_plan._StdinPlan` rather than the caller's raw argument,
-so the inherited/payload/producer decision is made once, when the stdio is
-resolved, instead of being re-derived here.
+so the plan decision is made once, when the stdio is resolved.
 
 Taking back a writer that is still running — the settle window, the cancel, and
 the shielded wait that keeps a cancellation from abandoning either — lives in
@@ -39,7 +38,8 @@ import typing as typ
 
 from cuprum._pipeline_internals import _EventDetails, _StageObservation
 from cuprum._stdio_plan import (
-    _NoStdin,
+    _DefaultStdin,
+    _InheritStdin,
     _PayloadStdin,
     _PipeStdin,
     _StdinPlan,
@@ -128,12 +128,13 @@ async def _write_stdin(
 ) -> None:
     """Write caller-provided stdin bytes and close the pipe.
 
-    *stdin_data* is always a real ``bytes`` value: the only caller is
-    :func:`_spawn_stdin_writer`, which returns before starting this task for an
-    inherited stdin and routes a producer to the streaming writer instead. The
-    payload is empty only for a run that explicitly asked for a stdin pipe and
-    supplied no source, and writing nothing before closing is exactly the
-    child-side view that request describes.
+    *stdin_data* is always real ``bytes``: the only caller is
+    :func:`_spawn_stdin_writer`, which starts no writer at all when the child
+    reads end-of-file or inherits, and routes a producer to the streaming
+    writer instead. Two plans reach this writer with an empty payload: an
+    explicit ``StdioTarget.pipe()`` with no source, and an explicitly supplied
+    empty ``StdinInput``. Both write nothing and close, which is the child-side
+    view each request describes.
 
     A failure escaping the write — the observation is caller code — is
     published to *log* before the close begins, because that close can stay
@@ -311,28 +312,26 @@ def _spawn_stdin_writer(
 ) -> asyncio.Task[None] | None:
     """Start the stdin writer that a resolved plan calls for, if any.
 
-    The plan decides, and its four variants map onto three outcomes. An
-    inherited stdin needs no task: there is no pipe of cuprum's to write to or
-    close. A producer gets the streaming writer, which owns its own backpressure
-    and finalization. A payload — including the empty one that
-    :class:`~cuprum._stdio_plan._PipeStdin` reduces to — goes to the payload
-    writer, which writes what it was given and closes the pipe. Reusing that
-    writer for an explicitly requested empty pipe is deliberate: the variant was
-    reached by asking for a pipe and supplying no source, so the child should
-    see exactly what an empty payload gives it, without a second code path
-    expressing the same thing.
+    The plan decides, and its five variants map onto three outcomes. Neither
+    no-writer plan needs a task: omitted input gives the child ``DEVNULL`` and
+    an explicit inheritance gives it the parent's descriptor, so neither leaves
+    cuprum a pipe to write to. A producer gets the streaming writer, which owns
+    its own backpressure and finalization. A payload — including the empty one
+    that :class:`~cuprum._stdio_plan._PipeStdin` reduces to — goes to the
+    payload writer, which writes what it was given and closes the pipe. Reusing
+    that writer for an explicitly requested empty pipe is deliberate: the child
+    should see exactly what an empty payload gives it.
 
     *context* carries the encoder, the observation, and the publication log the
     run bound when it resolved this writer. Both writers publish a failure
     before their cleanup runs: the streaming writer's finalizer is the caller's
-    code, and the payload writer's close can still be pending in its bounded
-    wait when the race asks.
+    code, and the payload writer's close can still be pending in its wait.
 
     Returns
     -------
     asyncio.Task[None] | None
-        The writer task, or ``None`` for an inherited stdin, which has no pipe
-        of cuprum's to write to or close.
+        The writer task, or ``None`` when the plan leaves the child a stream
+        cuprum neither owns nor writes to.
     """
     # The streaming writer imports this module back for the pipe primitives, so
     # a module-level import of it would close a cycle at load time, when neither
@@ -341,9 +340,10 @@ def _spawn_stdin_writer(
     from cuprum._subprocess_stdin_stream import _write_stdin_stream
 
     match plan:
-        case _NoStdin():
-            # An inherited stdin has no pipe of cuprum's, so no writer and
-            # nothing to close: the child uses the parent's own descriptor.
+        case _InheritStdin() | _DefaultStdin():
+            # Neither leaves cuprum a stream: the child reads the parent's own
+            # descriptor or /dev/null, and a writer would need a pipe it never
+            # created.
             return None
         case _StreamStdin(stream=producer):
             _LOGGER.debug("stdin_writer_task_start pid=%s source=stream", process.pid)
@@ -372,8 +372,8 @@ def _spawn_run_stdin_writer(
     Returns
     -------
     tuple[asyncio.Task[None] | None, _StdinWriterLog]
-        The writer task — ``None`` for an inherited stdin, which has no pipe of
-        cuprum's — and the log its failure is published to.
+        The writer task — ``None`` when the plan starts no writer — and the log
+        its failure is published to.
     """
     log = _StdinWriterLog()
     # Deferred for the same reason the dispatcher defers the writer itself:

@@ -1728,9 +1728,9 @@ is a codec whose decoding is not prefix-monotonic at all: IDNA and punycode
 decode a whole label rather than a prefix of one, and the unicode-escape family
 gives a backslash sequence a meaning that changes when it is cut, so a
 byte-truncated head under them is not the beginning of the stream's text. A
-head-bounded text capture refuses that handful before spawning. A head keeps the
-front of the stream and discards the back, so the trimming it needs is strictly
-simpler than the tail's.
+head-bounded text capture refuses that handful before spawning. A head keeps
+the front of the stream and discards the back, so the trimming it needs is
+strictly simpler than the tail's.
 
 A capture policy governs what the *result* retains. It does not govern what a
 pipeline stage hands to the next stage: an interior stage's stdout is the
@@ -1961,7 +1961,12 @@ For a single `SafeCmd`:
 
 - `cmd.run()` starts the process and awaits its completion;
 - stdin can be provided as a bytes object, string, or async iterator (design
-  detail);
+  detail). A run that supplies no source and no `RunOutputOptions.stdin` target
+  hands the child `devnull`, so it reads end-of-file at once;
+  `StdioTarget.inherit()` is the only way to pass the parent's stdin through,
+  and `StdioTarget.pipe()` gives a library-owned pipe closed at once. The
+  reasoning is recorded in
+  [ADR-034](adrs/adr-0034-default-standalone-command-stdin-to-end-of-file.md);
 - stdout/stderr are read asynchronously, optionally feeding tee sinks and
   capture buffers;
 - on completion, `run()` returns the captured output (or a richer result

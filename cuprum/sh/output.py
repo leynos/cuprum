@@ -198,14 +198,16 @@ class RunOutputOptions(_ResolvedOptionsMixin):
         loop. Requires ``idle_after``.
     stdin : StdioTarget | None, default=None
         Where the child's standard input is bound, for the two variants that
-        describe the stream itself. ``StdioTarget.pipe()`` asks for a
-        library-owned pipe that nothing writes to, so a child reading stdin
-        sees EOF instead of the parent's terminal; ``StdioTarget.inherit()``
-        asks for the parent's stdin, which is the default. The actual input is
-        supplied through ``SafeCmd.run``'s ``stdin=`` argument --- a
-        ``StdinInput`` payload or a ``StdinStream`` producer --- and either
-        form implies a pipe. A ``path`` or ``fd`` target is rejected here: an
-        input descriptor belongs to the source, not to these options.
+        describe the stream itself. Left unset, the child reads ``/dev/null``
+        and sees end-of-file at once, so a command given no input never waits
+        on the parent's terminal, redirected file, or open pipe.
+        ``StdioTarget.pipe()`` asks for a library-owned pipe that nothing
+        writes to, which also gives the child EOF; ``StdioTarget.inherit()``
+        asks for the parent's own stdin and is the only way to select it. The
+        actual input is supplied through ``SafeCmd.run``'s ``stdin=`` argument
+        --- a ``StdinInput`` payload or a ``StdinStream`` producer --- and
+        either form implies a pipe. A ``path`` or ``fd`` target is rejected
+        here: an input descriptor belongs to the source, not to these options.
     delivery : BoundedDelivery | None, keyword-only, default=None
         Opt into one byte-bounded delivery worker per run. Sink writes happen
         away from the execution loop; dropped output is reported while capture
@@ -311,8 +313,9 @@ class RunOutputOptions(_ResolvedOptionsMixin):
     sink: sinks.OutputSink | None = None
     group: bool = False
     annotate_failure: bool = False
-    # The three standard streams default to ``None``. ``stdin`` then inherits
-    # the parent's stream; ``stdout`` and ``stderr`` resolve to a pipe when
+    # The three standard streams default to ``None``. An unset ``stdin`` gives
+    # the child ``/dev/null`` when no source is supplied, so it reads
+    # end-of-file at once; ``stdout`` and ``stderr`` resolve to a pipe when
     # capture, echo, idle reporting, or line observation needs one, and to
     # ``/dev/null`` when it does not --- never to the parent's own descriptor,
     # which would echo an unread child into the caller's terminal. Naming a

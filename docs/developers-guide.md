@@ -1200,6 +1200,19 @@ count there. `tests/test_ci_pure_batch_routing_contract.py` drives the
 and `--dist` option for each batch, including the `PYTEST_PURE_WORKERS=0`
 opt-out.
 
+The opt-in session-evidence plugin records what a run collected and how it
+ended, and it is faithful under xdist. Under `--dist loadfile` every worker
+collects the whole suite, so the controller records a *set* of nodes rather
+than appending each worker's collection; one invocation writes one record. Only
+the controller writes, and a pytest that a test starts — a Make-recipe
+contract, for instance — does not write at all, because it inherits the
+evidence directory and would otherwise mix its own suite into the parent lane.
+Comparing the serial and xdist lanes of the three pure batches with
+`scripts/pytest_layout_evidence_cli.py fidelity` reports `identical: true` for
+the `tests/test_ci_*` and `tests/behaviour` batches, with equal collected
+multisets, outcomes, skips and xfails. The record and its limits are in
+[pytest layout fidelity evidence](pytest-layout-fidelity-evidence.md).
+
 Codegen selection stays per job. Every gate uses the LLVM backend unless an
 invocation opts in to Cranelift. The coverage gate cannot use Cranelift,
 because Cranelift has no `-C instrument-coverage`.
@@ -8445,7 +8458,9 @@ The Makefile contracts are parsed by the pinned `makeutil` executable;
 suite. In CI the jobs that run the Makefile contracts install it with the shared
 `install-makeutil` action, pinned by commit, which installs makeutil's
 prebuilt static binary and verifies it against a digest table pinned in the
-action. The action keeps its own cache of the binary, keyed on the version,
+action. The mutation lane installs it through the shared mutation workflow's
+`install-makeutil: true` opt-in, which puts the parser on the mutants job's
+`PATH`. The action keeps its own cache of the binary, keyed on the version,
 target and pinned digest, and re-verifies a restored binary before trusting it,
 so this repository's tool cache neither carries makeutil nor skips its install.
 Each install step sets one input, `bin-dir`, to a directory under
@@ -8941,7 +8956,7 @@ different questions:
   way `python -m maturin build` will at runtime?
 
 The two disagree in layered or ephemeral interpreters — most importantly the
-`uv run --with mutmut==3.7.0` overlay used by the mutation-testing workflow.
+`uv run --with mutmut==3.8.1` overlay used by the mutation-testing workflow.
 There, the project virtualenv is on `sys.path` (so the module imports and
 `toolchain_available()` returns `True`), but `sys.prefix` points at a temporary
 environment that never received maturin's script, so `python -m maturin build`
@@ -9043,7 +9058,12 @@ require the directory to be named `mutants` inside a git worktree. mutmut
 captures the statistics output and dumps it only when that phase fails; a purge
 appears there as `mutation sandbox: purged N generated directories`.
 `cuprum/unittests/test_mutation_sandbox_hygiene.py` covers a populated cache
-tree, the import-time boundary, and each guard.
+tree, the import-time boundary, and each guard. Its probe copies
+`pyproject.toml` into the synthetic checkout first: the probe reaches
+`pytest_configure`, which imports `cuprum`, whose trampoline import resolves
+mutmut's source configuration from the working directory. A real `mutants/`
+tree carries `pyproject.toml` because mutmut copies it, so the synthetic tree
+must supply the same input.
 
 Directories:
 
@@ -9128,13 +9148,18 @@ function's own code object and the renamed copies mutmut's trampoline builds
 identity.
 
 The Makefile-reading contracts are omitted or narrowed for a fourth reason:
-they parse the Makefile with `makeutil`, a Rust binary that only the Makefile's
-own `makeutil` target installs. The mutation workflow invokes pytest directly
-and never runs that target, so the parser is absent on a run and the contracts
-correctly refuse rather than reading the selector as empty.
-`tests/test_ci_exemption_contract.py`, `tests/test_ci_recipe_flow_contract.py`
-and `tests/test_ci_test_selection_contract.py` are about the selector itself
-and are omitted whole. In `tests/test_ci_rust_boundaries.py`,
+they parse the Makefile with `makeutil`, a Rust binary that the Makefile's own
+`makeutil` target installs locally. The mutation workflow invokes pytest
+directly and never runs that target, so the parser is supplied instead by the
+mutation lane's `install-makeutil` opt-in (`install-makeutil: true`).
+`makeutil` is also a declared required command in `[tool.mutation-preflight]`,
+so an absent parser fails as a named finding rather than in the baseline. The
+exclusion stays until a hosted run proves the install reaches the baseline; a
+parser missing from the sandbox would otherwise fail collection rather than
+read the selector as empty. `tests/test_ci_exemption_contract.py`,
+`tests/test_ci_recipe_flow_contract.py` and
+`tests/test_ci_test_selection_contract.py` are about the selector itself and
+are omitted whole. In `tests/test_ci_rust_boundaries.py`,
 `tests/test_ci_selection_guard_controls.py` and
 `tests/test_distribution_artefacts.py` only the parser-dependent tests are
 deselected through `pytest_add_cli_args_test_selection`, so the rest of each
@@ -9167,11 +9192,14 @@ widen into the normal suite and cannot silently drop the suite's own settings.
 Suppress a health check this way only when the harness, not the test, creates
 the condition. A check that a real test defect triggers must still fail.
 
-The workflow pins `mutmut-version: "3.7.0"` in
-`.github/workflows/mutation-testing.yml`. 3.7.0 is the first release whose
-async-generator trampoline forwards `close()` and `athrow()` to the wrapped
-generator; 3.6.0 only iterated, so cleanup in a mutated async generator stayed
-pending until loop shutdown and the unchanged-source baseline failed in
+The workflow pins `mutmut-version: "3.8.1"` in
+`.github/workflows/mutation-testing.yml`. 3.8.1 is the first release whose
+statistics hook reads `item.nodeid`; 3.7.0 and 3.8.0 call `item._nodeid`, which
+pytest 9.2.0 removed, so the unchanged-source baseline aborted in the stats
+phase before any mutant ran (boxed/mutmut#615). It also keeps the 3.7.0
+async-generator trampoline fix, which forwards `close()` and `athrow()` to the
+wrapped generator; 3.6.0 only iterated, so cleanup in a mutated async generator
+stayed pending until loop shutdown and the baseline failed in
 `test_bounded_delivery_lines`. `tests/test_ci_mutation_workflow_contract.py`
 pins the version the caller passes.
 
@@ -9180,12 +9208,12 @@ harness as Continuous Integration (CI) does under Python 3.13:
 
 ```bash
 rm -rf mutants
-uv run --python 3.13 --with mutmut==3.7.0 mutmut run
+uv run --python 3.13 --with mutmut==3.8.1 mutmut run
 ```
 
 `mutmut run` exits zero when mutants survive; a non-zero exit means the clean
 baseline run failed, or mutmut itself errored. Inspect the results with
-`uv run --python 3.13 --with mutmut==3.7.0 mutmut results --all true`. The
+`uv run --python 3.13 --with mutmut==3.8.1 mutmut results --all true`. The
 documentation helpers resolve the repository root from their own location, so
 inside the sandbox they read the copied `README.md` and `docs/` files rather
 than the working tree.
@@ -9206,6 +9234,12 @@ release the caller pins — not against what merely exists in the checkout — p
 any required command and declared check. A path the run will not materialize in
 `mutants/` fails there as a named finding, with the preflight report uploaded
 under `always()`, instead of surfacing later as a failing baseline.
+
+`[tool.mutation-preflight].require_commands` names both `make` and `makeutil`,
+the two external commands the baseline's contracts invoke: `make` through the
+protected-route dry runs and `makeutil` through the Makefile-reading contracts.
+Declaring `makeutil` here is what turns its absence into a preflight finding
+rather than a baseline error inside the sandbox.
 
 The preflight also runs the declared `makefile-dry-run` check inside a fresh
 sandbox copy built from the same contract the mutation run receives. The
@@ -9494,7 +9528,7 @@ quiet days are cheap no-ops. A **manual dispatch** (the Actions "Run workflow"
 control) mutates the whole package; select a branch in that control to exercise
 a feature branch.
 
-The caller passes four configuration inputs:
+The caller passes six configuration inputs:
 
 - `paths` — `cuprum/`, the change-detection glob that decides whether a
   scheduled run has anything to mutate. The flat repository layout puts the
@@ -9502,8 +9536,14 @@ The caller passes four configuration inputs:
   the package itself.
 - `module-prefix-strip` — the empty string, because the flat layout has no
   `src/` prefix to strip before module-glob translation.
-- `mutmut-version` — `3.7.0`, the release whose async-generator trampoline
-  forwards `close()` and `athrow()`.
+- `mutmut-version` — `3.8.1`, the first release whose statistics hook uses
+  `item.nodeid`, which pytest 9.2.0 requires, while retaining the
+  async-generator trampoline fix that forwards `close()` and `athrow()`.
+- `install-makeutil` — `true`, so the pinned Makefile parser is on the mutants
+  job's `PATH`.
+- `prepare-environment` — `true`, so the shared workflow puts the pinned mutmut
+  on `PYTHONPATH` for the nested `uv`/`python` processes the baseline spawns,
+  which do not inherit the `uv run --with` overlay.
 - `preflight` — `true`, so the shared environment preflight validates the
   `[tool.mutation-preflight]` declaration before enumeration.
 
@@ -9540,7 +9580,8 @@ A full mutmut pass runs it as well, through the same `also_copy` entry that puts
 - the `uses:` reference targets `mutation-mutmut.yml` pinned to a full commit
   SHA;
 - the `with:` block carries exactly the flat-layout configuration, the pinned
-  mutmut release, and `preflight: true`;
+  mutmut release, the two prerequisite installs (`install-makeutil: true` and
+  `prepare-environment: true`), and `preflight: true`;
 - the caller declares no second job, because the shared revision publishes its
   preflight and failure diagnostics itself;
 - job permissions are least-privilege (`contents: read`, `id-token: write`)
@@ -10294,19 +10335,24 @@ defines them.
 
 `cuprum/_stdio_plan.py` owns the stdio *plan* for one direct command run: it
 turns the caller's `StdioTarget` values and resolved stdin into the per-stream
-values the spawn layer binds. `_ResolvedStdio` carries a stdin plan (`_NoStdin`,
-`_PayloadStdin`, `_StreamStdin`, or `_PipeStdin`) and one `_StdioBinding` per
-output stream, and its `pipes` frozenset names the streams cuprum really holds
-a parent-side pipe for — the one piece of the resolution neither backend can
-re-derive. Resolution happens when the run is *prepared*, before the child
-exists, which is what keeps the spawn layer a translation rather than a
-decision; the one deliberate exception is the owned path, where
-`_resolve_stdio_binding` records the path and the spawn layer opens it
-immediately before the spawn and closes cuprum's copy immediately after. A
-borrowed file object travels on the binding for the same reason: it still owes
-a flush at the fork, and only the object can perform it. The module is small on
-purpose, and `_subprocess_spawn.py` imports from it rather than the other way
-round.
+values the spawn layer binds. `_ResolvedStdio` carries a stdin plan
+(`_DefaultStdin`, `_InheritStdin`, `_PayloadStdin`, `_StreamStdin`, or
+`_PipeStdin`) and one `_StdioBinding` per output stream, and its `pipes`
+frozenset names the streams cuprum really holds a parent-side pipe for — the
+one piece of the resolution neither backend can re-derive. The two no-writer
+plans are deliberately separate: `_DefaultStdin` is reached when no source and
+no target were supplied and hands the child `DEVNULL`, while `_InheritStdin` is
+reached only through `StdioTarget.inherit()` and hands it the parent's
+descriptor. Neither appears in `pipes`, so neither starts a writer; see
+[ADR-034](adrs/adr-0034-default-standalone-command-stdin-to-end-of-file.md).
+Resolution happens when the run is *prepared*, before the child exists, which
+is what keeps the spawn layer a translation rather than a decision; the one
+deliberate exception is the owned path, where `_resolve_stdio_binding` records
+the path and the spawn layer opens it immediately before the spawn and closes
+cuprum's copy immediately after. A borrowed file object travels on the binding
+for the same reason: it still owes a flush at the fork, and only the object can
+perform it. The module is small on purpose, and `_subprocess_spawn.py` imports
+from it rather than the other way round.
 
 `cuprum/_subprocess_rendezvous.py` owns the race that ends a run on a stream
 task's failure rather than on the child's exit.
@@ -11335,13 +11381,12 @@ executes:
    targets — in `_build_subprocess_execution`, which stores the result as
    `_SubprocessExecution.stdio: _ResolvedStdio`.
 3. `_spawn_subprocess` writes the binding through as `_stdin_stdio(...)`, which
-   returns `asyncio.subprocess.PIPE` for every plan but `_NoStdin` and `None`
-   for `_NoStdin`. Only a run with no source *and* no explicitly requested
-   stdin pipe resolves to `_NoStdin`, so that one case is precisely the run
-   whose child should inherit the parent's stdin. Omitting `StdinInput` is
-   therefore not by itself enough to inherit: a run that asks
-   `RunOutputOptions` for an explicit stdin pipe resolves to `_PipeStdin` and
-   gets an empty pipe instead.
+   is explicit per plan: `DEVNULL` for `_DefaultStdin`, `None` for
+   `_InheritStdin`, and `PIPE` for the three plans cuprum writes to. Omission is
+   `_DefaultStdin`, so a run with no source and no target gives its child an
+   empty stream at end-of-file; a run that asks `RunOutputOptions` for an
+   explicit stdin pipe resolves to `_PipeStdin` instead, and one that asks for
+   `StdioTarget.inherit()` resolves to `_InheritStdin`.
 4. `_spawn_stdin_writer` dispatches on the resolved plan and creates an
    `asyncio.Task` for whichever writer it names. A payload goes to
    `_write_stdin`, which writes the bytes, drains the pipe, and closes it. A

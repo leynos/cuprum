@@ -367,7 +367,10 @@ def _resolve_stdin_source(
     Parameters
     ----------
     stdin : StdinSource | None
-        The caller's argument, or ``None`` to inherit the parent's stdin.
+        The caller's argument, or ``None`` when no source was supplied. How a
+        ``None`` resolves — end-of-file, an explicit pipe, or inheritance — is
+        decided against the options, in
+        :func:`~cuprum._stdio_plan._resolve_stdin_plan`.
     ctx : ExecutionContext
         The context whose encoding and error handling resolve a ``text``
         payload.
@@ -375,8 +378,8 @@ def _resolve_stdin_source(
     Returns
     -------
     bytes | StdinStream | None
-        The encoded payload, the stream to pull, or ``None`` for inherited
-        stdin.
+        The encoded payload, the stream to pull, or ``None`` when the caller
+        supplied no source.
     """
     if stdin is None:
         return None

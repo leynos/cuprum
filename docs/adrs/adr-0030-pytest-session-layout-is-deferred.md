@@ -205,3 +205,97 @@ The consolidation question this record defers is unchanged. Rollback is
 - `pytest-xdist` documentation on session-scoped fixtures, which records that
   workers each collect and may each execute session fixtures. A session fixture
   is not automatically one-per-job.
+
+## Addendum, 2026-12-14: the fidelity comparison is recorded, the timing decision is not
+
+The 2026-12-10 addendum named two items still pending before the selective
+xdist adoption could be called evidenced: five matched warm pairs per
+interpreter, and a recorded comparison of collected node IDs, skips and xfails
+between the serial and parallel layouts. This addendum records the second and
+explains why the first cannot be settled from ordinary activity.
+
+### The instrument had to be made faithful first
+
+The comparison was not merely unrecorded; it was unrecordable. The opt-in
+session-evidence plugin misdescribed xdist runs in two ways, both reproduced on
+the merged tree before being fixed:
+
+- Under `--dist loadfile` every worker collects the whole suite, and the
+  controller appended each worker's report to one list. A two-module, 20-node
+  invocation produced a controller record with 40 `collected` entries, and each
+  worker wrote its own record, so one invocation produced four files. The
+  fidelity comparison would have read that as a duplicate collection the run
+  never made.
+- A pytest process started inside a running test inherits
+  `CUPRUM_PYTEST_EVIDENCE_DIR`. A Make-recipe contract that runs `make`, whose
+  `test-selection` prerequisite runs pytest, wrote a second record with 111
+  unrelated nodes into the parent lane.
+
+The record now retains one worker's collection with its multiplicity, rather
+than unioning every report into a set; only the controller writes, and a run
+that finds `PYTEST_CURRENT_TEST` already set is not recorded. Keeping the list
+matters because a genuine duplicate selection (`--keep-duplicates`) must stay
+visible to the comparison. Both behaviours have tests that fail on the previous
+plugin and pass on the fixed one.
+
+### The fidelity result
+
+Run on the merged tree with the fixed instrument, comparing one serial run with
+one `-n 4 --dist loadfile` run of the same selection:
+
+| Batch                        | Collected   | Outcomes                 | Skips | xFails | `identical` |
+| ---------------------------- | ----------- | ------------------------ | ----- | ------ | ----------- |
+| `tests/test_ci_*.py`         | 1120 = 1120 | equal                    | equal | equal  | **true**    |
+| `tests/behaviour/*`          | 353 = 353   | equal                    | equal | equal  | **true**    |
+| `cuprum/unittests/test_*.py` | 5986 = 5986 | collect-only, local only | n/a   | n/a    | nodes equal |
+
+The unit batch's node multiset is equal with no duplicates, but that row is a
+*local* collection comparison: `--collect-only` does not start xdist workers
+(measured: one process and zero worker collections under
+`-n 4 --dist loadfile --collect-only`), so it does not establish
+worker-collection fidelity, which stays unresolved. The unit batch's *outcome*
+comparison was attempted and abandoned: the experiment host was shared, its
+load average was between 45 and 70 on six cores, and a serial unit session
+stalled near 18 per cent for tens of minutes, so any serial-versus-xdist
+outcome comparison there would measure contention rather than layout. Both are
+left open for CI rather than claimed. Negative controls confirm the check is
+not vacuous: dropping one node or flipping one outcome each makes the
+comparison non-identical. The record is in
+[pytest layout fidelity evidence](../pytest-layout-fidelity-evidence.md).
+
+One behaviour pair differed and was investigated rather than dismissed: the
+xdist run skipped one more node, a native-pipeline test whose reason was
+`verdict=HOST_STARVATION`. That skip also fires serially on the same host, and
+a second pair agreed exactly, so it is a shared-host scheduling artefact of the
+experiment, not an xdist defect.
+
+### The timing decision stays inconclusive, on its own terms
+
+The five matched warm pairs per interpreter are not produced. The serial arm no
+longer runs in ordinary CI, so those pairs cannot be gathered from ordinary
+activity, and issue #607 forbids manufacturing paid runs to obtain them. This
+is reported as `inconclusive` rather than inferred from the one pair the
+2026-12-10 addendum cites. That single pair still stands as a local
+observation, but it is not five pairs and this record does not claim it is.
+
+### Decision per arm
+
+- **Serial consolidation (Stage 2A): deferred, unchanged.** No independent
+  subset was established that would justify merging process boundaries, and the
+  consolidation question is not what this addendum measured.
+- **Selective xdist (Stage 2B): retained, with fidelity confirmed for two of
+  the three batches and timing still open.** The three selected batches keep
+  `PYTEST_PURE_WORKERS` and `--dist loadfile`. Full fidelity - collected
+  multiset, outcomes, skips and xfails all equal - is confirmed for the
+  `tests/test_ci_*` and `tests/behaviour` batches. For `cuprum/unittests` its
+  node inventory agrees between two local collections, but worker-collection
+  fidelity, outcome fidelity, skips and xfails all remain unresolved, for the
+  reasons stated above. The timing criterion is unmet for all three. A reader
+  should therefore treat the adoption as partially fidelity-justified and
+  performance-unproven, not as fully evidenced.
+
+### Owner, review and rollback
+
+Owner: the repository maintainer. Review date: 2027-02-28, unchanged, or the
+first ordinary default-branch run after the timing criterion can be met from
+ordinary activity. Rollback is still one variable: `PYTEST_PURE_WORKERS=0`.
