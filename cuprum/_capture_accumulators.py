@@ -1,12 +1,13 @@
-"""Accumulators that retain a captured stream whole, or keep only its tail.
+"""How a capture policy becomes the accumulator the drain reads into.
 
-Two of the three policies live here; the file-backed one is large enough to
-carry its own module, and is reached through :func:`build_accumulator` so the
-drain sees one entry point rather than three classes.
+Two of the four policies live here; the file-backed and head-bounded ones are
+large enough to carry their own modules, and all four are reached through
+:func:`build_accumulator` so the drain sees one dispatch surface rather than
+four classes.
 
-Both accumulators here keep their retention on the parent heap, and both are
-bounded in what they can hold: :class:`_FullAccumulator` by what the child
-writes, :class:`_BoundedAccumulator` by the byte bound the caller set.
+The full and bounded accumulators keep their retention on the parent heap, and
+both are bounded in what they can hold: :class:`_FullAccumulator` by what the
+child writes, :class:`_BoundedAccumulator` by the byte bound the caller set.
 """
 
 from __future__ import annotations
@@ -22,15 +23,16 @@ from cuprum._capture_decode import (
     _trim_to_code_point,
 )
 from cuprum._capture_file import _FileAccumulator
+from cuprum._capture_head_accumulator import _HeadAccumulator
+from cuprum._capture_outcome import _BoundedReport, _report_bounded_capture
 from cuprum._capture_types import CaptureFinal, CaptureSink
-from cuprum.capture_events import CaptureEvent, CaptureEventCategory
-from cuprum.capture_observation import _emit_capture_event
 from cuprum.capture_policy import (
     BoundedCapture,
     CapturedStream,
     CapturePolicy,
     FileBackedCapture,
     FullCapture,
+    HeadBoundedCapture,
     policy_kind,
 )
 
@@ -69,7 +71,7 @@ def build_accumulator(
     Raises
     ------
     TypeError
-        If ``policy`` is not one of the three policy types, which only a
+        If ``policy`` is not one of the four policy types, which only a
         caller that bypassed the type checker can reach.
 
     Examples
@@ -85,6 +87,12 @@ def build_accumulator(
             return _FullAccumulator(stream=stream, settings=settings)
         case BoundedCapture():
             return _BoundedAccumulator(
+                max_bytes=policy.max_bytes,
+                stream=stream,
+                settings=settings,
+            )
+        case HeadBoundedCapture():
+            return _HeadAccumulator(
                 max_bytes=policy.max_bytes,
                 stream=stream,
                 settings=settings,
@@ -229,25 +237,18 @@ class _BoundedAccumulator:
             else _trim_to_code_point(raw, settings, stream_offset=self._offset)
         )
         dropped = self._dropped + len(raw) - len(retained)
-        if dropped and not self._truncation_emitted:
-            self._truncation_emitted = True
-            _emit_capture_event(
-                CaptureEvent(
-                    stream=self.stream,
-                    category=CaptureEventCategory.TRUNCATED,
-                    total_bytes=self._total,
-                    dropped_bytes=dropped,
-                )
-            )
-        return CaptureFinal(
-            payload=_render(retained, settings),
-            capture=CapturedStream(
+        final, self._truncation_emitted = _report_bounded_capture(
+            _BoundedReport(
                 stream=self.stream,
-                policy=policy_kind(BoundedCapture(max_bytes=self.max_bytes)),
+                settings=settings,
+                policy=BoundedCapture(max_bytes=self.max_bytes),
+                retained=retained,
                 total_bytes=self._total,
                 dropped_bytes=dropped,
             ),
+            already_emitted=self._truncation_emitted,
         )
+        return final
 
     async def cleanup(self) -> None:
         """Release the retained tail; there is nothing on disk to remove."""

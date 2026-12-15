@@ -795,8 +795,9 @@ Capture holds a child's whole output in the parent's memory. That is the right
 default for the short output most commands produce, and the wrong one for a
 command that can write far more than the caller will read. A capture policy
 bounds what the result keeps: `BoundedCapture` retains only the tail of a
-stream, and `FileBackedCapture` moves a long stream to a file. Each stream can
-have its own policy, and the result says what was dropped or moved. See
+stream, `HeadBoundedCapture` retains only its head, and `FileBackedCapture`
+moves a long stream to a file. Each stream can have its own policy, and the
+result says what was dropped or moved. See
 [Capture policies](#capture-policies).
 
 ## Supply input, environment, and a deadline
@@ -1349,7 +1350,7 @@ synchronous form, it says so. Table 6 groups them by task.
 | React to output while a command runs           | [Stream lines as they arrive](#stream-lines-as-they-arrive), [Consume output from a running child as bytes](#consume-output-from-a-running-child-as-bytes)                                                                                                                                            |
 | Bound or stop a command                        | [Handle a slow command](#handle-a-slow-command), [Hold a running child and decide when to stop it](#hold-a-running-child-and-decide-when-to-stop-it), [Bound a held handle's lifetime](#bound-a-held-handles-lifetime)                                                                                |
 | Start a process that outlives the launcher     | [Launch a detached command](#launch-a-detached-command)                                                                                                                                                                                                                                               |
-| Limit how much output is kept                  | [Capture policies](#capture-policies), [Bounded capture](#bounded-capture), [File-backed capture](#file-backed-capture), [Reading a stream's capture metadata](#reading-a-streams-capture-metadata)                                                                                                   |
+| Limit how much output is kept                  | [Capture policies](#capture-policies), [Bounded capture](#bounded-capture), [Head-bounded capture](#head-bounded-capture), [File-backed capture](#file-backed-capture), [Reading a stream's capture metadata](#reading-a-streams-capture-metadata)                                                    |
 | Keep a tool's exit status when its reader goes | [Preserve the exit status through a closed pipe](#preserve-the-exit-status-through-a-closed-pipe)                                                                                                                                                                                                     |
 | Constrain what runs, and with what environment | [Restrict a block of code to specific programs](#restrict-a-block-of-code-to-specific-programs), [Bind a catalogued program to a specific executable](#bind-a-catalogued-program-to-a-specific-executable), [Choose how a child environment is composed](#choose-how-a-child-environment-is-composed) |
 | Hook into runs and report on them              | [Run code around every command](#run-code-around-every-command), [Log, measure, and trace runs](#log-measure-and-trace-runs), [Other observation channels](#other-observation-channels), [Present output in GitHub Actions](#present-output-in-github-actions)                                        |
@@ -2444,21 +2445,22 @@ shutdown, and external termination still end the worker.
 ### Capture policies
 
 By default a run keeps all of a child's output in memory, as
-[Capture and echo](#capture-and-echo) describes. This recipe and the three
-after it are for commands whose output is too large for that.
+[Capture and echo](#capture-and-echo) describes. This recipe and the four after
+it are for commands whose output is too large for that.
 
 Capture is configured per stream, and a stream's policy decides where its bytes
 are kept. `capture=True` and `capture=False` are the shorthands for the
 whole-run switch, and each stream can name its own policy with `capture_stdout`
 and `capture_stderr`:
 
-| Policy                        | What the run reports                                     |
-| ----------------------------- | -------------------------------------------------------- |
-| `True`                        | Complete text, held in the parent's memory. The default. |
-| `False`                       | Nothing: `None` for that stream, and no record.          |
-| `FullCapture()`               | The same as `True`, stated explicitly.                   |
-| `BoundedCapture(max_bytes=N)` | The last `N` bytes, held in memory.                      |
-| `FileBackedCapture(...)`      | Text in memory until the threshold, then a named file.   |
+| Policy                            | What the run reports                                     |
+| --------------------------------- | -------------------------------------------------------- |
+| `True`                            | Complete text, held in the parent's memory. The default. |
+| `False`                           | Nothing: `None` for that stream, and no record.          |
+| `FullCapture()`                   | The same as `True`, stated explicitly.                   |
+| `BoundedCapture(max_bytes=N)`     | The last `N` bytes, held in memory.                      |
+| `HeadBoundedCapture(max_bytes=N)` | The first `N` bytes, held in memory.                     |
+| `FileBackedCapture(...)`          | Text in memory until the threshold, then a named file.   |
 
 _Table 7: Capture policies and what each stream reports._
 
@@ -2529,6 +2531,59 @@ own. A run that pairs `BoundedCapture` with such an encoding is refused with
 `ValueError` before the child is spawned, rather than returning text the child
 never wrote. Use `FullCapture` or `FileBackedCapture` for those encodings, or
 capture the stream as bytes, where nothing is decoded and no cut can be misread.
+
+### Head-bounded capture
+
+`BoundedCapture` keeps the _end_ of a stream. A caller who validates the
+beginning — a version banner, a first-error line, the opening of a document —
+needs the other end, and slicing the head off a fully captured stream would
+defeat the memory bound. `HeadBoundedCapture` keeps the first `max_bytes` of
+the stream, keeps reading the rest so the child is not held back by the _bound_
+itself, and reports the exact dropped byte count on the same `CapturedStream`
+record:
+
+<!-- tested-example: users-guide-head-bounded-capture -->
+
+```python
+import sys
+
+from cuprum import HeadBoundedCapture, Program, ProgramCatalogue, RunOutputOptions, sh
+
+catalogue = ProgramCatalogue.from_programs(sys.executable, name="head-bounded")
+command = sh.make(Program(sys.executable), catalogue=catalogue)(
+    "-c", "import sys; sys.stdout.write('abcdefghij')"
+)
+options = RunOutputOptions(
+    capture_stdout=HeadBoundedCapture(max_bytes=4), capture_stderr=False
+)
+result = command.run_sync(output=options)
+assert result.stdout == "abcd"
+
+# The record says how much of the stream the result does not show.
+(record,) = result.captures
+assert record.stream == "stdout"
+assert record.policy == "head_bounded"
+assert record.total_bytes == 10
+assert record.dropped_bytes == 6
+assert record.truncated is True
+```
+
+Like the tail policy, a head bound is a byte count and a decision about what
+the _result_ keeps: it never shortens the relay to a downstream stage or the
+mirror an echo sink receives. A byte-exact run (`run_bytes()`) still applies
+the bound — it keeps the first `max_bytes` exactly, without text-boundary
+repair — so it is not the whole stream for a stream longer than the bound. The
+bound itself never stops the run reading the stream, but it confers no
+exemption from backpressure: if a consumer of the stream stalls — a line sink
+that blocks, an echoed destination that cannot keep up — the drain waits on it
+and the child's pipe can fill, exactly as it can with any capture policy. A
+head always begins at the stream's first byte and is only ever cut at its
+_end_, so its trailing edge is all a decoder has to repair. That repair works
+for every prefix-monotonic text encoding, so unlike `BoundedCapture` a
+`HeadBoundedCapture` admits the multi-byte East Asian codecs the tail policy
+refuses; only codecs whose decoded text is not a prefix of the stream's — IDNA
+and punycode, which decode whole labels, and the unicode-escape family, where a
+cut escape changes meaning — are refused for a head-bounded text capture.
 
 ### File-backed capture
 
@@ -2625,17 +2680,17 @@ stdout-then-stderr order, and a stream that was not captured contributes none.
 The record is how a caller learns that a result is a tail rather than the whole
 stream, or that the payload is a file rather than text:
 
-| Field            | Meaning                                       |
-| ---------------- | --------------------------------------------- |
-| `stream`         | `"stdout"` or `"stderr"`.                     |
-| `policy`         | `"full"`, `"bounded"`, or `"file_backed"`.    |
-| `total_bytes`    | What the drain received, not what was kept.   |
-| `dropped_bytes`  | What the bound discarded. `0` for the others. |
-| `storage`        | `"memory"` or `"file"`.                       |
-| `path`           | The spill file, when the storage is a file.   |
-| `owned`          | Whether this run still must remove that file. |
-| `storage_failed` | Whether the spill failed, as above.           |
-| `truncated`      | Derived: `dropped_bytes > 0`.                 |
+| Field            | Meaning                                                      |
+| ---------------- | ------------------------------------------------------------ |
+| `stream`         | `"stdout"` or `"stderr"`.                                    |
+| `policy`         | `"full"`, `"bounded"`, `"head_bounded"`, or `"file_backed"`. |
+| `total_bytes`    | What the drain received, not what was kept.                  |
+| `dropped_bytes`  | What the bound discarded. `0` for the others.                |
+| `storage`        | `"memory"` or `"file"`.                                      |
+| `path`           | The spill file, when the storage is a file.                  |
+| `owned`          | Whether this run still must remove that file.                |
+| `storage_failed` | Whether the spill failed, as above.                          |
+| `truncated`      | Derived: `dropped_bytes > 0`.                                |
 
 _Table 8: Fields of a captured stream record._
 
@@ -5239,8 +5294,8 @@ to read the full benchmark output.
 - **Capture:** keeping a child's output on the result as `stdout` and
   `stderr`. On by default; independent of echo.
 - **Capture policy:** the rule for how one stream's capture is retained: in
-  full, as a bounded tail (`BoundedCapture`), or spilled to a file
-  (`FileBackedCapture`).
+  full, as a bounded tail (`BoundedCapture`), as a bounded head
+  (`HeadBoundedCapture`), or spilled to a file (`FileBackedCapture`).
 - **Catalogue:** a `ProgramCatalogue`, the set of programs for which builders
   may be created, grouped into projects with metadata. Checked when a builder
   is created. `sh.make()` uses an explicit `catalogue` argument first, then the

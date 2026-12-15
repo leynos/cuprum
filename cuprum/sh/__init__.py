@@ -73,6 +73,7 @@ from cuprum.capture_policy import (
     CapturedStream,
     FileBackedCapture,
     FullCapture,
+    HeadBoundedCapture,
 )
 from cuprum.capture_policy import CapturePolicy as CapturePolicy
 from cuprum.capture_policy import CapturePolicyKind as CapturePolicyKind
@@ -150,6 +151,7 @@ __all__ = [
     "ExecutionContext",
     "FileBackedCapture",
     "FullCapture",
+    "HeadBoundedCapture",
     "IOOptions",
     "LineStream",
     "LiveStreamError",

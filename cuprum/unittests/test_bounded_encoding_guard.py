@@ -31,6 +31,7 @@ from cuprum import (
     ExecutionContext,
     FileBackedCapture,
     FullCapture,
+    HeadBoundedCapture,
     RunOutputOptions,
 )
 from cuprum._bounded_encoding import (
@@ -176,6 +177,17 @@ def _guard_call(
         pytest.param(None, False, "shift_jis", False, id="uncaptured"),
         pytest.param(FullCapture(), False, "shift_jis", False, id="full"),
         pytest.param(FileBackedCapture(), False, "shift_jis", False, id="file-backed"),
+        # A head always starts at the stream's first byte, so only its trailing
+        # edge is ever cut — a seam the decoder itself can repair for every
+        # codec. The head policy therefore admits what the tail policy refuses,
+        # and the two arms below differ only in the policy to pin that.
+        pytest.param(
+            HeadBoundedCapture(max_bytes=8),
+            False,
+            "shift_jis",
+            False,
+            id="head-bounded",
+        ),
         # Byte mode never trims, so the encoding names only how a drain
         # renders text it no longer produces.
         pytest.param(BoundedCapture(max_bytes=8), True, "shift_jis", False, id="bytes"),
@@ -196,6 +208,60 @@ def test_the_guard_reads_policy_and_mode_not_just_encoding(
             call()
     else:
         call()
+
+
+@pytest.mark.parametrize(
+    ("encoding", "is_refused"),
+    [
+        # IDNA and punycode decode a whole label, so a byte-truncated head under
+        # them is not a prefix of the complete output; the unicode-escape family
+        # gives a backslash sequence a meaning that changes when it is cut. No
+        # trailing trim can make either prefix-monotonic, so they are refused for
+        # a head-bounded text capture.
+        pytest.param("idna", True, id="idna-refused"),
+        pytest.param("punycode", True, id="punycode-refused"),
+        pytest.param("unicode_escape", True, id="unicode-escape-refused"),
+        pytest.param("raw_unicode_escape", True, id="raw-unicode-escape-refused"),
+        # Every prefix-monotonic codec — including the East Asian families the
+        # *tail* policy refuses — is admitted, because a head is only ever cut at
+        # its trailing edge, which the decoder's finalizable-prefix report mends.
+        pytest.param("utf-8", False, id="utf-8"),
+        pytest.param("shift_jis", False, id="shift_jis-admitted"),
+        pytest.param("utf-7", False, id="utf-7-admitted"),
+        pytest.param("iso2022_jp", False, id="iso2022-jp-admitted"),
+    ],
+)
+def test_the_head_guard_refuses_only_nonprefix_codecs(
+    encoding: str,
+    *,
+    is_refused: bool,
+) -> None:
+    """A head text capture refuses only the codecs whose text is not a prefix.
+
+    IDNA and punycode decode whole labels rather than a prefix, so a truncated
+    head under them is not the beginning of the stream's text. Every other text
+    codec keeps a prefix promise under a trailing-edge trim, and so is admitted
+    where the tail policy would refuse several of them.
+    """
+    call = _guard_call(
+        HeadBoundedCapture(max_bytes=8), encoding=encoding, capture_bytes=False
+    )
+
+    if is_refused:
+        with pytest.raises(ValueError, match="HeadBoundedCapture requires an encoding"):
+            call()
+    else:
+        call()
+
+
+def test_the_head_refusal_does_not_apply_to_byte_or_full_captures() -> None:
+    """The refusal keys on a head-bounded *text* capture, not the encoding alone."""
+    _reject_unsupported_bounded_encoding(
+        HeadBoundedCapture(max_bytes=8), encoding="idna", capture_bytes=True
+    )
+    _reject_unsupported_bounded_encoding(
+        FullCapture(), encoding="idna", capture_bytes=False
+    )
 
 
 def test_a_refusal_names_the_policy_alternatives_and_the_encoding() -> None:
@@ -237,6 +303,24 @@ def test_a_single_command_refuses_bounded_shift_jis_before_spawning(
         command.run_sync(
             output=output,
             context=ExecutionContext(encoding="shift_jis"),
+        )
+
+
+def test_a_head_bound_idna_capture_is_refused_before_spawning(
+    python_builder: cabc.Callable[..., SafeCmd],
+) -> None:
+    """The head refusal is reached through the same pre-spawn seam.
+
+    A head-bounded text capture under a non-prefix codec is refused before the
+    child is spawned, just as the tail refusal is, rather than returning text
+    that does not begin the stream.
+    """
+    command = python_builder("-c", "print('hi')")
+
+    with pytest.raises(ValueError, match="HeadBoundedCapture requires an encoding"):
+        command.run_sync(
+            output=RunOutputOptions(capture_stdout=HeadBoundedCapture(max_bytes=4)),
+            context=ExecutionContext(encoding="idna"),
         )
 
 

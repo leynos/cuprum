@@ -1329,6 +1329,14 @@ default, and a record that says what a policy actually did.
   - Success: a captured stream contributes exactly one record, an uncaptured
     stream contributes none, and `captures` is trailing and `kw_only` so no
     existing positional slot moves.
+- [x] 14.1.4. Add `HeadBoundedCapture(max_bytes=N)`, the head-keeping mirror of
+  `BoundedCapture` ([#825](https://github.com/leynos/cuprum/issues/825)).
+  - Success: the policy retains the first `N` bytes, keeps draining, and
+    reports the exact `dropped_bytes`; a text capture is admitted under every
+    prefix-monotonic codec because only its trailing edge is cut, refusing only
+    those whose decoded text is not a prefix of the stream's (IDNA, punycode,
+    and the unicode-escape family). A caller can bound a chatty command's
+    memory while keeping the head it validates.
 
 ### 14.2. Retain through the drain, not beside it
 

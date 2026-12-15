@@ -5,6 +5,23 @@
 _Applications upgrading from 0.2.0-beta3 should follow
 [Upgrading from 0.2.0-beta3](docs/v0-2-0-migration-guide.md#upgrading-from-020-beta3)._
 
+### Added
+
+- **Head-bounded capture policy:** `RunOutputOptions` accepts
+  `HeadBoundedCapture(max_bytes=N)`, the head-keeping mirror of
+  `BoundedCapture`. It retains the first `N` bytes of a stream, reads on past
+  the bound so the bound itself never holds the child back, and reports the
+  exact dropped byte count on the `CapturedStream` record
+  (`policy == "head_bounded"`). A caller that bounds a chatty command's memory
+  while validating the _beginning_ of its output — a version banner, a
+  first-error line — no longer has to capture the whole stream and slice the
+  head afterwards. Unlike `BoundedCapture`, the head policy admits nearly every
+  text encoding — a head is only ever cut at its trailing edge, which the
+  decoder repairs — refusing only the codecs whose decoded text is not a prefix
+  of the stream's (IDNA and punycode, which decode whole labels, and the
+  unicode-escape family, where a cut escape changes meaning)
+  ([#825](https://github.com/leynos/cuprum/issues/825)).
+
 <!-- markdownlint-disable-next-line MD024 -->
 ### Changed
 
@@ -110,6 +127,7 @@ _Applications upgrading from 0.2.0-beta2 should follow
   raw captures under
   [`docs/profiling/5-2-2-observe-hook-dispatch/`](docs/profiling/5-2-2-observe-hook-dispatch/README.md).
 
+<!-- markdownlint-disable-next-line MD024 -->
 ### Added
 
 - **Owned live byte streams with bounded per-stream queues:** `SafeCmd` gains

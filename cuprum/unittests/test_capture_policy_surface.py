@@ -32,6 +32,7 @@ _ECHO_BOTH_SOURCE = (
     [
         "FullCapture",
         "BoundedCapture",
+        "HeadBoundedCapture",
         "FileBackedCapture",
         "CapturedStream",
         "CapturePolicyKind",
