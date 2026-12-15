@@ -521,7 +521,19 @@ differs; injected-double tests assert the double was actually called.
   pipe-holding descendant — showed no difference between this branch and the
   base. The base was extracted from `215b99bd1` and run beside the branch for
   the comparison. The reply records the measurements and asks for a concrete
-  failing input.
+  failing input. The assessor withdrew the claim and confirmed the other three
+  dispositions.
+- The forty-seventh round found that the rewritten descriptor case was still
+  passing without reaching an abandonment. Its reconcile double settled on the
+  caller's cancellation, so `settle.done()` was true and `_reconcile_bounded`
+  correctly took the "settled, do not abandon" branch; the descriptor it read
+  had never been closed by anything. The double now absorbs cancellation until
+  released, the case waits on the writer's own close rather than on the double,
+  and a spy asserts `_release_abandoned_run` ran. The spy is not a second
+  detector — removing it while the forced release stands still passes — it is
+  what stops the case silently ceasing to test an abandonment. A first reply
+  claimed otherwise and was corrected on the pull request rather than left
+  standing.
 
 ## Decision log
 
