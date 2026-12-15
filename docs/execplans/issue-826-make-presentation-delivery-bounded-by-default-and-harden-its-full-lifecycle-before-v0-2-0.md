@@ -1,0 +1,249 @@
+# Bound presentation across the sink lifecycle before v0.2.0
+
+Status: DRAFT awaiting approval.
+
+[Issue #826](https://github.com/leynos/cuprum/issues/826) supersedes the
+documentation-only proposal. [Lody session][session].
+
+## Purpose and big picture
+
+A sleeping presentation sink must leave the event loop free to time out a
+command. Demonstrate that the entire synchronous call returns while the sink
+remains blocked, that capture survives presentation loss and that repeating
+this experiment cannot accumulate unlimited stranded workers. Promote bounded
+delivery during the beta once the evidence below supports it.
+
+## Constraints
+
+Keep Python fully functional without the optional extension. Preserve
+explicit bounded customization and synchronous inline thread affinity,
+immediate errors and broken-pipe policy for explicit
+`RunOutputOptions(delivery=None)`. Never close caller destinations. Keep
+capture, observation, process cleanup and native pumping independent.
+No release, version bump, external repository edit or general timeout guide.
+
+## Context and orientation
+
+Start at [contents](../contents.md), [layout](../repository-layout.md) and
+[design](../cuprum-design.md). In cuprum/, _command_execution_config.py and
+_pipeline_config_setup.py create workers. _bounded_delivery.py queues data,
+_sink_lifecycle.py owns sessions and sh/line_options.py also opens sessions.
+Trace both entry routes and the handle and stream cleanup guards before
+editing. Inspect sinks/github_actions.py for frames and retained fragments.
+The fourteen bounded-delivery test and support files already span 2,859 lines.
+The #821 plan provides a deadline precedent. No comparable repeated size
+increases were identified for this lifecycle.
+
+## Conformance basis
+
+Freeze baseline `fd24f4730` and the [issue plan][issue-plan]. Preserve
+[ADR-0025](../adrs/adr-0025-bounded-output-delivery.md) as history. Follow
+the [ADR process](../documentation-style-guide.md#architectural-decision-records-adrs).
+Use #821 for execution, #825 for optional capture migration and #836 for
+coordinated documentation. Record each milestone's tests against its commit.
+
+## Tolerances (exception triggers)
+
+Keep each implementation module below 400 lines. Review scope before exceeding
+6,000 added code lines (roughly one existing suite for new tests plus the
+same allowance for implementation, model, benchmark and contingency), 300
+configuration lines for verification jobs and pins, or 1,500 documentation
+lines across this plan, decision and guides. Count additions by purpose from
+the baseline. Escalate new runtime dependencies, changed native ownership,
+unbounded adapter state, missing proof coverage or a failed migration before
+promotion. Keep #826 open if release evidence requires a maintainer decision.
+
+## Risks
+
+A daemon can outlive its loop. Retain immutable run metadata and destination
+references, detach loop notifications on shutdown and require callers to keep
+destinations usable through eventual close. A stuck operation can consume a
+slot forever. Avoid joining on the event loop or using its default executor.
+User callbacks, spill I/O, native code holding the interpreter lock, scheduling
+and operating-system reaping remain outside hard timing guarantees.
+
+## Progress
+
+- [x] 2026-12-16. Inspected baseline, deadline and adopter.
+- [ ] M1. Establish admission, accounting and measurement.
+- [ ] M2. Transfer lifecycle ownership and verify races.
+- [ ] M3. Check model, correspondence and negative controls in CI.
+- [ ] M4. Select defaults, migrate and verify adoption.
+
+## Surprises and discoveries
+
+The #821 clock currently starts immediately before spawn, after preparation.
+Bounded opening must spend this same budget. Lading at `03efff6` already
+selects explicit inline delivery in [its facade capture path][lading].
+This source inspection leaves prerelease execution outstanding.
+
+## Decision log
+
+- 2026-12-16. Adapt the existing ordered queue and use one interpreter-wide
+  `threading.BoundedSemaphore` for all loops and runs sharing the module.
+  Nonblocking refusal is atomic across threads. Awaiter cancellation cannot
+  return a permit. An asyncio semaphore lacks that ownership boundary.
+  The same worker finalizes, so no additional queue or permit is necessary.
+  Inject a small pool for tests. This uses standard-library synchronization
+  with no runtime installation cost. Review #757, Wireframe #987 and #988,
+  and Netsuke #1205 and #1207 against the final accounting rules. No native
+  integration currently justifies bridging bytebudget, qubit-budget or
+  budget-context. Reuse #821 arithmetic. Record versions and features if
+  that assessment changes.
+
+## Verification plan
+
+### Abstract model and correspondence
+
+Model two slots, three competing runs, two streams, two queued byte units,
+one active item per worker, a small saturating counter and two settlement
+ticks initially. Include repeated admission by recycling terminated runs,
+with generation separation for late completions. Map reserve, start failure,
+open, publish, enqueue, take, enter operation, settle, abandon, return,
+close and exit to production transitions. Compare deterministic traces at
+these boundaries using barriers and observable sink operations. Include
+declined sessions, partial initialization and a permanently stuck call.
+
+### Invariants and progress
+
+Available plus reserved plus live charges equals capacity. Only failed
+startup or confirmed exit restores credit once. Each generation opens and
+finalizes at most once. Refusal preserves all existing work. Transfer debits
+queued bytes and charges active bytes atomically. Abandonment forbids new
+data calls, including a flush following a late write. Close follows the last
+entered operation. A fixed expiry yields a non-increasing remainder even on
+repeated cancellation. Diagnostics have fixed keys and saturate without wrap.
+
+Use [FizzBee fairness][fairness] for advancing time and continuously enabled
+Cuprum actions. Require eventual abandonment for pending settlement at expiry
+even with a non-returning sink. Require eventual exit only when outstanding
+calls return. Never apply fairness to sink return. Check cycles across
+admissions. Inject early credit return and double close separately and require
+the corresponding invariant violation and retained trace for each.
+
+CrossHair checks deterministic production reducers for refusal, transfer,
+release, time and diagnostic bounds. Real threads and asyncio establish
+correspondence under the assumptions of monotonic time and runnable task
+progress. Neither technique proves scheduler latency. Compare the
+[Loom model](../design-loom-native-pump-model.md) and
+`cuprum/unittests/test_loom_model_conformance.py`. Python-only changes leave
+Loom and Kani unchanged. For changed native transitions or kernels extend
+their harnesses and run `make loom` or `make boundary-kani` respectively.
+
+## Plan of work and milestones
+
+### M1. Admission and accounting
+
+First reproduce excess workers, unbounded diagnostics and failed-start
+leaks in focused tests. Add a reproducible `make delivery-bench` reporting
+chunk distribution, queued and active peaks, adapter retention, memory,
+thread counts, loss and settlement latency percentiles by backend, burst,
+concurrency and blocking phase. Include capture-only and inline controls.
+Record host, versions, trials and cold and warm runs. Sweep capacities and
+graces. Choose a cap from measured per-worker cost, concurrent demand and
+a documented memory envelope before enabling it.
+
+Acquire before retaining presentation work or starting a daemon. Refuse
+exhaustion deterministically with a documented capacity error before spawn
+for required setup, and categorical loss for optional late data. Track
+started threads in a bounded registry and reclaim on confirmed termination
+during admission, including starts racing reclamation. Roll back failed
+starts. Keep locks clear of callbacks, I/O and joins.
+
+Preserve source-byte queue semantics. Under one lock also check retained
+payload size and item count, including zero-source generated work. Bound
+active payload separately and release after dropping references. Bound
+partial lines and expansion in adapters. State encoding, allocation slack
+and excluded object overhead. Aggregate loss and errors by stream and
+category with saturating counts and payload-free events. Test exact limits,
+oversize refusal, concurrent transfers and repeated drops.
+
+### M2. Lifecycle
+
+Write failing event-controlled tests for each phase before adapting the
+bracket. Snapshot routing and session start before dispatch. Start lazily
+on required open, framing, annotation, idle output or first echo. A capture
+without presentation uses no permit. Move the #821 monotonic start just
+ahead of bounded opening after unrelated preparation and propagate it
+through spawn and collection using _subprocess_deadline.py. Preserve distinct
+pipeline, streaming and handle lifetime rules. Propagate opening errors
+before spawn. Recheck cancellation and expiry before committing spawn.
+Late success belongs exclusively to the abandoned worker. Adapters unwind
+partial setup before ownership transfer. Never redirect failed output.
+
+Serialize opening frames, shared stdout and stderr admission order, writes,
+flushes and closing frames on the worker. At the first terminal transition
+store one absolute settlement expiry. Drain and close spend its remainder,
+including error and cancellation paths. Process cleanup retains its own
+policy and cannot restart settlement. At zero remainder record outstanding
+loss, discard queued data and leave eventual close with the worker. Report
+entered work separately from known drops. Test close failure and cancellation
+during every phase, with no second close or spawn.
+
+### M3. Verification
+
+Implement the model and reducer checks above. Pin the checker in supported
+CI, run positive and negative targets and retain bounds, versions, explored
+states, assumptions, traces and results. Fail on missing tools, analysis
+timeouts or inconclusive results. Test commands, pipelines, streams and
+handles with pytest and pytest-bdd. Use an outer subprocess watchdog,
+barriers, finally-block release and confirmed exit. Verify full run_sync()
+including loop shutdown while a writer remains blocked.
+
+### M4. Default and migration
+
+Select the smallest measured queue and settlement allowance meeting recorded
+burst and latency goals. Keep defaults in one location. Test omitted options,
+omitted delivery, explicit None and custom policies across command and
+pipeline APIs, irrespective of terminal, capture, timeout or destination.
+Exercise Lading's capped prefix against a local candidate with saturated
+echo and compare exact bytes. Require maintainer prerelease results before
+final release. Keep publication outside this work.
+
+Supersede ADR-0025, update indexes, design, NumPy docstrings, user and
+migration guides and changelog. Explain queued versus delivered and dropped,
+deferred errors, worker callbacks, destination lifetime and inline migration.
+Supply #836 with values, measurements, limits and adopter evidence.
+
+## Concrete steps and acceptance
+
+From the repository root run the first command before and after each
+runtime change, the benchmark in M1 and M4 and the remaining checks from M3.
+
+```sh
+uv run pytest -q cuprum/unittests/test_bounded_delivery*.py \
+  cuprum/unittests/test_sinks_github_actions_bounded_delivery.py \
+  cuprum/unittests/test_echo_metrics_bounded_delivery.py
+make delivery-bench
+uv run pytest -q -rs cuprum/unittests/test_delivery_reducers_crosshair.py \
+  cuprum/unittests/test_delivery_model_conformance.py
+make delivery-model
+make delivery-model-negative
+```
+
+Have the scrutineer run applicable gates sequentially with logs under /tmp.
+Run `make check-fmt`, `make lint`, `make typecheck`, `make test`,
+`make markdownlint` and `make nixie` for each implementation milestone.
+Require passing checks before `coderabbit review --agent`. Resolve findings
+before advancing. Commit and push gated checkpoints. Open the draft after
+implementation and follow PR babysitting through assessments and merge.
+
+## Idempotence and recovery
+
+Use a fresh subprocess for blocked-run trials. Retain failed traces and
+replay them before changing the model. Revert a failed promotion separately
+while preserving explicit bounded fixes. Never reclaim a live permit to
+make a retry succeed.
+
+## Outcomes and retrospective
+
+Planning only. No production defaults chosen or verification results claimed.
+
+## Revision note
+
+Initial draft replaces the earlier documentation-only scope on 2026-12-16.
+
+[session]: https://lody.ai/leynos/sessions/2818dd7e-beb3-470c-aa5d-a135735eb4c0
+[issue-plan]: https://github.com/leynos/cuprum/issues/826#issuecomment-7705430578
+[lading]: https://github.com/leynos/lading/blob/03efff6/lading/runtime/subprocess_runner.py
+[fairness]: https://fizzbee.io/design/tutorials/liveness/
