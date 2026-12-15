@@ -66,7 +66,11 @@ def _classify_pump_outcome(
         return outcome, None
     if state.was_cancelled:
         return PumpHopOutcome.CANCELLED, None
-    bytes_written, _downstream_closed = completed.result()
+    result = completed.result()
+    # A worker reports the pipeline entry point's `(bytes_written, closed)`
+    # pair, but a double or an older callable may still report a bare count;
+    # the span only needs the byte total either way.
+    bytes_written = result[0] if isinstance(result, tuple) else result
     return PumpHopOutcome.SUCCEEDED, bytes_written
 
 

@@ -77,8 +77,13 @@ const SCENARIOS: &[ScenarioExpectation] = &[
         requires_writer_probe: false,
     },
     ScenarioExpectation {
-        title: "Pump stops when the destination hangs up",
-        binding: "pump_stops_when_the_destination_hangs_up",
+        title: "Pipeline pump stops when the destination hangs up",
+        binding: "pipeline_pump_stops_when_the_destination_hangs_up",
+        requires_writer_probe: false,
+    },
+    ScenarioExpectation {
+        title: "Drain pump consumes the source when the destination hangs up",
+        binding: "drain_pump_consumes_the_source_when_the_destination_hangs_up",
         requires_writer_probe: false,
     },
     ScenarioExpectation {

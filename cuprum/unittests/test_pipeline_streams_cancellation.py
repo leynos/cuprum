@@ -59,9 +59,10 @@ class _MidTransferContext:
 
 
 class _FakeStreamsRs(types.ModuleType):
-    """Fake ``cuprum._streams_rs`` module with the pump entry point."""
+    """Fake ``cuprum._streams_rs`` module with both pump entry points."""
 
     rust_pump_stream: cabc.Callable[[int, int], int]
+    rust_pump_pipeline_stream: cabc.Callable[[int, int], tuple[int, bool]]
 
 
 def _install_fake_pump(
@@ -70,7 +71,13 @@ def _install_fake_pump(
 ) -> None:
     """Replace the Rust pump entry point with ``pump``."""
     fake_streams_rs = _FakeStreamsRs("cuprum._streams_rs")
+
+    def pipeline(reader_fd: int, writer_fd: int) -> tuple[int, bool]:
+        """Report the double's byte count with a clean-transfer verdict."""
+        return pump(reader_fd, writer_fd), False
+
     fake_streams_rs.rust_pump_stream = pump
+    fake_streams_rs.rust_pump_pipeline_stream = pipeline
     monkeypatch.setitem(sys.modules, "cuprum._streams_rs", fake_streams_rs)
 
 

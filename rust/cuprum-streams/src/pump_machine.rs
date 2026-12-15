@@ -188,21 +188,24 @@ pub(crate) fn advance_with<E>(
     mode: TransferMode,
     write_once: impl FnOnce() -> Result<WriteEvent, E>,
 ) -> Result<Flow, E> {
-    let transition = if read_len == 0 {
-        Transition::Eof
-    } else if state.writer_open() {
-        Transition::Wrote(write_once()?)
-    } else {
-        match mode {
-            // A latched writer ends the transfer, and the caller releases the
-            // reader rather than reading a chunk nothing will consume.
-            TransferMode::StopAtClose => return Ok(Flow::DownstreamClosed),
-            // The standalone contract: the chunk the caller already read is
-            // discarded, and the loop continues to end of input.
-            TransferMode::DrainToEof => Transition::Drained,
-        }
-    };
-    Ok(step(state, transition))
+    if read_len == 0 {
+        return Ok(step(state, Transition::Eof));
+    }
+    if !state.writer_open() {
+        return Ok(closed_writer_flow(mode));
+    }
+    Ok(step(state, Transition::Wrote(write_once()?)))
+}
+
+/// The verdict for a chunk read after the writer has latched closed.
+///
+/// A stopping transfer ends and leaves the reader to its owner; a draining one
+/// discards the chunk and keeps reading to end of input.
+const fn closed_writer_flow(mode: TransferMode) -> Flow {
+    match mode {
+        TransferMode::StopAtClose => Flow::DownstreamClosed,
+        TransferMode::DrainToEof => Flow::Continue,
+    }
 }
 
 /// Apply one transition to the state and report whether the loop continues.
