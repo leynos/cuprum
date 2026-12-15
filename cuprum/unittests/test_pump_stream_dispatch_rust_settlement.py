@@ -122,7 +122,7 @@ class _CancelledPumpSettlement:
     close_native_reader: mock.Mock
     close_state_fd: mock.Mock
     write_fd: int
-    task: asyncio.Task[bool]
+    task: asyncio.Task[_pipeline_streams._RustHopResult]
 
 
 class TestRustPumpSettlement:
@@ -216,7 +216,7 @@ async def _cancel_native_pump_and_verify_deferred_cleanup(
     *,
     native_pump: _HeldNativePump,
     cleanup: _CleanupOrder,
-    task: asyncio.Task[bool],
+    task: asyncio.Task[_pipeline_streams._RustHopResult],
 ) -> None:
     """Cancel native pumping and verify cleanup waits for worker settlement."""
     await asyncio.wait_for(native_pump.submitted.wait(), timeout=0.5)

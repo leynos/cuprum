@@ -24,7 +24,6 @@ emitted, which takes precedence because shutdown signals must still travel.
 from __future__ import annotations
 
 import asyncio
-import dataclasses as dc
 import enum
 import functools
 import logging
@@ -33,6 +32,7 @@ import typing as typ
 
 from cuprum import _pipeline_stream_cleanup_observation as _pump_obs
 from cuprum._backend import StreamBackend, get_stream_backend
+from cuprum._pipeline_dispatch_hooks import _PUMP_STREAM_DISPATCH_TEST_HOOKS
 from cuprum._pipeline_native_pump_types import (
     _DEFAULT_NATIVE_PUMP_CLEANUP_GRACE,
     _RustPumpHandoff,
@@ -63,8 +63,6 @@ from cuprum.pump_events import RustPumpDeclineReason, RustPumpHandoffOutcome
 from cuprum.pump_observation import _emit_rust_pump_handoff_outcome
 
 if typ.TYPE_CHECKING:
-    import collections.abc as cabc
-
     from cuprum._pipeline_types import _StageObservation
 
 
@@ -95,98 +93,22 @@ def _native_pump_supported_on_platform() -> bool:
 def _pipeline_pump_available() -> bool:
     """Return whether the installed extension can pump a pipeline hop.
 
-    A wheel that predates the pipeline entry point can only drain the source to
-    end of input, which is the wrong contract for a hop that must release a
-    still-writing producer. Treating that as an unavailable capability keeps
-    the decision a routing one, evaluated per hop, instead of a process-wide
-    verdict on an otherwise working extension.
+    A wheel that predates the pipeline entry point can only drain to end of
+    input, which is the wrong contract for a hop that must release a
+    still-writing producer, so the decision is a per-hop routing one rather
+    than a process-wide verdict on an otherwise working extension.
 
     Returns
     -------
     bool
-        Whether the pipeline entry point is callable in this installation.
+        Whether the pipeline entry point is callable.
     """
     override = _PUMP_STREAM_DISPATCH_TEST_HOOKS.pipeline_pump_available
     if override is not None:
         return override
-    from cuprum._streams_rs import has_pipeline_pump
+    from cuprum._pipeline_pump_entry import has_pipeline_pump
 
     return has_pipeline_pump()
-
-
-@dc.dataclass(slots=True)
-class _PumpStreamDispatchTestHooks:
-    """Test-only overrides for stream dispatch."""
-
-    force_fd_extraction_failure: bool = False
-    on_rust_fd_path_attempt: cabc.Callable[[], None] | None = None
-    raw_fd_extractor: (
-        cabc.Callable[[asyncio.StreamReader | asyncio.StreamWriter | None], int | None]
-        | None
-    ) = None
-    python_pump: (
-        cabc.Callable[
-            [asyncio.StreamReader | None, asyncio.StreamWriter | None],
-            cabc.Awaitable[None],
-        ]
-        | None
-    ) = None
-    # ``None`` means probe the installed wheel. Tests that drive the native
-    # seams set it explicitly, because they patch the submission rather than
-    # building a wheel with the pipeline entry point.
-    pipeline_pump_available: bool | None = None
-
-
-_PUMP_STREAM_DISPATCH_TEST_HOOKS = _PumpStreamDispatchTestHooks()
-
-
-def configure_pump_stream_dispatch_for_testing(
-    *,
-    force_fd_extraction_failure: bool = False,
-    on_rust_fd_path_attempt: cabc.Callable[[], None] | None = None,
-    raw_fd_extractor: (
-        cabc.Callable[[asyncio.StreamReader | asyncio.StreamWriter | None], int | None]
-        | None
-    ) = None,
-    python_pump: (
-        cabc.Callable[
-            [asyncio.StreamReader | None, asyncio.StreamWriter | None],
-            cabc.Awaitable[None],
-        ]
-        | None
-    ) = None,
-) -> None:
-    """Configure explicit test hooks for ``_pump_stream_dispatch``."""
-    _PUMP_STREAM_DISPATCH_TEST_HOOKS.force_fd_extraction_failure = (
-        force_fd_extraction_failure
-    )
-    _PUMP_STREAM_DISPATCH_TEST_HOOKS.on_rust_fd_path_attempt = on_rust_fd_path_attempt
-    _PUMP_STREAM_DISPATCH_TEST_HOOKS.raw_fd_extractor = raw_fd_extractor
-    _PUMP_STREAM_DISPATCH_TEST_HOOKS.python_pump = python_pump
-
-
-def set_pipeline_pump_available_for_testing(*, available: bool | None) -> None:
-    """Force the pipeline-capability probe for tests that patch the seams.
-
-    Such a test never builds a wheel with the new entry point, so the real
-    probe would decline before the seam it means to exercise. ``None``
-    restores probing the installed extension.
-
-    Parameters
-    ----------
-    available : bool | None
-        The forced answer, or ``None`` to probe for real.
-    """
-    _PUMP_STREAM_DISPATCH_TEST_HOOKS.pipeline_pump_available = available
-
-
-def reset_pump_stream_dispatch_for_testing() -> None:
-    """Reset ``_pump_stream_dispatch`` test hooks to defaults."""
-    _PUMP_STREAM_DISPATCH_TEST_HOOKS.force_fd_extraction_failure = False
-    _PUMP_STREAM_DISPATCH_TEST_HOOKS.on_rust_fd_path_attempt = None
-    _PUMP_STREAM_DISPATCH_TEST_HOOKS.raw_fd_extractor = None
-    _PUMP_STREAM_DISPATCH_TEST_HOOKS.python_pump = None
-    _PUMP_STREAM_DISPATCH_TEST_HOOKS.pipeline_pump_available = None
 
 
 async def _run_rust_pump(
@@ -399,11 +321,8 @@ async def _try_rust_pump(
     if _PUMP_STREAM_DISPATCH_TEST_HOOKS.force_fd_extraction_failure:
         return _RustHopResult.DECLINED
 
-    # Probe before pausing the reader or acquiring any descriptor. An older
-    # wheel exposes only the draining standalone pump, and using it here would
-    # keep a still-writing producer alive: exactly the hang this hop must
-    # avoid. Falling back to the Python pump costs the fast path for that hop
-    # and nothing else.
+    # Probe before pausing the reader or acquiring any descriptor: an older
+    # wheel's draining pump would keep a still-writing producer alive.
     if not _pipeline_pump_available():
         _log_rust_pump_declined(RustPumpDeclineReason.PIPELINE_PUMP_UNAVAILABLE)
         return _RustHopResult.DECLINED

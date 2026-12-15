@@ -115,7 +115,9 @@ class _ScheduleRunner:
         ):
             self.observed.append(event.outcome)
 
-    async def drive(self, reader_fd: int, writer_fd: int) -> bool:
+    async def drive(
+        self, reader_fd: int, writer_fd: int
+    ) -> _pipeline_streams._RustHopResult:
         """Drive the real coordinator over the descriptors a test owns."""
         return await _pipeline_streams._pump_over_raw_fds(
             reader=SETTLED_READER,
@@ -280,9 +282,7 @@ class HandoffSettlementMachine(RuleBasedStateMachine):
         assert (
             self.runner.run(_drain_completes, engage=fail_engage)
             is _pipeline_streams._RustHopResult.DECLINED
-        ), (
-            "a blocking-mode refusal must let the Python pump carry the hop"
-        )
+        ), "a blocking-mode refusal must let the Python pump carry the hop"
         self._settled(RustPumpHandoffOutcome.BLOCKING_SETUP_FAILED)
 
     @rule()

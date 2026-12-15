@@ -22,6 +22,7 @@ from cuprum import (
     _pipeline_stream_fds,
     _pipeline_streams,
 )
+from cuprum._pipeline_dispatch_hooks import set_pipeline_pump_available_for_testing
 from cuprum._testing import (
     reset_pump_stream_dispatch_for_testing,
     set_rust_availability_for_testing,
@@ -252,11 +253,11 @@ def clear_backend_caches() -> cabc.Iterator[None]:
     # with the pipeline entry point, so the real capability probe would
     # decline before the seam each one means to exercise. The dispatch path
     # itself is what is under test here; the probe has its own coverage.
-    _pipeline_streams.set_pipeline_pump_available_for_testing(available=True)
+    set_pipeline_pump_available_for_testing(available=True)
     try:
         yield
     finally:
-        _pipeline_streams.set_pipeline_pump_available_for_testing(available=None)
+        set_pipeline_pump_available_for_testing(available=None)
         reset()
 
 
@@ -385,9 +386,14 @@ def install_closing_rust_pump(
     """
     received: _ClosingRustPumpDescriptors = {}
 
-    def closing_rust_pump(reader_fd: int, writer_fd: int) -> tuple[int, bool]:
+    def closing_rust_pump(
+        reader_fd: int,
+        writer_fd: int,
+        *,
+        buffer_size: int | None = None,
+    ) -> tuple[int, bool]:
         """Record the writer descriptor and close it, mirroring ``OwnedFd``."""
-        del reader_fd
+        del reader_fd, buffer_size
         received["writer_fd"] = writer_fd
         os.close(writer_fd)
         return 0, downstream_closed

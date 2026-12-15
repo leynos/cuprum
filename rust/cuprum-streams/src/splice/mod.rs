@@ -25,9 +25,11 @@ use std::io;
 
 use cuprum_native_io::{AsStream, BorrowedStream, borrow};
 
-use crate::errors::{PumpError, PumpSummary};
-use crate::io_utils::read_raw_fd;
-use crate::pump_machine::TransferMode;
+use crate::{
+    errors::{PumpError, PumpSummary},
+    io_utils::read_raw_fd,
+    pump_machine::TransferMode,
+};
 
 /// Attempt to pump data using `splice()`. Returns None if splice is not supported.
 ///

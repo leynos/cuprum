@@ -141,7 +141,7 @@ class _GuardConstructionFailure:
         self.close_calls[writer_fd] = self.close_calls.get(writer_fd, 0) + 1
         self._original_close_writer(writer_fd)
 
-    def run(self) -> bool:
+    def run(self) -> _pipeline_streams._RustHopResult:
         """Run the hand-off, asserting the modes settle before any fault travels."""
         with owned_fds() as (reader_fd, writer_fd):
             os.set_blocking(reader_fd, False)

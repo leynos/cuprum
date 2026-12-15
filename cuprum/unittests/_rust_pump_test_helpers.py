@@ -26,6 +26,7 @@ from cuprum import (
     _pipeline_stream_fds,
     _pipeline_stream_native_cleanup,
     _pipeline_streams,
+    _streams_rs,
 )
 from cuprum.pump_events import RustPumpDeclineReason
 from cuprum.pump_observation import _emit_rust_pump_hold
@@ -407,7 +408,7 @@ def _decline_on_blocking_refusal(
     allow_pause(monkeypatch, may_hand_off=True)
     monkeypatch.setattr(_pipeline_stream_fds._BlockingModeGuard, "engage", engage)
     handled = run_raw_fd_pump()
-    assert handled is False, (
+    assert handled is _pipeline_streams._RustHopResult.DECLINED, (
         "a blocking-mode refusal must decline the fast path and fall back to "
         f"the Python pump, found handled={handled!r}"
     )
@@ -440,13 +441,13 @@ def decline_on_duplicate_failure(monkeypatch: pytest.MonkeyPatch) -> None:
         lambda **_kwargs: None,
     )
     handled = run_raw_fd_pump()
-    assert handled is False, (
+    assert handled is _pipeline_streams._RustHopResult.DECLINED, (
         "a duplicate-setup failure must decline the fast path and fall back to "
         f"the Python pump, found handled={handled!r}"
     )
 
 
-def run_raw_fd_pump() -> bool:
+def run_raw_fd_pump() -> _pipeline_streams._RustHopResult:
     """Drive ``_pump_over_raw_fds`` over a pipe this helper owns."""
     reader = typ.cast("asyncio.StreamReader", object())
     with owned_fds() as (reader_fd, writer_fd):
@@ -541,7 +542,9 @@ async def cancel_fake_pump(
             await task
 
 
-def hand_off_successfully(monkeypatch: pytest.MonkeyPatch) -> bool:
+def hand_off_successfully(
+    monkeypatch: pytest.MonkeyPatch,
+) -> _pipeline_streams._RustHopResult:
     """Drive a hop that the Rust pump accepts and completes.
 
     Every seam the decline paths exercise is made to succeed, so the hop
@@ -581,29 +584,50 @@ class _FakeStreamsModule(types.ModuleType):
 
 def install_fake_pump(
     monkeypatch: pytest.MonkeyPatch,
-    pump: cabc.Callable[[int, int], tuple[int, bool]],
+    pump: cabc.Callable[[int, int], int | tuple[int, bool]],
 ) -> None:
     """Replace both native pump entry points with ``pump``.
 
-    The pipeline hop submits the pipeline entry point, so a stand-in that
-    declared only the standalone one would be absent at the exact seam these
-    tests exercise.
+    A double may report either the standalone byte count or the pipeline's
+    ``(bytes_written, downstream_closed)`` pair. A bare count is reported as a
+    clean transfer; a scenario that needs a close returns the pair.
     """
     fake_streams_rs = _FakeStreamsModule("cuprum._streams_rs")
 
-    def standalone(reader_fd: int, writer_fd: int) -> int:
-        """Report the byte count the draining standalone entry point returns."""
-        bytes_written, _closed = pump(reader_fd, writer_fd)
-        return bytes_written
+    def pipeline(
+        reader_fd: int,
+        writer_fd: int,
+        *,
+        buffer_size: int | None = None,
+    ) -> tuple[int, bool]:
+        """Report the double's result in the pipeline entry point's shape."""
+        del buffer_size
+        result = pump(reader_fd, writer_fd)
+        return result if isinstance(result, tuple) else (result, False)
+
+    def standalone(
+        reader_fd: int,
+        writer_fd: int,
+        *,
+        buffer_size: int | None = None,
+    ) -> int:
+        """Report the byte count the standalone entry point returns."""
+        del buffer_size
+        result = pump(reader_fd, writer_fd)
+        return result[0] if isinstance(result, tuple) else result
 
     fake_streams_rs.rust_pump_stream = standalone
-    fake_streams_rs.rust_pump_pipeline_stream = pump
+    fake_streams_rs.rust_pump_pipeline_stream = pipeline
     monkeypatch.setitem(sys.modules, "cuprum._streams_rs", fake_streams_rs)
+    # The entry module consults these before the loaded extension, so the
+    # substituted backend has to be visible there too.
+    monkeypatch.setattr(_streams_rs, "rust_pump_pipeline_stream", pipeline)
+    monkeypatch.setattr(_streams_rs, "has_pipeline_pump", lambda: True)
 
 
 def install_pipeline_pump(
     monkeypatch: pytest.MonkeyPatch,
-    pump: cabc.Callable[[int, int], int],
+    pump: cabc.Callable[[int, int], int | None],
 ) -> None:
     """Replace the pipeline entry point with an int-returning ``pump``.
 
@@ -624,7 +648,8 @@ def install_pipeline_pump(
 
     def pipeline_pump(reader_fd: int, writer_fd: int) -> tuple[int, bool]:
         """Report the double's byte count with a clean-transfer verdict."""
-        return pump(reader_fd, writer_fd), False
+        written = pump(reader_fd, writer_fd)
+        return (0 if written is None else written), False
 
     monkeypatch.setattr(streams_rs, "rust_pump_stream", pump)
     monkeypatch.setattr(streams_rs, "rust_pump_pipeline_stream", pipeline_pump)
