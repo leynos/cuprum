@@ -172,7 +172,8 @@ not be able to flatten into a plausible summary.
 ## Reading the evidence
 
 ```sh
-uv run python scripts/compiler_cache_report.py --help
+python3 scripts/environment_lock.py --worktree "$PWD" -- \
+  uv run python scripts/compiler_cache_report.py --help
 ```
 
 The composite action invokes the writer by file path, so it sets `PYTHONPATH`

@@ -7,6 +7,22 @@ done.
 
 ## Unreleased
 
+- [x] Default standalone command stdin to end-of-file (issue `#819`): a
+  standalone command that supplies neither a stdin source nor an explicit
+  `RunOutputOptions.stdin` target hands its child `devnull`, so it reads zero
+  bytes and sees end-of-file at once instead of inheriting the parent's stdin.
+  Explicit `StdioTarget.inherit()` still passes the parent's descriptor, an
+  explicit `StdioTarget.pipe()` keeps its immediately closed pipe, and the
+  pipeline head keeps its existing `DEVNULL`. The decision is recorded in
+  [ADR-034](adrs/adr-0034-default-standalone-command-stdin-to-end-of-file.md).
+  - [x] Split the plan that meant both "no source" and "inherit" into distinct
+    variants, and map both no-writer plans in the spawn layer and the writer
+    dispatch.
+  - [x] Prove the contract with a real child whose parent stdin is a pipe held
+    open, across every standalone entry point and both spawn backends.
+  - [x] Correct the pipeline docstrings that claimed the head inherited stdin.
+  - [x] Document the migration, including redirected parent input, in the users'
+    guide, the migration guide, and the changelog.
 - [x] Owned live byte streams (issue `#706`): `SafeCmd.start_bytes()` returns a
   `RunningBytesCommand` whose `stdout` and `stderr` are independent
   `ByteStreamReader`s over lossless, byte-bounded per-stream queues, with
@@ -29,16 +45,18 @@ done.
 - [x] `StdinInput` parameter object with mutual-exclusion enforcement in
   `__post_init__` and `resolve(ctx)` encoding helper.
 - [x] `_ExecutionState.stdin_data` field; `_stdin_stdio` asks `Popen` for
-  `stdin=asyncio.subprocess.PIPE` for every plan that is not `_NoStdin`, and
-  falls back to `None` only to inherit parent stdin. Issue `#445` widened the
-  field from `bytes | None` to `bytes | StdinStream | None` and moved the
-  PIPE-or-`None` decision out of `_SubprocessExecution` into
-  `_subprocess_spawn`, where it reads a `_StdinPlan` resolved from the field,
-  so the byte-level spelling above is history rather than the current shape.
-  The condition is deliberately "not `_NoStdin`" rather than "carries input":
-  an explicit `StdioTarget.pipe()` on stdin with no source resolves to
-  `_PipeStdin`, which must still get a pipe — a library-owned one nothing
-  writes to, closed for EOF — instead of inheriting the parent's stdin.
+  `stdin=asyncio.subprocess.PIPE` for every plan cuprum writes to, and maps the
+  two no-writer plans explicitly: `DEVNULL` for omitted input and `None` for
+  explicit inheritance. Issue `#445` widened the field from `bytes | None` to
+  `bytes | StdinStream | None` and moved the PIPE-or-`None` decision out of
+  `_SubprocessExecution` into `_subprocess_spawn`, where it reads a
+  `_StdinPlan` resolved from the field. Issue `#819` split the plan that once
+  meant both "no source" and "inherit" into `_DefaultStdin` and
+  `_InheritStdin`, so a standalone command with no input reads end-of-file
+  instead of inheriting the parent's stdin; see
+  [ADR-034](adrs/adr-0034-default-standalone-command-stdin-to-end-of-file.md).
+  An explicit `StdioTarget.pipe()` on stdin with no source still resolves to
+  `_PipeStdin` and gets a library-owned pipe nothing writes to, closed for EOF.
 - [x] Concurrent stdin writer task (`_spawn_stdin_writer` / `_write_stdin`)
   with `stdin_error` event emission, `cuprum.stdin` logging, and
   `cuprum_stdin_bytes_total` / `cuprum_stdin_errors_total` metrics for
@@ -1311,6 +1329,14 @@ default, and a record that says what a policy actually did.
   - Success: a captured stream contributes exactly one record, an uncaptured
     stream contributes none, and `captures` is trailing and `kw_only` so no
     existing positional slot moves.
+- [x] 14.1.4. Add `HeadBoundedCapture(max_bytes=N)`, the head-keeping mirror of
+  `BoundedCapture` ([#825](https://github.com/leynos/cuprum/issues/825)).
+  - Success: the policy retains the first `N` bytes, keeps draining, and
+    reports the exact `dropped_bytes`; a text capture is admitted under every
+    prefix-monotonic codec because only its trailing edge is cut, refusing only
+    those whose decoded text is not a prefix of the stream's (IDNA, punycode,
+    and the unicode-escape family). A caller can bound a chatty command's
+    memory while keeping the head it validates.
 
 ### 14.2. Retain through the drain, not beside it
 

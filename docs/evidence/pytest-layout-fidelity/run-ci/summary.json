@@ -1,0 +1,20 @@
+{
+  "candidate_duplicates": [],
+  "candidate_only": [],
+  "candidate_outcomes_recorded": 1120,
+  "candidate_skips": 0,
+  "candidate_total": 1120,
+  "candidate_xfails": 0,
+  "control_duplicates": [],
+  "control_only": [],
+  "control_skips": 0,
+  "control_total": 1120,
+  "control_xfails": 0,
+  "controlled_outcomes_recorded": 1120,
+  "identical": true,
+  "lane": "tests/test_ci_*.py, full run, serial vs -n 4 loadfile",
+  "outcome_comparison": "made: every collected node has an outcome on both sides",
+  "outcome_maps_equal": true,
+  "schema_version": 1,
+  "shared": 1120
+}

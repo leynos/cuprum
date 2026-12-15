@@ -418,8 +418,41 @@ def test_make_lint_and_typecheck_use_the_pinned_tool_commands() -> None:
     assert f"uv tool run --from 'ruff=={ruff_pin}' ruff check" in recipes, (
         "make lint must run Ruff through the pinned uv tool command"
     )
-    assert f"uv tool run --from 'ty=={ty_pin}' ty check --python .venv" in recipes, (
+    # The grouped typecheck script runs ty inside a quoted shell command, so
+    # the pin may be spelled with either quote style after Make expands it.
+    quote = r"(?:'\"'\"'|[\"'])?"
+    ty_check = re.compile(
+        rf"uv tool run --from {quote}ty=={re.escape(ty_pin)}{quote} "
+        r"ty check --python \.venv"
+    )
+    assert ty_check.search(recipes), (
         "make typecheck must run ty through its pin against the project venv"
+    )
+
+
+def test_a_command_variable_override_reaches_the_grouped_typecheck() -> None:
+    """Overriding TY still replaces both ty invocations in the group."""
+    recipes = _expanded_make_recipes(
+        repo_root(),
+        extra_variables={"TY": "/opt/ty-override"},
+    )
+    assert "/opt/ty-override --version" in recipes, (
+        "the grouped typecheck must run the overridden TY version probe"
+    )
+    assert "/opt/ty-override check --python .venv" in recipes, (
+        "the grouped typecheck must run the overridden TY inspection"
+    )
+
+
+def test_a_command_variable_override_reaches_the_grouped_develop() -> None:
+    """Overriding MATURIN still replaces the grouped native install."""
+    recipes = _expanded_make_recipes(
+        repo_root(),
+        targets=("modern-stable-develop",),
+        extra_variables={"MATURIN": "/opt/maturin-override"},
+    )
+    assert "/opt/maturin-override develop" in recipes, (
+        "the grouped modern-stable develop must honour the MATURIN override"
     )
 
 
@@ -615,4 +648,6 @@ def test_df12_retains_its_separate_package_root_target_scope() -> None:
 def test_ambrleaks_runs_in_an_isolated_cpython_environment() -> None:
     """Snapshot scanning must not recreate the project virtual environment."""
     makefile = (repo_root() / "Makefile").read_text(encoding="utf-8")
-    assert "uv run --isolated --python $(DF12_PYTHON) ambrleaks" in makefile
+    assert (
+        "$(GUARDED_UV) run --isolated --python $(DF12_PYTHON) ambrleaks" in makefile
+    ), "ambrleaks must keep its isolated environment under the worktree guard"

@@ -60,10 +60,11 @@ class Pipeline:
     Attributes
     ----------
     parts : tuple[SafeCmd, ...]
-        The stages in execution order. The first stage's stdin is the
-        pipeline's stdin and the last stage's stdout is its stdout; each
-        intervening stage feeds the next. Always at least
-        ``_MIN_PIPELINE_STAGES`` long, as :meth:`__post_init__` enforces.
+        The stages in execution order. The first stage's stdin is
+        ``/dev/null``, so it reads end-of-file at once; the last stage's stdout
+        is the pipeline's output, and each intervening stage's stdout feeds the
+        next stage's stdin. Always at least ``_MIN_PIPELINE_STAGES`` long, as
+        :meth:`__post_init__` enforces.
     """
 
     parts: "tuple[SafeCmd, ...]"
@@ -266,9 +267,10 @@ class Pipeline:
         stage's stdout is consumed by the next stage rather than captured, so
         it is reported as ``None`` exactly as it is in text mode.
 
-        The pipeline's own stdin feeding is unchanged: the first stage reads
-        from the parent process's stdin, as it always does, and no stage's
-        output is interpreted on the way through.
+        The first stage's stdin is ``/dev/null``, so it reads end-of-file at
+        once; every later stage reads the previous stage's stdout. A pipeline
+        takes no stdin source of its own, and no stage's output is interpreted
+        on the way through.
 
         Parameters
         ----------

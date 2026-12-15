@@ -45,7 +45,7 @@ import os
 import typing as typ
 
 from cuprum._stdio_diagnostics import _emit_stdio_error, _StdioFailure
-from cuprum._stdio_plan import _NoStdin, _open_owned_path
+from cuprum._stdio_plan import _DefaultStdin, _InheritStdin, _open_owned_path
 from cuprum.stdio_events import StdioFailureCategory
 
 if typ.TYPE_CHECKING:
@@ -97,8 +97,34 @@ def _output_stdio(
 
 
 def _stdin_stdio(plan: _StdinPlan) -> int | None:
-    """Map a resolved stdin plan onto the value ``Popen`` receives."""
-    return None if isinstance(plan, _NoStdin) else asyncio.subprocess.PIPE
+    """Map a resolved stdin plan onto the value ``Popen`` receives.
+
+    The mapping is explicit for every no-writer plan rather than a single
+    "not this one" test, because the two reach opposite child-side streams. An
+    explicit inheritance passes ``None``, so the child gets the parent's own
+    descriptor. Omitted input passes ``DEVNULL``, so the child reads an empty
+    stream and sees end-of-file at once. Neither is ``PIPE``, which is reserved
+    for the plans cuprum writes to — the payload, the producer, and the explicit
+    empty pipe.
+
+    ``DEVNULL`` rather than a closed descriptor is deliberate. A child handed an
+    invalid descriptor 0 fails on its first read; a child handed ``/dev/null``
+    reads zero bytes and sees a normal end-of-file, which is exactly the
+    unspecified-input contract.
+
+    Returns
+    -------
+    int | None
+        ``DEVNULL`` for omitted input, ``PIPE`` for a plan cuprum writes to,
+        or ``None`` for an explicit inheritance.
+    """
+    match plan:
+        case _InheritStdin():
+            return None
+        case _DefaultStdin():
+            return asyncio.subprocess.DEVNULL
+        case _:
+            return asyncio.subprocess.PIPE
 
 
 def _open_owned_stdio(execution: _SubprocessExecution) -> dict[str, int]:

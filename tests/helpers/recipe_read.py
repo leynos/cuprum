@@ -232,6 +232,25 @@ def command_segments(
     return tuple(found)
 
 
+def command_arguments(words: cabc.Sequence[str]) -> tuple[str, ...]:
+    """Return a command's words after its leading environment assignments.
+
+    Parameters
+    ----------
+    words : sequence of str
+        One command's shell words, as :func:`command_segments` returns them.
+
+    Returns
+    -------
+    tuple of str
+        The program and its arguments, without leading assignments.
+    """
+    index = 0
+    while index < len(words) and _ENVIRONMENT_ASSIGNMENT.match(words[index]):
+        index += 1
+    return tuple(words[index:])
+
+
 def command_program(words: cabc.Sequence[str]) -> str:
     """Return a command's program, ignoring leading environment assignments.
 
@@ -246,10 +265,8 @@ def command_program(words: cabc.Sequence[str]) -> str:
         The program the command runs, or ``""`` when the command is empty or is
         nothing but assignments.
     """
-    index = 0
-    while index < len(words) and _ENVIRONMENT_ASSIGNMENT.match(words[index]):
-        index += 1
-    return words[index] if index < len(words) else ""
+    arguments = command_arguments(words)
+    return arguments[0] if arguments else ""
 
 
 def recipe_tokens(recipe: str) -> tuple[str, ...]:

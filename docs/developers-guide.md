@@ -1200,6 +1200,19 @@ count there. `tests/test_ci_pure_batch_routing_contract.py` drives the
 and `--dist` option for each batch, including the `PYTEST_PURE_WORKERS=0`
 opt-out.
 
+The opt-in session-evidence plugin records what a run collected and how it
+ended, and it is faithful under xdist. Under `--dist loadfile` every worker
+collects the whole suite, so the controller records a *set* of nodes rather
+than appending each worker's collection; one invocation writes one record. Only
+the controller writes, and a pytest that a test starts — a Make-recipe
+contract, for instance — does not write at all, because it inherits the
+evidence directory and would otherwise mix its own suite into the parent lane.
+Comparing the serial and xdist lanes of the three pure batches with
+`scripts/pytest_layout_evidence_cli.py fidelity` reports `identical: true` for
+the `tests/test_ci_*` and `tests/behaviour` batches, with equal collected
+multisets, outcomes, skips and xfails. The record and its limits are in
+[pytest layout fidelity evidence](pytest-layout-fidelity-evidence.md).
+
 Codegen selection stays per job. Every gate uses the LLVM backend unless an
 invocation opts in to Cranelift. The coverage gate cannot use Cranelift,
 because Cranelift has no `-C instrument-coverage`.
@@ -6533,6 +6546,184 @@ prefix would hide `uv`. Leaving the environment untouched preserves the path
 that `setup-uv` supplied. `UV_RUN_ENV` still adds the repository-local `uv`
 cache and tool directories on both platforms.
 
+### Worktree environment ownership
+
+Cuprum keeps one persistent uv project environment at `.venv` in each worktree.
+Independent Make gates can otherwise run at the same time: one gate may run
+`uv venv --clear`, `uv sync`, or `uv run`, which can replace the environment,
+while another runs pytest, resolves the maturin module, or imports the native
+extension.
+[ADR-035](adrs/adr-0035-serialize-worktree-project-environment-access.md)
+records why the repository keeps the persistent environment and serializes
+access instead of giving each gate an ephemeral one.
+
+The ownership model is:
+
+- **One lock per canonical worktree.** The launcher takes an exclusive
+  advisory lock on `.cache/cuprum-environment.lock`, which is Git-ignored,
+  outside `.venv`, and not removed by `make clean`. The lock file stays in
+  place after release; deleting it while a gate owns it splits the lock domain.
+- **One active environment operation.** The lock is held from before the first
+  access until the guarded command and its environment-using descendants have
+  stopped. Dependent commands that must agree, such as `typecheck`'s sync and
+  inspection, `develop`'s ensurepip and maturin install, and parity's
+  interpreter probe and Cargo run, share one ownership period. A gap between
+  separate operations is not reserved: a multi-step sequence that depends on
+  retained state between commands, such as `develop` followed by
+  `test-extension`, needs an exclusive checkout. On POSIX the launcher execs
+  and the inherited descriptor covers the command's process tree; a descendant
+  that closes every inherited descriptor is outside that guarantee. On Windows
+  the parent holds the descriptor while the foreground command runs. The child
+  starts suspended, joins a job object carrying
+  `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, and is resumed, so it cannot spawn a
+  descendant before the job owns it and a hard-killed launcher ends the job's
+  remaining members when its handle closes. A normal exit drains the job, and
+  an interruption terminates it; both drain by reading the job's active-process
+  accounting, bounded at 120 seconds. If the drain expires on a normal exit,
+  the launcher terminates the remaining members and releases the lock only
+  after the termination. A known build daemon, such as the MSVC PDB server that
+  waits ten idle minutes or the Visual C++ telemetry helper, preserves the
+  command's status; any other member fails the run because its work may have
+  been cut short. If termination cannot be confirmed, the launcher fails and
+  reports the members; the termination was already requested and kill-on-close
+  reissues it when the last handle closes, so no member can continue user-mode
+  work, but the unconfirmed drain is reported rather than hidden. If the job
+  object cannot be created or assigned, the launcher terminates the suspended
+  child and exits with status 1 without running the command. The `taskkill /T`
+  and direct-child fallback applies when an interruption cannot terminate an
+  owned job, and reports that cleanup was not confirmed. A child that cannot be
+  resumed is terminated and fails the run the same way, because the command
+  never started. A descendant that survives a failed `taskkill` fallback is
+  ended by the job's kill-on-close limit when the launcher closes its handle; a
+  host where the job cannot be established never runs the child at all.
+- **Independent worktrees.** The lock path is derived from the worktree root,
+  so two checkouts do not block each other.
+- **Reentrancy.** The launcher exports `CUPRUM_ENVIRONMENT_LOCK_HELD` with the
+  canonical lock identity, the holder pid, and the inherited descriptor. A
+  descendant that kept the descriptor re-enters only when it still names the
+  lock file and holds its lock; adoption joins a newest-first recorded ancestry
+  and republishes the marker, so parent and sibling markers still match through
+  a live owner. A descendant that closed the descriptor (Python's `close_fds`
+  default) falls back to any live recorded owner, which keeps the nested-Make
+  contract tests deadlock-free. A descriptor-less descendant that outlives its
+  owner is the documented descriptor-lifetime limitation; one that kept the
+  descriptor cannot enter a lock another gate owns.
+- **Fail-closed redirection.** A guarded uv command may not select another
+  project environment, project, working directory, or active virtual
+  environment through `UV_PROJECT_ENVIRONMENT`, `UV_PROJECT`, `UV_WORKING_DIR`,
+  `--project`, `--directory`, or `--active` with a foreign `VIRTUAL_ENV`. The
+  refusal happens before acquisition and exits with status
+  78. `UV_PYTHON`, `--python`, `--frozen`, `--locked`, `--no-sync`,
+  `--no-project`, `--isolated`, and `--script` are supported. The scan covers
+  uv's child arguments too, because the guard cannot tell a child's option from
+  uv's without reimplementing uv's parser; pass a child's own `--project` or
+  `--directory` after `--`. Grouped recipes pass `--grouped` because their
+  program is a shell script that invokes uv itself; the environment and
+  working-directory checks still apply, while the script text is not scanned as
+  uv argv.
+- **Bounded wait.** A contender waits 3,600 seconds by default, printing one
+  contention diagnostic that names the recorded holder by pid and program name,
+  never its argument values. An exhausted bound exits with status 75 before the
+  guarded command starts. `--try` attempts once and exits 75 when the lock is
+  held.
+
+The implementation is a set of standard-library modules: the launcher
+`scripts/environment_lock.py`, the redirection policy in
+`scripts/environment_lock_policy.py`, the shared request value objects in
+`scripts/environment_lock_request.py`, the lock backend in
+`scripts/environment_lock_backend.py`, the injectable execution seams in
+`scripts/environment_lock_execution.py`, the holder record in
+`scripts/environment_lock_holder.py`, the re-entry decision in
+`scripts/environment_lock_marker.py`, the Win32 binding in
+`scripts/environment_lock_win32.py`, the Windows job lifecycle in
+`scripts/environment_lock_windows.py`, and the Windows supervision path in
+`scripts/environment_lock_supervise.py`. The launcher resolves the siblings
+through the `scripts` namespace and re-exports the names its contracts use, as
+does the policy module for its request objects; this narrow bootstrap facade
+keeps each contract's import stable while the definitions live in one owning
+module. All of them run under a host interpreter (`python3` on POSIX, `python`
+on Windows) and must not import `cuprum`, `tests`, or a third-party package,
+because they load before the protected environment is available.
+
+#### Local invocation rules
+
+Run repository gates through Make. `GUARDED_UV` expands to the launcher plus
+`$(UV)`, and every command-position uv operation in the `Makefile` uses it,
+including `.venv`, `build`, `develop`, `typecheck`, the test and benchmark
+routes, the tool routes, and `clean`'s removal of `.venv`. `build-release` runs
+`python -m build` under `$(UV_GUARD)` as well, because an activated `.venv`
+would otherwise supply the interpreter that consumes the environment. Do not
+bypass `$(GUARDED_UV)` by invoking `uv`, `.venv/bin/python`, or a uv-shebang
+helper directly while a gate is running; those operations are outside the
+guarantee. If a helper must run directly, make the worktree importable and run
+it under the launcher:
+
+```sh
+PYTHONPATH="$PWD" python3 scripts/environment_lock.py --worktree "$PWD" -- \
+    uv run --script <script>
+```
+
+`PYTHONPATH` reaches the helper, so a helper that imports `scripts.*` resolves
+the package even when its script environment is fresh.
+
+`test-boundary-parity` wraps its Cargo run in `$(UV_GUARD)` because the parity
+tests launch the project interpreter; the lock covers the whole run, not just
+the interpreter lookup.
+
+`make clean` takes the lock before removing `.venv`, so it cannot delete the
+environment under a running gate. A clean that waits is queued, not hung.
+
+#### Hosted invocation rules
+
+Each hosted job normally owns an exclusive checkout, so contention usually does
+not arise there. The model still applies: repository-owned direct project uv
+steps call the launcher explicitly. `ci.yml` wraps the project-interpreter
+verification and the Loom smoke steps and the benchmark-ratchet script
+invocations; `macos-lifecycle.yml`, `rust-boundaries.yml`, and `loom.yml` wrap
+their direct `uv sync`, `uv run`, and `uv run pytest` steps. The shared
+coverage and mutation workflows own their checkouts and environments. The
+mutation workflow runs its helper scripts through `uv run --script`; under local
+`act` emulation its change-detection step points `UV_PROJECT_ENVIRONMENT` at
+`/tmp/uv-project`, while a hosted run relies on its own checkout as the
+isolation boundary rather than on that variable. The later mutation step uses
+the act checkout's environment, so a local mutation run must use an exclusive
+checkout.
+
+Wheel verification in `build-wheels.yml` uses a `mktemp` directory with a
+cleanup trap instead of creating `.venv` or `.venv-newest` in the checkout.
+`uv tool install`, `uv build`, and `uv run --script` routes that use an
+environment of their own remain independent.
+
+#### Property and state-machine evidence
+
+`tests/test_ci_environment_lock_property_contract.py` generates uv argv and
+environment forms against the redirection policy, and
+`tests/test_ci_environment_lock_state_machine_contract.py` runs a Hypothesis
+state machine over real advisory locks held on separate descriptors; that
+module also proves the typed `probe_lock` result distinguishes a free lock, a
+held lock, and an unreadable path. Both use Hypothesis's default profile and
+seed policy; no custom profile or example database is committed. A failure
+prints a `Falsifying example` and, when the database is enabled, a
+`@reproduce_failure` blob; replay it by rerunning the test, or pass
+`--hypothesis-seed=<seed>` (or set `HYPOTHESIS_PROFILE`) to reproduce the
+reported run. The fixed tables in the policy and behaviour modules remain the
+readable regression cases.
+
+#### Remaining limitations
+
+- A hard kill releases the advisory lock when the owning descriptor closes. A
+  descendant that closes every inherited descriptor and outlives the owner is
+  outside the guarantee.
+- Network or emulated filesystems that do not implement advisory locks are
+  outside the guarantee. Local CI checkouts are in scope.
+- Invoking a uv-shebang helper in `scripts/` directly, outside Make or the
+  launcher, bypasses the lock.
+- Routing tool-only uv commands through the same lock serializes more work than
+  strictly necessary. The conservative choice keeps one invariant and one
+  contract.
+- The lock does not protect unrelated shared outputs such as the repository's
+  Cargo caches or lint caches; those keep their own ownership rules.
+
 ## Rust error taxonomy (`PumpError`)
 
 The `cuprum-streams` crate reports stream pump and consume failures through one
@@ -8230,7 +8421,8 @@ make lint
 `make lint` performs the following commands in order:
 
 1. `$(RUFF) check`
-2. `$(INTERROGATE)` — `$(UV_RUN_ENV) uv run interrogate --fail-under 100`
+2. `$(INTERROGATE)` —
+   `$(UV_RUN_ENV) $(GUARDED_UV) run interrogate --fail-under 100`
    `benchmarks conftest.py cuprum scripts tests`
 3. The PyPy-backed vanilla Pylint command stored in `$(PYLINT)`, run twice
    over `$(PYLINT_TARGETS)`: once over `$(PYLINT_STRICT_TARGETS)` and once over
@@ -8478,7 +8670,9 @@ The Makefile contracts are parsed by the pinned `makeutil` executable;
 suite. In CI the jobs that run the Makefile contracts install it with the shared
 `install-makeutil` action, pinned by commit, which installs makeutil's
 prebuilt static binary and verifies it against a digest table pinned in the
-action. The action keeps its own cache of the binary, keyed on the version,
+action. The mutation lane installs it through the shared mutation workflow's
+`install-makeutil: true` opt-in, which puts the parser on the mutants job's
+`PATH`. The action keeps its own cache of the binary, keyed on the version,
 target and pinned digest, and re-verifies a restored binary before trusting it,
 so this repository's tool cache neither carries makeutil nor skips its install.
 Each install step sets one input, `bin-dir`, to a directory under
@@ -8549,15 +8743,17 @@ reports each of those decisions through structured logging.
 
 Ruff and ty are invoked through pinned `uv tool run` commands rather than
 floating host tools. `RUFF` expands to
-`$(RUFF_ENV) $(UV_RUN_ENV) uv tool run --from 'ruff==$(RUFF_VERSION)' ruff`, and
-`TY` expands to `$(UV_RUN_ENV) uv tool run --from 'ty==$(TY_VERSION)' ty`. The
+`$(RUFF_ENV) $(UV_RUN_ENV) $(GUARDED_UV) tool run`, followed by
+`--from 'ruff==$(RUFF_VERSION)' ruff`; `TY` expands to
+`$(UV_RUN_ENV) $(GUARDED_UV) tool run --from 'ty==$(TY_VERSION)' ty`. The
 Makefile defaults are `RUFF_VERSION ?= 0.16.4` and `TY_VERSION ?= 0.0.74`; the
 workflow-level `RUFF_VERSION: '0.16.4'` and `TY_VERSION: '0.0.74'` environment
 values in `.github/workflows/ci.yml` override those defaults, and the
 pin-parity contract test keeps all three sites aligned with the
 `pyproject.toml` dev dependencies. The `typecheck` recipe passes
 `--python .venv` so the tool-run ty process checks the project environment.
-`interrogate` remains invoked via `uv run` in the `lint` recipe.
+`interrogate` runs through `$(GUARDED_UV) run` in the `lint` recipe, as `RUFF`
+and `TY` do.
 
 Because `interrogate` requires a docstring on every documentable node,
 documenting a large module can take it over the project's 400-line ceiling
@@ -8583,40 +8779,46 @@ The root `Makefile` exposes the following lint-related variables:
 
 Table: Lint-related Makefile variables and their defaults.
 
-| Variable                | Default                                                                     | Purpose                                                                                                                     |
-| ----------------------- | --------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| `VENV_TOOLS`            | `pytest ruff`                                                               | Tools checked in the project virtualenv; Ruff uses its pinned command.                                                      |
-| `RUFF_VERSION`          | `0.16.4`                                                                    | Ruff release supplied to `uv tool run --from`.                                                                              |
-| `RUFF_ENV`              | `RAYON_NUM_THREADS=1`                                                       | Keeps Ruff parallelism deterministic for the lint and format gates.                                                         |
-| `RUFF`                  | `$(RUFF_ENV) $(UV_RUN_ENV) uv tool run --from 'ruff==$(RUFF_VERSION)' ruff` | Pinned Ruff command used by `fmt`, `check-fmt`, and `lint`.                                                                 |
-| `TY_VERSION`            | `0.0.74`                                                                    | ty release supplied to `uv tool run --from`.                                                                                |
-| `TY`                    | `$(UV_RUN_ENV) uv tool run --from 'ty==$(TY_VERSION)' ty`                   | Pinned ty command used by `typecheck`.                                                                                      |
-| `INTERROGATE_TARGETS`   | `benchmarks conftest.py cuprum scripts tests`                               | Directories and files interrogated for docstring coverage.                                                                  |
-| `INTERROGATE`           | Derived command                                                             | Docstring-coverage command used by `make lint` at `--fail-under 100`.                                                       |
-| `PYPY312_VERSION`       | `8.0.0`                                                                     | PyPy release whose Linux x86_64 archive seeds the classic Pylint tier.                                                      |
-| `PYPY312_SHA256`        | Pinned digest                                                               | SHA-256 the downloaded PyPy archive must match before extraction.                                                           |
-| `PYPY312_PYTHON`        | `$(abspath .pypy/pypy3.12-v8.0.0-linux64/bin/pypy3.12)`                     | Explicit interpreter path handed to `uv tool run` for the classic tier.                                                     |
-| `PYLINT_PYTHON`         | `$(PYPY312_PYTHON)`                                                         | Python interpreter requested by `uv tool run` for the classic Pylint tier.                                                  |
-| `PYLINT_TARGETS`        | Broad roots plus the non-package test directories                           | Directories and files passed to the classic Pylint pass; `$(DF12_PYLINT_TARGETS)` governs the DF12 pass instead.            |
-| `PYLINT_TEST_TARGETS`   | `cuprum/unittests scripts/tests tests/behaviour tests/features`             | Test roots analysed with only `too-many-lines` disabled.                                                                    |
-| `PYLINT_STRICT_TARGETS` | `$(PYLINT_TARGETS)` minus `$(PYLINT_TEST_TARGETS)`                          | Targets held to the full classic diagnostic set, including the line cap.                                                    |
-| `DF12_PYLINT_TARGETS`   | `benchmarks conftest.py cuprum scripts tests`                               | Directories and files passed to the DF12 Pylint pass; narrower than `$(PYLINT_TARGETS)`.                                    |
-| `PYLINT_VERSION`        | `4.0.9`                                                                     | Pylint package version supplied to `uv tool run` through `--from`.                                                          |
-| `ASTROID_VERSION`       | `4.0.4`                                                                     | Astroid package version pinned between the classic and DF12 Pylint passes.                                                  |
-| `PYLINT_CACHE`          | `.cache/pylint/pypy312`                                                     | Worktree-local cache for the classic PyPy Pylint pass.                                                                      |
-| `DF12_PYLINT_CACHE`     | `.cache/pylint/cpython314`                                                  | Worktree-local cache for the DF12 CPython Pylint pass, kept separate.                                                       |
-| `PYLINT`                | Derived command                                                             | Full PyPy-backed Pylint command used by `make lint`.                                                                        |
-| `DF12_PYTHON_LINTS_REF` | `390ab091…` (full SHA)                                                      | Commit pinned for DF12 lint tooling; no tag carries the fix.                                                                |
-| `DF12_PYTHON`           | `3.14`                                                                      | CPython runtime used for df12 Pylint and `ambrleaks`.                                                                       |
-| `DF12_PYLINT_MESSAGES`  | All pinned-commit message IDs, incl. `R9112`                                | Explicit allowlist for the df12 Pylint pass.                                                                                |
-| `DF12_PYLINT`           | Derived command                                                             | CPython 3.14 Pylint command loading `df12_python_lints`.                                                                    |
-| `AMBRLEAKS`             | Derived command                                                             | Lock-backed snapshot-scanner command used by `make lint`.                                                                   |
-| `DF12_GATES_SHA`        | `56ad71721c3f1f2164ec84b69150582488f1a927`                                  | Pinned df12-python-lints commit providing the Skylos and duplication gates.                                                 |
-| `SKYLOS`                | Derived command                                                             | `df12-skylos` under Python 3.14; the package's `skylos` extra carries the one Skylos pin.                                   |
-| `DUPLICATION`           | Derived command                                                             | `df12-duplication`; `[tool.nose] version` is the only detector pin.                                                         |
-| `LOCAL_TOOL_ENV`        | POSIX: derived `PATH`; Windows: empty                                       | On POSIX, adds local binary directories before invoking tools; on `Windows_NT`, preserves the PATH `setup-uv` configured.   |
-| `UV_ENV`                | `UV_CACHE_DIR=.uv-cache UV_TOOL_DIR=.uv-tools`                              | Keeps `uv` cache and tool installs local to the worktree.                                                                   |
-| `UV_RUN_ENV`            | `$(LOCAL_TOOL_ENV) $(UV_ENV)`                                               | Shared environment prefix for locked `uv run` commands and the pinned `uv tool run` commands used by `$(RUFF)` and `$(TY)`. |
+| Variable                | Default                                                                                | Purpose                                                                                                                                                   |
+| ----------------------- | -------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `VENV_TOOLS`            | `pytest ruff`                                                                          | Tools checked in the project virtualenv; Ruff uses its pinned command.                                                                                    |
+| `RUFF_VERSION`          | `0.16.4`                                                                               | Ruff release supplied to `uv tool run --from`.                                                                                                            |
+| `RUFF_ENV`              | `RAYON_NUM_THREADS=1`                                                                  | Keeps Ruff parallelism deterministic for the lint and format gates.                                                                                       |
+| `RUFF`                  | `$(RUFF_ENV) $(UV_RUN_ENV) $(GUARDED_UV) tool run --from 'ruff==$(RUFF_VERSION)' ruff` | Pinned Ruff command used by `fmt`, `check-fmt`, and `lint`.                                                                                               |
+| `TY_VERSION`            | `0.0.74`                                                                               | ty release supplied to `uv tool run --from`.                                                                                                              |
+| `TY`                    | `$(UV_RUN_ENV) $(GUARDED_UV) tool run --from 'ty==$(TY_VERSION)' ty`                   | Pinned ty command used by `typecheck`.                                                                                                                    |
+| `INTERROGATE_TARGETS`   | `benchmarks conftest.py cuprum scripts tests`                                          | Directories and files interrogated for docstring coverage.                                                                                                |
+| `INTERROGATE`           | Derived command                                                                        | Docstring-coverage command used by `make lint` at `--fail-under 100`.                                                                                     |
+| `PYPY312_VERSION`       | `8.0.0`                                                                                | PyPy release whose Linux x86_64 archive seeds the classic Pylint tier.                                                                                    |
+| `PYPY312_SHA256`        | Pinned digest                                                                          | SHA-256 the downloaded PyPy archive must match before extraction.                                                                                         |
+| `PYPY312_PYTHON`        | `$(abspath .pypy/pypy3.12-v8.0.0-linux64/bin/pypy3.12)`                                | Explicit interpreter path handed to `uv tool run` for the classic tier.                                                                                   |
+| `PYLINT_PYTHON`         | `$(PYPY312_PYTHON)`                                                                    | Python interpreter requested by `uv tool run` for the classic Pylint tier.                                                                                |
+| `PYLINT_TARGETS`        | Broad roots plus the non-package test directories                                      | Directories and files passed to the classic Pylint pass; `$(DF12_PYLINT_TARGETS)` governs the DF12 pass instead.                                          |
+| `PYLINT_TEST_TARGETS`   | `cuprum/unittests scripts/tests tests/behaviour tests/features`                        | Test roots analysed with only `too-many-lines` disabled.                                                                                                  |
+| `PYLINT_STRICT_TARGETS` | `$(PYLINT_TARGETS)` minus `$(PYLINT_TEST_TARGETS)`                                     | Targets held to the full classic diagnostic set, including the line cap.                                                                                  |
+| `DF12_PYLINT_TARGETS`   | `benchmarks conftest.py cuprum scripts tests`                                          | Directories and files passed to the DF12 Pylint pass; narrower than `$(PYLINT_TARGETS)`.                                                                  |
+| `PYLINT_VERSION`        | `4.0.9`                                                                                | Pylint package version supplied to `uv tool run` through `--from`.                                                                                        |
+| `ASTROID_VERSION`       | `4.0.4`                                                                                | Astroid package version pinned between the classic and DF12 Pylint passes.                                                                                |
+| `PYLINT_CACHE`          | `.cache/pylint/pypy312`                                                                | Worktree-local cache for the classic PyPy Pylint pass.                                                                                                    |
+| `DF12_PYLINT_CACHE`     | `.cache/pylint/cpython314`                                                             | Worktree-local cache for the DF12 CPython Pylint pass, kept separate.                                                                                     |
+| `PYLINT`                | Derived command                                                                        | Full PyPy-backed Pylint command used by `make lint`.                                                                                                      |
+| `DF12_PYTHON_LINTS_REF` | `390ab091…` (full SHA)                                                                 | Commit pinned for DF12 lint tooling; no tag carries the fix.                                                                                              |
+| `DF12_PYTHON`           | `3.14`                                                                                 | CPython runtime used for df12 Pylint and `ambrleaks`.                                                                                                     |
+| `DF12_PYLINT_MESSAGES`  | All pinned-commit message IDs, incl. `R9112`                                           | Explicit allowlist for the df12 Pylint pass.                                                                                                              |
+| `DF12_PYLINT`           | Derived command                                                                        | CPython 3.14 Pylint command loading `df12_python_lints`.                                                                                                  |
+| `AMBRLEAKS`             | Derived command                                                                        | Lock-backed snapshot-scanner command used by `make lint`.                                                                                                 |
+| `DF12_GATES_SHA`        | `56ad71721c3f1f2164ec84b69150582488f1a927`                                             | Pinned df12-python-lints commit providing the Skylos and duplication gates.                                                                               |
+| `SKYLOS`                | Derived command                                                                        | `df12-skylos` under Python 3.14; the package's `skylos` extra carries the one Skylos pin.                                                                 |
+| `DUPLICATION`           | Derived command                                                                        | `df12-duplication`; `[tool.nose] version` is the only detector pin.                                                                                       |
+| `LOCAL_TOOL_ENV`        | POSIX: derived `PATH`; Windows: empty                                                  | On POSIX, adds local binary directories before invoking tools; on `Windows_NT`, preserves the PATH `setup-uv` configured.                                 |
+| `UV_ENV`                | `UV_CACHE_DIR=.uv-cache UV_TOOL_DIR=.uv-tools`                                         | Keeps `uv` cache and tool installs local to the worktree.                                                                                                 |
+| `UV_RUN_ENV`            | `$(LOCAL_TOOL_ENV) $(UV_ENV)`                                                          | Shared environment prefix for locked `uv run` commands and the pinned `uv tool run` commands used by `$(RUFF)` and `$(TY)`.                               |
+| `UV`                    | `uv`                                                                                   | Executable the environment guard wraps; remains overridable for diagnosis.                                                                                |
+| `UV_GUARD_PYTHON`       | Resolved absolute `python3` (POSIX) or `python` (Windows)                              | Host interpreter that runs the guard before the project environment is acquired. It is resolved at parse time so a restricted recipe PATH cannot hide it. |
+| `UV_GUARD_SCRIPT`       | `$(CURDIR)/scripts/environment_lock.py`                                                | Launcher path used by every guarded operation.                                                                                                            |
+| `UV_GUARD_TIMEOUT`      | `3600`                                                                                 | Seconds a contender waits for the lock before exiting with status 75.                                                                                     |
+| `UV_GUARD`              | Derived                                                                                | Launcher prefix carrying the worktree and bounded wait.                                                                                                   |
+| `GUARDED_UV`            | `$(UV_GUARD) $(UV)`                                                                    | The guarded uv command every Make recipe uses.                                                                                                            |
 
 <!-- markdownlint-enable MD013 -->
 
@@ -8974,7 +9176,7 @@ different questions:
   way `python -m maturin build` will at runtime?
 
 The two disagree in layered or ephemeral interpreters — most importantly the
-`uv run --with mutmut==3.7.0` overlay used by the mutation-testing workflow.
+`uv run --with mutmut==3.8.1` overlay used by the mutation-testing workflow.
 There, the project virtualenv is on `sys.path` (so the module imports and
 `toolchain_available()` returns `True`), but `sys.prefix` points at a temporary
 environment that never received maturin's script, so `python -m maturin build`
@@ -9076,7 +9278,12 @@ require the directory to be named `mutants` inside a git worktree. mutmut
 captures the statistics output and dumps it only when that phase fails; a purge
 appears there as `mutation sandbox: purged N generated directories`.
 `cuprum/unittests/test_mutation_sandbox_hygiene.py` covers a populated cache
-tree, the import-time boundary, and each guard.
+tree, the import-time boundary, and each guard. Its probe copies
+`pyproject.toml` into the synthetic checkout first: the probe reaches
+`pytest_configure`, which imports `cuprum`, whose trampoline import resolves
+mutmut's source configuration from the working directory. A real `mutants/`
+tree carries `pyproject.toml` because mutmut copies it, so the synthetic tree
+must supply the same input.
 
 Directories:
 
@@ -9161,13 +9368,18 @@ function's own code object and the renamed copies mutmut's trampoline builds
 identity.
 
 The Makefile-reading contracts are omitted or narrowed for a fourth reason:
-they parse the Makefile with `makeutil`, a Rust binary that only the Makefile's
-own `makeutil` target installs. The mutation workflow invokes pytest directly
-and never runs that target, so the parser is absent on a run and the contracts
-correctly refuse rather than reading the selector as empty.
-`tests/test_ci_exemption_contract.py`, `tests/test_ci_recipe_flow_contract.py`
-and `tests/test_ci_test_selection_contract.py` are about the selector itself
-and are omitted whole. In `tests/test_ci_rust_boundaries.py`,
+they parse the Makefile with `makeutil`, a Rust binary that the Makefile's own
+`makeutil` target installs locally. The mutation workflow invokes pytest
+directly and never runs that target, so the parser is supplied instead by the
+mutation lane's `install-makeutil` opt-in (`install-makeutil: true`).
+`makeutil` is also a declared required command in `[tool.mutation-preflight]`,
+so an absent parser fails as a named finding rather than in the baseline. The
+exclusion stays until a hosted run proves the install reaches the baseline; a
+parser missing from the sandbox would otherwise fail collection rather than
+read the selector as empty. `tests/test_ci_exemption_contract.py`,
+`tests/test_ci_recipe_flow_contract.py` and
+`tests/test_ci_test_selection_contract.py` are about the selector itself and
+are omitted whole. In `tests/test_ci_rust_boundaries.py`,
 `tests/test_ci_selection_guard_controls.py` and
 `tests/test_distribution_artefacts.py` only the parser-dependent tests are
 deselected through `pytest_add_cli_args_test_selection`, so the rest of each
@@ -9200,11 +9412,14 @@ widen into the normal suite and cannot silently drop the suite's own settings.
 Suppress a health check this way only when the harness, not the test, creates
 the condition. A check that a real test defect triggers must still fail.
 
-The workflow pins `mutmut-version: "3.7.0"` in
-`.github/workflows/mutation-testing.yml`. 3.7.0 is the first release whose
-async-generator trampoline forwards `close()` and `athrow()` to the wrapped
-generator; 3.6.0 only iterated, so cleanup in a mutated async generator stayed
-pending until loop shutdown and the unchanged-source baseline failed in
+The workflow pins `mutmut-version: "3.8.1"` in
+`.github/workflows/mutation-testing.yml`. 3.8.1 is the first release whose
+statistics hook reads `item.nodeid`; 3.7.0 and 3.8.0 call `item._nodeid`, which
+pytest 9.2.0 removed, so the unchanged-source baseline aborted in the stats
+phase before any mutant ran (boxed/mutmut#615). It also keeps the 3.7.0
+async-generator trampoline fix, which forwards `close()` and `athrow()` to the
+wrapped generator; 3.6.0 only iterated, so cleanup in a mutated async generator
+stayed pending until loop shutdown and the baseline failed in
 `test_bounded_delivery_lines`. `tests/test_ci_mutation_workflow_contract.py`
 pins the version the caller passes.
 
@@ -9213,12 +9428,12 @@ harness as Continuous Integration (CI) does under Python 3.13:
 
 ```bash
 rm -rf mutants
-uv run --python 3.13 --with mutmut==3.7.0 mutmut run
+uv run --python 3.13 --with mutmut==3.8.1 mutmut run
 ```
 
 `mutmut run` exits zero when mutants survive; a non-zero exit means the clean
 baseline run failed, or mutmut itself errored. Inspect the results with
-`uv run --python 3.13 --with mutmut==3.7.0 mutmut results --all true`. The
+`uv run --python 3.13 --with mutmut==3.8.1 mutmut results --all true`. The
 documentation helpers resolve the repository root from their own location, so
 inside the sandbox they read the copied `README.md` and `docs/` files rather
 than the working tree.
@@ -9239,6 +9454,12 @@ release the caller pins — not against what merely exists in the checkout — p
 any required command and declared check. A path the run will not materialize in
 `mutants/` fails there as a named finding, with the preflight report uploaded
 under `always()`, instead of surfacing later as a failing baseline.
+
+`[tool.mutation-preflight].require_commands` names both `make` and `makeutil`,
+the two external commands the baseline's contracts invoke: `make` through the
+protected-route dry runs and `makeutil` through the Makefile-reading contracts.
+Declaring `makeutil` here is what turns its absence into a preflight finding
+rather than a baseline error inside the sandbox.
 
 The preflight also runs the declared `makefile-dry-run` check inside a fresh
 sandbox copy built from the same contract the mutation run receives. The
@@ -9527,7 +9748,7 @@ quiet days are cheap no-ops. A **manual dispatch** (the Actions "Run workflow"
 control) mutates the whole package; select a branch in that control to exercise
 a feature branch.
 
-The caller passes four configuration inputs:
+The caller passes six configuration inputs:
 
 - `paths` — `cuprum/`, the change-detection glob that decides whether a
   scheduled run has anything to mutate. The flat repository layout puts the
@@ -9535,8 +9756,14 @@ The caller passes four configuration inputs:
   the package itself.
 - `module-prefix-strip` — the empty string, because the flat layout has no
   `src/` prefix to strip before module-glob translation.
-- `mutmut-version` — `3.7.0`, the release whose async-generator trampoline
-  forwards `close()` and `athrow()`.
+- `mutmut-version` — `3.8.1`, the first release whose statistics hook uses
+  `item.nodeid`, which pytest 9.2.0 requires, while retaining the
+  async-generator trampoline fix that forwards `close()` and `athrow()`.
+- `install-makeutil` — `true`, so the pinned Makefile parser is on the mutants
+  job's `PATH`.
+- `prepare-environment` — `true`, so the shared workflow puts the pinned mutmut
+  on `PYTHONPATH` for the nested `uv`/`python` processes the baseline spawns,
+  which do not inherit the `uv run --with` overlay.
 - `preflight` — `true`, so the shared environment preflight validates the
   `[tool.mutation-preflight]` declaration before enumeration.
 
@@ -9573,7 +9800,8 @@ A full mutmut pass runs it as well, through the same `also_copy` entry that puts
 - the `uses:` reference targets `mutation-mutmut.yml` pinned to a full commit
   SHA;
 - the `with:` block carries exactly the flat-layout configuration, the pinned
-  mutmut release, and `preflight: true`;
+  mutmut release, the two prerequisite installs (`install-makeutil: true` and
+  `prepare-environment: true`), and `preflight: true`;
 - the caller declares no second job, because the shared revision publishes its
   preflight and failure diagnostics itself;
 - job permissions are least-privilege (`contents: read`, `id-token: write`)
@@ -10327,19 +10555,24 @@ defines them.
 
 `cuprum/_stdio_plan.py` owns the stdio *plan* for one direct command run: it
 turns the caller's `StdioTarget` values and resolved stdin into the per-stream
-values the spawn layer binds. `_ResolvedStdio` carries a stdin plan (`_NoStdin`,
-`_PayloadStdin`, `_StreamStdin`, or `_PipeStdin`) and one `_StdioBinding` per
-output stream, and its `pipes` frozenset names the streams cuprum really holds
-a parent-side pipe for — the one piece of the resolution neither backend can
-re-derive. Resolution happens when the run is *prepared*, before the child
-exists, which is what keeps the spawn layer a translation rather than a
-decision; the one deliberate exception is the owned path, where
-`_resolve_stdio_binding` records the path and the spawn layer opens it
-immediately before the spawn and closes cuprum's copy immediately after. A
-borrowed file object travels on the binding for the same reason: it still owes
-a flush at the fork, and only the object can perform it. The module is small on
-purpose, and `_subprocess_spawn.py` imports from it rather than the other way
-round.
+values the spawn layer binds. `_ResolvedStdio` carries a stdin plan
+(`_DefaultStdin`, `_InheritStdin`, `_PayloadStdin`, `_StreamStdin`, or
+`_PipeStdin`) and one `_StdioBinding` per output stream, and its `pipes`
+frozenset names the streams cuprum really holds a parent-side pipe for — the
+one piece of the resolution neither backend can re-derive. The two no-writer
+plans are deliberately separate: `_DefaultStdin` is reached when no source and
+no target were supplied and hands the child `DEVNULL`, while `_InheritStdin` is
+reached only through `StdioTarget.inherit()` and hands it the parent's
+descriptor. Neither appears in `pipes`, so neither starts a writer; see
+[ADR-034](adrs/adr-0034-default-standalone-command-stdin-to-end-of-file.md).
+Resolution happens when the run is *prepared*, before the child exists, which
+is what keeps the spawn layer a translation rather than a decision; the one
+deliberate exception is the owned path, where `_resolve_stdio_binding` records
+the path and the spawn layer opens it immediately before the spawn and closes
+cuprum's copy immediately after. A borrowed file object travels on the binding
+for the same reason: it still owes a flush at the fork, and only the object can
+perform it. The module is small on purpose, and `_subprocess_spawn.py` imports
+from it rather than the other way round.
 
 `cuprum/_subprocess_rendezvous.py` owns the race that ends a run on a stream
 task's failure rather than on the child's exit.
@@ -11368,13 +11601,12 @@ executes:
    targets — in `_build_subprocess_execution`, which stores the result as
    `_SubprocessExecution.stdio: _ResolvedStdio`.
 3. `_spawn_subprocess` writes the binding through as `_stdin_stdio(...)`, which
-   returns `asyncio.subprocess.PIPE` for every plan but `_NoStdin` and `None`
-   for `_NoStdin`. Only a run with no source *and* no explicitly requested
-   stdin pipe resolves to `_NoStdin`, so that one case is precisely the run
-   whose child should inherit the parent's stdin. Omitting `StdinInput` is
-   therefore not by itself enough to inherit: a run that asks
-   `RunOutputOptions` for an explicit stdin pipe resolves to `_PipeStdin` and
-   gets an empty pipe instead.
+   is explicit per plan: `DEVNULL` for `_DefaultStdin`, `None` for
+   `_InheritStdin`, and `PIPE` for the three plans cuprum writes to. Omission is
+   `_DefaultStdin`, so a run with no source and no target gives its child an
+   empty stream at end-of-file; a run that asks `RunOutputOptions` for an
+   explicit stdin pipe resolves to `_PipeStdin` instead, and one that asks for
+   `StdioTarget.inherit()` resolves to `_InheritStdin`.
 4. `_spawn_stdin_writer` dispatches on the resolved plan and creates an
    `asyncio.Task` for whichever writer it names. A payload goes to
    `_write_stdin`, which writes the bytes, drains the pipe, and closes it. A

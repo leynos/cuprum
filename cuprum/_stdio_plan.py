@@ -6,6 +6,10 @@ into the two things the spawn layer actually needs: a resolved *plan* naming
 where each of the child's three standard streams is bound, and, for a stream
 cuprum owns, the descriptor to hand the child.
 
+Stdin is the one stream with several no-source shapes: no target reads
+end-of-file, ``inherit()`` passes the parent's stream, and ``pipe()`` gives a
+closed library pipe.
+
 Resolving here, before the child exists, is what keeps the spawn layer a
 translation rather than a decision. The one deliberate exception is the owned
 path: :func:`_resolve_stdio_binding` records the *path*, and the spawn layer
@@ -52,7 +56,8 @@ if typ.TYPE_CHECKING:
     from cuprum.sh import RunOutputOptions, StdioTarget
 
 __all__ = [
-    "_NoStdin",
+    "_DefaultStdin",
+    "_InheritStdin",
     "_PayloadStdin",
     "_PipeStdin",
     "_ResolvedStdio",
@@ -67,12 +72,20 @@ __all__ = [
 
 
 @dc.dataclass(frozen=True, slots=True)
-class _NoStdin:
-    """The child inherits the parent's stdin.
+class _DefaultStdin:
+    """No stdin source and no target: the child reads end-of-file at once.
 
-    This is the default, and it is distinct from an empty payload: a caller who
-    supplies ``StdinInput(data=b"")`` gets a pipe that is closed immediately,
-    whereas a caller who supplies nothing inherits whatever the parent has.
+    Cuprum is an automation API, so an invocation that supplies no input must
+    not depend on the parent's terminal, redirected file, or open pipe. A child
+    reading from a pipe nobody closes waits until its deadline, or for ever.
+    """
+
+
+@dc.dataclass(frozen=True, slots=True)
+class _InheritStdin:
+    """The caller explicitly asked for the parent's own stdin.
+
+    Reached only through ``RunOutputOptions(stdin=StdioTarget.inherit())``.
     """
 
 
@@ -101,7 +114,9 @@ class _PipeStdin:
     """
 
 
-type _StdinPlan = _NoStdin | _PayloadStdin | _StreamStdin | _PipeStdin
+type _StdinPlan = (
+    _DefaultStdin | _InheritStdin | _PayloadStdin | _StreamStdin | _PipeStdin
+)
 
 
 @dc.dataclass(frozen=True, slots=True)
@@ -158,12 +173,14 @@ class _ResolvedStdio:
     def pipes(self) -> frozenset[PipeStream]:
         """The stream names whose stdio is a library-owned pipe.
 
-        A ``_NoStdin`` plan contributes nothing: the child inherits the
-        parent's stdin, so there is no descriptor of cuprum's and nothing to
-        write to. Every other plan means cuprum holds the pipe.
+        Neither no-writer plan leaves cuprum holding a pipe: inheritance gives
+        the child the parent's descriptor and the default gives it ``DEVNULL``.
+        Every remaining plan means cuprum holds the pipe.
         """
         names: set[PipeStream] = (
-            {STDIN_STREAM} if not isinstance(self.stdin, _NoStdin) else set()
+            set()
+            if isinstance(self.stdin, (_DefaultStdin, _InheritStdin))
+            else {STDIN_STREAM}
         )
         names.update(
             binding.stream for binding in (self.stdout, self.stderr) if binding.is_pipe
@@ -292,14 +309,17 @@ def _resolve_stdin_plan(
 ) -> _StdinPlan:
     """Resolve a run's stdin into the plan its spawn will bind.
 
+    A source settles the question; the target is consulted only when there is
+    none. Both "said nothing" and "asked for inheritance" arrive as
+    ``stdin is None``, and only the target tells them apart.
+
     Parameters
     ----------
     stdin : bytes | StdinStream | None
         The run's already-resolved stdin: an encoded payload, a producer left
         unpulled, or ``None`` for "the caller supplied no source".
     output : RunOutputOptions
-        The run's options, consulted only for an explicitly requested stdin
-        pipe when no source was supplied.
+        The run's options, consulted only when no source was supplied.
 
     Returns
     -------
@@ -310,13 +330,10 @@ def _resolve_stdin_plan(
         return _StreamStdin(stream=stdin)
     if stdin is not None:
         return _PayloadStdin(data=stdin)
-    return _PipeStdin() if _wants_stdin_pipe(output) else _NoStdin()
-
-
-def _wants_stdin_pipe(output: RunOutputOptions) -> bool:
-    """Whether the options explicitly ask for a stdin pipe with no source."""
     target = output.stdin
-    return target is not None and target.kind == "pipe"
+    if target is None:
+        return _DefaultStdin()
+    return _PipeStdin() if target.kind == "pipe" else _InheritStdin()
 
 
 def _resolve_stdio(

@@ -124,6 +124,11 @@ def _run(
     }
     if evidence_dir is not None:
         environment[EVIDENCE_ENV] = str(evidence_dir)
+    # This helper launches a *deliberate* second invocation, so it must look
+    # top-level. `PYTEST_CURRENT_TEST` is set in this process while a test runs
+    # and would otherwise be inherited, making the child look nested and
+    # suppressing its evidence.
+    environment.pop("PYTEST_CURRENT_TEST", None)
     repository_root = pth.Path(__file__).resolve().parents[1]
     environment["PYTHONPATH"] = str(repository_root)
     # The generated suite lives under the system temporary directory, and a

@@ -450,6 +450,12 @@ was never captured.
 `isinstance(result, CommandResult)` for base-result checks and compare fields
 individually when comparing results across these types.
 
+> [!NOTE]
+> A hand-built `CommandResult` test double does not compare equal to a real
+> captured run, even when every field matches, because `==` also compares the
+> class. Build the double as the type the real path returns, or compare the
+> fields that matter instead of the results.
+
 The narrowed type is promised only when both streams are decoded text. A run
 that captures one stream and leaves the other uncaptured returns a
 `CommandResult` with `None` for the stream it did not capture. A run whose
@@ -642,7 +648,10 @@ _Table 3: Standard-stream targets._
 
 When a stream is left unset, Cuprum uses a pipe if something needs to read it
 and discards the output otherwise. `inherit()` is therefore the way to let an
-unobserved stream reach the parent's terminal.
+unobserved stream reach the parent's terminal. For `stdin`, an unset target
+gives the child `devnull`, which reads end-of-file at once; `inherit()` is the
+way to hand it the parent's own input. See
+[A command with no input reads end-of-file](#a-command-with-no-input-reads-end-of-file).
 
 Any target other than `pipe()` counts as a redirect. Capture is on by default,
 so pass `capture=False` when redirecting stdout:
@@ -786,8 +795,9 @@ Capture holds a child's whole output in the parent's memory. That is the right
 default for the short output most commands produce, and the wrong one for a
 command that can write far more than the caller will read. A capture policy
 bounds what the result keeps: `BoundedCapture` retains only the tail of a
-stream, and `FileBackedCapture` moves a long stream to a file. Each stream can
-have its own policy, and the result says what was dropped or moved. See
+stream, `HeadBoundedCapture` retains only its head, and `FileBackedCapture`
+moves a long stream to a file. Each stream can have its own policy, and the
+result says what was dropped or moved. See
 [Capture policies](#capture-policies).
 
 ## Supply input, environment, and a deadline
@@ -798,7 +808,10 @@ to `run_sync()` or `run()` rather than to the builder:
 - **Input:** `stdin=StdinInput(text=...)` sends text, encoded with the
   context's encoding; `StdinInput(data=...)` sends bytes. Specify only one. For
   input too large to hold in memory, stream it instead; see
-  [Stream input from a producer](#stream-input-from-a-producer).
+  [Stream input from a producer](#stream-input-from-a-producer). A command
+  given no input reads `devnull` and sees end-of-file at once, so it never
+  waits on the parent's terminal, redirected file, or open pipe; see
+  [A command with no input reads end-of-file](#a-command-with-no-input-reads-end-of-file).
 - **Environment and directory:** `context=ExecutionContext(...)` carries `env`,
   `cwd`, and the other per-run settings. `env` is layered over the live parent
   environment under the default `EnvMode.OVERLAY`, so an empty mapping still
@@ -889,6 +902,74 @@ size when peak memory matters.
   producer whose `aclose()` takes longer is cancelled, and one that ignores the
   cancellation may still be cleaning up after the run returns. A generator
   needs no closing by the caller.
+
+### A command with no input reads end-of-file
+
+A run that supplies no `stdin=` source and no `RunOutputOptions.stdin` target
+gives the child `devnull`. The child reads zero bytes and sees end-of-file
+immediately, whatever the parent's own stdin is: a terminal, a redirected file,
+or a pipe whose writer stays open. A command given no input therefore never
+waits on input that will not arrive, and concurrent runs cannot compete for the
+same parent stream.
+
+<!-- tested-example: stdin-default -->
+
+```python
+import sys
+
+from cuprum import Program, ProgramCatalogue, sh
+
+catalogue = ProgramCatalogue.from_programs(sys.executable, name="stdin-default")
+python = sh.make(Program(sys.executable), catalogue=catalogue)
+reader = python("-c", "import sys; print(repr(sys.stdin.read()))")
+result = reader.run_sync(timeout=5)
+assert result.stdout == "''\n"
+```
+
+This is a deliberate difference from `subprocess`, which inherits the parent's
+stdin when no `stdin` argument is given. Inherit explicitly when the child
+should read the parent's own input, such as a wrapper passing a redirected file
+through:
+
+<!-- tested-example: stdin-inherit -->
+
+```python
+import os
+import sys
+import tempfile
+from pathlib import Path
+
+from cuprum import Program, ProgramCatalogue, RunOutputOptions, StdioTarget, sh
+
+catalogue = ProgramCatalogue.from_programs(sys.executable, name="stdin-inherit")
+python = sh.make(Program(sys.executable), catalogue=catalogue)
+reader = python("-c", "import sys; print(repr(sys.stdin.read()))")
+
+# Inheritance reads this process's own descriptor 0. Redirect it from a file so
+# the example terminates from a terminal as well as under the test runner, then
+# restore the descriptor afterwards.
+payload = Path(tempfile.mkdtemp()) / "parent-stdin.txt"
+payload.write_text("redirected parent input", encoding="utf-8")
+saved = os.dup(0)
+with payload.open(encoding="utf-8") as handle:
+    os.dup2(handle.fileno(), 0)
+    try:
+        result = reader.run_sync(
+            output=RunOutputOptions(stdin=StdioTarget.inherit()),
+            timeout=5,
+        )
+    finally:
+        os.dup2(saved, 0)
+        os.close(saved)
+assert result.stdout == repr("redirected parent input") + "\n"
+```
+
+`StdioTarget.inherit()` is the only way to hand a child the parent's stdin. An
+explicit `StdioTarget.pipe()` with no source is different again: the child gets
+a library-owned pipe that is closed at once, so it also reads end-of-file, but
+the run owns a pipe rather than passing `/dev/null`. Naming `inherit()` beside a
+`stdin=` source is refused before the child starts, because the two disagree
+about where input comes from.
 
 ## Connect a pipeline
 
@@ -1197,15 +1278,24 @@ Table 4 maps the other common `subprocess` arguments.
 | `input=...`                              | `stdin=StdinInput(text=...)` or `StdinInput(data=...)`                                            |
 | `timeout=...`                            | `timeout=...`; catch `cuprum.TimeoutExpired`, a `TimeoutError`                                    |
 | A shell pipe, `a \| b`                   | `(a_cmd \| b_cmd).run_sync()`; see [Connect a pipeline](#connect-a-pipeline)                      |
-| `stdout=None` (inherit the terminal)     | `output=RunOutputOptions(capture=False, echo=True)`                                               |
+| `stdout=None` (inherit the terminal)     | `output=RunOutputOptions(capture=False, stdout=StdioTarget.inherit())`                            |
 | `subprocess.Popen` and `.terminate()`    | `await cmd.start()`; see [Hold a running child](#hold-a-running-child-and-decide-when-to-stop-it) |
 
 _Table 4: Where each `subprocess` argument goes in Cuprum._
 
 Note the environment row: `subprocess` replaces the child's environment with
 `env=`, whereas Cuprum layers `ExecutionContext.env` over the parent's unless
-`EnvMode.REPLACE` (from `cuprum.context`) asks for a replacement. Keep flags
-positional unless the tool accepts `--name=value`; see
+`EnvMode.REPLACE` (from `cuprum.context`) asks for a replacement.
+
+Note also the inherited-stdout row. `StdioTarget.inherit()` passes the child's
+stream straight to the parent's own descriptor, as `stdout=None` does, so
+arbitrarily long lines arrive intact. `echo=True` is not equivalent: it mirrors
+parsed lines through a sink and truncates each mirrored line at
+`max_echo_line_bytes`, which defaults to 64 KiB. A `subprocess` call that
+leaves stderr at its inherited default needs `stderr=StdioTarget.inherit()` as
+well, because an unset stream whose pipe nobody reads is discarded.
+
+Keep flags positional unless the tool accepts `--name=value`; see
 [Build arguments deliberately](#build-arguments-deliberately). Applications
 upgrading from Cuprum 0.1 should also read the
 [0.2.0 migration guide](v0-2-0-migration-guide.md).
@@ -1260,7 +1350,7 @@ synchronous form, it says so. Table 6 groups them by task.
 | React to output while a command runs           | [Stream lines as they arrive](#stream-lines-as-they-arrive), [Consume output from a running child as bytes](#consume-output-from-a-running-child-as-bytes)                                                                                                                                            |
 | Bound or stop a command                        | [Handle a slow command](#handle-a-slow-command), [Hold a running child and decide when to stop it](#hold-a-running-child-and-decide-when-to-stop-it), [Bound a held handle's lifetime](#bound-a-held-handles-lifetime)                                                                                |
 | Start a process that outlives the launcher     | [Launch a detached command](#launch-a-detached-command)                                                                                                                                                                                                                                               |
-| Limit how much output is kept                  | [Capture policies](#capture-policies), [Bounded capture](#bounded-capture), [File-backed capture](#file-backed-capture), [Reading a stream's capture metadata](#reading-a-streams-capture-metadata)                                                                                                   |
+| Limit how much output is kept                  | [Capture policies](#capture-policies), [Bounded capture](#bounded-capture), [Head-bounded capture](#head-bounded-capture), [File-backed capture](#file-backed-capture), [Reading a stream's capture metadata](#reading-a-streams-capture-metadata)                                                    |
 | Keep a tool's exit status when its reader goes | [Preserve the exit status through a closed pipe](#preserve-the-exit-status-through-a-closed-pipe)                                                                                                                                                                                                     |
 | Constrain what runs, and with what environment | [Restrict a block of code to specific programs](#restrict-a-block-of-code-to-specific-programs), [Bind a catalogued program to a specific executable](#bind-a-catalogued-program-to-a-specific-executable), [Choose how a child environment is composed](#choose-how-a-child-environment-is-composed) |
 | Hook into runs and report on them              | [Run code around every command](#run-code-around-every-command), [Log, measure, and trace runs](#log-measure-and-trace-runs), [Other observation channels](#other-observation-channels), [Present output in GitHub Actions](#present-output-in-github-actions)                                        |
@@ -2355,21 +2445,22 @@ shutdown, and external termination still end the worker.
 ### Capture policies
 
 By default a run keeps all of a child's output in memory, as
-[Capture and echo](#capture-and-echo) describes. This recipe and the three
-after it are for commands whose output is too large for that.
+[Capture and echo](#capture-and-echo) describes. This recipe and the four after
+it are for commands whose output is too large for that.
 
 Capture is configured per stream, and a stream's policy decides where its bytes
 are kept. `capture=True` and `capture=False` are the shorthands for the
 whole-run switch, and each stream can name its own policy with `capture_stdout`
 and `capture_stderr`:
 
-| Policy                        | What the run reports                                     |
-| ----------------------------- | -------------------------------------------------------- |
-| `True`                        | Complete text, held in the parent's memory. The default. |
-| `False`                       | Nothing: `None` for that stream, and no record.          |
-| `FullCapture()`               | The same as `True`, stated explicitly.                   |
-| `BoundedCapture(max_bytes=N)` | The last `N` bytes, held in memory.                      |
-| `FileBackedCapture(...)`      | Text in memory until the threshold, then a named file.   |
+| Policy                            | What the run reports                                     |
+| --------------------------------- | -------------------------------------------------------- |
+| `True`                            | Complete text, held in the parent's memory. The default. |
+| `False`                           | Nothing: `None` for that stream, and no record.          |
+| `FullCapture()`                   | The same as `True`, stated explicitly.                   |
+| `BoundedCapture(max_bytes=N)`     | The last `N` bytes, held in memory.                      |
+| `HeadBoundedCapture(max_bytes=N)` | The first `N` bytes, held in memory.                     |
+| `FileBackedCapture(...)`          | Text in memory until the threshold, then a named file.   |
 
 _Table 7: Capture policies and what each stream reports._
 
@@ -2440,6 +2531,59 @@ own. A run that pairs `BoundedCapture` with such an encoding is refused with
 `ValueError` before the child is spawned, rather than returning text the child
 never wrote. Use `FullCapture` or `FileBackedCapture` for those encodings, or
 capture the stream as bytes, where nothing is decoded and no cut can be misread.
+
+### Head-bounded capture
+
+`BoundedCapture` keeps the _end_ of a stream. A caller who validates the
+beginning — a version banner, a first-error line, the opening of a document —
+needs the other end, and slicing the head off a fully captured stream would
+defeat the memory bound. `HeadBoundedCapture` keeps the first `max_bytes` of
+the stream, keeps reading the rest so the child is not held back by the _bound_
+itself, and reports the exact dropped byte count on the same `CapturedStream`
+record:
+
+<!-- tested-example: users-guide-head-bounded-capture -->
+
+```python
+import sys
+
+from cuprum import HeadBoundedCapture, Program, ProgramCatalogue, RunOutputOptions, sh
+
+catalogue = ProgramCatalogue.from_programs(sys.executable, name="head-bounded")
+command = sh.make(Program(sys.executable), catalogue=catalogue)(
+    "-c", "import sys; sys.stdout.write('abcdefghij')"
+)
+options = RunOutputOptions(
+    capture_stdout=HeadBoundedCapture(max_bytes=4), capture_stderr=False
+)
+result = command.run_sync(output=options)
+assert result.stdout == "abcd"
+
+# The record says how much of the stream the result does not show.
+(record,) = result.captures
+assert record.stream == "stdout"
+assert record.policy == "head_bounded"
+assert record.total_bytes == 10
+assert record.dropped_bytes == 6
+assert record.truncated is True
+```
+
+Like the tail policy, a head bound is a byte count and a decision about what
+the _result_ keeps: it never shortens the relay to a downstream stage or the
+mirror an echo sink receives. A byte-exact run (`run_bytes()`) still applies
+the bound — it keeps the first `max_bytes` exactly, without text-boundary
+repair — so it is not the whole stream for a stream longer than the bound. The
+bound itself never stops the run reading the stream, but it confers no
+exemption from backpressure: if a consumer of the stream stalls — a line sink
+that blocks, an echoed destination that cannot keep up — the drain waits on it
+and the child's pipe can fill, exactly as it can with any capture policy. A
+head always begins at the stream's first byte and is only ever cut at its
+_end_, so its trailing edge is all a decoder has to repair. That repair works
+for every prefix-monotonic text encoding, so unlike `BoundedCapture` a
+`HeadBoundedCapture` admits the multi-byte East Asian codecs the tail policy
+refuses; only codecs whose decoded text is not a prefix of the stream's — IDNA
+and punycode, which decode whole labels, and the unicode-escape family, where a
+cut escape changes meaning — are refused for a head-bounded text capture.
 
 ### File-backed capture
 
@@ -2536,17 +2680,17 @@ stdout-then-stderr order, and a stream that was not captured contributes none.
 The record is how a caller learns that a result is a tail rather than the whole
 stream, or that the payload is a file rather than text:
 
-| Field            | Meaning                                       |
-| ---------------- | --------------------------------------------- |
-| `stream`         | `"stdout"` or `"stderr"`.                     |
-| `policy`         | `"full"`, `"bounded"`, or `"file_backed"`.    |
-| `total_bytes`    | What the drain received, not what was kept.   |
-| `dropped_bytes`  | What the bound discarded. `0` for the others. |
-| `storage`        | `"memory"` or `"file"`.                       |
-| `path`           | The spill file, when the storage is a file.   |
-| `owned`          | Whether this run still must remove that file. |
-| `storage_failed` | Whether the spill failed, as above.           |
-| `truncated`      | Derived: `dropped_bytes > 0`.                 |
+| Field            | Meaning                                                      |
+| ---------------- | ------------------------------------------------------------ |
+| `stream`         | `"stdout"` or `"stderr"`.                                    |
+| `policy`         | `"full"`, `"bounded"`, `"head_bounded"`, or `"file_backed"`. |
+| `total_bytes`    | What the drain received, not what was kept.                  |
+| `dropped_bytes`  | What the bound discarded. `0` for the others.                |
+| `storage`        | `"memory"` or `"file"`.                                      |
+| `path`           | The spill file, when the storage is a file.                  |
+| `owned`          | Whether this run still must remove that file.                |
+| `storage_failed` | Whether the spill failed, as above.                          |
+| `truncated`      | Derived: `dropped_bytes > 0`.                                |
 
 _Table 8: Fields of a captured stream record._
 
@@ -4418,11 +4562,27 @@ Most applications should leave the backend on `auto`. The
   logger, whose `resolved_backend` field names the pathway.
 - `python`: forces the pure Python pathway, for example when debugging or
   reproducing an issue from a pure Python installation.
-- `rust`: requires the native extension. Pipeline execution raises
-  `ImportError` if it is unavailable, rather than silently falling back.
+- `rust`: requires the native extension. When it is absent, the hop's own task
+  raises `ImportError` rather than substituting the whole pathway. Even when it
+  is present, the extension selects the Rust backend but an individual hop can
+  still decline and run on the Python pump, with no error reaching the caller,
+  as described below. For the absent-extension case, whether the error reaches
+  the caller depends on the pipeline's shape. The error stops the hop before it
+  closes that pipe, and the failing hop does not cancel the stages around it:
+  the run waits for every stage to exit, and only then reports the hop's
+  `ImportError`. An upstream stage that keeps writing can therefore fill the
+  unread pipe, and a normal downstream stage that reads until end of input
+  never receives it, so either may hold the run open — no stage has to
+  misbehave for this. With a `timeout=` such a run can end in `TimeoutExpired`,
+  while `cuprum._backend` logs only that Rust was requested and is unavailable,
+  not the `ImportError`; without one it may not end at all. Give every pipeline
+  that a test runs with `rust` a deadline, and catch `TimeoutExpired` as well as
+  `ImportError` around it.
 
 Set `CUPRUM_STREAM_BACKEND` before first backend resolution in the process.
-Cuprum resolves the backend once and caches it, so later changes have no effect.
+Cuprum resolves the backend once and caches it, so later changes have no
+effect. Resolution is lazy: it happens at the first inter-stage pipeline hop,
+not when `cuprum` is imported.
 
 The backend applies only to inter-stage pipeline pumping. The Rust pathway runs
 outside the global interpreter lock (GIL) on a dedicated worker pool that
@@ -4444,6 +4604,131 @@ Measure a representative workload before standardizing on `rust`: from a source
 checkout, `make benchmark-e2e` runs the end-to-end throughput suite, and the
 [developers' guide](developers-guide.md#running-the-benchmark-suite) explains
 its scenarios.
+
+#### Testing a specific backend
+
+A test that must exercise one named backend should start a fresh process with
+`CUPRUM_STREAM_BACKEND` already set. Each backend then gets its own interpreter
+and its own resolution cache. Running the same tests twice, once per value,
+covers both selections, not necessarily both pathways: a `rust` value only
+requests the Rust pathway, and the per-hop fall-back described above still
+applies, so a green run there does not by itself establish that any hop ran
+natively.
+
+A test that must prove native execution should require an `observe_pump_span`
+span with `cuprum.outcome` of `succeeded`, which is the outcome that means the
+hop ran. An `observe_pump` hook complements it: assert that a `handoff` event
+carries `RustPumpHandoffOutcome.SUBMITTED`, and that no `declined` event fires.
+The phase alone is not enough — the pump emits `handoff` for abandoned and
+failed hand-offs too, and `SUBMITTED` means the executor accepted the
+submission, not that the worker started, finished, or moved any bytes. Neither
+event names the hop it describes, so treat both as evidence about the run
+rather than proof about one hop. These assertions cannot pass on a hop that
+always falls back, such as every Windows asyncio subprocess pipe, so a
+native-coverage test must skip or mark that case rather than fail on it. See
+[Counting pump routing decisions](#counting-pump-routing-decisions).
+
+A succeeded hop can still move zero bytes, so require `cuprum.total_bytes` to
+be greater than zero only when the test must prove that data actually moved. Be
+precise about what the span proves. Its attributes are `cuprum.operation`,
+`cuprum.buffer_size`, `cuprum.outcome`, and `cuprum.total_bytes`, and none of
+them identifies which hop it belongs to. In a pipeline with several hops, a
+succeeded span proves that _some_ hop ran natively; it cannot be paired with a
+particular hop's `handoff` event. For a per-hop guarantee, keep the pipeline to
+a single inter-stage hop and observe it in isolation, because a span from
+another pipeline observed in the same context is equally unattributable.
+
+The fresh-process rule is easiest to follow from the test that needs it. Here a
+parent process pins `CUPRUM_STREAM_BACKEND` for a child interpreter, the child
+runs a pipeline, and the parent asserts the backend the child's resolver
+actually chose. The child reads that value from the `resolved stream backend`
+record rather than assuming its request was honoured:
+
+<!-- tested-example: backend-per-process -->
+
+```python
+import json
+import os
+import subprocess
+import sys
+
+program = """
+import json
+import logging
+import sys
+
+from cuprum import Program, ProgramCatalogue, sh
+
+resolved = []
+
+
+class Capture(logging.Handler):
+    def emit(self, record):
+        if getattr(record, "event", "") == "cuprum.stream_backend_resolved":
+            resolved.append(record.resolved_backend)
+
+
+logger = logging.getLogger("cuprum._backend")
+logger.addHandler(Capture())
+logger.setLevel(logging.DEBUG)
+
+catalogue = ProgramCatalogue.from_programs(sys.executable, name="pinned")
+python = sh.make(Program(sys.executable), catalogue=catalogue)
+up = python("-c", "print('up')")
+passed = python("-c", "import sys; sys.stdout.write(sys.stdin.read())")
+pipeline = up | passed
+assert pipeline.run_sync(timeout=30).stdout == "up\\n"
+print(json.dumps(resolved))
+"""
+child = subprocess.run(
+    [sys.executable, "-c", program],
+    env={**os.environ, "CUPRUM_STREAM_BACKEND": "python"},
+    capture_output=True,
+    text=True,
+    check=True,
+    timeout=60,
+)
+assert json.loads(child.stdout) == ["python"]
+```
+
+The deadlines matter as much as the value, and there are two of them. The
+pipeline's own `timeout=30` asks Cuprum to tear the stages down inside the
+child. The child's outer `timeout=60` then bounds the interpreter itself:
+`subprocess.run` kills only its direct child on timeout, so a pipeline deadline
+that never fires would leave the child's stages running.
+
+Leave the child's deadline a margin above the pipeline's, not merely larger.
+When the pipeline deadline fires, each running stage gets a termination signal
+and then up to `cancel_grace` seconds (0.5 by default, in `ExecutionContext`)
+before a forced kill. On POSIX that is `SIGTERM` then `SIGKILL`; on Windows it
+is `TerminateProcess`, which is already a forced termination, so there is no
+second signal to escalate to but the grace window still applies to the wait. If
+the child's timeout expired inside that window it would kill only the
+interpreter and leave the stages behind. A margin comfortably above the grace
+period — the 30 seconds here against 0.5 — makes it far more likely that the
+pipeline teardown finishes before the outer timeout fires. It reduces the risk
+of orphaned stages; it does not guarantee cleanup. The pipeline deadline starts
+after the stages are spawned, and teardown adds its own time on top, so an
+outer timeout can still win the race. When the pipeline deadline never fires,
+only the outer timeout applies, and it kills just the child interpreter.
+
+Pass the value through explicitly, as above: a child started with no `env`
+argument inherits the parent's `CUPRUM_STREAM_BACKEND`, so without an explicit
+mapping it would silently run under the parent's backend instead of the one the
+test names. Use one child per value of the variable, and check the child's exit
+status and recorded backend rather than assuming the run took the path the
+value names.
+
+Setting the variable with `monkeypatch.setenv` inside a running test is not
+enough once a hop has resolved the backend: the cached answer wins. The cache
+is process-wide, so one resolved hop fixes the backend for every later test in
+that interpreter. A fixture that sets the variable before the process's first
+pipeline still takes effect, because resolution is lazy.
+
+There is no public in-process reset. Cuprum's own tests use a private
+`cuprum._testing` seam, but it is not supported API, and it does not override
+an explicit `CUPRUM_STREAM_BACKEND=python` or `=rust`. A downstream test that
+must change backends should use a fresh process.
 
 ### Checking the native extension
 
@@ -4966,6 +5251,17 @@ the extension is not installed, instead of silently using the fallback. Check
 the installation with `is_rust_available()`, or set `CUPRUM_STREAM_BACKEND` to
 `auto` to fall back to the Python pathway automatically.
 
+The error is raised in the failing hop's task, after the stages have started,
+and it stops that hop before it closes the pipe. A failed hop does not cancel
+the stages around it: the run waits for every stage to exit before it reports.
+An upstream stage that keeps writing can therefore fill the unread pipe, and a
+normal downstream stage that reads until end of input never receives it — no
+stage has to misbehave for the run to hang. With a `timeout=` such a run can
+end in `TimeoutExpired`; the `cuprum._backend` log then records that Rust was
+requested and is unavailable alongside a structured warning event, but not the
+`ImportError` itself. Without a deadline the run may not end at all. Give such
+a pipeline a deadline, and handle `TimeoutExpired` alongside `ImportError`.
+
 #### Hops use the Python fallback on Windows
 
 Windows native wheels remain useful even though every pipeline hop there uses
@@ -4998,8 +5294,8 @@ to read the full benchmark output.
 - **Capture:** keeping a child's output on the result as `stdout` and
   `stderr`. On by default; independent of echo.
 - **Capture policy:** the rule for how one stream's capture is retained: in
-  full, as a bounded tail (`BoundedCapture`), or spilled to a file
-  (`FileBackedCapture`).
+  full, as a bounded tail (`BoundedCapture`), as a bounded head
+  (`HeadBoundedCapture`), or spilled to a file (`FileBackedCapture`).
 - **Catalogue:** a `ProgramCatalogue`, the set of programs for which builders
   may be created, grouped into projects with metadata. Checked when a builder
   is created. `sh.make()` uses an explicit `catalogue` argument first, then the

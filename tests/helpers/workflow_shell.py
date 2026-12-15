@@ -31,7 +31,7 @@ def _is_environment_assignment(token: str) -> bool:
     return name.isidentifier()
 
 
-_OPERATORS = frozenset({"&", "&&", ";", "|", "||"})
+_OPERATORS = frozenset({"&", "&&", "(", ")", ";", "|", "||"})
 _KEYWORDS = frozenset({"if", "then", "elif", "else", "do"})
 
 
@@ -178,6 +178,125 @@ def _segment_starts_command(segment: list[str], expected: tuple[str, ...]) -> bo
     while segment and _is_environment_assignment(segment[0]):
         segment.pop(0)
     return tuple(segment[: len(expected)]) == expected
+
+
+_ENV_VALUE_OPTIONS = frozenset({
+    "-u",
+    "--unset",
+    "-C",
+    "--chdir",
+})
+_ENV_BOOLEAN_OPTIONS = frozenset({
+    "-0",
+    "--debug",
+    "--ignore-environment",
+    "--null",
+    "-i",
+    "-v",
+})
+
+
+def _is_env_word(word: str) -> bool:
+    """Return whether the word names the ``env`` wrapper."""
+    return word.rsplit("/", 1)[-1] == "env"
+
+
+def _skip_env_assignments(words: cabc.Sequence[str], index: int) -> int:
+    """Return the index after any environment assignments."""
+    while index < len(words) and _is_environment_assignment(words[index]):
+        index += 1
+    return index
+
+
+def _env_option_end(words: cabc.Sequence[str], index: int) -> int | None:
+    """Return the index after a recognized env option, or ``None``."""
+    word = words[index]
+    if _is_environment_assignment(word) or word in _ENV_BOOLEAN_OPTIONS:
+        return index + 1
+    if word in _ENV_VALUE_OPTIONS:
+        return index + 2
+    return None
+
+
+def _skip_env_options(words: cabc.Sequence[str], index: int) -> int:
+    """Return the index after one ``env`` wrapper's options and assignments.
+
+    ``--`` ends option parsing, but GNU ``env`` still treats assignments after
+    it as environment assignments, so they are skipped before the program.
+
+    Returns
+    -------
+    int
+        The index of the wrapped program, or the end of the words.
+
+    Raises
+    ------
+    ValueError
+        If an ``env`` option is not recognized. Guessing could report the
+        option itself as the program, and an option such as ``-S`` can hide a
+        whole command inside its value.
+    """
+    while index < len(words):
+        word = words[index]
+        if word == "--":
+            return _skip_env_assignments(words, index + 1)
+        next_index = _env_option_end(words, index)
+        if next_index is not None:
+            index = next_index
+            continue
+        if word.startswith("-"):
+            message = f"unsupported env option: {word}"
+            raise ValueError(message)
+        return index
+    return index
+
+
+def env_program_index(words: cabc.Sequence[str], index: int) -> int:
+    """Return the index of the program an ``env`` wrapper executes.
+
+    Parameters
+    ----------
+    words : collections.abc.Sequence of str
+        Shell words beginning at the possible wrapper.
+    index : int
+        Position to inspect.
+
+    Returns
+    -------
+    int
+        The index of the wrapped program, or ``index`` unchanged when no
+        wrapper is present.
+    """
+    while index < len(words) and _is_env_word(words[index]):
+        index = _skip_env_options(words, index + 1)
+    return index
+
+
+def script_commands(script: str) -> cabc.Iterator[tuple[str, tuple[str, ...]]]:
+    """Yield the program and arguments of every command ``script`` executes.
+
+    Leading environment assignments and an ``env`` wrapper are stripped, so
+    ``FOO=1 uv run`` and ``env FOO=1 uv run`` both report
+    ``("uv", ("run",))``. Here-document bodies, comments, and empty segments
+    contribute no command, matching :func:`script_runs_command`.
+
+    Parameters
+    ----------
+    script : str
+        Shell script to inspect.
+
+    Yields
+    ------
+    tuple of (str, tuple of str)
+        One pair per command: its program and its remaining words.
+    """
+    for segment in _command_segments(script):
+        index = 0
+        while index < len(segment) and _is_environment_assignment(segment[index]):
+            index += 1
+        index = env_program_index(segment, index)
+        if index < len(segment):
+            yield segment[index], tuple(segment[index + 1 :])
 
 
 def script_runs_command(script: str, command: str) -> bool:

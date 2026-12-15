@@ -1,10 +1,49 @@
 # Changelog
 
+## [0.2.0-beta4]
+
+_Applications upgrading from 0.2.0-beta3 should follow
+[Upgrading from 0.2.0-beta3](docs/v0-2-0-migration-guide.md#upgrading-from-020-beta3)._
+
+### Added
+
+- **Head-bounded capture policy:** `RunOutputOptions` accepts
+  `HeadBoundedCapture(max_bytes=N)`, the head-keeping mirror of
+  `BoundedCapture`. It retains the first `N` bytes of a stream, reads on past
+  the bound so the bound itself never holds the child back, and reports the
+  exact dropped byte count on the `CapturedStream` record
+  (`policy == "head_bounded"`). A caller that bounds a chatty command's memory
+  while validating the _beginning_ of its output — a version banner, a
+  first-error line — no longer has to capture the whole stream and slice the
+  head afterwards. Unlike `BoundedCapture`, the head policy admits nearly every
+  text encoding — a head is only ever cut at its trailing edge, which the
+  decoder repairs — refusing only the codecs whose decoded text is not a prefix
+  of the stream's (IDNA and punycode, which decode whole labels, and the
+  unicode-escape family, where a cut escape changes meaning)
+  ([#825](https://github.com/leynos/cuprum/issues/825)).
+
+<!-- markdownlint-disable-next-line MD024 -->
+### Changed
+
+- **A standalone command with no input reads end-of-file (breaking):** a
+  `run()`, `run_sync()`, `run_bytes()`, `run_bytes_sync()`, `lines()`,
+  `start()`, or `start_bytes()` call that supplies neither a `stdin=` source
+  nor a `RunOutputOptions.stdin` target now hands the child `/dev/null`, so it
+  reads zero bytes and sees end-of-file at once. Previously such a call
+  inherited the parent's stdin, and a child reading to end-of-file could wait
+  until its deadline, or for ever without one, whenever the parent's stdin was
+  a terminal, a redirected file, or an open pipe. An explicit
+  `RunOutputOptions(stdin=StdioTarget.inherit())` still passes the parent's
+  stdin through, and an explicit `StdioTarget.pipe()` still gives an
+  immediately closed pipe. Pipelines are unchanged: the first stage has always
+  read `/dev/null` ([#819](https://github.com/leynos/cuprum/issues/819)).
+
 ## [0.2.0-beta3] - 2026-12-13
 
 _Applications upgrading from 0.2.0-beta2 should follow
 [Upgrading from 0.2.0-beta2](docs/v0-2-0-migration-guide.md#upgrading-from-020-beta2)._
 
+<!-- markdownlint-disable-next-line MD024 -->
 ### Changed
 
 - **Scope managers derive policy on entry (breaking):** `scoped()` validates
@@ -88,6 +127,7 @@ _Applications upgrading from 0.2.0-beta2 should follow
   raw captures under
   [`docs/profiling/5-2-2-observe-hook-dispatch/`](docs/profiling/5-2-2-observe-hook-dispatch/README.md).
 
+<!-- markdownlint-disable-next-line MD024 -->
 ### Added
 
 - **Owned live byte streams with bounded per-stream queues:** `SafeCmd` gains

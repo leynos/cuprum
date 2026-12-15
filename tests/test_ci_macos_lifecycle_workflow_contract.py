@@ -218,14 +218,24 @@ def test_the_steps_use_the_pinned_tools_and_the_locked_environment() -> None:
     )
 
     scripts = _run_scripts()
-    assert any(
-        script_runs_command(script, "uv sync --locked --group dev")
-        for script in scripts
-    ), "the leg must install the locked development environment"
-    assert any(
-        script_runs_command(script, "uv run python -m tests.helpers.macos_lifecycle")
-        for script in scripts
-    ), "the leg must execute the guarded manifest"
+    sync_command = (
+        'python3 scripts/environment_lock.py --worktree "${GITHUB_WORKSPACE}" '
+        "-- uv sync --locked --group dev"
+    )
+    run_command = (
+        'python3 scripts/environment_lock.py --worktree "${GITHUB_WORKSPACE}" '
+        "-- uv run python -m tests.helpers.macos_lifecycle"
+    )
+    assert any(script_runs_command(script, sync_command) for script in scripts), (
+        "the leg must install the locked development environment under the guard"
+    )
+    assert any(script_runs_command(script, run_command) for script in scripts), (
+        "the leg must execute the guarded manifest under the environment guard"
+    )
+    assert not any(
+        script_runs_command(f"# {command}\ntrue", command)
+        for command in (sync_command, run_command)
+    ), "a comment-only command must not satisfy the lifecycle contract"
 
 
 def test_the_leg_builds_no_rust_extension_and_runs_no_make_target() -> None:

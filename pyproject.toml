@@ -153,6 +153,11 @@ extend-ignore = [
 # behalf of the behaviour tests that call it, so its failures are test
 # assertions just as they were before the parser moved out of the test module.
 "tests/behaviour/_documentation_examples_support.py" = ["assert"]
+# The shared capture-scenario helpers assert the pipeline fold produced a
+# Pipeline and that a stream has exactly one record. Both are the test's own
+# preconditions, enforced on behalf of the behaviour modules that import them,
+# exactly as they were before the helpers moved out of the test module.
+"tests/behaviour/_bounded_capture_steps.py" = ["assert"]
 
 [tool.ruff.lint.flake8-import-conventions]
 # Declare the banned `from` imports.
@@ -416,15 +421,20 @@ source_paths = ["cuprum/"]
 # because their attribution predicate (`_observe_hook_dispatch_code`) knows
 # the trampoline's renamed copies.
 #
-# The Makefile-reading contracts also stay out. They parse the Makefile with
-# `makeutil`, a Rust binary that only the Makefile's own `makeutil` target
-# installs; a mutation run invokes pytest directly and never runs that target,
-# so the parser is absent and the contracts refuse rather than reading the
-# selector as empty. The shared failure capture confirmed this on a runner,
-# first in test_ci_exemption_contract and then in test_ci_recipe_flow_contract.
-# Three modules are about the selector itself and are omitted whole; in the
-# mixed modules only the tests that call the real parser are deselected, so
-# the rest still run and can kill mutants.
+# The Makefile-reading contracts also stay out of the run that does not
+# install the parser. They parse the Makefile with `makeutil`, a Rust binary
+# that only the Makefile's own `makeutil` target installs, and a mutation run
+# invokes pytest directly. The shared workflow now installs the pinned binary
+# for a caller that opts in with `install-makeutil: true` (declared below as a
+# required command, so an absent parser is a preflight finding rather than a
+# baseline error). These exclusions are kept until a hosted run proves the
+# install reaches the baseline, because a parser missing from the sandbox
+# would otherwise fail collection rather than read the selector as empty. The
+# shared failure capture confirmed that failure on a runner, first in
+# test_ci_exemption_contract and then in test_ci_recipe_flow_contract. Three
+# modules are about the selector itself and are omitted whole; in the mixed
+# modules only the tests that call the real parser are deselected, so the rest
+# still run and can kill mutants.
 pytest_add_cli_args_test_selection = [
     "tests/",
     "cuprum/unittests/",
@@ -547,6 +557,15 @@ sandbox_paths = [
 # the baseline needs the make executable itself, not just the copied Makefile.
 [[tool.mutation-preflight.require_commands]]
 name = "make"
+
+# The Makefile-reading contracts parse the Makefile with makeutil, and the
+# baseline collects them (see the selection notes above). A mutation job runs
+# pytest directly and never the Makefile's own `makeutil` target, so the shared
+# workflow installs the pinned binary when the caller opts in with
+# `install-makeutil: true`. Declaring it here turns an absent parser into a
+# named preflight finding instead of a baseline error inside the sandbox.
+[[tool.mutation-preflight.require_commands]]
+name = "makeutil"
 
 # The Makefile parses its root-relative pins while it loads, so a dry run is
 # the smallest command that proves those files reached the sandbox. Declared
@@ -729,9 +748,9 @@ reason = "Called only by _RetentionTracingMixin.report_retention, which _Retenti
 [[tool.skylos.dead_code.entrypoints]]
 type = "function"
 full_name = [
-    "cuprum.capture_policy._is_positive_int",
+    "cuprum._capture_bound._is_positive_int",
 ]
-reason = "Called by BoundedCapture.__post_init__ and FileBackedCapture.__post_init__ and by nothing else. The reference graph does not traverse a dataclass __post_init__ body at all, so a helper whose only callers live there reads as unreferenced; a probe against skylos 4.33.2 confirmed it follows a plain __init__ and an explicit dataclass __init__, but not __post_init__, with slots and frozen ruled out as the trigger. Both policies reject a non-positive bound through this helper, covered by test_bounded_capture_rejects_a_non_positive_bound and test_file_backed_capture_rejects_a_non_positive_threshold."
+reason = "Called by BoundedCapture.__post_init__, FileBackedCapture.__post_init__, and HeadBoundedCapture.__post_init__ and by nothing else. The reference graph does not traverse a dataclass __post_init__ body at all, so a helper whose only callers live there reads as unreferenced; a probe against skylos 4.33.2 confirmed it follows a plain __init__ and an explicit dataclass __init__, but not __post_init__, with slots and frozen ruled out as the trigger. All three policies reject a non-positive bound through this helper, covered by test_bounded_capture_rejects_a_non_positive_bound, test_file_backed_capture_rejects_a_non_positive_threshold, and test_head_bounded_capture_rejects_a_non_positive_bound."
 
 [[tool.skylos.dead_code.entrypoints]]
 type = "method"
@@ -911,8 +930,18 @@ members = [
 reason = "One per-channel reporter body, over each channel's own event type. The overlap is the hook-invocation and hook-result-report shape: `_invoke_capture_hook ~ _invoke_echo_hook`, one `__all__` tail, and one string `ContextVar` declaration whose channel name differs only in the word. Each channel's log action, `extra` keys, and event fields are its own and separately observable API, so a shared emitter would need a mode flag over which vocabulary to read and which log record to write. The `ContextVar` name is a diagnostic identity: two channels sharing one variable would silently merge their hooks. The registration handles are already shared — both subclass `_TokenTupleRegistration` — so only the emission text remains here."
 
 [[tool.duplication_gate.allow]]
-unit = "cuprum/_capture_accumulators.py::cleanup"
-reason = "One key covers both of the full and bounded accumulators' `cleanup` methods, because the family is two methods of one module rather than two modules sharing an idiom. Each drops its retained bytes by rebinding the buffer, because a memory-backed policy owns nothing on disk to remove; the two classes are deliberately unrelated, the shared `CaptureSink` protocol is structural, and a common base would exist only to hold those two lines. The file-backed accumulator's cleanup is genuinely different — it awaits a spill handle — so there is no third body a shared method could cover."
+members = [
+    "cuprum/_capture_accumulators.py::cleanup",
+    "cuprum/_capture_head_accumulator.py::cleanup",
+]
+reason = "One family of memory-backed accumulators' `cleanup` methods, now spanning two modules because the head policy has its own accumulator module. Each drops its retained bytes by rebinding the buffer, because a memory-backed policy owns nothing on disk to remove; the classes are deliberately unrelated, the shared `CaptureSink` protocol is structural, and a common base would exist only to hold these one-line bodies. The file-backed accumulator's cleanup is genuinely different — it awaits a spill handle — so there is no fourth body a shared method could cover. Widened from a single `unit` key to both names so the family this branch grows stays covered."
+
+[[tool.duplication_gate.allow]]
+members = [
+    "cuprum/_capture_accumulators.py",
+    "cuprum/_capture_head_accumulator.py",
+]
+reason = "Two sibling bounded-capture accumulators: the tail policy (keeps the most recent bytes, dropping the head) and the head policy (keeps the first bytes, dropping the tail). What they genuinely share is already extracted — the record-and-event tail of `finalize` lives in `cuprum._capture_outcome._report_bounded_capture`, which both call. What the detector still matches is the class skeleton: the shared field declarations and the two methods whose bodies differ in the operation that defines each policy. `absorb` keeps the front in one and trims the back in the other; the tail tracks a BOM prefix and a stream offset for fixed-width realignment, which the head needs neither of, and the trim functions differ (leading/anchor repair for a tail versus trailing pending-byte repair for a head). A common base would have to hold `absorb` and `finalize` behind a retention-direction switch — the boolean-mode/inheritance helper the adoption boundary forbids — so the two classes stay unrelated and only the truly common reporting is shared."
 
 # --- Parallel structures -------------------------------------------------
 #

@@ -115,19 +115,19 @@ class RunOutputOptions(_ResolvedOptionsMixin):
         of echoing, so a captured stream can remain silent and an echoed stream
         can be left uncaptured.
     capture_stdout : CapturePolicy | bool | None, keyword-only, default=None
-        How stdout is captured. ``None`` inherits ``capture``; a policy is
-        used as given; ``True`` and ``False`` are the shorthand's spelling for
-        a complete capture and no capture. A
-        :class:`~cuprum.capture_policy.BoundedCapture` retains the most recent
-        ``max_bytes`` of the stream and reports the exact dropped byte count,
-        and a :class:`~cuprum.capture_policy.FileBackedCapture` spills to a
-        temporary file past a threshold, reporting the path instead of the
-        text. A bounded *text* capture is refused before spawning under an
-        encoding whose code-point boundaries a truncated tail cannot repair,
-        which is every multi-byte codec except UTF-8 and fixed-width UTF-16
-        or UTF-32; byte captures are not restricted. The policy governs the
-        capture tap only: bytes a pipeline stage relays to the next stage are
-        never affected.
+        How stdout is captured. ``None`` inherits ``capture``; a policy is used
+        as given; ``True``/``False`` are the shorthand for capture/none. A
+        :class:`~cuprum.capture_policy.BoundedCapture` keeps the most recent
+        ``max_bytes``, a :class:`~cuprum.capture_policy.HeadBoundedCapture` its
+        *first* ``max_bytes``, both reporting the exact dropped byte count, and
+        a :class:`~cuprum.capture_policy.FileBackedCapture` spills to a file
+        past a threshold. A *tail* text capture is refused under an encoding
+        whose code-point boundaries a cut tail cannot repair (every multi-byte
+        codec but UTF-8 and fixed-width UTF-16/32); a *head* capture admits
+        nearly every encoding, refusing only those whose decoded text is not a
+        prefix of the stream's (IDNA, punycode, and the unicode-escape family).
+        The policy governs the capture tap only: bytes a pipeline stage relays
+        to the next stage are unaffected.
     capture_stderr : CapturePolicy | bool | None, keyword-only, default=None
         How stderr is captured, resolved exactly as ``capture_stdout`` is and
         independently of it, so the two streams can be configured differently
@@ -198,14 +198,16 @@ class RunOutputOptions(_ResolvedOptionsMixin):
         loop. Requires ``idle_after``.
     stdin : StdioTarget | None, default=None
         Where the child's standard input is bound, for the two variants that
-        describe the stream itself. ``StdioTarget.pipe()`` asks for a
-        library-owned pipe that nothing writes to, so a child reading stdin
-        sees EOF instead of the parent's terminal; ``StdioTarget.inherit()``
-        asks for the parent's stdin, which is the default. The actual input is
-        supplied through ``SafeCmd.run``'s ``stdin=`` argument --- a
-        ``StdinInput`` payload or a ``StdinStream`` producer --- and either
-        form implies a pipe. A ``path`` or ``fd`` target is rejected here: an
-        input descriptor belongs to the source, not to these options.
+        describe the stream itself. Left unset, the child reads ``/dev/null``
+        and sees end-of-file at once, so a command given no input never waits
+        on the parent's terminal, redirected file, or open pipe.
+        ``StdioTarget.pipe()`` asks for a library-owned pipe that nothing
+        writes to, which also gives the child EOF; ``StdioTarget.inherit()``
+        asks for the parent's own stdin and is the only way to select it. The
+        actual input is supplied through ``SafeCmd.run``'s ``stdin=`` argument
+        --- a ``StdinInput`` payload or a ``StdinStream`` producer --- and
+        either form implies a pipe. A ``path`` or ``fd`` target is rejected
+        here: an input descriptor belongs to the source, not to these options.
     delivery : BoundedDelivery | None, keyword-only, default=None
         Opt into one byte-bounded delivery worker per run. Sink writes happen
         away from the execution loop; dropped output is reported while capture
@@ -311,8 +313,9 @@ class RunOutputOptions(_ResolvedOptionsMixin):
     sink: sinks.OutputSink | None = None
     group: bool = False
     annotate_failure: bool = False
-    # The three standard streams default to ``None``. ``stdin`` then inherits
-    # the parent's stream; ``stdout`` and ``stderr`` resolve to a pipe when
+    # The three standard streams default to ``None``. An unset ``stdin`` gives
+    # the child ``/dev/null`` when no source is supplied, so it reads
+    # end-of-file at once; ``stdout`` and ``stderr`` resolve to a pipe when
     # capture, echo, idle reporting, or line observation needs one, and to
     # ``/dev/null`` when it does not --- never to the parent's own descriptor,
     # which would echo an unread child into the caller's terminal. Naming a

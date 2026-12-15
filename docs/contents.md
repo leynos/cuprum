@@ -56,6 +56,10 @@ open each document.
 - [Coverage timeout tiers](coverage-timeout-tiers.md) - the four nested
   timeouts that bound a coverage run, plus the separate boundary-harness
   compile tier and its per-test allowance.
+- [Pytest layout fidelity evidence](pytest-layout-fidelity-evidence.md) - the
+  serial-versus-xdist node, outcome, skip and xfail comparison for issue #607's
+  three selected batches, the two evidence-instrument defects it fixed, and the
+  limits of the measurement.
 
 ## Vendored upstream documentation
 
@@ -189,6 +193,14 @@ and the content boundary.
   accepted decision to compose a caller-owned, spawn-inclusive watchdog from
   `RunningCommand.wait(timeout=...)`, preserving the wait-relative timeout
   contract and adding no runtime API.
+- [ADR-034: Default standalone command stdin to end-of-file][adr-034] -
+  accepted decision to hand a command that supplies no input `devnull`, while
+  keeping explicit inheritance, the explicit empty pipe, and the pipeline head
+  default distinct.
+- [ADR-035: Serialize worktree project-environment access][adr-035] - accepted
+  decision to take one exclusive lock per worktree for every active project
+  environment operation, covering direct Make gates and repository-owned
+  workflow entrypoints.
 
 ## Requests for comments
 
@@ -281,7 +293,9 @@ and the content boundary.
 [adr-031]: adrs/adr-0031-retain-default-nextest-scheduling.md
 [adr-032]: adrs/adr-0032-owned-live-byte-streams.md
 [adr-033]: adrs/adr-0033-owned-handle-lifetime-budget.md
+[adr-034]: adrs/adr-0034-default-standalone-command-stdin-to-end-of-file.md
 [execplan-777]: execplans/issue-777-audition-validated-integer-crates-at-the-buffersize-boundary.md
+[adr-035]: adrs/adr-0035-serialize-worktree-project-environment-access.md
 [local-validation]: local-validation-of-github-actions-with-act-and-pytest.md
 [migration-020]: v0-2-0-migration-guide.md
 [rstest-bdd-guide]: rstest-bdd-users-guide.md

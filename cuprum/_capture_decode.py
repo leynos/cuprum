@@ -6,15 +6,13 @@ Two concerns live here, and both are about *decoding* rather than retaining.
 is told once, at construction, how to render, which is also what lets it emit
 its events already knowing which stream they describe.
 
-:func:`_trim_to_code_point` is the one place a byte bound meets a text
-encoding. A bounded capture keeps the most recent bytes of a stream, and the
-cut that keeps it bounded can land inside a code point, so the retained tail
-has to be trimmed before it is decoded; :func:`_render` then walks the same
-path the drain's own seam walks, so an accumulator's payload and the drain's
-cannot disagree about type or decoding.
-
-Keeping these apart from the accumulators is what stops the optional imports
-pulling backwards: only this module needs the codec registry.
+:func:`_trim_to_code_point` and :func:`_trim_head_to_code_point` are where a
+byte bound meets a text encoding. A tail capture can begin inside a code point
+and a head capture can end inside one, so either retained edge is trimmed
+before it is decoded; :func:`_render` then walks the same path the drain's own
+seam walks, so an accumulator's payload and the drain's cannot disagree about
+type or decoding. Keeping these apart from the accumulators stops the optional
+imports pulling backwards: only this module needs the codec registry.
 """
 
 from __future__ import annotations
@@ -32,6 +30,7 @@ __all__ = [
     "_DecodeSettings",
     "_bounded_settings",
     "_render",
+    "_trim_head_to_code_point",
     "_trim_to_code_point",
 ]
 
@@ -153,12 +152,33 @@ def _bounded_settings(settings: _DecodeSettings, prefix: bytes) -> _DecodeSettin
         unchanged.
     """
     family = _canonical_encoding(settings.encoding)
-    if family == "utf-8-sig":
-        return dc.replace(settings, encoding="utf-8")
     if family not in _BOM_SELECTED_CODECS:
         return settings
-    codec = _mark_selected_codec(family, prefix) or _native_codec(family)
-    return dc.replace(settings, encoding=codec)
+    return dc.replace(settings, encoding=_resolved_codec(settings.encoding, prefix))
+
+
+def _resolved_codec(encoding: str, prefix: bytes) -> str:
+    """Return the concrete codec *encoding* resolves to given *prefix* bytes.
+
+    A mark-selected family (``utf-16``, ``utf-32``, ``utf-8-sig``) names a codec
+    whose byte order or identity is fixed by a leading mark, so the concrete
+    codec depends on the bytes in hand. ``utf-8-sig`` collapses to plain
+    ``utf-8`` once its mark can no longer be seen; the other families resolve by
+    the mark *prefix* opens with, or, mark-less, by the platform's native order
+    a whole-stream decode would have assumed. Every other encoding already fixes
+    its own order and is returned unchanged.
+
+    Returns
+    -------
+    str
+        The concrete codec for *encoding* given *prefix*.
+    """
+    family = _canonical_encoding(encoding)
+    if family == "utf-8-sig":
+        return "utf-8"
+    if family not in _BOM_SELECTED_CODECS:
+        return encoding
+    return _mark_selected_codec(family, prefix) or _native_codec(family)
 
 
 def _native_codec(family: str) -> str:
@@ -274,6 +294,67 @@ def _trim_to_code_point(
     retained = tail[cut:]
     pending = _pending_bytes(retained, settings.encoding)
     return retained[: len(retained) - pending] if pending else retained
+
+
+def _trim_head_to_code_point(head: bytes, settings: _DecodeSettings) -> bytes:
+    r"""Return the longest prefix of *head* that decodes cleanly to its end.
+
+    The mirror of :func:`_trim_to_code_point` for the policy that keeps a
+    stream's *head*. A head begins at the stream's first byte, so only its
+    trailing edge can need repair.
+
+    The trim returns the *longest* prefix a strict final decode accepts, not
+    simply the head minus its pending bytes: a codec can hold a sequence pending
+    that nonetheless decodes to real text when finalized (UTF-7 buffers an open
+    shift ``b"+AKM"`` that already means ``£``), so dropping every pending byte
+    would discard characters the child wrote. IDNA and punycode never reach here
+    — a head capture refuses them before the run
+    (:func:`cuprum._bounded_encoding._reject_nonprefix_head`) — and a transform
+    codec that cannot describe its trailing unit is left untrimmed, so its own
+    ``LookupError`` surfaces from the decode.
+
+    Parameters
+    ----------
+    head : bytes
+        The first bytes of the child's stream, as the bound retained them.
+    settings : _DecodeSettings
+        The run's decoding, whose encoding decides where the trailing cut is
+        safe.
+
+    Returns
+    -------
+    bytes
+        A prefix of *head*, never longer than the input, losing at most the
+        one incomplete code unit the cut left at the trailing edge.
+
+    Examples
+    --------
+    >>> settings = _DecodeSettings("utf-8", "strict", capture_bytes=False)
+    >>> _trim_head_to_code_point("aé中".encode()[:-1], settings)
+    b'a\xc3\xa9'
+    """
+    codec = _resolved_codec(settings.encoding, head)
+    try:
+        pending = _pending_bytes(head, codec)
+    except (LookupError, TypeError, AssertionError, UnicodeError):
+        # A codec with no incremental decoder, or one that asserts instead of
+        # reporting state, cannot describe its trailing unit. Trimming nothing
+        # keeps the caller's failure where it belongs, in the decode.
+        return head
+    if not pending:
+        return head
+    # The pending report can *overstate* (see the docstring): UTF-7 reports all
+    # five bytes of ``b"+AKMg"`` pending though ``b"+AKM"`` already decodes to
+    # ``£``. Try the longest prefix first and keep the first a strict final
+    # decode accepts; the window is at most ``pending`` bytes.
+    floor = len(head) - pending
+    for end in range(len(head), floor - 1, -1):
+        try:
+            head[:end].decode(codec)
+        except (UnicodeDecodeError, UnicodeError):
+            continue
+        return head[:end]
+    return head[:floor]
 
 
 def _canonical_encoding(encoding: str) -> str:

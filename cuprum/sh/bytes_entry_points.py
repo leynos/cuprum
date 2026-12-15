@@ -91,8 +91,8 @@ class _BytesEntryPoints:
             Execution settings, including echo sinks and text encoding.
         stdin : StdinInput | StdinStream | None, default=None
             Optional stdin source, as for :meth:`run`: a complete payload, a
-            producer pulled one chunk at a time, or ``None`` to inherit the
-            parent's stdin.
+            producer pulled one chunk at a time, or ``None`` for an empty
+            stream that reads end-of-file at once.
 
         Returns
         -------
@@ -155,8 +155,8 @@ class _BytesEntryPoints:
             Execution settings, including echo sinks and text encoding.
         stdin : StdinInput | StdinStream | None, default=None
             Optional stdin source, as for :meth:`run`: a complete payload, a
-            producer pulled one chunk at a time, or ``None`` to inherit the
-            parent's stdin.
+            producer pulled one chunk at a time, or ``None`` for an empty
+            stream that reads end-of-file at once.
 
         Returns
         -------

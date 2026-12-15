@@ -1636,9 +1636,12 @@ neither a policy nor a `bool` is rejected with `ValueError` before the spawn
 rather than at the drain, so a caller learns of a typo before a child runs
 rather than after it has captured something unintended.
 
-Three policies exist. `FullCapture` retains the stream completely in the
+Four policies exist. `FullCapture` retains the stream completely in the
 parent's memory and is what `capture=True` and the default resolve to.
 `BoundedCapture(max_bytes=N)` retains the last `N` bytes in memory.
+`HeadBoundedCapture(max_bytes=N)` is its mirror, retaining the first `N` bytes
+for a caller that validates the head of a stream and treats a full capture as a
+fail-closed truncation signal.
 `FileBackedCapture(spill_threshold_bytes=…, directory=…, keep_file=…)` retains
 the stream on the heap until it passes the threshold, then moves it to a file
 and appends there, so retention stops tracking the child's output.
@@ -1704,6 +1707,30 @@ as text can use `FullCapture` or `FileBackedCapture`, which do not truncate the
 leading edge. Both the single-command and the pipeline paths consult the same
 check before spawning, so no entry point can reach the drain with a policy the
 other refuses.
+
+`HeadBoundedCapture` keeps the leading `N` bytes and is the mirror of
+`BoundedCapture` in everything a caller reasons about: the same byte bound, the
+same exact `dropped_bytes`, and the same guarantee that memory does not track
+the child's output. Its one structural difference decides its treatment of
+encodings. A tail can begin inside a code point, so the tail path must find a
+boundary the bound has already discarded, and the repair covers only two
+families. A head always begins at the stream's first byte and is only ever cut
+at its *end*. `cuprum._capture_decode._trim_head_to_code_point` therefore drops
+the decoder's *pending* bytes only when a strict final decode of the whole head
+fails: a codec can hold trailing bytes pending that nonetheless decode to real
+text (UTF-7 buffers an open shift sequence that already means a character), so
+the pending report alone is not a reliable signal. The trim applies no
+leading-edge realignment and confines the byte-exact exemption to the same
+place the tail path does. Because a head is a prefix whose decode is
+prefix-monotonic for every ordinary codec, a head-bounded text capture admits
+the Shift-JIS and ISO-2022 families the tail policy refuses. The one exception
+is a codec whose decoding is not prefix-monotonic at all: IDNA and punycode
+decode a whole label rather than a prefix of one, and the unicode-escape family
+gives a backslash sequence a meaning that changes when it is cut, so a
+byte-truncated head under them is not the beginning of the stream's text. A
+head-bounded text capture refuses that handful before spawning. A head keeps
+the front of the stream and discards the back, so the trimming it needs is
+strictly simpler than the tail's.
 
 A capture policy governs what the *result* retains. It does not govern what a
 pipeline stage hands to the next stage: an interior stage's stdout is the
@@ -1934,7 +1961,12 @@ For a single `SafeCmd`:
 
 - `cmd.run()` starts the process and awaits its completion;
 - stdin can be provided as a bytes object, string, or async iterator (design
-  detail);
+  detail). A run that supplies no source and no `RunOutputOptions.stdin` target
+  hands the child `devnull`, so it reads end-of-file at once;
+  `StdioTarget.inherit()` is the only way to pass the parent's stdin through,
+  and `StdioTarget.pipe()` gives a library-owned pipe closed at once. The
+  reasoning is recorded in
+  [ADR-034](adrs/adr-0034-default-standalone-command-stdin-to-end-of-file.md);
 - stdout/stderr are read asynchronously, optionally feeding tee sinks and
   capture buffers;
 - on completion, `run()` returns the captured output (or a richer result

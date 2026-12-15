@@ -21,6 +21,11 @@ compares against. The echo scenario asserts the mirror holds the whole
 payload, which is only a meaningful comparison because the payload exceeds
 the bound. The remaining scenarios end in the relay stage, whose stdout is
 the whole payload and whose stderr is longer still.
+
+The payload, stage sources, and run helpers live in
+``tests/behaviour/_bounded_capture_steps.py`` so the head scenarios in
+``test_head_bounded_capture_behaviour.py`` drive the identical pipeline; only
+the step decorators are declared here.
 """
 
 from __future__ import annotations
@@ -30,106 +35,26 @@ import typing as typ
 
 from pytest_bdd import given, scenario, then, when
 
-from cuprum import ExecutionContext, ScopeConfig, scoped
-from cuprum.capture_policy import BoundedCapture, CapturedStream, FullCapture
-from cuprum.sh import Pipeline, PipelineResult, RunOutputOptions, SafeCmd
-from tests.helpers.catalogue import build_python_catalogue_env
-
-# The payload the producer writes, the bound applied to it, and what follows
-# from the two: the tail a bounded capture must retain, and the count it must
-# report as dropped.
-_PAYLOAD = "abcdefghijklmnop"
-_PAYLOAD_LEN = len(_PAYLOAD)
-_BOUND = 8
-_TAIL = _PAYLOAD[-_BOUND:]
-_DROPPED = _PAYLOAD_LEN - _BOUND
-_ANNOUNCEMENT = str(_PAYLOAD_LEN)
-
-# The relay's stderr is longer than the bound on purpose: a whole-stream
-# assertion needs a case where the whole differs from the tail. The marker is
-# the one byte a run would retain if it bounded this stream, and combining it
-# with the announcement makes the two values differ in both content and length.
-_STDERR_MARKER = "e"
-_STDERR_LEN = 4 * _BOUND
-
-# The producer writes its payload and exits; it neither reads nor reports.
-_PRODUCER_SOURCE = f"import sys; sys.stdout.write({_PAYLOAD!r})"
-
-# Relays stdin to stdout unchanged while announcing the payload's length on
-# stderr. Two assertions ride on this: the relayed stdout proves the second
-# stage read the whole stream, and the stderr announcement proves a second
-# stream's policy ran independently of the first's.
-_STDERR_FILLER_COUNT = _STDERR_LEN - len(_ANNOUNCEMENT)
-_RELAY_SOURCE = (
-    "import sys; data = sys.stdin.read(); "
-    "sys.stdout.write(data); "
-    f"sys.stderr.write(str(len(data)) + {_STDERR_MARKER!r} * {_STDERR_FILLER_COUNT})"
+from cuprum import ExecutionContext
+from cuprum.capture_policy import BoundedCapture, FullCapture
+from cuprum.sh import PipelineResult, RunOutputOptions
+from tests.behaviour._bounded_capture_steps import ANNOUNCEMENT as _ANNOUNCEMENT
+from tests.behaviour._bounded_capture_steps import BOUND as _BOUND
+from tests.behaviour._bounded_capture_steps import DROPPED as _DROPPED
+from tests.behaviour._bounded_capture_steps import PAYLOAD as _PAYLOAD
+from tests.behaviour._bounded_capture_steps import PAYLOAD_LEN as _PAYLOAD_LEN
+from tests.behaviour._bounded_capture_steps import (
+    PRODUCER_SOURCE as _PRODUCER_SOURCE,
 )
-
-# What the relay's stderr must hold: the announcement followed by the filler,
-# so its length is *not* the announcement's. A run that applied the stdout
-# bound here would report a tail shorter than the bound (because the retained
-# tail is bounded), and one that reported only the announcement would fail the
-# exact comparison.
-_STDERR_TEXT = _ANNOUNCEMENT + _STDERR_MARKER * (_STDERR_LEN - len(_ANNOUNCEMENT))
-
-# The consumer of the relay scenario: reports only the number of bytes it read.
-# Its whole output is a couple of bytes, far below the bound, so what it
-# reports is a measurement of the relay rather than of any policy.
-_REPORTER_SOURCE = "import sys; sys.stdout.write(str(len(sys.stdin.read())))"
-
-
-def _run_pipeline(
-    stages: list[str],
-    options: RunOutputOptions,
-    *,
-    context: ExecutionContext | None = None,
-) -> PipelineResult:
-    """Build and run *stages* under one catalogue scope, applying *options*.
-
-    ``SafeCmd.__or__`` returns a ``Pipeline`` while the fold starts at a single
-    ``SafeCmd``, so the local is typed at the wider union the reassignment
-    actually produces and narrowed once the fold is done. The assertion is what
-    makes the narrowing honest rather than assumed: every scenario here runs a
-    real two-stage pipeline, and a fold that had somehow left a bare command
-    would have nothing to relay between.
-
-    Parameters
-    ----------
-    stages : list[str]
-        The Python source for each stage, in pipeline order.
-    options : RunOutputOptions
-        The output behaviour the scenario exercises.
-    context : ExecutionContext | None
-        Where the run's echo sinks go. ``None`` keeps the default, which
-        writes to the test process's own streams; the echo scenario passes
-        sinks so it can read what was mirrored.
-
-    Returns
-    -------
-    PipelineResult
-        The completed run, holding every stage and both streams' captures.
-    """
-    env = build_python_catalogue_env()
-    commands: list[SafeCmd] = [env.builder("-c", source) for source in stages]
-    pipeline: SafeCmd | Pipeline = commands[0]
-    for command in commands[1:]:
-        pipeline |= command
-    assert isinstance(pipeline, Pipeline), (
-        f"these scenarios run pipelines, so the fold must produce one; got {pipeline!r}"
-    )
-    with scoped(ScopeConfig(allowlist=frozenset({env.program}))):
-        return pipeline.run_sync(output=options, context=context)
-
-
-def _capture(result: PipelineResult, stream: str) -> CapturedStream:
-    """Return the record *result* reports for *stream*, asserting there is one."""
-    matching = [record for record in result.captures if record.stream == stream]
-    assert len(matching) == 1, (
-        f"the run must report exactly one {stream} capture; "
-        f"got {list(result.captures)!r}"
-    )
-    return matching[0]
+from tests.behaviour._bounded_capture_steps import RELAY_SOURCE as _RELAY_SOURCE
+from tests.behaviour._bounded_capture_steps import (
+    REPORTER_SOURCE as _REPORTER_SOURCE,
+)
+from tests.behaviour._bounded_capture_steps import STDERR_LEN as _STDERR_LEN
+from tests.behaviour._bounded_capture_steps import STDERR_TEXT as _STDERR_TEXT
+from tests.behaviour._bounded_capture_steps import TAIL as _TAIL
+from tests.behaviour._bounded_capture_steps import capture as _capture
+from tests.behaviour._bounded_capture_steps import run_pipeline as _run_pipeline
 
 
 @scenario(

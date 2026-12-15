@@ -38,16 +38,73 @@ as a default.
   behaves the same way. Prefer those forms, because `uv run python script.py`
   starts the interpreter directly and, as observed with uv 0.13.2, does not
   install the script's inline dependencies.
-- External processes are invoked via
-  [`cuprum` v0.2.0-beta2][cuprum-guide] to provide typed, allowlist-based
-  command execution rather than ad‑hoc shell strings. Cuprum's catalogue system
-  reduces accidental invocation of unregistered executables, but registering an
-  interpreter such as `sh`, `bash` or `python` still permits arbitrary code
-  execution through caller-supplied arguments. An explicit executable policy
-  plus separate validation of caller-supplied arguments remain required.
+- External processes are invoked via [`plumbum`][plumbum-docs] until
+  [`cuprum`][cuprum-releases] v0.2.0 is published on the
+  [releases page][cuprum-releases]. After that release, new scripts use cuprum,
+  and existing plumbum scripts migrate in the adoption wave described below.
+  Dated 2026-12-14. Section [Adoption sequence](#adoption-sequence) records the
+  interim and post-release phases; read it before choosing a runner.
+- Either runner exists to provide typed, structured command execution rather
+  than ad‑hoc shell strings. A catalogue or command table reduces accidental
+  invocation of unregistered executables, but registering an interpreter such as
+  `sh`, `bash` or `python` still permits arbitrary code execution through
+  caller-supplied arguments. An explicit executable policy plus separate
+  validation of caller-supplied arguments remain required.
 - File‑system interactions use `pathlib.Path`. Higher‑level operations (for
   example, copying or removing trees) go through the `shutil` standard library
   module.
+
+## Adoption sequence
+
+This policy is dated 2026-12-14 and is deliberately two‑phase. A reader who
+finds this document after the release date should confirm the phase by checking
+whether v0.2.0 appears on the [releases page][cuprum-releases], rather than
+trusting the date alone. The [v0.2.0 milestone][cuprum-milestone] tracks the
+work; a milestone is not a publication, so its status does not settle the phase.
+
+### Phase 1: before cuprum v0.2.0 (current)
+
+- New scripts use plumbum. The plumbum idiom for a checked command call looks
+  like this:
+
+  <!-- illustrative-example: plumbum-phase-1 -->
+  ```python
+  from plumbum.cmd import git
+
+  # Captured stdout; a non-zero exit raises ProcessExecutionError.
+  last_commit = git["--no-pager", "log", "-1", "--pretty=%H"]().strip()
+  ```
+
+  Plumbum raises `ProcessExecutionError` on a non-zero exit, so the error path
+  is an exception rather than a result to inspect.
+- Cuprum is exercised by its own dogfooding target, [lading][lading], and by
+  this repository's own test suite. A script may adopt cuprum ahead of the
+  release, but that is a deliberate, reviewed exception rather than the
+  default, and it pins an exact prerelease.
+- The cuprum examples in this document are maintained for that exception and
+  for Phase 2. Their presence is not an instruction to adopt cuprum now, and
+  this document does not yet carry parallel plumbum examples for every case.
+- Treat every prerelease, including `0.2.0b2` and `0.2.0b3`, as a moving
+  target. An open milestone is not a release commitment; do not describe a
+  prerelease as the final or stable API.
+
+### Phase 2: after cuprum v0.2.0
+
+- New scripts use cuprum, pinned to the released version.
+- Existing plumbum scripts migrate in the adoption wave below rather than
+  opportunistically, so that a migration is reviewable as one change.
+
+### Adoption wave
+
+Wider adoption proceeds in this order once v0.2.0 is out:
+
+1. Concordat and `shared-actions`, which carry the shared standards and
+   reusable workflow definitions.
+2. Repositories holding internal tooling and Continuous Integration (CI)
+   scripts.
+
+Until a repository is reached by the wave, its existing plumbum scripts remain
+correct for it. A plumbum script is superseded, not wrong.
 
 ## About the examples
 
@@ -59,6 +116,11 @@ document uses two marker kinds:
 - `<!-- illustrative-example: name -->` marks a fence that is published for
   copying but is not executed. The exclusions are deliberate and are listed
   below.
+
+The complete scripts below carry a `cuprum==0.2.0b3` pin because they were
+written while v0.2.0 was unreleased. Once v0.2.0 ships, pin `cuprum==0.2.0` in
+those scripts instead; the [adoption sequence](#adoption-sequence) explains
+which version applies when.
 
 The following examples are illustrative rather than executed:
 
@@ -78,6 +140,10 @@ The following examples are illustrative rather than executed:
   repository's history.
 - `pytest-plugin`, `cmd-mox-tests`, `cmd-mox-spy`: require `cmd-mox`, which
   Cuprum does not depend on.
+- `plumbum-phase-1`: demonstrates the runner that Phase 1 prescribes, and
+  Cuprum does not depend on `plumbum`.
+- `project-settings-fields`: a constructor argument fragment, not a complete
+  script.
 - `cyclopts-parameter-name`, `cyclopts-parameter-config`,
   `cyclopts-parameter-output`: fragments rather than complete scripts.
 - `ci-build-workflow`: a YAML workflow fragment, not Python.
@@ -92,7 +158,7 @@ Employ Cyclopts when a script requires parameters, particularly under CI with
 #!/usr/bin/env -S uv run --script
 # /// script
 # requires-python = ">=3.14"
-# dependencies = ["cyclopts>=4.0", "cuprum==0.2.0b2"]
+# dependencies = ["cyclopts>=4.0", "cuprum==0.2.0b3"]
 # ///
 from __future__ import annotations
 
@@ -200,12 +266,54 @@ Guidance:
 
 ## cuprum: typed command execution
 
-All new and updated scripts that launch external processes must use cuprum
-v0.2.0-beta2. Pin `cuprum==0.2.0b2` in the script's PEP 723 dependency block or
-the project's dependencies. `0.2.0b2` is the Python packaging spelling of
-v0.2.0-beta2. Do not add plumbum or direct `subprocess` calls for command
-execution. These rules and examples follow the
-[tagged users' guide][cuprum-guide].
+Cuprum is the target runner for Phase 2 of the
+[adoption sequence](#adoption-sequence); it is not yet mandatory. While v0.2.0
+is unreleased, a script either keeps plumbum or adopts cuprum deliberately as
+an early adopter; either way, do not add direct `subprocess` calls for command
+execution. Once v0.2.0 is released, new scripts use cuprum instead of plumbum.
+An early adopter pins an exact prerelease, currently `cuprum==0.2.0b3`
+(`0.2.0b3` is the Python packaging spelling of v0.2.0-beta3), and a script
+written after the release pins the released version. These rules and examples
+follow the [tagged users' guide][cuprum-guide].
+
+The remainder of this section documents cuprum's current surface so that a
+script which does adopt it ahead of the release uses it correctly. Read it as
+guidance for Phase 2 and for the early-adopter exception, not as an instruction
+to migrate now.
+
+### Naming note for copies of this document
+
+Some mirrors of this standard were written against cuprum 0.1.0 and use names
+that do not exist in the shipped package. The examples marked `tested-example`
+below are executed by this repository's documentation gate, so the names here
+are the ones the released surface provides:
+
+- The catalogue class is `ProgramCatalogue`. There is no `Catalogue`.
+- `ProgramCatalogue.from_programs(...)` exists and builds a single-project
+  catalogue. The explicit form requires `name` and `programs`; the other two
+  `ProjectSettings` fields default to empty tuples:
+
+  <!-- illustrative-example: project-settings-fields -->
+  ```python
+  ProjectSettings(
+      name="project",
+      programs=(Program("git"),),
+      # documentation_locations=() and noise_rules=() by default
+  )
+  ```
+
+  That form is the alternative when project metadata is needed; the surrounding
+  prose is in [Shared vs local catalogues](#shared-vs-local-catalogues).
+- `scoped` is available both as a module-level function and as `sh.scoped`.
+  A catalogue is supplied with the `catalogue=` keyword, not as a positional
+  argument; it reaches the command through `sh.make(program, catalogue=...)`.
+- Program names are `Program` values rather than plain strings. A `str` is
+  accepted at runtime by `from_programs`, but a typed caller should construct
+  `Program` explicitly.
+
+A copy that still shows `from cuprum import Catalogue, sh` or
+`sh.scoped(CATALOGUE)` is stale. Correct it against this section rather than
+following it.
 
 Cuprum builds argument vectors without a shell. A catalogue declares known
 programs; a scope restricts which of them may execute. Registering `sh`, `bash`
@@ -578,7 +686,7 @@ assert all(path.suffix == ".md" for path in md_files)
 #!/usr/bin/env -S uv run --script
 # /// script
 # requires-python = ">=3.14"
-# dependencies = ["cyclopts>=4.0", "cuprum==0.2.0b2"]
+# dependencies = ["cyclopts>=4.0", "cuprum==0.2.0b3"]
 # ///
 
 from __future__ import annotations
@@ -813,7 +921,9 @@ Plumbum's default non-zero-exit exception becomes an explicit result check.
 Preserve the original command's success criteria and test both failed child
 results and exceptions that prevent completion.
 
-1. Replace `plumbum` with the exact `cuprum==0.2.0b2` dependency pin.
+1. Replace `plumbum` with a `cuprum` dependency pin. An early adopter migrating
+   before the release pins the current prerelease, `cuprum==0.2.0b3`; a script
+   migrated in the adoption wave pins the released version, `cuprum==0.2.0`.
 2. Declare each executable as a `Program` and construct the shared or local
    `ProgramCatalogue` with `from_programs()`.
 3. Activate `scoped(catalogue=CATALOGUE)` and use `sh.make(GIT)` or explicitly
@@ -892,4 +1002,8 @@ language and runtime section requires.
 This document should be referenced when introducing or updating automation
 scripts to maintain a consistent developer experience across projects.
 
-[cuprum-guide]: https://github.com/leynos/cuprum/blob/v0.2.0-beta2/docs/users-guide.md
+[cuprum-guide]: https://github.com/leynos/cuprum/blob/v0.2.0-beta3/docs/users-guide.md
+[cuprum-milestone]: https://github.com/leynos/cuprum/milestone/1
+[cuprum-releases]: https://github.com/leynos/cuprum/releases
+[lading]: https://github.com/leynos/lading
+[plumbum-docs]: https://plumbum.readthedocs.io

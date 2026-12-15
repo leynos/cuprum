@@ -265,8 +265,14 @@ class TestThePaidJobGate:
         assert (
             "make develop MATURIN_DEVELOP_FLAGS='--release --skip-install'" in script
         ), "the benchmark must use the shared optimized extension-build target"
-        assert "UV_CACHE_DIR=.uv-cache UV_TOOL_DIR=.uv-tools uv run python" in script, (
+        assert "UV_CACHE_DIR=.uv-cache UV_TOOL_DIR=.uv-tools" in script, (
             "the benchmark scripts must reuse checkout-local uv caches and tools"
+        )
+        assert "environment_lock.py" in script, (
+            "the benchmark scripts must take the worktree environment lock"
+        )
+        assert "uv run python" in script, (
+            "the benchmark measurements must run through uv"
         )
 
     def test_the_benchmark_job_waits_for_the_detector(
