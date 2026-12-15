@@ -33,10 +33,11 @@ runner, and pairing the capture with `BoundedCapture` does not help because
 that keeps the *tail*.
 
 After this change a caller can name `HeadBoundedCapture(max_bytes=N)` on a
-stream. The accumulator keeps the first `N` bytes it receives, keeps draining
-the rest so the child is never blocked, discards the remainder, and reports the
-exact number of bytes it dropped on the existing `CapturedStream` record. The
-retained text is a **prefix** of the child's output.
+stream. The accumulator keeps the first `N` bytes it receives, reads on past
+the bound so the bound itself never holds the child back, discards the
+remainder, and reports the exact number of bytes it dropped on the existing
+`CapturedStream` record. The retained text is a **prefix** of the child's
+output.
 
 The observable shape, in a REPL with the package importable:
 
@@ -129,9 +130,13 @@ chunks). The head accumulator therefore only changes what a sink *retains*, not
 what the drain *reads*. That is why no timeout, transport, or Rust-path work is
 in scope.
 
-The repository's test layout: unit tests live under `cuprum/unittests/` and are
-exempt from the 400-line cap; behavioural BDD tests live under
-`tests/behaviour/` driving feature files in `tests/features/`.
+The repository's test layout: unit tests live under `cuprum/unittests/` and
+behavioural BDD tests live under `tests/behaviour/` driving feature files in
+`tests/features/`. The 400-line limit in `AGENTS.md` applies to every code
+file, tests included; the only relaxation is that the Pylint gate does not run
+its `too-many-lines` check on the test roots, so a test module over 400 lines
+is a repository-rule breach Pylint will not catch. This plan therefore keeps
+new test modules under the cap by construction rather than relying on that gap.
 
 Size survey before planning budgets: `cuprum/capture_policy.py` is 398 lines
 and near the cap, which is why the new type is extracted to a leaf module.

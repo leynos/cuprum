@@ -2449,8 +2449,9 @@ capture the stream as bytes, where nothing is decoded and no cut can be misread.
 beginning — a version banner, a first-error line, the opening of a document —
 needs the other end, and slicing the head off a fully captured stream would
 defeat the memory bound. `HeadBoundedCapture` keeps the first `max_bytes` of
-the stream, keeps draining the rest so the child is never blocked, and reports
-the exact dropped byte count on the same `CapturedStream` record:
+the stream, keeps reading the rest so the child is not held back by the _bound_
+itself, and reports the exact dropped byte count on the same `CapturedStream`
+record:
 
 <!-- tested-example: users-guide-head-bounded-capture -->
 
@@ -2481,12 +2482,17 @@ assert record.truncated is True
 Like the tail policy, a head bound is a byte count and a decision about what
 the _result_ keeps: it never shortens the relay to a downstream stage or the
 mirror an echo sink receives, and a byte-exact run (`run_bytes()`) keeps the
-child's own bytes untrimmed. It differs in one consequence worth knowing: a
-head always begins at the stream's first byte and is only ever cut at its
-_end_, so its trailing edge is all a decoder has to repair. That repair works
-for every text encoding, so unlike `BoundedCapture` a `HeadBoundedCapture`
-places no restriction on the encoding and admits the multi-byte East Asian
-codecs the tail policy refuses.
+child's own bytes untrimmed. The bound itself never stops the run reading the
+stream, but it confers no exemption from backpressure: if a consumer of the
+stream stalls — a line sink that blocks, an echoed destination that cannot keep
+up — the drain waits on it and the child's pipe can fill, exactly as it can
+with any capture policy. A head always begins at the stream's first byte and is
+only ever cut at its _end_, so its trailing edge is all a decoder has to
+repair. That repair works for every prefix-monotonic text encoding, so unlike
+`BoundedCapture` a `HeadBoundedCapture` admits the multi-byte East Asian codecs
+the tail policy refuses; only codecs whose decoded text is not a prefix of the
+stream's — IDNA and punycode, which decode whole labels — are refused for a
+head-bounded text capture.
 
 ### File-backed capture
 

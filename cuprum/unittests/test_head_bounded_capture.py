@@ -345,3 +345,44 @@ def test_a_truncating_head_capture_publishes_one_truncation_event() -> None:
         "the record and the event must agree on the drop count; "
         f"record={final.capture.dropped_bytes}, event={event.dropped_bytes}"
     )
+
+
+@pytest.mark.parametrize(
+    ("encoding", "payload", "max_bytes", "expected"),
+    [
+        # UTF-7 buffers an open shift sequence ``b"+AKM"`` that already decodes
+        # to ``£``; a trim that dropped every pending byte would return "".
+        pytest.param("utf-7", b"+AKM-x", 4, "£", id="utf-7-open-shift-retains"),
+        # The same stream with the shift terminator gone still keeps the
+        # decodable prefix rather than dropping it.
+        pytest.param("utf-7", b"+AKM-x", 5, "£", id="utf-7-bound-5"),
+        # A plain UTF-7 tail cut inside a multi-byte shift drops only the
+        # incomplete unit, keeping the complete characters before it.
+        pytest.param("utf-7", "aé".encode("utf-7"), 2, "a", id="utf-7-partial-shift"),
+    ],
+)
+def test_a_head_bound_keeps_a_pending_sequence_that_decodes(
+    encoding: str,
+    payload: bytes,
+    max_bytes: int,
+    expected: str,
+) -> None:
+    """Pending bytes are dropped only when they are genuinely incomplete.
+
+    A codec can hold trailing bytes *pending* that nonetheless decode to real
+    text when finalized: UTF-7 buffers an open shift sequence that already means
+    a character. The trim must decide by what the final decoder accepts, not by
+    the pending report alone, or it discards characters the child wrote.
+    """
+    sink = _sink(
+        HeadBoundedCapture(max_bytes=max_bytes),
+        settings=_DecodeSettings(encoding, "strict", capture_bytes=False),
+    )
+
+    _absorb(sink, [payload[:max_bytes]])
+    final = _finalize(sink)
+
+    assert final.payload == expected, (
+        f"a head under {encoding!r} must keep the finalizable prefix; got "
+        f"{final.payload!r}, expected {expected!r}"
+    )

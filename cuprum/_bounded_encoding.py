@@ -16,12 +16,20 @@ already thrown away. A Shift-JIS stream cut between ``b"\\x81"`` and
 ``b"a"`` would decode the orphaned trail byte on its own and put a character on
 the result the child never wrote.
 
-So a text-mode bounded capture is accepted only for encodings this module can
+So a text-mode *tail* capture is accepted only for encodings this module can
 classify as safe, and refused before anything is spawned otherwise. Refusing
 early is the honest answer: the alternative is a truncation that silently
 invents a character, and no caller can want that. The bound is still exactly a
 byte bound; what is restricted is which codecs a truncated tail can be read
 under.
+
+A *head* capture cuts only the trailing edge, and a head always begins at the
+stream's first byte, so almost every codec is admissible: the decoder's own
+finalizable-prefix report repairs the cut. The exception is the codecs whose
+decoding is not prefix-monotonic at all — IDNA and punycode decode a whole
+label, so a truncated label decodes to text that does not begin the stream.
+Those are refused for a head-bounded text capture, the only codecs a head
+cannot honour its prefix promise under.
 
 A byte-exact capture is never trimmed and is therefore never restricted: bytes
 have no code-point boundaries to repair, and the encoding names only how the
@@ -36,7 +44,7 @@ from __future__ import annotations
 
 import codecs
 
-from cuprum.capture_policy import BoundedCapture, CapturePolicy
+from cuprum.capture_policy import BoundedCapture, CapturePolicy, HeadBoundedCapture
 
 __all__ = [
     "_reject_unsupported_bounded_captures",
@@ -62,6 +70,14 @@ _REPAIRABLE_CODECS: frozenset[str] = frozenset({
 # The one family name that resolves to plain UTF-8 once the bound has dropped
 # the mark selecting it, and so needs no separate treatment here.
 _MARK_ONLY_FAMILY = "utf-8-sig"
+
+# Codecs whose decoding is not prefix-monotonic: they decode a whole label or
+# domain, not a prefix of one, so a byte-truncated head under them either fails
+# to decode or decodes to text the child never wrote at that position. A
+# head-bounded text capture refuses them rather than promising a prefix it
+# cannot deliver. (``unicode_escape`` and the ``raw_unicode_escape`` family are
+# deliberately not here: they decode bytewise and stay prefix-monotonic.)
+_NONPREFIX_CODECS: frozenset[str] = frozenset({"idna", "punycode"})
 
 
 def _reject_unsupported_bounded_captures(
@@ -129,10 +145,27 @@ def _reject_unsupported_bounded_encoding(
     ValueError
         If the policy is a :class:`~cuprum.capture_policy.BoundedCapture`, the
         run is a text run, and the encoding is neither repairable by name nor
-        single-byte.
-    """
-    if capture_bytes or not isinstance(capture, BoundedCapture):
+        single-byte; or if the policy is a
+        :class:`~cuprum.capture_policy.HeadBoundedCapture`, the run is a text
+        run, and the encoding is one whose decoded text is not a prefix of the
+        whole stream's.
+    """  # ruff: ignore[docstring-extraneous-exception] - raised by the helpers this delegates to
+    if capture_bytes:
         return
+    if isinstance(capture, BoundedCapture):
+        _reject_unrepairable_tail(encoding)
+    elif isinstance(capture, HeadBoundedCapture):
+        _reject_nonprefix_head(encoding)
+
+
+def _reject_unrepairable_tail(encoding: str) -> None:
+    """Refuse a tail-bounded text capture the trim cannot repair.
+
+    Raises
+    ------
+    ValueError
+        If *encoding* is neither repairable by name nor single-byte.
+    """
     if _is_trim_safe(encoding):
         return
     msg = (
@@ -142,6 +175,41 @@ def _reject_unsupported_bounded_encoding(
         "single-byte or UTF encoding."
     )
     raise ValueError(msg)
+
+
+def _reject_nonprefix_head(encoding: str) -> None:
+    """Refuse a head-bounded text capture whose prefix is not decodable alone.
+
+    A head keeps the stream's first bytes and drops only its trailing edge, so
+    almost every text codec is admissible: the decoder's finalizable-prefix
+    report repairs the cut, and the retained text is always a prefix of the
+    whole stream's. IDNA and punycode break that promise at the root. They do
+    not decode a *prefix* of their input; they decode a whole label or domain,
+    and a byte-truncated label either fails to decode or decodes to text that is
+    not a prefix of the complete output. No trailing-edge trim can make their
+    decoding prefix-monotonic, so a head-bounded text capture under those codecs
+    is refused before the child is spawned rather than returning text that does
+    not begin the stream.
+
+    Raises
+    ------
+    ValueError
+        If the canonical form of *encoding* is a prefix-unsound transform.
+    """
+    try:
+        canonical = codecs.lookup(encoding).name
+    except LookupError:
+        # An unknown name keeps its LookupError arriving from the decode, as the
+        # tail path allows; there is no canonical form to classify.
+        return
+    if canonical in _NONPREFIX_CODECS:
+        msg = (
+            "HeadBoundedCapture requires an encoding whose decoded text is a "
+            f"prefix of the whole stream; got {encoding!r}, which decodes whole "
+            "labels rather than a prefix. Use FullCapture or FileBackedCapture "
+            "for this stream, capture it as bytes, or choose another encoding."
+        )
+        raise ValueError(msg)
 
 
 def _is_trim_safe(encoding: str) -> bool:

@@ -127,10 +127,12 @@ class RunOutputOptions(_ResolvedOptionsMixin):
         bounded *tail* text capture is refused before spawning under an
         encoding whose code-point boundaries a truncated tail cannot repair,
         which is every multi-byte codec except UTF-8 and fixed-width UTF-16 or
-        UTF-32; a bounded *head* capture places no such restriction, because
-        only its trailing edge is ever cut, and byte captures are not
-        restricted at all. The policy governs the capture tap only: bytes a
-        pipeline stage relays to the next stage are never affected.
+        UTF-32; a bounded *head* capture admits nearly every encoding because
+        only its trailing edge is ever cut, refusing only the codecs whose
+        decoded text is not a prefix of the stream's (IDNA and punycode), and
+        byte captures are not restricted at all. The policy governs the capture
+        tap only: bytes a pipeline stage relays to the next stage are never
+        affected.
     capture_stderr : CapturePolicy | bool | None, keyword-only, default=None
         How stderr is captured, resolved exactly as ``capture_stdout`` is and
         independently of it, so the two streams can be configured differently

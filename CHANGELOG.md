@@ -6,14 +6,16 @@
 
 - **Head-bounded capture policy:** `RunOutputOptions` accepts
   `HeadBoundedCapture(max_bytes=N)`, the head-keeping mirror of
-  `BoundedCapture`. It retains the first `N` bytes of a stream, keeps draining
-  the rest so the child is never blocked, and reports the exact dropped byte
-  count on the `CapturedStream` record (`policy == "head_bounded"`). A caller
-  that bounds a chatty command's memory while validating the _beginning_ of its
-  output — a version banner, a first-error line — no longer has to capture the
-  whole stream and slice the head afterwards. Unlike `BoundedCapture`, the head
-  policy places no restriction on the encoding: a head is only ever cut at its
-  trailing edge, which the decoder repairs for every text codec
+  `BoundedCapture`. It retains the first `N` bytes of a stream, reads on past
+  the bound so the bound itself never holds the child back, and reports the
+  exact dropped byte count on the `CapturedStream` record
+  (`policy == "head_bounded"`). A caller that bounds a chatty command's memory
+  while validating the _beginning_ of its output — a version banner, a
+  first-error line — no longer has to capture the whole stream and slice the
+  head afterwards. Unlike `BoundedCapture`, the head policy admits nearly every
+  text encoding — a head is only ever cut at its trailing edge, which the
+  decoder repairs — refusing only the codecs whose decoded text is not a prefix
+  of the stream's (IDNA and punycode, which decode whole labels)
   ([#825](https://github.com/leynos/cuprum/issues/825)).
 
 ## [0.2.0-beta3] - 2026-12-13

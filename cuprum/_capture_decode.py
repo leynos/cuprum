@@ -304,15 +304,21 @@ def _trim_head_to_code_point(head: bytes, settings: _DecodeSettings) -> bytes:
     The mirror of :func:`_trim_to_code_point`, for the policy that keeps a
     stream's *head* rather than its tail. A head always begins at the stream's
     first byte, so its leading edge is the stream's own and never needs repair;
-    only its trailing edge can be cut, and the decoder itself reports the
-    partial code point there. That asymmetry is why a head needs none of the
-    encoding restriction a tail does: UTF-8's continuation bytes, a fixed-width
-    unit's alignment, and a stateful codec's half-finished escape sequence are
-    all visible from the *pending* bytes the decoder holds, without any bytes
-    before the cut that the bound might have thrown away.
+    only its trailing edge can be cut, so the repair is bounded to that edge.
 
-    A codec that cannot describe its own trailing unit — a transform codec such
-    as ``base64``, which is not a text encoding at all — is left untrimmed. The
+    The trim is not simply "drop the decoder's pending bytes". A codec can hold
+    a trailing sequence *pending* that nonetheless decodes to real text when
+    finalized: UTF-7 buffers an open shift sequence ``b"+AKM"`` that already
+    means ``£``, and IDNA and punycode decode whole labels rather than a prefix
+    of one. Dropping every pending byte would then discard characters the child
+    wrote. Instead the pending bytes are a *candidate* to drop, kept only when
+    the bytes without them finalize cleanly and the bytes with them do not. A
+    codec whose decoding is not prefix-monotonic at all — IDNA and punycode are
+    refused for a head-bounded text capture before the run, so they never reach
+    here; see :func:`cuprum._bounded_encoding._reject_unsupported_head_encoding`.
+
+    A codec that cannot describe its trailing unit — a transform codec such as
+    ``base64``, which is not a text encoding at all — is left untrimmed. The
     decode that follows raises its own ``LookupError``, which is the same error
     a full capture of the same stream would raise; inventing a different one
     here would move the caller's failure for no gain.
@@ -329,7 +335,7 @@ def _trim_head_to_code_point(head: bytes, settings: _DecodeSettings) -> bytes:
     -------
     bytes
         A prefix of *head*, never longer than the input, losing at most the
-        one partial code point the cut left at the trailing edge. Nothing is
+        one incomplete code unit the cut left at the trailing edge. Nothing is
         removed from the middle.
 
     Examples
@@ -346,7 +352,21 @@ def _trim_head_to_code_point(head: bytes, settings: _DecodeSettings) -> bytes:
         # reporting state, cannot describe its trailing unit. Trimming nothing
         # keeps the caller's failure where it belongs, in the decode.
         return head
-    return head[: len(head) - pending] if pending else head
+    if not pending:
+        return head
+    # The decoder's pending bytes are only *probably* incomplete: UTF-7 holds
+    # an open shift sequence like ``b"+AKM"`` that already decodes to ``£`` when
+    # finalized. Decide by what the final decoder accepts, not by the pending
+    # report alone. A *strict* final decode of the whole head settles it: if it
+    # succeeds, nothing needs trimming; if it fails, drop the pending bytes,
+    # which is exactly the incomplete trailing unit the cut left behind. The
+    # probe is bounded to the trailing pending bytes so it never re-decodes the
+    # stream, and the caller is about to decode the retained bytes anyway.
+    try:
+        head.decode(codec)
+    except (UnicodeDecodeError, UnicodeError):
+        return head[: len(head) - pending]
+    return head
 
 
 def _canonical_encoding(encoding: str) -> str:

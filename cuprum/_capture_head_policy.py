@@ -52,12 +52,16 @@ class HeadBoundedCapture:
     :class:`~cuprum.capture_policy.BoundedCapture`; the two policies differ only
     in which end of the stream survives.
 
-    Unlike the tail policy, a head-bounded *text* capture places no restriction
-    on the encoding. A tail can begin inside a code point, so decoding it needs
-    to find a boundary the bound has already discarded; a head always begins at
-    the stream's first byte and is only ever cut at its end, where the decoder's
-    own pending-byte report repairs the seam for every text codec. A multi-byte
-    East Asian codec, refused for a tail capture, is therefore admissible here.
+    Unlike the tail policy, a head-bounded *text* capture admits nearly every
+    encoding. A tail can begin inside a code point, so decoding it needs to find
+    a boundary the bound has already discarded; a head always begins at the
+    stream's first byte and is only ever cut at its end, where a strict final
+    decode of the retained prefix mends the seam. A multi-byte East Asian codec,
+    refused for a tail capture, is therefore admissible here. The exception is a
+    codec whose decoding is not prefix-monotonic — IDNA and punycode decode a
+    whole label, not a prefix of one — so a byte-truncated head under them is
+    not the beginning of the stream's text. A head-bounded text capture refuses
+    those two before spawning.
 
     Parameters
     ----------
