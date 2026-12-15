@@ -16,6 +16,7 @@ import typing as typ
 if typ.TYPE_CHECKING:
     from cuprum._pipeline_types import _StageObservation
 
+from cuprum._shielded_cleanup import _shielded_cleanup
 from cuprum._supervised_cleanup_report import (
     SupervisedCleanupReport,
     report_supervised_cleanup,
@@ -225,12 +226,5 @@ __all__ = [
 async def settle_supervised_cleanup(
     process: asyncio.subprocess.Process,
 ) -> None:
-    """Await a supervised wrapper's cleanup, shielded from cancellation.
-
-    The import is deferred because the lifecycle module imports the signal
-    reporting that this package's group teardown exposes; a module-level import
-    would close that cycle at load time.
-    """
-    from cuprum._process_lifecycle import _shielded_cleanup
-
+    """Await a supervised wrapper's cleanup, shielded from cancellation."""
     await _shielded_cleanup(settle_cleanup(process))

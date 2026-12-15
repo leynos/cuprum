@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import typing as typ
 
+from cuprum._shielded_cleanup import _shielded_cleanup
+
 if typ.TYPE_CHECKING:
     import asyncio
 
@@ -124,8 +126,6 @@ async def _reclaim_failed_start(
     operation_name : str
         The bounded public operation name for the log record.
     """
-    from cuprum._process_lifecycle import _shielded_cleanup
-
     try:
         await _shielded_cleanup(
             _reclaim_steps(process, execution, startup_error, operation_name)
