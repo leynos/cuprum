@@ -626,6 +626,12 @@ differs; injected-double tests assert the double was actually called.
   follows it. The lesson is that a rerere-replayed resolution is a cached
   *answer*, not a re-derived one: after the second rebase the answer was wrong
   for the new base.
+- Head `045eff85d` then settled fully green: 24 hosted checks success, 3
+  skipped, 0 failures, with `lint-test` (including the Markdown pass that MD053
+  had failed), CodeScene, coverage, benchmark-ratchet and all three Python
+  matrices passing, and `mergeStateStatus` reading `CLEAN`. The two assessments
+  and the formal review were re-requested against this head, since the earlier
+  requests were bound to the pre-renumber base/head.
 
 ## Decision log
 
