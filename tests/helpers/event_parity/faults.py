@@ -16,6 +16,7 @@ from __future__ import annotations
 import dataclasses as dc
 import typing as typ
 
+from tests.helpers.event_parity.callback_faults import _CallbackFaults
 from tests.helpers.event_parity.faults_support import (
     EmitterFactory,
     EmitterTransform,
@@ -38,7 +39,7 @@ if typ.TYPE_CHECKING:
     from cuprum.events import ExecEvent
 
 
-class _FaultInstall(_HookFaults):
+class _FaultInstall(_CallbackFaults, _HookFaults):
     """Install one named fault at its seam for the duration of a block.
 
     Attributes

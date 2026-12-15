@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses as dc
-import inspect
 import typing as typ
 
 from cuprum import _line_callbacks, _observability
@@ -18,7 +17,6 @@ from cuprum.lines import LineEvent
 from tests.helpers.event_parity.faults_support import (
     FaultCounter,
     _base_tags_import_sites,
-    _call_on_line,
     _close,
     _drain_import_sites,
     _echo_import_sites,
@@ -90,71 +88,6 @@ class _HookFaults:
         self._patch(_observability, "_wait_for_exec_hook_tasks", no_op)
         for module in _drain_import_sites():
             self._patch(module, "_wait_for_exec_hook_tasks", no_op)
-
-    def _install_callback_before_hook(self) -> None:
-        """Call the caller's ``on_line`` before the observe hook, not after."""
-        original = _line_callbacks._compose_line_callbacks
-        counter = self.counter
-
-        def reordered(
-            observation: _StageObservation,
-            context: _LineEmissionContext,
-        ) -> cabc.Callable[[str], _LineHookOutcome] | None:
-            """Return a callback that runs ``on_line`` before the emitter."""
-            callback = original(observation, context)
-            if callback is None or context.on_line is None:
-                return callback
-            on_line = context.on_line
-            emitter = _line_callbacks._line_event_emitter(observation, context)
-
-            def emit_callback_first(line: str) -> _LineHookOutcome:
-                """Deliver the line to the callback, then to the observe hook."""
-                counter.record()
-                outcome = _call_on_line(on_line, line, context)
-                if emitter is not None:
-                    emitter.emit_line(line)
-                return outcome
-
-            return emit_callback_first
-
-        self._patch(_line_callbacks, "_compose_line_callbacks", reordered)
-
-    def _install_callback_awaitable_discarded(self) -> None:
-        """Drop the awaitable the caller's callback returns.
-
-        A callback that records its delivery after a suspension point is only
-        witnessed if something awaits the coroutine it returns. Returning
-        ``None`` in its place is the defect the delivery comparison exists to
-        catch: the line reached the callback, so nothing but the awaitable
-        distinguishes this from a correct run.
-        """
-        original = _line_callbacks._compose_line_callbacks
-        counter = self.counter
-
-        def discarding(
-            observation: _StageObservation,
-            context: _LineEmissionContext,
-        ) -> cabc.Callable[[str], _LineHookOutcome] | None:
-            """Return a callback that discards its ``on_line`` result."""
-            callback = original(observation, context)
-            if callback is None or context.on_line is None:
-                return callback
-
-            def drop_awaitable(line: str) -> _LineHookOutcome:
-                """Deliver the line, discarding whatever the callback returned."""
-                counter.record()
-                outcome = callback(line)
-                # The fault is the discarded awaitable: close it, and hand the
-                # drain the callback's own non-awaitable result instead of the
-                # coroutine, so nothing is ever scheduled for it.
-                if inspect.iscoroutine(outcome):
-                    outcome.close()
-                    return None
-                return outcome
-
-            return drop_awaitable
-
-        self._patch(_line_callbacks, "_compose_line_callbacks", discarding)
 
     def _install_line_at_decreasing(self) -> None:
         """Stamp a later line of a stream earlier than the one before it (T5).

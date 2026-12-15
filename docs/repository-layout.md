@@ -199,7 +199,8 @@ event-parity suite (roadmap item 5.2.3). They split by job:
 | `mode_rules.py`       | the mode rule: capture, echo, callback, iterator, and overlap each witness themselves                |
 | `echo_witness.py`     | the echo witness: the shared sink is one interleaving of every contributor, each once                |
 | `faults.py`           | the emitter and line fault installers, and `installed`                                               |
-| `hook_faults.py`      | the hook, drain, callback, and stamp fault installers                                                |
+| `hook_faults.py`      | the hook, drain, and stamp fault installers                                                          |
+| `callback_faults.py`  | the caller-callback fault installers, split from `hook_faults.py` to stay under the line cap         |
 | `faults_support.py`   | the shared counter, emitter wrapper, module lookups, and seam types                                  |
 | `fault_rows.py`       | the seeded-fault tables: each row's cell, predicted rules, and application count                     |
 | `property_inputs.py`  | the Hypothesis strategies, the oracle values, and the class labels                                   |
