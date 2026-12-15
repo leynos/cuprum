@@ -52,6 +52,7 @@ from cuprum._streams_pump_release import (
 from cuprum._streams_pump_release import (
     _settle_downstream_close as _settle_downstream_close,
 )
+from cuprum._streams_pump_release import _settle_native_hop as _settle_native_hop
 from cuprum.pump_observation import _current_pump_event_exec_id
 from cuprum.stream_events import StreamOperation, StreamOperationOutcome
 from cuprum.stream_observation import (
@@ -296,5 +297,6 @@ __all__ = [
     "_relay_chunks",
     "_release_stream_reader_transport",
     "_settle_downstream_close",
+    "_settle_native_hop",
     "_write_to_stream_writer",
 ]

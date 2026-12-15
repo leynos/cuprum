@@ -4108,20 +4108,24 @@ category, registered in the dispatcher and in the portable or POSIX tuple; it
 communicates only through the child's actual bytes and closures, and gets its
 deadline from the supervisor rather than an in-process sleep.
 
-### Aggregate Python stream-operation observation
+### Aggregate stream-operation observation
 
-The pure-Python stream paths expose opt-in aggregate completion telemetry
-through `cuprum.stream_observation.observe_stream_operation`. Registration is
-context-local, so an unregistered drain or pipeline transfer performs no
-measurement or event dispatch. A completed operation emits at most one
-`cuprum.stream_events.StreamOperationEvent`, after the operation (including any
-bounded post-close drain) has finished. No event is emitted per read or per
-chunk.
+The stream paths expose opt-in aggregate completion telemetry through
+`cuprum.stream_observation.observe_stream_operation`. Registration is
+context-local, so an unregistered drain, pipeline transfer, or native-hop
+settle performs no measurement or event dispatch. A completed operation emits
+at most one `cuprum.stream_events.StreamOperationEvent`, after the operation
+(including any bounded post-close drain) has finished. No event is emitted per
+read or per chunk.
 
 `StreamOperationEvent` has these fields:
 
-- `operation`: `stream_drain` for `_drain` and `pipeline_transfer` for
-  `_pump_stream`.
+- `operation`: `stream_drain` for `_drain`, `pipeline_transfer` for
+  `_pump_stream`, and `native_hop_settle` for the post-close window a native
+  Rust hop runs after its worker has settled. The native hop has its own value
+  because the worker wrote its bytes: the settle measures only what the
+  coordinator read and released, so reporting it as a transfer would understate
+  the hop and double-count the reader.
 - `outcome`: one of the closed values `eof`, `cancelled`, `failed`,
   `downstream_closed`, or `post_close_drain_timeout`.
 - `bytes_consumed`: the aggregate number of bytes returned by the reader,
@@ -4143,7 +4147,7 @@ adapts events to the established `MetricsCollector` protocol:
 | `cuprum_stream_operation_read_operations_total` | counter, operations | `operation`, `outcome` |
 | `cuprum_stream_operation_duration_seconds`      | histogram, seconds  | `operation`, `outcome` |
 
-*Table: aggregate metrics emitted for completed Python stream operations.*
+*Table: aggregate metrics emitted for completed stream operations.*
 
 Both labels use only the closed `StreamOperation` and `StreamOperationOutcome`
 vocabularies. Payloads, read sizes, paths, PIDs, descriptors, command
@@ -4901,6 +4905,24 @@ importing the private modules directly.
   native pump through `_pump_stream_dispatch` after its worker settles — so the
   window's length, its outcome, and the release cannot drift between backends.
   Its records stay on the `cuprum._streams_pump` logger.
+
+  The release is diagnosable at the default log level, because a forced close
+  is the cause of a pipeline failure an operator would otherwise see only as a
+  broken-pipe stage. All three terminal records are `WARNING` with bounded
+  fields — no payload, path, or descriptor number — carrying
+  `cuprum_operation="close"`, `cuprum_timeout_s`, and `cuprum_discarded_bytes`:
+
+  | Event                              | Meaning                                                     |
+  | ---------------------------------- | ----------------------------------------------------------- |
+  | `stream_reader_released`           | The transport was closed; the producer meets a broken pipe. |
+  | `stream_reader_release_skipped`    | No transport, or one already closing: nothing was released. |
+  | `stream_reader_release_suppressed` | `close()` raised; logged at `DEBUG` and suppressed.         |
+
+  *Table: terminal records emitted by the bounded post-close reader release.*
+
+  A native hop runs the window through `_settle_native_hop`, which measures it
+  as a `native_hop_settle` stream operation so an `observe_stream_operation`
+  hook sees the same completion the pure-Python pump reports.
 - `cuprum/_stream_transport.py` — the transport a stream object answers to,
   consulting `StreamWriter.transport` and `StreamReader._transport`. It is a
   leaf importing nothing from `cuprum`, shared by the pump's reader release,
@@ -7041,6 +7063,10 @@ both platforms:
   so CI's `extension-tests` job runs them with
   `CUPRUM_REQUIRE_RUST_EXTENSION=1`: a build that never produced the extension
   fails rather than skipping quietly (`#258`).
+  `cuprum/unittests/test_native_pump_early_close_release_extension.py` is
+  another: it recovers the `#822` regression through the real wheel, so a run
+  that quietly fell back to the Python pump — and therefore passed — would be
+  indistinguishable from the native path without it.
 
 - **Windows** — the `CI` workflow's `extension-tests-windows` job builds the
   extension and runs the extension-gated modules on `windows-2022`. This is

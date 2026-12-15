@@ -31,10 +31,16 @@ import logging
 import typing as typ
 
 from cuprum._stream_transport import _stream_transport
-from cuprum.stream_events import StreamOperationOutcome
-from cuprum.stream_observation import _record_stream_read
+from cuprum.pump_observation import _current_pump_event_exec_id
+from cuprum.stream_events import StreamOperation, StreamOperationOutcome
+from cuprum.stream_observation import (
+    _complete_stream_operation,
+    _record_stream_read,
+    _start_stream_operation,
+)
 
 if typ.TYPE_CHECKING:
+    from cuprum.events import ExecId
     from cuprum.stream_observation import _StreamOperationMeasurement
 
 # The release is part of the pump's contract, not a separate subsystem, so its
@@ -46,6 +52,8 @@ _LOGGER = logging.getLogger("cuprum._streams_pump")
 _READ_SIZE = 65536
 _POST_CLOSE_DRAIN_TIMEOUT_S = 0.25
 _READER_RELEASE_EVENT = "stream_reader_release_suppressed"
+_READER_RELEASED_EVENT = "stream_reader_released"
+_READER_RELEASE_SKIPPED_EVENT = "stream_reader_release_skipped"
 
 
 @dc.dataclass(slots=True)
@@ -54,6 +62,50 @@ class _DrainProgress:
 
     discarded_bytes: int = 0
     measurement: _StreamOperationMeasurement | None = None
+
+
+async def _settle_native_hop(
+    reader: asyncio.StreamReader,
+    *,
+    read_size: int = _READ_SIZE,
+) -> StreamOperationOutcome:
+    """Settle a native hop's reader as its own observed operation.
+
+    The Rust worker has already written the hop's bytes by the time this runs,
+    so what is measured here is the settle alone — the bytes a post-close
+    window discards and whether it had to release the reader. Reporting it
+    under ``NATIVE_HOP_SETTLE`` keeps that distinct from the pure-Python
+    ``PIPELINE_TRANSFER``, whose byte count is the transfer itself; folding the
+    two together would both understate the native transfer and double-count the
+    reader. Without a registered observer nothing is measured, exactly as on
+    the Python path.
+
+    Returns
+    -------
+    StreamOperationOutcome
+        ``DOWNSTREAM_CLOSED`` when the bounded drain reached end of input, or
+        ``POST_CLOSE_DRAIN_TIMEOUT`` when it timed out and the reader release
+        was attempted.
+    """
+    measurement = _start_stream_operation(
+        StreamOperation.NATIVE_HOP_SETTLE,
+        exec_id=_current_pump_event_exec_id(),
+    )
+    outcome = StreamOperationOutcome.FAILED
+    try:
+        outcome = await _settle_downstream_close(
+            reader,
+            read_size=read_size,
+            measurement=measurement,
+        )
+    except asyncio.CancelledError:
+        # A cancelled settle still closes its aggregate measurement, so an
+        # observer sees one completion rather than a silent gap.
+        outcome = StreamOperationOutcome.CANCELLED
+        raise
+    finally:
+        _complete_stream_operation(measurement, outcome)
+    return outcome
 
 
 async def _settle_downstream_close(
@@ -95,7 +147,7 @@ async def _settle_downstream_close(
         extra={"cuprum_discarded_bytes": discarded_bytes},
     )
     if timed_out:
-        _release_stream_reader_transport(reader)
+        _release_stream_reader_transport(reader, discarded_bytes=discarded_bytes)
         return StreamOperationOutcome.POST_CLOSE_DRAIN_TIMEOUT
     return StreamOperationOutcome.DOWNSTREAM_CLOSED
 
@@ -138,7 +190,11 @@ async def _drain_stream_reader_bounded_result(
     return discarded_bytes, False
 
 
-def _release_stream_reader_transport(reader: asyncio.StreamReader) -> None:
+def _release_stream_reader_transport(
+    reader: asyncio.StreamReader,
+    *,
+    discarded_bytes: int | None = None,
+) -> None:
     """Close an upstream reader whose bounded post-close drain timed out.
 
     The drain's timeout means the pump is finished with this reader, but the
@@ -160,17 +216,35 @@ def _release_stream_reader_transport(reader: asyncio.StreamReader) -> None:
     completes without error and repeated calls are safe. The reader itself is
     not reused afterwards; closing it discards any bytes still unread.
 
+    Both terminal results are reported at ``WARNING``. A forced close is the
+    cause of a failure an operator would otherwise see only as a broken-pipe
+    pipeline stage, so it must be diagnosable without raising the log level; a
+    skipped close is the case where the intended release did not happen at all,
+    and is equally worth seeing. The failure mode is routine and recoverable,
+    so this is not an error, and the fields are bounded — no payload, path, or
+    descriptor number.
+
     Parameters
     ----------
     reader : asyncio.StreamReader
         The upstream reader the pump has finished draining.
+    discarded_bytes : int | None
+        Bytes the bounded window discarded before giving up, when known.
     """
+    context = {
+        "cuprum_operation": "close",
+        "cuprum_timeout_s": _POST_CLOSE_DRAIN_TIMEOUT_S,
+        "cuprum_discarded_bytes": discarded_bytes,
+        "cuprum_exec_id": _current_pump_event_exec_id(),
+    }
     transport = _stream_transport(reader)
     close = getattr(transport, "close", None)
     if not callable(close):
+        _log_release_skipped("no_transport", context)
         return
     is_closing = getattr(transport, "is_closing", None)
     if callable(is_closing) and is_closing():
+        _log_release_skipped("already_closing", context)
         return
     try:
         close()
@@ -185,6 +259,24 @@ def _release_stream_reader_transport(reader: asyncio.StreamReader) -> None:
                 "cuprum_error_type": type(exc).__name__,
             },
         )
+        return
+    _LOGGER.warning(
+        "%s operation=close timeout_s=%s discarded_bytes=%s",
+        _READER_RELEASED_EVENT,
+        _POST_CLOSE_DRAIN_TIMEOUT_S,
+        discarded_bytes,
+        extra=context,
+    )
+
+
+def _log_release_skipped(reason: str, context: dict[str, object]) -> None:
+    """Report a release that could not close an open transport."""
+    _LOGGER.warning(
+        "%s operation=close reason=%s",
+        _READER_RELEASE_SKIPPED_EVENT,
+        reason,
+        extra={**context, "cuprum_reason": reason},
+    )
 
 
 __all__ = [
@@ -195,4 +287,5 @@ __all__ = [
     "_drain_stream_reader_bounded_result",
     "_release_stream_reader_transport",
     "_settle_downstream_close",
+    "_settle_native_hop",
 ]

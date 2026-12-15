@@ -5189,6 +5189,16 @@ regardless of what happens to the transport's descriptor. Closing the transport
 mid-transfer would therefore release nothing and race a live descriptor. The
 window runs after settlement, when the duplicates are provably gone.
 
+Observability follows the same split. The native hop runs its window through
+`_settle_native_hop`, which measures it as a `native_hop_settle` stream
+operation, separate from the pure-Python `pipeline_transfer` because the worker
+wrote the hop's bytes and the coordinator must not report a transfer it did not
+perform. The release itself — the forced close that can make a producer fail
+and, through fail-fast, stop other stages — is reported at `WARNING`, so an
+operator can attribute a broken-pipe pipeline failure without raising the log
+level. Its records carry only bounded fields: the operation, the window length,
+and the discarded byte count.
+
 #### Raw descriptor lifecycle
 
 Handing descriptors to the Rust pump requires a safe hand-off from asyncio for

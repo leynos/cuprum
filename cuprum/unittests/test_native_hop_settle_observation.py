@@ -1,0 +1,147 @@
+"""A successful native hop observes its post-close settle.
+
+The Rust worker writes the hop's bytes, so the Python coordinator cannot report
+a ``pipeline_transfer`` for a native hop: the transfer already happened, and
+counting the settle as one would both understate it and double-count the
+reader. The settle therefore runs as its own observed operation, and these
+tests pin that the dispatcher actually drives it. They are the wiring half of
+the contract whose outcome and release are pinned directly in
+``test_native_pump_early_close_release.py``.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import typing as typ
+from unittest import mock
+
+import pytest
+
+from cuprum import _pipeline_streams
+from cuprum.stream_events import (
+    StreamOperation,
+    StreamOperationEvent,
+    StreamOperationOutcome,
+)
+from cuprum.stream_observation import observe_stream_operation
+from cuprum.unittests._pump_stream_dispatch_support import (
+    _nonblocking_pipe_pair,
+    _run_with_inline_executor_returning,
+    bypass_reader_drain,
+    clear_backend_caches,
+    install_closing_rust_pump,
+)
+
+__all__ = ["clear_backend_caches"]
+
+pytestmark = pytest.mark.usefixtures("clear_backend_caches")
+
+
+class _FinishedReader:
+    """Reader double whose only chunk is already delivered, then EOF."""
+
+    def __init__(self, chunks: list[bytes]) -> None:
+        """Queue ``chunks`` for successive reads."""
+        self._chunks = chunks
+
+    async def read(self, size: int) -> bytes:
+        """Return the next queued chunk, then end of input."""
+        del size
+        return self._chunks.pop(0) if self._chunks else b""
+
+
+def _settled_native_hop(
+    monkeypatch: pytest.MonkeyPatch,
+    reader: asyncio.StreamReader,
+) -> tuple[bool, list[StreamOperationEvent]]:
+    """Dispatch one native hop and return its result and observed events."""
+    install_closing_rust_pump(monkeypatch)
+    bypass_reader_drain(monkeypatch)
+    events: list[StreamOperationEvent] = []
+
+    with _nonblocking_pipe_pair() as (
+        read_fd,
+        read_write_fd,
+        write_read_fd,
+        write_fd,
+    ):
+        del read_write_fd, write_read_fd
+        writer = mock.MagicMock(spec=asyncio.StreamWriter)
+        writer.wait_closed = mock.AsyncMock()
+        monkeypatch.setattr(
+            _pipeline_streams,
+            "_extract_stream_fd",
+            lambda stream: read_fd if stream is reader else write_fd,
+        )
+
+        async def dispatch() -> bool:
+            """Run the dispatcher under an observing hook."""
+            with observe_stream_operation(events.append):
+                await _pipeline_streams._pump_stream_dispatch(reader, writer)
+            return True
+
+        handled = asyncio.run(_run_with_inline_executor_returning(dispatch()))
+
+        # The settle must not disturb the transport's own descriptor.
+        os.fstat(read_fd)
+
+    return typ.cast("bool", handled), events
+
+
+def test_a_successful_native_hop_observes_its_settle(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The dispatcher measures the settle of a hop the worker carried."""
+    reader = typ.cast(
+        "asyncio.StreamReader",
+        _FinishedReader([b"payload"]),
+    )
+
+    handled, events = _settled_native_hop(monkeypatch, reader)
+
+    assert handled is True, "the dispatcher must complete the native hop"
+    settles = [
+        event
+        for event in events
+        if event.operation is StreamOperation.NATIVE_HOP_SETTLE
+    ]
+    assert len(settles) == 1, (
+        "a successful native hop must emit exactly one settle completion, got "
+        f"{[event.operation for event in events]}"
+    )
+    settle = settles[0]
+    assert settle.outcome is StreamOperationOutcome.DOWNSTREAM_CLOSED, (
+        "a reader already at end of input must settle as an ordinary close, got "
+        f"{settle.outcome!r}"
+    )
+    assert settle.bytes_consumed == len(b"payload"), (
+        "the settle must count the bytes its own window read, got "
+        f"{settle.bytes_consumed}"
+    )
+    assert settle.read_operations == 2, (
+        "the settle must count the chunk read and the EOF read, got "
+        f"{settle.read_operations}"
+    )
+
+
+def test_a_native_hop_is_not_reported_as_a_python_transfer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A native hop emits no ``pipeline_transfer`` the worker did not perform."""
+    reader = typ.cast(
+        "asyncio.StreamReader",
+        _FinishedReader([b"payload"]),
+    )
+
+    _, events = _settled_native_hop(monkeypatch, reader)
+
+    transfers = [
+        event
+        for event in events
+        if event.operation is StreamOperation.PIPELINE_TRANSFER
+    ]
+    assert not transfers, (
+        "the native worker wrote the hop's bytes, so the coordinator must not "
+        f"report a Python transfer, got {[event.operation for event in events]}"
+    )
