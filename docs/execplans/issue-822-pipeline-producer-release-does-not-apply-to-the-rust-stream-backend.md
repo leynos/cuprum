@@ -36,8 +36,8 @@ qualifying paragraph, so an application that relies on early-close completion
 and happens to have the wheel installed hangs silently.
 
 The outcome of this plan is that a Rust hop releases its producer in the same
-situation as a Python hop, using the same mechanism the platform already gives
-us and without adding a pipeline option:
+situation as a Python hop, using the same existing platform mechanism and
+without adding a pipeline option:
 
 - The Rust transfer loop stops at the first non-fatal downstream-close write
   failure instead of draining the reader to EOF.
@@ -102,9 +102,10 @@ close, or pipeline option is introduced.
   seam that already exists for grace expiry, and the worker never touches the
   transport's descriptor.
 - **The typed close leaks into the public Python API.** `rust_pump_stream` is
-  documented to return an `int` and is covered by contract tests. Mitigation: a
-  new entry point `rust_pump_stream_summary` returns the pair;
-  `rust_pump_stream` keeps returning the byte total, delegating to the new one.
+  documented to return an `int` and is covered by contract tests. Mitigation:
+  the standalone `rust_pump_stream` keeps returning the byte total and is
+  unchanged; the `PumpSummary` close flag is consumed only by the pipeline
+  coordinator, which already owns the reader it must release.
 - **Splice path divergence.** The Linux splice fast path has its own broken-pipe
   branch. Mitigation: both paths return the same `PumpSummary`, and both stop
   at the close; the splice drain is removed with the read/write drain so the
@@ -181,11 +182,13 @@ close; the standalone pump contract is simply "stop at the close, report it".
   producer blocks on; the hop must relinquish it, and it must do so
   deterministically rather than after an unbounded drain. **Date:** 2026-12-14.
 
-- **Decision:** keep `rust_pump_stream` returning an `int` and add
-  `rust_pump_stream_summary` for the pair. **Rationale:** the documented Python
-  contract and its tests pin the integer return. A second entry point is
-  cheaper and less risky than a breaking change to an exported API. **Date:**
-  2026-12-14.
+- **Decision:** keep `rust_pump_stream` returning an `int` and add no second
+  native entry point. **Rationale:** the documented Python contract and its
+  tests pin the integer return. The `PumpSummary` close flag is consumed by the
+  pipeline coordinator (`cuprum-rust` projects the summary to the byte count at
+  its boundary), so the standalone entry point never needs to expose it and no
+  exported API changes. A separate `rust_pump_stream_summary` was considered
+  and superseded by this. **Date:** 2026-12-14.
 
 - **Decision:** perform the reader release on the event loop, from
   `_pump_stream_dispatch`, after `_run_rust_pump_with_blocking_fds` has
@@ -212,11 +215,14 @@ close; the standalone pump contract is simply "stop at the close, report it".
   The issue's "affected boundary" note is satisfied in substance: the policy is
   unchanged, only the release's placement. **Date:** 2026-12-14.
 
-- **Decision:** the native `PumpSummary` crosses the Python boundary as a
-  `(u64, bool)` tuple and is re-wrapped as `_NativePumpSummary` in
-  `cuprum/_streams_rs.py`. **Rationale:** a tuple needs no new `#[pyclass]` and
-  keeps the FFI surface flat; the typed wrapper restores semantics immediately
-  on the Python side. **Date:** 2026-12-14.
+- **Decision:** the native `PumpSummary` does not cross the Python boundary at
+  all. `cuprum-rust` projects it to `bytes_written` in
+  `stream_pyfunctions::rust_pump_stream`; the Python coordinator infers the
+  close from the fact that its post-settlement drain still had bytes to read.
+  **Rationale:** the release runs in the coordinator after the worker settles,
+  so it needs no FFI flag to know the worker stopped early; a flat return keeps
+  the boundary unchanged. A `(u64, bool)` tuple with a `_NativePumpSummary`
+  wrapper was considered and superseded by this. **Date:** 2026-12-14.
 
 ## Outcomes & retrospective
 

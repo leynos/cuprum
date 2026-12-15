@@ -102,24 +102,23 @@ class TestSpliceOptimization:
         a drain-to-EOF would keep it reading a source nobody is writing to and
         hang here.
         """
-        total_bytes = 1024 * 1024  # 1 MiB
-
         # Use _pipe_pair for resource management. The context manager creates:
         # - src_read_fd, src_write_fd: source pipe (writer thread -> rust_pump_stream)
         # - dst_read_fd, dst_write_fd: destination pipe (rust_pump_stream -> consumer)
         with _pipe_pair() as (src_read_fd, src_write_fd, dst_read_fd, dst_write_fd):
-
+            # The writer never stops on its own and never closes the source. A
+            # former drain-to-EOF pump would therefore block here forever: the
+            # reader has no EOF until the writer exits. Keeping the source open
+            # is what makes the pump's return below a real tripwire for the
+            # stop-on-close contract rather than a finite-burst timing check.
             def writer() -> None:
-                """Flood the source pipe with bytes from a worker thread."""
+                """Flood the source until the pump's caller releases the reader."""
                 with contextlib.ExitStack() as stack:
                     stack.callback(_safe_close, src_write_fd)
-                    remaining = total_bytes
                     chunk = b"x" * 8192
                     try:
-                        while remaining > 0:
-                            to_write = min(len(chunk), remaining)
-                            os.write(src_write_fd, chunk[:to_write])
-                            remaining -= to_write
+                        while True:
+                            os.write(src_write_fd, chunk)
                     except BrokenPipeError:
                         # The pump stopped and its caller released the reader,
                         # exactly as the contract requires.
@@ -161,6 +160,7 @@ class TestSpliceOptimization:
             )
 
             bytes_pumped = outcome["bytes_pumped"]
-            assert 0 <= bytes_pumped < total_bytes, (
-                "expected partial transfer count due to broken pipe"
+            assert bytes_pumped == 0, (
+                "a downstream that hung up before the first write accepts no "
+                f"bytes, got {bytes_pumped}"
             )

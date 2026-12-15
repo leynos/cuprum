@@ -19,6 +19,8 @@ import pytest
 
 from cuprum import ScopeConfig, scoped
 from cuprum._backend import StreamBackend, _check_rust_available, get_stream_backend
+from cuprum.pump_events import PumpEvent, RustPumpHandoffOutcome
+from cuprum.pump_observation import observe_pump
 from tests.helpers.catalogue import early_close_pipeline
 
 # A released producer settles in well under a second; half this deadline still
@@ -31,21 +33,39 @@ _PIPELINE_DEADLINE_S = 30.0
     reason="the native pump is Unix-only and the splice path is Linux-only",
 )
 def test_a_native_hop_settles_a_continuing_producer() -> None:
-    """The Rust backend settles a producer whose consumer exits early."""
+    """The Rust backend settles a producer whose consumer exits early.
+
+    Selecting the Rust backend is necessary but not sufficient: a hop may still
+    decline to Python on a descriptor seam and satisfy a timing-only check. The
+    pump events are recorded so the test fails unless a native hand-off was
+    actually submitted.
+    """
     _check_rust_available.cache_clear()
     get_stream_backend.cache_clear()
     if not _check_rust_available():
         pytest.skip("Rust extension is not installed")
 
     pipeline, allowlist = early_close_pipeline()
+    events: list[PumpEvent] = []
 
     with scoped(ScopeConfig(allowlist=allowlist)):
         active_backend = get_stream_backend()
         assert active_backend is StreamBackend.RUST, (
             "the regression requires AUTO to resolve to Rust"
         )
-        result = pipeline.run_sync(timeout=_PIPELINE_DEADLINE_S)
+        with observe_pump(events.append):
+            result = pipeline.run_sync(timeout=_PIPELINE_DEADLINE_S)
 
+    submitted = [
+        event
+        for event in events
+        if event.phase == "handoff"
+        and event.outcome is RustPumpHandoffOutcome.SUBMITTED
+    ]
+    assert submitted, (
+        "the regression requires the hop to submit native pumping, but no "
+        "SUBMITTED hand-off was observed"
+    )
     assert result.stages[0].exit_code != 0, (
         "the released producer must fail with a broken pipe, got exit code "
         f"{result.stages[0].exit_code}"

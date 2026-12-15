@@ -279,8 +279,9 @@ a producer whose consumer exited early on a Rust-backend hop kept that hop busy
 until the pipeline's own `timeout=` — or for ever without one. Such a pipeline
 now settles on both backends, and the same `ok == False` consequence applies.
 Code that relied on the Rust backend's earlier behaviour to leave a producer
-running has none to rely on now; use a `timeout=` if the run must outlive its
-producer.
+running has none to rely on now. The release is best-effort, so a pipeline
+whose completion must remain bounded even when the producer ignores the broken
+pipe still needs its own `timeout=`.
 
 ### GitHub Actions group titles no longer include arguments
 
