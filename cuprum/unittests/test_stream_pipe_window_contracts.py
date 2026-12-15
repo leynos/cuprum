@@ -148,7 +148,7 @@ def _bound_for(
 def test_a_callback_that_finished_after_the_work_deadline_does_not_restart_it() -> None:
     """Late callback work must raise the run's timeout, not extend the drain.
 
-    ADR-0035 requires late callback work to raise a non-preserving timeout: an
+    ADR-0036 requires late callback work to raise a non-preserving timeout: an
     in-time callback is returned, and a callback that finished after the work
     deadline is late. Re-anchoring the pipe window from a late completion would
     instead report success, and a survivor that writes a line every couple of
