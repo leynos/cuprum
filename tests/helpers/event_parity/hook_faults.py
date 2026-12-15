@@ -144,12 +144,13 @@ class _HookFaults:
                 """Deliver the line, discarding whatever the callback returned."""
                 counter.record()
                 outcome = callback(line)
-                # Close a discarded coroutine so the fault models a drain that
-                # ignores the awaitable, rather than leaving an un-awaited
-                # object behind for the garbage collector to complain about.
+                # The fault is the discarded awaitable: close it, and hand the
+                # drain the callback's own non-awaitable result instead of the
+                # coroutine, so nothing is ever scheduled for it.
                 if inspect.iscoroutine(outcome):
                     outcome.close()
-                return None
+                    return None
+                return outcome
 
             return drop_awaitable
 

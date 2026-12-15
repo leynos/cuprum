@@ -100,7 +100,7 @@ def test_a_non_finite_callback_stamp_is_reported(tmp_path: pathlib.Path) -> None
         "a nan stamp must be reported on 'at'; "
         f"got {sorted(finding.field for finding in findings)}"
     )
-    assert "finite" in named[0].expected, (
+    assert "finite" in str(named[0].expected), (
         f"the finding must name the finiteness expectation; got {named[0].expected!r}"
     )
 
