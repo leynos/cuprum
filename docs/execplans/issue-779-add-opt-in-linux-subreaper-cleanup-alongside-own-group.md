@@ -940,6 +940,17 @@ differs; injected-double tests assert the double was actually called.
   `make fmt`/`make lint`/`make typecheck`; the same checks were run directly
   with each recipe's own tools (Ruff, mdtablefix, ty 0.0.74, both Pylint
   passes, Skylos, duplication, the spelling gate) and all passed.
+- 2026-12-15: Clear the two CodeScene findings and the df12 R9104 findings the
+  `401ed7bbf` head raised. The reconciliation test's fixtures and its
+  double-cancel drive moved to focused helpers, and the handshake's reap and
+  record-drain each lost a nested branch, so both files score 10.00. The
+  wrapper's observation and grace setters became one `configure` step with its
+  own clamping, which is a real unit rather than a proxy. The stale lock was
+  diagnosed: twenty-four orphaned `pylint` workers from this session's earlier
+  `make lint` held this worktree's lock file; they were stopped and the
+  Makefile targets run normally again. The three `[skip ci]` commits meant no
+  CI had ever run on them, so `d1caea41b` was pushed without the marker and the
+  required contexts finally dispatched.
 
 ## Outcomes & retrospective
 
