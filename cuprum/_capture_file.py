@@ -202,11 +202,7 @@ class _FileAccumulator(_SpillFinalize):
             self._fail_storage(exc, CaptureEventCategory.STORAGE_WRITE_FAILED)
             return
         except BaseException:
-            # The create adopted the file and then raised the cancellation it
-            # recorded. Cleanup normally removes it later, but only if cleanup
-            # has not already run; in that case nothing else holds the handle.
-            if self._released:
-                await self._release_unadopted_spill()
+            await self._release_if_already_released()
             raise
         try:
             if self._released:
@@ -222,8 +218,7 @@ class _FileAccumulator(_SpillFinalize):
             await self._discard_failed_spill(file, exc)
             return
         except BaseException:
-            if self._released:
-                await self._release_unadopted_spill()
+            await self._release_if_already_released()
             raise
         self._spilled_bytes = len(buffered)
         self._flushed_bytes = len(buffered)
@@ -264,6 +259,17 @@ class _FileAccumulator(_SpillFinalize):
         if self._handle is self._provisional:
             self._handle = None
         self._provisional = None
+
+    async def _release_if_already_released(self) -> None:
+        """Release the provisional spill only when cleanup has already run.
+
+        A create that adopted its file and then raised, or a prefix write that
+        was cancelled, leaves the handle published for `cleanup` to remove —
+        which is the contract when cleanup has not run. When it *has* run, it
+        saw no handle and will not look again, so the spill is released here.
+        """
+        if self._released:
+            await self._release_unadopted_spill()
 
     async def _release_unadopted_spill(self) -> None:
         """Release the provisional spill this accumulator has no owner for.
