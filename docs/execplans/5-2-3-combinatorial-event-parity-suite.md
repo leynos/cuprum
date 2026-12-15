@@ -144,7 +144,7 @@ Each category is enforced alone; spare capacity in one does not offset another.
 The survey behind these figures is in `Context and orientation`.
 
 Two limits were exceeded and the escalation is recorded rather than waived:
-code at 8,476 net lines over 42 files against 2,400, and 48 non-ExecPlan files
+code at 8,515 net lines over 43 files against 2,400, and 49 non-ExecPlan files
 against 26. Documentation (153 of 220), snapshots (8 of 80) and configuration
 (0 of 20) are within their limits. The measured table, the decomposition of the
 added lines into docstring, blank, comment and executable, and the reasons the
@@ -831,10 +831,10 @@ those are recorded here because they show why the green run needed a quiet
 host, not because they implicated the change.
 
 The `Tolerances` size limits are exceeded, and the disposition is an
-escalation, not a waiver: the change is 8,476 net code lines over 42 files
-against a 2,400 limit, and 47 non-ExecPlan files against 26. Documentation (153
+escalation, not a waiver: the change is 8,515 net code lines over 43 files
+against a 2,400 limit, and 49 non-ExecPlan files against 26. Documentation (153
 of 220), snapshots (8 of 80) and configuration (0 of 20) are within their
-limits. Of the 8,461 added Python lines about 4,398 are executable — still over
+limits. Of the 8,500 added Python lines about 4,414 are executable — still over
 the 2,400 budget — and the rest is the NumPy docstrings that
 `interrogate --fail-under 100` forces and the splitting that the 400-line
 module cap forces. No section was cut and no check dropped to fit. A decision
@@ -930,15 +930,25 @@ What changed from the plan:
   at ≤ 220 net lines, and ≤ 26 non-ExecPlan files. Measured against the
   comparison base `ad74c78a6` (`origin/main`) at this head. The figure is a
   point-in-time measurement: it moves whenever a further repair lands, so the
-  number below is the one this head was measured at rather than a constant:
+  number below is the one this head was measured at rather than a constant.
+  Reproduce it with:
+
+  ```bash
+  git diff --numstat ad74c78a6 HEAD |
+    awk -F'\t' '$3 ~ /\.(py|feature)$/ && $3 !~ /^docs\// { a += $1; d += $2; n++ }
+               END { print n " files, " a - d " net lines" }'
+  ```
+
+  The same command without the pathspec filter gives the non-ExecPlan file
+  count.
 
   | Category                             | Limit | Measured                | Verdict       |
   | ------------------------------------ | ----- | ----------------------- | ------------- |
-  | Code (`*.py`, `*.feature`)           | 2,400 | 8,476 net over 42 files | over by 6,076 |
+  | Code (`*.py`, `*.feature`)           | 2,400 | 8,515 net over 43 files | over by 6,115 |
   | Documentation (`*.md`, no ExecPlans) | 220   | 153 net over 5 files    | within        |
   | Snapshots (`*.ambr`)                 | 80    | 8 net over 1 file       | within        |
   | Configuration                        | 20    | 0                       | within        |
-  | Non-ExecPlan files                   | 26    | 48                      | over by 22    |
+  | Non-ExecPlan files                   | 26    | 49                      | over by 23    |
 
   The cause is not scope creep. The cell count is still exactly the plan's 96
   plus the 16 D12 items, so nothing was added to the matrix; what grew is what
@@ -951,10 +961,10 @@ What changed from the plan:
   NumPy docstring (interrogate fails below 100%), and `tests/helpers/` is
   capped at 400 lines per module, so the specification alone splits across
   `spec.py`, `checks.py`, `rules.py`, `field_rules.py`, and `mode_rules.py`. Of
-  the 8,461 Python lines the change adds, 1,436 are blank, 212 comments, and
-  about 2,415 docstring lines, leaving about 4,398 executable lines. That
+  the 8,500 Python lines the change adds, 1,449 are blank, 212 comments, and
+  about 2,425 docstring lines, leaving about 4,414 executable lines. That
   executable figure is the one nearest the 2,400 budget — still over, by about
-  1,998 — and the rest is documentation the `interrogate --fail-under 100` gate
+  2,014 — and the rest is documentation the `interrogate --fail-under 100` gate
   and the 400-line module cap force. No section was cut to fit, no rule was
   weakened, and no fault was dropped; the budget figure and the number of
   review rounds were what the plan under-estimated.
@@ -2053,9 +2063,7 @@ No new dependency. New test-only interfaces, owned by
 # matrix.py
 class HookKind(enum.StrEnum): ...  # SYNC, ASYNC, AWAITABLE, MIXED
 
-
 class Subject(enum.StrEnum): ...  # COMMAND, PIPELINE, LINES, BYTES, CONCURRENT
-
 
 @dc.dataclass(frozen=True, slots=True)
 class OutputMode:
@@ -2065,7 +2073,6 @@ class OutputMode:
 
     @property
     def is_silent(self) -> bool: ...
-
 
 @dc.dataclass(frozen=True, slots=True)
 class Cell:
@@ -2079,11 +2086,9 @@ class Cell:
     @property
     def is_byte_mode(self) -> bool: ...
 
-
 MATRIX: tuple[Cell, ...]  # 96 cells; COMMAND, PIPELINE, and LINES
 D12_ITEMS: tuple[Cell, ...]  # 12 BYTES, 4 CONCURRENT
 ALL_ITEMS: tuple[Cell, ...]  # MATRIX + D12_ITEMS
-
 
 # runner.py
 @dc.dataclass(frozen=True, slots=True)
@@ -2092,13 +2097,11 @@ class StageWitness:
     cwd: str
     parity: str | None
 
-
 @dc.dataclass(frozen=True, slots=True)
 class JournalEntry:
     source: typ.Literal["hook", "callback"]
     stream: str
     text: str
-
 
 @dc.dataclass(frozen=True, slots=True)
 class CellRun:
@@ -2113,16 +2116,13 @@ class CellRun:
     captured: tuple[str | None, str | None]
     witnesses: tuple[StageWitness, ...]
 
-
 def run_cell(
     cell: Cell, workdir: Path, clock_modules: tuple[types.ModuleType, ...]
 ) -> CellRun: ...
 def fresh_workdir() -> Path: ...
 
-
 # checks.py
 class Rule(enum.StrEnum): ...  # FIELD, LITERAL, LINES, TIME, HOOK, ORDER, MODE
-
 
 @dc.dataclass(frozen=True, slots=True)
 class Violation:
@@ -2132,22 +2132,18 @@ class Violation:
     expected: str
     actual: str
 
-
 @dc.dataclass(frozen=True, slots=True)
 class Report:
     violations: tuple[Violation, ...]
     examined: cabc.Mapping[Rule, int]
 
-
 def applies(rule: Rule, cell: Cell) -> bool: ...
 def check(run: CellRun) -> Report: ...
 def render(cell: Cell, found: cabc.Sequence[Violation]) -> str: ...
 
-
 # faults.py
 @contextlib.contextmanager
 def installed(name: str | None) -> cabc.Iterator[FaultCounter]: ...
-
 
 # Installs the named fault from Table 3 at its seam for the duration of the
 # block, restoring the seam on exit; ``None`` installs nothing. The counter
