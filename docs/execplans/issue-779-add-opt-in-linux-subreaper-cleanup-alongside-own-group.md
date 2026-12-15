@@ -922,6 +922,24 @@ differs; injected-double tests assert the double was actually called.
   before the deadline no longer reads as on time, so it cannot receive the EOF
   allowance. The settled-payload recovery no longer opens a second two-second
   window; it reads what has already settled.
+- 2026-12-15: Repair the full review of `6364cf7b6` and its two failed
+  pre-merge checks (`Testing (Overall)` and `Unit Architecture`). The reclaim
+  now reads the supervisor's final record within its existing budget and
+  reports it, so a startup failure still names the survivors it observed. The
+  record unit updates `cleanup_incomplete` and `escalated` before the report
+  can fail on a logging handler. `main` exits non-zero when a spawn failure was
+  already reported, and the unreachable delegate branch in
+  `_spawn_attached_supervisor` is gone. The sync and byte entry points now
+  prove supervision through a sessioned worker rather than through output
+  alone; the validation properties carry assertion messages; the callbacks and
+  line-work cases reap a survivor on failure; and new direct contracts cover
+  `signal_target_or_report`, `_force_requested`, and `supervised_spawn_config`.
+  The two verification scripts share one inherited-descriptor redirect. A stale
+  kernel FLOCK on this worktree's `.cache/cuprum-environment.lock`, attributed
+  to a pid that no longer exists, blocks
+  `make fmt`/`make lint`/`make typecheck`; the same checks were run directly
+  with each recipe's own tools (Ruff, mdtablefix, ty 0.0.74, both Pylint
+  passes, Skylos, duplication, the spelling gate) and all passed.
 
 ## Outcomes & retrospective
 
