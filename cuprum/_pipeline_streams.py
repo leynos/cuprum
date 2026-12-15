@@ -321,12 +321,6 @@ async def _try_rust_pump(
     if _PUMP_STREAM_DISPATCH_TEST_HOOKS.force_fd_extraction_failure:
         return _RustHopResult.DECLINED
 
-    # Probe before pausing the reader or acquiring any descriptor: an older
-    # wheel's draining pump would keep a still-writing producer alive.
-    if not _pipeline_pump_available():
-        _log_rust_pump_declined(RustPumpDeclineReason.PIPELINE_PUMP_UNAVAILABLE)
-        return _RustHopResult.DECLINED
-
     extract_raw_fd = _PUMP_STREAM_DISPATCH_TEST_HOOKS.raw_fd_extractor
     extractor = _extract_stream_fd if extract_raw_fd is None else extract_raw_fd
     reader_fd = extractor(reader)
@@ -334,6 +328,13 @@ async def _try_rust_pump(
 
     if reader_fd is None or writer_fd is None:
         _log_rust_pump_declined(RustPumpDeclineReason.RAW_FD_UNAVAILABLE)
+        return _RustHopResult.DECLINED
+
+    # Probe after extraction, so a hop that has no descriptors reports that
+    # rather than the capability, and before pausing or duplicating anything,
+    # so an older wheel's draining pump never takes ownership of this hop.
+    if not _pipeline_pump_available():
+        _log_rust_pump_declined(RustPumpDeclineReason.PIPELINE_PUMP_UNAVAILABLE)
         return _RustHopResult.DECLINED
 
     return await _run_rust_pump(
