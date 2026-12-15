@@ -123,6 +123,62 @@ def test_the_production_reconcile_settles_captures_and_transports(
 pytestmark = _posix_only
 
 
+def _settlement_ctx(
+    consumers: tuple[asyncio.Task[typ.Any], ...],
+    closed: list[bool],
+) -> _CollectionContext:
+    """Build the collection context the production reconcile runs against."""
+    execution = types.SimpleNamespace(
+        timeout=None,
+        owns_process_group=False,
+        capture_stdout=None,
+        capture_stderr=None,
+        capture_bytes=False,
+        observation=None,
+    )
+    tasks = types.SimpleNamespace(
+        consumers=consumers,
+        stdin_task=None,
+        idle=None,
+        captures=(None, None),
+        discard_on_cancel=None,
+    )
+    return _CollectionContext(
+        process=typ.cast(
+            "asyncio.subprocess.Process",
+            types.SimpleNamespace(close_output_transports=lambda: closed.append(True)),
+        ),
+        execution=typ.cast("_SubprocessExecution", execution),
+        tasks=typ.cast("_RunTaskOwnership", tasks),
+        pid=None,
+    )
+
+
+async def _cancel_twice_and_release(
+    reconciliation: asyncio.Task[typ.Any],
+    consumers: tuple[asyncio.Task[typ.Any], ...],
+    *,
+    readers_cancelling: asyncio.Event,
+    released: asyncio.Event,
+) -> None:
+    """Cancel the reconcile twice, prove the readers are parked, then release."""
+    await readers_cancelling.wait()
+    for _ in range(2):
+        reconciliation.cancel()
+        for _ in range(5):
+            await asyncio.sleep(0)
+        assert not reconciliation.done(), (
+            "the production reconciliation must wait for its readers"
+        )
+        assert not any(consumer.done() for consumer in consumers), (
+            "a cancellation must not end a reader the case has not released; "
+            "the outer wait alone does not prove the readers are still parked"
+        )
+    released.set()
+    with pytest.raises(asyncio.CancelledError):
+        await reconciliation
+
+
 def test_the_production_reconcile_settles_readers_on_twice_cancellation() -> None:
     """A double cancel waits for the production reconcile to settle its work."""
 
@@ -146,52 +202,19 @@ def test_the_production_reconcile_settles_readers_on_twice_cancellation() -> Non
                 raise
 
         consumers = tuple(asyncio.ensure_future(stubborn_reader()) for _ in range(2))
-        process = types.SimpleNamespace(
-            close_output_transports=lambda: closed.append(True)
-        )
-        execution = types.SimpleNamespace(
-            timeout=None,
-            owns_process_group=False,
-            capture_stdout=None,
-            capture_stderr=None,
-            capture_bytes=False,
-            observation=None,
-        )
-        tasks = types.SimpleNamespace(
-            consumers=consumers,
-            stdin_task=None,
-            idle=None,
-            captures=(None, None),
-            discard_on_cancel=None,
-        )
-        ctx = _CollectionContext(
-            process=typ.cast("asyncio.subprocess.Process", process),
-            execution=typ.cast("_SubprocessExecution", execution),
-            tasks=typ.cast("_RunTaskOwnership", tasks),
-            pid=None,
-        )
         reconciliation = asyncio.ensure_future(
-            _reconcile_bounded(ctx, _settle_group_and_reconcile_consumers)
+            _reconcile_bounded(
+                _settlement_ctx(consumers, closed),
+                _settle_group_and_reconcile_consumers,
+            )
         )
         try:
-            await readers_cancelling.wait()
-            reconciliation.cancel()
-            for _ in range(5):
-                await asyncio.sleep(0)
-            reconciliation.cancel()
-            for _ in range(5):
-                await asyncio.sleep(0)
-            assert not reconciliation.done(), (
-                "the production reconciliation must wait for its readers"
+            await _cancel_twice_and_release(
+                reconciliation,
+                consumers,
+                readers_cancelling=readers_cancelling,
+                released=released,
             )
-            assert not any(consumer.done() for consumer in consumers), (
-                "a second cancellation must not end a reader the case has not "
-                "released; the outer wait alone does not prove the readers are "
-                "still parked"
-            )
-            released.set()
-            with pytest.raises(asyncio.CancelledError):
-                await reconciliation
         finally:
             # A failed assertion must not strand a parked reader past the case.
             released.set()
@@ -398,66 +421,99 @@ def test_a_failed_stream_does_not_hide_its_neighbours_capture() -> None:
     )
 
 
+async def _finished_with_text() -> _CapturedDrain:
+    """Settle after one turn with the text this stream captured."""
+    await asyncio.sleep(0)
+    return _CapturedDrain(payload="stdout-text", reached_eof=True)
+
+
+async def _parked_until(release: asyncio.Event) -> _CapturedDrain:
+    """Ignore cancellation so only the window can end the wait.
+
+    Release settles the reader with the capture it recorded, so the case can
+    retrieve an outcome rather than a deliberate assertion failure. What the
+    case proves is the *other* stream's survival.
+
+    Returns
+    -------
+    _CapturedDrain
+        The empty capture this stream contributes once released.
+    """
+    try:
+        await asyncio.Event().wait()
+    except asyncio.CancelledError:
+        # Absorbing the cancellation is what makes this stream outlast the
+        # cleanup window; *release* lets the case end cleanly.
+        while not release.is_set():
+            try:
+                await release.wait()
+            except asyncio.CancelledError:
+                continue
+    return _CapturedDrain(payload="", reached_eof=False)
+
+
+def _capture_ctx(consumers: tuple[asyncio.Task[typ.Any], ...]) -> _CollectionContext:
+    """Build a capturing collection context over *consumers*."""
+    return _CollectionContext(
+        process=typ.cast("asyncio.subprocess.Process", None),
+        execution=typ.cast(
+            "_SubprocessExecution",
+            types.SimpleNamespace(
+                capture_stdout=FullCapture(),
+                capture_stderr=FullCapture(),
+                capture_bytes=False,
+                timeout=None,
+                observation=types.SimpleNamespace(monotonic_clock=time.monotonic),
+            ),
+        ),
+        tasks=_owned_tasks(consumers),
+        pid=None,
+    )
+
+
+async def _read_settled_task(
+    ctx: _CollectionContext,
+) -> tuple[str | bytes | None, str | bytes | None]:
+    """Read the settled payloads in a task, as the expiry route does."""
+    # Yield once so the task is observably a task, not an inline call.
+    await asyncio.sleep(0)
+    return _settled_consumer_payloads(ctx)
+
+
+async def _release_parked(
+    collection: asyncio.Task[typ.Any],
+    stderr_task: asyncio.Task[typ.Any],
+    release: asyncio.Event,
+) -> None:
+    """Release and join both tasks, so neither outlives the case."""
+    collection.cancel()
+    # Release first, then cancel the parked reader: it absorbs a cancellation
+    # by waiting for this event, so setting it before the cancel is what lets
+    # the reader finish in the bounded join below.
+    release.set()
+    stderr_task.cancel()
+    await asyncio.wait({collection, stderr_task}, timeout=5.0)
+    done = {task for task in (collection, stderr_task) if task.done()}
+    assert len(done) == 2, (
+        "both the collection and the parked reader must settle once released; "
+        f"settled {sorted(task.get_name() for task in done)}"
+    )
+    await asyncio.gather(collection, stderr_task, return_exceptions=True)
+
+
 def test_a_parked_stream_keeps_its_neighbours_completed_capture() -> None:
     """A reader that suppresses cancellation cannot discard the other stream."""
 
     async def run_case() -> tuple[str | bytes | None, str | bytes | None]:
         """Settle stdout, then leave stderr parked past the cleanup window."""
-
-        async def finished() -> _CapturedDrain:
-            """Settle after one turn with the text this stream captured."""
-            await asyncio.sleep(0)
-            return _CapturedDrain(payload="stdout-text", reached_eof=True)
-
         release = asyncio.Event()
-
-        async def parked() -> _CapturedDrain:
-            """Ignore cancellation so only the window can end the wait."""
-            try:
-                await asyncio.Event().wait()
-            except asyncio.CancelledError:
-                # Absorbing the cancellation is what makes this stream outlast
-                # the cleanup window; *release* lets the case end cleanly.
-                while not release.is_set():
-                    try:
-                        await release.wait()
-                    except asyncio.CancelledError:
-                        continue
-            # Release settles the reader with the capture it recorded, so the
-            # case can retrieve an outcome rather than a deliberate assertion
-            # failure. What the case proves is the *other* stream's survival.
-            return _CapturedDrain(payload="", reached_eof=False)
-
-        stdout_task = asyncio.ensure_future(finished())
-        stderr_task = asyncio.ensure_future(parked())
+        stdout_task = asyncio.ensure_future(_finished_with_text())
+        stderr_task = asyncio.ensure_future(_parked_until(release))
         # Let stdout settle before the collection begins: this case is about a
         # capture that already completed when its neighbour was still parked.
         await stdout_task
-        ctx = _CollectionContext(
-            process=typ.cast("asyncio.subprocess.Process", None),
-            execution=typ.cast(
-                "_SubprocessExecution",
-                types.SimpleNamespace(
-                    capture_stdout=FullCapture(),
-                    capture_stderr=FullCapture(),
-                    capture_bytes=False,
-                    timeout=None,
-                    observation=types.SimpleNamespace(
-                        monotonic_clock=time.monotonic,
-                    ),
-                ),
-            ),
-            tasks=_owned_tasks((stdout_task, stderr_task)),
-            pid=None,
-        )
-
-        async def read_settled() -> tuple[str | bytes | None, str | bytes | None]:
-            """Read the settled payloads in a task, as the expiry route does."""
-            # Yield once so the task is observably a task, not an inline call.
-            await asyncio.sleep(0)
-            return _settled_consumer_payloads(ctx)
-
-        collection = asyncio.ensure_future(read_settled())
+        ctx = _capture_ctx((stdout_task, stderr_task))
+        collection = asyncio.ensure_future(_read_settled_task(ctx))
         try:
             # Observe rather than ``wait_for``: a regression must fail here, not
             # hang the case waiting for the cancelled collection to finish.
@@ -467,22 +523,7 @@ def test_a_parked_stream_keeps_its_neighbours_completed_capture() -> None:
             )
             return collection.result()
         finally:
-            collection.cancel()
-            # Release first, then cancel the parked reader: it absorbs a
-            # cancellation by waiting for this event, so setting it before the
-            # cancel is what lets the reader finish in the bounded join below.
-            release.set()
-            stderr_task.cancel()
-            await asyncio.wait(
-                {collection, stderr_task},
-                timeout=5.0,
-            )
-            done = {task for task in (collection, stderr_task) if task.done()}
-            assert len(done) == 2, (
-                "both the collection and the parked reader must settle once "
-                f"released; settled {sorted(task.get_name() for task in done)}"
-            )
-            await asyncio.gather(collection, stderr_task, return_exceptions=True)
+            await _release_parked(collection, stderr_task, release)
 
     stdout_text, stderr_text = asyncio.run(run_case())
 
