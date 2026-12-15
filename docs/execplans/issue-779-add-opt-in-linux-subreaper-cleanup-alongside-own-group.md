@@ -256,7 +256,7 @@ differs; injected-double tests assert the double was actually called.
 - [x] M3 spawn and wrapper.
 - [x] M4 teardown and diagnostics.
 - [x] M5 lifecycle tests.
-- [x] M6 documentation: ADR-035, users' guide, design, contents, changelog.
+- [x] M6 documentation: ADR-036, users' guide, design, contents, changelog.
 - [ ] M7 gates, CodeRabbit review, draft pull request #794, merge.
 
 ## Surprises & discoveries
@@ -545,7 +545,7 @@ differs; injected-double tests assert the double was actually called.
   window from any recorded completion, so a callback that finished *after* the
   work deadline got a fresh two-second window; a survivor writing a line every
   couple of seconds kept the drain open past the deadline it had overrun.
-  ADR-035 requires late work to raise, so only an on-time completion re-anchors
+  ADR-036 requires late work to raise, so only an on-time completion re-anchors
   now. Two capture defects were on the same abandonment path: a released
   accumulator that had already spilled forwarded the next chunk to a closed file
   (`ValueError` into the reader), and a spill whose create outlived the
@@ -565,7 +565,7 @@ differs; injected-double tests assert the double was actually called.
 - The forty-ninth step was the rebase onto `main` at `751fa997d`. `main` had
   taken ADR-034 for the standalone-stdin policy while this branch was open, so
   the same number named two documents and `docs/contents.md` conflicted. The
-  branch's ADR is now 035, with every reference following it and the ADR's own
+  branch's ADR is now 036, with every reference following it and the ADR's own
   heading recording both renumbers. The rebase also merged `main`'s stdin
   default-EOF change into `_subprocess_stdin.py` and `cuprum/sh/execution.py`;
   the stdin suites (237 cases) and the drain suites all pass on the result. The
@@ -591,7 +591,7 @@ differs; injected-double tests assert the double was actually called.
   complexity limit until it was extracted, and the read-back half of
   `cuprum/_capture_file.py` moved to `cuprum/_capture_file_finalize.py` to stay
   under the Pylint line cap. Three ADR references the same round found still
-  said 0034 now say 0035. CodeScene then measured `_spill` at exactly its
+  said 0034 now say 0036. CodeScene then measured `_spill` at exactly its
   threshold of 9 even after the guard extraction, so the prefix write moved into
   `_write_prefix` and `_spill` reads as create, write, publish.
 - The fifty-first step rebased onto `main` at `5500d7c65`, which had added the
@@ -662,7 +662,7 @@ differs; injected-double tests assert the double was actually called.
 - 2026-12-08: Honour a forced cleanup request on every round, not only before
   the loop opens. A forced request forfeits the remaining grace but never moves
   the overall forced deadline, so the total budget is unchanged.
-- 2026-12-08: The startup-failure documentation now matches ADR-035: a
+- 2026-12-08: The startup-failure documentation now matches ADR-036: a
   supervisor can create the command before announcing it, so only failures
   before command creation promise that no command exists. The users' guide
   states that an early supervisor exit may have started the command.
@@ -815,7 +815,7 @@ differs; injected-double tests assert the double was actually called.
   `_supervisor_cleanup_support.py`.
 - 2026-12-12: Renumber the supervised-descendants ADR from 033 to 034. Main
   adopted ADR-033 for the owned-handle lifetime budget (#774), so the contents
-  entry, its link target, and the design reference now name ADR-035.
+  entry, its link target, and the design reference now name ADR-036.
 - 2026-12-12: Publish the supervised cleanup outcomes through the same
   `group_teardown` execution event and `cuprum_group_teardowns_total` counter
   as the group teardowns, superseding the earlier log-only decision. The
