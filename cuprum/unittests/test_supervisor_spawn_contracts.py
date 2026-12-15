@@ -11,14 +11,13 @@ import asyncio
 import dataclasses as dc
 import logging
 import os
+import socket
 import time
 import typing as typ
 
 import pytest
 
 if typ.TYPE_CHECKING:
-    import socket
-
     from cuprum._supervisor_channel import _AsyncFrameReader
 
 from cuprum import TimeoutExpired
@@ -232,3 +231,41 @@ def test_communicate_settles_when_stdin_closes_early(
     assert "cuprum.supervised_stdin_closed" in caplog.text, (
         f"the early close must be reported; got {caplog.messages!r}"
     )
+
+
+def test_a_spawn_failure_exits_the_supervisor_non_zero(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A supervisor that could not start its command reports failure.
+
+    The failure record alone is not enough: the host also reads the process
+    status, and a supervisor that reported a spawn failure but exited ``0``
+    would look like a run that supervised something. This drives ``main`` with
+    a refused spawn, so the exit path is the one under test rather than a
+    helper it calls.
+    """
+    from cuprum import _supervisor_runtime
+
+    # The supervisor closes the descriptors it is given, so this case owns a
+    # pair of its own rather than borrowing the fixture's.
+    parent, child = socket.socketpair()
+    request = dc.make_dataclass("_R", [("grace", float), ("argv", tuple)])(
+        grace=0.1,
+        argv=("/bin/true",),
+    )
+
+    def refuse(_request: object) -> typ.NoReturn:
+        """Refuse the spawn the way an unavailable executable does."""
+        raise FileNotFoundError(2, "no such command")
+
+    monkeypatch.setattr(_supervisor_runtime, "_prepare_run", lambda _fd: request)
+    monkeypatch.setattr(_supervisor_runtime, "_spawn_command", refuse)
+    # ``main`` closes the control socket it was handed; this case drops only
+    # its own remaining references.
+    status = _supervisor_runtime.main([
+        f"--descriptor-fd={child.fileno()}",
+        f"--control-fd={parent.fileno()}",
+    ])
+    child.close()
+
+    assert status == 70, f"a spawn failure must exit non-zero; got {status}"

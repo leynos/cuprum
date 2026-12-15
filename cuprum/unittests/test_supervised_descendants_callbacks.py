@@ -23,6 +23,7 @@ from cuprum import (
 )
 from cuprum.unittests._supervised_descendants_support import (
     _linux_only,
+    _reap_on_failure,
     assert_running,
     supervised_context,
     tree_command,
@@ -233,4 +234,8 @@ def test_stream_cancellation_during_settlement_reconciles(
         leftovers = asyncio.all_tasks() - before - {asyncio.current_task()}
         assert not leftovers, f"the cancelled run left tasks behind: {leftovers!r}"
 
-    asyncio.run(run_case())
+    # The worker assertion above stays inside the scope and before the
+    # fallback, so a production cleanup that failed still fails this case
+    # rather than passing because a later kill tidied up after it.
+    with _reap_on_failure(pid_file, context="streamed settlement worker"):
+        asyncio.run(run_case())

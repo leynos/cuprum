@@ -18,6 +18,7 @@ if typ.TYPE_CHECKING:
     import pytest
 
     from cuprum._supervisor_channel import _AsyncFrameReader
+    from cuprum._supervisor_teardown import _SupervisedView
 
 from cuprum._supervisor_cleanup import (
     _MAX_REAP_BATCH,
@@ -157,7 +158,7 @@ def test_a_missing_status_ends_the_teardown_without_success() -> None:
         """Run the teardown against a missing-status process."""
         typ.cast("typ.Any", process).cleanup_task = process.settled_task()
         return await terminate_supervised_process(
-            typ.cast("asyncio.subprocess.Process", process),
+            typ.cast("_SupervisedView", process),
             0.0,
         )
 
@@ -222,7 +223,7 @@ def test_an_outer_expiry_records_that_the_allowance_is_spent(
     async def run_case() -> bool:
         """Run the teardown against a supervisor that never exits."""
         return await terminate_supervised_process(
-            typ.cast("asyncio.subprocess.Process", process),
+            typ.cast("_SupervisedView", process),
             0.0,
         )
 

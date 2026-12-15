@@ -29,7 +29,7 @@ from cuprum._subprocess_stream_post_exit import (
 from cuprum._supervisor_process import (
     _SupervisedProcess,
 )
-from cuprum._supervisor_teardown import settle_cleanup
+from cuprum._supervisor_teardown import settle_cleanup, supervised_view
 from cuprum.unittests._stream_contract_support import (
     _empty_tasks,
 )
@@ -152,8 +152,8 @@ def test_an_allowance_expiry_marks_cleanup_unproven(
 
     async def run_case() -> None:
         """Settle a cleanup task that never ends, under a tiny allowance."""
-        process._cleanup_task = asyncio.ensure_future(asyncio.sleep(3600))
-        process._cleanup_allowance = 0.01
+        process._record.cleanup_task = asyncio.ensure_future(asyncio.sleep(3600))
+        process._record.cleanup_allowance = 0.01
         await settle_cleanup(process)
 
     monkeypatch.setattr(
@@ -164,4 +164,31 @@ def test_an_allowance_expiry_marks_cleanup_unproven(
 
     assert process.cleanup_incomplete, (
         "forced settlement must mark the cleanup unproven for the drain"
+    )
+
+
+def test_the_wrapper_is_recognized_as_a_supervised_view(
+    socket_pair: tuple[socket.socket, socket.socket],
+) -> None:
+    """The narrowing boundary accepts the wrapper and refuses a plain process.
+
+    ``settle_cleanup`` and ``terminate_supervised_process`` take a
+    ``_SupervisedView``, and ``supervised_view`` is the one place a general
+    process is narrowed to it. Both answers matter: the roster the library
+    starts includes processes that are not supervised, and those must be left
+    to their own policy rather than settled here.
+    """
+    parent, _child = socket_pair
+    process = _SupervisedProcess(
+        typ.cast("asyncio.subprocess.Process", _SettledDelegate()),
+        parent,
+        typ.cast("_AsyncFrameReader", None),
+        _COMMAND_PID,
+    )
+
+    assert supervised_view(process) is process, (
+        "the wrapper must narrow to its own supervised view"
+    )
+    assert supervised_view(typ.cast("asyncio.subprocess.Process", object())) is None, (
+        "a process without the cleanup record must not narrow to a view"
     )

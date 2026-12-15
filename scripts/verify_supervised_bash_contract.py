@@ -31,6 +31,7 @@ from cuprum import (
     TimeoutExpired,
     sh,
 )
+from scripts.supervised_contract_inherit import run_with_inherited_output
 
 if shutil.which("setsid") is None:  # pragma: no cover - wheel jobs run on Linux
     msg = "setsid is required for the bash coverage contract"
@@ -118,13 +119,8 @@ def _check_inherited(
     report: Path,
 ) -> None:
     """Run with directly inherited streams and verify output and cleanup."""
-    read_fd, write_fd = os.pipe()
-    saved_out, saved_err = os.dup(1), os.dup(2)
-    os.dup2(write_fd, 1)
-    os.dup2(write_fd, 2)
-    os.close(write_fd)
-    try:
-        result = bash("-c", _CHILD).run_sync(
+    result, data = run_with_inherited_output(
+        lambda: bash("-c", _CHILD).run_sync(
             context=_context(env=env),
             output=RunOutputOptions(
                 capture=False,
@@ -132,13 +128,7 @@ def _check_inherited(
                 stderr=StdioTarget.inherit(),
             ),
         )
-    finally:
-        os.dup2(saved_out, 1)
-        os.dup2(saved_err, 2)
-        os.close(saved_out)
-        os.close(saved_err)
-    data = os.read(read_fd, 65536).decode("utf-8", "replace")
-    os.close(read_fd)
+    )
 
     _require(condition=result.exit_code == 0, message=f"bash run failed: {result!r}")
     _require(
@@ -201,7 +191,14 @@ def _check_timeout(bash: SafeCmdBuilder, env: dict[str, str], marker: Path) -> N
 
 
 def main() -> int:
-    """Run the inherited, failure, and timeout cases."""
+    """Run the inherited, failure, and timeout cases.
+
+    Returns
+    -------
+    int
+        ``0`` once every case has verified; a failing case raises instead, so
+        a non-zero status never reaches the caller from here.
+    """
     bash = _bash_command()
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)

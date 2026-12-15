@@ -24,8 +24,8 @@ from cuprum import (
 from cuprum.capture_policy import FileBackedCapture
 from cuprum.unittests._supervised_descendants_support import (
     _linux_only,
+    _reap_on_failure,
     captured_text,
-    os_kill_and_wait,
     python_command,
     supervised_context,
     tree_command,
@@ -92,17 +92,15 @@ def test_line_work_is_judged_against_the_run_deadline(
             ),
         )
 
-    if case.times_out:
-        try:
+    with _reap_on_failure(pid_file, context=f"{case.leader_mode} worker"):
+        if case.times_out:
             with pytest.raises(TimeoutExpired):
                 asyncio.run(run_case())
-        finally:
-            os_kill_and_wait(pid_file, context=f"{case.leader_mode} worker")
-        return
-    result = asyncio.run(run_case())
-    assert result.exit_code == 0, (
-        f"in-time line work must survive cleanup; got {result!r}"
-    )
+            return
+        result = asyncio.run(run_case())
+        assert result.exit_code == 0, (
+            f"in-time line work must survive cleanup; got {result!r}"
+        )
 
 
 def test_an_unterminated_line_callback_cannot_finish_after_the_deadline(
@@ -139,22 +137,24 @@ def test_an_unterminated_line_callback_cannot_finish_after_the_deadline(
         )
 
     began = time.monotonic()
-    asyncio.run(run_case())
+    with _reap_on_failure(pid_file, context="unterminated-line worker"):
+        asyncio.run(run_case())
 
-    fragment_start = next(
-        start
-        for start, event in zip(started, ran, strict=True)
-        if event.text == "partial"
-    )
-    assert fragment_start - began > 2.0, (
-        "the fragment callback must start after the run deadline; "
-        f"started after {fragment_start - began:.3f}s"
-    )
-    # The worker is not a child this test reaps: the supervisor, or whatever
-    # adopted it, reaps it on its own schedule, and an unreaped zombie still
-    # answers kill(pid, 0).
-    worker_pid = int(pid_file.read_text(encoding="utf-8"))
-    asyncio.run(wait_dead(worker_pid, context="unterminated-line worker"))
+        fragment_start = next(
+            start
+            for start, event in zip(started, ran, strict=True)
+            if event.text == "partial"
+        )
+        assert fragment_start - began > 2.0, (
+            "the fragment callback must start after the run deadline; "
+            f"started after {fragment_start - began:.3f}s"
+        )
+        # The worker is not a child this test reaps: the supervisor, or
+        # whatever adopted it, reaps it on its own schedule, and an unreaped
+        # zombie still answers kill(pid, 0). Asserted inside the context so
+        # the fallback cannot mask a leak.
+        worker_pid = int(pid_file.read_text(encoding="utf-8"))
+        asyncio.run(wait_dead(worker_pid, context="unterminated-line worker"))
 
 
 def test_a_late_callback_finalizes_a_spilled_capture(
@@ -189,21 +189,20 @@ def test_a_late_callback_finalizes_a_spilled_capture(
                 ),
             )
 
-    asyncio.run(run_case())
+    with _reap_on_failure(pid_file, context="late-callback worker"):
+        asyncio.run(run_case())
 
-    assert ran, "the late callback must have run"
-    assert any(spill_seen), "a spill file must have been created before removal"
-    assert not list(spill_dir.iterdir()), (
-        "the post-drain timeout must remove the unkept spill file"
-    )
-    # The capture behaviour above says nothing about the worker: a timeout that
-    # left the sessioned worker alive would still pass those assertions. Check
-    # the descendant really ended, and reap it if the run did not.
-    try:
+        assert ran, "the late callback must have run"
+        assert any(spill_seen), "a spill file must have been created before removal"
+        assert not list(spill_dir.iterdir()), (
+            "the post-drain timeout must remove the unkept spill file"
+        )
+        # The capture behaviour above says nothing about the worker: a timeout
+        # that left the sessioned worker alive would still pass those
+        # assertions. Check the descendant really ended here, inside the
+        # context, so the fallback reap cannot mask a leak.
         worker_pid = int(pid_file.read_text(encoding="utf-8"))
         asyncio.run(wait_dead(worker_pid, context="late-callback worker"))
-    finally:
-        os_kill_and_wait(pid_file, context="late-callback worker")
 
 
 def test_a_late_stdin_producer_times_out_when_cleanup_outlasts_it(
@@ -230,21 +229,20 @@ def test_a_late_stdin_producer_times_out_when_cleanup_outlasts_it(
                 stdin=StdinStream(producer()),
             )
 
-    asyncio.run(run_case())
+    with _reap_on_failure(pid_file, context="late-producer worker"):
+        asyncio.run(run_case())
 
-    assert yielded, "the producer never yielded"
-    assert yielded[0] - started > 1.0, (
-        "the producer must yield after the run deadline; "
-        f"yielded after {yielded[0] - started:.3f}s"
-    )
-    # A timeout that reported the late producer but left the sessioned worker
-    # running would satisfy the assertions above. Require the descendant to be
-    # gone, and reap it here if the run did not.
-    try:
+        assert yielded, "the producer never yielded"
+        assert yielded[0] - started > 1.0, (
+            "the producer must yield after the run deadline; "
+            f"yielded after {yielded[0] - started:.3f}s"
+        )
+        # A timeout that reported the late producer but left the sessioned
+        # worker running would satisfy the assertions above. Require the
+        # descendant to be gone, inside the context, so the fallback cannot
+        # mask a leak.
         worker_pid = int(pid_file.read_text(encoding="utf-8"))
         asyncio.run(wait_dead(worker_pid, context="late-producer worker"))
-    finally:
-        os_kill_and_wait(pid_file, context="late-producer worker")
 
 
 def test_completed_output_survives_a_cleanup_past_the_deadline(
@@ -260,14 +258,15 @@ def test_completed_output_survives_a_cleanup_past_the_deadline(
             output=RunOutputOptions(capture=True),
         )
 
-    result = asyncio.run(run_case())
+    with _reap_on_failure(pid_file, context="completed-output worker"):
+        result = asyncio.run(run_case())
 
-    assert result.exit_code == 0, (
-        f"the in-time command's result must survive cleanup; got {result!r}"
-    )
-    assert "leader-ready" in (result.stdout or ""), (
-        f"the completed capture must be returned; got {result.stdout!r}"
-    )
+        assert result.exit_code == 0, (
+            f"the in-time command's result must survive cleanup; got {result!r}"
+        )
+        assert "leader-ready" in (result.stdout or ""), (
+            f"the completed capture must be returned; got {result.stdout!r}"
+        )
 
 
 def test_a_zero_timeout_expires_before_the_handshake_completes() -> None:
@@ -296,13 +295,14 @@ def test_slow_cleanup_does_not_consume_the_command_timeout(
             output=RunOutputOptions(capture=True),
         )
 
-    result = asyncio.run(run_case())
+    with _reap_on_failure(pid_file, context="slow-cleanup worker"):
+        result = asyncio.run(run_case())
 
-    assert result.exit_code == 0, (
-        f"the command's own exit must survive cleanup; got {result.exit_code!r}"
-    )
-    worker_pid = int(pid_file.read_text())
-    asyncio.run(wait_dead(worker_pid, context="slow-cleanup worker"))
+        assert result.exit_code == 0, (
+            f"the command's own exit must survive cleanup; got {result.exit_code!r}"
+        )
+        worker_pid = int(pid_file.read_text())
+        asyncio.run(wait_dead(worker_pid, context="slow-cleanup worker"))
 
 
 def test_a_callback_that_starts_in_the_pipe_window_keeps_its_budget(
@@ -339,13 +339,11 @@ def test_a_callback_that_starts_in_the_pipe_window_keeps_its_budget(
             stdin=StdinStream(producer()),
         )
 
-    try:
+    with _reap_on_failure(pid_file, context="late-producer worker"):
         result = asyncio.run(run_case())
-    finally:
-        os_kill_and_wait(pid_file, context="late-producer worker")
 
-    assert started, "the producer must have started"
-    assert finished, "the producer must finish inside the work budget"
-    assert result.exit_code == 0, (
-        f"a producer within the work window must keep the result; got {result!r}"
-    )
+        assert started, "the producer must have started"
+        assert finished, "the producer must finish inside the work budget"
+        assert result.exit_code == 0, (
+            f"a producer within the work window must keep the result; got {result!r}"
+        )

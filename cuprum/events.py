@@ -231,9 +231,12 @@ class ExecEvent:
         Supervised cleanup outcomes share this event and category so their
         counters need no second metric name. ``None`` for other phases.
     settle_s:
-        How long the group-settlement wait had run when it expired, carried by
-        a ``settlement_timeout`` event. ``None`` on the other outcomes, so an
-        absent figure is not read as an instant one.
+        How long the settlement wait had run when it expired. A
+        ``settlement_timeout`` event carries the direct-child wait's reading;
+        a ``SUPERVISED_CLEANUP_INCOMPLETE`` outcome carries the supervisor's
+        own ``elapsed_s`` for its final cleanup round. ``None`` when the
+        outcome has no elapsed figure at all, so an absent reading is never
+        mistaken for an instant one.
     resolved_path:
         The executable this execution actually ran, when a scope bound the
         program's logical identity to a specific path. ``None`` when no

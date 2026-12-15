@@ -19,14 +19,18 @@ from cuprum._subprocess_stream_deadline import (
     _CollectionContext,
 )
 from cuprum._subprocess_stream_direct import _reconcile_within_allowance
-from cuprum.unittests._stream_contract_support import _owned_tasks
+from cuprum.unittests._stream_contract_support import (
+    _owned_tasks,
+    _RecordedTimeoutError,
+    _RecordingTimeout,
+)
 from cuprum.unittests._supervisor_review_support import _posix_only
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
     from cuprum._subprocess_execution import _SubprocessExecution
-    from cuprum._subprocess_wait_types import _DrainPair
+    from cuprum._subprocess_wait_types import _DrainPair, _RunTaskOwnership
 
 pytestmark = _posix_only
 
@@ -272,6 +276,7 @@ def test_an_abandoned_exit_reconcile_keeps_the_settled_stream(
     async def run_case() -> str | bytes | None:
         """Settle one stream, park the other, and decode the exit route's pair."""
         release = asyncio.Event()
+        started = asyncio.Event()
         sink = _RecordingSink()
         settled = asyncio.ensure_future(_settle_with_capture())
         stubborn = asyncio.ensure_future(_never_stops_reader(release)())
@@ -285,16 +290,28 @@ def test_an_abandoned_exit_reconcile_keeps_the_settled_stream(
 
         async def reconcile(*_args: object) -> _DrainPair:
             """Park behind the reader that never stops."""
+            started.set()
             await stubborn
             msg = "an abandoned reconcile owes no drains"
             raise AssertionError(msg)
 
+        # The exit route calls its own binding, so this is the one it resolves.
+        # Patching ``cuprum._subprocess_wait`` would leave that binding intact
+        # and let the case pass on the real reconciliation instead.
         monkeypatch.setattr(
-            "cuprum._subprocess_wait._reconcile_run_tasks",
+            "cuprum._subprocess_stream_exit._reconcile_run_tasks",
             lambda *_args, **_kwargs: reconcile(),
         )
         try:
             drains = await _reconcile_shielded(ctx, preserve=True)
+            assert started.is_set(), (
+                "the fake reconciler must have been entered, or the case proves "
+                "nothing about abandonment"
+            )
+            assert not stubborn.done(), (
+                "the fake must still be parked at the allowance, which is what "
+                "abandonment is"
+            )
         finally:
             release.set()
             await asyncio.wait({stubborn}, timeout=2.0)
@@ -411,41 +428,79 @@ def test_an_abandoned_reconcile_releases_the_runs_transports() -> None:
     assert released, "the abandonment must ask the process to release its transports"
 
 
-def test_an_unsupervised_expiry_still_reports_settled_output() -> None:
-    """An expired legacy run keeps the text of a stream that settled.
+def test_a_legacy_collection_expiry_keeps_captured_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A legacy policy's collection expiry reports its captured text.
 
-    The allowance bounds this route for every policy, but that is not a
-    behaviour change: the caller recovers a settled stream's capture through
-    `_settled_consumer_payloads`, so the `TimeoutExpired` it receives still
-    carries the output. That recovery is what `INHERIT` and `OWN_GROUP` rely
-    on, and it is pinned here rather than assumed.
+    This is the contract issue #779 leaves unchanged, exercised through the
+    route that owns it rather than through the recovery helper. The stream's
+    text arrives *after* the allowance a supervised run would apply, so a
+    legacy run that inherited the bounded join would report an empty capture:
+    the discriminating fact is where the text comes back, not that a helper
+    was called.
     """
     from cuprum._subprocess_stream_deadline import (
-        _CollectionContext,
-        _settled_consumer_payloads,
+        _CollectionExpiredError,
+        _CollectionExpiry,
+        _reconcile_collection_timeout,
     )
 
-    async def run_case() -> tuple[str | bytes | None, str | bytes | None]:
-        """Abandon a reconcile and recover the settled stream's text."""
-        release = asyncio.Event()
-        settled = asyncio.ensure_future(_settle_with_capture())
-        stubborn = asyncio.ensure_future(_never_stops_reader(release)())
-        await settled
+    handler = _RecordingTimeout()
+    # The bounded route's window for a run with no timeout. Short enough that
+    # the capture below lands well after it, so the two joins disagree.
+    monkeypatch.setattr(
+        "cuprum._subprocess_stream_settlement._INCOMPLETE_WORK_SETTLE_S",
+        0.05,
+    )
+    monkeypatch.setattr(
+        "cuprum._subprocess_stream_deadline._handle_stream_timeout",
+        handler,
+    )
+
+    async def run_case() -> None:
+        """Expire collection while the stream's capture is still in flight."""
+        late = asyncio.ensure_future(_settle_late_with_capture())
         ctx = _CollectionContext(
             process=typ.cast("asyncio.subprocess.Process", None),
             execution=_legacy_execution(),
-            tasks=_owned_tasks((settled, stubborn)),
+            tasks=_owned_tasks((late, None)),
             pid=None,
         )
+
+        async def reconcile(
+            _process: object,
+            _execution: object,
+            tasks: _RunTaskOwnership,
+            _context: object,
+        ) -> _DrainPair:
+            """Join the run's consumers, as the production route does."""
+            stdout_task = tasks.consumers[0]
+            assert stdout_task is not None, "the case owns a stdout consumer"
+            return await stdout_task, _CapturedDrain(payload=None)
+
         try:
-            return await _settled_consumer_payloads(ctx)
+            with pytest.raises(_RecordedTimeoutError):
+                await _reconcile_collection_timeout(
+                    ctx,
+                    _CollectionExpiredError(preserve=False),
+                    reconcile,
+                    _CollectionExpiry(preserve=False),
+                )
         finally:
-            release.set()
-            await asyncio.wait({stubborn}, timeout=2.0)
+            late.cancel()
+            await asyncio.gather(late, return_exceptions=True)
 
-    stdout_text, _stderr_text = asyncio.run(run_case())
+    asyncio.run(run_case())
 
-    assert stdout_text == "settled-text", (
-        "an expired legacy run must still report its settled stream's capture; "
-        f"got {stdout_text!r}"
+    assert handler.called, "the timeout handler must have received the expiry"
+    assert handler.stdout_text == "settled-text", (
+        "a legacy collection expiry must carry text captured after the "
+        f"supervised allowance; got {handler.stdout_text!r}"
     )
+
+
+async def _settle_late_with_capture() -> _CapturedDrain:
+    """Settle with captured text after the supervised allowance would expire."""
+    await asyncio.sleep(0.2)
+    return _CapturedDrain(payload="settled-text")

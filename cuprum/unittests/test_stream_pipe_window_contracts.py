@@ -300,6 +300,57 @@ def test_work_is_judged_by_the_fixed_window_without_a_timeout(
     )
 
 
+async def _cancelled_writer(completed_at: float) -> _WriterCompletion:
+    """Return a writer completion whose own task was cancelled on time.
+
+    The writer's done callback has not run, so ``finished_at`` is unset and the
+    post-drain check falls back to the completion the writer recorded itself.
+    That reading is on time; only the task's cancelled state makes it late.
+
+    Returns
+    -------
+    _WriterCompletion
+        A writer completion whose task is cancelled and whose recorded finish
+        is on time.
+    """
+    stdin_task = asyncio.ensure_future(asyncio.sleep(30.0))
+    stdin_task.cancel()
+    # Observe the cancellation so the task reports as cancelled, not pending.
+    await asyncio.gather(stdin_task, return_exceptions=True)
+    tasks = types.SimpleNamespace(
+        consumers=(None, None),
+        stdin_task=stdin_task,
+        stdin_log=types.SimpleNamespace(completed_at=completed_at),
+        idle=None,
+        captures=(None, None),
+        discard_on_cancel=None,
+    )
+    return _WriterCompletion(
+        finished_at=None,
+        tasks=typ.cast("typ.Any", tasks),
+        work_started=100.0,
+    )
+
+
+def test_a_cancelled_writer_is_late_even_when_it_recorded_an_on_time_finish() -> None:
+    """A cancelled writer must not be granted the EOF allowance.
+
+    ``_WriterCompletion.cancelled`` is set by the done callback, which has not
+    run yet in the window this case covers. The recorded completion is on
+    time. Treating that as on-time work would let a writer cancelled before the
+    deadline pass the late check, so the cancelled state must decide it.
+    """
+
+    async def run_case() -> bool:
+        """Build the cancelled writer inside a loop and run the late check."""
+        writer = await _cancelled_writer(completed_at=101.0)
+        return _io_finished_late(_worked_execution(100.0, 101.0), writer)
+
+    assert asyncio.run(run_case()), (
+        "a cancelled writer must be judged late, not on time"
+    )
+
+
 @dc.dataclass
 class _StampedDrain:
     """A settle subject that reports how the production drain stamped it."""
@@ -498,6 +549,12 @@ async def _drain_to_a_late_eof() -> _LateEofRun:
         assert drain in done, (
             "the drain must finish once the pipe closes, or the case proves "
             "nothing about the EOF it claims to reach"
+        )
+        # A cancelled drain also reads as done, and `error=None` below would
+        # then record success for a drain that never finished its work.
+        assert not drain.cancelled(), (
+            "the drain must not be cancelled; a cancellation after EOF is not "
+            "the success this case claims"
         )
         return _LateEofRun(
             stamped=_StampedDrain(

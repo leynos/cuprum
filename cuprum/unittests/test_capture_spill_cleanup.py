@@ -21,8 +21,8 @@ are exercised separately, including success, timeout, and cancellation.
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import threading
+import time
 import typing as typ
 
 import pytest
@@ -45,6 +45,51 @@ from cuprum.unittests._capture_witness_support import _SpillWitness
 
 if typ.TYPE_CHECKING:
     import pathlib
+
+# How long a case waits for its worker thread to reach a patched gate. A gate
+# that never fires, or a task that ends before reaching one, would otherwise
+# leave the case waiting on an unpassed event until the suite's own timeout.
+_GATE_WINDOW_S = 10.0
+
+
+async def _await_gate(
+    reached: threading.Event,
+    task: asyncio.Future[typ.Any],
+    *,
+    context: str,
+) -> None:
+    """Wait for a worker thread to reach *reached*, bounded and fail-fast.
+
+    A task that finishes before the gate is reached means the arrangement no
+    longer exercises the window it claims to, so this fails rather than waiting
+    out the window. The wait itself is bounded for the same reason: a gate the
+    patched worker never reaches is a broken arrangement, not a slow host.
+
+    Parameters
+    ----------
+    reached:
+        The event the patched worker sets when it reaches the gate.
+    task:
+        The case's task, observed so an early exit is reported at once.
+    context:
+        A description of the gate, used in both failure messages.
+
+    Raises
+    ------
+    AssertionError
+        If the task ends before reaching the gate, or the gate is not reached
+        within the case's window.
+    """
+    deadline = time.monotonic() + _GATE_WINDOW_S
+    while not reached.is_set():
+        if task.done():
+            await asyncio.gather(task, return_exceptions=True)
+            msg = f"{context}: the task ended before reaching its gate"
+            raise AssertionError(msg)
+        if time.monotonic() >= deadline:
+            msg = f"{context}: the worker did not reach its gate in {_GATE_WINDOW_S}s"
+            raise AssertionError(msg)
+        await asyncio.to_thread(reached.wait, 0.05)
 
 
 def test_a_successful_run_removes_its_spill_file_before_returning_the_result(
@@ -319,12 +364,22 @@ def test_a_spill_published_after_release_leaves_nothing_behind(
         sink = build_accumulator(policy, stream="stdout", settings=settings)
         assert sink is not None, "the file-backed policy must build a sink"
         spilling = asyncio.ensure_future(sink.absorb(b"over-the-threshold"))
-        # The create runs on a worker thread. Yield until it has entered, then
-        # release the accumulator while it is still parked there.
-        while not entered.is_set():
-            await asyncio.to_thread(entered.wait, 0.05)
-        await sink.cleanup()
-        resume.set()
+        try:
+            # The create runs on a worker thread. Yield until it has entered,
+            # then release the accumulator while it is still parked there.
+            await _await_gate(entered, spilling, context="a spill published late")
+            # Bounded: a release that started waiting for the in-flight create
+            # would deadlock against this gate, so the case must report that
+            # rather than hang the suite.
+            done, _ = await asyncio.wait(
+                {asyncio.ensure_future(sink.cleanup())}, timeout=_GATE_WINDOW_S
+            )
+            assert done, (
+                "the release must not wait for the in-flight spill create it "
+                "cannot complete until this gate is released"
+            )
+        finally:
+            resume.set()
         await spilling
         return await asyncio.to_thread(lambda: [p.name for p in tmp_path.iterdir()])
 
@@ -371,12 +426,22 @@ def test_a_cancelled_spill_creation_removes_the_file_it_adopted(
         sink = build_accumulator(policy, stream="stdout", settings=settings)
         assert sink is not None, "the file-backed policy must build a sink"
         absorbing = asyncio.ensure_future(sink.absorb(b"over-the-threshold"))
-        while not entered.is_set():
-            await asyncio.to_thread(entered.wait, 0.05)
-        absorbing.cancel()
-        await sink.cleanup()
-        resume.set()
-        with contextlib.suppress(asyncio.CancelledError):
+        try:
+            await _await_gate(entered, absorbing, context="a cancelled spill create")
+            absorbing.cancel()
+            done, _ = await asyncio.wait(
+                {asyncio.ensure_future(sink.cleanup())},
+                timeout=_GATE_WINDOW_S,
+            )
+            assert done, (
+                "the release must not wait for the in-flight spill create it "
+                "cannot complete until this gate is released"
+            )
+        finally:
+            resume.set()
+        # The cancellation is part of the contract, not incidental: the route
+        # must propagate it after cleaning up, not swallow it and return.
+        with pytest.raises(asyncio.CancelledError):
             await absorbing
         return await asyncio.to_thread(lambda: [p.name for p in tmp_path.iterdir()])
 
@@ -435,11 +500,15 @@ def test_a_second_cancellation_during_the_release_still_unlinks(
 
         monkeypatch.setattr(file, "close", parked_close)
         release = asyncio.ensure_future(sink._release_unadopted_spill())
-        while not closing.is_set():
-            await asyncio.to_thread(closing.wait, 0.05)
-        release.cancel()
-        finish.set()
-        with contextlib.suppress(asyncio.CancelledError):
+        try:
+            await _await_gate(closing, release, context="a cancelled spill release")
+            release.cancel()
+        finally:
+            finish.set()
+        # The release shields close-and-unlink, then re-raises the request it
+        # absorbed. Swallowing it here would let the case pass on a release
+        # that never propagated the cancellation at all.
+        with pytest.raises(asyncio.CancelledError):
             await release
         return not await asyncio.to_thread(lambda: list(tmp_path.iterdir()))
 

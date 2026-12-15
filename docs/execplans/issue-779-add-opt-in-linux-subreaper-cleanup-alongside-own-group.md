@@ -906,6 +906,22 @@ differs; injected-double tests assert the double was actually called.
   completion time and an already-done writer's cancellation state. New
   regressions cover the suppressed-cancellation wait and a producer that starts
   inside the pipe window.
+- 2026-12-15: Repair the review of `ea3471e` and the failed pre-merge "Unit
+  Architecture" check. The supervised wrapper is now two units:
+  `cuprum._supervisor_process` is the process handle and
+  `cuprum._supervisor_record` owns the records, the command's status and usage,
+  and the cleanup bookkeeping, applying the repo's command/query split to a
+  class that had both. `_supervisor_runtime.main` is sequencing only — signal
+  installation moved into `_run_supervised` and the failure reclaim into
+  `cuprum._supervisor_signals.reclaim_after_failure`. `_supervisor_teardown`
+  replaced its `typ.cast` with a runtime-checkable `_SupervisedView` protocol
+  and one explicit `supervised_view` boundary test, so no production call site
+  casts a process it has not checked. A collection expiry on `INHERIT` or
+  `OWN_GROUP` keeps its unbounded, preserving join; only the supervised policy
+  bounds it, which is the #779 compatibility contract. A writer cancelled
+  before the deadline no longer reads as on time, so it cannot receive the EOF
+  allowance. The settled-payload recovery no longer opens a second two-second
+  window; it reads what has already settled.
 
 ## Outcomes & retrospective
 

@@ -282,12 +282,27 @@ def _writer_finished_late(
 
 
 def _writer_own_completion(writer: _WriterCompletion) -> float | None:
-    """Return the completion the writer recorded itself, if it recorded one."""
+    """Return the completion the writer recorded itself, if it recorded one.
+
+    A cancelled writer's ``finally`` still records a completion, so that
+    reading alone would let a writer cancelled before the deadline pass the
+    late check and receive the EOF allowance. Cancellation is unfinished work
+    wherever it is observed: the drain treats a cancelled writer as late, and
+    this reading must not disagree with it.
+
+    Returns
+    -------
+    float | None
+        The recorded completion instant, or ``None`` when the writer is still
+        pending or was cancelled.
+    """
     tasks = writer.tasks
     if tasks is None:
         return None
     stdin_task = getattr(tasks, "stdin_task", None)
-    if stdin_task is not None and not stdin_task.done():
+    if stdin_task is None:
+        return _recorded_completion(tasks)
+    if not stdin_task.done() or stdin_task.cancelled():
         return None
     return _recorded_completion(tasks)
 

@@ -23,7 +23,10 @@ import typing as typ
 from cuprum._capture_cleanup import _finalize_capture_handles
 from cuprum._process_lifecycle import _shielded_cleanup
 from cuprum._subprocess_deadline import _deadline_for_collection
-from cuprum._subprocess_stream_direct import _reconcile_within_allowance
+from cuprum._subprocess_stream_direct import (
+    _reconcile_unbounded,
+    _reconcile_within_allowance,
+)
 from cuprum._subprocess_stream_post_exit import (
     _INCOMPLETE_CLEANUP_DRAIN_S,
     _INCOMPLETE_WORK_SETTLE_S,
@@ -113,14 +116,25 @@ async def _reconcile_collection_timeout(
         raise exc
     # Capture-aware, matching the exit-wait route: a capturing run's text is
     # what the resulting ``TimeoutExpired`` reports, so discarding it here
-    # would lose output the caller was explicitly promised. Settlement is
-    # bounded by the work window so a fragment callback cannot hold the run.
-    drains = await _reconcile_bounded(ctx, reconcile)
+    # would lose output the caller was explicitly promised. Which *join* that
+    # capture gets is the policy's choice, and the two differ:
+    #
+    # - A supervised run bounds the join by the work window, because a reader
+    #   that suppresses cancellation must not hold a caller who asked for the
+    #   supervisor's bounded cleanup.
+    # - ``INHERIT`` and ``OWN_GROUP`` keep the unbounded preserving join they
+    #   have always had. Issue #779 requires their behaviour to stay unchanged,
+    #   and that includes reporting a callback whose text arrives after any
+    #   cleanup window a supervised run would apply.
+    if getattr(ctx.execution, "supervises_descendants", False):
+        drains = await _reconcile_bounded(ctx, reconcile)
+    else:
+        drains = await _reconcile_unbounded(ctx, reconcile, preserve=True)
     if drains is None:
         # The reconciliation window expired, but a stream that already
         # settled still holds text the caller was promised: report it from
         # the settled consumers instead of discarding the completed capture.
-        stdout_text, stderr_text = await _settled_consumer_payloads(ctx)
+        stdout_text, stderr_text = _settled_consumer_payloads(ctx)
         _handle_stream_timeout(
             exc,
             stdout_text=stdout_text,

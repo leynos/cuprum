@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import signal
 import typing as typ
 
 if typ.TYPE_CHECKING:
@@ -28,18 +27,51 @@ from cuprum._supervisor_errors import (
 )
 
 
-async def _settle_cleanup(process: asyncio.subprocess.Process) -> None:
-    """Await the supervised wrapper's cleanup settlement."""
-    await settle_cleanup(process)
-
-
+@typ.runtime_checkable
 class _SupervisedView(typ.Protocol):
-    """The wrapper members this module's settlement reads and records."""
+    """The wrapper members this module's settlement reads and records.
 
-    cleanup_task: asyncio.Task[None] | None
-    cleanup_allowance: float
-    allowance_expired: bool
-    observation: _StageObservation | None
+    A protocol rather than a cast: the settlement genuinely works on anything
+    that carries the cleanup record, and this is the complete list of what it
+    may touch. Every member is declared, so a call the wrapper does not
+    support fails type checking here rather than at run time.
+
+    Every data member is declared as a read-only property so a plain instance
+    attribute satisfies it, which is what the wrapper and the test doubles both
+    provide. Being runtime-checkable is what lets the boundary below narrow a
+    general process to this view with an explicit ``isinstance`` test instead
+    of an unchecked cast.
+    """
+
+    @property
+    def pid(self) -> int:
+        """The command's identifier."""
+
+    @property
+    def returncode(self) -> int | None:
+        """The command's exit status, or ``None`` while it runs."""
+
+    @property
+    def cleanup_task(self) -> asyncio.Task[None] | None:
+        """The task that reads the final record and reaps the supervisor."""
+
+    @property
+    def cleanup_allowance(self) -> float:
+        """How long the host waits for cleanup before forcing it."""
+
+    @property
+    def allowance_expired(self) -> bool:
+        """Whether an earlier settlement had to force the supervisor."""
+
+    @property
+    def observation(self) -> _StageObservation | None:
+        """The execution observation cleanup reports against."""
+
+    def terminate(self) -> None:
+        """Ask the supervisor for its graceful cleanup."""
+
+    def kill(self) -> None:
+        """Ask the supervisor for its forced cleanup."""
 
     def hard_kill(self) -> None:
         """Kill the supervisor as a last resort."""
@@ -52,10 +84,26 @@ class _SupervisedView(typ.Protocol):
     ) -> None:
         """Record how cleanup ended."""
 
+    async def wait(self) -> int:
+        """Await the supervisor's own exit."""
 
-def _supervised(process: asyncio.subprocess.Process) -> _SupervisedView:
-    """Return the supervised wrapper hidden behind the process protocol."""
-    return typ.cast("_SupervisedView", process)
+
+def supervised_view(process: asyncio.subprocess.Process) -> _SupervisedView | None:
+    """Return *process* as a supervised wrapper, or ``None`` when it is not one.
+
+    The exit-expiry, startup-abandonment, and streamed-run routes may be handed
+    any process the library starts, so each asks this question once at its
+    boundary instead of casting. ``None`` means "not a supervised run", and the
+    caller's route then behaves exactly as it does for every other policy.
+
+    Returns
+    -------
+    _SupervisedView | None
+        The wrapper behind the process protocol, or ``None``.
+    """
+    if isinstance(process, _SupervisedView):
+        return process
+    return None
 
 
 async def settle_cleanup(process: asyncio.subprocess.Process) -> None:
@@ -66,14 +114,23 @@ async def settle_cleanup(process: asyncio.subprocess.Process) -> None:
     would spend roughly twice the documented overshoot. The wrapper keeps the
     state this reads and the report it emits; the bound lives here with the
     rest of the allowance policy.
+
+    A process that is not a supervised wrapper owes no settlement, so the
+    streamed run can call this on every policy's exit path without asking
+    first.
     """
-    supervised = _supervised(process)
-    task = getattr(supervised, "cleanup_task", None)
-    allowance = getattr(supervised, "cleanup_allowance", None)
-    if task is None or allowance is None:
+    supervised = supervised_view(process)
+    if supervised is None:
         return
-    if getattr(supervised, "allowance_expired", False):
+    await _settle_cleanup(supervised)
+
+
+async def _settle_cleanup(supervised: _SupervisedView) -> None:
+    """Settle one wrapper's cleanup within its allowance."""
+    task = supervised.cleanup_task
+    if task is None or supervised.allowance_expired:
         return
+    allowance = supervised.cleanup_allowance
     try:
         await asyncio.wait_for(asyncio.shield(task), allowance)
     except TimeoutError:
@@ -82,7 +139,7 @@ async def settle_cleanup(process: asyncio.subprocess.Process) -> None:
         # because a guarded drain must bound a pipe a survivor may hold.
         supervised.mark_cleanup(incomplete=True)
         with contextlib.suppress(OSError):
-            process.send_signal(signal.SIGKILL)
+            supervised.kill()
         try:
             await asyncio.wait_for(asyncio.shield(task), _FORCED_EXIT_WAIT_S)
         except TimeoutError:
@@ -96,14 +153,14 @@ async def settle_cleanup(process: asyncio.subprocess.Process) -> None:
             report_supervised_cleanup(
                 supervised.observation,
                 SupervisedCleanupReport.allowance_expired(
-                    process.pid,
+                    supervised.pid,
                     allowance_s=allowance,
                 ),
             )
 
 
 async def terminate_supervised_process(
-    process: asyncio.subprocess.Process,
+    process: _SupervisedView,
     grace_period: float,
 ) -> bool:
     """Clean up a supervised run within its documented allowance.
@@ -139,19 +196,14 @@ async def terminate_supervised_process(
             await _settle_cleanup(process)
             return False
         except TimeoutError:
-            hard_kill = getattr(process, "hard_kill", None)
-            if callable(hard_kill):
-                hard_kill()
+            process.hard_kill()
             with contextlib.suppress(TimeoutError, _SupervisedStatusMissingError):
                 await asyncio.wait_for(process.wait(), _FORCED_EXIT_WAIT_S)
             # The host has now spent this run's allowance, so a later
-            # settlement in the same run must not start another one. Raw
-            # supervisor handles have no flags to record it on.
-            mark_cleanup = getattr(process, "mark_cleanup", None)
-            if callable(mark_cleanup):
-                mark_cleanup(incomplete=True, allowance_expired=True)
+            # settlement in the same run must not start another one.
+            process.mark_cleanup(incomplete=True, allowance_expired=True)
             report_supervised_cleanup(
-                getattr(process, "observation", None),
+                process.observation,
                 SupervisedCleanupReport.allowance_expired(
                     process.pid,
                     allowance_s=allowance,
@@ -165,6 +217,7 @@ async def terminate_supervised_process(
 __all__ = [
     "settle_cleanup",
     "settle_supervised_cleanup",
+    "supervised_view",
     "terminate_supervised_process",
 ]
 
