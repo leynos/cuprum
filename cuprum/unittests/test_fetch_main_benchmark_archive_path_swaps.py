@@ -143,9 +143,7 @@ def test_anchored_publication_uses_directory_descriptors_on_both_sides(
     ) -> None:
         """Record the identities of the descriptors reaching os.rename."""
         assert src_dir_fd is not None, "os.rename must receive a source descriptor"
-        assert dst_dir_fd is not None, (
-            "os.rename must receive a destination descriptor"
-        )
+        assert dst_dir_fd is not None, "os.rename must receive a destination descriptor"
         reached.append(
             (archive_fs.identity(src_dir_fd), archive_fs.identity(dst_dir_fd)),
         )
