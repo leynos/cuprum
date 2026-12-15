@@ -213,6 +213,9 @@ and the content boundary.
   accepted decision to add `ExecutionContext.teardown_timeout`, which releases
   the caller at the bound while the same stop, reap, and settlement continue
   under a retained task and report the overrun as a `reap` teardown event.
+- [ADR-038: Containment and workload lifetime boundaries][adr-038] - proposed
+  division of responsibility between held launch and caller-owned workload
+  accounting.
 
 ## Requests for comments
 
@@ -324,6 +327,7 @@ and the content boundary.
 [adr-035]: adrs/adr-0035-serialize-worktree-project-environment-access.md
 [adr-036]: adrs/adr-0036-session-leadership-inseparable-from-process-group-ownership.md
 [adr-037]: adrs/adr-0037-bound-a-live-byte-handles-teardown-for-its-caller.md
+[adr-038]: adrs/adr-0038-containment-and-workload-lifetime-boundaries.md
 [execplan-823]: execplans/issue-823-investigate-import-time-cost-growth-between-beta2-and-beta3.md
 [local-validation]: local-validation-of-github-actions-with-act-and-pytest.md
 [migration-020]: v0-2-0-migration-guide.md

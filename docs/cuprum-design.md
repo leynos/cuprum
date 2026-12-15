@@ -6178,6 +6178,10 @@ the trade-off as a capability choice, and
 [ADR-021](adrs/adr-0021-process-group-ownership.md) records that the coupling
 was accepted with the option rather than reviewed as a separate decision.
 
+[Proposed ADR-038](adrs/adr-0038-containment-and-workload-lifetime-boundaries.md)
+explains how a future held launch would let a caller verify placement before
+execution and account for surviving work independently of command settlement.
+
 ### 13.11 Owned live byte-stream handle
 
 `SafeCmd.start()` keeps a child alive but exposes its output only after the run
