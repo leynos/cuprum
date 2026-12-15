@@ -2,7 +2,7 @@
 
 A phase trace turns the lifecycle events one Cuprum run emits into a record of
 interval durations, and several records into a summary. That work — recording
-stamps, building one record's deltas, and summarising a set of them — is pure
+stamps, building one record's deltas, and summarizing a set of them — is pure
 once the stamps exist, and it is separable from the code that spawns children
 and parses a command line. Splitting it here keeps the CLI module within the
 repository's per-file line ceiling and lets the arithmetic be tested without
