@@ -19,8 +19,7 @@ that writer lives here. A producer (``StdinStream``) is pulled one chunk at a
 time and is handled by ``cuprum._subprocess_stdin_stream``, which this module's
 dispatcher starts when a caller supplies one. The dispatcher reads a resolved
 :class:`~cuprum._stdio_plan._StdinPlan` rather than the caller's raw argument,
-so the inherited/payload/producer decision is made once, when the stdio is
-resolved, instead of being re-derived here.
+so the plan decision is made once, when the stdio is resolved.
 
 Taking back a writer that is still running — the settle window, the cancel, and
 the shielded wait that keeps a cancellation from abandoning either — lives in
@@ -129,12 +128,13 @@ async def _write_stdin(
 ) -> None:
     """Write caller-provided stdin bytes and close the pipe.
 
-    *stdin_data* is always a real ``bytes`` value: the only caller is
+    *stdin_data* is always real ``bytes``: the only caller is
     :func:`_spawn_stdin_writer`, which starts no writer at all when the child
     reads end-of-file or inherits, and routes a producer to the streaming
-    writer instead. The payload is empty only for a run that explicitly asked
-    for a stdin pipe and supplied no source, and writing nothing before closing
-    is exactly the child-side view that request describes.
+    writer instead. Two plans reach this writer with an empty payload: an
+    explicit ``StdioTarget.pipe()`` with no source, and an explicitly supplied
+    empty ``StdinInput``. Both write nothing and close, which is the child-side
+    view each request describes.
 
     A failure escaping the write — the observation is caller code — is
     published to *log* before the close begins, because that close can stay

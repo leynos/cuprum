@@ -58,24 +58,24 @@ nothing should get.
 
 ## Options considered
 
-1. **Keep inheritance and only document it.** Rejected. The default is the
-   cause of the stall, and a documentation-only fix leaves every adopter to
-   discover it through a hang.
-2. **Close the child's descriptor 0 when no input is supplied.** Rejected. A
-   closed descriptor is not an empty stream: a child that writes to stdin fails
-   on an invalid descriptor rather than reading a normal end-of-file, and a
-   child that reads may get an error rather than zero bytes.
-3. **Default to a library-owned pipe that is immediately closed.** Workable,
-   but it keeps a pipe, a writer decision, and a descriptor of cuprum's for a
-   run that supplies nothing. It also removes the observable distinction
-   between "no input" and an explicit `StdioTarget.pipe()`, which the public
-   contract keeps separate.
-4. **Default to `DEVNULL` and keep explicit inheritance and the explicit pipe
-   distinct.** Chosen. A caller who says nothing gets a readable stream that
-   reports end-of-file at once; `inherit()` passes the parent's descriptor
-   through; `pipe()` keeps its immediately closed library pipe. The three
-   remain distinct intentions in the planning layer, so the spawn mapping stays
-   a translation.
+- **Keep inheritance and only document it.** Rejected. The default is the
+  cause of the stall, and a documentation-only fix leaves every adopter to
+  discover it through a hang.
+- **Close the child's descriptor 0 when no input is supplied.** Rejected. A
+  closed descriptor is not an empty stream: a child that writes to stdin fails
+  on an invalid descriptor rather than reading a normal end-of-file, and a
+  child that reads may get an error rather than zero bytes.
+- **Default to a library-owned pipe that is immediately closed.** Workable,
+  but it keeps a pipe, a writer decision, and a descriptor of cuprum's for a
+  run that supplies nothing. It also removes the observable distinction between
+  "no input" and an explicit `StdioTarget.pipe()`, which the public contract
+  keeps separate.
+- **Default to `DEVNULL` and keep explicit inheritance and the explicit pipe
+  distinct.** Chosen. A caller who says nothing gets a readable stream that
+  reports end-of-file at once; `inherit()` passes the parent's descriptor
+  through; `pipe()` keeps its immediately closed library pipe. The three remain
+  distinct intentions in the planning layer, so the spawn mapping stays a
+  translation.
 
 ## Decision outcome
 
@@ -116,12 +116,12 @@ and does not change. Pipelines keep their first-stage `DEVNULL`; the
 
 ## Rejected follow-up options
 
-1. **A compatibility flag, or a deprecation window that keeps inheriting.**
-   Rejected. `StdioTarget.inherit()` already expresses the old behaviour, the
-   package is pre-1.0, and a second way to say one thing would outlive the
-   reason it was added.
-2. **A new public stdin-input or redirection feature for pipelines.** Out of
-   scope. Pipelines reject explicit stdio targets today, and silently accepting
-   or ignoring them would be worse than the current refusal.
-3. **Changing detached launch's streams.** Out of scope. Detached launch is
-   already fully disconnected, and this decision does not alter it.
+- **A compatibility flag, or a deprecation window that keeps inheriting.**
+  Rejected. `StdioTarget.inherit()` already expresses the old behaviour, the
+  package is pre-1.0, and a second way to say one thing would outlive the
+  reason it was added.
+- **A new public stdin-input or redirection feature for pipelines.** Out of
+  scope. Pipelines reject explicit stdio targets today, and silently accepting
+  or ignoring them would be worse than the current refusal.
+- **Changing detached launch's streams.** Out of scope. Detached launch is
+  already fully disconnected, and this decision does not alter it.

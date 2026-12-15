@@ -418,7 +418,10 @@ inheritance, and shows that only the second is asked for explicitly:
 <!-- tested-example: migration-stdin-inherit -->
 
 ```python
+import os
 import sys
+import tempfile
+from pathlib import Path
 
 from cuprum import Program, ProgramCatalogue, RunOutputOptions, StdioTarget, sh
 
@@ -429,11 +432,23 @@ reader = python("-c", "import sys; sys.stdout.write(repr(sys.stdin.read()))")
 default = reader.run_sync(timeout=5)
 assert default.stdout == "''", "the default reads end-of-file, not the parent's stdin"
 
-inherited = reader.run_sync(
-    output=RunOutputOptions(stdin=StdioTarget.inherit()),
-    timeout=5,
-)
-assert inherited.ok
+# Inheritance reads the parent's own descriptor 0. Redirect this process's
+# stdin from a file so the example terminates anywhere, then run the inherited
+# child and restore the descriptor afterwards.
+payload = Path(tempfile.mkdtemp()) / "parent-stdin.txt"
+payload.write_text("redirected parent input", encoding="utf-8")
+saved = os.dup(0)
+with payload.open(encoding="utf-8") as handle:
+    os.dup2(handle.fileno(), 0)
+    try:
+        inherited = reader.run_sync(
+            output=RunOutputOptions(stdin=StdioTarget.inherit()),
+            timeout=5,
+        )
+    finally:
+        os.dup2(saved, 0)
+        os.close(saved)
+assert inherited.stdout == repr("redirected parent input")
 ```
 
 Before the change, the first call read the parent's stdin; after it, only the

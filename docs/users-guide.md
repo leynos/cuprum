@@ -927,18 +927,34 @@ through:
 <!-- tested-example: stdin-inherit -->
 
 ```python
+import os
 import sys
+import tempfile
+from pathlib import Path
 
 from cuprum import Program, ProgramCatalogue, RunOutputOptions, StdioTarget, sh
 
 catalogue = ProgramCatalogue.from_programs(sys.executable, name="stdin-inherit")
 python = sh.make(Program(sys.executable), catalogue=catalogue)
 reader = python("-c", "import sys; print(repr(sys.stdin.read()))")
-result = reader.run_sync(
-    output=RunOutputOptions(stdin=StdioTarget.inherit()),
-    timeout=5,
-)
-assert result.ok
+
+# Inheritance reads this process's own descriptor 0. Redirect it from a file so
+# the example terminates from a terminal as well as under the test runner, then
+# restore the descriptor afterwards.
+payload = Path(tempfile.mkdtemp()) / "parent-stdin.txt"
+payload.write_text("redirected parent input", encoding="utf-8")
+saved = os.dup(0)
+with payload.open(encoding="utf-8") as handle:
+    os.dup2(handle.fileno(), 0)
+    try:
+        result = reader.run_sync(
+            output=RunOutputOptions(stdin=StdioTarget.inherit()),
+            timeout=5,
+        )
+    finally:
+        os.dup2(saved, 0)
+        os.close(saved)
+assert result.stdout == repr("redirected parent input") + "\n"
 ```
 
 `StdioTarget.inherit()` is the only way to hand a child the parent's stdin. An

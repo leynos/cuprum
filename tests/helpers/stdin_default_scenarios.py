@@ -29,11 +29,13 @@ hangs. The scenario reports through its exit status and standard output.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import sys
 import tempfile
 import typing as typ
 from pathlib import Path
+from unittest import mock
 
 from cuprum import RunOutputOptions, StdioTarget, TimeoutExpired
 from tests.helpers.live_byte_support import PYTHON, require
@@ -89,13 +91,28 @@ def command(record: Path) -> SafeCmd:
     return PYTHON("-c", _reader_source(), str(record))
 
 
+_OMITTED = object()
+
+
 def run_once(
     record: Path,
     *,
     output: RunOutputOptions | None = None,
     label: str = "default",
+    stdin: object = _OMITTED,
 ) -> None:
-    """Run the recording child once, naming the run if it blocks."""
+    """Run the recording child once, naming the run if it blocks.
+
+    *stdin* defaults to a sentinel so a caller can pass ``stdin=None``
+    explicitly and have it reach the run, which is a different call form from
+    omitting the argument even though both resolve to the same plan.
+
+    Raises
+    ------
+    RuntimeError
+        If the run exceeds its own deadline, which means the child read a
+        stream that was never closed.
+    """
     deadline_note = (
         f"the {label} run did not finish inside {INNER_DEADLINE_S}s; the child "
         "never reached end-of-file, so it read a stream that was never closed"
@@ -103,6 +120,8 @@ def run_once(
     kwargs: dict[str, typ.Any] = {"timeout": INNER_DEADLINE_S}
     if output is not None:
         kwargs["output"] = output
+    if stdin is not _OMITTED:
+        kwargs["stdin"] = stdin
     try:
         command(record).run_sync(**kwargs)
     except TimeoutExpired as exc:
@@ -149,7 +168,7 @@ def _explicit_none_reads_eof() -> None:
     """Assert ``stdin=None`` behaves exactly as omission does."""
     with ParentStdinPipe(), TempDir() as directory:
         record = record_path(directory, "none")
-        run_once(record, label="stdin=None")
+        run_once(record, label="stdin=None", stdin=None)
         observed = read_record(record)
     require(
         observed == EMPTY_REPR,
@@ -247,21 +266,28 @@ def main(argv: list[str], scenarios: dict[str, cabc.Callable[[], None]]) -> int:
         print(f"usage: {argv[0]} <{'|'.join(sorted(scenarios))}>", file=sys.stderr)
         return 2
     name = argv[1]
-    if os.environ.get(_WAIT_ROUTE_ENV) == _FALLBACK_ROUTE:
-        from cuprum import _wait4_spawn
-
-        # The dispatch reads this at call time, so patching it selects the
-        # asyncio fallback for this scenario alone, without replacing the
-        # branch under test.
-        vars(_wait4_spawn)["wait4_resource_measurement_available"] = lambda: False
-    scenarios[name]()
-    # Report the route the host actually has, so the caller can assert the arm
-    # it asked for rather than reading a label the scenario never took.
     from cuprum import _wait4_spawn
 
-    route = (
-        "wait4" if _wait4_spawn.wait4_resource_measurement_available() else "asyncio"
-    )
+    with contextlib.ExitStack() as stack:
+        if os.environ.get(_WAIT_ROUTE_ENV) == _FALLBACK_ROUTE:
+            # The dispatch reads this at call time, so patching it selects the
+            # asyncio fallback for this scenario alone, without replacing the
+            # branch under test.
+            stack.enter_context(
+                mock.patch.object(
+                    _wait4_spawn,
+                    "wait4_resource_measurement_available",
+                    return_value=False,
+                )
+            )
+        scenarios[name]()
+        # Report the route in force, so the caller can assert the arm it asked
+        # for rather than reading a label the scenario never took.
+        route = (
+            "wait4"
+            if _wait4_spawn.wait4_resource_measurement_available()
+            else "asyncio"
+        )
     print(f"SCENARIO-OK:{name} route={route}")
     return 0
 
