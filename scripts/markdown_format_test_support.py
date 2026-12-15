@@ -117,11 +117,10 @@ def run_markdown_target(
     overrides = (
         [] if options.discovery is None else [f"MDLINT_FILES_FIND={options.discovery}"]
     )
-    spelling_overrides = (
-        []
-        if target != "markdownlint"
-        else ["SPELLING_HELPER_TARGET=", "SPELLING_CONFIG_COMMAND=:", "TYPOS=true"]
-    )
+    # The Markdown fixture is not a full worktree and has no environment guard.
+    # This contract is about file selection, so replace the spelling builder
+    # with the shell no-op rather than running the guarded tool chain.
+    spelling_overrides = [] if target != "markdownlint" else ["TYPOS_CONFIG_BUILDER=:"]
     target_environment = dict(options.environment or {})
     target_environment["MARKDOWN_FORMAT_CALL_LOG"] = str(tools.call_log)
     return run_process(

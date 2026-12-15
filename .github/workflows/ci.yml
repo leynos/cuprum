@@ -713,7 +713,8 @@ jobs:
           UV_PYTHON: ${{ matrix.python-version }}
         run: |
           set -euo pipefail
-          uv run python - <<'PY'
+          python3 "${GITHUB_WORKSPACE}/scripts/environment_lock.py" \
+            --worktree "${GITHUB_WORKSPACE}" -- uv run python - <<'PY'
           import os
           import sys
 
@@ -1467,6 +1468,19 @@ jobs:
         shell: bash
         run: make develop
 
+      - name: Run the environment-lock Windows contract
+        shell: bash
+        env:
+          UV_PYTHON: '3.13'
+        run: >-
+          python scripts/environment_lock.py
+          --worktree "${GITHUB_WORKSPACE}" --
+          uv run --no-sync pytest -q
+          tests/test_ci_environment_lock_policy_contract.py
+          tests/test_ci_environment_lock_windows_contract.py
+          tests/test_ci_environment_lock_windows_job_contract.py
+          tests/test_ci_environment_lock_windows_end_to_end_contract.py
+
       - name: Run extension-gated tests
         shell: bash
         run: make test-extension
@@ -1476,6 +1490,8 @@ jobs:
       - name: Run benchmark artefact lock tests
         shell: bash
         run: >-
+          python scripts/environment_lock.py
+          --worktree "${GITHUB_WORKSPACE}" --
           uv run --frozen pytest -v
           cuprum/unittests/test_fetch_main_benchmark_archive_lock.py
           cuprum/unittests/test_fetch_main_benchmark_archive_contention.py
@@ -2097,7 +2113,10 @@ jobs:
         uses: ./.github/actions/setup-sccache
 
       - name: Run Loom smoke models
-        run: uv run scripts/run_loom.py --mode smoke --summary loom-summary.md
+        run: >-
+          python3 "${GITHUB_WORKSPACE}/scripts/environment_lock.py"
+          --worktree "${GITHUB_WORKSPACE}" --
+          uv run scripts/run_loom.py --mode smoke --summary loom-summary.md
 
       - name: Record Loom model summary
         if: always()
@@ -2274,7 +2293,7 @@ jobs:
           # that failed its own ratchet is exactly the one whose sample the
           # window must not lose. Filtering on success is what let a single
           # anomalously fast measurement stay the bar (issue #219).
-          if UV_CACHE_DIR=.uv-cache UV_TOOL_DIR=.uv-tools uv run python \
+          if UV_CACHE_DIR=.uv-cache UV_TOOL_DIR=.uv-tools python3 "${GITHUB_WORKSPACE}/scripts/environment_lock.py" --worktree "${GITHUB_WORKSPACE}" -- uv run python \
             benchmarks/fetch_main_benchmark_baseline.py \
             --repository "${GITHUB_REPOSITORY}" \
             --workflow "ci.yml" \
@@ -2350,7 +2369,7 @@ jobs:
             # fails if the two disagree. It is restated here because the
             # protocol is part of what this job declares, not because the
             # workflow is where it is decided.
-            UV_CACHE_DIR=.uv-cache UV_TOOL_DIR=.uv-tools uv run python \
+            UV_CACHE_DIR=.uv-cache UV_TOOL_DIR=.uv-tools python3 "${GITHUB_WORKSPACE}/scripts/environment_lock.py" --worktree "${GITHUB_WORKSPACE}" -- uv run python \
               benchmarks/pipeline_throughput.py \
               --ci-ratchet \
               --dry-run \
@@ -2358,7 +2377,7 @@ jobs:
               --output "${artifact_dir}/${prefix}-full-plan.json" || \
               return $?
 
-            UV_CACHE_DIR=.uv-cache UV_TOOL_DIR=.uv-tools uv run python \
+            UV_CACHE_DIR=.uv-cache UV_TOOL_DIR=.uv-tools python3 "${GITHUB_WORKSPACE}/scripts/environment_lock.py" --worktree "${GITHUB_WORKSPACE}" -- uv run python \
               benchmarks/ci_benchmark_ratchet_profile.py \
               --full-plan "${artifact_dir}/${prefix}-full-plan.json" \
               --filtered-plan "${artifact_dir}/${prefix}-plan.json" \
@@ -2397,7 +2416,7 @@ jobs:
             # compatible main runs form that window. Raising the flat floor is
             # the wrong lever for a flaky gate — it hides real regressions —
             # so it must stay at the value the module owns.
-            UV_CACHE_DIR=.uv-cache UV_TOOL_DIR=.uv-tools uv run python \
+            UV_CACHE_DIR=.uv-cache UV_TOOL_DIR=.uv-tools python3 "${GITHUB_WORKSPACE}/scripts/environment_lock.py" --worktree "${GITHUB_WORKSPACE}" -- uv run python \
               benchmarks/ratchet_rust_performance.py \
               --baseline-plan "${artifact_dir}/main-baseline/main-plan.json" \
               --baseline-throughput "${artifact_dir}/main-baseline/main-throughput.json" \
@@ -2415,7 +2434,7 @@ jobs:
           write_unavailable_confirmation_report() {
             local report="$1"
             REPORT_PATH="${report}" \
-            UV_CACHE_DIR=.uv-cache UV_TOOL_DIR=.uv-tools uv run python - <<'PY'
+            UV_CACHE_DIR=.uv-cache UV_TOOL_DIR=.uv-tools python3 "${GITHUB_WORKSPACE}/scripts/environment_lock.py" --worktree "${GITHUB_WORKSPACE}" -- uv run python - <<'PY'
           import json
           import os
           import pathlib as pth
@@ -2479,7 +2498,7 @@ jobs:
               fi
               pushd "${GITHUB_WORKSPACE}" >/dev/null
               confirmation_status=0
-              UV_CACHE_DIR=.uv-cache UV_TOOL_DIR=.uv-tools uv run python \
+              UV_CACHE_DIR=.uv-cache UV_TOOL_DIR=.uv-tools python3 "${GITHUB_WORKSPACE}/scripts/environment_lock.py" --worktree "${GITHUB_WORKSPACE}" -- uv run python \
                 benchmarks/confirm_regression.py \
                 --primary-report "${artifact_dir}/ratchet-report-primary.json" \
                 --confirmation-report "${artifact_dir}/ratchet-report-confirmation.json" \
@@ -2497,7 +2516,7 @@ jobs:
             fi
           else
             REPORT_PATH="${artifact_dir}/ratchet-report.json" \
-            UV_CACHE_DIR=.uv-cache UV_TOOL_DIR=.uv-tools uv run python - <<'PY'
+            UV_CACHE_DIR=.uv-cache UV_TOOL_DIR=.uv-tools python3 "${GITHUB_WORKSPACE}/scripts/environment_lock.py" --worktree "${GITHUB_WORKSPACE}" -- uv run python - <<'PY'
           import json
           import os
           import pathlib as pth
@@ -2534,7 +2553,7 @@ jobs:
           if [[ -f "${artifact_dir}/candidate-plan.json" ]] && \
              [[ -f "${artifact_dir}/candidate-throughput.json" ]] && \
              [[ -f "${artifact_dir}/ratchet-report.json" ]]; then
-            UV_CACHE_DIR=.uv-cache UV_TOOL_DIR=.uv-tools uv run python \
+            UV_CACHE_DIR=.uv-cache UV_TOOL_DIR=.uv-tools python3 "${GITHUB_WORKSPACE}/scripts/environment_lock.py" --worktree "${GITHUB_WORKSPACE}" -- uv run python \
               benchmarks/python_vs_rust_comparison_report.py \
               --plan "${artifact_dir}/candidate-plan.json" \
               --throughput "${artifact_dir}/candidate-throughput.json" \
@@ -2574,7 +2593,7 @@ jobs:
           artifact_dir="${RUNNER_TEMP}/benchmark-ratchet"
           if [[ -f "${artifact_dir}/candidate-plan.json" ]] && \
              [[ -f "${artifact_dir}/candidate-throughput.json" ]] && \
-             UV_CACHE_DIR=.uv-cache UV_TOOL_DIR=.uv-tools uv run python - \
+             UV_CACHE_DIR=.uv-cache UV_TOOL_DIR=.uv-tools python3 "${GITHUB_WORKSPACE}/scripts/environment_lock.py" --worktree "${GITHUB_WORKSPACE}" -- uv run python - \
                "${artifact_dir}/candidate-plan.json" \
                "${artifact_dir}/candidate-throughput.json" <<'PY'
           import pathlib as pth
@@ -2626,7 +2645,7 @@ jobs:
         run: |
           set -euo pipefail
           artifact_dir="${RUNNER_TEMP}/benchmark-ratchet"
-          UV_CACHE_DIR=.uv-cache UV_TOOL_DIR=.uv-tools uv run python \
+          UV_CACHE_DIR=.uv-cache UV_TOOL_DIR=.uv-tools python3 "${GITHUB_WORKSPACE}/scripts/environment_lock.py" --worktree "${GITHUB_WORKSPACE}" -- uv run python \
             benchmarks/update_baseline_history.py \
             --history "${artifact_dir}/main-baseline/main-baseline-history.json" \
             --candidate-plan "${artifact_dir}/candidate-plan.json" \

@@ -110,13 +110,27 @@ def test_the_verifying_job_waits_for_the_native_legs_only() -> None:
 
 
 def test_the_verification_installs_into_a_fresh_environment() -> None:
-    """A virtual environment is created before anything is installed into it."""
+    """A disposable virtual environment is created before anything is installed."""
     script = str(steps(WORKFLOW, WHEEL_JOB)[_step_position(INSTALL_STEP)].get("run"))
     lines = [line.strip() for line in script.splitlines()]
-    assert "python -m venv .venv" in lines, (
-        f"{INSTALL_STEP!r} must create its own virtual environment"
+    assert "VERIFY_ROOT=$(mktemp -d)" in lines, (
+        f"{INSTALL_STEP!r} must create a unique verification directory"
     )
-    created = lines.index("python -m venv .venv")
+    assert any(line.startswith("trap ") for line in lines), (
+        f"{INSTALL_STEP!r} must clean the temporary environment up"
+    )
+    created = next(
+        (
+            index
+            for index, line in enumerate(lines)
+            if line.startswith("python -m venv ")
+        ),
+        -1,
+    )
+    assert created >= 0, f"{INSTALL_STEP!r} must create its own virtual environment"
+    assert "VERIFY_ROOT" in lines[created], (
+        f"the virtual environment must live under the disposable root: {lines[created]}"
+    )
     first_install = next(
         index for index, line in enumerate(lines) if line.startswith("python -m pip")
     )

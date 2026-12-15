@@ -311,7 +311,8 @@ def test_local_tool_environment_preserves_the_windows_action_path() -> None:
     makefile = (repo_root() / "Makefile").read_text(encoding="utf-8")
     match = re.search(
         r"^ifeq \(\$\(OS\),Windows_NT\)\n"
-        r"(?P<windows>.*?)^else\n(?P<posix>.*?)^endif$",
+        r"(?P<windows>LOCAL_TOOL_ENV[^\n]*\n)"
+        r"else\n(?P<posix>.*?)^endif$",
         makefile,
         flags=re.MULTILINE | re.DOTALL,
     )
@@ -342,13 +343,9 @@ def test_the_develop_target_installs_pip_before_building() -> None:
     scheme, which needs pip present. Owning that ordering here is what lets
     every caller inherit it.
     """
-    lines = _dry_run("develop").splitlines()
-    ensurepip = next(
-        index for index, line in enumerate(lines) if "ensurepip --upgrade" in line
-    )
-    develop = next(
-        index for index, line in enumerate(lines) if "maturin develop" in line
-    )
+    output = _dry_run("develop")
+    ensurepip = output.index("ensurepip --upgrade")
+    develop = output.index("maturin develop", ensurepip)
 
     assert ensurepip < develop, (
         "`make develop` must run `ensurepip --upgrade` before `maturin "
