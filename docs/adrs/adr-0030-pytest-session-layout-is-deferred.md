@@ -2,12 +2,32 @@
 
 ## Status
 
+Amended by addendum on 2026-12-10, 2026-12-14 and 2026-12-15 (see
+[Amendments](#amendments)).
+
 Proposed on 2026-11-23. The default suite keeps its current layout: one pytest
 process per `PYTEST_TARGETS` entry, serial, as `test-python` has always run it.
 An opt-in layout runner and an opt-in session-evidence plugin exist so the
 question can be settled from ordinary CI activity. Neither consolidation nor
 `pytest-xdist` is enabled by default, and this record names what would change
 that.
+
+## Amendments
+
+The decision above is preserved as history. Three dated addenda at the end of
+this record amend it, and each is superseded in part by the next:
+
+- **2026-12-10** enables `pytest-xdist` for three batches that build nothing,
+  and relaxes the fresh-process driver for three `cuprum/unittests` modules
+  that do build.
+- **2026-12-14** records the layout-fidelity comparison and leaves the unit
+  batch's worker-collection and outcome fidelity open for CI.
+- **2026-12-15** withdraws the 2026-12-10 relaxation for those three modules,
+  because they were observed to contend, and gives them a serial session of
+  their own.
+
+Where an addendum and the original decision disagree, the latest addendum
+governs.
 
 ## Date
 
@@ -293,10 +313,10 @@ ordinary activity. Rollback is still one variable: `PYTEST_PURE_WORKERS=0`.
 Issue #799 asked whether the three building modules, whose fresh-process driver
 the 2026-12-10 addendum relaxed, actually contend. The 2026-12-14 addendum left
 the unit batch's worker-collection and outcome fidelity open for CI and could
-not measure outcomes locally, because the experiment host was too loaded for a
-serial unit session to finish. This addendum answers the narrower question #799
-asked, about the three modules alone, and it answers it from a comparison small
-enough to complete on that same host.
+not measure outcomes locally: the experiment host was too loaded for a serial
+unit session to finish. This addendum answers the narrower question #799 asked,
+about the three modules alone, and it answers it from a comparison small enough
+to complete on that same host.
 
 The three modules named above now form `PYTEST_BUILDING_UNIT_TARGETS` and run
 in one serial session of their own, at `-n 0`, deselected from the xdist batch.
@@ -313,11 +333,11 @@ modules contend.
 
 They contended, and the contention was a hard failure rather than a slowdown.
 `loadfile` keeps a module's tests on one worker but does not keep a module to
-itself, so two building modules can run at once. Both stage their cdylib at
-`rust/target/maturin/lib_rust_backend_native.so`, because neither passes a
-target directory to `maturin`. Each build therefore deletes or replaces the
-file the other is about to audit, and the loser fails while reading its own
-wheel with
+itself, so two building modules can run at once. Neither passes a target
+directory to `maturin`, so both stage their cdylib at the one path
+`rust/target/maturin/lib_rust_backend_native.so`. Each build therefore deletes
+or replaces the file the other is about to audit, and the loser fails while
+reading its own wheel with
 `Caused by: failed to open file
 …/rust/target/maturin/lib_rust_backend_native.so: No such file or directory`.
 

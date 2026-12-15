@@ -77,12 +77,46 @@ def test_every_python_gate_session_pins_colour(
         ["-v", "-n", "0", str(selectors.building)],
     ]
     assert [record["argv"] for record in records] == expected, (
-        "the gate must run the bootstrap, individual, grouped and building sessions in "
-        f"that order; recorded: {[record['argv'] for record in records]!r}"
+        "the gate must run the bootstrap, individual, grouped and building "
+        "sessions in that order; recorded: "
+        f"{[record['argv'] for record in records]!r}"
     )
     for index, record in enumerate(records):
         assert_policy(record["environment"], subject=f"session {index} environment")
         assert_policy(record["child"], subject=f"session {index} child environment")
+
+
+@pytest.mark.timeout(GATE_TIMEOUT_SECONDS + 30)
+def test_the_building_session_ignores_the_caller_worker_count(tmp_path: Path) -> None:
+    """The pinned building worker count must beat a non-zero `PYTEST_WORKERS`.
+
+    CI passes `PYTEST_WORKERS=auto`, and the building session runs alone so its
+    builds are ordered. A recipe that read `PYTEST_WORKERS` there would fan the
+    three modules out again and restore the race issue #799 measured. With the
+    caller's value at four, only the pinned variable can produce `-n 0`, so this
+    case fails if the recipe stops reading it.
+    """
+    records, selectors = drive_gate(tmp_path, override_pytest=False, workers=4)
+
+    assert [record["argv"] for record in records] == [
+        [_SELECTION_MODULE],
+        [
+            "-v",
+            "-n",
+            "4",
+            "--deselect",
+            str(selectors.grouped),
+            "--deselect",
+            str(selectors.building),
+            str(selectors.individual),
+        ],
+        ["-v", "-n", "4", "--dist", "loadgroup", str(selectors.grouped)],
+        ["-v", "-n", "0", str(selectors.building)],
+    ], (
+        "every session but the building one must follow the caller's worker "
+        f"count, and the building one must not; recorded: "
+        f"{[record['argv'] for record in records]!r}"
+    )
 
 
 @pytest.mark.timeout(GATE_TIMEOUT_SECONDS + 30)

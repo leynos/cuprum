@@ -130,15 +130,20 @@ def test_building_unit_modules_run_in_one_serial_session_of_their_own(
     maturin staging directory (issue #799). They run together in one serial
     session, so the builds are ordered within one process rather than spread
     across workers, and the session deselects nothing it is meant to run.
+
+    The case sets a non-zero `PYTEST_WORKERS`, which the driver otherwise pins
+    to `0`. Without it, a recipe that read `PYTEST_WORKERS` for this session
+    would record the same `-n 0` and pass, so the pin would be untested.
     """
     building = variable_expansion("PYTEST_BUILDING_UNIT_TARGETS")
-    argvs = drive_batches(tmp_path, list(building))
+    argvs = drive_batches(tmp_path, list(building), overrides=("PYTEST_WORKERS=4",))
 
     assert len(argvs) == 1, (
         "the building unit modules must run in exactly one session, not one "
         f"process each and not one per module; recorded: {argvs!r}"
     )
     assert argvs[0] == ["-v", "-n", "0", *building], (
-        "that session must stay serial, with no --dist and no --deselect "
-        f"removing a module it is meant to run; recorded: {argvs!r}"
+        "the pinned building worker count must beat the caller's "
+        "PYTEST_WORKERS, so the session stays serial; recorded: "
+        f"{argvs!r}"
     )
