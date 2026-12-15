@@ -183,3 +183,14 @@ holds it is `tests/test_ci_pytest_classification_contract.py`.
 ## Revision note
 
 Initial draft, 2026-12-14.
+
+Revised 2026-12-15 after the rebase. Upstream advanced `origin/main` by eight
+commits while this branch was in review, including a new ADR-0030 addendum that
+records the layout-fidelity comparison and leaves the unit batch's outcome
+fidelity open for CI. The addenda are now in chronological order, and this
+change's addendum names the 2026-12-14 one rather than implying it is absent.
+The rebase also merged upstream's `test_ci_recipe_flow_contract.py` and
+`test_ci_pytest_layout_contract.py` changes with this branch's, which pushed
+both past the 400-line Pylint cap; the `make clean` boundary test moved to
+`tests/test_ci_rust_boundaries.py`, where the run roots it asserts are already
+covered.
