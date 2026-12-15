@@ -4539,12 +4539,13 @@ one-second wait after the force-kill, before it records
 worst-case overshoot is `cancel_grace` plus four seconds; stream reconciliation
 and capture finalization follow that phase, and shielded spill I/O can delay
 completion until a blocked write returns. Without a timeout configured
-(`timeout=None`), there is no run deadline for any of these bounds to be
-measured against and no expiry to report. A direct run's post-exit wait for its
-stdin writer is still bounded, by the shared settle window rather than by a
-deadline, because an unbounded wait there would hang on a descendant that
-inherited the run's stdin and never reads it; every other route behaves as it
-did before.
+(`timeout=None`), there is no configured run deadline, so the timed bounds
+above are not measured against one; the supervised cleanup allowance still
+applies, and an unproven cleanup's work window can still expire and raise
+`TimeoutExpired`. A direct run's post-exit wait for its stdin writer is still
+bounded, by the shared settle window rather than by a deadline, because an
+unbounded wait there would hang on a descendant that inherited the run's stdin
+and never reads it; every other route behaves as it did before.
 
 With `lines()`, a caller that stops consuming is the thing that can keep a run
 open: the line queue is bounded, so a lagging consumer parks the reader, and
@@ -4963,9 +4964,12 @@ behaviour.
 
 Cleanup on ordinary exit is part of the contract: when the command exits,
 bounded cleanup stops and reaps its descendants before `run()` returns, because
-a managed run does not hand untracked work to its caller. If the cleanup
-allowance expires with survivors, the command's result is still reported and
-`cuprum.supervised_cleanup_incomplete` names what remained (see
+a managed run does not hand untracked work to its caller. If cleanup finishes
+with survivors, the command's result is still reported and
+`cuprum.supervised_cleanup_incomplete` names what remained; if the host's
+allowance expires first, the result is still reported and
+`cuprum.supervised_cleanup_allowance_expired` records the allowance that
+expired, because the subtree may then have outlived the run (see
 [Cleanup diagnostics](#cleanup-diagnostics)). A process that must outlive its
 launcher is an explicit detached launch (`launch_detached()`), not a managed
 run under this policy. The command's own exit status, captured output, and

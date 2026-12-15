@@ -108,7 +108,7 @@ def test_the_exit_route_abandons_a_reconciliation_that_never_finishes() -> None:
             started.set()
             while not release.is_set():
                 try:
-                    await asyncio.Event().wait()
+                    await release.wait()
                 except asyncio.CancelledError:
                     continue
             msg = "the released reconciliation owes no drains"
@@ -244,7 +244,7 @@ def _never_stops_reader(
         """Absorb every cancellation until the case releases this reader."""
         while not release.is_set():
             try:
-                await asyncio.Event().wait()
+                await release.wait()
             except asyncio.CancelledError:
                 continue
 
@@ -330,7 +330,7 @@ def test_a_cancelled_abandonment_still_raises_the_cancellation(
             started.set()
             while not release.is_set():
                 try:
-                    await asyncio.Event().wait()
+                    await release.wait()
                 except asyncio.CancelledError:
                     continue
             msg = "the released reconcile owes no drains"

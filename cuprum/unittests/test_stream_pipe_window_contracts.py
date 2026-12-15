@@ -145,6 +145,36 @@ def _bound_for(
     )
 
 
+def test_a_callback_that_finished_after_the_work_deadline_does_not_restart_it() -> None:
+    """Late callback work must raise the run's timeout, not extend the drain.
+
+    ADR-0034 requires late callback work to raise a non-preserving timeout: an
+    in-time callback is returned, and a callback that finished after the work
+    deadline is late. Re-anchoring the pipe window from a late completion would
+    instead report success, and a survivor that writes a line every couple of
+    seconds would keep restarting it, holding the drain open past the deadline.
+    """
+    from cuprum._subprocess_stream_post_exit import _INCOMPLETE_WORK_SETTLE_S
+
+    async def run_case() -> tuple[float | None, bool]:
+        """Evaluate the bound for a completion after the work deadline."""
+        await asyncio.sleep(0)
+        loop = asyncio.get_running_loop()
+        activity = _LineActivity()
+        # The drain began two seconds ago, so the five-second work window ends
+        # three seconds from now; the callback finished one second past it.
+        started = loop.time() - 2.0
+        activity.last_completed = started + _INCOMPLETE_WORK_SETTLE_S + 1.0
+        return _bound_for(activity, started, loop.time)
+
+    _remaining, preserve = asyncio.run(run_case())
+
+    assert preserve is False, (
+        "a callback that finished after the work deadline must not preserve "
+        "the result, or a late completion would be reported as success"
+    )
+
+
 def test_a_callback_that_finished_inside_the_window_restarts_it() -> None:
     """A callback that ran and finished inside the pipe window restarts it.
 
@@ -190,6 +220,24 @@ def test_a_callback_that_never_ran_leaves_the_window_alone() -> None:
     assert remaining is not None, "a settled drain must report a finite bound"
     assert remaining < 0.5, (
         f"an untouched window must keep its original deadline; got {remaining!r}"
+    )
+
+
+def _worked_execution_with_timeout(
+    started: float,
+    *,
+    timeout: float,
+) -> _SubprocessExecution:
+    """Return a supervised execution with a configured run deadline."""
+    return typ.cast(
+        "_SubprocessExecution",
+        types.SimpleNamespace(
+            timeout=timeout,
+            started_at=started,
+            on_line=object(),
+            line_activity=_LineActivity(),
+            supervises_descendants=True,
+        ),
     )
 
 
@@ -395,19 +443,41 @@ def _controlled_execution(
     )
 
 
+async def _drive_one_callback_and_eof(
+    clock: _ControlledClock,
+    activity: _LineActivity,
+    holding: asyncio.Event,
+    started: float,
+) -> None:
+    """Run one in-budget callback, then close the pipe after the EOF window.
+
+    The callback settles well inside the work window; the pipe is released only
+    after the short EOF window has closed. Both instants are set on *clock*
+    rather than waited for, so the case is deterministic.
+    """
+    # Let the drain enter its EOF window with nothing outstanding.
+    await asyncio.sleep(0)
+    clock.now = started + 1.0
+    activity.begin()
+    await asyncio.sleep(0)
+    clock.now = started + _LATE_EOF_CALLBACK_AT
+    activity.end(clock)
+    clock.now = started + _LATE_EOF_PIPE_RELEASED_AT
+    holding.set()
+
+
 async def _drain_to_a_late_eof() -> _LateEofRun:
     """Drive the production drain until a survivor-held pipe closes late."""
     clock = _ControlledClock()
     started = clock.now
     activity = _LineActivity()
     holding = asyncio.Event()
-    eof_at = started
+    recorded: list[float] = [started]
 
     async def consume() -> _DrainPair:
         """Hold the pipe until the case releases it, as a survivor does."""
-        nonlocal eof_at
         await holding.wait()
-        eof_at = clock.now
+        recorded[0] = clock.now
         return typ.cast("_DrainPair", None)
 
     writer = _WriterCompletion(finished_at=0.0)
@@ -421,26 +491,22 @@ async def _drain_to_a_late_eof() -> _LateEofRun:
         _await_consumers_bounded(ctx, consume, writer, unproven=True)
     )
     try:
-        # Let the drain enter its EOF window with nothing outstanding, then run
-        # a callback that settles well inside the work window.
-        await asyncio.sleep(0)
-        clock.now = started + 1.0
-        activity.begin()
-        await asyncio.sleep(0)
-        clock.now = started + _LATE_EOF_CALLBACK_AT
-        activity.end(clock)
-        # EOF arrives only after the pipe window has closed.
-        clock.now = started + _LATE_EOF_PIPE_RELEASED_AT
-        holding.set()
-        await asyncio.wait({drain}, timeout=5.0)
-        error: BaseException | None = None
-        if drain.done() and not drain.cancelled():
-            error = drain.exception()
+        await _drive_one_callback_and_eof(clock, activity, holding, started)
+        done, _ = await asyncio.wait({drain}, timeout=5.0)
+        # A drain still pending here would otherwise read as `error=None` and
+        # let the outer case pass without the drain ever finishing.
+        assert drain in done, (
+            "the drain must finish once the pipe closes, or the case proves "
+            "nothing about the EOF it claims to reach"
+        )
         return _LateEofRun(
-            stamped=_StampedDrain(writer=writer, error=error),
+            stamped=_StampedDrain(
+                writer=writer,
+                error=None if drain.cancelled() else drain.exception(),
+            ),
             started=started,
             completed=started + _LATE_EOF_CALLBACK_AT,
-            eof_at=eof_at,
+            eof_at=recorded[0],
         )
     finally:
         holding.set()
@@ -490,4 +556,46 @@ def test_late_eof_after_in_budget_work_reports_success() -> None:
             typ.cast("_DrainPair", None),
             (None, None),
         )
+    )
+
+
+def test_a_done_writer_is_not_late_before_its_callback_runs() -> None:
+    """A writer that finished in time is not late just before its callback runs.
+
+    A task completes and asyncio schedules its done callbacks for a later loop
+    pass, so a drain round can observe the writer finished while the callback
+    that fills `finished_at` has not run. The writer records its own completion
+    in the frame that finishes, so the late check must read that instead of
+    treating an unset `finished_at` as a still-running producer.
+    """
+
+    async def run_case() -> bool:
+        """Finish the writer inside the window, then check it before the callback."""
+        await asyncio.sleep(0)
+        started = asyncio.get_running_loop().time() - 1.0
+
+        async def finish_fast() -> None:
+            """Record a completion well inside the window, then return."""
+
+        writer_task = asyncio.ensure_future(finish_fast())
+        await asyncio.sleep(0)
+        assert writer_task.done(), "the writer must have finished for this case"
+        tasks = _owned_tasks(
+            (None, None),
+            stdin_task=writer_task,
+            stdin_log=types.SimpleNamespace(completed_at=started + 0.1),
+        )
+        # The completion callback deliberately has not run: `finished_at` is
+        # unset, which is exactly the window the finding describes.
+        writer = _WriterCompletion(work_started=started, tasks=tasks)
+        return _io_finished_late(
+            _worked_execution_with_timeout(started, timeout=5.0),
+            writer,
+        )
+
+    late = asyncio.run(run_case())
+
+    assert late is False, (
+        "a writer that finished inside the window must not be late merely "
+        "because its done callback has not run yet"
     )

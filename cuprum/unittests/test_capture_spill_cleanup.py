@@ -21,6 +21,7 @@ are exercised separately, including success, timeout, and cancellation.
 from __future__ import annotations
 
 import asyncio
+import threading
 import typing as typ
 
 import pytest
@@ -245,3 +246,89 @@ def test_two_runs_into_one_directory_leave_nothing_behind(
     )
     bystander.unlink()
     _directory_is_clean(tmp_path, outcome="two runs sharing a spill directory")
+
+
+def test_a_released_accumulator_ignores_a_chunk_after_its_spill(
+    tmp_path: pathlib.Path,
+) -> None:
+    """A chunk delivered after release must not reach the closed spill file.
+
+    The abandonment sweep closes the handle and marks the accumulator released
+    while a cancellation-resistant reader can still deliver one more chunk.
+    That chunk must be dropped: appending it would write to a closed file, and
+    the ValueError that raises would escape into the reader that delivered it
+    rather than staying with the run that was already reporting its timeout.
+    """
+    from cuprum._capture_accumulators import build_accumulator
+    from cuprum._capture_decode import _DecodeSettings
+    from cuprum.capture_policy import FileBackedCapture
+
+    policy = FileBackedCapture(spill_threshold_bytes=8, directory=tmp_path)
+    settings = _DecodeSettings("utf-8", "strict", capture_bytes=False)
+
+    async def run_case() -> None:
+        """Prime a spill, release the accumulator, then deliver one chunk."""
+        sink = build_accumulator(policy, stream="stdout", settings=settings)
+        assert sink is not None, "the file-backed policy must build a sink"
+        await sink.absorb(b"over-the-threshold")
+        assert await asyncio.to_thread(lambda: list(tmp_path.iterdir())), (
+            "the capture must have spilled before it is released"
+        )
+        await sink.cleanup()
+        # The released accumulator must swallow this quietly. A ValueError from
+        # writing the closed file would surface here as the test's own failure.
+        await sink.absorb(b"late-chunk")
+
+    asyncio.run(run_case())
+
+
+def test_a_spill_published_after_release_leaves_nothing_behind(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A spill whose create outlives the release must clean its own file up.
+
+    The abandonment sweep can run while `_spill` is still waiting on the file
+    create, so the sweep finds no handle to close. The handle published
+    afterwards would then have no owner at all: the file would stay open and on
+    disk after the caller had already received its timeout. The publishing path
+    must therefore close and unlink a spill it finds already released.
+    """
+    import cuprum._capture_spill_io as spill_io
+    from cuprum._capture_accumulators import build_accumulator
+    from cuprum._capture_decode import _DecodeSettings
+    from cuprum.capture_policy import FileBackedCapture
+
+    policy = FileBackedCapture(spill_threshold_bytes=4, directory=tmp_path)
+    settings = _DecodeSettings("utf-8", "strict", capture_bytes=False)
+    real_create = spill_io._create_spill
+    entered = threading.Event()
+    resume = threading.Event()
+
+    def gated_create(directory: pathlib.Path | str | None) -> typ.IO[bytes]:
+        """Hold the first create until the case has released the accumulator."""
+        entered.set()
+        resume.wait()
+        return real_create(directory)
+
+    monkeypatch.setattr(spill_io, "_create_spill", gated_create)
+
+    async def run_case() -> list[str]:
+        """Release the accumulator while its first spill is being created."""
+        sink = build_accumulator(policy, stream="stdout", settings=settings)
+        assert sink is not None, "the file-backed policy must build a sink"
+        spilling = asyncio.ensure_future(sink.absorb(b"over-the-threshold"))
+        # The create runs on a worker thread. Yield until it has entered, then
+        # release the accumulator while it is still parked there.
+        while not entered.is_set():
+            await asyncio.to_thread(entered.wait, 0.05)
+        await sink.cleanup()
+        resume.set()
+        await spilling
+        return await asyncio.to_thread(lambda: [p.name for p in tmp_path.iterdir()])
+
+    remaining = asyncio.run(run_case())
+
+    assert remaining == [], (
+        f"a spill published after release must remove its own file; found {remaining!r}"
+    )

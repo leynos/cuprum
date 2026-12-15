@@ -196,6 +196,14 @@ def test_a_late_callback_finalizes_a_spilled_capture(
     assert not list(spill_dir.iterdir()), (
         "the post-drain timeout must remove the unkept spill file"
     )
+    # The capture behaviour above says nothing about the worker: a timeout that
+    # left the sessioned worker alive would still pass those assertions. Check
+    # the descendant really ended, and reap it if the run did not.
+    try:
+        worker_pid = int(pid_file.read_text(encoding="utf-8"))
+        asyncio.run(wait_dead(worker_pid, context="late-callback worker"))
+    finally:
+        os_kill_and_wait(pid_file, context="late-callback worker")
 
 
 def test_a_late_stdin_producer_times_out_when_cleanup_outlasts_it(
@@ -229,6 +237,14 @@ def test_a_late_stdin_producer_times_out_when_cleanup_outlasts_it(
         "the producer must yield after the run deadline; "
         f"yielded after {yielded[0] - started:.3f}s"
     )
+    # A timeout that reported the late producer but left the sessioned worker
+    # running would satisfy the assertions above. Require the descendant to be
+    # gone, and reap it here if the run did not.
+    try:
+        worker_pid = int(pid_file.read_text(encoding="utf-8"))
+        asyncio.run(wait_dead(worker_pid, context="late-producer worker"))
+    finally:
+        os_kill_and_wait(pid_file, context="late-producer worker")
 
 
 def test_completed_output_survives_a_cleanup_past_the_deadline(
