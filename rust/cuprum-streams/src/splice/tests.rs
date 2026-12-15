@@ -16,11 +16,11 @@ use tempfile::NamedTempFile;
 #[cfg(not(miri))]
 use super::try_splice_pump;
 use super::{accumulate_splices, splice_once_with};
-use crate::pump_machine::TransferMode;
 #[cfg(not(miri))]
 use crate::test_support::{make_pipe, read_all_from, write_all_to};
 use crate::{
     errors::{PumpError, PumpSummary},
+    pump_machine::TransferMode,
     test_support::unwrap_ok,
 };
 
@@ -321,7 +321,12 @@ fn accumulate_splices_reports_length_overflow() {
     let mut remaining = outcomes.into_iter();
     let first = remaining.next().unwrap_or(Ok(0));
 
-    let result = accumulate_splices(first, || remaining.next().unwrap_or(Ok(0)), TransferMode::StopAtClose, || Ok(()));
+    let result = accumulate_splices(
+        first,
+        || remaining.next().unwrap_or(Ok(0)),
+        TransferMode::StopAtClose,
+        || Ok(()),
+    );
 
     assert!(
         matches!(result, Err(PumpError::LengthOverflow)),

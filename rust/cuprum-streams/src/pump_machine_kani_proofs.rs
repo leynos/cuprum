@@ -41,7 +41,12 @@ fn any_write() -> WriteEvent {
 fn total_is_monotonic_across_a_step() {
     let mut state = PumpState::from_parts(kani::any(), kani::any());
     let before = state.total_written();
-    drive(&mut state, kani::any(), TransferMode::StopAtClose, any_write());
+    drive(
+        &mut state,
+        kani::any(),
+        TransferMode::StopAtClose,
+        any_write(),
+    );
     kani::assert(
         state.total_written() >= before,
         "the running total never decreases",
@@ -131,7 +136,12 @@ fn total_stays_monotonic_over_three_steps() {
     let mut state = PumpState::start();
     let mut before = state.total_written();
     for _ in 0..3 {
-        drive(&mut state, kani::any(), TransferMode::StopAtClose, any_write());
+        drive(
+            &mut state,
+            kani::any(),
+            TransferMode::StopAtClose,
+            any_write(),
+        );
         kani::assert(
             state.total_written() >= before,
             "the running total never decreases across iterations",

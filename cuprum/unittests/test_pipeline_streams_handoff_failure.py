@@ -72,7 +72,7 @@ class _DeclineRecorder:
             lambda **_kwargs: None,
         )
 
-    def run(self) -> bool:
+    def run(self) -> _pipeline_streams._RustHopResult:
         """Run the hand-off against a private pipe and return its handled flag."""
         reader = typ.cast("asyncio.StreamReader", object())
         with owned_fds() as (reader_fd, writer_fd), observe_pump(self.events.append):

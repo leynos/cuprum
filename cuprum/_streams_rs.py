@@ -313,127 +313,6 @@ def rust_pump_stream(
     return _pump_through_transferred_writer(prepared, writer_fd)
 
 
-def load_pipeline_pump() -> cabc.Callable[[int, int], tuple[int, bool]]:
-    """Return the pipeline entry point, raising if this wheel predates it.
-
-    Going through ``_load_native`` rather than importing the name keeps the
-    loader the single seam that decides whether the extension is available:
-    a failure to load stays a load failure, and a test that replaces the
-    loader observes every entry point consistently.
-
-    Returns
-    -------
-    collections.abc.Callable[[int, int], tuple[int, bool]]
-        The callable taking ``(reader_fd, writer_fd)`` and returning the bytes
-        written and whether the transfer ended on a downstream close.
-
-    Raises
-    ------
-    TypeError
-        If the installed extension predates the pipeline entry point.
-    """
-    # A test that substitutes this module's own attribute is asking for that
-    # callable, and a bound attribute is also what every other entry point in
-    # this module uses. Consult it first, then fall back to the loaded
-    # extension so the loader stays the seam for a real installation.
-    local = globals().get("rust_pump_pipeline_stream")
-    if callable(local):
-        return local
-    pipeline_pump = getattr(_load_native(), "rust_pump_pipeline_stream", None)
-    if not callable(pipeline_pump):
-        msg = "the installed Rust extension has no pipeline pump entry point"
-        raise TypeError(msg)
-    return pipeline_pump
-
-
-def has_pipeline_pump() -> bool:
-    """Report whether the installed extension has the pipeline entry point.
-
-    An older wheel predates it, and a mixed installation must fall back rather
-    than silently keep the standalone pump's draining contract on a hop that
-    needs the stopping one. Probing is therefore a capability check, not a
-    pre-flight for an error the caller could catch: a missing symbol is a
-    normal, expected state.
-
-    Returns
-    -------
-    bool
-        ``True`` when ``rust_pump_pipeline_stream`` is present. A module that
-        cannot be imported at all reports ``False``, because the caller's
-        fallback path needs no distinction between "absent" and "unusable".
-    """
-    native = _load_native()
-    return callable(getattr(native, "rust_pump_pipeline_stream", None))
-
-
-def rust_pump_pipeline_stream(
-    reader_fd: int,
-    writer_fd: int,
-    *,
-    buffer_size: int = NATIVE_PUMP_BUFFER_SIZE,
-) -> tuple[int, bool]:
-    """Pump one pipeline hop, stopping when the downstream stops reading.
-
-    Unlike :func:`rust_pump_stream`, which drains the source to end of input,
-    this stops at a downstream close so the coordinator that still owns the
-    reader can release it and a still-writing producer meets a broken pipe.
-
-    Parameters
-    ----------
-    reader_fd : int
-        Descriptor to read from, validated and converted as
-        :func:`rust_pump_stream` does.
-    writer_fd : int
-        Descriptor to write to, transferred to the native boundary exactly as
-        :func:`rust_pump_stream` transfers it.
-    buffer_size : int, optional
-        Bytes per read/write cycle. Defaults to ``NATIVE_PUMP_BUFFER_SIZE``.
-
-    Returns
-    -------
-    tuple[int, bool]
-        The bytes written, and whether the transfer ended on a downstream
-        close rather than at end of input.
-
-    If the installed extension predates this entry point, the call refuses
-    rather than silently draining the source: probe :func:`has_pipeline_pump`
-    first when the wheel's vintage is not known. Every other failure
-    propagates unchanged from the shared preparation and writer-transfer
-    helpers.
-    """
-    prepared = _prepare_pipeline_pump_call(
-        reader_fd=reader_fd,
-        writer_fd=writer_fd,
-        buffer_size=buffer_size,
-    )
-    return _pump_pipeline_through_transferred_writer(prepared, writer_fd)
-
-
-def _prepare_pipeline_pump_call(
-    *,
-    reader_fd: int,
-    writer_fd: int,
-    buffer_size: int,
-) -> _PreparedPipelinePumpCall:
-    """Prepare the pipeline entry point, closing the writer on any refusal."""
-    native_pump = getattr(_load_native(), "rust_pump_pipeline_stream", None)
-    if not callable(native_pump):
-        _close_writer_after_pre_native_failure(writer_fd)
-        _emit_rust_pump_handoff_outcome(RustPumpHandoffOutcome.NATIVE_LOAD_FAILED)
-        msg = "the installed Rust extension has no pipeline pump entry point"
-        raise TypeError(msg)
-    prepared = _prepare_rust_pump_call(
-        reader_fd=reader_fd,
-        writer_fd=writer_fd,
-        buffer_size=buffer_size,
-    )
-    return _PreparedPipelinePumpCall(
-        native_pump=native_pump,
-        reader=prepared.reader,
-        buffer_size=prepared.buffer_size,
-    )
-
-
 def rust_consume_stream(
     reader_fd: int,
     *,
@@ -513,9 +392,13 @@ def rust_consume_stream(
     return native.rust_consume_stream(reader, buffer_size=validated_buffer_size)
 
 
-__all__ = [
-    "has_pipeline_pump",
-    "rust_consume_stream",
-    "rust_pump_pipeline_stream",
-    "rust_pump_stream",
-]
+# The pipeline entry point lives in ``cuprum._pipeline_pump_entry`` so this
+# module stays within its size budget. Tests and callers substitute it *here*,
+# because this is where every other native entry point is substituted, so the
+# entry module consults these before asking the loaded extension. ``None``
+# means "ask the extension".
+rust_pump_pipeline_stream: cabc.Callable[[int, int], tuple[int, bool]] | None = None
+has_pipeline_pump: cabc.Callable[[], bool] | None = None
+
+
+__all__ = ["rust_consume_stream", "rust_pump_stream"]

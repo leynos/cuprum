@@ -68,13 +68,13 @@ class _InlineNativePumpExecutor:
 
     def submit(
         self,
-        function: cabc.Callable[[int, int], int],
+        function: cabc.Callable[[int, int], tuple[int, bool]],
         /,
         reader_fd: int,
         writer_fd: int,
-    ) -> cf.Future[int]:
+    ) -> cf.Future[tuple[int, bool]]:
         """Run the worker now and return its already-settled future."""
-        future: cf.Future[int] = cf.Future()
+        future: cf.Future[tuple[int, bool]] = cf.Future()
         try:
             future.set_result(function(reader_fd, writer_fd))
         except BaseException as error:  # ruff: ignore[blind-except] - the double publishes every worker failure through its Future
@@ -87,7 +87,7 @@ class _RejectingNativePumpExecutor:
 
     def submit(
         self,
-        _function: cabc.Callable[[int, int], int],
+        _function: cabc.Callable[[int, int], tuple[int, bool]],
         /,
         _reader_fd: int,
         _writer_fd: int,

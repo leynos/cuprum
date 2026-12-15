@@ -15,6 +15,10 @@ import typing as typ
 from cuprum._backend import _check_rust_available, set_rust_availability_for_testing
 from cuprum._context_policy import _merge_env
 from cuprum._pipeline_config import _prepare_pipeline_config
+from cuprum._pipeline_dispatch_hooks import (
+    configure_pump_stream_dispatch_for_testing,
+    reset_pump_stream_dispatch_for_testing,
+)
 from cuprum._pipeline_internals import (
     _MIN_PIPELINE_STAGES,
     _collect_hooks,
@@ -23,11 +27,7 @@ from cuprum._pipeline_internals import (
 )
 from cuprum._pipeline_records import _StageWaitContext
 from cuprum._pipeline_spawn import _spawn_pipeline_processes
-from cuprum._pipeline_streams import (
-    _pump_stream_dispatch,
-    configure_pump_stream_dispatch_for_testing,
-    reset_pump_stream_dispatch_for_testing,
-)
+from cuprum._pipeline_streams import _pump_stream_dispatch
 from cuprum._pipeline_wait import _PipelineWaitResult, _wait_for_pipeline
 from cuprum._process_lifecycle import _terminate_process
 from cuprum._stream_line_boundaries import _split_complete_lines, _strip_line_ending
