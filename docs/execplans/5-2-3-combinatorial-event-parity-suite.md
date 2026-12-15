@@ -794,6 +794,21 @@ take effect when the user approves the plan.
   unreachable. `cuprum/unittests/test_event_parity_checker_hardening.py` pins
   the multiset and rollback cases; both are proven non-vacuous by reverting the
   fix and watching them fail.
+- D23. Decision (2026-12-15, review repair): every fix in D22 now has a control
+  that exercises _the function carrying the defect_, and each is proven
+  non-vacuous by reverting the fix. Three corrections were needed to get there.
+  The multiset control had called `_order_findings`, which sorts on a `str` key
+  and was never at risk; it now drives `_callback_witness` through a real
+  callback cell with one delivery whose text no stage wrote, which is the only
+  way a `None` stage key arises. There was no control for the non-finite stamp
+  at all; one now replaces a real delivery's stamp with `nan` and requires the
+  finiteness finding, which disappears when the guard is removed. The awaitable
+  and metadata fixes had no controls either: `callback_awaitable_discarded`
+  drops the awaitable the callback returns and the property requires the
+  divergence, and a partial-hoist control empties one field while its neighbour
+  stays bound and requires the population guard to name it. The metadata
+  strategy also moved to `test_line_event_emission_metadata_props.py` when its
+  home module reached 432 lines against the 400-line limit.
 
 ## Outcomes & retrospective
 
