@@ -197,7 +197,7 @@ def _late_completion(
 ) -> bool:
     """Return whether recorded line work finished after the work deadline.
 
-    Late work is not a reason to wait longer: ADR-0034 requires it to raise the
+    Late work is not a reason to wait longer: ADR-0035 requires it to raise the
     run's timeout. The check belongs here because the pipe window is the last
     place a late completion could otherwise be mistaken for work still in
     budget, and a survivor that writes a line every couple of seconds would
@@ -247,7 +247,7 @@ def _eof_bound(
     untouched, so a pipe held open by a descendant still expires on schedule.
 
     Only an on-time completion re-anchors the window. A completion after the
-    work deadline is late, and ADR-0034 has late work raise the run's timeout
+    work deadline is late, and ADR-0035 has late work raise the run's timeout
     rather than extend the drain; re-anchoring it would let a survivor that
     writes periodically keep the drain alive past the deadline it already
     overran. A late completion therefore reports a zero bound that does not

@@ -35,27 +35,27 @@ from __future__ import annotations
 import pathlib
 import typing as typ
 
-from cuprum._capture_decode import _DecodeSettings, _render
+from cuprum._capture_file_finalize import _SpillFinalize
 from cuprum._capture_spill_io import (
     _close_and_unlink_spill,
     _create_published_spill,
     _publish_spill,
     _SpillIo,
 )
-from cuprum._capture_types import CaptureFinal, SpillHandle
 from cuprum.capture_events import CaptureEvent, CaptureEventCategory
 from cuprum.capture_observation import _emit_capture_event
-from cuprum.capture_policy import CapturedStream, FileBackedCapture, policy_kind
 
 if typ.TYPE_CHECKING:
-    from cuprum.capture_policy import CaptureStreamName
+    from cuprum._capture_decode import _DecodeSettings
+    from cuprum._capture_types import CaptureFinal, SpillHandle
+    from cuprum.capture_policy import CaptureStreamName, FileBackedCapture
 
 __all__ = [
     "_FileAccumulator",
 ]
 
 
-class _FileAccumulator:
+class _FileAccumulator(_SpillFinalize):
     """Keep the stream on the heap, then spill it to a temporary file.
 
     The parent holds the stream only until it passes ``spill_threshold_bytes``;
@@ -179,16 +179,17 @@ class _FileAccumulator:
     async def _spill(self) -> None:
         """Move the buffered prefix into a new file and append there after.
 
-        A failure here leaves the stream on the heap: nothing was written
-        anywhere else, so buffering continues and the caller still reads
-        complete text. The half-made file is removed and the sink stops
-        retrying, so a full or read-only directory costs one syscall rather
-        than one per chunk.
+        A failure here leaves the stream on the heap, so the caller still reads
+        complete text and a read-only directory costs one syscall, not one per
+        chunk. The handle is published before the prefix is written, so a
+        cancellation during those awaits still leaves teardown a way to remove
+        what was created; `_promote_provisional_spill` grants the keep policy
+        once the prefix has landed.
 
-        The handle is published before the prefix is written, so a cancellation
-        during those awaits still leaves teardown a way to remove what was
-        created. `_promote_provisional_spill` applies the keep policy once the
-        spill has succeeded, since only a file that took the prefix earned it.
+        A spill this method does not adopt is released on the way out, whatever
+        ended it: a release that ran mid-create, a failed write, or the
+        recorded cancellation `_create_published_spill` re-raises after
+        adopting. In each case the file exists and nothing else owns it.
         """
         buffered = self._buffer
         if buffered is None:
@@ -200,12 +201,18 @@ class _FileAccumulator:
         except OSError as exc:
             self._fail_storage(exc, CaptureEventCategory.STORAGE_WRITE_FAILED)
             return
-        if self._released:
-            # Cleanup ran while the create was in flight, so it saw no handle
-            # to close and this one has no owner. Release it here and now.
-            await self._release_spill(file)
-            return
+        except BaseException:
+            # The create adopted the file and then raised the cancellation it
+            # recorded. Cleanup normally removes it later, but only if cleanup
+            # has not already run; in that case nothing else holds the handle.
+            if self._released:
+                await self._release_unadopted_spill()
+            raise
         try:
+            if self._released:
+                # Cleanup ran during the create and saw no handle; release it.
+                await self._release_spill(file)
+                return
             # ``bytes`` rather than the live buffer: the worker must see the
             # prefix as it stood when the spill was decided, not whatever a
             # later read appends before the worker is scheduled.
@@ -214,6 +221,10 @@ class _FileAccumulator:
         except OSError as exc:
             await self._discard_failed_spill(file, exc)
             return
+        except BaseException:
+            if self._released:
+                await self._release_unadopted_spill()
+            raise
         self._spilled_bytes = len(buffered)
         self._flushed_bytes = len(buffered)
         self._file = file
@@ -253,6 +264,22 @@ class _FileAccumulator:
         if self._handle is self._provisional:
             self._handle = None
         self._provisional = None
+
+    async def _release_unadopted_spill(self) -> None:
+        """Release the provisional spill this accumulator has no owner for.
+
+        Reached when `_spill` ends without adopting its file: the create raised
+        the cancellation it recorded after adopting, or the prefix write was
+        cancelled. `SpillHandle.close` is idempotent, so a cleanup that reached
+        the handle first makes this a no-op.
+        """
+        provisional = self._provisional
+        if provisional is None:
+            return
+        self._provisional = None
+        if self._handle is provisional:
+            self._handle = None
+        await provisional.close(remove=True)
 
     async def _discard_failed_spill(
         self,
@@ -315,86 +342,3 @@ class _FileAccumulator:
             self._fail_storage(exc, CaptureEventCategory.STORAGE_WRITE_FAILED)
             return
         self._spilled_bytes += len(chunk)
-
-    async def _read_back(self, path: pathlib.Path) -> bytes | None:
-        """Return the spill file's bytes, or ``None`` when they cannot be read.
-
-        A byte-exact run asked for the child's own bytes, and a spilled capture
-        is the only way to hand back a stream the parent never held whole.
-        Reading it does not consume the file, which still outlives the run when
-        a policy kept it — and which the caller may, as the documented owner,
-        have already read and removed. Because this runs while the result is
-        being built, an unreadable file is absorbed here as every other storage
-        call is: the record reports ``storage_failed`` and the caller gets the
-        path it was pointed at, rather than an exception where a result belongs.
-
-        Returns
-        -------
-        bytes | None
-            The file's contents, or ``None`` when the read failed.
-        """
-        try:
-            return await self._io.run(path.read_bytes)
-        except OSError as exc:
-            self._fail_storage(exc, CaptureEventCategory.STORAGE_READ_FAILED)
-            return None
-
-    def _finalize_buffered(self) -> CaptureFinal:
-        """Render a capture that never spilled, as a full capture would."""
-        buffered = self._buffer
-        retained = b"" if buffered is None else bytes(buffered)
-        return CaptureFinal(
-            payload=_render(retained, self._settings),
-            capture=CapturedStream(
-                stream=self._stream,
-                policy=policy_kind(self._policy),
-                total_bytes=self._total,
-                storage_failed=self._failed is not None,
-            ),
-        )
-
-    async def _flush_before_reading(self) -> None:
-        """Flush once, so a read-back sees every byte that was written.
-
-        ``_append`` does not flush per chunk, so this one flush must happen
-        even after a failed append: bytes accepted before that failure are
-        still buffered, and the byte-mode read-back opens the path separately,
-        so skipping it would hide them. A failure is still reported under
-        :attr:`~cuprum.capture_events.CaptureEventCategory.STORAGE_FLUSH_FAILED`
-        only when no earlier failure explains the capture, and is never raised.
-        """
-        file = self._file
-        if file is None:
-            return
-        try:
-            await self._io.run(file.flush)
-        except OSError as exc:
-            # The writes since the last flush never reached the file; report
-            # the count that did, not every byte handed to ``write``.
-            self._spilled_bytes = self._flushed_bytes
-            if self._failed is None:
-                self._fail_storage(exc, CaptureEventCategory.STORAGE_FLUSH_FAILED)
-            return
-        self._flushed_bytes = self._spilled_bytes
-
-    async def _finalize_spilled(self, path: pathlib.Path) -> CaptureFinal:
-        """Report the spill file in place of text, or its bytes in byte mode."""
-        await self._flush_before_reading()
-        payload = await self._read_back(path) if self._settings.capture_bytes else None
-        handle = self._handle
-        return CaptureFinal(
-            payload=payload,
-            capture=CapturedStream(
-                stream=self._stream,
-                policy=policy_kind(self._policy),
-                total_bytes=self._total,
-                storage="file",
-                path=path,
-                # ``handle is not None`` would be true for every spill, which
-                # is not what the field means: a kept file is handed to the
-                # caller, so this run is no longer the one that must remove it.
-                owned=handle is not None and handle.owned,
-                storage_failed=self._failed is not None,
-            ),
-            handle=handle,
-        )
