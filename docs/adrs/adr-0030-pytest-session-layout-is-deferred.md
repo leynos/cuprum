@@ -166,8 +166,7 @@ this record amend it, and each is superseded in part by the next:
 - **2026-12-14** records the layout-fidelity comparison and leaves the unit
   batch's worker-collection and outcome fidelity open for CI.
 - **2026-12-15** withdraws the 2026-12-10 relaxation for those three modules
-  and gives them a serial session of their own. They were observed to
-  contend.
+  and gives them a serial session of their own. They were observed to contend.
 
 Where an addendum and the original decision disagree, the latest addendum
 governs.

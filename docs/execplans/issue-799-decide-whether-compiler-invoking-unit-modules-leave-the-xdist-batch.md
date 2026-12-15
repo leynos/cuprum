@@ -98,6 +98,14 @@ xdist figures are described as bounds.
 
 ## Surprises & discoveries
 
+Pushing to the explicit `git@github.com:leynos/cuprum.git` URL advanced the
+branch and the pull request's head, but produced no `pull_request` workflow
+runs. The only runs on this branch were `pull_request_target` ones. Other
+branches had `pull_request` CI at the same time, so this is about how the push
+was made, not about Actions health. `gh workflow run CI --ref BRANCH` created a
+`workflow_dispatch` run on the same head within seconds, and that run is the
+authoritative record for this change.
+
 The CI corpus cannot answer the lock-wait half of the question. All three
 modules capture the build's output and surface it only when the build fails, so
 a successful build's `Blocking waiting for file lock` lines never reach the job
