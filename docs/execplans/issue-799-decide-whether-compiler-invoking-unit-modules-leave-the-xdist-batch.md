@@ -161,6 +161,26 @@ driving the recipe with the stubbed `uv` from
 `tests/test_ci_pure_batch_routing_contract.py`, and by asserting that the
 deselection list and the selector agree.
 
+Three artefacts discharge it, each with the non-vacuity check beside it:
+
+- `test_building_unit_modules_run_in_one_serial_session_of_their_own` asserts
+  the recorded argv is exactly one `-n 0` session naming all three modules and
+  deselecting none of them. Seeded fault: setting
+  `PYTEST_BUILDING_UNIT_WORKERS=4` makes it fail with "that session must stay
+  serial".
+- `test_the_baseline_layout_selects_exactly_what_the_selector_selects` asserts
+  the opt-in layout still selects 774 files, each once. Seeded fault: dropping
+  the building modules from the loop's skip list makes it fail with "must
+  select the same files as PYTEST_TARGETS".
+- `tests/test_ci_pytest_colour_contract.py` asserts the recipe's four sessions
+  in order, so a session that stopped running is caught rather than passing
+  because the remaining ones are fine.
+
+The behavioural claim the invariant rests on, that the modules no longer
+compile concurrently, is not something a recipe contract can show. It rests on
+the comparison recorded in the ADR addendum: six of six serial runs passed and
+three of six four-worker runs failed before the change.
+
 ## Context and orientation
 
 The recipe is `test-python` in `Makefile`. It iterates
