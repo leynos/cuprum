@@ -439,10 +439,15 @@ returns the same object if already narrowed, copies a result whose two streams
 are strings, or raises `ValueError` with the missing stream names when capture
 was off. The error points to `RunOutputOptions(capture=True)`.
 
-Use checked narrowing instead of coalescing optional streams with `or ""`. That
-fallback turns a forgotten capture request into an apparently empty diagnostic.
+`require_captured()` is the strict choice: use it, rather than coalescing an
+optional stream with `or ""`, when the text itself is required. A blanket
+`or ""` turns a forgotten capture request into an apparently empty diagnostic.
+When an empty string is genuinely acceptable,
+`result.streams.stdout.value_or("")` is the explicit lossy choice instead; both
+are described together under
+[Read any result through one typed output interface](#read-any-result-through-one-typed-output-interface).
 `require_captured()` keeps an empty captured stream distinct from a stream that
-was never captured.
+was never captured, and neither choice proves the output was untruncated.
 
 `CapturedResult` is a distinct dataclass, so it does not compare equal to a
 `CommandResult` with the same fields. Exact checks such as
@@ -466,6 +471,244 @@ stream's record names under `captures`, not in the payload.
 reporting an empty string, because an absent payload and an empty stream are
 different facts. See
 [ADR-026](adrs/adr-0026-narrowed-results-only-for-complete-text-capture.md).
+
+### Read any result through one typed output interface
+
+An adapter that handles both a text result and a byte result does not need a
+branch on the concrete class. `CommandResult`, `CapturedResult`, and
+`BytesCommandResult` all expose a `streams` property, and every stream it holds
+offers the same operations. A text result's views carry `str` payloads and a
+byte result's carry `bytes`, so the type checker keeps each family specialized
+while the code that reads them is shared.
+
+| Operation                  | What it does                                                     |
+| -------------------------- | ---------------------------------------------------------------- |
+| `stream.value`             | The inline payload, or `None`. An empty `""`/`b""` is present.   |
+| `stream.capture`           | The `CapturedStream` record for that stream, or `None`.          |
+| `stream.require_value()`   | Return the payload, or raise `ValueError` if absent.             |
+| `stream.value_or(default)` | Return the payload, or `_default_`; substitutes only for `None`. |
+| `streams.require_values()` | Both payloads, or `ValueError` naming every absent stream.       |
+| `stream.as_text(...)`      | A `StreamOutput[str]`, decoding bytes under the named codec.     |
+| `streams.as_text(...)`     | Both streams projected to text, as one `OutputStreams[str]`.     |
+
+_Table 3: The typed output operations shared by every command result._
+
+Four facts are separate, and the interface is careful not to conflate them.
+_Representation_ is whether a payload is text or bytes. _Inline availability_
+is whether the payload reached this result at all: `None` means it did not.
+_Retention_ is whether the payload is the whole stream or a bounded tail.
+_Storage_ is the backing store the capture record reports, `"memory"` or
+`"file"`. It is provenance, not a claim about current exclusive residency: a
+byte-mode spill reports `storage == "file"` while also reading its bytes back
+inline, and a recorded path does not guarantee the file is still readable. So
+inline availability and the file's current readability are separate facts from
+the recorded store. A present value says only that something reached this
+result. It never means the stream was complete, and `None` never means the
+child wrote nothing.
+
+<!-- tested-example: strict-text-consumption -->
+
+```python
+import sys
+
+from cuprum import Program, ProgramCatalogue, sh
+
+catalogue = ProgramCatalogue.from_programs(sys.executable, name="strict-text")
+python = sh.make(Program(sys.executable), catalogue=catalogue)
+result = python("-c", "print('hello')").run_sync()
+
+# Strict policy: a missing stream is an error, and an empty one is not.
+stdout, stderr = result.streams.require_values()
+assert (stdout, stderr) == ("hello\n", "")
+assert result.streams.stdout.require_value() == "hello\n"
+```
+
+`require_value` and `require_values` check presence alone. They preserve a real
+empty payload, so a command that printed nothing yields `""` rather than an
+error, and a command whose stream was never captured raises rather than
+reporting a misleading empty string. Nothing is read from a file, and no claim
+is made that the payload is the whole stream.
+
+`require_captured()` remains the checked narrowing for a caller who wants the
+narrowed `CapturedResult` class itself, with both streams typed `str`. For a
+caller who only wants the two payloads, `streams.require_values()` says the
+same thing without the class. Neither proves the output is untruncated: a
+bounded capture is present and short, and its `capture` record reports the
+shortfall.
+
+When a default is required, `value_or` substitutes it only for an absent
+payload. It is deliberately lossy: a text stream spilled to a file has no
+inline payload, so it takes the default even though the child wrote a whole
+stream. A defaulted string is therefore never evidence that the child produced
+no output; read the record when that distinction matters.
+
+Streams are captured independently, so one may be present while the other is
+absent. Each view reports its own state, and the pair read raises only for the
+stream that is missing:
+
+<!-- tested-example: independent-stream-capture -->
+
+```python
+import sys
+
+from cuprum import Program, ProgramCatalogue, RunOutputOptions, sh
+
+catalogue = ProgramCatalogue.from_programs(sys.executable, name="independent")
+python = sh.make(Program(sys.executable), catalogue=catalogue)
+command = python(
+    "-c", "import sys; sys.stdout.write('kept'); sys.stderr.write('dropped')"
+)
+
+# Capture stdout alone; stderr is not retained at all.
+result = command.run_sync(
+    output=RunOutputOptions(capture_stdout=True, capture_stderr=False)
+)
+assert result.streams.stdout.require_value() == "kept"
+assert result.streams.stderr.value is None
+assert result.streams.stderr.value_or("<not captured>") == "<not captured>"
+try:
+    result.streams.require_values()
+except ValueError as exc:
+    assert "stderr" in str(exc) and "stdout" not in str(exc)
+else:
+    raise AssertionError("a missing stderr must fail the pair read")
+```
+
+<!-- tested-example: lossy-default-outcome -->
+
+```python
+import sys
+
+from cuprum import Program, ProgramCatalogue, sh
+
+catalogue = ProgramCatalogue.from_programs(sys.executable, name="lossy-default")
+python = sh.make(Program(sys.executable), catalogue=catalogue)
+result = python("-c", "import sys; sys.stderr.write('oops')").run_sync()
+
+# A deliberately lossy projection: an absent stream becomes an empty scalar.
+outcome = {
+    "exit_code": result.exit_code,
+    "stdout": result.streams.stdout.value_or(""),
+    "stderr": result.streams.stderr.value_or(""),
+}
+assert outcome["stdout"] == ""
+assert outcome["stderr"] == "oops"
+```
+
+#### Project bytes into text, deliberately
+
+A byte result's payload is the child's own bytes. Keep it that way for a
+successful binary artefact, and project to text only when a diagnostic needs
+text. `streams.as_text(encoding=..., errors=...)` decodes the bytes the run
+retains and returns a fresh text view over the same capture records; the
+original payloads and records are untouched.
+
+<!-- tested-example: diagnostic-projection -->
+
+```python
+import sys
+
+from cuprum import Program, ProgramCatalogue, sh
+
+catalogue = ProgramCatalogue.from_programs(sys.executable, name="diagnostic-projection")
+python = sh.make(Program(sys.executable), catalogue=catalogue)
+result = python(
+    "-c",
+    "import sys; sys.stdout.buffer.write(b'raw\\xffbytes'); sys.stderr.write('note')",
+).run_bytes_sync()
+
+# The success payload stays binary.
+assert result.streams.stdout.require_value() == b"raw\xffbytes"
+
+# The diagnostic asks for text, with an explicit codec and error policy.
+text = result.streams.as_text(encoding="utf-8", errors="replace")
+assert text.stdout.value == "raw�bytes"
+assert text.stderr.value == "note"
+```
+
+Text projection is not a native text run. It decodes what the run retained,
+which after a bound is a byte tail that may begin inside a code point. The last
+two bytes of `"AéB".encode("utf-8")` decode with replacement to `"�B"`, whereas
+native bounded text capture trims forwards to a code point boundary and yields
+`"B"`. Neither recovers the bytes the bound discarded. Text parameters cannot
+reinterpret text that was already decoded, so a `str` payload passes through
+unchanged whatever codec is named. A text-only or absent stream consults no
+codec at all, so it succeeds even if the codec name is unknown. For a `bytes`
+payload, the codec name is checked whenever the bytes are decoded, but an
+error-handler name is only checked when a decode actually fails, so clean bytes
+can accept an unknown handler and raise `LookupError` only on later invalid
+input; development mode (`-X dev`) and debug builds check it earlier.
+
+A single adapter can consume either family through the common projection. The
+published recipe reads the views, projects them to text once, and takes
+explicit defaults, with no `isinstance` branch and no cast:
+
+<!-- tested-example: common-diagnostic-outcome -->
+
+```python
+import sys
+
+from cuprum import (
+    BytesCommandResult,
+    CommandResult,
+    Program,
+    ProgramCatalogue,
+    sh,
+)
+
+
+def diagnostic(result: CommandResult | BytesCommandResult) -> dict[str, object]:
+    """Normalize either result family into one text outcome."""
+    text = result.streams.as_text(encoding="utf-8", errors="replace")
+    return {
+        "exit_code": result.exit_code,
+        "stdout": text.stdout.value_or(""),
+        "stderr": text.stderr.value_or(""),
+    }
+
+
+catalogue = ProgramCatalogue.from_programs(sys.executable, name="common-outcome")
+python = sh.make(Program(sys.executable), catalogue=catalogue)
+text_result = python("-c", "print('ok')").run_sync()
+byte_result = python("-c", "print('ok')").run_bytes_sync()
+assert diagnostic(text_result)["stdout"] == "ok\n"
+assert diagnostic(byte_result)["stdout"] == "ok\n"
+```
+
+A binary success payload is kept binary; a diagnostic that needs text asks for
+the projection explicitly; and a defaulted scalar is a lossy convenience, not a
+completeness claim.
+
+#### Project partial timeout output
+
+A timed-out run reports whatever reached the parent before the deadline on
+`TimeoutExpired.output` and `.stderr`, and each of those fields is independently
+`str | bytes | None`. `project_partial_outputs` applies the same normalization
+to that pair, taking each field's own union and preserving absence:
+
+<!-- tested-example: partial-timeout-normalization -->
+
+```python
+from cuprum import TextDecoding, TimeoutExpired, project_partial_outputs
+
+error = TimeoutExpired(cmd=("python", "-c", "pass"), timeout=0.5, output=b"part")
+error.stderr = "problem"
+
+views = project_partial_outputs(
+    stdout=error.output,
+    stderr=error.stderr,
+    decoding=TextDecoding(encoding="utf-8", errors="replace"),
+)
+assert views.stdout.value == "part"
+assert views.stderr.value == "problem"
+# The exception is unchanged, and an absent field stays absent.
+assert error.output == b"part" and error.stderr == "problem"
+assert project_partial_outputs(stdout=None, stderr=None).stdout.value is None
+```
+
+The helper builds no result and claims no completeness: a timeout diagnostic
+must not read as a settled success. The same two payloads that describe the
+failure are what it normalizes, so nothing is invented.
 
 ### Line-level output
 
@@ -635,7 +878,7 @@ empty. Choose a bound at least as large as the largest expected output chunk.
 Capture keeps output in memory for the caller to read. When output should land
 somewhere else, such as a log file or the parent's own terminal, redirect the
 stream instead. `RunOutputOptions.stdout` and `.stderr` accept a `StdioTarget`,
-and the four kinds differ in who owns the destination (Table 3).
+and the four kinds differ in who owns the destination (Table 4).
 
 | Target                  | The child's stream goes to                                                | Owned by |
 | ----------------------- | ------------------------------------------------------------------------- | -------- |
@@ -644,7 +887,7 @@ and the four kinds differ in who owns the destination (Table 3).
 | `StdioTarget.path(p)`   | The file at `p`, opened just before the spawn and closed just after.      | Cuprum   |
 | `StdioTarget.fd(f)`     | A descriptor or open file object; flushed before the spawn, never closed. | Caller   |
 
-_Table 3: Standard-stream targets._
+_Table 4: Standard-stream targets._
 
 When a stream is left unset, Cuprum uses a pipe if something needs to read it
 and discards the output otherwise. `inherit()` is therefore the way to let an
@@ -733,6 +976,13 @@ assert result.stdout == payload
 The same command through `run_sync()` reports `stdout` as text: a `str` of the
 same length whose invalid bytes have each become `U+FFFD`, which is why the
 comparison above can only pass in binary mode.
+
+A byte result exposes the same typed output interface as a text result:
+`result.streams` is an `OutputStreams[bytes]`, and `require_value`, `value_or`,
+and `require_values` keep the payload as `bytes`. Reach text only through an
+explicit projection, `result.streams.as_text(encoding=…, errors=…)`, so a
+successful binary artefact is never silently decoded. See
+[Read any result through one typed output interface](#read-any-result-through-one-typed-output-interface).
 
 #### What byte mode changes, and what it leaves alone
 
@@ -1004,6 +1254,13 @@ strings, including `""` for empty streams. The final stage can be narrowed with
 because its `stdout` was passed to the next process. Pipeline results keep their
 `PipelineResult` type and optional stream annotations.
 
+The typed output views are reached through a stage, not the pipeline: use
+`result.final.streams` for the last stage and `result.stages[i].streams` for
+any other. There is no pipeline-wide `streams`, because a pipeline has no
+single stdout/stderr pair — an interior stage's stdout is relayed to the next
+stage and reported as `None`, while its stderr is its own. Reading each stage's
+views is what keeps that distinction visible.
+
 Timeouts still raise `TimeoutExpired`, whose `output` and `stderr` remain
 `str | bytes | None` because the streams may be partial when the child stops.
 
@@ -1266,7 +1523,7 @@ assert result.stdout == before.stdout == f"{Path(workdir).name}\n"
 Path(workdir).rmdir()
 ```
 
-Table 4 maps the other common `subprocess` arguments.
+Table 5 maps the other common `subprocess` arguments.
 
 | `subprocess`                             | Cuprum                                                                                            |
 | ---------------------------------------- | ------------------------------------------------------------------------------------------------- |
@@ -1281,7 +1538,7 @@ Table 4 maps the other common `subprocess` arguments.
 | `stdout=None` (inherit the terminal)     | `output=RunOutputOptions(capture=False, stdout=StdioTarget.inherit())`                            |
 | `subprocess.Popen` and `.terminate()`    | `await cmd.start()`; see [Hold a running child](#hold-a-running-child-and-decide-when-to-stop-it) |
 
-_Table 4: Where each `subprocess` argument goes in Cuprum._
+_Table 5: Where each `subprocess` argument goes in Cuprum._
 
 Note the environment row: `subprocess` replaces the child's environment with
 `env=`, whereas Cuprum layers `ExecutionContext.env` over the parent's unless
@@ -1325,7 +1582,7 @@ upgrading from Cuprum 0.1 should also read the
 | Descendant processes outlive a timeout                     | Opt in to [process-group ownership](#reclaim-a-descendant-with-process-group-ownership) on POSIX.                         |
 | No native speed-up                                         | The optional extension may be unavailable or this operation may use Python.                                               |
 
-_Table 5: First checks for common execution outcomes._
+_Table 6: First checks for common execution outcomes._
 
 For the optional native extension, see
 [Choosing a stream backend](#choosing-a-stream-backend) and
@@ -1342,7 +1599,7 @@ These recipes build on the sections above for tasks that come up once an
 application relies on Cuprum. Each stands alone and includes an executed
 example, so read only the ones a task calls for. Several use `asyncio`, because
 they keep a child running while other code works; where a recipe has a
-synchronous form, it says so. Table 6 groups them by task.
+synchronous form, it says so. Table 7 groups them by task.
 
 | To…                                            | Read                                                                                                                                                                                                                                                                                                  |
 | ---------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -1355,7 +1612,7 @@ synchronous form, it says so. Table 6 groups them by task.
 | Constrain what runs, and with what environment | [Restrict a block of code to specific programs](#restrict-a-block-of-code-to-specific-programs), [Bind a catalogued program to a specific executable](#bind-a-catalogued-program-to-a-specific-executable), [Choose how a child environment is composed](#choose-how-a-child-environment-is-composed) |
 | Hook into runs and report on them              | [Run code around every command](#run-code-around-every-command), [Log, measure, and trace runs](#log-measure-and-trace-runs), [Other observation channels](#other-observation-channels), [Present output in GitHub Actions](#present-output-in-github-actions)                                        |
 
-_Table 6: Recipes in this part, grouped by task._
+_Table 7: Recipes in this part, grouped by task._
 
 ### Define an application catalogue
 
@@ -2462,7 +2719,7 @@ and `capture_stderr`:
 | `HeadBoundedCapture(max_bytes=N)` | The first `N` bytes, held in memory.                     |
 | `FileBackedCapture(...)`          | Text in memory until the threshold, then a named file.   |
 
-_Table 7: Capture policies and what each stream reports._
+_Table 8: Capture policies and what each stream reports._
 
 For `run()` and pipelines, a per-stream field left at `None` inherits
 `capture`, and a per-stream value always wins for its own stream:
@@ -2692,7 +2949,7 @@ stream, or that the payload is a file rather than text:
 | `storage_failed` | Whether the spill failed, as above.                          |
 | `truncated`      | Derived: `dropped_bytes > 0`.                                |
 
-_Table 8: Fields of a captured stream record._
+_Table 9: Fields of a captured stream record._
 
 For a kept spill, `record.read_text()` reads the path synchronously and may
 block. A memory-backed record raises `ValueError`; a missing or unreadable path
@@ -3205,7 +3462,7 @@ Registrations are context-local, like the policy registrations in
 | Rust-pump routing     | `observe_pump(hook)`             | A `PumpEvent` per routing decision; see [Counting pump routing decisions](#counting-pump-routing-decisions)                                         | `PumpMetricsHook` in `cuprum.adapters.pump_metrics`                 |
 | Rust-pump hop spans   | `observe_pump_span(tracer)`      | A span per native hop; see [Rust-pump executor-hop spans](#rust-pump-executor-hop-spans)                                                            | Not applicable                                                      |
 
-_Table 9: Observation channels and their metrics adapters._
+_Table 10: Observation channels and their metrics adapters._
 
 Echo and stream-operation hooks are synchronous and should return `None`.
 Cuprum closes a returned native coroutine without awaiting it; it does not
@@ -4801,7 +5058,7 @@ aggregate fields, and nothing else:
 | `operation_count`  | `int`   | Completed operations in the group.                               |
 | `duration_seconds` | `float` | Sum of monotonic operation durations, in seconds, for the group. |
 
-_Table 10: Aggregate fields of each `stream_telemetry` group._
+_Table 11: Aggregate fields of each `stream_telemetry` group._
 
 The telemetry observes only the pure-Python drain and pipeline-transfer paths. A
 `pipeline_transfer` group may therefore be absent when the Rust backend
@@ -4860,7 +5117,7 @@ values:
 | `duplicate_fds_unavailable` | the worker's copy of a transport descriptor could not be opened or duplicated — for example, it had closed, or the process ran out of descriptors |
 | `platform_unsupported`      | Windows Proactor pipes use overlapped handles that synchronous Rust I/O cannot safely use                                                         |
 
-_Table 11: Reasons an inter-stage hop declines the Rust pump._
+_Table 12: Reasons an inter-stage hop declines the Rust pump._
 
 These records sit at `DEBUG` rather than `WARNING` because a fall-back is a
 routing decision, not a fault; on platforms where the fast path does not apply,
@@ -5082,7 +5339,7 @@ assert all(name.startswith("cuprum_rust_pump_") for name in pump_counters)
 | `cuprum_rust_pump_handoff_total`               | `outcome` | a Rust writer-resource hand-off outcome was reached              |
 | `cuprum_rust_pump_held_pairs`                  | none      | a hand-off acquired or released the pair held across a drain     |
 
-_Table 12: Metrics emitted by `PumpMetricsHook`._
+_Table 13: Metrics emitted by `PumpMetricsHook`._
 
 `cuprum_rust_pump_held_pairs` is a gauge rather than a counter: it is set to
 the number of descriptor pairs currently held across pending buffered drains. A
@@ -5168,8 +5425,8 @@ raw-handle rejection exposed by the Python shim. `outcome` is the only label on
 this counter. Descriptor numbers, Windows handle values, errno values,
 exception types, exception messages, and tracebacks never become metric labels.
 
-The `reason` label takes exactly the values in Table 11, plus `unknown`, and
-nothing else. Table 11's values are published as the `RustPumpDeclineReason`
+The `reason` label takes exactly the values in Table 12, plus `unknown`, and
+nothing else. Table 12's values are published as the `RustPumpDeclineReason`
 enum and `unknown` as `cuprum.adapters.pump_metrics.UNKNOWN_DECLINE_REASON`, so
 a dashboard can enumerate the series it will see:
 

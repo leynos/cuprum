@@ -119,6 +119,12 @@ from cuprum.sh.output import BoundedDelivery, RunOutputOptions, StdioTarget
 from cuprum.sh.output import _validate_convenience_flags as _validate_convenience_flags
 from cuprum.sh.output import sinks as sinks
 from cuprum.sh.output import typ as typ
+from cuprum.sh.output_views import OutputStreams as OutputStreams
+from cuprum.sh.output_views import StreamOutput as StreamOutput
+from cuprum.sh.partial_output_views import TextDecoding as TextDecoding
+from cuprum.sh.partial_output_views import (
+    project_partial_outputs as project_partial_outputs,
+)
 from cuprum.sh.pipeline import Pipeline
 from cuprum.sh.pipeline import _DeprecatedOutputFlags as _DeprecatedOutputFlags
 from cuprum.sh.pipeline import _resolve_pipeline_output as _resolve_pipeline_output
@@ -155,6 +161,7 @@ __all__ = [
     "IOOptions",
     "LineStream",
     "LiveStreamError",
+    "OutputStreams",
     "Pipeline",
     "PipelineResult",
     "ProcessGroupPolicy",
@@ -171,11 +178,14 @@ __all__ = [
     "StdinStream",
     "StdioTarget",
     "StreamClosure",
+    "StreamOutput",
+    "TextDecoding",
     "TimeoutExpired",
     "UnknownProgramError",
     "UnsupportedSignalError",
     "build_argv",
     "make",
     "observe",
+    "project_partial_outputs",
     "scoped",
 ]

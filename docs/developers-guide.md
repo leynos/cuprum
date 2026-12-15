@@ -59,6 +59,33 @@ stdout and each stage's stderr are strings, while interior-stage stdout remains
 `.stderr` remain `str | bytes | None` and may be partial; timeout construction
 does not use `CapturedResult`.
 
+## Typed output views
+
+`cuprum.sh.output_views` owns `StreamOutput[T]` and `OutputStreams[T]`, the
+shared view over a result's payloads and capture records.
+`CommandResult.streams` and `BytesCommandResult.streams` are thin properties
+that build one with the module-private `stream_outputs` factory, which pairs
+each record with its stream by `record.stream`. The module deliberately imports
+only `cuprum.capture_policy`; it must not reach into result, pipeline,
+execution, or file-lifecycle code, so the views stay a pure, non-owning
+projection and never touch a spill file.
+
+Because a stream record is matched by name rather than by position, a helper
+that builds or consumes `captures` must keep the stdout-then-stderr ordering
+and the one-record-per-captured-stream rule: `_recorded_captures` in
+`cuprum._result_assembly` already owns that flattening. The views assume a
+record's absence means "no record reported", never "capture disabled", so do
+not teach them to infer a reason the result does not carry.
+
+`cuprum.sh.partial_output_views.project_partial_outputs` is the one consumer
+outside the result classes. It reuses `stream_outputs(...).as_text(...)` rather
+than reimplementing the decode, so a change to projection policy is made once.
+The generic parameter is invariant because `value_or(default: T)` consumes `T`;
+a static fixture in `cuprum/unittests/typing_fixtures/output_views_valid.py`
+pins that a union of the two result families reaches `OutputStreams[str]` only
+through `as_text`, and the negative half in `test_sh_typing_contract.py` pins
+the diagnostics a wrong default or a union without projection must produce.
+
 ## Published documentation examples
 
 `tests/behaviour/test_documentation_examples_behaviour.py` checks every fenced

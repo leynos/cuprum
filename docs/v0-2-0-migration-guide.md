@@ -47,7 +47,7 @@ optional; the opt-in features are listed separately.
 | Required if called | [Builder arguments are typed](#builder-arguments-are-a-typed-contract)                            | passes `bytes`, lists, or other objects to a builder                                                                |
 | Required if called | [Construct `ExecutionContext` by keyword](#construct-executioncontext-by-keyword)                 | passes four or more positional arguments to `ExecutionContext`                                                      |
 | Required if called | [`ExecHook` moved](#import-exechook-from-cuprum)                                                  | imports `ExecHook` from `cuprum.context`                                                                            |
-| Review if enabled  | [Captured single-command streams are non-optional](#captured-single-command-results)              | coalesces result streams with `or ""` or checks the exact type                                                      |
+| Review if enabled  | [Captured single-command streams are non-optional](#captured-single-command-results)              | coalesces result streams with `or ""`, or checks the exact result type                                              |
 | Review if enabled  | [Disjoint nested scopes deny](#disjoint-nested-scopes-now-deny-everything)                        | nests scopes whose allowlists share no program                                                                      |
 | Review if enabled  | [Scope managers derive policy on entry](#scope-managers-derive-policy-on-entry)                   | constructs a manager before entering under a restriction                                                            |
 | Review if enabled  | [`sh.make` uses the scoped catalogue](#shmake-resolves-the-scoped-catalogue)                      | calls `sh.make()` inside `scoped(catalogue=...)`                                                                    |
@@ -104,7 +104,7 @@ row that does not match the application can be skipped.
 | Required if called | [`rsync_sync()` takes local operands only](#rsync_sync-takes-local-operands-only)                               | passes a remote `host:path` or `rsync://` operand to `rsync_sync()`                                               |
 | Required if called | [The native extension needs Rust 1.88](#building-the-native-extension-requires-rust-188)                        | builds the optional Rust extension from source                                                                    |
 | Required if called | [`git_checkout()` refuses a path-only operand](#builders-separate-operands-from-options)                        | passes a name that matches only a tracked path to `git_checkout()` in a switch mode                               |
-| Review if enabled  | [Captured results are `CapturedResult`](#captured-single-command-results)                                       | coalesces result streams with `or ""`, checks a result's exact type, or compares results for equality             |
+| Review if enabled  | [Captured results are `CapturedResult`](#captured-single-command-results)                                       | reads a result's payload, checks its exact type, or compares results for equality                                 |
 | Review if enabled  | [Scope managers derive policy on entry](#scope-managers-derive-policy-on-entry)                                 | constructs a `scoped()` manager before entering it under a restriction                                            |
 | Review if enabled  | [Configured timeouts include post-exit work](#configured-timeouts-include-post-exit-work)                       | relied on a `lines()` or pipeline `timeout=` bounding only the wait for the children to exit                      |
 | Review if enabled  | [A failing line callback ends the run](#a-failing-or-cancelled-line-callback-ends-the-run)                      | passes an `on_line` callback that can raise, or runs under `errors="strict"`                                      |
@@ -512,18 +512,95 @@ Default `SafeCmd.run()` and `run_sync()` calls, including explicit
 strings. An empty stream is `""`. A type checker still sees `CommandResult` for
 a call with explicit `RunOutputOptions`, because those options can disable
 capture. At runtime such a call also returns a `CapturedResult` whenever both
-text streams were captured in full.
+text streams are present as decoded text, which includes a bounded capture
+whose tail is still text; presence is not a promise that the output is complete.
 
-Replace `result.stdout or ""` and `result.stderr or ""` with
-`result.require_captured().stdout` and `.stderr`. Checked narrowing raises
-`ValueError` when either text stream is unavailable, such as when capture was
-disabled or when checking an interior pipeline stage. This preserves the
-missing diagnostic instead of turning it into an empty string. `CapturedResult`
-is a distinct dataclass, and a `CapturedResult` never compares equal to a
-`CommandResult` with the same fields. Exact type checks and equality checks
-against a hand-built `CommandResult` may therefore need updating, for explicit
-`RunOutputOptions` callers too; use `isinstance(result, CommandResult)` for
-base-result checks.
+`result.stdout or ""` was the old idiom for "the text, or nothing". It is not
+wrong for every call, but it silently turns a forgotten capture request, a
+spilled stream, and a genuinely empty stream into the same empty string. Choose
+a policy instead of coalescing blindly:
+
+- **Strict.** Use `result.require_captured().stdout` and `.stderr` when the
+  text must be present. This returns the narrowed `CapturedResult` class and
+  raises `ValueError` naming any unavailable stream, such as one whose capture
+  was disabled, one an interior pipeline stage forwarded rather than captured,
+  or one a `FileBackedCapture` spilled to a file. It is the right check for a
+  caller that requires the text itself.
+- **Deliberately lossy.** From 0.2.0, use `result.streams.stdout.value_or("")`
+  when an empty string is genuinely acceptable. It substitutes only for an
+  absent payload, so a real empty stream stays `""`, and it is lossy on
+  purpose: a text stream spilled to a file has no inline payload and takes the
+  default even though the child wrote a whole stream. A defaulted string is not
+  evidence the child produced no output; read the `captures` record when that
+  distinction matters. On `0.2.0b3`, which lacks `streams`, the equivalent is a
+  local `result.stdout if result.stdout is not None else ""`.
+
+Both policies narrow to text payloads and neither proves the output is
+complete. A bounded capture is present and short, and its record reports the
+shortfall. Neither `require_captured()` nor `require_value()` promises an
+untruncated or fully retained stream.
+
+Output access now has one interface for both families: a `CommandResult`, a
+`CapturedResult`, and a `BytesCommandResult` each expose `streams`, whose
+`stdout` and `stderr` offer `require_value()`, `value_or(default)`, and
+`as_text(encoding=..., errors=...)`, and whose pair offers `require_values()`
+and `as_text(...)`. A byte result's views carry `bytes`; project them to text
+only where a diagnostic needs it, rather than turning a binary success payload
+into text. See
+[Read any result through one typed output interface](users-guide.md#read-any-result-through-one-typed-output-interface).
+
+> [!NOTE]
+> The `streams` interface is new in the upcoming 0.2.0 release and is **not**
+> present in `0.2.0b3`. An application still pinned to `0.2.0b3` keeps the
+> `require_captured()` guidance and gains `streams` when it upgrades to 0.2.0.
+> The strict-versus-lossy choice holds either way; only `streams` itself is new.
+
+`CapturedResult` is a distinct dataclass, and a `CapturedResult` never compares
+equal to a `CommandResult` with the same fields. Exact type checks and equality
+checks against a hand-built `CommandResult` may therefore need updating, for
+explicit `RunOutputOptions` callers too; use
+`isinstance(result, CommandResult)` for base-result checks. The shared
+`streams` interface removes the need to branch on the concrete class just to
+read a payload; keep the class checks only where the class itself is what the
+caller depends on.
+
+The example below uses `streams`, which is not in `0.2.0b3`. Install the 0.2.0
+build that carries it before running the example; from a checkout of this
+repository at the 0.2.0 release, `python -m pip install .` provides it. On
+`0.2.0b3` the same projection is the beta3 form
+`result.stdout if result.stdout is not None else ""` for a text run and a
+`bytes.decode` for a byte run.
+
+<!-- tested-example: migration-common-output-interface -->
+
+```python
+import sys
+
+from cuprum import BytesCommandResult, CommandResult, Program, ProgramCatalogue, sh
+
+catalogue = ProgramCatalogue.from_programs(sys.executable, name="output-interface")
+python = sh.make(Program(sys.executable), catalogue=catalogue)
+
+
+def outcome(result: CommandResult | BytesCommandResult) -> dict[str, object]:
+    """Project either result family through one typed interface."""
+    text = result.streams.as_text(encoding="utf-8", errors="replace")
+    return {
+        "exit_code": result.exit_code,
+        "stdout": text.stdout.value_or(""),
+        "stderr": text.stderr.value_or(""),
+    }
+
+
+text_run = python("-c", "print('ok')").run_sync()
+byte_run = python("-c", "print('ok')").run_bytes_sync()
+assert outcome(text_run) == outcome(byte_run)
+assert outcome(byte_run)["stdout"] == "ok\n"
+
+# A strict consumer that needs the text itself uses checked narrowing.
+strict = python("-c", "print('strict')").run_sync().require_captured()
+assert strict.stdout == "strict\n"
+```
 
 ### Scopes take a `ScopeConfig`
 

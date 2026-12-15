@@ -22,6 +22,38 @@ _Applications upgrading from 0.2.0-beta3 should follow
   unicode-escape family, where a cut escape changes meaning)
   ([#825](https://github.com/leynos/cuprum/issues/825)).
 
+- **One typed output interface for text and byte results:** `CommandResult`,
+  `CapturedResult`, and `BytesCommandResult` now expose a `streams` property.
+  Each stream offers `value`, `capture`, `require_value()`,
+  `value_or(default)`, and `as_text(encoding=..., errors=...)`, and the pair
+  offers `require_values()` and `as_text(...)`. A text result's views carry
+  `str` and a byte result's carry `bytes`, so an adapter can read either family
+  through one shared code path and reach text only through an explicit
+  projection. The views are built on access from the payloads and records a
+  result already holds, so no field, copy, or file access is added
+  ([#820](https://github.com/leynos/cuprum/issues/820)).
+
+  ```python
+  text = result.streams.as_text(encoding="utf-8", errors="replace")
+  outcome = {
+      "exit_code": result.exit_code,
+      "stdout": text.stdout.value_or(""),
+      "stderr": text.stderr.value_or(""),
+  }
+  ```
+
+  `require_value()` preserves an empty `""`/`b""` and raises `ValueError` only
+  when the payload is absent. `value_or` substitutes only for `None`; a text
+  stream spilled to a file therefore takes the default, which is deliberately
+  lossy and not evidence the child wrote nothing. Neither operation reads a
+  file or claims the capture was complete. `require_captured()` remains the
+  checked narrowing for text callers who want the narrowed class.
+
+- **`project_partial_outputs`:** a public helper that normalizes the partial
+  `TimeoutExpired.output` and `.stderr` fields through the same projection,
+  taking each field's own `str | bytes | None` union and preserving absence
+  ([#820](https://github.com/leynos/cuprum/issues/820)).
+
 <!-- markdownlint-disable-next-line MD024 -->
 ### Changed
 
@@ -37,6 +69,14 @@ _Applications upgrading from 0.2.0-beta3 should follow
   stdin through, and an explicit `StdioTarget.pipe()` still gives an
   immediately closed pipe. Pipelines are unchanged: the first stage has always
   read `/dev/null` ([#819](https://github.com/leynos/cuprum/issues/819)).
+
+- **Migration guidance for captured output:** the 0.2.0 migration guide no
+  longer advises replacing every `result.stdout or ""` with a strict check. It
+  now presents a strict policy (`require_captured()`, `require_value()`) and a
+  deliberately lossy policy (`value_or("")`) side by side, and states the
+  presence-only guarantee of `CapturedResult` and `require_captured()`,
+  including bounded captures
+  ([#820](https://github.com/leynos/cuprum/issues/820)).
 <!-- markdownlint-disable-next-line MD024 -->
 ### Fixed
 

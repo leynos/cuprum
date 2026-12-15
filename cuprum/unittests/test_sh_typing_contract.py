@@ -91,6 +91,35 @@ _INVALID_CALLS: typ.Final[dict[str, tuple[str, tuple[str, ...]]]] = {
         ),
         ("invalid-argument-type",),
     ),
+    # The shared output views: a byte view's default must be bytes, and a
+    # union of the two result families reaches text only through ``as_text``.
+    # Written directly against the public exports rather than through a run so
+    # the snippet needs no event loop.
+    "byte-view-default-must-be-bytes": (
+        (
+            "from cuprum import BytesCommandResult\n"
+            "BytesCommandResult(ECHO, (), 0, 1, b'x', b'').streams.stdout.value_or('t')"
+        ),
+        ("invalid-argument-type",),
+    ),
+    "union-view-is-not-text-without-projection": (
+        (
+            "import typing as typ\n"
+            "from cuprum import BytesCommandResult, CommandResult, OutputStreams\n"
+            "def f(result: CommandResult | BytesCommandResult) -> None:\n"
+            "    views: OutputStreams[str] = result.streams"
+        ),
+        ("invalid-assignment",),
+    ),
+    "union-payload-is-not-text-without-projection": (
+        (
+            "import typing as typ\n"
+            "from cuprum import BytesCommandResult, CommandResult\n"
+            "def f(result: CommandResult | BytesCommandResult) -> None:\n"
+            "    value: str | None = result.streams.stdout.value"
+        ),
+        ("invalid-assignment",),
+    ),
 }
 
 _SNIPPET_HEADER = "from cuprum import ECHO, sh\n\nb = sh.make(ECHO)\n"
