@@ -100,8 +100,9 @@ xdist figures are described as bounds.
       leg has no modern-stable toolchain. The same run's only failure was
       mdtablefix on the ADR, a wrap already corrected in a later commit.
 
-- [ ] (2026-12-15) State at hand-off. Head is `278a416c3`, a marker-free commit
-      that started the `pull_request` runs the ruleset needs. Of the checks on
+- [ ] (2026-12-15) State at hand-off. Head is `f9f47edf8`, a marker-free commit
+      that started the `pull_request` runs the ruleset needs. The checks cited
+      below are from `278a416c3`; every commit since is documentation only. Of the checks on
       it, every one that exercises this change passed: `lint-test`, all three
       `Typecheck and test` legs (3.13, 3.14, 3.15), the extension-gated jobs,
       the modern-stable job and four of the five wheel builds. `coverage` and
