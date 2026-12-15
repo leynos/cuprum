@@ -144,7 +144,7 @@ Each category is enforced alone; spare capacity in one does not offset another.
 The survey behind these figures is in `Context and orientation`.
 
 Two limits were exceeded and the escalation is recorded rather than waived:
-code at 8,294 net lines over 41 files against 2,400, and 47 non-ExecPlan files
+code at 8,476 net lines over 42 files against 2,400, and 48 non-ExecPlan files
 against 26. Documentation (153 of 220), snapshots (8 of 80) and configuration
 (0 of 20) are within their limits. The measured table, the decomposition of the
 added lines into docstring, blank, comment and executable, and the reasons the
@@ -825,10 +825,10 @@ those are recorded here because they show why the green run needed a quiet
 host, not because they implicated the change.
 
 The `Tolerances` size limits are exceeded, and the disposition is an
-escalation, not a waiver: the change is 8,294 net code lines over 41 files
+escalation, not a waiver: the change is 8,476 net code lines over 42 files
 against a 2,400 limit, and 47 non-ExecPlan files against 26. Documentation (153
 of 220), snapshots (8 of 80) and configuration (0 of 20) are within their
-limits. Of the 8,273 added Python lines about 4,299 are executable — still over
+limits. Of the 8,461 added Python lines about 4,398 are executable — still over
 the 2,400 budget — and the rest is the NumPy docstrings that
 `interrogate --fail-under 100` forces and the splitting that the 400-line
 module cap forces. No section was cut and no check dropped to fit. A decision
@@ -922,15 +922,17 @@ What changed from the plan:
 - **The `Tolerances` size budget was exceeded, and the escalation is recorded
   rather than waived.** The plan set code at ≤ 2,400 net lines, documentation
   at ≤ 220 net lines, and ≤ 26 non-ExecPlan files. Measured against the
-  comparison base `215e4bfd9` at this head:
+  comparison base `ad74c78a6` (`origin/main`) at this head. The figure is a
+  point-in-time measurement: it moves whenever a further repair lands, so the
+  number below is the one this head was measured at rather than a constant:
 
   | Category                             | Limit | Measured                | Verdict       |
   | ------------------------------------ | ----- | ----------------------- | ------------- |
-  | Code (`*.py`, `*.feature`)           | 2,400 | 8,294 net over 41 files | over by 5,894 |
+  | Code (`*.py`, `*.feature`)           | 2,400 | 8,476 net over 42 files | over by 6,076 |
   | Documentation (`*.md`, no ExecPlans) | 220   | 153 net over 5 files    | within        |
   | Snapshots (`*.ambr`)                 | 80    | 8 net over 1 file       | within        |
   | Configuration                        | 20    | 0                       | within        |
-  | Non-ExecPlan files                   | 26    | 47                      | over by 21    |
+  | Non-ExecPlan files                   | 26    | 48                      | over by 22    |
 
   The cause is not scope creep. The cell count is still exactly the plan's 96
   plus the 16 D12 items, so nothing was added to the matrix; what grew is what
@@ -943,10 +945,10 @@ What changed from the plan:
   NumPy docstring (interrogate fails below 100%), and `tests/helpers/` is
   capped at 400 lines per module, so the specification alone splits across
   `spec.py`, `checks.py`, `rules.py`, `field_rules.py`, and `mode_rules.py`. Of
-  the 8,273 Python lines the change adds, 1,395 are blank, 204 comments, and
-  about 2,375 docstring lines, leaving about 4,299 executable lines. That
+  the 8,461 Python lines the change adds, 1,436 are blank, 212 comments, and
+  about 2,415 docstring lines, leaving about 4,398 executable lines. That
   executable figure is the one nearest the 2,400 budget — still over, by about
-  1,899 — and the rest is documentation the `interrogate --fail-under 100` gate
+  1,998 — and the rest is documentation the `interrogate --fail-under 100` gate
   and the 400-line module cap force. No section was cut to fit, no rule was
   weakened, and no fault was dropped; the budget figure and the number of
   review rounds were what the plan under-estimated.
