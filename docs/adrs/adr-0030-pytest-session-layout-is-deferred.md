@@ -301,9 +301,15 @@ enough to complete on that same host.
 The three modules named above now form `PYTEST_BUILDING_UNIT_TARGETS` and run
 in one serial session of their own, at `-n 0`, deselected from the xdist batch.
 The relaxation recorded on 2026-12-10 is withdrawn for them: they again run in
-a fresh process, which is the decision driver's original requirement. The
-remaining two `cuprum/unittests` batches keep `loadfile`, so the 2026-12-14
-addendum's decision per arm is unchanged for them.
+a fresh process, which is the decision driver's original requirement.
+
+The rest of `cuprum/unittests`, and the `tests/test_ci_*` and
+`tests/behaviour/*` batches, keep `PYTEST_PURE_WORKERS` and `loadfile`, so the
+2026-12-14 addendum's decision per arm still stands for them. What changes is
+the unit batch's scope: its unresolved worker-collection and outcome fidelity
+now covers the build-free modules only. This addendum does not settle that
+fidelity question, and does not claim to; it settles whether the three building
+modules contend.
 
 They contended, and the contention was a hard failure rather than a slowdown.
 `loadfile` keeps a module's tests on one worker but does not keep a module to
