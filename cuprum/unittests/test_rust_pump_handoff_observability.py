@@ -23,7 +23,10 @@ from cuprum.adapters.pump_metrics import RUST_PUMP_HANDOFF_TOTAL, PumpMetricsHoo
 from cuprum.pump_events import PumpEvent, RustPumpHandoffOutcome
 from cuprum.pump_observation import observe_pump
 from cuprum.unittests._pump_stream_dispatch_support import SETTLED_READER
-from cuprum.unittests._rust_pump_test_helpers import RecordingCollector
+from cuprum.unittests._rust_pump_test_helpers import (
+    RecordingCollector,
+    install_pipeline_pump,
+)
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
@@ -158,7 +161,9 @@ def test_blocking_setup_failure_emits_its_bounded_handoff_outcome(
         )
         os.fstat(writer_fd)
 
-    assert result is False, "blocking setup failure must decline the Rust pump"
+    assert result is _pipeline_streams._RustHopResult.DECLINED, (
+        "blocking setup failure must decline the Rust pump"
+    )
     assert _handoff_outcomes(events) == [
         RustPumpHandoffOutcome.BLOCKING_SETUP_FAILED
     ], "blocking refusal must retain its documented bounded hand-off outcome"
@@ -318,9 +323,7 @@ def test_accepted_submission_emits_submitted_after_the_worker_accepts(
         )
         return True
 
-    import cuprum._streams_rs as streams_rs
-
-    monkeypatch.setattr(streams_rs, "rust_pump_stream", close_received_duplicate)
+    install_pipeline_pump(monkeypatch, close_received_duplicate)
     with _pipe_fds() as (reader_fd, writer_fd), observe_pump(events.append):
         assert asyncio.run(accept_submission(_state(reader_fd, writer_fd))) is True
         os.fstat(writer_fd)

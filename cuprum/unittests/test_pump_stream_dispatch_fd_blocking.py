@@ -33,6 +33,7 @@ from cuprum.unittests._pump_stream_dispatch_support import (
     _WriterWithoutPause,
     clear_backend_caches,
 )
+from cuprum.unittests._rust_pump_test_helpers import install_pipeline_pump
 
 __all__ = ["clear_backend_caches"]
 
@@ -126,11 +127,8 @@ class TestPumpStreamDispatch:
                 await asyncio.sleep(0)
                 calls["python_pump"] += 1
 
-            import cuprum._streams_rs as streams_rs
-
-            monkeypatch.setattr(
-                streams_rs,
-                "rust_pump_stream",
+            install_pipeline_pump(
+                monkeypatch,
                 _make_blocking_fd_spy(calls, read_fd, write_fd),
             )
             configure_pump_stream_dispatch_for_testing(python_pump=fake_python_pump)
@@ -247,13 +245,7 @@ class TestPumpStreamDispatch:
                 os.close(writer_fd)
                 return 0
 
-            import cuprum._streams_rs as streams_rs
-
-            monkeypatch.setattr(
-                streams_rs,
-                "rust_pump_stream",
-                fake_rust_pump_stream,
-            )
+            install_pipeline_pump(monkeypatch, fake_rust_pump_stream)
             monkeypatch.setattr(
                 _pipeline_streams,
                 "_close_stream_writer",

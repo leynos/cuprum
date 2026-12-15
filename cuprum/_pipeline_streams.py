@@ -109,10 +109,8 @@ def _pipeline_pump_available() -> bool:
     override = _PUMP_STREAM_DISPATCH_TEST_HOOKS.pipeline_pump_available
     if override is not None:
         return override
-    try:
-        from cuprum._streams_rs import has_pipeline_pump
-    except ImportError:
-        return False
+    from cuprum._streams_rs import has_pipeline_pump
+
     return has_pipeline_pump()
 
 

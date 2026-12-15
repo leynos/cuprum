@@ -200,7 +200,7 @@ async def _exercise_descriptor_reuse() -> _ReuseObservation:
     try:
         import cuprum._streams_rs as streams_rs
 
-        with mock.patch.object(streams_rs, "rust_pump_stream", harness.spy):
+        with mock.patch.object(streams_rs, "rust_pump_pipeline_stream", harness.spy):
             task = asyncio.create_task(
                 _run_with_inline_executor(
                     _pipeline_streams._pump_stream_dispatch(

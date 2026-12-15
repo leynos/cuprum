@@ -23,6 +23,7 @@ from cuprum.unittests._pump_stream_dispatch_support import (
     _run_with_inline_executor_returning,
     clear_backend_caches,
 )
+from cuprum.unittests._rust_pump_test_helpers import install_pipeline_pump
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
@@ -147,9 +148,7 @@ class TestRustPumpSettlement:
             os.close(writer_fd)
             return 0
 
-        import cuprum._streams_rs as streams_rs
-
-        monkeypatch.setattr(streams_rs, "rust_pump_stream", close_duplicate)
+        install_pipeline_pump(monkeypatch, close_duplicate)
         monkeypatch.setattr(_pipeline_streams, "_close_stream_writer", close_writer)
 
         with _nonblocking_pipe_pair() as (
@@ -173,7 +172,9 @@ class TestRustPumpSettlement:
                 )
             )
 
-        assert result is True, "expected successful native pumping to report handled"
+        assert result is not _pipeline_streams._RustHopResult.DECLINED, (
+            "expected successful native pumping to report handled"
+        )
         close_writer.assert_awaited_once_with(None)
 
 
@@ -248,9 +249,7 @@ async def _cancel_before_native_worker_settles(
         wraps=_pipeline_stream_native_completion._close_rust_state_fd
     )
 
-    import cuprum._streams_rs as streams_rs
-
-    monkeypatch.setattr(streams_rs, "rust_pump_stream", native_pump.retain_writer)
+    install_pipeline_pump(monkeypatch, native_pump.retain_writer)
     monkeypatch.setattr(_pipeline_streams, "_pause_reader_transport", cleanup.pause)
     monkeypatch.setattr(_pipeline_streams, "_drain_reader_buffer", cleanup.drain)
     monkeypatch.setattr(

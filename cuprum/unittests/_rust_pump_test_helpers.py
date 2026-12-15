@@ -601,6 +601,36 @@ def install_fake_pump(
     monkeypatch.setitem(sys.modules, "cuprum._streams_rs", fake_streams_rs)
 
 
+def install_pipeline_pump(
+    monkeypatch: pytest.MonkeyPatch,
+    pump: cabc.Callable[[int, int], int],
+) -> None:
+    """Replace the pipeline entry point with an int-returning ``pump``.
+
+    These doubles predate the pipeline entry point and report only a byte
+    count, so the close verdict is supplied here as ``False``: a scenario that
+    needs a close states it with :func:`install_fake_pump` instead. Patching
+    only ``rust_pump_stream`` would leave the real pipeline callable in place,
+    which is the wheel the test suite may not have built.
+
+    Parameters
+    ----------
+    monkeypatch : pytest.MonkeyPatch
+        Fixture used to substitute the entry point.
+    pump : collections.abc.Callable[[int, int], int]
+        Double reporting the bytes written.
+    """
+    import cuprum._streams_rs as streams_rs
+
+    def pipeline_pump(reader_fd: int, writer_fd: int) -> tuple[int, bool]:
+        """Report the double's byte count with a clean-transfer verdict."""
+        return pump(reader_fd, writer_fd), False
+
+    monkeypatch.setattr(streams_rs, "rust_pump_stream", pump)
+    monkeypatch.setattr(streams_rs, "rust_pump_pipeline_stream", pipeline_pump)
+    monkeypatch.setattr(streams_rs, "has_pipeline_pump", lambda: True)
+
+
 def close_writer_and_succeed(reader_fd: int, writer_fd: int) -> tuple[int, bool]:
     """Complete a pump, closing the writer it adopts as the real worker does.
 
