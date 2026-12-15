@@ -12,23 +12,6 @@ question can be settled from ordinary CI activity. Neither consolidation nor
 `pytest-xdist` is enabled by default, and this record names what would change
 that.
 
-## Amendments
-
-The decision above is preserved as history. Three dated addenda at the end of
-this record amend it, and each is superseded in part by the next:
-
-- **2026-12-10** enables `pytest-xdist` for three batches that build nothing,
-  and relaxes the fresh-process driver for three `cuprum/unittests` modules
-  that do build.
-- **2026-12-14** records the layout-fidelity comparison and leaves the unit
-  batch's worker-collection and outcome fidelity open for CI.
-- **2026-12-15** withdraws the 2026-12-10 relaxation for those three modules,
-  because they were observed to contend, and gives them a serial session of
-  their own.
-
-Where an addendum and the original decision disagree, the latest addendum
-governs.
-
 ## Date
 
 2026-11-23.
@@ -171,6 +154,23 @@ Owner: the repository maintainer. Review date: 2027-02-28, or the first
 ordinary default-branch run after either arm is enabled, whichever comes first.
 At review, either the criteria above are met and this record is superseded by
 an adoption ADR, or the apparatus is removed and this record is marked Rejected.
+
+## Amendments
+
+The decision above is preserved as history. Three dated addenda at the end of
+this record amend it, and each is superseded in part by the next:
+
+- **2026-12-10** enables `pytest-xdist` for three batches that build nothing,
+  and relaxes the fresh-process driver for three `cuprum/unittests` modules
+  that do build.
+- **2026-12-14** records the layout-fidelity comparison and leaves the unit
+  batch's worker-collection and outcome fidelity open for CI.
+- **2026-12-15** withdraws the 2026-12-10 relaxation for those three modules
+  and gives them a serial session of their own. They were observed to
+  contend.
+
+Where an addendum and the original decision disagree, the latest addendum
+governs.
 
 ## Addendum, 2026-12-10: selective xdist for three batches
 
