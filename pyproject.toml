@@ -416,15 +416,20 @@ source_paths = ["cuprum/"]
 # because their attribution predicate (`_observe_hook_dispatch_code`) knows
 # the trampoline's renamed copies.
 #
-# The Makefile-reading contracts also stay out. They parse the Makefile with
-# `makeutil`, a Rust binary that only the Makefile's own `makeutil` target
-# installs; a mutation run invokes pytest directly and never runs that target,
-# so the parser is absent and the contracts refuse rather than reading the
-# selector as empty. The shared failure capture confirmed this on a runner,
-# first in test_ci_exemption_contract and then in test_ci_recipe_flow_contract.
-# Three modules are about the selector itself and are omitted whole; in the
-# mixed modules only the tests that call the real parser are deselected, so
-# the rest still run and can kill mutants.
+# The Makefile-reading contracts also stay out of the run that does not
+# install the parser. They parse the Makefile with `makeutil`, a Rust binary
+# that only the Makefile's own `makeutil` target installs, and a mutation run
+# invokes pytest directly. The shared workflow now installs the pinned binary
+# for a caller that opts in with `install-makeutil: true` (declared below as a
+# required command, so an absent parser is a preflight finding rather than a
+# baseline error). These exclusions are kept until a hosted run proves the
+# install reaches the baseline, because a parser missing from the sandbox
+# would otherwise fail collection rather than read the selector as empty. The
+# shared failure capture confirmed that failure on a runner, first in
+# test_ci_exemption_contract and then in test_ci_recipe_flow_contract. Three
+# modules are about the selector itself and are omitted whole; in the mixed
+# modules only the tests that call the real parser are deselected, so the rest
+# still run and can kill mutants.
 pytest_add_cli_args_test_selection = [
     "tests/",
     "cuprum/unittests/",
@@ -547,6 +552,15 @@ sandbox_paths = [
 # the baseline needs the make executable itself, not just the copied Makefile.
 [[tool.mutation-preflight.require_commands]]
 name = "make"
+
+# The Makefile-reading contracts parse the Makefile with makeutil, and the
+# baseline collects them (see the selection notes above). A mutation job runs
+# pytest directly and never the Makefile's own `makeutil` target, so the shared
+# workflow installs the pinned binary when the caller opts in with
+# `install-makeutil: true`. Declaring it here turns an absent parser into a
+# named preflight finding instead of a baseline error inside the sandbox.
+[[tool.mutation-preflight.require_commands]]
+name = "makeutil"
 
 # The Makefile parses its root-relative pins while it loads, so a dry run is
 # the smallest command that proves those files reached the sandbox. Declared
