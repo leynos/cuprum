@@ -175,13 +175,13 @@ deferred. Retaining the current layout is a valid, expected outcome.
 - [ ] **Superseded, 2026-12-14: #607 fixed the same defects first.** Commit
   `d7c63318e` ("Record pytest layout fidelity evidence and defer the timing
   decision", PR #607) merged to `main` during this session and fixes the same
-  two defects the preceding entry records, with tests that fail on the
-  pre-fix plugin. Its mechanism differs: only the controller registers, the
-  controller takes **one** worker's whole collection rather than concatenating
-  every report, `--keep-duplicates` multiplicity is preserved by keeping the
-  list rather than a set, and a run that finds `PYTEST_CURRENT_TEST` already
-  set is not recorded. Reproducing #798's own `-n 2` case against
-  `origin/main` yields one record with unique node IDs, and
+  two defects the preceding entry records, with tests that fail on the pre-fix
+  plugin. Its mechanism differs: only the controller registers, the controller
+  takes **one** worker's whole collection rather than concatenating every
+  report, `--keep-duplicates` multiplicity is preserved by keeping the list
+  rather than a set, and a run that finds `PYTEST_CURRENT_TEST` already set is
+  not recorded. Reproducing #798's own `-n 2` case against `origin/main` yields
+  one record with unique node IDs, and
   `test_xdist_writes_one_record_without_duplicating_nodes` (parametrized over
   `load`, `loadscope`, `loadfile`) asserts exactly #798's required behaviour.
   The #798 branch therefore duplicates a merged fix with a second mechanism
