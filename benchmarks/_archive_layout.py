@@ -120,10 +120,8 @@ def _is_windows_ambiguous_component(part: str) -> bool:
 
 def _is_windows_reserved_name(part: str) -> bool:
     """Return whether Win32 reserves *part*, mirroring CPython's rule."""
-    # A trailing space or an extension does not lift the reservation, and Win32
-    # compares the stem case-insensitively.
-    stem = part.partition(".")[0].rstrip(" ")
-    return stem.upper() in _WINDOWS_RESERVED_NAMES
+    # A trailing space or an extension does not lift the reservation.
+    return part.partition(".")[0].rstrip(" ").upper() in _WINDOWS_RESERVED_NAMES
 
 
 def _member_parts(name: str) -> tuple[str, ...]:
