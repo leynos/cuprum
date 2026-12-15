@@ -49,7 +49,13 @@ def resolve_destination(destination: pth.Path, name: str) -> pth.Path:
     OSError
         If a component cannot be searched.
     """  # ruff: ignore[docstring-extraneous-exception] - callees raise these.
-    resolved = destination.resolve()
+    try:
+        resolved = destination.resolve()
+    except RuntimeError:
+        # Python 3.12 raises RuntimeError rather than OSError for a loop, and
+        # does so from the non-strict call too.
+        msg = _SYMLINK_LOOP.format(name=name)
+        raise ValueError(msg) from None
     _require_not_a_loop(destination, name=name)
     return resolved
 
