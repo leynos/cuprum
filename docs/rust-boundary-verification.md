@@ -424,7 +424,7 @@ because they require real descriptors or pipes:
   `allocation_failure_inside_the_pump_span_keeps_its_context`,
   `classify_write_reports_a_completed_write`,
   `classify_write_propagates_a_fatal_error`, and
-  `pump_drains_the_reader_after_the_writer_breaks`.
+  `pump_stops_the_reader_after_the_writer_breaks`.
 - `test_support_tests.rs`: `dup_as_file_preserves_the_original_owner`,
   `write_all_to_returns_an_error_for_a_pipe_read_end`, and
   `read_all_from_returns_an_error_for_a_pipe_write_end`.
