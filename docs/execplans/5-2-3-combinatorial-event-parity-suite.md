@@ -756,8 +756,8 @@ take effect when the user approves the plan.
 
 ## Outcomes & retrospective
 
-Complete, with one tolerance exceeded and recorded rather than waived. Criteria
-1-6 hold as stated below. Criterion 6's `Run time` half holds on the
+Complete, with one tolerance exceeded and escalated rather than waived.
+Criteria 1-6 hold as stated below. Criterion 6's `Run time` half holds on the
 measurement the trigger specifies — 28.92 s for 229 items pinned to two
 processors, with the heavier-contention figure recorded beside it and its load
 (D20) — and its `make test` half passed in full at `6a8194841` once the host
