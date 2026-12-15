@@ -46,13 +46,16 @@ class _PublishProgress:
 class _RollbackState:
     """Collect the outcomes of a rollback attempt."""
 
-    failures: list[OSError] = dc.field(default_factory=list)
+    # Interrupts as well as `OSError`s: a `KeyboardInterrupt` that stops
+    # recovery is itself a recorded failure, not an absence of one.
+    failures: list[BaseException] = dc.field(default_factory=list)
     removals: set[pth.Path] = dc.field(default_factory=set)
     unknown: set[pth.Path] = dc.field(default_factory=set)
     failed: set[pth.Path] = dc.field(default_factory=set)
     resolved: set[pth.Path] = dc.field(default_factory=set)
     changed: set[pth.Path] = dc.field(default_factory=set)
     restored: set[pth.Path] = dc.field(default_factory=set)
+    synced: set[pth.Path] = dc.field(default_factory=set)
 
 
 @dc.dataclass(slots=True)

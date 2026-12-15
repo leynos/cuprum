@@ -1,10 +1,12 @@
 """Ownership checks that guard destructive rollback steps.
 
 Rollback classifies each destination by a signature recorded at publication
-time. That classification decides whether a backup may be restored over the
-path or the path may be removed; a destination another writer has taken over
-is left untouched and reported. These helpers own that read-side decision so
-the publication module keeps only the transaction and its recovery.
+time, and rechecks it immediately before each destructive step. A change the
+recheck detects leaves the destination untouched and reported; a writer that
+acts after the final recheck but before the rename or unlink can still lose its
+file, because the check and the operation are not atomic. These helpers own
+that read-side decision so the publication module keeps only the transaction
+and its recovery.
 """
 
 from __future__ import annotations

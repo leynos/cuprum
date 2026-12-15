@@ -435,6 +435,7 @@ def test_prepared_temporary_cleanup_failure_is_reported(
     output_dir = tmp_path / "output"
     output_dir.mkdir()
     unprepared: list[pth.Path] = []
+    moved: list[pth.Path] = []
     real_unlink = pth.Path.unlink
 
     def refuse_output_and_record_temp(
@@ -442,14 +443,18 @@ def test_prepared_temporary_cleanup_failure_is_reported(
         *,
         missing_ok: bool = False,
     ) -> None:
-        """Refuse `a.json`'s removal and a prepared temporary's removal."""
+        """Refuse `a.json`'s removal and the surviving temporary's removal."""
         if self.name == "a.json":
             msg = "cannot remove"
             raise OSError(msg)
-        if ".payload" in self.name:
+        if ".payload" in self.name and self.exists():
+            # `b.json` failed to publish, so only its temporary survives;
+            # `a.json`'s was renamed over the destination.
             unprepared.append(self)
             msg = "temporary is busy"
             raise OSError(msg)
+        if ".payload" in self.name:
+            moved.append(self)
         real_unlink(self, missing_ok=missing_ok)
 
     monkeypatch.setattr(pth.Path, "unlink", refuse_output_and_record_temp)
@@ -465,11 +470,22 @@ def test_prepared_temporary_cleanup_failure_is_reported(
             limits=_limits(),
         )
 
-    assert unprepared, "the fixture must reach a provided temporary"
+    assert unprepared, "the fixture must reach the surviving temporary"
+    assert moved, "the published temporary must have been renamed away"
     message = str(caught.value)
     assert "prepared temporaries" in message, (
         "a failed temporary cleanup must be named in the recovery report"
     )
+    for temporary in moved:
+        assert not temporary.exists(), (
+            "a temporary that was renamed into place no longer exists"
+        )
+        # The published destination and the temporary share a stem, so only
+        # the cleanup clause is checked for this name.
+        cleanup_clause = message.split("prepared temporaries:", 1)[-1]
+        assert str(temporary) not in cleanup_clause, (
+            "a temporary that was already published must not be reported as left behind"
+        )
     for temporary in unprepared:
         assert str(temporary) in message, (
             "each temporary left behind must be named so the operator can find it"
@@ -581,4 +597,19 @@ def test_uninspectable_backup_is_written_to_the_unresolved_manifest(
     assert output_dir / "c.json" in seen[0], (
         "a destination with an uninspectable backup must be in the manifest's "
         "unknown set, not only in the error text"
+    )
+    # The spy sees the argument; the file is what an operator reads. Read the
+    # retained manifest back so a writer that drops `unknown` when `removals`
+    # is non-empty cannot pass.
+    retained = _single_staging_dir(output_dir)
+    unresolved = json.loads(
+        (retained / "backup" / "unresolved.json").read_text(encoding="utf-8")
+    )
+    assert str(output_dir / "c.json") in unresolved["unknown"], (
+        "the uninspectable destination must appear in the retained manifest's "
+        f"unknown list; found {unresolved!r}"
+    )
+    assert str(output_dir / "a.json") in unresolved["removals"], (
+        "the unremovable output must appear in the retained manifest's "
+        f"removals list; found {unresolved!r}"
     )

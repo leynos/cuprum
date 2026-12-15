@@ -19,8 +19,10 @@ import pytest
 from benchmarks._archive_ownership import _still_owned
 from benchmarks._archive_publication import (
     RollbackIncompleteError,
+    _collect_unlink_failure,
     _file_signature,
     _PublishProgress,
+    _restore_backup,
 )
 from benchmarks._archive_publication import (
     _prepare_outputs as _real_prepare_outputs,
@@ -28,7 +30,7 @@ from benchmarks._archive_publication import (
 from benchmarks._archive_publication import (
     _replace_path as _real_replace_path,
 )
-from benchmarks._archive_state import _RollbackState
+from benchmarks._archive_state import _FileSignature, _RollbackState
 from benchmarks._artefact_archive import extract_artefact_archive
 from cuprum.unittests._artefact_archive_support import (
     _retained_backup,
@@ -383,3 +385,69 @@ def test_revalidation_rejects_an_unremovable_foreign_symlink(
         "a symlink must never match a regular-file signature"
     )
     assert destination.is_symlink(), "the symlink must be preserved"
+
+
+def _write_a_and_signature(
+    directory: pth.Path,
+) -> tuple[pth.Path, _FileSignature]:
+    """Create a destination, returning it with its published signature."""
+    destination = directory / "a.json"
+    destination.write_text("published", encoding="utf-8")
+    signature = _file_signature(destination, follow_symlinks=False)
+    assert signature is not None, "the fixture destination must be inspectable"
+    return destination, signature
+
+
+def test_restore_abandons_when_final_revalidation_fails(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: pth.Path,
+) -> None:
+    """A restore that loses ownership before the rename installs nothing."""
+    destination, published = _write_a_and_signature(tmp_path)
+    backup = tmp_path / "backup.json"
+    backup.write_text("original", encoding="utf-8")
+    state = _RollbackState()
+    # The initial classification passed; the final recheck now fails, which is
+    # what a writer racing the restore produces.
+    monkeypatch.setattr(
+        "benchmarks._archive_publication._still_owned",
+        lambda *_args, **_kwargs: False,
+    )
+    replaced: list[pth.Path] = []
+    monkeypatch.setattr(
+        "benchmarks._archive_publication._replace_path",
+        lambda source, target: replaced.append(target),
+    )
+
+    _restore_backup(destination, backup, published, state)
+
+    assert replaced == [], "the rename must not run once ownership is lost"
+    assert destination.read_text(encoding="utf-8") == "published", (
+        "the destination must be left as it was"
+    )
+    assert backup.exists(), "the backup must be retained for the operator"
+    assert destination not in state.restored, (
+        "an abandoned restore must not be recorded as restored"
+    )
+
+
+def test_unlink_abandons_when_final_revalidation_fails(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: pth.Path,
+) -> None:
+    """A removal that loses ownership before the unlink removes nothing."""
+    destination, published = _write_a_and_signature(tmp_path)
+    state = _RollbackState()
+    monkeypatch.setattr(
+        "benchmarks._archive_publication._still_owned",
+        lambda *_args, **_kwargs: False,
+    )
+
+    _collect_unlink_failure(destination, published, state)
+
+    assert destination.exists(), (
+        "the destination must be preserved when the recheck fails"
+    )
+    assert destination.read_text(encoding="utf-8") == "published", (
+        "its contents must be untouched"
+    )

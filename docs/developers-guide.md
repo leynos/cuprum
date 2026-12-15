@@ -4850,8 +4850,10 @@ when changing extraction are:
   publication is a transaction: it prepares destination-local payloads and
   backups, replaces each destination atomically, and rolls back every replaced
   destination it still owns on failure.
-- An incomplete rollback retains the staging directory with its backups and
-  recovery manifests rather than discarding the only recoverable copy.
+- An incomplete rollback retains the staging directory and its backups rather
+  than discarding the only recoverable copy. Its recovery manifests are
+  best-effort: the backup manifest can be stale, and `backup/unresolved.json`
+  can be absent when its write fails.
 - `benchmarks/_github_http.py` — authenticated GitHub request construction,
   bounded response reads, retries, and cross-origin redirect policy for
   benchmark baseline discovery and downloads. `_load_bounded_response_bytes`

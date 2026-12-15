@@ -45,8 +45,7 @@ from benchmarks._archive_state import (
     _RollbackState,
 )
 
-# The recovery error is part of this module's contract: callers catch it
-# around `publish_staged_outputs`, so the import above is the re-export.
+# Callers catch this around `publish_staged_outputs`; the import is the re-export.
 __all__ = ["RollbackIncompleteError", "publish_staged_outputs"]
 
 if typ.TYPE_CHECKING:
@@ -84,8 +83,13 @@ def _restore_backup(
 ) -> None:
     """Copy *backup* over *destination* without consuming the backup."""
     temporary = _sibling_path(destination, ".restore")
+    # Only clean up a temporary this call created. `_sibling_path` accepts a
+    # dangling symlink (its `exists()` is False), which `_open_exclusive` then
+    # refuses; unlinking that name would delete a file this run never made.
+    created = False
     try:
         with _open_exclusive(temporary) as sink, backup.open("rb") as source:
+            created = True
             shutil.copyfileobj(source, sink, length=_COPY_CHUNK_BYTES)
             sink.flush()
             source_stat = os.fstat(source.fileno())
@@ -99,8 +103,28 @@ def _restore_backup(
         state.failures.append(exc)
         state.failed.add(destination)
     finally:
-        with suppress(OSError):
+        if created:
+            _discard_restore_temporary(temporary, state)
+
+
+def _discard_restore_temporary(
+    temporary: pth.Path,
+    state: _RollbackState,
+) -> None:
+    """Remove a restore temporary this run created, recording a failure.
+
+    On Windows the temporary can inherit the backup's read-only flag, so the
+    first unlink fails; clearing the write bit on this path alone lets the
+    removal retry. A failure that survives the retry is recorded, not hidden.
+    """
+    try:
+        temporary.unlink(missing_ok=True)
+    except OSError:
+        try:
+            temporary.chmod(0o600)
             temporary.unlink(missing_ok=True)
+        except OSError as exc:
+            state.failures.append(exc)
 
 
 def _undo_owned_output(
@@ -195,8 +219,12 @@ def _sync_one_rollback_directory(
     except OSError as exc:
         state.failures.append(exc)
         _mark_unresolved(state, affected)
-    else:
-        _discard_durable_restores(progress, state, directory)
+        return
+    # The sync has returned, so this directory's restores are durable. An
+    # interrupt during the backup cleanup must not revoke that, which is why
+    # the cleanup runs outside the sync's own failure handling.
+    state.synced.add(directory)
+    _discard_durable_restores(progress, state, directory)
 
 
 def _sync_rollback_directories(
@@ -204,30 +232,31 @@ def _sync_rollback_directories(
     state: _RollbackState,
 ) -> None:
     """Sync every directory changed by rollback, recording sync failures."""
-    directories = {destination.parent for destination in state.changed}
-    directories.update(directory.parent for directory in progress.created)
-    ordered = sorted(
-        directories,
-        key=lambda path: len(path.parts),
-        reverse=True,
-    )
-    for index, directory in enumerate(ordered):
-        try:
+    try:
+        directories = {destination.parent for destination in state.changed}
+        directories.update(directory.parent for directory in progress.created)
+        ordered = sorted(
+            directories,
+            key=lambda path: len(path.parts),
+            reverse=True,
+        )
+        for directory in ordered:
             _sync_one_rollback_directory(progress, state, directory)
-        except BaseException:
-            # An interrupt is not an ordinary failure: no destination in this
-            # or any directory the loop has not yet reached can be claimed
-            # durable. Mark them all unresolved before the interruption
-            # propagates, so the report does not understate pending work.
-            remaining = set(ordered[index:])
-            unsynced = {
-                destination
-                for destination in state.changed
-                if destination.parent in remaining
-            }
-            _mark_unresolved(state, unsynced)
-            state.restored.difference_update(unsynced)
-            raise
+    except BaseException as exc:
+        # An interrupt is not an ordinary failure: every restored destination
+        # whose directory has not completed its sync must be reported. This
+        # handler spans the whole pass, so an interrupt raised while the
+        # directory set is being built is covered too. Directories that did
+        # complete are recorded in `state.synced` and stay resolved.
+        state.failures.append(exc)
+        unsynced = {
+            destination
+            for destination in state.changed
+            if destination.parent not in state.synced
+        }
+        _mark_unresolved(state, unsynced)
+        state.restored.difference_update(unsynced)
+        raise
 
 
 def _recover_publication(
@@ -247,9 +276,12 @@ def _recover_publication(
             progress.backups,
             state,
         )
-    except BaseException:  # ruff: ignore[blind-except] - interruptions must retain staging.
-        with suppress(BaseException):
+    except BaseException as rollback_error:  # ruff: ignore[blind-except] - must retain staging.
+        state.failures.append(rollback_error)
+        try:
             _sync_rollback_directories(progress, state)
+        except BaseException as sync_error:  # ruff: ignore[blind-except] - must retain staging.
+            state.failures.append(sync_error)
         raise_incomplete(progress, state, context)
     try:
         _sync_rollback_directories(progress, state)
@@ -283,8 +315,16 @@ def _replace_prepared_output(
         msg = f"destination changed after preparation: {destination}"
         raise ValueError(msg)
     temporary = progress.prepared[destination]
+    # Record ownership only from a payload that actually exists: a missing
+    # temporary would otherwise publish `None` as this run's signature, which
+    # a later rollback reads as "owned" and restores a backup over a file
+    # this run never replaced.
+    payload_signature = _file_signature(temporary)
+    if payload_signature is None:
+        msg = f"prepared payload is missing: {temporary}"
+        raise ValueError(msg)
     progress.previous[destination] = expected
-    progress.published[destination] = _file_signature(temporary)
+    progress.published[destination] = payload_signature
     _replace_path(temporary, destination)
 
 
