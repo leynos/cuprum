@@ -26,6 +26,8 @@ use std::io;
 use cuprum_native_io::{AsStream, BorrowedStream, borrow};
 
 use crate::errors::{PumpError, PumpSummary};
+use crate::io_utils::read_raw_fd;
+use crate::pump_machine::TransferMode;
 
 /// Attempt to pump data using `splice()`. Returns None if splice is not supported.
 ///
@@ -45,6 +47,7 @@ pub(crate) fn try_splice_pump(
     reader: &impl AsStream,
     writer: &impl AsStream,
     chunk_size: usize,
+    mode: TransferMode,
 ) -> Option<Result<PumpSummary, PumpError>> {
     let reader_fd = borrow(reader);
     let writer_fd = borrow(writer);
@@ -58,7 +61,7 @@ pub(crate) fn try_splice_pump(
         tracing::debug!("splice unsupported for these descriptors; using read/write fallback");
         return None;
     }
-    Some(splice_loop(reader_fd, writer_fd, chunk_size, first))
+    Some(splice_loop(reader_fd, writer_fd, chunk_size, first, mode))
 }
 
 /// Perform a single splice call, retrying on `EINTR`.
@@ -104,16 +107,37 @@ fn splice_once_with(
 /// This is the single canonical accumulation loop: every iteration —
 /// including the first, whose outcome the caller supplies after the
 /// support-detection check — is handled by the same `Ok(0)` / `Ok(n)` /
-/// non-fatal / fatal arms. A non-fatal write error (broken pipe) stops the
-/// loop and reports the bytes transferred so far; it does not drain the
-/// reader, because the caller releases that reader instead.
+/// non-fatal / fatal arms. A non-fatal write error (broken pipe) ends the
+/// transfer; whether the reader is then drained or left to the caller is the
+/// transfer mode's decision, and the two contracts differ only there.
 fn splice_loop(
     fd_in: BorrowedStream<'_>,
     fd_out: BorrowedStream<'_>,
     chunk_size: usize,
     first: Result<usize, PumpError>,
+    mode: TransferMode,
 ) -> Result<PumpSummary, PumpError> {
-    accumulate_splices(first, || splice_once(fd_in, fd_out, chunk_size))
+    accumulate_splices(
+        first,
+        || splice_once(fd_in, fd_out, chunk_size),
+        mode,
+        || drain_reader(fd_in, chunk_size),
+    )
+}
+
+/// Consume the reader to end of input, discarding what is read.
+///
+/// This is the standalone pump's post-close behaviour: it returns only once
+/// the source is exhausted, so a caller that relies on the pump consuming the
+/// reader keeps working. A pipeline hop never reaches it, because holding the
+/// read end open is precisely the hold that starves a still-writing producer.
+fn drain_reader(fd_in: BorrowedStream<'_>, chunk_size: usize) -> Result<(), PumpError> {
+    let mut buf = crate::buffer::allocate_buffer(chunk_size)?;
+    loop {
+        if read_raw_fd(fd_in, &mut buf)? == 0 {
+            return Ok(());
+        }
+    }
 }
 
 /// Accumulate transferred bytes across splice outcomes until EOF or error.
@@ -125,12 +149,16 @@ fn splice_loop(
 /// wiring keeps the single canonical loop.
 ///
 /// A non-fatal write error ends the transfer with `downstream_closed` set and
-/// the bytes spliced so far retained. The reader is deliberately left alone:
-/// continuing to read would keep its end of the upstream pipe open, which is
-/// the hold that keeps a still-writing producer alive.
+/// the bytes spliced so far retained. What happens to the reader next is the
+/// transfer mode's decision, and it is the only difference between the two
+/// contracts this loop serves: `StopAtClose` leaves the reader to the caller,
+/// which releases it, while `DrainToEof` consumes it through `drain` so a
+/// standalone caller still sees the whole source.
 fn accumulate_splices(
     first: Result<usize, PumpError>,
     mut next: impl FnMut() -> Result<usize, PumpError>,
+    mode: TransferMode,
+    mut drain: impl FnMut() -> Result<(), PumpError>,
 ) -> Result<PumpSummary, PumpError> {
     let mut total = 0_u64;
     let mut outcome = first;
@@ -143,16 +171,21 @@ fn accumulate_splices(
                 total = total.checked_add(chunk).ok_or(PumpError::LengthOverflow)?;
             }
             Err(e) if e.is_nonfatal_write() => {
-                // Downstream gone: stop, report the bytes delivered, and let
-                // the caller release the reader.
-                tracing::debug!(
-                    bytes_transferred = total,
-                    "downstream closed; stopping transfer"
-                );
-                return Ok(PumpSummary {
-                    bytes_written: total,
-                    downstream_closed: true,
-                });
+                if mode == TransferMode::StopAtClose {
+                    // Downstream gone: stop, report the bytes delivered, and
+                    // let the caller release the reader.
+                    tracing::debug!(
+                        bytes_transferred = total,
+                        "downstream closed; stopping transfer"
+                    );
+                    return Ok(PumpSummary {
+                        bytes_written: total,
+                        downstream_closed: true,
+                    });
+                }
+                tracing::debug!(bytes_transferred = total, "broken pipe; draining reader");
+                drain()?;
+                break;
             }
             Err(e) => return Err(e),
         }

@@ -16,6 +16,7 @@ use tempfile::NamedTempFile;
 #[cfg(not(miri))]
 use super::try_splice_pump;
 use super::{accumulate_splices, splice_once_with};
+use crate::pump_machine::TransferMode;
 #[cfg(not(miri))]
 use crate::test_support::{make_pipe, read_all_from, write_all_to};
 use crate::{
@@ -61,7 +62,7 @@ fn splice_transfers_all_bytes_between_pipes(
     unwrap_ok(write_all_to(&source_write, payload));
     drop(source_write); // EOF for the splice loop.
 
-    let outcome = try_splice_pump(&source_read, &sink_write, 4096);
+    let outcome = try_splice_pump(&source_read, &sink_write, 4096, TransferMode::StopAtClose);
     drop(sink_write); // EOF for the verification read.
 
     let expected_len = unwrap_ok(u64::try_from(payload.len()));
@@ -102,7 +103,7 @@ fn unsupported_descriptors_signal_fallback() {
 
     // Two regular files cannot splice; the first call must signal the
     // read/write fallback rather than erroring.
-    let outcome = try_splice_pump(&reader, &writer, 4096);
+    let outcome = try_splice_pump(&reader, &writer, 4096, TransferMode::StopAtClose);
     assert!(
         outcome.is_none(),
         "expected fallback signal, got {outcome:?}"
@@ -130,7 +131,7 @@ fn broken_pipe_stops_reader_and_reports_the_close(
     // not because the source reached EOF.
     drop(sink_read); // Break the downstream pipe before pumping.
 
-    let outcome = try_splice_pump(&source_read, &sink_write, 4096);
+    let outcome = try_splice_pump(&source_read, &sink_write, 4096, TransferMode::StopAtClose);
     let summary = match outcome {
         Some(Ok(summary)) => summary,
         other => panic!("expected Some(Ok(summary)) after a broken pipe, got {other:?}"),
@@ -272,7 +273,7 @@ proptest! {
         let mut remaining = outcomes.into_iter();
         let first = remaining.next().unwrap_or(Ok(0));
 
-        let result = accumulate_splices(first, || remaining.next().unwrap_or(Ok(0)));
+        let result = accumulate_splices(first, || remaining.next().unwrap_or(Ok(0)), TransferMode::StopAtClose, || Ok(()));
 
         let expected_total: u64 = chunks.iter().map(|&n| u64::from(n)).sum();
         match terminal {
@@ -320,7 +321,7 @@ fn accumulate_splices_reports_length_overflow() {
     let mut remaining = outcomes.into_iter();
     let first = remaining.next().unwrap_or(Ok(0));
 
-    let result = accumulate_splices(first, || remaining.next().unwrap_or(Ok(0)));
+    let result = accumulate_splices(first, || remaining.next().unwrap_or(Ok(0)), TransferMode::StopAtClose, || Ok(()));
 
     assert!(
         matches!(result, Err(PumpError::LengthOverflow)),

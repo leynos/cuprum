@@ -3,8 +3,11 @@
 This module provides a thin wrapper around the optional Rust extension. Import
 or use it only when the Rust backend is installed.
 
-Integration status: ``rust_pump_stream`` is wired into production through
-``_pump_stream_dispatch`` (``cuprum/_pipeline_streams.py``).
+Integration status: pipeline hops are wired to ``rust_pump_pipeline_stream``
+through ``_pump_stream_dispatch`` (``cuprum/_pipeline_streams.py``), which
+probes ``has_pipeline_pump`` first and falls back to the Python pump when the
+installed wheel predates that entry point. ``rust_pump_stream`` remains the
+standalone entry point and keeps its drain-to-end-of-input contract.
 ``rust_consume_stream`` is **implemented but not yet integrated** — no
 production code routes a consume through it; every consume currently uses the
 pure-Python ``_consume_stream``. Consume-side dispatch is deliberately
@@ -14,6 +17,7 @@ deferred, evidence-gated work tracked as Phase 2 of ADR-002
 Example
 -------
 bytes_written = rust_pump_stream(reader_fd, writer_fd, buffer_size=65536)
+summary = rust_pump_pipeline_stream(reader_fd, writer_fd, buffer_size=65536)
 output = rust_consume_stream(reader_fd, buffer_size=65536)
 """
 
@@ -75,11 +79,25 @@ class _NativeBackend(typ.Protocol):
     def rust_consume_stream(reader_fd: int, *, buffer_size: int = ...) -> str:
         """Drain ``reader_fd`` and decode it as UTF-8."""
 
+    # Optional: an older installed wheel predates it, so every caller probes
+    # for it rather than assuming the symbol exists.
+    rust_pump_pipeline_stream: typ.ClassVar[
+        cabc.Callable[..., tuple[int, bool]] | None
+    ] = None
+
 
 class _PreparedRustPumpCall(typ.NamedTuple):
     """Prepared inputs that leave writer ownership independent."""
 
     native_pump: cabc.Callable[..., int]
+    reader: int
+    buffer_size: int
+
+
+class _PreparedPipelinePumpCall(typ.NamedTuple):
+    """Prepared inputs for the pipeline entry point's summary result."""
+
+    native_pump: cabc.Callable[..., tuple[int, bool]]
     reader: int
     buffer_size: int
 
@@ -139,10 +157,11 @@ def _prepare_rust_pump_call(
     reader_fd: int,
     writer_fd: int,
     buffer_size: int,
+    entry_point: str = "rust_pump_stream",
 ) -> _PreparedRustPumpCall:
     """Prepare native inputs while Python still owns the writer."""
     try:
-        native_pump = _load_native().rust_pump_stream
+        native_pump = getattr(_load_native(), entry_point)
     except BaseException:
         _close_writer_after_pre_native_failure(writer_fd)
         _emit_rust_pump_handoff_outcome(RustPumpHandoffOutcome.NATIVE_LOAD_FAILED)
@@ -173,13 +192,10 @@ def _prepare_rust_pump_call(
     )
 
 
-def _pump_through_transferred_writer(
-    prepared: _PreparedRustPumpCall,
-    writer_fd: int,
-) -> int:
-    """Transfer the writer, pump through it, and observe either failure."""
+def _transfer_writer_for_pump(writer_fd: int) -> int:
+    """Hand the writer to the platform boundary, observing a refusal."""
     try:
-        writer = _transfer_writer_fd_for_platform(writer_fd)
+        return _transfer_writer_fd_for_platform(writer_fd)
     except BaseException as error:
         _pump_obs._log_native_pump_handoff_failed(
             _LOGGER,
@@ -191,6 +207,14 @@ def _pump_through_transferred_writer(
             RustPumpHandoffOutcome.PLATFORM_WRITER_TRANSFER_FAILED
         )
         raise
+
+
+def _pump_through_transferred_writer(
+    prepared: _PreparedRustPumpCall,
+    writer_fd: int,
+) -> int:
+    """Transfer the writer, pump through it, and observe either failure."""
+    writer = _transfer_writer_for_pump(writer_fd)
     try:
         return int(
             prepared.native_pump(
@@ -202,6 +226,24 @@ def _pump_through_transferred_writer(
     except OSError:
         _emit_native_pump_io_failure(_LOGGER, is_windows=os.name == "nt")
         raise
+
+
+def _pump_pipeline_through_transferred_writer(
+    prepared: _PreparedPipelinePumpCall,
+    writer_fd: int,
+) -> tuple[int, bool]:
+    """Transfer the writer and pump a pipeline hop, reporting the close."""
+    writer = _transfer_writer_for_pump(writer_fd)
+    try:
+        bytes_written, downstream_closed = prepared.native_pump(
+            prepared.reader,
+            writer,
+            buffer_size=prepared.buffer_size,
+        )
+    except OSError:
+        _emit_native_pump_io_failure(_LOGGER, is_windows=os.name == "nt")
+        raise
+    return int(bytes_written), bool(downstream_closed)
 
 
 def rust_pump_stream(
@@ -269,6 +311,99 @@ def rust_pump_stream(
         buffer_size=buffer_size,
     )
     return _pump_through_transferred_writer(prepared, writer_fd)
+
+
+def has_pipeline_pump() -> bool:
+    """Report whether the installed extension has the pipeline entry point.
+
+    An older wheel predates it, and a mixed installation must fall back rather
+    than silently keep the standalone pump's draining contract on a hop that
+    needs the stopping one. Probing is therefore a capability check, not a
+    pre-flight for an error the caller could catch: a missing symbol is a
+    normal, expected state.
+
+    Returns
+    -------
+    bool
+        ``True`` when ``rust_pump_pipeline_stream`` is present. A module that
+        cannot be imported at all reports ``False``, because the caller's
+        fallback path needs no distinction between "absent" and "unusable".
+    """
+    try:
+        native = _load_native()
+    except ImportError:
+        # An absent module is the same capability answer as an absent symbol:
+        # the caller falls back either way.
+        return False
+    return callable(getattr(native, "rust_pump_pipeline_stream", None))
+
+
+def rust_pump_pipeline_stream(
+    reader_fd: int,
+    writer_fd: int,
+    *,
+    buffer_size: int = NATIVE_PUMP_BUFFER_SIZE,
+) -> tuple[int, bool]:
+    """Pump one pipeline hop, stopping when the downstream stops reading.
+
+    Unlike :func:`rust_pump_stream`, which drains the source to end of input,
+    this stops at a downstream close so the coordinator that still owns the
+    reader can release it and a still-writing producer meets a broken pipe.
+
+    Parameters
+    ----------
+    reader_fd : int
+        Descriptor to read from, validated and converted as
+        :func:`rust_pump_stream` does.
+    writer_fd : int
+        Descriptor to write to, transferred to the native boundary exactly as
+        :func:`rust_pump_stream` transfers it.
+    buffer_size : int, optional
+        Bytes per read/write cycle. Defaults to ``NATIVE_PUMP_BUFFER_SIZE``.
+
+    Returns
+    -------
+    tuple[int, bool]
+        The bytes written, and whether the transfer ended on a downstream
+        close rather than at end of input.
+
+    If the installed extension predates this entry point, the call refuses
+    rather than silently draining the source: probe :func:`has_pipeline_pump`
+    first when the wheel's vintage is not known. Every other failure
+    propagates unchanged from the shared preparation and writer-transfer
+    helpers.
+    """
+    prepared = _prepare_pipeline_pump_call(
+        reader_fd=reader_fd,
+        writer_fd=writer_fd,
+        buffer_size=buffer_size,
+    )
+    return _pump_pipeline_through_transferred_writer(prepared, writer_fd)
+
+
+def _prepare_pipeline_pump_call(
+    *,
+    reader_fd: int,
+    writer_fd: int,
+    buffer_size: int,
+) -> _PreparedPipelinePumpCall:
+    """Prepare the pipeline entry point, closing the writer on any refusal."""
+    native_pump = getattr(_load_native(), "rust_pump_pipeline_stream", None)
+    if not callable(native_pump):
+        _close_writer_after_pre_native_failure(writer_fd)
+        _emit_rust_pump_handoff_outcome(RustPumpHandoffOutcome.NATIVE_LOAD_FAILED)
+        msg = "the installed Rust extension has no pipeline pump entry point"
+        raise TypeError(msg)
+    prepared = _prepare_rust_pump_call(
+        reader_fd=reader_fd,
+        writer_fd=writer_fd,
+        buffer_size=buffer_size,
+    )
+    return _PreparedPipelinePumpCall(
+        native_pump=native_pump,
+        reader=prepared.reader,
+        buffer_size=prepared.buffer_size,
+    )
 
 
 def rust_consume_stream(
@@ -350,4 +485,9 @@ def rust_consume_stream(
     return native.rust_consume_stream(reader, buffer_size=validated_buffer_size)
 
 
-__all__ = ["rust_consume_stream", "rust_pump_stream"]
+__all__ = [
+    "has_pipeline_pump",
+    "rust_consume_stream",
+    "rust_pump_pipeline_stream",
+    "rust_pump_stream",
+]

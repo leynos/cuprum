@@ -8,7 +8,7 @@
 use proptest::prelude::*;
 use rstest::rstest;
 
-use super::{Flow, PumpState, WriteEvent, advance, drive};
+use super::{Flow, PumpState, TransferMode, WriteEvent, advance, drive};
 
 /// A read length standing in for "a chunk was read".
 const CHUNK_LEN: usize = 4;
@@ -17,7 +17,7 @@ const CHUNK_LEN: usize = 4;
 fn advance_stops_after_the_writer_is_closed() {
     let mut state = PumpState::start();
     // Latch the writer closed with a non-fatal short write.
-    let (latch_flow, latch_invoked) = drive(&mut state, CHUNK_LEN, WriteEvent::Closed { bytes: 2 });
+    let (latch_flow, latch_invoked) = drive(&mut state, CHUNK_LEN, TransferMode::StopAtClose, WriteEvent::Closed { bytes: 2 });
     assert_eq!(
         latch_flow,
         Flow::DownstreamClosed,
@@ -32,7 +32,7 @@ fn advance_stops_after_the_writer_is_closed() {
         "the broken pipe must latch the writer"
     );
 
-    let (flow, invoked) = drive(&mut state, CHUNK_LEN, WriteEvent::Complete { bytes: 9 });
+    let (flow, invoked) = drive(&mut state, CHUNK_LEN, TransferMode::StopAtClose, WriteEvent::Complete { bytes: 9 });
 
     assert_eq!(
         flow,
@@ -66,7 +66,7 @@ fn advance_writes_only_for_a_chunk_while_open(
 ) {
     let mut state = PumpState::start();
 
-    let (flow, invoked) = drive(&mut state, read_len, write);
+    let (flow, invoked) = drive(&mut state, read_len, TransferMode::StopAtClose, write);
 
     let expected_total = if expected_invoked {
         match write {
@@ -100,7 +100,7 @@ fn advance_writes_only_for_a_chunk_while_open(
 fn advance_treats_every_non_zero_length_as_a_chunk(#[case] read_len: usize) {
     let mut state = PumpState::start();
 
-    let (flow, invoked) = drive(&mut state, read_len, WriteEvent::Complete { bytes: 1 });
+    let (flow, invoked) = drive(&mut state, read_len, TransferMode::StopAtClose, WriteEvent::Complete { bytes: 1 });
 
     assert_eq!(flow, Flow::Continue, "a non-empty read must keep pumping");
     assert!(
@@ -154,7 +154,7 @@ proptest! {
         let mut state = PumpState::start();
         for (read_len, write) in script {
             let before = state;
-            let (flow, invoked) = drive(&mut state, read_len, write);
+            let (flow, invoked) = drive(&mut state, read_len, TransferMode::StopAtClose, write);
 
             // `advance` must invoke the write exactly when the transition
             // permits one.
@@ -208,7 +208,7 @@ proptest! {
     ) {
         let mut state = PumpState::start();
         // First chunk latches the writer closed via a non-fatal short write.
-        let (latch_flow, _) = drive(&mut state, CHUNK_LEN, WriteEvent::Closed { bytes: accepted });
+        let (latch_flow, _) = drive(&mut state, CHUNK_LEN, TransferMode::StopAtClose, WriteEvent::Closed { bytes: accepted });
         prop_assert_eq!(
             latch_flow,
             Flow::DownstreamClosed,
@@ -218,7 +218,7 @@ proptest! {
         let latched_total = state.total_written();
 
         for write in tail {
-            let (flow, invoked) = drive(&mut state, CHUNK_LEN, write);
+            let (flow, invoked) = drive(&mut state, CHUNK_LEN, TransferMode::StopAtClose, write);
             prop_assert!(!invoked, "a closed writer is never written to again");
             prop_assert_eq!(
                 flow,

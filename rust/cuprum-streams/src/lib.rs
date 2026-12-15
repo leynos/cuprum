@@ -130,7 +130,7 @@ use cuprum_native_io::{AsStream, OwnedStream};
 use cuprum_native_io::{SynchronousBorrowedStream, SynchronousOwnedStream};
 pub use errors::{PumpError, PumpSummary};
 use io_utils::{classify_write, operation_span, read_stream};
-use pump_machine::{Flow, PumpState, WriteEvent, advance};
+use pump_machine::{Flow, PumpState, TransferMode, WriteEvent, advance_with};
 #[cfg(windows)]
 pub use windows_crt_consume::consume_crt_stream;
 
@@ -201,11 +201,11 @@ impl BufferSize {
 /// The writer drops on success, error, and unwind. The reader's owner must
 /// outlive this borrow and remains responsible for closing it.
 ///
-/// The transfer stops when a write finds the downstream reader gone. It does
-/// **not** keep reading: holding the upstream read end open is what keeps a
-/// producer that nobody reads from alive, so the caller is told the downstream
-/// closed and releases the reader itself. The bytes accepted before the close
-/// are still reported.
+/// A downstream close is reported in the summary, and the transfer still
+/// drains the reader to end of input. That is this entry point's established
+/// contract: callers rely on it to consume the source whatever the destination
+/// does. A pipeline hop, which must release a still-writing producer instead,
+/// uses [`pump_pipeline_stream`].
 ///
 /// # Errors
 /// Returns a semantic I/O, buffer-range, or accounting failure.
@@ -216,7 +216,31 @@ pub fn pump_stream(
     buffer_size: BufferSize,
 ) -> Result<PumpSummary, PumpError> {
     cuprum_native_io::with_owned_writer(reader, writer, |source, sink| {
-        pump_stream_files(source, sink, buffer_size)
+        pump_stream_files(source, sink, buffer_size, TransferMode::DrainToEof)
+    })
+}
+
+/// Pump one pipeline hop, stopping when the downstream stops reading.
+///
+/// This is the pipeline contract rather than the standalone one: once a write
+/// finds the downstream reader gone the transfer ends, because continuing to
+/// read would keep the upstream read end open for as long as the producer
+/// writes. The summary reports `downstream_closed`, and the caller releases
+/// the reader it still owns so the producer meets a broken pipe.
+///
+/// Reach for [`pump_stream`] instead when the source must be consumed to end
+/// of input regardless of the destination.
+///
+/// # Errors
+/// Returns a semantic I/O, buffer-range, or accounting failure.
+#[cfg(unix)]
+pub fn pump_pipeline_stream(
+    reader: &impl AsStream,
+    writer: OwnedStream,
+    buffer_size: BufferSize,
+) -> Result<PumpSummary, PumpError> {
+    cuprum_native_io::with_owned_writer(reader, writer, |source, sink| {
+        pump_stream_files(source, sink, buffer_size, TransferMode::StopAtClose)
     })
 }
 
@@ -225,9 +249,8 @@ pub fn pump_stream(
 /// The writer drops on success, error, and unwind. The reader's owner must
 /// outlive this borrow and remains responsible for closing it.
 ///
-/// The transfer stops when a write finds the downstream reader gone, as on
-/// Unix; see [`pump_stream`]'s Unix form for the release obligation this
-/// places on the caller.
+/// A downstream close is reported in the summary and the reader is drained to
+/// end of input, as on Unix; see [`pump_stream`]'s Unix form.
 ///
 /// # Errors
 /// Returns a semantic I/O, buffer-range, or accounting failure.
@@ -238,7 +261,36 @@ pub fn pump_stream(
     buffer_size: BufferSize,
 ) -> Result<PumpSummary, PumpError> {
     cuprum_native_io::with_owned_writer(&reader, writer, |source, sink| {
-        pump_stream_files(*source, sink.as_synchronous_borrowed(), buffer_size)
+        pump_stream_files(
+            *source,
+            sink.as_synchronous_borrowed(),
+            buffer_size,
+            TransferMode::DrainToEof,
+        )
+    })
+}
+
+/// Pump one pipeline hop on Windows, stopping when the downstream hangs up.
+///
+/// The pipeline contract described on [`pump_pipeline_stream`]'s Unix form
+/// applies unchanged; see [`pump_stream`]'s Windows form for the draining
+/// standalone contract.
+///
+/// # Errors
+/// Returns a semantic I/O, buffer-range, or accounting failure.
+#[cfg(windows)]
+pub fn pump_pipeline_stream(
+    reader: SynchronousBorrowedStream<'_>,
+    writer: SynchronousOwnedStream,
+    buffer_size: BufferSize,
+) -> Result<PumpSummary, PumpError> {
+    cuprum_native_io::with_owned_writer(&reader, writer, |source, sink| {
+        pump_stream_files(
+            *source,
+            sink.as_synchronous_borrowed(),
+            buffer_size,
+            TransferMode::StopAtClose,
+        )
     })
 }
 
@@ -247,15 +299,16 @@ fn pump_stream_files(
     reader: &impl AsStream,
     writer: &impl AsStream,
     buffer_size: BufferSize,
+    mode: TransferMode,
 ) -> Result<PumpSummary, PumpError> {
     // On Linux, attempt zero-copy splice first.
     #[cfg(target_os = "linux")]
-    if let Some(result) = splice::try_splice_pump(reader, writer, buffer_size.value()) {
+    if let Some(result) = splice::try_splice_pump(reader, writer, buffer_size.value(), mode) {
         return result;
     }
 
     // Fallback: read/write loop for non-Linux or unsupported FD types.
-    pump_stream_files_readwrite(reader, writer, buffer_size)
+    pump_stream_files_readwrite(reader, writer, buffer_size, mode)
 }
 
 #[cfg(windows)]
@@ -263,8 +316,9 @@ fn pump_stream_files(
     reader: SynchronousBorrowedStream<'_>,
     writer: SynchronousBorrowedStream<'_>,
     buffer_size: BufferSize,
+    mode: TransferMode,
 ) -> Result<PumpSummary, PumpError> {
-    pump_stream_files_readwrite(reader, writer, buffer_size)
+    pump_stream_files_readwrite(reader, writer, buffer_size, mode)
 }
 
 /// Read/write loop fallback for pumping bytes between file descriptors.
@@ -276,11 +330,13 @@ fn pump_stream_files_readwrite(
     reader: &impl AsStream,
     writer: &impl AsStream,
     buffer_size: BufferSize,
+    mode: TransferMode,
 ) -> Result<PumpSummary, PumpError> {
     pump_stream_with_io(
         |buffer| read_stream(reader, buffer),
         |chunk| classify_write(writer, chunk),
         buffer_size,
+        mode,
     )
 }
 
@@ -291,11 +347,13 @@ fn pump_stream_files_readwrite(
     reader: SynchronousBorrowedStream<'_>,
     writer: SynchronousBorrowedStream<'_>,
     buffer_size: BufferSize,
+    mode: TransferMode,
 ) -> Result<PumpSummary, PumpError> {
     pump_stream_with_io(
         |buffer| read_stream(reader, buffer),
         |chunk| classify_write(writer, chunk),
         buffer_size,
+        mode,
     )
 }
 
@@ -304,6 +362,7 @@ fn pump_stream_with_io(
     mut read: impl FnMut(&mut [u8]) -> Result<usize, PumpError>,
     mut write: impl FnMut(&[u8]) -> Result<WriteEvent, PumpError>,
     buffer_size: BufferSize,
+    mode: TransferMode,
 ) -> Result<PumpSummary, PumpError> {
     // Operation span (see `operation_span`) so the native I/O events inherit
     // the operation name, `buffer_size`, and `total_bytes` context on every
@@ -319,11 +378,11 @@ fn pump_stream_with_io(
         let read_len = read(&mut buffer)?;
         let writer_was_open = state.writer_open();
 
-        // `advance` owns zero-length-is-EOF translation, the write
-        // precondition, and the stop-at-close rule, so this loop and the
+        // `advance_with` owns zero-length-is-EOF translation, the write
+        // precondition, and the post-close rule, so this loop and the
         // state-machine tests share them. Fatal writes propagate without
         // reaching the pure state machine.
-        let flow = advance(&mut state, read_len, || {
+        let flow = advance_with(&mut state, read_len, mode, || {
             let chunk = buffer
                 .get(..read_len)
                 .ok_or(PumpError::BufferRangeExceeded)?;
@@ -331,13 +390,19 @@ fn pump_stream_with_io(
         })?;
 
         // Observe the close here so it stays visible outside the deliberately
-        // pure `pump_machine`, and name the stop rather than a drain that no
-        // longer happens.
+        // pure `pump_machine`, and say which contract ended it: a stop leaves
+        // the reader to the caller, a drain consumes it.
         if writer_was_open && !state.writer_open() {
-            tracing::debug!(
-                bytes_transferred = state.total_written(),
-                "downstream closed; stopping transfer"
-            );
+            match mode {
+                TransferMode::StopAtClose => tracing::debug!(
+                    bytes_transferred = state.total_written(),
+                    "downstream closed; stopping transfer"
+                ),
+                TransferMode::DrainToEof => tracing::debug!(
+                    bytes_transferred = state.total_written(),
+                    "broken pipe; draining reader"
+                ),
+            }
         }
 
         if flow != Flow::Continue {

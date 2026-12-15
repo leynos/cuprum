@@ -8,7 +8,7 @@ use crate::{
     BufferSize,
     consume_stream_files,
     io_utils::classify_write,
-    pump_machine::WriteEvent,
+    pump_machine::{TransferMode, WriteEvent},
     pump_stream_files_readwrite,
     test_support::{make_pipe, read_all_from, unwrap_ok, write_all_to},
 };
@@ -71,7 +71,7 @@ fn pump_records_span_fields_under_error_filter() {
     let reader = source_read;
     let writer = sink_write;
     let captured = capture(Level::ERROR, || {
-        match pump_stream_files_readwrite(&reader, &writer, BufferSize(64)) {
+        match pump_stream_files_readwrite(&reader, &writer, BufferSize(64), TransferMode::StopAtClose) {
             Ok(summary) => assert_eq!(
                 summary.bytes_written,
                 u64::try_from(payload.len()).unwrap_or(u64::MAX),
@@ -173,7 +173,7 @@ fn allocation_failure_inside_the_pump_span_keeps_its_context() {
     let (reader, _reader_writer) = unwrap_ok(make_pipe());
     let (_sink_reader, writer) = unwrap_ok(make_pipe());
     let captured = capture(Level::ERROR, || {
-        match pump_stream_files_readwrite(&reader, &writer, BufferSize(usize::MAX)) {
+        match pump_stream_files_readwrite(&reader, &writer, BufferSize(usize::MAX), TransferMode::StopAtClose) {
             Ok(summary) => panic!(
                 "an unallocatable buffer must fail the pump, moved {}",
                 summary.bytes_written
@@ -256,7 +256,7 @@ fn pump_stops_the_reader_after_the_writer_breaks() {
     let mut pumped = None;
     let captured = capture(Level::DEBUG, || {
         pumped = Some(
-            match pump_stream_files_readwrite(&reader, &writer, BufferSize(8)) {
+            match pump_stream_files_readwrite(&reader, &writer, BufferSize(8), TransferMode::StopAtClose) {
                 Ok(delivered) => delivered,
                 Err(err) => panic!("a broken downstream pipe must not fail the pump: {err:?}"),
             },

@@ -32,6 +32,10 @@ class _RustPumpState:
     resume_reader: cabc.Callable[[], None] | None
     release_reader: cabc.Callable[[], None] | None = None
     was_cancelled: bool = False
+    # Filled once the worker settles: whether its transfer ended on a
+    # downstream close rather than at end of input. The coordinator reads it
+    # after cleanup to decide between an ordinary settle and the release.
+    downstream_closed: bool = False
     monotonic_clock: cabc.Callable[[], float] = time.monotonic
     cleanup_grace_s: float = _DEFAULT_NATIVE_PUMP_CLEANUP_GRACE
     was_deferred: bool = False
@@ -93,11 +97,18 @@ class _RustPumpCompletion:
 
 @dc.dataclass(frozen=True, slots=True)
 class _RustPumpHandoff:
-    """Raw descriptors and caller-facing cleanup policy for one hop."""
+    """Raw descriptors and caller-facing cleanup policy for one hop.
+
+    ``downstream_closed`` is an out-parameter rather than a return value: the
+    submission chain reports "was the hop handled" and several callers and
+    tests depend on that boolean, so the close verdict travels beside it on
+    the record the same layers already share.
+    """
 
     reader_fd: int
     writer_fd: int
     cleanup_grace_s: float
+    downstream_closed: bool = False
 
 
 class _RustPumpStateDuplicationError(Exception):

@@ -37,8 +37,8 @@ class _CompletedPumpFuture(typ.Protocol):
     def exception(self) -> BaseException | None:
         """Return the worker exception after it settles, if any."""
 
-    def result(self) -> int:
-        """Return the successful native-pump byte total."""
+    def result(self) -> tuple[int, bool]:
+        """Return the byte total and whether the downstream closed."""
 
 
 @dc.dataclass(frozen=True, slots=True)
@@ -66,7 +66,8 @@ def _classify_pump_outcome(
         return outcome, None
     if state.was_cancelled:
         return PumpHopOutcome.CANCELLED, None
-    return PumpHopOutcome.SUCCEEDED, completed.result()
+    bytes_written, _downstream_closed = completed.result()
+    return PumpHopOutcome.SUCCEEDED, bytes_written
 
 
 def _complete_rust_pump[StateT: _CancellationAwarePumpState](

@@ -151,9 +151,9 @@ def _open_rust_pump_hop_spans() -> _PumpHopSpans:
 
 def _submit_rust_pump(
     runtime: _NativePumpRuntime,
-    rust_pump_stream: cabc.Callable[[int, int], int],
+    rust_pump_stream: cabc.Callable[[int, int], tuple[int, bool]],
     native_fds: _NativePumpFds,
-) -> tuple[cf.Future[int], contextvars.Context]:
+) -> tuple[cf.Future[tuple[int, bool]], contextvars.Context]:
     """Submit native pumping and retain the callback's trace context."""
     worker_context = contextvars.copy_context()
     completion_context = contextvars.copy_context()
@@ -290,10 +290,10 @@ def _start_rust_pump_with_cleanup(
     state: _RustPumpState,
     *,
     runtime: _NativePumpRuntime = _DEFAULT_NATIVE_PUMP_RUNTIME,
-) -> tuple[cf.Future[int], asyncio.Future[None]]:
+) -> tuple[cf.Future[tuple[int, bool]], asyncio.Future[None]]:
     """Start the native pump and register its completion-owned cleanup."""
     try:
-        from cuprum._streams_rs import rust_pump_stream
+        from cuprum._streams_rs import rust_pump_pipeline_stream as rust_pump_stream
     except BaseException:
         _rollback_rust_pump_start(
             state,
@@ -348,8 +348,17 @@ async def _run_rust_pump_with_blocking_fds(
     *,
     state: _RustPumpState,
     runtime: _NativePumpRuntime = _DEFAULT_NATIVE_PUMP_RUNTIME,
-) -> None:
-    """Run the native pump while its executor future owns cleanup."""
+) -> bool:
+    """Run the native pump while its executor future owns cleanup.
+
+    Returns
+    -------
+    bool
+        Whether the worker stopped on a downstream close. ``False`` means the
+        transfer reached end of input, which needs no post-close window: the
+        reader is already exhausted and releasing it would be a no-op with a
+        misleading record.
+    """
     native_pump, cleanup_complete = _start_rust_pump_with_cleanup(
         state,
         runtime=runtime,
@@ -371,3 +380,4 @@ async def _run_rust_pump_with_blocking_fds(
         await asyncio.shield(cleanup_complete)
         raise
     await asyncio.shield(cleanup_complete)
+    return state.downstream_closed
