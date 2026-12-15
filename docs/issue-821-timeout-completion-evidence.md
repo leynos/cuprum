@@ -27,9 +27,12 @@ Each run's whole `run_sync()` duration is measured around the call; the phase
 stamps come from a hook registered with the public `sh.observe()` API, whose
 `ExecEvent.timestamp` is wall-clock. Subtracting those within one run places
 the phases on one timeline. The current tool also records the opening interval
-from the call start to the child's `start` event (`call_to_start_s`), so a
-fresh run's intervals partition `whole_call_s`; the records below predate that
-field and carry the opening cost inside their `whole_call_s`-minus-sum residual.
+from the call start to the child's `start` event (`call_to_start_s`), and gives
+a run that did not time out a single `start`-to-`exit` interval
+(`start_to_exit_s`) where a timed-out run has the split deadline pair, so a
+fresh run's applicable intervals partition `whole_call_s` in both cases; the
+records below predate those fields and carry the opening cost inside their
+`whole_call_s`-minus-sum residual.
 
 ## The accounting defect, measured directly
 
