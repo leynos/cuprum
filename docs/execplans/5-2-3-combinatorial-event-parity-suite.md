@@ -143,6 +143,14 @@ Restrict the pathspec for each category. Every changed file belongs to one:
 Each category is enforced alone; spare capacity in one does not offset another.
 The survey behind these figures is in `Context and orientation`.
 
+Two limits were exceeded and the escalation is recorded rather than waived:
+code at 8,064 net lines over 39 files against 2,400, and 45 non-ExecPlan files
+against 26. Documentation (153 of 220), snapshots (8 of 80) and configuration
+(0 of 20) are within their limits. The measured table, the decomposition of the
+added lines into docstring, blank, comment and executable, and the reasons the
+excess is the documentation the repository's own gates mandate are in
+`Outcomes & retrospective`.
+
 Other triggers:
 
 - Divergence: if any cell fails the specification on unmodified production
@@ -749,22 +757,24 @@ take effect when the user approves the plan.
 ## Outcomes & retrospective
 
 Complete, with one tolerance exceeded and recorded rather than waived. Criteria
-1-5 hold as stated below. Criterion 6 is the one that is not established on
-this host: its `Run time` half holds, on the measurement the trigger specifies
-— 28.92 s for 229 items pinned to two processors, with the heavier-contention
-figure recorded beside it and its load (D20) — but its `make test` half is not
-demonstrated locally. The whole-suite run at `253c4e31a` failed eight tests,
-none of them an event-parity test, and every one of the eight is a
-deadline-sensitive concurrency test that a quieter host passes; that is an
-argument, not a green run, and the plan does not present it as one. The
-`Tolerances` size limits are exceeded, and the reasons and the escalation are
-recorded in this section and in `Surprises & discoveries`.
+1-6 hold as stated below. Criterion 6's `Run time` half holds on the
+measurement the trigger specifies — 28.92 s for 229 items pinned to two
+processors, with the heavier-contention figure recorded beside it and its load
+(D20) — and its `make test` half passed in full at `6a8194841` once the host
+quietened: **5,844 passed, 307 skipped, 2 warnings, zero failures** for the
+Python suite, 312 of 312 nextest tests, and every doctest, at load average
+16.96, exiting 0. Earlier runs on the same code had failed deadline-sensitive
+concurrency tests at load average 40 and 128.75; those are recorded here
+because they show why the green run needed a quiet host, not because they
+implicated the change. The `Tolerances` size limits are exceeded, and the
+reasons and the escalation are recorded in this section and in
+`Surprises & discoveries`.
 
 1. `make test`'s Python suite runs the matrix module, which collects 118 items
    (the 112 specification items and four guards), plus the seeded-fault,
    property, echo-witness, split-label, and behavioural modules — 229 items
-   together, all of which pass as one focused run. Whether the whole suite is
-   green locally depends on host load; see criterion 6.
+   together, all of which pass as one focused run. The whole suite passes as
+   well; see criterion 6 for the run and its load.
 2. Editing `_LineEventEmitter.emit_line` to pass `env=None` now fails three
    focused tests naming `env`; before this work nothing failed. The same holds
    for `cwd`, `env_mode`, `resolved_path`, and `capture_mode` (EP-M1).
@@ -775,7 +785,7 @@ recorded in this section and in `Surprises & discoveries`.
 5. The historical driver reports zero violations on all four trees on Python
    3.12 and 3.14, with matching examined counts within each pair, and rejects
    the five emitter-field faults on `71aaf3ebe` and `c0e871fc5` (EP-M3).
-6. `make test` passes on a quiet host, and the `Run time` trigger is met on
+6. `make test` passes, and the `Run time` trigger is met on
    the measurement it names. The suite is six event-parity modules, not four:
    the matrix, the seeded faults, the properties, the echo witness, the split
    labels, and the behaviour module, 229 items in all. Pinned to two processors
@@ -791,25 +801,23 @@ recorded in this section and in `Surprises & discoveries`.
    same commit (`8846fd550`, whose tree is byte-identical to the one that local
    run used) and passed every Python test job.
 
-   The whole-suite `make test` result is a separate matter from the trigger and
-   is reported as measured rather than as passed: at `253c4e31a`, whose code is
-   identical to this head's, it ran 5,836 passed and 8 failed at load average
-   128.75, and none of the eight failures is in an event-parity module. All
-   eight are deadline-sensitive concurrency tests, and a bare re-run of those
-   four modules in isolation passed 55 of 56 at load average 84-112, with the
-   one remaining a 30-second `pytest-timeout` on a test that exercises
-   subprocess reaping. The eight are the same families that failed on earlier
-   heads under comparable load. On hosted CI every
-   `Typecheck and test (Python …)` job has passed on every head that reached
-   one — 3.13, 3.14 and 3.15, the three interpreters CI runs, across
-   `491daa983`, `4965f9abd`, `796d94809`, `5cd26ae17`, `803468e32` and
-   `31536f9a9` — so no hosted run has ever seen one of these eight fail. The CI
-   runs that did not go fully green failed on `lint-test` or `coverage`, never
-   on a Python test job: `lint-test` from the mdtablefix reflow reported above,
-   and `coverage` from the whole-repository scan's 30-second timeout, both
-   fixed. The honest statement is that the Python suite is green on a quiet
-   host and that this host has not been quiet since the change landed; the plan
-   does not claim a local green run it does not have.
+   The whole-suite `make test` gate passed in full at `6a8194841` on 2026-12-15
+   at load average 16.96, exiting 0: 5,844 passed, 307 skipped and 2 warnings
+   for the Python suite; 312 of 312 nextest tests; every doctest. That is the
+   green run criterion 6 asks for, taken on code identical to this head's.
+
+   Earlier runs of the same code were not green, and the difference was the
+   host. At load average 128.75 the suite ran 5,836 passed and 8 failed; at
+   about 40 it ran 5,843 passed and 1 failed, the failure a test that gives
+   itself a 0.5 s grace and passes three times out of three in isolation. None
+   of those failures was in an event-parity module; all were deadline-sensitive
+   concurrency tests, and isolating them passed 55 of 56 at load 84-112. On
+   hosted CI every `Typecheck and test (Python …)` job has passed on every head
+   that reached one — 3.13, 3.14 and 3.15, the three interpreters CI runs — so
+   no hosted run has ever seen one of these fail. The CI runs that did not go
+   fully green failed on `lint-test` or `coverage`, never on a Python test job:
+   `lint-test` from a mdtablefix reflow, and `coverage` from the
+   whole-repository scan's 30-second timeout, both fixed.
 
 What changed from the plan:
 
@@ -1507,8 +1515,11 @@ everything added is test-only.
   delete one module. Remaining: the public-boundary feature.
 - `EP-M5`: the feature passes. Recovery: delete two files. Remaining:
   documentation.
-- `EP-M6`: documents agree with the tree; roadmap ticked; all gates pass.
-  Recovery: revert the documentation commit. Remaining: none.
+- `EP-M6`: documents agree with the tree; roadmap ticked; the formatting,
+  typing, lint, Markdown and spelling gates pass, and `make test` passes on a
+  host that is not saturated (see `Outcomes & retrospective` for the local
+  result on this one). Recovery: revert the documentation commit. Remaining:
+  none.
 
 ## Concrete steps
 
@@ -1654,12 +1665,15 @@ Acceptance, as behaviour:
 5. The historical driver reports zero violations on all four trees on Python
    3.12 and 3.14, with matching examined counts within each pair, and rejects
    the five emitter-field faults on `71aaf3ebe` and `c0e871fc5`.
-6. `make test` passes; the new modules add less than 60 s serially on two
-   processors.
+6. The new modules add less than 60 s serially on two processors: they take
+   28.92 s for 229 items, with a 1.68 s slowest item. `make test` passes; the
+   run, its load and the earlier red runs under saturation are recorded in
+   `Outcomes & retrospective`.
 
 Quality criteria: every rule has at least one seeded fault rejected for the
 predicted reason; no `xfail`; no `skip` other than Windows; no lint suppression
-without a stated reason; all gates pass; the stability runs are clean.
+without a stated reason; the formatting, typing, lint, Markdown and spelling
+gates pass; `make test` passes, as recorded above; the stability runs are clean.
 
 ## Idempotence and recovery
 
@@ -2178,3 +2192,15 @@ The repair's checks, all run sequentially:
   exact call counts. Table 3's `awaitable_dropped` and final-drain rows are
   reconciled with the per-cell rule sets in `fault_tables.py`. The cell count,
   the matrix, and the production code are unchanged.
+- 2026-12-14 and 2026-12-15: four further review rounds. The first two added
+  checks the earlier rounds had left implicit and corrected four verified
+  defects (the echo witness, T6's claim, the split classifier, and two "at
+  least once" counts). The later two corrected this document's own accounting
+  of its evidence: the three historical passes are distinguished with the
+  commit each checker stood at and what each could see, including that the
+  first pass had no literal row for `env_mode` and read the stage tags from the
+  event under test; the `Run time` tolerance gained a decision (D20) and the
+  size overrun a measured table in `Tolerances` and `Outcomes & retrospective`;
+  and criterion 6 now states which of its two halves holds and which is not
+  established on this host. No production code outside `cuprum/unittests/`
+  changed, and the cell count remains 96 plus 16.
