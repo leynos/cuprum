@@ -21,6 +21,10 @@ from pathlib import Path
 if typ.TYPE_CHECKING:
     from cuprum.sh import SafeCmdBuilder
 
+# Sibling import: the workflow runs this file by path, so `scripts/` is
+# sys.path[0] and the package name does not resolve from a wheel install.
+from supervised_contract_inherit import run_with_inherited_output
+
 from cuprum import (
     ExecutionContext,
     ProcessGroupPolicy,
@@ -31,7 +35,6 @@ from cuprum import (
     TimeoutExpired,
     sh,
 )
-from scripts.supervised_contract_inherit import run_with_inherited_output
 
 if shutil.which("setsid") is None:  # pragma: no cover - wheel jobs run on Linux
     msg = "setsid is required for the bash coverage contract"
