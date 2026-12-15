@@ -10,8 +10,9 @@ Status: IN PROGRESS
 Revision note (initial draft): created for issue `#825`. No prior revision.
 Revision note (2026-12-14): EP-M1 red test written and observed failing on the
 missing `HeadBoundedCapture`, then implemented to green. Probe evidence
-recorded under `Artefacts and notes` and the design decisions settled; the head
-policy is confirmed to need no encoding restriction.
+recorded under `Artefacts and notes` and the design decisions settled. (A later
+review round found the initial "no encoding restriction" conclusion too broad;
+see the 2026-12-15 revision note below and the corrected decision log.)
 
 ## Purpose / big picture
 
@@ -173,12 +174,15 @@ change is deliberately smaller and additive.
   runs **only when the bound actually discarded bytes**, so a stream that fits
   the bound is decoded exactly as `FullCapture` would decode it. A byte-exact
   (`run_bytes()`) capture is never trimmed.
-- A head-bounded text capture is **not** subject to the encoding restriction
-  that bounds `BoundedCapture`. The head begins at the stream's first byte and
-  is always a prefix; only its trailing edge can be cut, and the decoder's own
-  pending-byte report repairs that edge for every text codec. The encoding guard
-  (`cuprum/_bounded_encoding.py`) must therefore *not* reject a
-  `HeadBoundedCapture`; a case pins that asymmetry.
+- A head-bounded text capture is **not** subject to the *tail* policy's
+  encoding restriction: it admits the multi-byte East Asian families
+  `BoundedCapture` refuses, because a head is only ever cut at its trailing
+  edge. It is subject to a *different* restriction, though: the codecs whose
+  decoding is not prefix-monotonic (IDNA and punycode, which decode whole
+  labels) are refused, so the retained text is always a prefix of the stream's.
+  The encoding guard (`cuprum/_bounded_encoding.py`) must reject a
+  `HeadBoundedCapture` only under those two codecs; cases pin both the refusal
+  and the admission of the East Asian families.
 - The head accumulator keeps draining after the bound is reached. It must not
   stop reading, close the pipe, or shorten what echo, live delivery, line
   observation, or a downstream pipeline stage receives.
@@ -217,12 +221,15 @@ change is deliberately smaller and additive.
   generated text asserts the retained text is always a prefix of the stream and
   contains no replacement character.
 - **Stateful codecs.** Escape-family codecs (`iso2022_jp`, `hz`, `utf-7`) can
-  end a prefix inside a shift sequence. A trailing pending-byte trim covers the
-  partial escape, and the prefix property has been probed across every text
-  codec the registry exposes with zero failures. Mitigation: a parameterized
-  test exercises a spread of multi-byte and escape-family codecs to confirm the
-  head capture is admitted (not refused) and still yields a clean prefix, which
-  is the opposite of the tail policy's behaviour.
+  end a prefix inside a shift sequence. The initial plan's plain pending-byte
+  trim was **falsified** by review: UTF-7 holds an open shift sequence
+  (`b"+AKM"`) that already decodes to `£`, so dropping every pending byte
+  discarded real text, and IDNA and punycode decode whole labels so a truncated
+  head is not a prefix at all. Mitigation, now in place: the trim drops pending
+  bytes only when a strict final decode of the head *fails*, and a head-bounded
+  text capture refuses IDNA and punycode before spawning. A parameterized test
+  exercises the multi-byte and escape-family codecs (admitted, clean prefix)
+  and the refusal of the two non-prefix codecs.
 - **Duplicate accumulator logic.** `_HeadAccumulator` shares shape with
   `_BoundedAccumulator`. Mitigation: they differ in which end they keep, in the
   offset bookkeeping, and in whether they keep a BOM prefix; if the nose
@@ -365,16 +372,28 @@ fails, read its `/tmp` log, fix, and re-run only that gate.
 
 ## Artefacts and notes
 
-The probe that justified the trailing-only trim: every text codec the registry
-exposes was exercised across ASCII, accented Latin, CJK, Korean, emoji, mixed,
-and escape-family samples, cut at every byte offset (5,020 cut positions).
-Trimming only the decoder-reported pending bytes and then decoding under the
-caller's encoding raised on no cut, never produced text that was not a prefix
-of the stream's full decode, and never introduced a replacement character the
-full decode lacked. Over 1,000 of those positions sat under codecs the tail
-policy refuses (`shift_jis`, `euc_jp`, `gbk`, `big5`, `iso2022_*`, `hz`,
-`utf-7`, `cp932`, `euc_kr`, `johab`, `cp949`), which is why the head policy
-needs no encoding restriction.
+The initial probe that justified the trailing-only trim: every text codec the
+registry exposes was exercised across ASCII, accented Latin, CJK, Korean,
+emoji, mixed, and escape-family samples, cut at every byte offset (5,020 cut
+positions). Trimming the decoder-reported pending bytes and decoding under the
+caller's encoding raised on no cut of that corpus and never produced text that
+was not a prefix.
+
+That probe was too narrow, and review falsified its conclusion. Its samples
+never exercised UTF-7 with an *open* shift sequence at the exact bound
+(`b"+AKM"`, which decodes to `£` while the incremental decoder still reports
+all four bytes pending), nor the label-decoding codecs IDNA and punycode. A
+wider probe found three failures and drove the fix:
+
+- `utf_7` over-trimmed: dropping every pending byte discarded a decodable `£`.
+- `idna` and `punycode` were not prefix-monotonic: a truncated label either
+  raised or decoded to text the child never wrote.
+
+The corrected trim drops pending bytes only when a strict final decode of the
+head fails, which keeps UTF-7's `£` and drops genuine partial code units; IDNA
+and punycode are refused for a head-bounded text capture. A re-run of the wider
+probe over every registry text codec now passes for all codecs the head policy
+admits, and the refusal set is exactly `{idna, punycode}`.
 
 ## Outcomes & retrospective
 
@@ -529,12 +548,16 @@ Gate status at the final HEAD, in detail:
   no repair. Reusing the leading-edge logic would corrupt a valid prefix.
   Evidence: the 91-codec probe in Artefacts and notes.
 - Decision: the head policy is **not** subject to `BoundedCapture`'s encoding
-  restriction. Rationale: a head always starts at the stream's first byte and
-  is a prefix, so only its trailing edge is ever cut, and the decoder's
-  pending-byte report repairs that for every text codec. The 5,020-position
-  probe in Artefacts found no codec where the trailing trim failed, including
-  every codec the tail policy refuses. The encoding guard therefore keeps
-  checking only `BoundedCapture`.
+  restriction, but *is* subject to its own narrower one. Rationale: a head
+  always starts at the stream's first byte and is a prefix, so it admits the
+  multi-byte East Asian families the tail policy refuses. It refuses only IDNA
+  and punycode, whose decoding is not prefix-monotonic (they decode whole
+  labels). *Revised 2026-12-15:* the initial decision — "no encoding
+  restriction at all", and "the pending-byte report repairs every text codec" —
+  was falsified by review. The pending-byte report is not sufficient: UTF-7's
+  open shift decodes while reported pending, and IDNA/punycode are not
+  prefix-monotonic. The trim now finalizes to decide, and the two non-prefix
+  codecs are refused.
 - Decision: the new type lives in `cuprum/_capture_head_policy.py` and is
   re-exported. Rationale: the 400-line cap on `capture_policy.py`.
 - Decision: the accumulator keeps draining rather than stopping at the bound.
@@ -567,9 +590,14 @@ Invariants and obligations:
   repeated finalize reports the same count. Verified by a named repeated-read
   case and a property assertion.
 - INV-3 clean trailing edge: a strict decode of the retained prefix never raises
-  and never contains U+FFFD for a text capture, under every codec including the
-  ones the tail policy refuses. Verified by property and edge cases over
-  multibyte corpora and a parameterized multi-codec case.
+  and never contains U+FFFD for a text capture, under every codec the policy
+  *admits* — including the East Asian families the tail policy refuses — and
+  the retained text is the longest prefix that finalizes cleanly (UTF-7's
+  decodable open shift is kept, not dropped). Verified by property and edge
+  cases over multibyte corpora, a parameterized multi-codec case, and a UTF-7
+  open-shift regression. The two non-prefix codecs (IDNA, punycode) are never
+  reached in text mode because the guard refuses them before spawning; a case
+  pins that refusal.
 - INV-4 independence: the bound does not shorten echo, live bytes, or a
   downstream stage. Verified by the behavioural scenario and the live-delivery
   case, comparing the second view against the full payload.
@@ -612,3 +640,12 @@ clippy, Whittaker, and Rust-test paths.
 
 - Initial draft for issue `#825`. Subsequent revisions append a dated note here
   describing what changed, why, and how it affects remaining work.
+- Revision note (2026-12-15, CodeRabbit review round 2): the app review
+  falsified the "no encoding restriction" conclusion. The head trim was unsound
+  for UTF-7's open shift and for IDNA/punycode. Fixed the trim to finalize
+  before dropping pending bytes, added a head-specific refusal for the two
+  non-prefix codecs, added regression tests, and corrected every documentation
+  claim that overstated the guarantee (usage guide, changelog, design doc,
+  `RunOutputOptions` docstring, and this plan's Constraints, Risks, Decision
+  log, and Artefacts). The change is otherwise unchanged; the whole-required-CI
+  green result stands subject to a re-run on the new head.
