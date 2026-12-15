@@ -14,9 +14,10 @@ fails the gate rather than going missing at run time.
 
 Two kinds of published name exist. A *re-export* names an object defined in
 another module, and is resolved by importing that module and reading the
-attribute. A *submodule* is published by importing it — ``sh`` is the
-``cuprum.sh`` module itself — so it is listed in :data:`SUBMODULES` rather than
-in ``EXPORT_GROUPS``: reading an attribute named after the module would fail.
+attribute. A *submodule* is published by importing it — ``sh`` and ``builders``
+are the ``cuprum.sh`` and ``cuprum.builders`` modules themselves — so they are
+listed in :data:`SUBMODULES` rather than in ``EXPORT_GROUPS``: reading an
+attribute named after the module would fail.
 """
 
 from __future__ import annotations
@@ -25,9 +26,9 @@ __all__ = ["EXPORT_GROUPS", "HOME_BY_NAME", "SUBMODULES"]
 
 #: Each defining module and the names the package root publishes from it.
 #: Ordered as the package's own declaration, so a reader can compare it with the
-#: ``TYPE_CHECKING`` block beside it. ``sh`` is listed beside its own module's
-#: public classes: the package publishes the module object itself, and a module
-#: cannot publish itself from its own namespace.
+#: ``TYPE_CHECKING`` block beside it. The submodules ``sh`` and ``builders`` are
+#: deliberately absent: they are published by importing the module, not by
+#: reading an attribute of it.
 EXPORT_GROUPS: dict[str, tuple[str, ...]] = {
     "cuprum._constants": ("PACKAGE_NAME",),
     "cuprum.capture_events": ("CaptureEvent", "CaptureEventCategory"),
@@ -164,9 +165,7 @@ EXPORT_GROUPS: dict[str, tuple[str, ...]] = {
         "TimeoutExpired",
         "UnsupportedSignalError",
         "project_partial_outputs",
-        "sh",
     ),
-    "cuprum.builders": ("builders",),
 }
 
 
@@ -178,7 +177,7 @@ SUBMODULES: dict[str, str] = {
 }
 
 
-#: The defining module for each published name, flattened from
+#: The defining module for each published re-export, flattened from
 #: :data:`EXPORT_GROUPS`. Kept here rather than in :mod:`cuprum` because a
 #: private assignment is code, and the package's ``__init__`` is held to the
 #: "docstrings, imports, dunder names and PEP 562 hooks" rule.
