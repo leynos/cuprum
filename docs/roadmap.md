@@ -131,6 +131,9 @@ Focus: Provide pipeline execution, richer events, and concurrency helpers.
   order — ties within one `asyncio.wait` batch broken by ascending stage index)
   and cover with tests for early-, middle-, and late-stage errors.
 
+These completed tasks cover command-only chains. [Section 17][flow-plan]
+proposes typed host stages alongside that contract.
+
 ### 2.2. Structured events and telemetry
 
 - [x] 2.2.1. Expand execution events to include stdout/stderr line emissions,
@@ -683,6 +686,9 @@ defers. See adrs/adr-0002-additional-rust-components.md Proposals 4 and 5
   - Requires 8.3.1.
   - Success: the decision and its rationale (likely continued deferral) are
     recorded in adrs/adr-0002-additional-rust-components.md.
+
+[Section 17][flow-plan] can reuse eligible native pumps without waiting for
+full native orchestration.
 
 ### 8.4. Isolate unsafe Rust in audited boundary crates
 
@@ -1493,3 +1499,74 @@ changing how unrelated streams are treated.
     survive a real closed pipe while an unguarded control reproduces 120. The
     users' guide, design document §7.4, and developers' guide record the
     ordering rules and limits.
+
+## 17. Heterogeneous typed pipelines
+
+[Issue #818](https://github.com/leynos/cuprum/issues/818) proposes the
+following implementation issues for [RFC 0003][flow-rfc] and
+[design §8.2.2][flow-design]. After RFC review, open each accepted task
+separately with its number, dependencies, target and evidence linked back
+to #818. Target §17.1 for v0.3.0. Publication of the RFC completes no
+runtime task and adds no gate to
+[beta3](https://github.com/leynos/cuprum/issues/763).
+
+### 17.1. Deliver a bounded linear chain
+
+- [ ] 17.1.1. Prove a private byte path from an async source through a real
+  command and a host filter to a sink ([component algebra][flow-algebra]).
+  - Requires RFC review, §2.1 and agreement with
+    [#835](https://github.com/leynos/cuprum/issues/835) on byte credit,
+    closure and outcome vocabulary. Reuse [ADR-032][flow-live] drainage and
+    [#445](https://github.com/leynos/cuprum/issues/445) writer ordering.
+  - Success requires exact ordered delivery, a measurable stop in pulls
+    under exhausted credit, concurrent stderr progress and no effects on
+    invalid joins or denied commands. Run under an external watchdog.
+- [ ] 17.1.2. Integrate mixed settlement and fail-fast reporting
+  ([stopping and settlement][flow-stop]).
+  - Requires 17.1.1. Reuse [#437](https://github.com/leynos/cuprum/issues/437)
+    control. Consult [#809](https://github.com/leynos/cuprum/issues/809)
+    for synchronous polling and
+    [#810](https://github.com/leynos/cuprum/issues/810)
+    for new containment policies only if those capabilities are requested.
+  - Success requires stable first failure across generated completion
+    orders, one terminal observation per stage and no leaked task, child
+    or descriptor after partial start, host faults, early EOF, blocked
+    writes, timeout and repeated cancellation.
+- [ ] 17.1.3. Expose typed joins and explicit line conversion
+  ([proposed design][flow-algebra]).
+  - Requires 17.1.2 and shared framing and outcome agreement with #835.
+  - Success requires positive and negative typing fixtures, runtime
+    rejection for untyped misuse, exact split UTF-8 and newline cases,
+    and passing command–filter–command and host-only scenarios. Publish
+    usage and opt-in migration guidance with the API.
+- [ ] 17.1.4. Qualify command segments for release
+  ([verification and decision gates][flow-checks]).
+  - Requires 17.1.3. Keep §8.3 independent.
+  - Success requires unchanged
+    [#444](https://github.com/leynos/cuprum/issues/444)
+    byte and text contracts, output options and events, equivalent Python
+    and eligible native results, and paired command-only measurements
+    within pre-agreed baseline tolerances. Withhold promotion if ownership,
+    parity or overhead remains unresolved.
+
+### 17.2. Evaluate extensions after the core
+
+Each candidate requires 17.1.4 and a separate release decision. Defer these
+until the core establishes the resource costs in [RFC 0003][flow-rfc].
+
+- [ ] 17.2.1. Admit nominal host records when generated joins reject implicit
+  serialization and tests distinguish item credit from object memory.
+- [ ] 17.2.2. Add explicit iterable and file adapters only where cancellation
+  tests prove bounded cooperative shutdown and exactly-once owned close.
+- [ ] 17.2.3. Integrate lossless tee and retained taps with
+  [#443](https://github.com/leynos/cuprum/issues/443) and #835 when a slow
+  branch backpressures the chain and capture truncation leaves delivery
+  byte-exact. Require measured benefit before adding native specialization.
+
+[flow-plan]: #17-heterogeneous-typed-pipelines
+[flow-rfc]: rfcs/rfc-0003-heterogeneous-typed-pipelines.md
+[flow-design]: cuprum-design.md#822-heterogeneous-typed-pipelines-proposed
+[flow-live]: adrs/adr-0032-owned-live-byte-streams.md
+[flow-algebra]: rfcs/rfc-0003-heterogeneous-typed-pipelines.md#component-algebra
+[flow-stop]: rfcs/rfc-0003-heterogeneous-typed-pipelines.md#stopping-and-settlement
+[flow-checks]: rfcs/rfc-0003-heterogeneous-typed-pipelines.md#verification-and-decision-gates

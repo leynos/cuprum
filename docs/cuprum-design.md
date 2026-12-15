@@ -624,13 +624,13 @@ reflects that capture may be disabled by the options value.
 Similar shape to `SafeCmd`, but constructed from raw argv. Only created through
 `cuprum.unsafe` or deliberate adapters.
 
-#### 6.1.4 `Pipeline[Out]`
+#### 6.1.4 `Pipeline`
 
 Represents a pipeline of commands connected via stdin/stdout:
 
 ```python
-class Pipeline(Generic[Out]):
-    parts: tuple[SafeCmd[Any], ...]
+class Pipeline:
+    parts: tuple[SafeCmd, ...]
 
     async def run(
         self,
@@ -656,8 +656,8 @@ emit a `DeprecationWarning`. Supplying both `output=RunOutputOptions(...)` and
 legacy `capture` / `echo` flags in the same call raises `ValueError`, because
 the intended output behaviour would be ambiguous.
 
-For the public design, the exact generic parameters are kept simple: we do
-**not** attempt to encode full pipeline structure at the type level.
+The shipped class is non-generic. Section 8.2.2 proposes typed joins on a
+separate surface.
 
 #### 6.1.5 `PipelineResult`
 
@@ -1091,9 +1091,8 @@ processes concurrently, and streams data between them.
 - `echo=True` tees the final stage stdout and all stage stderr streams.
 - Pipelines apply fail-fast semantics: the first stage to exit non-zero
   terminates every other still-running stage — upstream producers and
-  downstream consumers alike — unless it is the final stage, in which case
-  nothing is left running to terminate. A single-stage pipeline terminates
-  nothing for the same reason. The failing stage is surfaced via
+  downstream consumers alike — including when the final stage fails first.
+  The failing stage is surfaced via
   `result.failure` / `result.failure_index`.
 
 #### 6.2.4 Context manipulation and allowlists
@@ -3034,14 +3033,14 @@ or a stopped one.*
 
 ### 8.2 Pipelines and Structured Concurrency
 
-For pipelines, Cuprum must:
+For command-only pipelines, Cuprum must:
 
 - spawn all component processes;
 - connect stdout of each process to stdin of the next using pipes;
 - run I/O loops that shuttle data between processes without deadlocking (e.g.
   non‑blocking reads/writes, backpressure awareness);
-- coordinate completion: a pipeline finishes when the last process exits;
-  intermediate failures must be handled according to defined policy.
+- coordinate completion across all process waits and stream settlement,
+  applying the failure policy even if the last stage has already exited.
 
 Using `TaskGroup` (where available) or an equivalent pattern, Cuprum treats the
 pipeline as a **single structured task**: entering the context starts all
@@ -3238,6 +3237,85 @@ ordering transition are not edited by accident together. The logging lives with
 the runtime concerns for the same reason the clock read does: the command and
 query must stay free of side effects to remain symbolically verifiable. The
 developers' guide documents the fields and the verification commands.
+
+#### 8.2.2 Heterogeneous typed pipelines (proposed)
+
+[RFC 0003](rfcs/rfc-0003-heterogeneous-typed-pipelines.md) proposes a
+v0.3.0 extension for [#818](https://github.com/leynos/cuprum/issues/818).
+Today `SafeCmd | SafeCmd` yields the command-only `Pipeline` of §6.1.4.
+Keep its flat command tuple, output rules, byte and text results, errors,
+events, native dispatch and synchronous entry points. No migration is needed.
+The following names describe the proposal only.
+
+A `Source[T]` joined to a `Filter[T, U]` produces a `Source[U]`. Joining
+a matching `Sink[U]` closes the chain into a runnable `Flow`. Port classes
+are invariant and checked before execution. Validate items at delivery for
+untyped callers. The sink acknowledges each item asynchronously and the run
+returns settlement. No sink value doubles as process status.
+
+For example, given two safe commands, a byte source, a strict UTF-8 line
+decoder, a line selector and matching terminal consumers, the proposed
+compositions read as follows.
+
+```python
+await (data | flow.command(first) | lines | select | store_lines).run()
+await (flow.start(first) | rewrite_bytes | flow.command(second) | store_bytes).run()
+await (data | lines | select | store_lines).run()
+```
+
+`start` supplies immediate EOF. `command` takes bytes from its predecessor.
+Only stdout feeds the next stage. Decode across chunk boundaries, cap the
+pending frame and flush a final unterminated line. Require explicit encoding
+and framing to return to bytes. The core admits only `bytes` and `str`.
+Roadmap 17.2.1 defers nominal records, which would require an explicit
+encoder to cross a process boundary. Agree shared outcome types with
+[#835](https://github.com/leynos/cuprum/issues/835) before exposing them.
+
+The following lifecycle shows where the single owner joins successful and
+interrupted runs. Each acquisition enters its rollback set immediately.
+
+```plaintext
+validate every stage -> acquire downstream first -> release demand
+                              |                         |
+                         partial start           EOF on each edge
+                              |                   or interruption
+                              v                         |
+                         stop and unwind <--------------+ on failure
+                              |                         |
+                              +-> join tasks and reap <-+ on success
+                                          |
+                                settle and report
+```
+
+Apply §8.2.1 preflight to every expanded command before starting any stage.
+Preserve scoped allowlists, validation, explicit argv and execution context.
+Host callbacks run with the caller's privileges outside command policy.
+Only cooperative tasks qualify. Blocking code needs a separate process if
+the caller requires enforceable interruption.
+
+Reserve finite credit before each pull. Writer drain or consumption releases
+it. Bound chunks separately from item counts and application-owned memory.
+Keep one drain per stream, including concurrent stderr drainage. Share reads
+with capture and echo. A lossless tee waits for all consumers. Presentation
+sinks and optional telemetry cannot take data ownership. Reuse eligible
+native pumps between commands without a second reader. Unlike a live reader
+in §13.11, a successful join must deliver every accepted item before settling.
+
+On early closure wake writers, stop the upstream prefix, drain the suffix
+and report incomplete delivery. Extend completion ordering to host failures
+and non-zero exits, keeping the first observed failure and resolving batch
+ties by stage index. On failure, timeout or cancellation, close inputs,
+cancel tasks, terminate remaining children and join all owned work. Repeated
+cancellation rejoins one shielded cleanup under a shared teardown budget.
+Report overruns and retain ownership until joined. Uncooperative Python
+code can outlive that budget.
+
+Keep actual exits and terminal process events distinct from stage outcomes.
+Identify host work by position and kind, with success, failure, cancellation,
+timeout, abandonment or early closure and no synthetic process fields.
+Emit redacted terminal observations even for skipped positions. The
+[roadmap](roadmap.md#17-heterogeneous-typed-pipelines) gates these changes
+on real-child delivery, teardown, compatibility and performance evidence.
 
 ### 8.3 Parallel Execution (non‑pipeline)
 

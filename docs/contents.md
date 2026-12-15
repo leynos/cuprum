@@ -215,6 +215,8 @@ and the content boundary.
   vocabulary for presence flags, option values, repeated options, and separated
   positional operands, plus a guard against keyword flags landing after a `--`
   separator.
+- [RFC 0003: Heterogeneous typed pipelines][rfc-0003] - proposed typed joins,
+  ownership and settlement for local commands and host stages.
 
 ## Planning and validation references
 
@@ -314,3 +316,4 @@ and the content boundary.
 [tee-read-size-sweep]: tee-hotpath-read-size-sweep-2026-08-29.md
 [rfc-0001]: rfcs/rfc-0001-execution-interception.md
 [rfc-0002]: rfcs/rfc-0002-command-composition-helpers.md
+[rfc-0003]: rfcs/rfc-0003-heterogeneous-typed-pipelines.md
