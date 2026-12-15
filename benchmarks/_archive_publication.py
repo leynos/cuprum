@@ -118,6 +118,29 @@ def _created_verified_parent(
         yield parent_fd
 
 
+#: Callback invoked with each payload basename after its rename succeeds.
+type PayloadRetired = cabc.Callable[[str], None]
+
+
+@dc.dataclass(frozen=True, slots=True)
+class PublicationTarget:
+    """The pinned descriptors publication operates through.
+
+    Attributes
+    ----------
+    output_root : pathlib.Path
+        Resolved extraction root that bounds every destination.
+    output_fd : int
+        Pinned descriptor for *output_root*, held by the output-directory lock.
+    payload_fd : int
+        Pinned descriptor for the private staging payload directory.
+    """
+
+    output_root: pth.Path
+    output_fd: int
+    payload_fd: int
+
+
 @dc.dataclass(frozen=True, slots=True)
 class _Publisher:
     """Replace staged payloads through one pinned pair of descriptors."""
@@ -126,6 +149,7 @@ class _Publisher:
     output_fd: int
     payload_fd: int
     expected_root: tuple[int, int]
+    on_retired: PayloadRetired
 
     def publish(self, outputs: cabc.Sequence[StagedOutput]) -> None:
         """Preflight every target, then replace each destination."""
@@ -197,14 +221,17 @@ class _Publisher:
                     source_fd=source_fd,
                     destination_fd=parent_fd,
                 )
+                # The staged entry no longer exists under its old name, so drop
+                # it from cleanup ownership. Without this, a file another writer
+                # later placed at that basename would be unlinked as "owned".
+                self.on_retired(output.payload_parts[-1])
 
 
 def publish_staged_outputs(
     outputs: cabc.Sequence[StagedOutput],
     *,
-    output_root: pth.Path,
-    output_fd: int,
-    payload_fd: int,
+    target: PublicationTarget,
+    on_retired: PayloadRetired | None = None,
 ) -> None:
     """Move validated staged members to their destinations.
 
@@ -219,12 +246,11 @@ def publish_staged_outputs(
     ----------
     outputs : collections.abc.Sequence[StagedOutput]
         Staged payloads and their destinations in archive order.
-    output_root : pathlib.Path
-        Resolved extraction root that bounds every destination.
-    output_fd : int
-        Pinned descriptor for *output_root*, held by the output-directory lock.
-    payload_fd : int
-        Pinned descriptor for the private staging payload directory.
+    target : PublicationTarget
+        The pinned output root and private payload directory.
+    on_retired : collections.abc.Callable[[str], None]
+        Called with each payload basename after its rename succeeds, so the
+        caller can retire it from cleanup ownership.
 
     Raises
     ------
@@ -239,8 +265,13 @@ def publish_staged_outputs(
     """  # ruff: ignore[docstring-extraneous-exception] - callers surface these errors.
     require_operations()
     _Publisher(
-        output_root=output_root,
-        output_fd=output_fd,
-        payload_fd=payload_fd,
-        expected_root=identity(output_fd),
+        output_root=target.output_root,
+        output_fd=target.output_fd,
+        payload_fd=target.payload_fd,
+        expected_root=identity(target.output_fd),
+        on_retired=on_retired if on_retired is not None else _ignore,
     ).publish(outputs)
+
+
+def _ignore(_name: str) -> None:
+    """Discard a retirement notification from a caller that does not track it."""

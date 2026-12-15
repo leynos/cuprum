@@ -18,7 +18,7 @@ from __future__ import annotations
 import dataclasses as dc
 import secrets
 import typing as typ
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 
 from benchmarks._archive_fs import (
     close_descriptor,
@@ -66,6 +66,15 @@ class StagingArea:
     staging_fd: int
     payload_fd: int
     owned: list[str] = dc.field(default_factory=list)
+
+    def retire(self, name: str) -> None:
+        """Stop treating *name* as owned once its staged entry has moved.
+
+        The staged basename is vacant after publication renames it away, so a
+        file that later appears there is not this extraction's to remove.
+        """
+        with suppress(ValueError):
+            self.owned.remove(name)
 
 
 def _remove_staging_entry(area: StagingArea) -> None:

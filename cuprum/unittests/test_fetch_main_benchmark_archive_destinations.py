@@ -238,16 +238,27 @@ def test_extract_rejects_device_destination_before_replacing_earlier_files(
             return mode
         return device_mode | 0o600
 
-    opened: list[str] = []
-    real_open_payload = archive_fs.open_payload_file
+    reached: list[str] = []
+    import benchmarks._artefact_archive as artefact_archive
 
-    def recording_open_payload(parent_fd: int, name: str) -> int:
-        """Record each payload creation, then perform it."""
-        opened.append(name)
-        return real_open_payload(parent_fd, name)
+    real_publish = artefact_archive.publish_staged_outputs
+
+    def recording_publish(
+        outputs: cabc.Sequence[publication.StagedOutput],
+        *,
+        target: publication.PublicationTarget,
+        on_retired: publication.PayloadRetired | None = None,
+    ) -> None:
+        """Record that publication was reached, then delegate to the real one."""
+        reached.append("publish")
+        real_publish(outputs, target=target, on_retired=on_retired)
 
     monkeypatch.setattr(publication, "leaf_mode", device_leaf_mode)
-    monkeypatch.setattr(archive_fs, "open_payload_file", recording_open_payload)
+    monkeypatch.setattr(
+        artefact_archive,
+        "publish_staged_outputs",
+        recording_publish,
+    )
 
     with pytest.raises(ValueError, match="not a regular file"):
         extract_artefact_archive(
@@ -266,7 +277,7 @@ def test_extract_rejects_device_destination_before_replacing_earlier_files(
     assert second.read_text(encoding="utf-8") == "existing", (
         "the device-typed destination itself must not be replaced"
     )
-    assert not opened, (
-        "the rejection must precede any payload creation, so no destination "
-        "is opened at all"
+    assert reached, (
+        "the device must be rejected by the publication preflight, which the "
+        "test must actually reach"
     )

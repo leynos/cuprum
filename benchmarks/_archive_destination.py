@@ -25,6 +25,7 @@ if typ.TYPE_CHECKING:
 
 
 _SYMLINK_LOOP = "archive member destination is a symlink loop: {name!r}"
+_ESCAPES = "extraction destination escapes output directory: {destination}"
 
 
 def resolve_destination(destination: pth.Path, name: str) -> pth.Path:
@@ -75,6 +76,12 @@ def _require_not_a_loop(destination: pth.Path, *, name: str) -> None:
     except OSError as exc:
         if exc.errno == errno.ELOOP:
             msg = _SYMLINK_LOOP.format(name=name)
+            raise ValueError(msg) from exc
+        if exc.errno == errno.ENOTDIR:
+            # A regular file on the walk is a destination escape, not a
+            # filesystem fault: report it like any other non-directory
+            # component so callers see the archive-specific diagnostic.
+            msg = _ESCAPES.format(destination=destination)
             raise ValueError(msg) from exc
         if exc.errno != errno.ENOENT:
             # A missing destination is expected: publication creates it. Any

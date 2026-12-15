@@ -286,3 +286,26 @@ def test_payload_identity_failure_after_opening_closes_the_descriptor(
     assert any("ownership unverified" in note for note in notes), (
         "the unverified payload entry must be reported on the primary error"
     )
+
+
+@_POSIX_ONLY
+@_ANCHORED_ONLY
+def test_retiring_a_payload_removes_it_from_cleanup_ownership(
+    tmp_path: pth.Path,
+) -> None:
+    """A retired payload basename is no longer treated as owned."""
+    output_root = tmp_path / "output"
+    output_root.mkdir()
+    root_fd = os.open(output_root, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        with staging_module.staging_area(root_fd) as area:
+            area.owned.append("staged.json")
+            area.retire("staged.json")
+            assert area.owned == [], (
+                "a retired basename must not remain in cleanup ownership"
+            )
+            # Retiring an unknown name is not an error.
+            area.retire("never-staged.json")
+            assert area.owned == [], "an unknown basename must be ignored"
+    finally:
+        os.close(root_fd)

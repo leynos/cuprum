@@ -41,7 +41,11 @@ from benchmarks._archive_layout import (
 from benchmarks._archive_limits import ArchiveLimits, ExpansionBudget
 from benchmarks._archive_members import member_data, require_supported_compression
 from benchmarks._archive_preflight import ArchiveLayout, preflight_archive
-from benchmarks._archive_publication import StagedOutput, publish_staged_outputs
+from benchmarks._archive_publication import (
+    PublicationTarget,
+    StagedOutput,
+    publish_staged_outputs,
+)
 from benchmarks._archive_root import create_output_root
 from benchmarks._archive_stream import stream_member_to_disk
 from benchmarks._archive_verify import verify_path_chain
@@ -258,9 +262,12 @@ def _publish_archive(
         outputs = stager.stage_all()
         publish_staged_outputs(
             outputs,
-            output_root=output_root,
-            output_fd=locked.descriptor,
-            payload_fd=staging.payload_fd,
+            target=PublicationTarget(
+                output_root=output_root,
+                output_fd=locked.descriptor,
+                payload_fd=staging.payload_fd,
+            ),
+            on_retired=staging.retire,
         )
     return outputs
 
