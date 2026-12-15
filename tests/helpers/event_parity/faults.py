@@ -17,17 +17,13 @@ import dataclasses as dc
 import typing as typ
 
 from tests.helpers.event_parity.callback_faults import _CallbackFaults
+from tests.helpers.event_parity.emitter_faults import _EmitterFaults
 from tests.helpers.event_parity.faults_support import (
-    EmitterFactory,
-    EmitterTransform,
     FaultCounter,
     Rewrite,
     _context_mode,
     _emit_event_wrapper,
     _emitter_factory,
-    _emitter_module,
-    _EmitterFault,
-    _flip_capture,
     _is_mode_tag_governed,
 )
 from tests.helpers.event_parity.hook_faults import _HookFaults
@@ -39,7 +35,7 @@ if typ.TYPE_CHECKING:
     from cuprum.events import ExecEvent
 
 
-class _FaultInstall(_CallbackFaults, _HookFaults):
+class _FaultInstall(_CallbackFaults, _EmitterFaults, _HookFaults):
     """Install one named fault at its seam for the duration of a block.
 
     Attributes
@@ -96,67 +92,6 @@ class _FaultInstall(_CallbackFaults, _HookFaults):
         """Replace one module attribute, remembering what to restore."""
         self._restores.append((module, attribute, getattr(module, attribute)))
         setattr(module, attribute, value)
-
-    def _install_emitter_field(self, field: str, value: object) -> None:
-        """Replace one field of every composed emitter."""
-        self._install_emitter_transform(
-            lambda emitter: dc.replace(emitter, **{field: value})
-        )
-
-    def _install_emitter_transform(self, transform: EmitterTransform) -> None:
-        """Apply an arbitrary transform to every composed emitter."""
-        module = _emitter_module()
-        fault = _EmitterFault(self.counter, transform)
-        fault.bind(_emitter_factory())
-        self._patch(module, "_line_event_emitter", fault)
-
-    def _install_emitter_factory(self, factory: EmitterFactory) -> None:
-        """Install a factory that decides per call whether to break the emitter."""
-        self._patch(_emitter_module(), "_line_event_emitter", factory)
-
-    # Emitter-field faults ---------------------------------------------------
-
-    def _install_cwd(self) -> None:
-        """Replace every line event's ``cwd`` with ``None``."""
-        self._install_emitter_field("cwd", None)
-
-    def _install_env(self) -> None:
-        """Replace every line event's ``env`` with ``None``."""
-        self._install_emitter_field("env", None)
-
-    def _install_program(self) -> None:
-        """Replace every line event's ``program`` with a wrong programme."""
-        self._install_emitter_field("program", "wrong-program")
-
-    def _install_argv(self) -> None:
-        """Replace every line event's ``argv`` with one missing the programme."""
-        self._install_emitter_field("argv", ("wrong-program",))
-
-    def _install_pid(self) -> None:
-        """Replace every line event's ``pid`` with a pid no child had."""
-        self._install_emitter_field("pid", -4242)
-
-    def _install_exec_id(self) -> None:
-        """Replace every line event's correlation token with a fresh one."""
-        from cuprum.events import new_exec_id
-
-        self._install_emitter_field("exec_id", new_exec_id())
-
-    def _install_tags(self) -> None:
-        """Invert the ``capture`` tag on every line event."""
-        self._install_emitter_transform(_flip_capture)
-
-    def _install_project(self) -> None:
-        """Replace every line event's trusted project name."""
-        self._install_emitter_field("project", "wrong-project")
-
-    def _install_env_mode(self) -> None:
-        """Clear every line event's environment-mode field."""
-        self._install_emitter_field("env_mode", None)
-
-    def _install_capture_mode(self) -> None:
-        """Clear every line event's capture-mode field."""
-        self._install_emitter_field("capture_mode", None)
 
     # Whole-factory faults ---------------------------------------------------
 

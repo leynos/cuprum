@@ -815,6 +815,20 @@ take effect when the user approves the plan.
   `make lint`, whose classic Pylint pass runs over the whole tree where a
   path-restricted local run had reported a clean 10.00/10. The lesson is
   recorded because it recurred: a narrower local check is not the gate.
+- D24. Decision (2026-12-15, review repair): the partial-hoist control is
+  driven through the composed callback under a real fault, not asserted on a
+  hand-built dictionary. The first version changed a mapping and repeated the
+  population check, which proved nothing: it would have passed had the
+  independent-metadata strategy been reverted, and it set ``env`` populated, so
+  it never reached the defect it was supposed to model. The control now binds a
+  working directory onto an env-less observation — the one combination where
+  the two fields disagree, since a wholly-absent fixture already has ``cwd``
+  unset and cannot show the fault — installs a `cwd_cleared_when_env_absent`
+  transform on the production emitter, and drives the real composed callback.
+  Disabling the fault leaves ``cwd`` set and the assertion fails, which is what
+  makes it a control. That fault in turn took `faults.py` past the cap, so the
+  emitter-field installers moved to `emitter_faults.py`; `faults.py` is 332
+  lines and the new module 117.
 
 ## Outcomes & retrospective
 

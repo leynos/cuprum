@@ -198,7 +198,8 @@ event-parity suite (roadmap item 5.2.3). They split by job:
 | `field_rules.py`      | the field and literal rules, and their helpers                                                       |
 | `mode_rules.py`       | the mode rule: capture, echo, callback, iterator, and overlap each witness themselves                |
 | `echo_witness.py`     | the echo witness: the shared sink is one interleaving of every contributor, each once                |
-| `faults.py`           | the emitter and line fault installers, and `installed`                                               |
+| `faults.py`           | the whole-factory, clock, mode and line fault installers, and `installed`                            |
+| `emitter_faults.py`   | the emitter-field fault installers, split from `faults.py` to stay under the line cap                |
 | `hook_faults.py`      | the hook, drain, and stamp fault installers                                                          |
 | `callback_faults.py`  | the caller-callback fault installers, split from `hook_faults.py` to stay under the line cap         |
 | `faults_support.py`   | the shared counter, emitter wrapper, module lookups, and seam types                                  |

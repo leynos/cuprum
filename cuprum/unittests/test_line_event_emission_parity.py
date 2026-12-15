@@ -16,6 +16,7 @@ fail on values it cannot copy.
 from __future__ import annotations
 
 import dataclasses as dc
+import pathlib
 import typing as typ
 import uuid
 
@@ -31,6 +32,7 @@ from cuprum.unittests.test_line_event_emission_support import (
     _make_bare_observation,
     _make_observation,
 )
+from tests.helpers.event_parity import faults
 
 if typ.TYPE_CHECKING:
     from cuprum.lines import LineStreamName
@@ -168,23 +170,37 @@ class TestEveryHoistedFieldIsPopulated:
             f"would compare equal; collided: {collisions!r}"
         )
 
-    def test_a_partial_hoist_is_caught_by_the_population_guard(self) -> None:
-        """Empting one field while the others stay set is still rejected.
+    def test_a_conditional_partial_hoist_is_caught_by_the_oracle(self) -> None:
+        """A hoist that clears ``cwd`` only when ``env`` is absent is rejected.
 
-        A guard that only distinguished the wholly-absent shape from the
-        wholly-present one would accept this: ``env`` is set, so the run looks
-        bound, yet ``cwd`` was silently dropped. The check above reads each
-        field on its own, which is what catches it.
+        This is the defect the independent-metadata strategy exists to reach,
+        and it needs an observation whose two fields disagree: a wholly-absent
+        fixture cannot show it, because ``cwd`` is already ``None`` there. The
+        control therefore binds a working directory onto an env-less
+        observation, so the fault has something to clear, and drives the real
+        composed callback so the failure is the production emitter's.
+
+        Disabling the fault leaves ``cwd`` intact and the assertion below
+        fails, which is what makes this a control rather than a restatement.
         """
-        values = dict(_fields(_observed_event()))
-        values["env"] = {"PARITY": "prop"}  # a bound run
-        values["cwd"] = None  # the field a partial hoist drops
+        bare = dc.replace(
+            _make_bare_observation((_captured.append,)),
+            cwd=pathlib.Path("/prop/workdir"),
+        )
+        _captured.clear()
+        with faults.installed("cwd_cleared_when_env_absent"):
+            # Composed inside the block: the fault replaces the emitter
+            # factory, and a callback composed before it would hold the real
+            # emitter.
+            line = _emit_one_line(bare)
 
-        emptied = sorted(name for name in _SHARED_FIELDS if values[name] is None)
-
-        assert emptied == ["cwd"], (
-            "the guard must name exactly the field that was emptied, not accept "
-            f"it because its neighbour is bound; it reported {emptied!r}"
+        values = _fields(line)
+        assert values["env"] is None, (
+            f"the fixture must leave env absent; it reported {values['env']!r}"
+        )
+        assert values["cwd"] is None, (
+            "the fault must clear cwd on an env-less observation with cwd set; "
+            f"it reported {values['cwd']!r}"
         )
 
     def test_the_absent_fixture_reports_none_rather_than_substituting(self) -> None:
