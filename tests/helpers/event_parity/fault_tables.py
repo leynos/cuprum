@@ -253,31 +253,43 @@ class SkippedDrain:
     applications: int
 
 
-# A skipped drain loses the parked awaitable hook's records on three shapes:
-# the two-stage pipeline (which also loses HOOK, because its mixed cell's two
-# hooks no longer agree), a ``lines()`` command, and a single-command pipeline
-# cell. The rule sets are literal predictions from the observed runs, and each
-# cell reaches its drain exactly once. The count is asserted so a replacement
-# that never ran cannot pass as evidence.
-SKIPPED_DRAINS: tuple[SkippedDrain, ...] = (
-    SkippedDrain(
-        BASE,
-        frozenset({checks.Rule.LINES, checks.Rule.HOOK, checks.Rule.TIME}),
-        "line",
-        1,
-    ),
-    SkippedDrain(
-        LINES_AWAITABLE,
-        frozenset({checks.Rule.LINES, checks.Rule.TIME}),
-        "line",
-        1,
-    ),
-    SkippedDrain(
-        PIPELINE_AWAITABLE,
-        frozenset({checks.Rule.LINES, checks.Rule.TIME}),
-        "line",
-        1,
-    ),
+# A skipped drain loses the parked awaitable hook's records in every cell that
+# has such a hook and is not silent. The rejection is regular, so it is derived
+# rather than tabulated: each such cell loses line records (LINES) and each
+# unspent reading is visible (TIME); a ``mixed`` cell additionally breaks the
+# two hooks' agreement, which HOOK reports. A concurrent cell reaches two
+# finalization paths, one per child, so its replacement is called twice; every
+# other qualifying cell reaches one. Measured across all 52 qualifying cells:
+# 26 awaitable cells trip ``LINES, TIME``, 26 mixed cells trip
+# ``LINES, HOOK, TIME``, and the only double-call cells are the two concurrent
+# ones. Deriving it keeps the acceptance criterion ("every non-silent cell with
+# an awaitable or mixed hook") and the test in agreement by construction.
+def _skipped_drain_for(cell: matrix.Cell) -> SkippedDrain:
+    """Return the rejection a skipped drain must produce in one qualifying cell.
+
+    Returns
+    -------
+    SkippedDrain
+        The predicted rules, primary field, and replacement call count.
+    """
+    rules = {checks.Rule.LINES, checks.Rule.TIME}
+    if cell.hook is matrix.HookKind.MIXED:
+        rules.add(checks.Rule.HOOK)
+    applies = 2 if cell.subject is matrix.Subject.CONCURRENT else 1
+    return SkippedDrain(cell, frozenset(rules), "line", applies)
+
+
+# Every non-silent cell whose hook is awaitable or mixed -- the scope the
+# acceptance criterion names.
+SKIPPED_DRAIN_CELLS: tuple[matrix.Cell, ...] = tuple(
+    cell
+    for cell in matrix.ALL_ITEMS
+    if not cell.is_silent
+    and cell.hook in {matrix.HookKind.AWAITABLE, matrix.HookKind.MIXED}
+)
+
+SKIPPED_DRAINS: tuple[SkippedDrain, ...] = tuple(
+    _skipped_drain_for(cell) for cell in SKIPPED_DRAIN_CELLS
 )
 
 
@@ -291,6 +303,7 @@ __all__ = [
     "ORDERED",
     "PIPELINE_AWAITABLE",
     "SKIPPED_DRAINS",
+    "SKIPPED_DRAIN_CELLS",
     "Applications",
     "ModeFault",
     "SkippedDrain",

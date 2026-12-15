@@ -129,16 +129,18 @@ def test_tags_every_phase_is_rejected_by_the_literal_rule() -> None:
 
 
 def test_skipped_final_drain_is_rejected() -> None:
-    """A no-op final drain loses the parked hook's records on every non-silent cell.
+    """A no-op final drain loses the parked hook's records in every such cell.
 
     The awaitable hook parks past ``exit`` and yields 200 turns, so a run that
-    does not wait for it loses every line record. This is why the drain cannot
-    be checked with a hook that merely yields once. The base cell covers the
-    pipeline shape; a ``lines()``-driven cell covers its own spawn and
-    finalization path, and a single-command pipeline cell covers a ``plan``
-    count the ``pipeline_stages`` tag does not press. Each cell's exact rule
-    set and primary field are asserted, so a skipped drain that stopped losing
-    a particular record is caught rather than passing as "some LINES finding".
+    does not wait for it loses every line record; this is why the drain cannot
+    be checked with a hook that merely yields once. The check runs the whole
+    scope the acceptance criterion names -- every non-silent cell whose hook is
+    ``awaitable`` or ``mixed``, 52 of them -- rather than a sample, and asserts
+    each cell's exact rule set, primary field, and replacement call count. The
+    predictions are derived from the cell (see ``_skipped_drain_for``) so the
+    criterion and the test cannot drift apart, and a skipped drain that stopped
+    losing a particular record is caught rather than passing as "some LINES
+    finding".
     """
     for predicted in SKIPPED_DRAINS:
         report, applied = _run_under("drain_skipped", predicted.cell)
