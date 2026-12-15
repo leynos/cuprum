@@ -115,24 +115,18 @@ class RunOutputOptions(_ResolvedOptionsMixin):
         of echoing, so a captured stream can remain silent and an echoed stream
         can be left uncaptured.
     capture_stdout : CapturePolicy | bool | None, keyword-only, default=None
-        How stdout is captured. ``None`` inherits ``capture``; a policy is
-        used as given; ``True`` and ``False`` are the shorthand's spelling for
-        a complete capture and no capture. A
-        :class:`~cuprum.capture_policy.BoundedCapture` retains the most recent
-        ``max_bytes`` of the stream and reports the exact dropped byte count, a
-        :class:`~cuprum.capture_policy.HeadBoundedCapture` retains its *first*
-        ``max_bytes`` with the same drop accounting, and a
-        :class:`~cuprum.capture_policy.FileBackedCapture` spills to a temporary
-        file past a threshold, reporting the path instead of the text. A
-        bounded *tail* text capture is refused before spawning under an
-        encoding whose code-point boundaries a truncated tail cannot repair,
-        which is every multi-byte codec except UTF-8 and fixed-width UTF-16 or
-        UTF-32; a bounded *head* capture admits nearly every encoding because
-        only its trailing edge is ever cut, refusing only the codecs whose
-        decoded text is not a prefix of the stream's (IDNA and punycode), and
-        byte captures are not restricted at all. The policy governs the capture
-        tap only: bytes a pipeline stage relays to the next stage are never
-        affected.
+        How stdout is captured. ``None`` inherits ``capture``; a policy is used
+        as given; ``True``/``False`` are the shorthand for capture/none. A
+        :class:`~cuprum.capture_policy.BoundedCapture` keeps the most recent
+        ``max_bytes``, a :class:`~cuprum.capture_policy.HeadBoundedCapture` its
+        *first* ``max_bytes``, both reporting the exact dropped byte count, and
+        a :class:`~cuprum.capture_policy.FileBackedCapture` spills to a file
+        past a threshold. A *tail* text capture is refused under an encoding
+        whose code-point boundaries a cut tail cannot repair (every multi-byte
+        codec but UTF-8 and fixed-width UTF-16/32); a *head* capture admits
+        nearly every encoding, refusing only IDNA and punycode, whose decoded
+        text is not a prefix of the stream's. The policy governs the capture tap
+        only: bytes a pipeline stage relays to the next stage are unaffected.
     capture_stderr : CapturePolicy | bool | None, keyword-only, default=None
         How stderr is captured, resolved exactly as ``capture_stdout`` is and
         independently of it, so the two streams can be configured differently
