@@ -127,6 +127,12 @@ class _WriterCompletion:
     cancelled: bool = False
     idle: asyncio.Event | None = None
     work_started: float | None = None
+    # The run's task record, so the late check can read the writer's own
+    # completion when the task has finished but its done-callback has not yet
+    # run. That window is real: a task completes, and asyncio schedules its
+    # callbacks for the next loop pass, so a drain round can see the writer
+    # done while `finished_at` is still unset.
+    tasks: _RunTaskOwnership | None = None
 
 
 def _reported_timeout(execution: _SubprocessExecution) -> float:
@@ -172,7 +178,7 @@ def _watch_writer_completion(
 ) -> _WriterCompletion:
     """Record when the stdin writer finishes, from now on."""
     idle = asyncio.Event()
-    completion = _WriterCompletion(idle=idle)
+    completion = _WriterCompletion(idle=idle, tasks=tasks)
     writer = tasks.stdin_task
     if writer is None:
         completion.finished_at = 0.0
@@ -261,12 +267,29 @@ def _writer_finished_late(
     """
     if writer.cancelled:
         return True
-    if writer.finished_at is None:
-        return True
+    finished_at = writer.finished_at
+    if finished_at is None:
+        # A done callback has not run yet, but the writer records its own
+        # completion in the frame that finishes, so that reading is the truth
+        # here. Only a writer that recorded neither is genuinely pending.
+        finished_at = _writer_own_completion(writer)
+        if finished_at is None:
+            return True
     deadline = _work_deadline(execution, work_started)
     if deadline is None:
         return False
-    return writer.finished_at > deadline
+    return finished_at > deadline
+
+
+def _writer_own_completion(writer: _WriterCompletion) -> float | None:
+    """Return the completion the writer recorded itself, if it recorded one."""
+    tasks = writer.tasks
+    if tasks is None:
+        return None
+    stdin_task = getattr(tasks, "stdin_task", None)
+    if stdin_task is not None and not stdin_task.done():
+        return None
+    return _recorded_completion(tasks)
 
 
 def _io_finished_late(

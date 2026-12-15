@@ -49,6 +49,7 @@ def _owned_tasks(
     consumers: tuple[asyncio.Task[typ.Any] | None, ...],
     captures: tuple[object, object] = (None, None),
     stdin_task: asyncio.Task[typ.Any] | None = None,
+    stdin_log: object = None,
 ) -> _RunTaskOwnership:
     """Return task ownership for a reconciliation case."""
     return typ.cast(
@@ -56,7 +57,7 @@ def _owned_tasks(
         types.SimpleNamespace(
             consumers=consumers,
             stdin_task=stdin_task,
-            stdin_log=None,
+            stdin_log=stdin_log,
             idle=None,
             captures=captures,
             discard_on_cancel=None,

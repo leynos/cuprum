@@ -113,6 +113,14 @@ def _apply_step(case: _Case, step: str, delta: float) -> None:
             case.stdin.finished = True
 
 
+def _last_completion_is_late(case: _Case) -> bool:
+    """Return whether the recorded line work finished after the work deadline."""
+    completed = case.activity.last_completed
+    if completed is None:
+        return False
+    return completed > case.state.work_started + _INCOMPLETE_WORK_SETTLE_S
+
+
 def _assert_bound(
     case: _Case,
     *,
@@ -129,6 +137,18 @@ def _assert_bound(
         assert preserve is False, "active work must not preserve the result"
         assert bound == pytest.approx(_INCOMPLETE_WORK_SETTLE_S - case.clock.now), (
             f"active work must report its remaining work window; got {bound!r}"
+        )
+        return
+    late = _last_completion_is_late(case)
+    if late:
+        # ADR-0034: a callback that finished after the work deadline raises the
+        # run's timeout, so a settled drain with late work neither preserves the
+        # result nor waits out a fresh pipe window.
+        assert preserve is False, (
+            "late work must not preserve the result, or it is reported as success"
+        )
+        assert bound == pytest.approx(0.0), (
+            f"late work must not restart the pipe window; got {bound!r}"
         )
         return
     assert preserve is True, "settled work must preserve the result"
@@ -148,16 +168,22 @@ def _assert_expiry(
     work_active: bool,
     expired: bool,
     work_expired: bool,
+    late: bool,
 ) -> None:
-    """Assert the drain expires exactly when its applicable window elapsed."""
-    window_elapsed = expired or work_expired
+    """Assert the drain expires exactly when its applicable window elapsed.
+
+    Late work is an expiry in its own right: the drain raises as soon as it
+    sees a completion past the work deadline, without waiting for the pipe
+    window to elapse.
+    """
+    window_elapsed = expired or work_expired or late
     if window_elapsed:
         assert raised is not None, (
             "the drain must expire once its applicable window elapsed"
         )
-        expected_preserve = not work_active
+        expected_preserve = not work_active and not late
         assert raised.preserve is expected_preserve, (
-            "only a settled drain preserves the command's result"
+            "only a settled, on-time drain preserves the command's result"
         )
         return
     assert raised is None, "the drain expired before its window elapsed"
@@ -205,6 +231,7 @@ def _run_step(case: _Case, step: str, delta: float) -> None:
         work_active=work_active,
         expired=expired,
         work_expired=work_expired,
+        late=_last_completion_is_late(case),
     )
 
 

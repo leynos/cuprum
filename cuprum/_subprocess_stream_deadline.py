@@ -263,11 +263,54 @@ class _DrainState:
     preserve: bool = False
 
 
+def _late_completion(
+    execution: _SubprocessExecution,
+    state: _DrainState,
+    completed: float | None,
+) -> bool:
+    """Return whether recorded line work finished after the work deadline.
+
+    Late work is not a reason to wait longer: ADR-0034 requires it to raise the
+    run's timeout. The check belongs here because the pipe window is the last
+    place a late completion could otherwise be mistaken for work still in
+    budget, and a survivor that writes a line every couple of seconds would
+    keep re-anchoring the window for as long as it kept writing.
+
+    Returns
+    -------
+    bool
+        ``True`` when the recorded completion is past the work deadline.
+    """
+    if completed is None:
+        return False
+    deadline = _work_deadline_for_drain(execution, state)
+    return deadline is not None and completed > deadline
+
+
+def _work_deadline_for_drain(
+    execution: _SubprocessExecution,
+    state: _DrainState,
+) -> float | None:
+    """Return the instant this drain's work window ends, or ``None`` unbounded.
+
+    Reached only from an unproven drain, where ``work_started`` is always set;
+    with a configured timeout the run's own deadline governs instead.
+
+    Returns
+    -------
+    float | None
+        The window's end instant, or ``None`` when the run has no bound.
+    """
+    if execution.timeout is not None:
+        return execution.started_at + execution.timeout
+    return state.work_started + _INCOMPLETE_WORK_SETTLE_S
+
+
 def _eof_bound(
     execution: _SubprocessExecution,
     state: _DrainState,
-) -> float:
-    """Return the remaining pipe-window budget, restarting it after work.
+) -> tuple[float, bool]:
+    """Return the pipe-window budget and whether it preserves the result.
 
     The pipe window bounds a survivor-held pipe; it does not time the caller's
     work. A callback that begins during the window and finishes before the
@@ -276,20 +319,30 @@ def _eof_bound(
     start again from there. A callback that never ran leaves the window
     untouched, so a pipe held open by a descendant still expires on schedule.
 
+    Only an on-time completion re-anchors the window. A completion after the
+    work deadline is late, and ADR-0034 has late work raise the run's timeout
+    rather than extend the drain; re-anchoring it would let a survivor that
+    writes periodically keep the drain alive past the deadline it already
+    overran. A late completion therefore reports a zero bound that does not
+    preserve the result, so the caller's next round expires as a timeout.
+
     Returns
     -------
-    float
-        The seconds left in the pipe window.
+    tuple[float, bool]
+        The seconds left in the pipe window, and whether an expiry now would
+        preserve the command's result.
     """
     activity = getattr(execution, "line_activity", None)
     completed = getattr(activity, "last_completed", None)
     started = state.settled_since
     if started is None:
         started = state.clock()
+    if _late_completion(execution, state, completed):
+        return 0.0, False
     if completed is not None and completed > started:
         state.settled_since = completed
         started = completed
-    return started + _INCOMPLETE_CLEANUP_DRAIN_S - state.clock()
+    return started + _INCOMPLETE_CLEANUP_DRAIN_S - state.clock(), True
 
 
 def _supervised_deadline_expired(
@@ -321,9 +374,9 @@ def _drain_bound(
                 return 0.0, False
             if state.settled_since is None:
                 state.settled_since = state.clock()
-            state.preserve = True
-            bound = _eof_bound(execution, state)
-            return bound, True
+            bound, preserves = _eof_bound(execution, state)
+            state.preserve = preserves
+            return bound, preserves
         return remaining, False
     if _work_active(execution, tasks):
         state.settled_since = None
@@ -331,8 +384,9 @@ def _drain_bound(
         return _work_remaining(execution, state.work_started, state.clock), False
     if state.settled_since is None:
         state.settled_since = state.clock()
-    state.preserve = True
-    return _eof_bound(execution, state), True
+    bound, preserves = _eof_bound(execution, state)
+    state.preserve = preserves
+    return bound, preserves
 
 
 def _continue_after_wait(
@@ -347,6 +401,15 @@ def _continue_after_wait(
         if remaining is not None and remaining <= 0:
             raise _CollectionExpiredError(preserve=False)
         return
+    if _late_completion(
+        execution,
+        state,
+        getattr(getattr(execution, "line_activity", None), "last_completed", None),
+    ):
+        # Late work is a timeout, not a reason to keep waiting. The pipe window
+        # returns a zero bound for it, so without this the round would spin
+        # without ever satisfying the elapsed check.
+        raise _CollectionExpiredError(preserve=False)
     if state.settled_since is None:
         # The work window expired and the work is now settled; give the pipe
         # its own short window rather than failing on the old one.

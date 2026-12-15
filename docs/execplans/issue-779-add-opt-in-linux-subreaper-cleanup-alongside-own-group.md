@@ -42,7 +42,10 @@ and observe, on Linux:
 - command output, exit status, and resource usage are unchanged;
 - on timeout, async cancellation, and ordinary command exit, every descendant
   of the command (including a worker in its own session) is stopped and reaped
-  within a documented cleanup allowance;
+  within a documented cleanup allowance; cleanup is bounded rather than
+  absolute, so a descendant in uninterruptible sleep, or one the kernel
+  reparents outside the supervisor's subtree, can survive it, and any such
+  survivor is reported as an incomplete cleanup rather than silently ignored;
 - an unrelated process, and the wait status of any other child of Cuprum's
   host process, are untouched;
 - clean-up signals are delivered only to processes that are provably still
@@ -117,7 +120,9 @@ ordinary-exit behaviour, the identity guarantee, and what remains out of reach.
      supervisor's children;
    - signals only those direct children, which are unreaped children and whose
      identifiers therefore cannot be recycled;
-   - reaps them, which makes their children the supervisor's children;
+   - reaps them, and rescans: a child's own descendants are reparented to the
+     supervisor when that child *exits*, not when it is reaped, so the rescan
+     is what finds the next level;
    - repeats until no children remain;
    with a single graceful `SIGTERM` window (`cancel_grace`) followed by a
    bounded forced window (`SIGKILL`). The supervisor then sends a `final`
@@ -190,7 +195,8 @@ Invariants:
   supervisor, so identity reuse cannot redirect it.
 - I3: The supervisor reaps every child it kills and never reaps a non-child.
 - I4: An ordinary command exit stops surviving descendants before the run
-  returns; inherited pipes reach EOF.
+  returns, or reports them as incomplete cleanup when the allowance expires
+  first; inherited pipes reach EOF unless a survivor is reported.
 - I5: Timeout and cancellation still raise `TimeoutExpired` / `CancelledError`
   after shielded cleanup completes.
 - I6: `INHERIT`, `OWN_GROUP`, and detached launch are unchanged.
@@ -920,10 +926,11 @@ The bounded-join thread's follow-up named one further defect: a settlement
 abandoned at the cleanup window never reaches its own teardown, so the run's
 spill files and parent-side output pipes stayed open. `_release_abandoned_run`
 now closes both in the abandonment path, and
-`test_stream_abandonment_contracts.py::test_an_abandoned_settlement_releases_captures_and_transports`
-checks the real spill file and the real transports with the reader parked
-throughout. Neither half of the release is load-bearing on its own: removing
-either makes that case fail on its own assertion.
+`test_an_abandoned_settlement_releases_captures_and_transports` in
+`test_stream_abandonment_contracts.py` checks the real spill file and the real
+transports with the reader parked throughout. Neither half of the release is
+load-bearing on its own: removing either makes that case fail on its own
+assertion.
 
 The round-29 assessments named three further defects, all now settled:
 
@@ -1022,9 +1029,9 @@ snapshot omission. The snapshot was fixed first, in `613fae5ba`. Of the three:
 
 The assessment's first finding — releasing on the initial-cancellation branch —
 was disputed at the time. That dispute was **wrong**: the finding stands, and
-the round-36 correction below explains why my rebuttal was unsound. The record
-is kept rather than rewritten, because the reasoning that made the wrong answer
-look convincing is the useful part.
+the round-36 correction below explains why that rebuttal was unsound. The
+record is kept rather than rewritten, because the reasoning that made the wrong
+answer look convincing is the useful part.
 
 Round 36 produced one confirmed defect and one disproved premise.
 
@@ -1035,16 +1042,16 @@ cancelling `_release_abandoned_run` during the close left `tmp0ub22te9` behind
 without the shield and nothing with it. The close is now shielded and
 `test_cancelling_during_the_close_still_removes_the_spill` fails when it is not.
 
-The initial-cancellation release was first reported unreachable by me and
-removed. That was wrong, and the third assessment round named the interleaving
-I had missed: the reconciliation runs under a shield that waits for its inner
-task *without a bound*, so a reader that suppresses cancellation keeps that
-task in the consumer gather and it never reaches capture finalization. My probe
-had used a plain coroutine as the reconcile, which has no shield, so it always
-settled — the test was measuring the wrong thing. Re-probed with the production
-reconciliation, a real spill and real pipes: the spill survived and the stdout
-transport was still open at return. The cancellation branch releases the run
-once the allowance expires with the settlement still running, and
+The initial-cancellation release was first reported unreachable and removed.
+That was wrong, and the third assessment round named the interleaving the
+rebuttal missed: the reconciliation runs under a shield that waits for its
+inner task *without a bound*, so a reader that suppresses cancellation keeps
+that task in the consumer gather and it never reaches capture finalization. The
+probe had used a plain coroutine as the reconcile, which has no shield, so it
+always settled — the test was measuring the wrong thing. Re-probed with the
+production reconciliation, a real spill and real pipes: the spill survived and
+the stdout transport was still open at return. The cancellation branch releases
+the run once the allowance expires with the settlement still running, and
 `test_a_cancelled_production_reconcile_releases_the_run` fails without it.
 
 The lesson is recorded because it cost two rounds: a probe must exercise the
