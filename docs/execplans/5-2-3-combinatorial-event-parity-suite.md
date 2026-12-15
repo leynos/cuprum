@@ -2077,7 +2077,9 @@ No new dependency. New test-only interfaces, owned by
 # matrix.py
 class HookKind(enum.StrEnum): ...  # SYNC, ASYNC, AWAITABLE, MIXED
 
+
 class Subject(enum.StrEnum): ...  # COMMAND, PIPELINE, LINES, BYTES, CONCURRENT
+
 
 @dc.dataclass(frozen=True, slots=True)
 class OutputMode:
@@ -2087,6 +2089,7 @@ class OutputMode:
 
     @property
     def is_silent(self) -> bool: ...
+
 
 @dc.dataclass(frozen=True, slots=True)
 class Cell:
@@ -2100,9 +2103,11 @@ class Cell:
     @property
     def is_byte_mode(self) -> bool: ...
 
+
 MATRIX: tuple[Cell, ...]  # 96 cells; COMMAND, PIPELINE, and LINES
 D12_ITEMS: tuple[Cell, ...]  # 12 BYTES, 4 CONCURRENT
 ALL_ITEMS: tuple[Cell, ...]  # MATRIX + D12_ITEMS
+
 
 # runner.py
 @dc.dataclass(frozen=True, slots=True)
@@ -2111,11 +2116,13 @@ class StageWitness:
     cwd: str
     parity: str | None
 
+
 @dc.dataclass(frozen=True, slots=True)
 class JournalEntry:
     source: typ.Literal["hook", "callback"]
     stream: str
     text: str
+
 
 @dc.dataclass(frozen=True, slots=True)
 class CellRun:
@@ -2130,13 +2137,16 @@ class CellRun:
     captured: tuple[str | None, str | None]
     witnesses: tuple[StageWitness, ...]
 
+
 def run_cell(
     cell: Cell, workdir: Path, clock_modules: tuple[types.ModuleType, ...]
 ) -> CellRun: ...
 def fresh_workdir() -> Path: ...
 
+
 # checks.py
 class Rule(enum.StrEnum): ...  # FIELD, LITERAL, LINES, TIME, HOOK, ORDER, MODE
+
 
 @dc.dataclass(frozen=True, slots=True)
 class Violation:
@@ -2146,18 +2156,22 @@ class Violation:
     expected: str
     actual: str
 
+
 @dc.dataclass(frozen=True, slots=True)
 class Report:
     violations: tuple[Violation, ...]
     examined: cabc.Mapping[Rule, int]
 
+
 def applies(rule: Rule, cell: Cell) -> bool: ...
 def check(run: CellRun) -> Report: ...
 def render(cell: Cell, found: cabc.Sequence[Violation]) -> str: ...
 
+
 # faults.py
 @contextlib.contextmanager
 def installed(name: str | None) -> cabc.Iterator[FaultCounter]: ...
+
 
 # Installs the named fault from Table 3 at its seam for the duration of the
 # block, restoring the seam on exit; ``None`` installs nothing. The counter
