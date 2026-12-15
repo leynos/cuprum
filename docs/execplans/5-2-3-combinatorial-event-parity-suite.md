@@ -724,18 +724,20 @@ take effect when the user approves the plan.
   The raw comparison lives in `byte_capture.py`, split from `mode_rules.py` to
   stay under the cap.
 - D20. Decision (2026-12-15, review repair): the `Run time` tolerance is met,
-  and the 112-second figure is recorded as a saturation observation rather than
-  as a breach of the trigger. The trigger says "stop if the new modules add
-  more than 60 seconds to a serial run confined to two processors". Measured
-  that way, all six modules and 229 items take 28.92 s at load average 48-68,
-  with the slowest single item at 1.68 s, so neither half of the trigger fires.
-  The 112-second run was taken at load average 132 on the same machine, where a
-  bare interpreter spawn alone cost about 470 ms against about 30 ms idle; that
-  load is a property of the host, not of the modules, and reproducing it would
-  measure the host's queue rather than the suite. Both figures stay in the plan
-  with the load each was taken at, so a reader can see which one the trigger is
-  judged against. The suite's cost is dominated by one real child per cell,
-  which is the property under test and cannot be reduced without weakening it.
+  and the earlier over-budget figure is recorded as a saturation observation
+  rather than as a breach of the trigger. The trigger says "stop if the new
+  modules add more than 60 seconds to a serial run confined to two processors".
+  Measured that way, all six modules and 229 items take 28.92 s at load average
+  48-68, with the slowest single item at 1.68 s, so neither half of the trigger
+  fires. The over-budget run was about 112 s at load average 132 on the same
+  machine, where a bare interpreter spawn alone cost about 470 ms against about
+  30 ms idle; it also covered a smaller set, the four modules then present, 165
+  items. That load is a property of the host, not of the modules, and
+  reproducing it would measure the host's queue rather than the suite. Both
+  figures stay in the plan with the load and item count each was taken at, so a
+  reader can see which one the trigger is judged against. The suite's cost is
+  dominated by one real child per cell, which is the property under test and
+  cannot be reduced without weakening it.
 
 ## Outcomes & retrospective
 
@@ -767,15 +769,15 @@ the reasons and the escalation are recorded in this section and in
    labels, and the behaviour module, 229 items in all. Pinned to two processors
    they took 28.92 s at load average 48-68 on 2026-12-15 — inside the plan's
    60-second budget — and the slowest single item was 1.68 s, well inside the
-   ten-second trigger. Under heavier contention the same set reached 112 s at
-   load average 132; that figure is recorded with its load (D20) as an
-   observation about the host, not as a breach of the trigger, because a bare
-   interpreter spawn alone cost about 470 ms there against about 30 ms idle and
-   only about 10 seconds of the elapsed time was user CPU. The suite spawns a
-   real child per cell, so its wall time tracks spawn cost, not the size of the
-   change. Hosted CI ran the same commit (`8846fd550`, whose tree is
-   byte-identical to the one that local run used) and passed every Python test
-   job.
+   ten-second trigger. An earlier run at load average 132 took about 112 s, but
+   that was the then-current four modules and 165 items, not this set; it is
+   recorded with its load (D20) as an observation about the host rather than as
+   a breach of the trigger, because a bare interpreter spawn alone cost about
+   470 ms there against about 30 ms idle and only about 10 seconds of the
+   elapsed time was user CPU. The suite spawns a real child per cell, so its
+   wall time tracks spawn cost, not the size of the change. Hosted CI ran the
+   same commit (`8846fd550`, whose tree is byte-identical to the one that local
+   run used) and passed every Python test job.
 
    The whole-suite `make test` result is a separate matter from the trigger and
    is reported as measured rather than as passed: at `253c4e31a`, whose code is
