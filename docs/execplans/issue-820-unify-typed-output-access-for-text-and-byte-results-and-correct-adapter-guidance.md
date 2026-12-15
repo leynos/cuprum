@@ -215,7 +215,7 @@ these is reached:
       `cuprum/sh/output_views.py`, the timeout helper in
       `cuprum/sh/partial_output_views.py`, and wired `.streams` onto
       `CommandResult` and `BytesCommandResult` (inherited by `CapturedResult`).
-      Committed at `02c6c975a`.
+      Committed as the first commit on this branch.
 - [x] Milestone 2: unit tests (`test_output_views.py`,
       `test_partial_output_views.py`), the typing fixture
       `output_views_valid.py`, and negative ty cases added to
