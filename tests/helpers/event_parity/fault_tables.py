@@ -204,11 +204,16 @@ MODE_FAULTS: tuple[ModeFault, ...] = (
     ModeFault(
         "echo_dropped",
         lambda cell: cell.mode.echo,
-        # One call per read chunk, so the count is not fixed; every echoed
-        # stream's bytes arrive in at least one chunk.
-        lambda cell: Applications(
-            minimum=_composed_streams(cell) if cell.mode.echo else 0,
-            maximum=None,
+        # With echo on, the seam is called once per read chunk, so the count is
+        # not fixed: every echoed stream's bytes arrive in at least one chunk.
+        # With echo off, production never calls it at all -- the call is guarded
+        # by ``echo_output`` -- so the expected count there is exactly zero.
+        # A bare minimum of zero would also accept a fault that bit in a cell
+        # it must leave untouched.
+        lambda cell: (
+            Applications(minimum=_composed_streams(cell), maximum=None)
+            if cell.mode.echo
+            else _exact(0)
         ),
         frozenset({checks.Rule.MODE}),
         "echo",
