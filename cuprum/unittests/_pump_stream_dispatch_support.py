@@ -356,13 +356,19 @@ async def _run_with_inline_executor(awaitable: cabc.Awaitable[object]) -> None:
 
 def install_closing_rust_pump(
     monkeypatch: pytest.MonkeyPatch,
+    *,
+    downstream_closed: bool = False,
 ) -> _ClosingRustPumpDescriptors:
     """Patch the native pump to consume the writer FD, as Rust does.
 
     Parameters
     ----------
     monkeypatch : pytest.MonkeyPatch
-        Fixture used to replace ``rust_pump_stream``.
+        Fixture used to replace the native pump entry points.
+    downstream_closed : bool
+        What the double reports as its terminal outcome. The default is a
+        clean transfer, which is what most hop tests model; a post-close
+        scenario passes ``True`` so the dispatcher runs the bounded settle.
 
     Returns
     -------
@@ -371,16 +377,21 @@ def install_closing_rust_pump(
     """
     received: _ClosingRustPumpDescriptors = {}
 
-    def closing_rust_pump(reader_fd: int, writer_fd: int) -> int:
+    def closing_rust_pump(reader_fd: int, writer_fd: int) -> tuple[int, bool]:
         """Record the writer descriptor and close it, mirroring ``OwnedFd``."""
         del reader_fd
         received["writer_fd"] = writer_fd
         os.close(writer_fd)
-        return 0
+        return 0, downstream_closed
 
     import cuprum._streams_rs as streams_rs
 
+    # The pipeline hop submits the pipeline entry point, so the double must
+    # stand in for that one; a probe declining it would silently route these
+    # tests through the Python pump.
     monkeypatch.setattr(streams_rs, "rust_pump_stream", closing_rust_pump)
+    monkeypatch.setattr(streams_rs, "rust_pump_pipeline_stream", closing_rust_pump)
+    monkeypatch.setattr(streams_rs, "has_pipeline_pump", lambda: True)
     return received
 
 

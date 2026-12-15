@@ -17,18 +17,18 @@ class _NativePumpExecutor(typ.Protocol):
 
     def submit(
         self,
-        function: cabc.Callable[[int, int], int],
+        function: cabc.Callable[[int, int], tuple[int, bool]],
         reader_fd: int,
         writer_fd: int,
         /,
-    ) -> cf.Future[int]:
+    ) -> cf.Future[tuple[int, bool]]:
         """Submit native pumping and return its terminal future."""
         raise NotImplementedError
 
 
 def _settle_native_pump_future(
-    future: cf.Future[int],
-    function: cabc.Callable[[int, int], int],
+    future: cf.Future[tuple[int, bool]],
+    function: cabc.Callable[[int, int], tuple[int, bool]],
     reader_fd: int,
     writer_fd: int,
 ) -> None:
@@ -50,10 +50,10 @@ _IDLE_NATIVE_PUMP_WORKERS = 4
 class _NativePumpJob:
     """One native pump call awaiting a worker."""
 
-    function: cabc.Callable[[int, int], int]
+    function: cabc.Callable[[int, int], tuple[int, bool]]
     reader_fd: int
     writer_fd: int
-    future: cf.Future[int]
+    future: cf.Future[tuple[int, bool]]
 
 
 class _NativePumpWorker:
@@ -141,13 +141,13 @@ class _PooledNativePumpExecutor(_NativePumpExecutor):
     @typ.override
     def submit(
         self,
-        function: cabc.Callable[[int, int], int],
+        function: cabc.Callable[[int, int], tuple[int, bool]],
         reader_fd: int,
         writer_fd: int,
         /,
-    ) -> cf.Future[int]:
+    ) -> cf.Future[tuple[int, bool]]:
         """Hand one native descriptor pair to a worker without queueing it."""
-        future: cf.Future[int] = cf.Future()
+        future: cf.Future[tuple[int, bool]] = cf.Future()
         job = _NativePumpJob(
             function=function,
             reader_fd=reader_fd,
@@ -163,7 +163,7 @@ class _NativePumpRuntime:
     """Own native-worker execution and retention at one pump boundary."""
 
     executor: _NativePumpExecutor
-    retained_futures: set[cf.Future[int]]
+    retained_futures: set[cf.Future[tuple[int, bool]]]
 
 
 # Keep uninterruptible native I/O outside ``asyncio.run`` executor shutdown.

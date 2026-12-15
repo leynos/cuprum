@@ -64,7 +64,7 @@ def _resume_reader_after_rust_pump_cleanup(cleanup: _RustPumpCompletion) -> None
 
 
 def _complete_rust_pump(
-    completed: cf.Future[int],
+    completed: cf.Future[tuple[int, bool]],
     cleanup: _RustPumpCompletion,
 ) -> None:
     """Finalize descriptors independently of whether the original loop survives."""
@@ -76,10 +76,15 @@ def _complete_rust_pump(
 
 
 def _finalize_native_pump_resources(
-    completed: cf.Future[int],
+    completed: cf.Future[tuple[int, bool]],
     cleanup: _RustPumpCompletion,
 ) -> None:
     """Release callback-owned descriptors after shared terminal handling."""
+    # Record the close verdict while the result is still readable: the
+    # coordinator decides between an ordinary settle and a release from it,
+    # after this callback has already closed every duplicate.
+    if not completed.cancelled() and completed.exception() is None:
+        cleanup.state.downstream_closed = bool(completed.result()[1])
     try:
         _close_rust_reader_fd(cleanup.native_fds.reader_fd)
     finally:
@@ -112,7 +117,7 @@ def _schedule_native_pump_completion(cleanup: _RustPumpCompletion) -> None:
 
 
 def _finalize_rust_pump_cleanup(
-    completed: cf.Future[int],
+    completed: cf.Future[tuple[int, bool]],
     cleanup: _RustPumpCompletion,
 ) -> None:
     """Close worker descriptors and schedule reader resumption when possible."""
@@ -155,7 +160,7 @@ async def _await_native_pump_cleanup(
     )
 
 
-def _consume_native_pump_result(future: asyncio.Future[int]) -> None:
+def _consume_native_pump_result(future: asyncio.Future[tuple[int, bool]]) -> None:
     """Retrieve a worker failure after caller cancellation leaves it unawaited."""
     if not future.cancelled():
         future.exception()

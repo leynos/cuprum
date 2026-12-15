@@ -36,6 +36,8 @@ enum Transition {
     Wrote(WriteEvent),
     /// The read returned zero bytes: end of input.
     Eof,
+    /// A chunk was read after the writer latched closed, and was discarded.
+    Drained,
 }
 
 /// The non-fatal outcome of writing a chunk while the writer is open.
@@ -152,9 +154,38 @@ pub(crate) enum Flow {
 ///
 /// assert_eq!(advance(&mut state, 0, || unreachable!())?, Flow::Stop);
 /// ```
+#[cfg(test)]
 pub(crate) fn advance<E>(
     state: &mut PumpState,
     read_len: usize,
+    write_once: impl FnOnce() -> Result<WriteEvent, E>,
+) -> Result<Flow, E> {
+    advance_with(state, read_len, TransferMode::DrainToEof, write_once)
+}
+
+/// What the loop does once a write has latched the writer closed.
+///
+/// One transfer loop serves two contracts, and this decision is the only
+/// difference between them. `DrainToEof` is the historical standalone pump: it
+/// keeps reading without writing until end of input, so an existing caller
+/// sees exactly the behaviour it always had. `StopAtClose` is the pipeline
+/// contract: holding the read end open is what keeps a still-writing producer
+/// alive, so the transfer must end at the close and leave the reader to the
+/// caller that can release it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum TransferMode {
+    /// Keep reading after the close, discarding what is read, until EOF.
+    #[default]
+    DrainToEof,
+    /// Stop at the close and report it.
+    StopAtClose,
+}
+
+/// [`advance`] with an explicit post-close transfer mode.
+pub(crate) fn advance_with<E>(
+    state: &mut PumpState,
+    read_len: usize,
+    mode: TransferMode,
     write_once: impl FnOnce() -> Result<WriteEvent, E>,
 ) -> Result<Flow, E> {
     let transition = if read_len == 0 {
@@ -162,10 +193,14 @@ pub(crate) fn advance<E>(
     } else if state.writer_open() {
         Transition::Wrote(write_once()?)
     } else {
-        // The caller must not have read this chunk: a latched writer ends the
-        // loop. Reaching here with a chunk means the caller kept reading, and
-        // `step` reports the stop so the caller can release the reader.
-        return Ok(Flow::DownstreamClosed);
+        match mode {
+            // A latched writer ends the transfer, and the caller releases the
+            // reader rather than reading a chunk nothing will consume.
+            TransferMode::StopAtClose => return Ok(Flow::DownstreamClosed),
+            // The standalone contract: the chunk the caller already read is
+            // discarded, and the loop continues to end of input.
+            TransferMode::DrainToEof => Transition::Drained,
+        }
     };
     Ok(step(state, transition))
 }
@@ -187,6 +222,9 @@ pub(crate) fn advance<E>(
 const fn step(state: &mut PumpState, transition: Transition) -> Flow {
     match transition {
         Transition::Eof => Flow::Stop,
+        // A discarded chunk adds no bytes and cannot reopen the writer, so the
+        // drain continues until the read that sees end of input.
+        Transition::Drained => Flow::Continue,
         Transition::Wrote(event) => {
             apply_write(state, event);
             // Only a latching write ends the loop; `apply_write` is what
@@ -225,9 +263,14 @@ const fn apply_write(state: &mut PumpState, write: WriteEvent) {
 /// resulting state alone cannot distinguish "never called" from "called and
 /// its result discarded".
 #[cfg(any(test, kani))]
-pub(crate) fn drive(state: &mut PumpState, read_len: usize, write: WriteEvent) -> (Flow, bool) {
+pub(crate) fn drive(
+    state: &mut PumpState,
+    read_len: usize,
+    mode: TransferMode,
+    write: WriteEvent,
+) -> (Flow, bool) {
     let mut invoked = false;
-    let outcome = advance(state, read_len, || {
+    let outcome = advance_with(state, read_len, mode, || {
         invoked = true;
         Ok::<WriteEvent, std::convert::Infallible>(write)
     });

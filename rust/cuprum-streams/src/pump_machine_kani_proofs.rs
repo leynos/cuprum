@@ -26,7 +26,7 @@
 //! code outside the module can neither construct a `Transition` nor name
 //! `step`, and fail if either is widened.
 
-use super::{Flow, PumpState, WriteEvent, drive};
+use super::{Flow, PumpState, TransferMode, WriteEvent, drive};
 
 fn any_write() -> WriteEvent {
     let bytes: u64 = kani::any();
@@ -41,7 +41,7 @@ fn any_write() -> WriteEvent {
 fn total_is_monotonic_across_a_step() {
     let mut state = PumpState::from_parts(kani::any(), kani::any());
     let before = state.total_written();
-    drive(&mut state, kani::any(), any_write());
+    drive(&mut state, kani::any(), TransferMode::StopAtClose, any_write());
     kani::assert(
         state.total_written() >= before,
         "the running total never decreases",
@@ -52,7 +52,7 @@ fn total_is_monotonic_across_a_step() {
 fn loop_stops_on_eof_or_a_downstream_close() {
     let mut state = PumpState::from_parts(kani::any(), kani::any());
     let read_len: usize = kani::any();
-    let (flow, _) = drive(&mut state, read_len, any_write());
+    let (flow, _) = drive(&mut state, read_len, TransferMode::StopAtClose, any_write());
     kani::assert(
         (flow != Flow::Continue) == (read_len == 0 || !state.writer_open()),
         "the loop stops exactly on end of input or a closed writer",
@@ -73,7 +73,7 @@ fn closed_writer_stops_without_writing() {
     let mut state = PumpState::from_parts(kani::any(), false);
     let before = state.total_written();
     let read_len: usize = kani::any();
-    let (flow, invoked) = drive(&mut state, read_len, any_write());
+    let (flow, invoked) = drive(&mut state, read_len, TransferMode::StopAtClose, any_write());
     kani::assert(!invoked, "a closed writer is never written to");
     kani::assert(!state.writer_open(), "a closed writer never reopens");
     kani::assert(
@@ -94,7 +94,7 @@ fn eof_never_writes() {
     // writer's state.
     let mut state = PumpState::from_parts(kani::any(), kani::any());
     let before = state;
-    let (flow, invoked) = drive(&mut state, 0, any_write());
+    let (flow, invoked) = drive(&mut state, 0, TransferMode::StopAtClose, any_write());
     kani::assert(!invoked, "EOF must not attempt a write");
     kani::assert(flow == Flow::Stop, "EOF stops the loop");
     kani::assert(state == before, "EOF leaves the state unchanged");
@@ -113,7 +113,7 @@ fn write_counts_bytes_and_latches_by_variant() {
     };
     let read_len: usize = kani::any();
     kani::assume(read_len != 0);
-    let (_, invoked) = drive(&mut state, read_len, write);
+    let (_, invoked) = drive(&mut state, read_len, TransferMode::StopAtClose, write);
     kani::assert(invoked, "an open writer and a chunk must perform the write");
     kani::assert(
         state.total_written() == before.saturating_add(bytes),
@@ -131,7 +131,7 @@ fn total_stays_monotonic_over_three_steps() {
     let mut state = PumpState::start();
     let mut before = state.total_written();
     for _ in 0..3 {
-        drive(&mut state, kani::any(), any_write());
+        drive(&mut state, kani::any(), TransferMode::StopAtClose, any_write());
         kani::assert(
             state.total_written() >= before,
             "the running total never decreases across iterations",

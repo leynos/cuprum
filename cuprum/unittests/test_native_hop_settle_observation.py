@@ -56,7 +56,10 @@ def _settled_native_hop(
     reader: asyncio.StreamReader,
 ) -> tuple[bool, list[StreamOperationEvent]]:
     """Dispatch one native hop and return its result and observed events."""
-    install_closing_rust_pump(monkeypatch)
+    # The worker reports a downstream close, which is the only case that
+    # warrants a post-close window: a clean transfer has nothing left to
+    # settle and must not be reported as a close.
+    install_closing_rust_pump(monkeypatch, downstream_closed=True)
     bypass_reader_drain(monkeypatch)
     events: list[StreamOperationEvent] = []
 
@@ -144,4 +147,52 @@ def test_a_native_hop_is_not_reported_as_a_python_transfer(
     assert not transfers, (
         "the native worker wrote the hop's bytes, so the coordinator must not "
         f"report a Python transfer, got {[event.operation for event in events]}"
+    )
+
+
+def test_a_clean_transfer_is_not_reported_as_a_downstream_close(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A worker that reached EOF needs no settle and reports no close.
+
+    The dispatcher must not run the post-close window for an ordinary
+    transfer: draining an exhausted reader settles nothing, and reporting
+    ``downstream_closed`` for it would be a false record an operator would
+    read as a consumer that hung up.
+    """
+    install_closing_rust_pump(monkeypatch)
+    bypass_reader_drain(monkeypatch)
+    events: list[StreamOperationEvent] = []
+    reader = typ.cast("asyncio.StreamReader", _FinishedReader([b"payload"]))
+
+    with _nonblocking_pipe_pair() as (
+        read_fd,
+        read_write_fd,
+        write_read_fd,
+        write_fd,
+    ):
+        del read_write_fd, write_read_fd
+        writer = mock.MagicMock(spec=asyncio.StreamWriter)
+        writer.wait_closed = mock.AsyncMock()
+        monkeypatch.setattr(
+            _pipeline_streams,
+            "_extract_stream_fd",
+            lambda stream: read_fd if stream is reader else write_fd,
+        )
+
+        async def dispatch() -> None:
+            """Run the dispatcher under an observing hook."""
+            with observe_stream_operation(events.append):
+                await _pipeline_streams._pump_stream_dispatch(reader, writer)
+
+        asyncio.run(_run_with_inline_executor_returning(dispatch()))
+
+    settles = [
+        event
+        for event in events
+        if event.operation is StreamOperation.NATIVE_HOP_SETTLE
+    ]
+    assert not settles, (
+        "a clean transfer must not run the post-close window, got "
+        f"{[event.outcome for event in settles]}"
     )

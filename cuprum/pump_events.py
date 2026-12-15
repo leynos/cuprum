@@ -37,7 +37,10 @@ class RustPumpDeclineReason(enum.StrEnum):
     could not be re-opened or duplicated for the native worker: the
     descriptors existed when extraction read them, but one may already have
     been closed by the time duplication re-opened it, or the process may have
-    exhausted its descriptors.
+    exhausted its descriptors. ``PIPELINE_PUMP_UNAVAILABLE`` means the
+    installed extension predates the pipeline entry point, so it can only
+    drain to end of input; the hop falls back to the Python pump rather than
+    silently keeping a still-writing producer alive.
 
     Examples
     --------
@@ -53,6 +56,7 @@ class RustPumpDeclineReason(enum.StrEnum):
     BLOCKING_MODE_UNAVAILABLE = "blocking_mode_unavailable"
     DUPLICATE_FDS_UNAVAILABLE = "duplicate_fds_unavailable"
     PLATFORM_UNSUPPORTED = "platform_unsupported"
+    PIPELINE_PUMP_UNAVAILABLE = "pipeline_pump_unavailable"
 
 
 class RustPumpHandoffOutcome(enum.StrEnum):
