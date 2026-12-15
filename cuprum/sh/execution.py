@@ -68,15 +68,13 @@ class ProcessGroupPolicy(enum.StrEnum):
     is the child subreaper of the command it starts. When a descendant's parent
     exits, the supervisor adopts it even if it changed its session or process
     group, so teardown on a timeout or cancellation stops and reaps the whole
-    descendant subtree, including a worker that called ``setsid()``.
-    The guarantee applies on ordinary exit too: surviving descendants are
-    stopped before the run returns, so a process that must outlive its
-    launcher belongs on ``launch_detached()`` rather than under this policy.
-    The supervisor signals only its own unreaped children, so a recycled
-    process identifier cannot be signalled. It is not a sandbox: a process
-    outside the descendant subtree is out of reach. The policy is available
-    only on Linux and only through ``run()`` / ``run_sync()`` and their byte
-    counterparts; the other entry points reject it.
+    descendant subtree, including a worker that called ``setsid()``. Surviving
+    descendants are stopped on ordinary exit too, so a process that must
+    outlive its launcher belongs on ``launch_detached()``. The supervisor
+    signals only its own unreaped children, so a recycled identifier cannot be
+    signalled. It is not a sandbox: a process outside the subtree is out of
+    reach. The policy is Linux-only and available only through ``run()`` /
+    ``run_sync()`` and their byte counterparts; other entry points reject it.
 
     ``OWN_GROUP`` is rejected with a :class:`ValueError` at spawn on Windows,
     which has no POSIX process group and no way to assign a Job Object
