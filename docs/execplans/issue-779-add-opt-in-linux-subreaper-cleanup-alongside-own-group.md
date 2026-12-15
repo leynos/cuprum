@@ -570,7 +570,14 @@ differs; injected-double tests assert the double was actually called.
   default-EOF change into `_subprocess_stdin.py` and `cuprum/sh/execution.py`;
   the stdin suites (237 cases) and the drain suites all pass on the result. The
   formal review's evidence was invalidated by the rebase, so a fresh review and
-  both assessments were requested against the new head.
+  both assessments were requested against the new head. The rebase also exposed
+  a Pylint `too-many-lines` failure the local sub-targets had not: `main` grew
+  `cuprum/sh/execution.py` to 388 and this branch's policy documentation took
+  it to 402. Neither `make python-lint` nor `make duplication` runs the
+  strict-surface `too-many-lines` check on a file the branch edits only in
+  prose; only `make lint` does. The docstring now says the same in two fewer
+  lines, and the lesson is that a rebased tree needs `make lint`, not the
+  sub-targets that stand in for it during a quick loop.
 
 ## Decision log
 
