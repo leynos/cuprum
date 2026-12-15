@@ -748,7 +748,8 @@ the reasons and the escalation are recorded in this section and in
    inferred: a bare interpreter spawn cost about 470 ms against about 30 ms
    idle, and only about 10 seconds of the elapsed time was user CPU. The suite
    spawns a real child per cell, so its wall time tracks spawn cost. Hosted CI
-   ran the identical tree and passed every Python test job.
+   ran the same commit (`8846fd550`, whose tree is byte-identical to the one
+   this local run used) and passed every Python test job.
 
 What changed from the plan:
 
@@ -1595,11 +1596,16 @@ c0e871fc5 production diff  cuprum/_observability.py    +34 -16  (only file)
 c0e871fc5..b35537bad       emission path: cuprum/_stream_line_consumer.py +20 -2
 ```
 
-EP-M3 historical validation, run 2026-12-14 with the committed harness. Each
-tree is a `git archive` of the named commit, extracted under a scratch
-directory; the driver is `tests/helpers/event_parity`'s committed harness,
-invoked with `python -P` from outside the repository and guarded to refuse any
-tree but the one expected. `AXIOM-HISTORY` re-verified:
+EP-M3 historical validation, run 2026-12-14 with the committed harness. The
+checker at that time included T4/T5 but predates the second and third review
+repairs (T6 timestamp association, the iterator witness, the raw-byte capture
+comparison, the pinned backend, the rewritten echo witness, the corrected split
+classifier, and exact fault counts), so these results are the evidence of that
+checker and are not a run of the current one. D2 does not require repeating
+them. Each tree is a `git archive` of the named commit, extracted under a
+scratch directory; the driver is `tests/helpers/event_parity`'s committed
+harness, invoked with `python -P` from outside the repository and guarded to
+refuse any tree but the one expected. `AXIOM-HISTORY` re-verified:
 
 ```plaintext
 git rev-parse 71aaf3ebe^   7b86b904b99140c041c28a6258efd4fb4c8d6186
