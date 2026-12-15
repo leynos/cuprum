@@ -389,6 +389,19 @@ def _drain_bound(
     return bound, preserves
 
 
+def _line_work_is_late(
+    execution: _SubprocessExecution,
+    state: _DrainState,
+) -> bool:
+    """Return whether the drain's recorded line work finished past its deadline."""
+    activity = getattr(execution, "line_activity", None)
+    return _late_completion(
+        execution,
+        state,
+        getattr(activity, "last_completed", None),
+    )
+
+
 def _continue_after_wait(
     execution: _SubprocessExecution,
     tasks: _RunTaskOwnership,
@@ -401,11 +414,7 @@ def _continue_after_wait(
         if remaining is not None and remaining <= 0:
             raise _CollectionExpiredError(preserve=False)
         return
-    if _late_completion(
-        execution,
-        state,
-        getattr(getattr(execution, "line_activity", None), "last_completed", None),
-    ):
+    if _line_work_is_late(execution, state):
         # Late work is a timeout, not a reason to keep waiting. The pipe window
         # returns a zero bound for it, so without this the round would spin
         # without ever satisfying the elapsed check.
