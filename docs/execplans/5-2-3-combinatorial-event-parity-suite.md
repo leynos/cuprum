@@ -8,8 +8,10 @@ be kept up to date as work proceeds.
 Status: COMPLETE (expert review applied; scope decisions settled by the user on
 2026-12-12; rebased onto `main` at `215e4bfd9`; approved by the user on
 2026-12-14; implemented and documented on 2026-12-14; seven completeness gaps
-from the first review closed on 2026-12-14, seven more from the second, and
-four verified defects from the third, see `Surprises & discoveries` and D13–D19)
+from the first review closed on 2026-12-14, seven more from the second, four
+verified defects from the third, and the historical record, run-time and size
+accounting reconciled in later rounds — see `Surprises & discoveries` and
+D13–D20)
 
 Branch: `5-2-3-combinatorial-event-parity-suite`
 
