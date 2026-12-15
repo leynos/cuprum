@@ -99,25 +99,28 @@ class _SupervisedProcess(asyncio.subprocess.Process):
         """The execution observation cleanup reports against."""
         return self._record.observation
 
-    def attach_observation(
+    def configure(
         self,
+        *,
         observation: _StageObservation | None,
+        grace: float,
     ) -> None:
-        """Attach the execution observation cleanup reports against.
+        """Finish the handle's setup: the run's observation and its grace.
 
-        The observation also supplies the monotonic clock, so the exit stamp is
-        measured on the same clock the run's deadline is.
+        These are one step because a handle handed to a caller must already
+        carry both: a record stamped on a foreign clock, or one still bounding
+        cleanup by the default allowance, is a half-configured run. A ``None``
+        observation leaves the record on its own clock, and a negative grace
+        clamps to zero, so a caller's arithmetic cannot shrink the allowance
+        below nothing.
         """
         self._record.attach_observation(observation)
+        self._record.set_cleanup_grace(max(0.0, grace))
 
     @property
     def cleanup_escalated(self) -> bool:
         """Whether the supervisor compelled a descendant with ``SIGKILL``."""
         return self._record.escalated
-
-    def set_cleanup_grace(self, grace: float) -> None:
-        """Bound cleanup settlement by the run's grace plus the allowance."""
-        self._record.set_cleanup_grace(grace)
 
     @property
     def cleanup_incomplete(self) -> bool:
@@ -136,11 +139,16 @@ class _SupervisedProcess(asyncio.subprocess.Process):
         incomplete: bool = False,
         allowance_expired: bool = False,
     ) -> None:
-        """Record how cleanup ended, so the drain stays bounded."""
-        self._record.mark_cleanup(
-            incomplete=incomplete,
-            allowance_expired=allowance_expired,
-        )
+        """Record how cleanup ended, so the drain stays bounded.
+
+        Both flags are monotonic: once cleanup is unproven or the allowance is
+        spent, a later caller cannot restore either claim.
+        """
+        if incomplete or allowance_expired:
+            self._record.mark_cleanup(
+                incomplete=incomplete,
+                allowance_expired=allowance_expired,
+            )
 
     @property
     def cleanup_task(self) -> asyncio.Task[None] | None:

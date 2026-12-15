@@ -106,19 +106,29 @@ async def _reap_within_budget(
         The supervisor's status and the final record it published, either of
         which may be missing.
     """
-    final: _Final | None = None
+    status = await _reap_or_kill(delegate)
+    if status is None or reader is None:
+        return status, None
+    return status, await _drain_final(reader)
+
+
+async def _reap_or_kill(delegate: asyncio.subprocess.Process) -> int | None:
+    """Reap the supervisor, killing it once if the first wait expires.
+
+    Returns
+    -------
+    int | None
+        The supervisor's status, or ``None`` when even the forced wait expired.
+    """
     try:
-        status = await asyncio.wait_for(delegate.wait(), _RECLAIM_TIMEOUT_S)
+        return await asyncio.wait_for(delegate.wait(), _RECLAIM_TIMEOUT_S)
     except TimeoutError:
         with contextlib.suppress(OSError):
             delegate.kill()
-        try:
-            status = await asyncio.wait_for(delegate.wait(), _RECLAIM_TIMEOUT_S)
-        except TimeoutError:
-            return None, None
-    if reader is not None:
-        final = await _drain_final(reader)
-    return status, final
+    try:
+        return await asyncio.wait_for(delegate.wait(), _RECLAIM_TIMEOUT_S)
+    except TimeoutError:
+        return None
 
 
 async def _drain_final(reader: _AsyncFrameReader) -> _Final | None:
@@ -135,19 +145,27 @@ async def _drain_final(reader: _AsyncFrameReader) -> _Final | None:
         The final record, when the supervisor published one.
     """
     final: _Final | None = None
+    while (message := await _next_message(reader)) is not None:
+        record = decode_record(message)
+        if isinstance(record, _Final):
+            final = record
+    return final
+
+
+async def _next_message(
+    reader: _AsyncFrameReader,
+) -> dict[str, object] | None:
+    """Read one remaining record, or ``None`` at end of stream or on failure.
+
+    Returns
+    -------
+    dict[str, object] | None
+        The next raw record, or ``None`` when the channel ended or failed.
+    """
     try:
-        while True:
-            message = await asyncio.wait_for(
-                reader.next_message(),
-                _RECLAIM_TIMEOUT_S,
-            )
-            if message is None:
-                return final
-            record = decode_record(message)
-            if isinstance(record, _Final):
-                final = record
+        return await asyncio.wait_for(reader.next_message(), _RECLAIM_TIMEOUT_S)
     except (TimeoutError, OSError, _ProtocolError):
-        return final
+        return None
 
 
 async def _read_first_message(

@@ -335,8 +335,7 @@ async def spawn_supervised_process(
             reader,
             started.pid,
         )
-        process.attach_observation(config.observation)
-        process.set_cleanup_grace(config.grace)
+        process.configure(observation=config.observation, grace=config.grace)
         return process
     finally:
         if not completed:
