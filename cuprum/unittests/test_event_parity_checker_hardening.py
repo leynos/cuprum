@@ -50,11 +50,17 @@ def test_a_failing_installer_restores_its_earlier_patch() -> None:
             raise RuntimeError(message)
 
     with pytest.raises(RuntimeError, match="second seam missing"):
-        _TwoStep("halfway").__enter__()
+        _install(_TwoStep("halfway"))
 
     assert target.value is not sentinel, (
         "the first patch must be restored when a later one raises"
     )
+
+
+def _install(install: faults._FaultInstall) -> None:
+    """Enter ``install``; the caller supplies the expected exception."""
+    with install:
+        pytest.fail("the block must not be entered when installation raises")
 
 
 @dc.dataclass
