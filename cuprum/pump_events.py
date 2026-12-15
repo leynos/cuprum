@@ -86,6 +86,7 @@ class RustPumpHandoffOutcome(enum.StrEnum):
     DUPLICATE_WRITER_FAILED = "duplicate_writer_failed"
     BLOCKING_SETUP_FAILED = "blocking_setup_failed"
     DRAIN_FAILED = "drain_failed"
+    PREFIX_DOWNSTREAM_CLOSED = "prefix_downstream_closed"
     DRAIN_CANCELLED = "drain_cancelled"
     HOLD_OBSERVER_SHUTDOWN = "hold_observer_shutdown"
     SUBMISSION_ABANDONED = "submission_abandoned"

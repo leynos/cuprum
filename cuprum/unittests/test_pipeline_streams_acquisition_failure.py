@@ -353,7 +353,9 @@ def test_blocking_setup_failure_releases_the_hold(
                 )
             )
 
-    assert handled is False, "a refused activation must keep the Python fallback"
+    assert handled is _pipeline_streams._RustHopResult.DECLINED, (
+        "a refused activation must keep the Python fallback"
+    )
     assert collector.gauge_values(RUST_PUMP_HELD_PAIRS) == [1.0, 0.0], (
         "the activation exit must release the hold exactly once"
     )
@@ -404,7 +406,9 @@ def test_submission_releases_the_hold_before_native_work_starts(
                 )
             )
 
-    assert handled is True, "an activation that succeeds must report the hand-off"
+    assert handled is not _pipeline_streams._RustHopResult.DECLINED, (
+        "an activation that succeeds must report the hand-off"
+    )
     assert held_at_submission == [0.0], (
         "the coordinator must hold nothing once the worker owns the pair"
     )
@@ -608,7 +612,14 @@ class _UnexpectedActivationFailure:
             "_pause_reader_transport",
             lambda _reader: _pipeline_stream_fds._ReaderPause(resume=self.resume),
         )
-        monkeypatch.setattr(_pipeline_streams, "_drain_reader_buffer", mock.AsyncMock())
+        monkeypatch.setattr(
+            _pipeline_streams,
+            "_drain_reader_buffer",
+            # The drain reports whether the prefix found the downstream gone;
+            # this act models a clean prefix, so the answer is an explicit
+            # False rather than an AsyncMock's truthy sentinel.
+            mock.AsyncMock(return_value=False),
+        )
         monkeypatch.setattr(
             _pipeline_stream_native_cleanup,
             "_open_native_pump_worker_fds",
