@@ -76,9 +76,13 @@ fn public_pump_stream_transfers_synchronous_pipe_bytes() {
     let received = read_to_eof(&destination_reader).expect("destination pipe read should succeed");
 
     assert_eq!(
-        transferred,
+        transferred.bytes_written,
         u64::try_from(payload.len()).expect("payload length should fit u64"),
         "pump result must count all transferred bytes",
+    );
+    assert!(
+        !transferred.downstream_closed,
+        "a clean transfer to an open sink must not report a downstream close",
     );
     assert_eq!(
         received.as_slice(),
@@ -113,15 +117,16 @@ fn public_consume_stream_decodes_synchronous_pipe_bytes() {
     );
 }
 
-/// A broken Windows writer is non-fatal and the pump still drains the source.
+/// A broken Windows writer is non-fatal and stops the pump without draining.
 ///
 /// This pins two Windows-specific assumptions the Unix regression cannot: that
 /// `WriteFile` against a pipe whose reader has closed reports an error whose
-/// `ErrorKind` is `BrokenPipe` rather than a fatal condition, and that the
-/// winning drain arm then reads the source to EOF. A wrong error kind would
-/// surface here as a failed pump instead of a zero-byte success.
+/// `ErrorKind` is `BrokenPipe` rather than a fatal condition, and that the pump
+/// then stops rather than draining the source. A wrong error kind would surface
+/// here as a failed pump instead of a reported close; a drain would consume the
+/// payload the test then expects to find.
 #[test]
-fn public_pump_drains_the_reader_after_the_writer_breaks() {
+fn public_pump_stops_the_reader_after_the_writer_breaks() {
     let (source_reader, source_writer) =
         synchronous_pipe().expect("source synchronous pipe creation should succeed");
     let (sink_reader, sink_writer) =
@@ -140,7 +145,7 @@ fn public_pump_drains_the_reader_after_the_writer_breaks() {
     // Close the sink reader so every pump write fails with a broken pipe.
     drop(sink_reader);
 
-    let transferred = pump_stream(
+    let summary = pump_stream(
         source_reader.as_synchronous_borrowed(),
         sink_writer,
         buffer_size(8).expect("buffer size should be valid"),
@@ -148,17 +153,21 @@ fn public_pump_drains_the_reader_after_the_writer_breaks() {
     .expect("a broken downstream pipe must not fail the pump");
 
     assert_eq!(
-        transferred, 0,
+        summary.bytes_written, 0,
         "no bytes reach a downstream that hung up before the first write",
     );
-
-    // A pump that drained the source leaves nothing behind; one that abandoned
-    // it mid-read leaves the payload for this read to find.
-    let remaining = read_to_eof(&source_reader).expect("drained source read should succeed");
     assert!(
-        remaining.is_empty(),
-        "the pump must drain the upstream reader to EOF after the writer breaks, found {} bytes",
-        remaining.len(),
+        summary.downstream_closed,
+        "a broken downstream must be reported as a close, not an EOF transfer",
+    );
+
+    // The pump stops without draining the reader, so the payload is still
+    // there for the caller to release the reader against.
+    let remaining = read_to_eof(&source_reader).expect("source read should succeed");
+    assert_eq!(
+        remaining.as_slice(),
+        payload,
+        "the pump must leave the source unread after a downstream close",
     );
 }
 
@@ -219,8 +228,8 @@ fn public_pump_waits_for_a_retained_source_writer_to_close() {
 
     drop(source_writer);
 
-    let transferred = match receiver.recv_timeout(deadline) {
-        Ok(Ok(bytes)) => bytes,
+    let summary = match receiver.recv_timeout(deadline) {
+        Ok(Ok(summary)) => summary,
         Ok(Err(error)) => panic!("pump failed after the retained writer closed: {error:?}"),
         Err(RecvTimeoutError::Timeout) => {
             panic!("pump did not finish within {deadline:?} after the retained writer closed")
@@ -232,9 +241,13 @@ fn public_pump_waits_for_a_retained_source_writer_to_close() {
     let drained = read_to_eof(&destination_reader).expect("destination pipe read should succeed");
 
     assert_eq!(
-        transferred,
+        summary.bytes_written,
         u64::try_from(payload.len()).expect("payload length should fit u64"),
         "the pump must report the bytes it transferred once the writer closes",
+    );
+    assert!(
+        !summary.downstream_closed,
+        "a transfer that ends at source EOF must not report a downstream close",
     );
     assert_eq!(
         drained.as_slice(),
