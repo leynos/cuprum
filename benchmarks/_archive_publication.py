@@ -83,14 +83,13 @@ def _restore_backup(
 ) -> None:
     """Copy *backup* over *destination* without consuming the backup."""
     temporary = _sibling_path(destination, ".restore")
-    # Only clean up a temporary this call created. `_sibling_path` accepts a
-    # dangling symlink (its `exists()` is False), which `_open_exclusive` then
-    # refuses; unlinking that name would delete a file this run never made.
+    # Clean up only a temporary this call created: `_sibling_path` accepts a
+    # dangling symlink (its `exists()` is False) that `_open_exclusive` then
+    # refuses, and unlinking that name would delete another run's file.
     created = False
     try:
-        # Ownership of the temporary is recorded the moment `_open_exclusive`
-        # returns, before the backup is opened: a failure opening the backup
-        # must still leave the created temporary tracked for cleanup.
+        # Record ownership as soon as the exclusive open returns, before the
+        # backup opens, so a backup-open failure still leaves it tracked.
         sink = _open_exclusive(temporary)
         created = True
         with sink, backup.open("rb") as source:
@@ -99,10 +98,9 @@ def _restore_backup(
             source_stat = os.fstat(source.fileno())
             _apply_metadata(temporary, sink.fileno(), source_stat)
             os.fsync(sink.fileno())
-        if not _still_owned(destination, signature, state):
-            return
-        _replace_path(temporary, destination)
-        state.restored.add(destination)
+        if _still_owned(destination, signature, state):
+            _replace_path(temporary, destination)
+            state.restored.add(destination)
     except OSError as exc:
         state.failures.append(exc)
         state.failed.add(destination)
@@ -115,12 +113,7 @@ def _discard_restore_temporary(
     temporary: pth.Path,
     state: _RollbackState,
 ) -> None:
-    """Remove a restore temporary this run created, recording a failure.
-
-    On Windows the temporary can inherit the backup's read-only flag, so the
-    first unlink fails; clearing the write bit on this path alone lets the
-    removal retry. A failure that survives the retry is recorded, not hidden.
-    """
+    """Remove a restore temporary this run created, recording a failure."""
     try:
         temporary.unlink(missing_ok=True)
     except OSError:

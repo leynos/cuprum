@@ -467,14 +467,24 @@ def test_backup_open_failure_still_cleans_up_its_temporary(
 
     def refuse_backup_open(
         self: pth.Path,
-        *args: object,
-        **kwargs: object,
+        mode: str = "r",
+        buffering: int = -1,
+        encoding: str | None = None,
+        errors: str | None = None,
+        newline: str | None = None,
     ) -> object:
         """Refuse opening the backup, after the temporary already exists."""
         if self == backup:
             msg = "backup unreadable"
             raise OSError(msg)
-        return real_open(self, *args, **kwargs)
+        return real_open(
+            self,
+            mode=mode,
+            buffering=buffering,
+            encoding=encoding,
+            errors=errors,
+            newline=newline,
+        )
 
     monkeypatch.setattr(pth.Path, "open", refuse_backup_open)
 
@@ -502,10 +512,14 @@ def _run_rollback_with_racing_writer(
     state = _RollbackState()
     real_still_owned = _still_owned
 
-    def writer_races(*args: object, **kwargs: object) -> bool:
+    def writer_races(
+        path: pth.Path,
+        signature: _FileSignature | None,
+        state: _RollbackState,
+    ) -> bool:
         """Take the path, then let the real recheck classify what it finds."""
         destination.write_text("foreign", encoding="utf-8")
-        return bool(real_still_owned(*args, **kwargs))  # type: ignore[arg-type]
+        return real_still_owned(path, signature, state)
 
     monkeypatch.setattr(
         "benchmarks._archive_publication._still_owned",
