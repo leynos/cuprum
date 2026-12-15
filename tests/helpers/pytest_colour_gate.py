@@ -82,10 +82,11 @@ _MAKE_BOOKKEEPING: typ.Final = frozenset({"MAKEFLAGS", "MAKELEVEL", "MFLAGS"})
 
 
 class SelectorFiles(typ.NamedTuple):
-    """The individual and grouped selector files a driven run declares."""
+    """The individual, grouped and building selector files a driven run declares."""
 
     individual: Path
     grouped: Path
+    building: Path
 
 
 def gate_skip_reason() -> str:
@@ -129,7 +130,7 @@ def write_selectors(tmp_path: Path) -> SelectorFiles:
     Returns
     -------
     SelectorFiles
-        The individual and grouped selector files.
+        The individual, grouped and building selector files.
     """
     # `PYTEST_GROUPED_DESELECT` passes the grouped target unquoted, and `make`
     # splits the list on whitespace, so the assertion below states the fixture
@@ -137,6 +138,7 @@ def write_selectors(tmp_path: Path) -> SelectorFiles:
     selectors = SelectorFiles(
         individual=tmp_path / "individual_case.py",
         grouped=tmp_path / "grouped_case.py",
+        building=tmp_path / "building_case.py",
     )
     for selector in selectors:
         selector.write_text("", encoding="utf-8")
@@ -150,24 +152,53 @@ def write_selectors(tmp_path: Path) -> SelectorFiles:
     return selectors
 
 
+class RunSettings(typ.NamedTuple):
+    """The recipe inputs a driven run varies, as one value.
+
+    Grouping them keeps `_gate_selections` from growing an argument per knob,
+    and makes a case that changes one of them read as a change to the run rather
+    than to the call.
+
+    Attributes
+    ----------
+    override_pytest : bool
+        Whether to replace `PYTEST` on the command line with the stub.
+    opt_out : bool
+        Whether to pass the documented `PYTEST_COLOUR_ENV=` opt-out.
+    workers : int
+        The `PYTEST_WORKERS` value the run declares. A case that sets it
+        non-zero can show which sessions ignore it.
+    """
+
+    override_pytest: bool
+    opt_out: bool = False
+    workers: int = 0
+
+
 def _gate_selections(
     bin_directory: Path,
     selectors: SelectorFiles,
-    *,
-    override_pytest: bool,
-    opt_out: bool,
+    run: RunSettings,
 ) -> list[str]:
-    """Return the command-line assignments that stub the recipe's tools."""
+    """Return the command-line assignments that stub the recipe's tools.
+
+    Returns
+    -------
+    list of str
+        One `NAME=value` assignment per recipe input, in a stable order.
+    """
     tool_path = f"{bin_directory}{os.pathsep}{os.environ.get('PATH', '')}"
+    targets = f"{selectors.individual} {selectors.grouped} {selectors.building}"
     selections = [
         f"LOCAL_TOOL_PATH={tool_path}",
-        f"PYTEST_TARGETS={selectors.individual} {selectors.grouped}",
+        f"PYTEST_TARGETS={targets}",
         f"PYTEST_GROUPED_TARGETS={selectors.grouped}",
-        "PYTEST_WORKERS=0",
+        f"PYTEST_BUILDING_UNIT_TARGETS={selectors.building}",
+        f"PYTEST_WORKERS={run.workers}",
     ]
-    if override_pytest:
+    if run.override_pytest:
         selections.append(f"PYTEST={bin_directory / 'uv'} run pytest")
-    if opt_out:
+    if run.opt_out:
         selections.append("PYTEST_COLOUR_ENV=")
     return selections
 
@@ -233,7 +264,11 @@ def _run_gate(selections: list[str], environment: dict[str, str]) -> None:
 
 
 def drive_gate(
-    tmp_path: Path, *, override_pytest: bool, opt_out: bool = False
+    tmp_path: Path,
+    *,
+    override_pytest: bool,
+    opt_out: bool = False,
+    workers: int = 0,
 ) -> tuple[list[UvCall], SelectorFiles]:
     """Drive `test-python` with stubbed tools under a hostile colour environment.
 
@@ -250,6 +285,9 @@ def drive_gate(
         Whether to pass the documented `PYTEST_COLOUR_ENV=` opt-out. The
         recipes must still run every session, with the hostile environment
         inherited rather than replaced.
+    workers : int
+        The `PYTEST_WORKERS` value the run declares. A case that sets it
+        non-zero can show which sessions ignore it.
 
     Returns
     -------
@@ -265,9 +303,8 @@ def drive_gate(
     home = tmp_path / "home"
     home.mkdir()
     selectors = write_selectors(tmp_path)
-    selections = _gate_selections(
-        bin_directory, selectors, override_pytest=override_pytest, opt_out=opt_out
-    )
+    run = RunSettings(override_pytest=override_pytest, opt_out=opt_out, workers=workers)
+    selections = _gate_selections(bin_directory, selectors, run)
     _run_gate(selections, _gate_environment(log, home))
     return read_calls(log), selectors
 

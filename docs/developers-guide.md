@@ -1200,6 +1200,20 @@ count there. `tests/test_ci_pure_batch_routing_contract.py` drives the
 and `--dist` option for each batch, including the `PYTEST_PURE_WORKERS=0`
 opt-out.
 
+Three of the `cuprum/unittests` modules build when the Rust toolchain is
+present, and they are the exception to that exception: they run in one serial
+session of their own, at `-n 0`, and every other loop session deselects them.
+`loadfile` keeps a module's tests together but does not keep a module to
+itself, so two of them can compile at once and race on the cdylib both stage at
+`rust/target/maturin/`. Issue #799 measured it: six of six serial runs passed
+and three of six four-worker runs failed with
+`failed to open file …/rust/target/maturin/lib_rust_backend_native.so`. They
+are named by `PYTEST_BUILDING_UNIT_TARGETS`, and `PYTEST_BUILDING_UNIT_WORKERS`
+is pinned to `0` rather than following `PYTEST_WORKERS`, because CI passes
+`auto` and inheriting it would fan them out again. Do not add a building module
+to the xdist batches without the same treatment; the session is the fresh build
+the ADR's decision driver requires.
+
 The opt-in session-evidence plugin records what a run collected and how it
 ended, and it is faithful under xdist. Under `--dist loadfile` every worker
 collects the whole suite, so the controller records a *set* of nodes rather
@@ -4339,18 +4353,21 @@ telemetry architecture and its design rationale are recorded in the
 
 `make test` runs pytest serially by default, apart from the `cuprum/unittests`,
 `tests/test_ci_*` and `tests/behaviour` batches, which `PYTEST_PURE_WORKERS`
-runs under xdist (`0` makes them serial). Set `PYTEST_WORKERS` to a positive
-worker count to enable xdist for every other batch explicitly. The grouped
-branch, which runs the modules in `PYTEST_GROUPED_TARGETS`, always passes
-`--dist loadgroup`: those modules share session-scoped distribution builds and
-carry an `xdist_group` marker, so a positive worker count keeps every consumer
-of one shared build on a single worker instead of repeating the build once per
-worker. Set `CARGO_BUILD_JOBS=N` to bound Cargo's build parallelism; `make`
-passes it through unchanged, and Cargo uses every core when it is unset. Set
-`TEST_JOBS=N` for the test-thread count, which nextest takes as
-`--test-threads` and the `cargo test` fallback takes after `--`.
-`BUILD_JOBS=-jN` is appended verbatim to the Rust test commands and no longer
-sets `CARGO_BUILD_JOBS` or `RAYON_NUM_THREADS`.
+runs under xdist (`0` makes them serial). The three `cuprum/unittests` modules
+in `PYTEST_BUILDING_UNIT_TARGETS` are excluded from that: they build when the
+Rust toolchain is present, they race on a shared maturin staging path when two
+run at once, so they run in one serial session and every other session
+deselects them. Set `PYTEST_WORKERS` to a positive worker count to enable xdist
+for every other batch explicitly. The grouped branch, which runs the modules in
+`PYTEST_GROUPED_TARGETS`, always passes `--dist loadgroup`: those modules share
+session-scoped distribution builds and carry an `xdist_group` marker, so a
+positive worker count keeps every consumer of one shared build on a single
+worker instead of repeating the build once per worker. Set `CARGO_BUILD_JOBS=N`
+to bound Cargo's build parallelism; `make` passes it through unchanged, and
+Cargo uses every core when it is unset. Set `TEST_JOBS=N` for the test-thread
+count, which nextest takes as `--test-threads` and the `cargo test` fallback
+takes after `--`. `BUILD_JOBS=-jN` is appended verbatim to the Rust test
+commands and no longer sets `CARGO_BUILD_JOBS` or `RAYON_NUM_THREADS`.
 
 `PYTEST_EXTRA_DESELECT` (empty by default) is appended to the grouped pytest
 command. The hosted `typecheck-test` matrix sets it to

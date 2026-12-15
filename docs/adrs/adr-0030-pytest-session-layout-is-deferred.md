@@ -2,6 +2,9 @@
 
 ## Status
 
+Amended by addendum on 2026-12-10, 2026-12-14 and 2026-12-15 (see
+[Amendments](#amendments)).
+
 Proposed on 2026-11-23. The default suite keeps its current layout: one pytest
 process per `PYTEST_TARGETS` entry, serial, as `test-python` has always run it.
 An opt-in layout runner and an opt-in session-evidence plugin exist so the
@@ -152,6 +155,22 @@ ordinary default-branch run after either arm is enabled, whichever comes first.
 At review, either the criteria above are met and this record is superseded by
 an adoption ADR, or the apparatus is removed and this record is marked Rejected.
 
+## Amendments
+
+The decision above is preserved as history. Three dated addenda at the end of
+this record amend it, and each is superseded in part by the next:
+
+- **2026-12-10** enables `pytest-xdist` for three batches that build nothing,
+  and relaxes the fresh-process driver for three `cuprum/unittests` modules
+  that do build.
+- **2026-12-14** records the layout-fidelity comparison and leaves the unit
+  batch's worker-collection and outcome fidelity open for CI.
+- **2026-12-15** withdraws the 2026-12-10 relaxation for those three modules
+  and gives them a serial session of their own. They were observed to contend.
+
+Where an addendum and the original decision disagree, the latest addendum
+governs.
+
 ## Addendum, 2026-12-10: selective xdist for three batches
 
 Pull request #784 enables `pytest-xdist` by default for three `PYTEST_TARGETS`
@@ -193,18 +212,6 @@ adoption criteria above, and this record does not claim they are met:
 
 The consolidation question this record defers is unchanged. Rollback is
 `PYTEST_PURE_WORKERS=0`.
-
-## References
-
-- Issue #607, "Experiment: reduce pytest session churn and qualify selective
-  xdist with CI evidence".
-- [ExecPlan](../execplans/pytest-session-churn-and-selective-xdist.md).
-- Issue #499 (default-suite collection gaps), issue #452 (a compiler-heavy test
-  and its local timeout), issue #258 (native-boundary execution), issue #606
-  (evidence format). These are related, not replaced.
-- `pytest-xdist` documentation on session-scoped fixtures, which records that
-  workers each collect and may each execute session fixtures. A session fixture
-  is not automatically one-per-job.
 
 ## Addendum, 2026-12-14: the fidelity comparison is recorded, the timing decision is not
 
@@ -299,3 +306,89 @@ observation, but it is not five pairs and this record does not claim it is.
 Owner: the repository maintainer. Review date: 2027-02-28, unchanged, or the
 first ordinary default-branch run after the timing criterion can be met from
 ordinary activity. Rollback is still one variable: `PYTEST_PURE_WORKERS=0`.
+
+## Addendum, 2026-12-15: the three building unit modules leave the xdist batch
+
+Issue #799 asked whether the three building modules, whose fresh-process driver
+the 2026-12-10 addendum relaxed, actually contend. The 2026-12-14 addendum left
+the unit batch's worker-collection and outcome fidelity open for CI and could
+not measure outcomes locally: the experiment host was too loaded for a serial
+unit session to finish. This addendum answers the narrower question #799 asked,
+about the three modules alone, and it answers it from a comparison small enough
+to complete on that same host.
+
+The three modules named above now form `PYTEST_BUILDING_UNIT_TARGETS` and run
+in one serial session of their own, at `-n 0`, deselected from the xdist batch.
+The relaxation recorded on 2026-12-10 is withdrawn for them: they again run in
+a fresh process, which is the decision driver's original requirement.
+
+The rest of `cuprum/unittests`, and the `tests/test_ci_*` and
+`tests/behaviour/*` batches, keep `PYTEST_PURE_WORKERS` and `loadfile`, so the
+2026-12-14 addendum's decision per arm still stands for them. What changes is
+the unit batch's scope: its unresolved worker-collection and outcome fidelity
+now covers the build-free modules only. This addendum does not settle that
+fidelity question, and does not claim to; it settles whether the three building
+modules contend.
+
+They contended, and the contention was a hard failure rather than a slowdown.
+`loadfile` keeps a module's tests on one worker but does not keep a module to
+itself, so two building modules can run at once. Neither passes a target
+directory to `maturin`, so both stage their cdylib at the one path
+`rust/target/maturin/lib_rust_backend_native.so`. Each build therefore deletes
+or replaces the file the other is about to audit, and the loser fails while
+reading its own wheel with
+`Caused by: failed to open file
+…/rust/target/maturin/lib_rust_backend_native.so: No such file or directory`.
+
+The evidence is a controlled local comparison of the three modules alone,
+alternating one serial run with one four-worker `loadfile` run:
+
+- Six of six serial runs passed, 13 tests each.
+- Three of six four-worker runs failed. `test_maturin_build.py` failed twice
+  and `test_rust_pump_debug_abort.py` once, all three with the staging-path
+  error above.
+
+Each run was bounded by `-o timeout=0`, and no observing wrapper was placed in
+front of Cargo, so the failures are the modules' own. The host is shared and
+its load varied by an order of magnitude, so wall-clock times from these runs
+are not evidence and are not quoted.
+
+The CI record is weaker, and this record says so rather than implying
+otherwise. Across 54 `Typecheck and test` legs sampled from the serial era, the
+`load` era and the `loadfile` era, no leg failed in any of the three modules:
+324 maturin passes, 54 pump passes, and 54 cargo-warning passes plus 270 skips
+where the modern-stable toolchain was absent. The sample is biased toward green
+runs, so the failing runs since 2026-12-10 were checked separately: their
+`Typecheck and test` legs failed in `test_observe.py` and
+`test_no_duplicate_module_definitions.py`, not in these modules.
+
+Even so, that is a lower bound rather than a clean bill of health. The modules
+capture their build's output and surface it only on failure, so a successful
+build's lock-wait lines never reach the job log: not one
+`Blocking waiting for file lock` line appears anywhere in the corpus, which is
+absence of reporting rather than absence of waiting. A green CI history
+therefore cannot show that concurrent builds were not contending; it can only
+show that they did not both fail in the legs that ran.
+
+Why the failure is rare in CI and reproducible locally is not settled, and this
+record does not claim to know. The shortest defensible statement is that the
+modules share a mutable staging path they do not coordinate on, that concurrent
+access to it has been observed to fail three times in six, and that a fresh
+process per module removes the shared access altogether.
+
+Rollback is one variable: `PYTEST_BUILDING_UNIT_TARGETS=` (empty) leaves the
+three modules in the `cuprum/unittests` glob, where the 2026-12-10 relaxation
+applies again and `PYTEST_PURE_WORKERS` governs their worker count. That is the
+state before this addendum, and it restores the race this record describes.
+
+## References
+
+- Issue #607, "Experiment: reduce pytest session churn and qualify selective
+  xdist with CI evidence".
+- [ExecPlan](../execplans/pytest-session-churn-and-selective-xdist.md).
+- Issue #499 (default-suite collection gaps), issue #452 (a compiler-heavy test
+  and its local timeout), issue #258 (native-boundary execution), issue #606
+  (evidence format). These are related, not replaced.
+- `pytest-xdist` documentation on session-scoped fixtures, which records that
+  workers each collect and may each execute session fixtures. A session fixture
+  is not automatically one-per-job.
