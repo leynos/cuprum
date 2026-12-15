@@ -34,6 +34,10 @@ open each document.
 - [Bounded-integer audition evidence](bounded-integer-audition-evidence.md)
   - the adapter crate, boundary and arithmetic tests, Wireframe integration
   harness, dependency setup, measured results, and reproduction commands.
+- [Timeout-completion evidence for #821](issue-821-timeout-completion-evidence.md)
+  - the phase-resolved before/after measurements behind the one-execution-
+    deadline correction, the tool that produced them, and what remains
+    unexplained.
 - [Documentation style guide](documentation-style-guide.md) - documentation
   spelling, structure, Markdown, roadmap, RFC, and ADR rules.
 - [Scripting standards](scripting-standards.md) - conventions for project helper

@@ -11492,7 +11492,9 @@ Three observe events are added to `ExecPhase`:
   timeout), `error_type` (`"TimeoutError"`), and `timeout_mode`, which
   distinguishes an `"elapsed_deadline"` wall-clock expiry from a
   `"non_positive_immediate"` expiry taken for a non-positive (`timeout <= 0`)
-  deadline that never awaits the process.
+  deadline that never awaits the process. `timeout_s` is always the value the
+  caller configured, never the remainder the run had left: an operator reading
+  the diagnostic has to be able to match it to the argument they passed.
 - **`teardown_error`** — emitted when cancelling and draining a stream
   consumer surfaces an unexpected exception during teardown. Fields: `operation`
   (`"drain"`), `pid`, and `error_type` (the comma-joined failure classes). The
@@ -11554,6 +11556,67 @@ and `subprocess_teardown_drain_failed` (`ERROR`, `cuprum_teardown_outcome` of
 event carries the same streams in its note: the event has no field for them,
 and which reader stopped is what separates a failure that ended the run from
 one a teardown merely absorbed.
+
+### One execution budget
+
+A configured `timeout` is a budget for the *run*, not for each wait inside it.
+The run samples one monotonic instant immediately before it spawns and carries
+it as `_SubprocessExecution.started_at`; every phase from that instant on — the
+spawn itself, the exit wait, and the post-exit boundaries — then spends the
+remainder measured from it, through the single expression
+`cuprum._subprocess_deadline._deadline_for_collection`. Its arithmetic lives in
+the pure kernel `_remaining_budget`, which the exit wait, the streamed
+post-exit boundary, and the line-stream collect all reach.
+
+The start is sampled *after* the preparation that precedes the spawn — the
+allowlist and catalogue checks, the `plan` event, the before hooks, and
+building the execution bundle, all in `_prepare_owned_command` — so that
+preparation is outside this budget and a slow preparation is not bounded by
+`timeout`. The budget covers the spawn and everything after it, and nothing
+before it.
+
+The exit wait used to be the exception: it wrapped itself in a fresh relative
+`execution.timeout`, which refunded the time the spawn had already spent. A run
+whose spawn was slow, or that had reached the exit wait with most of its budget
+gone, then received another full timeout there. That is the accounting defect
+[#821](https://github.com/leynos/cuprum/issues/821) fixes; a regression test in
+`cuprum/unittests/test_one_run_deadline.py` pins it, and
+`cuprum/unittests/test_one_run_deadline_crosshair.py` proves both a reset and a
+re-based budget violate the exactness contract.
+
+Two rules follow, and both are why the code is shaped as it is:
+
+- A non-positive *configured* timeout is answered before any clock is read, so
+  `timeout=0` is decided by configuration rather than by scheduling. A positive
+  timeout whose remainder a phase finds already spent takes the same immediate
+  branch, and reports `mode="elapsed_deadline"` rather than
+  `"non_positive_immediate"`, because the caller did not configure a
+  non-positive value.
+- An owned `RunningCommand.wait(timeout=...)` is *not* covered by this budget.
+  Its bundle is built with `timeout=None`, so the exit wait there is unbounded
+  and the caller's deadline wraps the shared settlement task separately. The
+  handle bounds one wait call, not the child's lifetime; ADR 0033 owns that
+  contract and this accounting does not change it.
+
+#### Measuring timeout completion
+
+`scripts/bench_timeout_completion.py` is the timeout-completion measurement
+CLI. Its scenarios are `cooperative` (a sleep `SIGTERM` ends), `immune` (a
+child that ignores `SIGTERM`, so the escalation must fire), and `noop` (a child
+that exits at once), plus `all`; `--group inherit` or `--group owned` selects
+the process-group policy. It writes a JSON report and reports measurements
+without any pass/fail threshold, because latency depends on host load.
+
+`scripts/timeout_completion_phase.py` is the internal phase-record module: it
+owns the phase stamping, the interval calculation, and the summary, and it
+drives runs through the public `sh.observe()` hook rather than private state.
+
+Run it with
+`uv run --group dev python scripts/bench_timeout_completion.py --help`. Its own
+tests, `scripts/tests/test_bench_timeout_completion.py`, are selected through
+`PYTEST_TARGETS` in the `Makefile`. Recorded results and the environment they
+were taken on live in
+[the #821 evidence document](issue-821-timeout-completion-evidence.md).
 
 ## Subprocess stdin injection
 

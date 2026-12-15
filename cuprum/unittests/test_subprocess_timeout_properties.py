@@ -113,7 +113,17 @@ class _NullObservation:
     where the waiter reports expiries through ``execution.observation``. The
     invariants asserted here are about teardown and exception flow, not about
     what was emitted, so discarding keeps them independent of that layer.
+
+    ``monotonic_clock`` is part of the double because the exit wait now spends
+    the run's *remaining* budget and therefore reads the clock the run's
+    ``started_at`` was sampled from. A double without it would fail with
+    ``AttributeError`` rather than answer the question under test, and the
+    reading is fixed so a generated case cannot race a real clock.
     """
+
+    def monotonic_clock(self) -> float:
+        """Return a still reading, so no budget is spent during a case."""
+        return 0.0
 
     def emit(self, phase: str, details: object) -> None:
         """Discard the emitted event."""
@@ -130,12 +140,20 @@ class _Execution:
     coordination event the double never gets to set would hang instead of
     reporting that. It is ``False`` here because these cases assert the
     direct-child teardown, which is the default policy.
+
+    ``started_at`` is the monotonic instant the run's budget is measured from.
+    It is a recorded reading rather than a clock, because the production bundle
+    stores exactly that: one sample taken before the spawn. Paired with the
+    still clock on ``_NullObservation`` it makes every generated case spend no
+    budget, so a positive timeout is a full ``configured`` seconds and the
+    invariants below are asserted rather than raced.
     """
 
     ctx: ExecutionContext
     timeout: float | None
     observation: _NullObservation = dc.field(default_factory=_NullObservation)
     owns_process_group: bool = False
+    started_at: float = 0.0
 
 
 def _execution(configured: float | None, grace: float) -> _SubprocessExecution:

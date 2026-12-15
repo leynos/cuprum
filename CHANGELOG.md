@@ -37,6 +37,21 @@ _Applications upgrading from 0.2.0-beta3 should follow
   stdin through, and an explicit `StdioTarget.pipe()` still gives an
   immediately closed pipe. Pipelines are unchanged: the first stage has always
   read `/dev/null` ([#819](https://github.com/leynos/cuprum/issues/819)).
+<!-- markdownlint-disable-next-line MD024 -->
+### Fixed
+
+- **A configured timeout is one budget from the spawn onwards, not one per
+  wait:** the exit wait used to start a fresh relative `timeout` after the
+  spawn, while the post-exit boundaries subtracted elapsed time from the run's
+  earlier start. A run whose spawn, or whose earlier phases, had already spent
+  part of the budget was therefore refunded all of it at the first exit wait,
+  and on a slow host that refund is a visible completion delay. Every phase
+  from the sampled start onwards now spends the remainder, a spent remainder
+  expires deterministically, and the configured timeout is still what
+  `TimeoutExpired.timeout` reports
+  ([#821](https://github.com/leynos/cuprum/issues/821)). The preparation
+  before the start is sampled — the catalogue checks and before hooks — remains
+  outside the budget.
 
 ## [0.2.0-beta3] - 2026-12-13
 
@@ -274,6 +289,7 @@ _Applications upgrading from 0.2.0-beta2 should follow
   tested recipe for bounding how long a `RunningCommand` may be held
   ([#707](https://github.com/leynos/cuprum/issues/707)).
 
+<!-- markdownlint-disable-next-line MD024 -->
 ### Fixed
 
 - **`git_checkout()` cannot restore a path by mistake (breaking):** the
