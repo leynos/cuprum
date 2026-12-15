@@ -1,0 +1,273 @@
+"""Private staging lifecycle for benchmark artefact extraction.
+
+A staging area is created under the pinned output root, holds the staged
+payloads, and is removed before the extraction returns. Cleanup removes only
+the entries this extraction created, so an unrelated entry placed in the
+private staging tree is left alone. A setup failure cleans up the entries it
+created and preserves the original error.
+"""
+
+from __future__ import annotations
+
+import dataclasses as dc
+import secrets
+import typing as typ
+from contextlib import contextmanager
+
+from benchmarks._archive_fs import (
+    close_descriptor,
+    identity,
+    mkdir_entry,
+    open_directory_child,
+    remove_entry,
+    remove_owned_entries,
+)
+
+if typ.TYPE_CHECKING:
+    import collections.abc as cabc
+
+_STAGING_PREFIX = ".artefact-"
+_STAGING_MODE = 0o700
+PAYLOAD_DIRECTORY_NAME = "payload"
+
+
+@dc.dataclass(slots=True)
+class StagingArea:
+    """Pinned descriptors and the payload entries this extraction created.
+
+    Attributes
+    ----------
+    root_fd : int
+        Pinned output-root descriptor.
+    name : str
+        Basename of the staging entry below the output root.
+    staging_fd : int
+        Descriptor for the staging directory.
+    payload_fd : int
+        Descriptor for the payload directory inside the staging tree.
+    owned : list[str]
+        Basenames of the payload files this extraction created. Cleanup removes
+        exactly these, so a file another writer placed in the private staging
+        directory is never removed.
+    """
+
+    root_fd: int
+    name: str
+    staging_fd: int
+    payload_fd: int
+    owned: list[str] = dc.field(default_factory=list)
+
+
+def _remove_staging_entry(area: StagingArea) -> None:
+    """Remove the staging entry only while it still names the owned directory."""
+    remove_entry(area.root_fd, area.name, expected=identity(area.staging_fd))
+
+
+def _remove_payload_entry(area: StagingArea) -> None:
+    """Remove the payload directory once its owned files are gone."""
+    remove_entry(
+        area.staging_fd,
+        PAYLOAD_DIRECTORY_NAME,
+        expected=identity(area.payload_fd),
+    )
+
+
+def _cleanup_after_failure(area: StagingArea, error: BaseException) -> None:
+    """Best-effort removal that preserves the extraction error."""
+    try:
+        remove_owned_entries(area.payload_fd, area.owned)
+        _remove_payload_entry(area)
+    except OSError as cleanup_error:
+        error.add_note(f"staging files could not be removed: {cleanup_error}")
+    try:
+        _remove_staging_entry(area)
+    except OSError as cleanup_error:
+        error.add_note(f"staging directory entry could not be removed: {cleanup_error}")
+
+
+def _cleanup_after_success(area: StagingArea) -> None:
+    """Remove the private staging tree, reporting any failure."""
+    remove_owned_entries(area.payload_fd, area.owned)
+    _remove_payload_entry(area)
+    _remove_staging_entry(area)
+
+
+def _note_cleanup_failure(error: BaseException, action: str, failure: OSError) -> None:
+    """Attach a cleanup failure to the primary error as a note."""
+    error.add_note(f"staging {action} could not be removed: {failure}")
+
+
+def _create_staging_entry(root_fd: int, name: str) -> int:
+    """Create the staging directory and return its descriptor.
+
+    One open serves both creation and later use, so no second lookup can pick
+    up a substituted directory at the same name.
+
+    Returns
+    -------
+    int
+        Descriptor for the created staging directory.
+
+    Raises
+    ------
+    OSError
+        If creation or the single open fails. An entry whose ownership cannot
+        be established is left in place with a note.
+    """
+    mkdir_entry(root_fd, name, mode=_STAGING_MODE)
+    try:
+        return open_directory_child(root_fd, name)
+    except OSError as error:
+        error.add_note(
+            f"staging directory entry {name!r} was created but its ownership "
+            "could not be verified; it has been left in place"
+        )
+        raise
+
+
+def _open_created_payload(staging_fd: int) -> int:
+    """Open the payload directory that this call just created.
+
+    Returns
+    -------
+    int
+        Descriptor for the opened payload directory.
+
+    Raises
+    ------
+    OSError
+        If the open fails.
+    """  # ruff: ignore[docstring-extraneous-exception] - helper preserves these errors.
+    return open_directory_child(staging_fd, PAYLOAD_DIRECTORY_NAME)
+
+
+def _remove_staging_entry_if_owned(
+    root_fd: int,
+    name: str,
+    expected: tuple[int, int],
+    error: BaseException,
+) -> None:
+    """Remove the staging entry only while it still matches *expected*."""
+    try:
+        remove_entry(root_fd, name, expected=expected)
+    except OSError as cleanup_error:
+        _note_cleanup_failure(error, "directory entry", cleanup_error)
+
+
+def _remove_payload_entry_if_owned(
+    staging_fd: int,
+    expected: tuple[int, int] | None,
+    error: BaseException,
+) -> None:
+    """Remove the payload entry only while it still matches *expected*.
+
+    *expected* is the identity observed on the descriptor this extraction
+    opened immediately after creating the entry. When it is ``None`` the
+    extraction never established ownership, so the entry is left in place and
+    the uncertainty is noted.
+    """
+    if expected is None:
+        _note_cleanup_failure(
+            error,
+            "payload directory (ownership unverified)",
+            OSError("payload entry ownership could not be established"),
+        )
+        return
+    try:
+        remove_entry(
+            staging_fd,
+            PAYLOAD_DIRECTORY_NAME,
+            expected=expected,
+        )
+    except OSError as cleanup_error:
+        _note_cleanup_failure(error, "payload directory", cleanup_error)
+
+
+def _open_staging_tree(root_fd: int, name: str) -> StagingArea:
+    """Create and open the staging and payload descriptors.
+
+    The payload directory is created and opened once; its descriptor both
+    proves ownership and serves as the staging payload handle. Opening it a
+    second time to observe its identity would drop an open failure that the
+    first open did not report.
+
+    Returns
+    -------
+    StagingArea
+        Descriptors for the created staging and payload directories.
+
+    Raises
+    ------
+    OSError
+        If a directory cannot be created, opened, or identified. Entries whose
+        ownership cannot be established are left in place with a note.
+    """  # ruff: ignore[docstring-extraneous-exception] - cleanup errors are noted.
+    staging_fd = _create_staging_entry(root_fd, name)
+    try:
+        expected = identity(staging_fd)
+    except BaseException as error:
+        error.add_note(
+            f"staging directory entry {name!r} has an unverified identity; "
+            "it has been left in place"
+        )
+        close_descriptor(staging_fd)
+        raise
+    payload_fd: int | None = None
+    payload_expected: tuple[int, int] | None = None
+    try:
+        mkdir_entry(staging_fd, PAYLOAD_DIRECTORY_NAME, mode=_STAGING_MODE)
+        payload_fd = _open_created_payload(staging_fd)
+        payload_expected = identity(payload_fd)
+    except BaseException as error:
+        if payload_fd is not None:
+            # The identity was never established, so the entry stays, but the
+            # descriptor this extraction opened is still its to close.
+            close_descriptor(payload_fd)
+        _remove_payload_entry_if_owned(staging_fd, payload_expected, error)
+        _remove_staging_entry_if_owned(root_fd, name, expected, error)
+        close_descriptor(staging_fd)
+        raise
+    return StagingArea(root_fd, name, staging_fd, payload_fd)
+
+
+@contextmanager
+def staging_area(
+    root_fd: int,
+    *,
+    token_factory: cabc.Callable[[int], str] = secrets.token_hex,
+) -> cabc.Iterator[StagingArea]:
+    """Create a private staging tree under the pinned output root.
+
+    Parameters
+    ----------
+    root_fd : int
+        Pinned output-root descriptor.
+    token_factory : collections.abc.Callable[[int], str]
+        Source of the staging entry's random suffix. The default is
+        ``secrets.token_hex``; tests inject a deterministic source rather than
+        stubbing the module's randomness.
+
+    Yields
+    ------
+    StagingArea
+        Descriptors for the staging and payload directories.
+
+    Raises
+    ------
+    OSError
+        If the staging tree cannot be created, or cleanup fails on the
+        success path. On the failure path a cleanup error is attached as a
+        note to the original extraction error instead of replacing it.
+    """  # ruff: ignore[docstring-extraneous-exception] - cleanup errors are preserved.
+    name = f"{_STAGING_PREFIX}{token_factory(8)}"
+    area = _open_staging_tree(root_fd, name)
+    try:
+        try:
+            yield area
+        except BaseException as extraction_error:
+            _cleanup_after_failure(area, extraction_error)
+            raise
+        _cleanup_after_success(area)
+    finally:
+        close_descriptor(area.payload_fd)
+        close_descriptor(area.staging_fd)

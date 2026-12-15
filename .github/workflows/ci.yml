@@ -1497,6 +1497,7 @@ jobs:
           cuprum/unittests/test_fetch_main_benchmark_archive_contention.py
           cuprum/unittests/test_fetch_main_benchmark_archive_reservation.py
           cuprum/unittests/test_fetch_main_benchmark_archive_publication.py
+          cuprum/unittests/test_fetch_main_benchmark_archive_destinations.py
 
   coverage:
     # Pull requests only. coverage-main.yml publishes main's report and the

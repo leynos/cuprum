@@ -6,6 +6,7 @@ import dataclasses as dc
 import io
 import struct
 import typing as typ
+import warnings
 import zipfile
 import zlib
 
@@ -93,6 +94,89 @@ def zip_bytes(
     return buffer.getvalue()
 
 
+def ordered_zip_bytes(
+    members: cabc.Iterable[tuple[str, bytes]],
+    *,
+    compression: int = zipfile.ZIP_DEFLATED,
+) -> bytes:
+    """Build an in-memory ZIP from ordered records, preserving duplicates.
+
+    A mapping would collapse two records that share a name, which is exactly
+    the archive shape the collision policy must reject.
+
+    Parameters
+    ----------
+    members : collections.abc.Iterable[tuple[str, bytes]]
+        Member names and contents in the order they should be recorded.
+    compression : int
+        ``zipfile`` compression method applied to every member.
+
+    Returns
+    -------
+    bytes
+        The complete ZIP archive bytes.
+    """
+    buffer = io.BytesIO()
+    with warnings.catch_warnings():
+        # ``writestr`` warns about the duplicate names this helper must emit.
+        warnings.filterwarnings("ignore", message="Duplicate name")
+        with zipfile.ZipFile(
+            buffer,
+            mode="w",
+            compression=compression,
+        ) as archive:
+            for name, content in members:
+                archive.writestr(name, content)
+    return buffer.getvalue()
+
+
+def zip_with_raw_name(*, raw_name: bytes, content: bytes = b"{}") -> bytes:
+    """Build a ZIP whose recorded member name is exactly *raw_name*.
+
+    ``zipfile.writestr`` truncates a name at an embedded NUL, so this helper
+    writes a same-length placeholder and patches the local and central name
+    fields directly.
+
+    Parameters
+    ----------
+    raw_name : bytes
+        Exact encoded member name to record.
+    content : bytes
+        Uncompressed member contents.
+
+    Returns
+    -------
+    bytes
+        The complete ZIP archive bytes.
+
+    Raises
+    ------
+    AssertionError
+        If the generated archive does not contain the expected placeholder
+        name in its local and central headers.
+    """
+    placeholder = b"p" * len(raw_name)
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr(placeholder.decode("ascii"), content)
+    data = bytearray(buffer.getvalue())
+    local = data.find(b"PK\x03\x04")
+    central = data.find(b"PK\x01\x02")
+    if local < 0 or central < 0:
+        msg = "fixture headers are missing"
+        raise AssertionError(msg)
+    local_name = local + 30
+    central_name = central + 46
+    local_ok = data[local_name : local_name + len(placeholder)] == placeholder
+    central_ok = data[central_name : central_name + len(placeholder)] == placeholder
+    if not (local_ok and central_ok):
+        msg = "fixture placeholder does not match the archive headers"
+        raise AssertionError(msg)
+    data[local_name : local_name + len(raw_name)] = raw_name
+    data[central_name : central_name + len(raw_name)] = raw_name
+    return bytes(data)
+
+
 def archive_limits(
     *,
     max_member_bytes: int = 1024,
@@ -170,6 +254,34 @@ def assert_extraction_rejected(
         )
     if output_dir.exists():
         assert not published_names(output_dir), "no output should be published"
+
+
+def assert_lexically_rejected(
+    tmp_path: pth.Path,
+    archive_bytes: bytes,
+    *,
+    match: str,
+) -> None:
+    """Assert a lexical rejection happens before the output root exists.
+
+    Parameters
+    ----------
+    tmp_path : pathlib.Path
+        Test root; extraction targets ``tmp_path / "output"``.
+    archive_bytes : bytes
+        Archive expected to be rejected.
+    match : str
+        Regular expression matched against the exception text.
+    """
+    assert_extraction_rejected(
+        tmp_path,
+        archive_bytes,
+        limits=archive_limits(),
+        match=match,
+    )
+    assert not (tmp_path / "output").exists(), (
+        "a lexical rejection must precede output directory creation"
+    )
 
 
 _BOUNDARY_PAYLOAD_BYTES = 65_531

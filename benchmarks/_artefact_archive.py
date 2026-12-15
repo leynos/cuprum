@@ -4,49 +4,63 @@ The HTTP layer caps the compressed download, so this module owns the matching
 expanded-size policy: only STORED and DEFLATED members are accepted, a bounded
 preflight counts central-directory records before ``ZipFile`` allocates them,
 and per-member, whole-archive, and member-count ceilings bound the rest.
-Members are streamed into staging with bounded zlib chunks, and published only
-after every member validates, so a rejected archive leaves outputs untouched.
+
 Central-directory parsing lives in :mod:`benchmarks._archive_preflight`, and
-member-path containment and lock-path reservation in
-:mod:`benchmarks._archive_paths`; this module is the single orchestration point
-that composes them with staging and publication. An exclusive output-directory
-lock serializes cooperating extractors across destination resolution, staging,
-publication, and cleanup.
+raw-name, layout, and lock-path policy in :mod:`benchmarks._archive_layout`.
+An exclusive output-directory lock pins the output root across staging and
+publication, and every staging and destination operation is relative to a
+verified descriptor. Extraction therefore fails before creating any output
+directory on a platform without anchored directory operations.
 """
 
 from __future__ import annotations
 
 import dataclasses as dc
 import io
-import pathlib as pth
-import shutil
-import tempfile
+import secrets
+import sys
 import typing as typ
 import zipfile
 from contextlib import contextmanager
 
+from benchmarks._archive_fs import (
+    closing_descriptor,
+    identity,
+    open_file_descriptor,
+    open_payload_file,
+    require_operations,
+)
+from benchmarks._archive_layout import (
+    MemberPath,
+    OutputTarget,
+    plan_member_paths,
+    require_lexical_reservation_clear,
+    require_reserved_paths_clear,
+)
 from benchmarks._archive_limits import ArchiveLimits, ExpansionBudget
 from benchmarks._archive_members import member_data, require_supported_compression
-from benchmarks._archive_paths import (
-    OutputTarget,
-    artefact_member_path,
-    require_directory_contained,
-)
 from benchmarks._archive_preflight import ArchiveLayout, preflight_archive
-from benchmarks._archive_publication import publish_staged_outputs
+from benchmarks._archive_publication import StagedOutput, publish_staged_outputs
+from benchmarks._archive_root import create_output_root
 from benchmarks._archive_stream import stream_member_to_disk
-from benchmarks._artefact_lock import output_directory_lock
+from benchmarks._archive_verify import verify_path_chain
+from benchmarks._artefact_lock import LOCK_FILENAME, LockReservation
+from benchmarks._artefact_lock_handle import LockedOutput, output_directory_lock_handle
+from benchmarks._artefact_staging import StagingArea, staging_area
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
+    import pathlib as pth
+
+#: Source of a generated staging or payload basename of *n* hex characters.
+type TokenFactory = cabc.Callable[[int], str]
+
+_DEFAULT_ARCHIVE_LIMITS = ArchiveLimits()
 
 
 def _open_zip(source: typ.IO[bytes]) -> zipfile.ZipFile:
     """Open an archive through the extractor's own construction seam."""
     return zipfile.ZipFile(source)
-
-
-_DEFAULT_ARCHIVE_LIMITS = ArchiveLimits()
 
 
 def _require_archive_member_count(
@@ -92,60 +106,6 @@ def _require_declared_expanded_size(
         raise ValueError(msg)
 
 
-def _make_staging_directory(output_root: pth.Path) -> pth.Path:
-    """Create the staging directory through the extractor's filesystem seam."""
-    return pth.Path(tempfile.mkdtemp(dir=output_root, prefix=".artefact-"))
-
-
-def _remove_staging_directory(staging_dir: pth.Path) -> None:
-    """Remove the staging directory through the extractor's filesystem seam."""
-    shutil.rmtree(staging_dir)
-
-
-@contextmanager
-def _staging_directory(output_root: pth.Path) -> cabc.Iterator[pth.Path]:
-    """Create a staging directory and remove it after use.
-
-    A removal failure is always reported. When extraction already failed, the
-    extraction error is preserved as the cleanup failure's cause so both
-    problems remain diagnosable.
-
-    Yields
-    ------
-    pathlib.Path
-        The staging directory, removed when the context exits.
-
-    Raises
-    ------
-    OSError
-        If removing the staging directory fails.
-    """
-    staging_dir = _make_staging_directory(output_root)
-    try:
-        yield staging_dir
-    except BaseException as extraction_error:
-        try:
-            _remove_staging_directory(staging_dir)
-        except OSError as cleanup_error:
-            cleanup_error.add_note(
-                f"staging directory {staging_dir} could not be removed after "
-                "extraction failed"
-            )
-            raise cleanup_error from extraction_error
-        raise
-    _remove_staging_directory(staging_dir)
-
-
-@dc.dataclass(frozen=True, slots=True)
-class _ExtractionContext:
-    """Validated inputs for staging one archive's members."""
-
-    layout: ArchiveLayout
-    staging_dir: pth.Path
-    target: OutputTarget
-    limits: ArchiveLimits
-
-
 def _member_data_end(
     members: cabc.Sequence[zipfile.ZipInfo],
     member: zipfile.ZipInfo,
@@ -161,26 +121,6 @@ def _member_data_end(
     return min((directory_start, *later_offsets))
 
 
-def _create_staging_member_path(
-    payload_dir: pth.Path,
-    *,
-    relative: pth.Path,
-) -> pth.Path:
-    """Create a member's staging parent directory and return its path.
-
-    TODO(#787): reject duplicate, case-colliding, and file-versus-directory
-    prefix collisions before writing.
-
-    Returns
-    -------
-    pathlib.Path
-        The staging path for the member.
-    """
-    staged = payload_dir / relative
-    staged.parent.mkdir(parents=True, exist_ok=True)
-    return staged
-
-
 def _parser_archive_bytes(
     archive_bytes: bytes,
     layout: ArchiveLayout,
@@ -194,56 +134,174 @@ def _parser_archive_bytes(
     return bytes(patched)
 
 
-def _stage_artefact_members(
-    archive_bytes: bytes,
-    context: _ExtractionContext,
-) -> dict[pth.Path, pth.Path]:
-    """Extract every member into the staging directory, keyed by destination."""
-    payload_dir = context.staging_dir / "payload"
-    payload_dir.mkdir()
-    outputs: dict[pth.Path, pth.Path] = {}
+@dc.dataclass(frozen=True, slots=True)
+class _ArchiveContents:
+    """Validated archive bytes, members, planned layout, and preflight bounds."""
+
+    archive_bytes: bytes
+    members: cabc.Sequence[zipfile.ZipInfo]
+    planned: cabc.Sequence[MemberPath]
+    layout: ArchiveLayout
+    limits: ArchiveLimits
+
+
+def _resolve_output_directory(output_dir: pth.Path) -> pth.Path:
+    """Resolve a caller-supplied destination to the directory it names."""
+    # A symlink at the destination is the caller's own choice, not a concurrent
+    # swap, so it is followed once here; everything after this point is
+    # descriptor-relative and refuses a link.
     try:
-        archive = _open_zip(
-            io.BytesIO(_parser_archive_bytes(archive_bytes, context.layout))
+        return output_dir.resolve()
+    except RuntimeError as exc:
+        # Python 3.12 raises RuntimeError for a symlink loop rather than
+        # OSError; report the invalid destination rather than the interpreter
+        # detail.
+        msg = f"output directory is a symlink loop: {output_dir}"
+        raise ValueError(msg) from exc
+
+
+@contextmanager
+def _prepared_output_root(
+    output_dir: pth.Path,
+) -> cabc.Iterator[tuple[pth.Path, int]]:
+    """Resolve the destination and create it, yielding it with its descriptor."""
+    if ".." in output_dir.parts:
+        msg = f"output directory path must not contain parent traversal: {output_dir}"
+        raise ValueError(msg)
+    output_root = _resolve_output_directory(output_dir)
+    # The created root stays open until the lock context takes over, so no
+    # path lookup can substitute a different directory in between.
+    with create_output_root(output_root) as prepared:
+        yield output_root, prepared
+
+
+class _DiscardingSink:
+    """Accept and discard streamed bytes after they are validated."""
+
+    @staticmethod
+    def write(chunk: bytes, /) -> int:
+        """Discard *chunk* and report it as written."""
+        return len(chunk)
+
+
+@dc.dataclass(slots=True)
+class _MemberStager:
+    """Stream one archive member into the pinned staging payload directory."""
+
+    contents: _ArchiveContents
+    payload_fd: int
+    target: OutputTarget
+    budget: ExpansionBudget
+    staging: StagingArea
+    tokens: TokenFactory
+
+    def stage(
+        self, member: zipfile.ZipInfo, member_path: MemberPath
+    ) -> StagedOutput | None:
+        """Stage a file member, or return ``None`` for a directory record."""
+        compressed = member_data(
+            self.contents.archive_bytes,
+            member,
+            data_end=_member_data_end(
+                self.contents.members,
+                member,
+                directory_start=self.contents.layout.directory_start,
+            ),
         )
+        if member_path.is_directory:
+            # Stream a directory record's payload through the same bounded
+            # reader, discarding it, so a corrupt directory entry rejects the
+            # archive before any sibling file is published.
+            stream_member_to_disk(compressed, member, _DiscardingSink(), self.budget)
+            return None
+        destination = self.target.root.joinpath(*member_path.parts)
+        payload_name = self.tokens(16)
+        descriptor = open_payload_file(self.payload_fd, payload_name)
+        # Record ownership only after exclusive creation succeeds, so a
+        # pre-existing file with this generated name is never cleaned up.
+        self.staging.owned.append(payload_name)
+        # The extraction owns the descriptor for its whole life; the stream
+        # borrows it (`closefd=False`), so a buffered-construction failure
+        # cannot close it behind this context and leave a double close.
+        with (
+            closing_descriptor(descriptor),
+            open_file_descriptor(descriptor, mode="wb") as sink,
+        ):
+            stream_member_to_disk(compressed, member, sink, self.budget)
+        return StagedOutput(
+            destination=destination,
+            payload_parts=(payload_name,),
+        )
+
+    def stage_all(self) -> tuple[StagedOutput, ...]:
+        """Stage every file member in archive order."""
+        outputs: list[StagedOutput] = []
+        for member, member_path in zip(
+            self.contents.members,
+            self.contents.planned,
+            strict=True,
+        ):
+            staged = self.stage(member, member_path)
+            if staged is not None:
+                outputs.append(staged)
+        return tuple(outputs)
+
+
+def _publish_archive(
+    contents: _ArchiveContents,
+    *,
+    output_root: pth.Path,
+    locked: LockedOutput,
+    token_factory: TokenFactory,
+) -> tuple[StagedOutput, ...]:
+    """Stage and publish validated archive contents under the held lock."""
+    verify_path_chain(output_root, identity(locked.descriptor))
+    target = OutputTarget(
+        root=output_root,
+        reservation=locked.reservation,
+    )
+    require_reserved_paths_clear(target=target, members=contents.planned)
+    with staging_area(locked.descriptor, token_factory=token_factory) as staging:
+        stager = _MemberStager(
+            contents=contents,
+            payload_fd=staging.payload_fd,
+            target=target,
+            budget=ExpansionBudget(limits=contents.limits),
+            staging=staging,
+            tokens=token_factory,
+        )
+        outputs = stager.stage_all()
+        publish_staged_outputs(
+            outputs,
+            output_root=output_root,
+            output_fd=locked.descriptor,
+            payload_fd=staging.payload_fd,
+        )
+    return outputs
+
+
+@contextmanager
+def _validated_contents(
+    archive_bytes: bytes, limits: ArchiveLimits
+) -> cabc.Iterator[_ArchiveContents]:
+    """Yield validated contents after every archive-side check."""
+    layout = preflight_archive(archive_bytes, max_members=limits.max_members)
+    try:
+        archive = _open_zip(io.BytesIO(_parser_archive_bytes(archive_bytes, layout)))
     except UnicodeDecodeError as exc:
         msg = "archive central directory contains an undecodable name"
         raise zipfile.BadZipFile(msg) from exc
     with archive:
         members = archive.infolist()
-        _require_archive_member_count(members, limits=context.limits)
-        _require_declared_expanded_size(members, limits=context.limits)
-        budget = ExpansionBudget(limits=context.limits)
-        for member in members:
-            # Validate every local header, including directory records, before
-            # deciding whether the member has a payload to stream.
-            compressed = member_data(
-                archive_bytes,
-                member,
-                data_end=_member_data_end(
-                    members,
-                    member,
-                    directory_start=context.layout.directory_start,
-                ),
-            )
-            if member.is_dir():
-                require_directory_contained(
-                    target=context.target,
-                    archive_name=member.filename,
-                )
-                continue
-            destination = artefact_member_path(
-                target=context.target,
-                archive_name=member.filename,
-            )
-            staged = _create_staging_member_path(
-                payload_dir,
-                relative=destination.relative_to(context.target.root),
-            )
-            with staged.open("wb") as sink:
-                stream_member_to_disk(compressed, member, sink, budget)
-            outputs[destination] = staged
-    return outputs
+        _require_archive_member_count(members, limits=limits)
+        _require_declared_expanded_size(members, limits=limits)
+        yield _ArchiveContents(
+            archive_bytes=archive_bytes,
+            members=members,
+            planned=plan_member_paths(member.orig_filename for member in members),
+            layout=layout,
+            limits=limits,
+        )
 
 
 def extract_artefact_archive(
@@ -251,6 +309,7 @@ def extract_artefact_archive(
     archive_bytes: bytes,
     output_dir: pth.Path,
     limits: ArchiveLimits = _DEFAULT_ARCHIVE_LIMITS,
+    token_factory: TokenFactory = secrets.token_hex,
 ) -> tuple[pth.Path, ...]:
     """Extract a downloaded artefact zip into *output_dir* safely.
 
@@ -262,42 +321,60 @@ def extract_artefact_archive(
         Destination directory into which archive members are extracted.
     limits : ArchiveLimits
         Expanded-size and member-count ceilings enforced during extraction.
+    token_factory : collections.abc.Callable[[int], str]
+        Source of the generated staging and payload basenames. The default at
+        the composition root is ``secrets.token_hex``; inject a deterministic
+        source in tests instead of reading randomness a second way.
 
     Returns
     -------
     tuple[pathlib.Path, ...]
-        The paths of the files written during extraction.
+        The paths of the files written during extraction, in archive order.
 
     Raises
     ------
+    RuntimeError
+        If the platform lacks anchored directory operations. Nothing is
+        created.
     ValueError
-        If a member path escapes *output_dir*, claims the reserved lock entry,
-        or the archive exceeds a member-count or expanded-byte ceiling.
-        Nothing is published until every member has been extracted and
-        validated.
+        If a member name escapes *output_dir*, contains a NUL or backslash,
+        uses a non-portable or ambiguous spelling, claims the reserved lock
+        entry, or the archive exceeds a member-count or expanded-byte ceiling.
+        The lexical, member-count, and declared-size checks run before the
+        output directory is created; local headers and payload CRCs are checked
+        while staging. Nothing is published until every member has validated.
     zipfile.BadZipFile
         If *archive_bytes* is not a valid ZIP archive. Nothing is published.
     OSError
-        If the output-directory lock cannot be acquired. Nothing is staged.
+        If the output-directory lock cannot be acquired or publication fails.
     """  # ruff: ignore[docstring-extraneous-exception] - helpers raise these for the public contract.
-    layout = preflight_archive(archive_bytes, max_members=limits.max_members)
-    output_dir.mkdir(parents=True, exist_ok=True)
-    output_root = output_dir.resolve()
-    # Hold the lock across destination resolution, staging, every publication
-    # move, and staging cleanup so cooperating extractors cannot interleave.
-    with (
-        output_directory_lock(output_root) as reservation,
-        _staging_directory(output_root) as staging_dir,
-    ):
-        target = OutputTarget(root=output_root, reservation=reservation)
-        outputs = _stage_artefact_members(
-            archive_bytes,
-            _ExtractionContext(
-                layout=layout,
-                staging_dir=staging_dir,
-                target=target,
-                limits=limits,
+    require_operations()
+    # Lexical validation, the member-count ceiling, and the declared-size
+    # ceiling run before the output directory is created. Local-header and CRC
+    # checks run while staging, which is still before publication.
+    with _validated_contents(archive_bytes, limits) as contents:
+        # The lexical reservation check needs no output root, so it runs before
+        # the output directory is created. The resolved-alias check still runs
+        # under the lock, once destinations exist.
+        require_lexical_reservation_clear(
+            reservation=LockReservation(
+                names=(LOCK_FILENAME,),
+                windows=sys.platform == "win32",
             ),
+            members=contents.planned,
         )
-        publish_staged_outputs(outputs)
-    return tuple(outputs)
+        # The prepared root descriptor is held across the lock acquisition, so
+        # no path lookup can substitute a different directory in between. The
+        # lock then spans the reservation checks, staging, every publication
+        # move, and staging cleanup so cooperating extractors cannot interleave.
+        prepared_root = _prepared_output_root(output_dir)
+        with prepared_root as (output_root, prepared):
+            lock_handle = output_directory_lock_handle(output_root, prepared=prepared)
+            with lock_handle as locked:
+                outputs = _publish_archive(
+                    contents,
+                    output_root=output_root,
+                    locked=locked,
+                    token_factory=token_factory,
+                )
+    return tuple(output.destination for output in outputs)
