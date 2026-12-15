@@ -16,8 +16,10 @@ import typing as typ
 
 import pytest
 
+from benchmarks._archive_ownership import _still_owned
 from benchmarks._archive_publication import (
     RollbackIncompleteError,
+    _file_signature,
     _PublishProgress,
 )
 from benchmarks._archive_publication import (
@@ -26,6 +28,7 @@ from benchmarks._archive_publication import (
 from benchmarks._archive_publication import (
     _replace_path as _real_replace_path,
 )
+from benchmarks._archive_state import _RollbackState
 from benchmarks._artefact_archive import extract_artefact_archive
 from cuprum.unittests._artefact_archive_support import (
     _retained_backup,
@@ -333,3 +336,50 @@ def test_interrupted_rollback_reports_pending_outputs(
 
     staging_dirs = list(output_dir.glob(".artefact-*"))
     assert len(staging_dirs) == 1, "the staging directory must be retained"
+
+
+def test_revalidation_rejects_a_writer_that_moved_the_destination(
+    tmp_path: pth.Path,
+) -> None:
+    """A destination changed after the ownership check is not overwritten."""
+    destination = tmp_path / "a.json"
+    destination.write_text("published", encoding="utf-8")
+    published = _file_signature(destination, follow_symlinks=False)
+    assert published is not None, "the fixture must be inspectable"
+
+    state = _RollbackState()
+    assert _still_owned(destination, published, state), (
+        "an unchanged destination must still be owned"
+    )
+
+    destination.write_text("foreign", encoding="utf-8")
+    assert not _still_owned(destination, published, state), (
+        "a destination another writer changed must not be claimed"
+    )
+    assert destination in state.failed, "the changed destination must be unresolved"
+    assert state.failures, "the ownership loss must be recorded"
+    assert destination.read_text(encoding="utf-8") == "foreign", (
+        "the foreign content must be preserved"
+    )
+
+
+def test_revalidation_rejects_an_unremovable_foreign_symlink(
+    tmp_path: pth.Path,
+) -> None:
+    """A symlink swapped in after the check is not treated as owned."""
+    destination = tmp_path / "a.json"
+    destination.write_text("published", encoding="utf-8")
+    published = _file_signature(destination, follow_symlinks=False)
+    target = tmp_path / "target.json"
+    target.write_text("foreign", encoding="utf-8")
+    try:
+        destination.unlink()
+        destination.symlink_to(target)
+    except OSError:
+        pytest.skip("symlink creation is unavailable on this host")
+
+    state = _RollbackState()
+    assert not _still_owned(destination, published, state), (
+        "a symlink must never match a regular-file signature"
+    )
+    assert destination.is_symlink(), "the symlink must be preserved"

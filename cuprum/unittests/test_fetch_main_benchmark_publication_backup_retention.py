@@ -27,6 +27,9 @@ def test_hard_linked_backup_is_never_cleared_or_removed(
     live = tmp_path / "live.json"
     live.write_text("keep", encoding="utf-8")
     live.chmod(0o640)
+    # Windows chmod only toggles the read-only flag, so compare with what the
+    # platform actually recorded rather than a POSIX literal.
+    initial_mode = stat.S_IMODE(live.stat().st_mode)
     backup = tmp_path / "backup.json"
     try:
         os.link(live, backup)
@@ -62,7 +65,7 @@ def test_hard_linked_backup_is_never_cleared_or_removed(
     assert removed is False, "a hard-linked backup must not be reported removed"
     assert backup.exists(), "the shared inode must survive"
     assert not chmods, "the live inode's mode must not be changed"
-    assert stat.S_IMODE(live.stat().st_mode) == 0o640, (
+    assert stat.S_IMODE(live.stat().st_mode) == initial_mode, (
         "the live file's permission mode must be unchanged"
     )
     assert any(

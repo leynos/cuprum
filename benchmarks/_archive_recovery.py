@@ -140,6 +140,10 @@ def raise_incomplete(
     manifest_written = False
     try:
         present, uninspectable = existing_backups(progress.backups)
+        # `unknown` is the set the unresolved manifest publishes, so a
+        # destination whose backup could not be inspected must land there,
+        # not only in the error text.
+        state.unknown.update(uninspectable)
         unresolved |= set(uninspectable)
         update_backup_manifest(
             present,

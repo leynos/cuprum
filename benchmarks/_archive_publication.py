@@ -23,6 +23,10 @@ from benchmarks._archive_cleanup import (
     remove_prepared_temps,
 )
 from benchmarks._archive_manifests import write_backup_manifest
+from benchmarks._archive_ownership import (
+    _classify_ownership,
+    _still_owned,
+)
 from benchmarks._archive_preparation import (
     _COPY_CHUNK_BYTES,
     _apply_metadata,
@@ -51,9 +55,20 @@ if typ.TYPE_CHECKING:
     from benchmarks._archive_state import _FileSignature
 
 
-def _collect_unlink_failure(destination: pth.Path, state: _RollbackState) -> None:
-    """Unlink *destination*, recording a failure and the pending removal."""
+def _replace_path(source: pth.Path, destination: pth.Path) -> None:
+    """Replace *destination* with *source* atomically."""
+    pth.Path.replace(source, destination)
+
+
+def _collect_unlink_failure(
+    destination: pth.Path,
+    signature: _FileSignature | None,
+    state: _RollbackState,
+) -> None:
+    """Unlink *destination* when ownership still holds, recording failures."""
     try:
+        if not _still_owned(destination, signature, state):
+            return
         destination.unlink(missing_ok=True)
     except OSError as exc:
         state.failures.append(exc)
@@ -61,14 +76,10 @@ def _collect_unlink_failure(destination: pth.Path, state: _RollbackState) -> Non
         state.failed.add(destination)
 
 
-def _replace_path(source: pth.Path, destination: pth.Path) -> None:
-    """Replace *destination* with *source* atomically."""
-    pth.Path.replace(source, destination)
-
-
 def _restore_backup(
     destination: pth.Path,
     backup: pth.Path,
+    signature: _FileSignature | None,
     state: _RollbackState,
 ) -> None:
     """Copy *backup* over *destination* without consuming the backup."""
@@ -80,6 +91,8 @@ def _restore_backup(
             source_stat = os.fstat(source.fileno())
             _apply_metadata(temporary, sink.fileno(), source_stat)
             os.fsync(sink.fileno())
+        if not _still_owned(destination, signature, state):
+            return
         _replace_path(temporary, destination)
         state.restored.add(destination)
     except OSError as exc:
@@ -92,42 +105,15 @@ def _restore_backup(
 
 def _undo_owned_output(
     destination: pth.Path,
-    backups: cabc.Mapping[pth.Path, pth.Path],
+    backup: pth.Path | None,
+    signature: _FileSignature | None,
     state: _RollbackState,
 ) -> None:
     """Restore the backup or remove a published file this run still owns."""
-    backup = backups.get(destination)
     if backup is None:
-        _collect_unlink_failure(destination, state)
+        _collect_unlink_failure(destination, signature, state)
     else:
-        _restore_backup(destination, backup, state)
-
-
-type _OwnershipOutcome = typ.Literal["owned", "unchanged", "foreign", "absent"]
-
-
-def _classify_ownership(
-    current: _FileSignature | None,
-    published: _FileSignature | None,
-    previous: _FileSignature | None,
-    *,
-    has_backup: bool,
-) -> _OwnershipOutcome:
-    """Classify whether rollback still owns the destination at *current*.
-
-    Returns
-    -------
-    _OwnershipOutcome
-        ``"owned"`` when the published file is still in place,
-        ``"unchanged"`` when the replacement never took effect,
-        ``"foreign"`` when another writer owns a path with a backup, and
-        ``"absent"`` when another writer owns a path with no backup.
-    """
-    if current == published:
-        return "owned"
-    if current == previous:
-        return "unchanged"
-    return "foreign" if has_backup else "absent"
+        _restore_backup(destination, backup, signature, state)
 
 
 def _rollback_outputs(
@@ -151,7 +137,12 @@ def _rollback_outputs(
                 has_backup=destination in backups,
             ):
                 case "owned":
-                    _undo_owned_output(destination, backups, state)
+                    _undo_owned_output(
+                        destination,
+                        backups.get(destination),
+                        signature,
+                        state,
+                    )
                     state.changed.add(destination)
                 case "foreign":
                     # Another writer owns the path; keep the backup and report it.
@@ -267,9 +258,11 @@ def _recover_publication(
     if state.failures:
         raise_incomplete(progress, state, context)
     # Publication succeeded; a leftover temporary is a diagnostic, not a
-    # failure of the published outputs.
-    with suppress(OSError):
+    # failure of the published outputs, but it must not disappear entirely.
+    try:
         remove_prepared_temps(progress.prepared)
+    except OSError as exc:
+        cause.add_note(f"prepared temporary cleanup failed: {exc}")
     _discard_unpublished_backups(progress)
     removed = remove_created_directories(progress.created)
     with suppress(OSError):

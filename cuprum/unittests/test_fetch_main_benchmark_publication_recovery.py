@@ -15,6 +15,9 @@ import typing as typ
 
 import pytest
 
+from benchmarks._archive_manifests import (
+    write_unresolved_manifest as _real_write_unresolved_manifest,
+)
 from benchmarks._archive_publication import RollbackIncompleteError
 from benchmarks._archive_publication import (
     _file_signature as _real_file_signature,
@@ -511,3 +514,71 @@ def test_uninspectable_backup_failure_survives_as_incomplete_recovery(
         "an inspection failure must be reported rather than replacing the error"
     )
     _single_staging_dir(output_dir)
+
+
+def test_uninspectable_backup_is_written_to_the_unresolved_manifest(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: pth.Path,
+) -> None:
+    """A destination whose backup cannot be inspected appears in the manifest."""
+    output_dir = tmp_path / "output"
+    output_dir.mkdir()
+    # `c.json` exists, so preparation takes a backup of it; `a.json` is absent,
+    # so its failed removal is what makes recovery incomplete.
+    (output_dir / "c.json").write_text("keep", encoding="utf-8")
+    seen: list[set[pth.Path]] = []
+    real_write = _real_write_unresolved_manifest
+
+    def record_unknown(
+        staging_dir: pth.Path,
+        *,
+        removals: cabc.Iterable[pth.Path],
+        unknown: cabc.Iterable[pth.Path],
+        pending: cabc.Iterable[pth.Path],
+    ) -> None:
+        """Record the unknown set the manifest is asked to publish."""
+        seen.append(set(unknown))
+        real_write(
+            staging_dir,
+            removals=removals,
+            unknown=unknown,
+            pending=pending,
+        )
+
+    monkeypatch.setattr(pth.Path, "unlink", _refuse_output_unlink)
+    monkeypatch.setattr(
+        "benchmarks._archive_publication._replace_path",
+        _fail_publication({}, fail_name="b.json"),
+    )
+
+    def report_uninspectable(
+        backups: cabc.Mapping[pth.Path, pth.Path],
+    ) -> tuple[dict[pth.Path, pth.Path], tuple[pth.Path, ...]]:
+        """Report no backup as confirmed present and all as uninspectable."""
+        return {}, tuple(backups)
+
+    monkeypatch.setattr(
+        "benchmarks._archive_recovery.existing_backups",
+        report_uninspectable,
+    )
+    monkeypatch.setattr(
+        "benchmarks._archive_recovery.write_unresolved_manifest",
+        record_unknown,
+    )
+
+    with pytest.raises(RollbackIncompleteError, match="rollback incomplete"):
+        extract_artefact_archive(
+            archive_bytes=_zip_bytes({
+                "a.json": b'{"a": true}',
+                "b.json": b'{"b": true}',
+                "c.json": b'{"c": true}',
+            }),
+            output_dir=output_dir,
+            limits=_limits(),
+        )
+
+    assert seen, "the unresolved manifest must be written"
+    assert output_dir / "c.json" in seen[0], (
+        "a destination with an uninspectable backup must be in the manifest's "
+        "unknown set, not only in the error text"
+    )
