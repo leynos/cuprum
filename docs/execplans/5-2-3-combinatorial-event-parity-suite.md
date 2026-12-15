@@ -766,9 +766,19 @@ Python suite, 312 of 312 nextest tests, and every doctest, at load average
 16.96, exiting 0. Earlier runs on the same code had failed deadline-sensitive
 concurrency tests at load average 40 and 128.75; those are recorded here
 because they show why the green run needed a quiet host, not because they
-implicated the change. The `Tolerances` size limits are exceeded, and the
-reasons and the escalation are recorded in this section and in
-`Surprises & discoveries`.
+implicated the change.
+
+The `Tolerances` size limits are exceeded, and the disposition is an
+escalation, not a waiver: the change is 8,064 net code lines over 39 files
+against a 2,400 limit, and 45 non-ExecPlan files against 26. Documentation (153
+of 220), snapshots (8 of 80) and configuration (0 of 20) are within their
+limits. Of the 8,049 added Python lines about 4,189 are executable — still over
+the 2,400 budget — and the rest is the NumPy docstrings that
+`interrogate --fail-under 100` forces and the splitting that the 400-line
+module cap forces. No section was cut and no check dropped to fit. A decision
+to accept, re-baseline, or reduce that figure is the repository owner's, not
+the implementer's, and this plan records it as outstanding on that basis rather
+than declaring it met.
 
 1. `make test`'s Python suite runs the matrix module, which collects 118 items
    (the 112 specification items and four guards), plus the seeded-fault,
@@ -924,7 +934,9 @@ returning to this document needs them more than the code changes:
   at and what each could see, including that the first pass had no literal row
   for `env_mode` and read the stage tags from the event it was judging. The
   run-time tolerance now has a decision (D20) and the size overrun a measured
-  table. Criterion 6 states which half holds and which does not.
+  table. Criterion 6 records both halves: the `Run time` measurement, and the
+  full `make test` run that passed once the host quietened, with the earlier
+  red runs kept and attributed to load rather than to the change.
 
 None of those rounds changed production code under `cuprum/` outside
 `cuprum/unittests/`, and none changed the cell count of 96 plus 16.
@@ -2201,6 +2213,8 @@ The repair's checks, all run sequentially:
   first pass had no literal row for `env_mode` and read the stage tags from the
   event under test; the `Run time` tolerance gained a decision (D20) and the
   size overrun a measured table in `Tolerances` and `Outcomes & retrospective`;
-  and criterion 6 now states which of its two halves holds and which is not
-  established on this host. No production code outside `cuprum/unittests/`
-  changed, and the cell count remains 96 plus 16.
+  and criterion 6 now records the whole gate, which passed at `6a8194841` at
+  load average 16.96 (5,844 passed, 307 skipped, 312 nextest tests, every
+  doctest), with the earlier red runs kept and attributed to host load. No
+  production code outside `cuprum/unittests/` changed, and the cell count
+  remains 96 plus 16.
