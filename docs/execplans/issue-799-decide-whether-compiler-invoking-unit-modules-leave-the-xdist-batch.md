@@ -125,8 +125,9 @@ serial `-v` run prints no start line.
 The modules contended, and the contention produced hard failures rather than
 slow builds, so they left the xdist batch. They now run in one pinned serial
 session named by `PYTEST_BUILDING_UNIT_TARGETS`, deselected from every other
-session. The opt-in layout keeps its fidelity claim at 774 files selected once
-each, now across 38 groups because the new session is a process of its own.
+session. The opt-in layout keeps its fidelity claim: on the rebased tree it
+selects 802 files, each once, across 39 groups because the new session is a
+process of its own.
 
 The lesson worth carrying is that a green CI history could not have settled
 this. The failure is a race that CI runs often enough to hide and locally
@@ -169,9 +170,9 @@ Three artefacts discharge it, each with the non-vacuity check beside it:
   `PYTEST_BUILDING_UNIT_WORKERS=4` makes it fail with "that session must stay
   serial".
 - `test_the_baseline_layout_selects_exactly_what_the_selector_selects` asserts
-  the opt-in layout still selects 774 files, each once. Seeded fault: dropping
-  the building modules from the loop's skip list makes it fail with "must
-  select the same files as PYTEST_TARGETS".
+  the opt-in layout selects exactly what `PYTEST_TARGETS` selects, each file
+  once. Seeded fault: dropping the building modules from the loop's skip list
+  makes it fail with "must select the same files as PYTEST_TARGETS".
 - `tests/test_ci_pytest_colour_contract.py` asserts the recipe's four sessions
   in order, so a session that stopped running is caught rather than passing
   because the remaining ones are fine.
