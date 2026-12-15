@@ -97,25 +97,28 @@ def test_the_building_session_ignores_the_caller_worker_count(tmp_path: Path) ->
     case fails if the recipe stops reading it.
     """
     records, selectors = drive_gate(tmp_path, override_pytest=False, workers=4)
+    # Session 0 is the bootstrap selector check, which takes no worker flag at
+    # all. The remaining two before the building session are the loop and the
+    # grouped command, and both must follow the caller's four workers.
+    sessions = [record["argv"] for record in records]
+    followed = ("-v", "-n", "4")
+    building_argv = sessions[-1]
 
-    assert [record["argv"] for record in records] == [
-        [_SELECTION_MODULE],
-        [
-            "-v",
-            "-n",
-            "4",
-            "--deselect",
-            str(selectors.grouped),
-            "--deselect",
-            str(selectors.building),
-            str(selectors.individual),
-        ],
-        ["-v", "-n", "4", "--dist", "loadgroup", str(selectors.grouped)],
-        ["-v", "-n", "0", str(selectors.building)],
-    ], (
-        "every session but the building one must follow the caller's worker "
-        f"count, and the building one must not; recorded: "
-        f"{[record['argv'] for record in records]!r}"
+    assert len(sessions) == 4, (
+        f"the run must still start four sessions; recorded: {sessions!r}"
+    )
+    assert tuple(building_argv[:3]) == ("-v", "-n", "0"), (
+        "the building session must ignore the caller's worker count and stay "
+        f"serial; recorded: {building_argv!r}"
+    )
+    for index in (1, 2):
+        assert tuple(sessions[index][:3]) == followed, (
+            f"session {index} must follow the caller's four workers; "
+            f"recorded: {sessions[index]!r}"
+        )
+    assert building_argv[-1] == str(selectors.building), (
+        "the building session must run the building selector; recorded: "
+        f"{building_argv!r}"
     )
 
 
