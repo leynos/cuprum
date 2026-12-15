@@ -108,13 +108,14 @@ xdist figures are described as bounds.
 
 ## Surprises & discoveries
 
-Pushing to the explicit `git@github.com:leynos/cuprum.git` URL advanced the
-branch and the pull request's head, but produced no `pull_request` workflow
-runs. The only runs on this branch were `pull_request_target` ones. Other
-branches had `pull_request` CI at the same time, so this is about how the push
-was made, not about Actions health. `gh workflow run CI --ref BRANCH` created a
-`workflow_dispatch` run on the same head within seconds, and that run is the
-authoritative record for this change.
+No `pull_request` workflow ran for many pushes on this branch, and only
+`pull_request_target` runs appeared. The cause was the `[skip ci]` marker each
+checkpoint commit carried: the marker suppresses the workflow runs for the push
+that delivers it, and with every push marked, no pull-request run was ever
+created. A marker-free push started `CI` and `Rust boundary verification`
+within a minute, on the same branch and the same remote. The lesson is that
+`[skip ci]` on *every* commit leaves a branch with no pull-request CI at all,
+so a milestone must push a marker-free commit before its checks are read.
 
 The CI corpus cannot answer the lock-wait half of the question. All three
 modules capture the build's output and surface it only when the build fails, so
