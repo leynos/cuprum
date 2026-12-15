@@ -9,10 +9,13 @@ All existing destinations are preflighted before the first replacement, and
 each destination is checked again immediately before its rename. Every
 directory component is opened relative to a verified parent descriptor, and
 the resolved output path is rewalked from the filesystem root without
-following links, so a swapped ancestor aborts publication instead of
-redirecting it. Content validation finishes before publication starts; a
-publication failure can still leave earlier files replaced, and whole-set
-rollback remains tracked in issue #785.
+following links, so a swapped ancestor observed by a recheck aborts publication
+instead of redirecting it. Each recheck and the operation it guards are separate
+system calls, so a component moved after the final recheck and before the
+rename can still receive the member; that interval is outside the guarantee.
+Content validation finishes before publication starts; a publication failure can
+still leave earlier files replaced, and whole-set rollback remains tracked in
+issue #785.
 """
 
 from __future__ import annotations

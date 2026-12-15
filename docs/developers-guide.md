@@ -4838,21 +4838,22 @@ write access inside the private staging directory and tampers with it: POSIX
 cannot atomically create-and-open a directory, so a writer could race creation
 and the extractor's first `open`. Within that excluded boundary, cleanup is
 conservative rather than a security control. The staging and payload
-directories are removed only while their descriptor still matches the device
-and inode identity recorded at creation; a directory whose ownership cannot be
+directories are removed only after their descriptor matched the device and
+inode identity recorded at creation; a directory whose ownership cannot be
 established is left in place and the uncertainty is noted on the primary error.
-The identity check and the removal are separate calls, so a writer that swaps
-in an empty directory between them can have that directory removed; cleanup is
-best effort and reports a removal it could not complete rather than
-guaranteeing the tree is gone. Payload files are recorded by their generated
-basename only after exclusive creation succeeds, and those basenames are
-unlinked at cleanup without a further identity comparison, so an unrecognized
-file inside the payload directory is never removed. Removing the extraction's
-own payload files is attempted at cleanup. An unlink failure after successful
-publication propagates so a caller never treats a leftover private tree as
-success; on the failure path the same cleanup error is attached as a note to
-the primary error instead. Either way, staged files can remain after a cleanup
-that could not complete.
+The identity comparison and the removal are separate calls, so the check does
+not guarantee the entry is still the same directory when it is removed: a
+writer that swaps in an empty directory between them can have that directory
+removed. Cleanup is best effort, reports a removal it could not complete, and
+does not promise the tree is gone. Payload files are recorded by their
+generated basename only after exclusive creation succeeds, and those basenames
+are unlinked at cleanup by basename without a further identity comparison, so
+the unlink can remove whatever now carries that basename. A file the extraction
+did not name is never removed. Removing the extraction's own payload files is
+attempted at cleanup. An unlink failure after successful publication propagates
+so a caller never treats a leftover private tree as success; on the failure
+path the same cleanup error is attached as a note to the primary error instead.
+Either way, staged files can remain after a cleanup that could not complete.
 
 Transactional publication (backups, rollback, recovery manifests) is tracked as
 follow-up work in [#785](https://github.com/leynos/cuprum/issues/785).

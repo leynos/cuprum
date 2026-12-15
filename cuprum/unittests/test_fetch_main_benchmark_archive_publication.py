@@ -327,3 +327,31 @@ def test_extract_rejects_a_member_claiming_the_staging_namespace(
     assert not output_dir.exists(), (
         "the staging-namespace rejection must precede output creation"
     )
+
+
+@_POSIX_ONLY
+def test_extract_accepts_a_directory_record_under_a_symlinked_output(
+    tmp_path: pth.Path,
+) -> None:
+    """A missing directory record beneath a valid output symlink is accepted."""
+    real = tmp_path / "real"
+    real.mkdir()
+    link = tmp_path / "link"
+    link.symlink_to(real)
+    output_dir = link / "output"
+
+    extracted = extract_artefact_archive(
+        archive_bytes=_zip_bytes({
+            "reports/": b"",
+            "reports/baseline.json": b"{}",
+        }),
+        output_dir=output_dir,
+        limits=_limits(),
+    )
+
+    assert [path.name for path in extracted] == ["baseline.json"], (
+        "the record must not reject a destination beneath a resolved root"
+    )
+    assert (real / "output" / "reports" / "baseline.json").is_file(), (
+        "the member must publish under the resolved output root"
+    )

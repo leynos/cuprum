@@ -238,7 +238,16 @@ def test_extract_rejects_device_destination_before_replacing_earlier_files(
             return mode
         return device_mode | 0o600
 
+    opened: list[str] = []
+    real_open_payload = archive_fs.open_payload_file
+
+    def recording_open_payload(parent_fd: int, name: str) -> int:
+        """Record each payload creation, then perform it."""
+        opened.append(name)
+        return real_open_payload(parent_fd, name)
+
     monkeypatch.setattr(publication, "leaf_mode", device_leaf_mode)
+    monkeypatch.setattr(archive_fs, "open_payload_file", recording_open_payload)
 
     with pytest.raises(ValueError, match="not a regular file"):
         extract_artefact_archive(
@@ -255,5 +264,9 @@ def test_extract_rejects_device_destination_before_replacing_earlier_files(
         "the first file"
     )
     assert second.read_text(encoding="utf-8") == "existing", (
-        "the device-typed destination itself must not be opened or replaced"
+        "the device-typed destination itself must not be replaced"
+    )
+    assert not opened, (
+        "the rejection must precede any payload creation, so no destination "
+        "is opened at all"
     )

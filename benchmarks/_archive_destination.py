@@ -111,7 +111,9 @@ def require_directory_records_resolvable(
     ValueError
         If a directory record's destination is a symlink loop.
     """  # ruff: ignore[docstring-extraneous-exception] - the callee raises this.
-    root = output_dir.absolute()
+    # Resolve the root once, so the checked destination is the one publication
+    # will use: the caller may have supplied a symlink, which is followed once.
+    root = resolve_destination(output_dir, str(output_dir))
     for member in members:
         if member.is_directory and member.parts:
             resolve_destination(root.joinpath(*member.parts), member.archive_name)
