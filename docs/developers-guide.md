@@ -2825,11 +2825,13 @@ optimization within its own pair of single-commit trees, and is recorded in
 [the design document](cuprum-design.md#813-structured-execution-events-observe-hooks)
 and `docs/execplans/5-2-3-combinatorial-event-parity-suite.md`. It ran three
 times as the checker was repaired, and the passes are not interchangeable: the
-first covered the per-field literals except `env_mode`, line semantics, and
-which clock readings occur, and it read the stage tags from the event under
-test rather than checking them; the second added `env_mode`, the independent
-attribution, T4, and T5; only the third added T6, so the reading-sequence
-relation rests on that pass alone. All three passes found zero violations.
+first compared each line event with its stage's `start` event and checked the
+literals for every field but `env_mode`, whose literal it had no row for; it
+covered line semantics and which clock readings occur, and read the stage tags
+from the event under test rather than checking them. The second added the
+`env_mode` literal, the independent attribution, T4, and T5; only the third
+added T6, so the reading-sequence relation rests on that pass alone. All three
+passes found zero violations.
 
 Stream pumping continues to drain the upstream reader after
 `_write_to_stream_writer` reports `_WriteOutcome.CLOSED`. `_pump_stream` closes
