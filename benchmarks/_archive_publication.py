@@ -88,8 +88,12 @@ def _restore_backup(
     # refuses; unlinking that name would delete a file this run never made.
     created = False
     try:
-        with _open_exclusive(temporary) as sink, backup.open("rb") as source:
-            created = True
+        # Ownership of the temporary is recorded the moment `_open_exclusive`
+        # returns, before the backup is opened: a failure opening the backup
+        # must still leave the created temporary tracked for cleanup.
+        sink = _open_exclusive(temporary)
+        created = True
+        with sink, backup.open("rb") as source:
             shutil.copyfileobj(source, sink, length=_COPY_CHUNK_BYTES)
             sink.flush()
             source_stat = os.fstat(source.fileno())

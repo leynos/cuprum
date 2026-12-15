@@ -4804,9 +4804,13 @@ copied backups, the recovery manifests, replacements, and rollback changes are
 flushed and their directories synced. This is the strongest durability the
 platform file API offers: directory syncing is skipped on Windows, and macOS
 `fsync` does not flush the drive cache, so it is not an absolute power-loss
-guarantee. A restored destination keeps its backup until the restore's
-directory sync succeeds, so an incomplete restore still has a separate recovery
-copy. When rollback cannot finish, the staging directory is retained with
+guarantee. A hard-link backup shares its inode with the destination, so a
+writer holding a descriptor opened before publication can mutate the backup in
+place and those bytes would be restored; closing that needs an independent
+snapshot, tracked in [#855](https://github.com/leynos/cuprum/issues/855). A
+restored destination keeps its backup until the restore's directory sync
+succeeds, so an incomplete restore still has a separate recovery copy. When
+rollback cannot finish, the staging directory is retained with
 `backup/manifest.json` mapping each backup to its destination and
 `backup/unresolved.json` listing outputs left pending, uninspectable, or still
 awaiting removal; a partial restore rewrites the backup manifest to the backups

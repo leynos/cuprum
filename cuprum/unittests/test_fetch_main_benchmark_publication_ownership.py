@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import pathlib as pth
 import stat
 import sys
 import typing as typ
@@ -23,6 +24,7 @@ from benchmarks._archive_publication import (
     _file_signature,
     _PublishProgress,
     _restore_backup,
+    _rollback_outputs,
 )
 from benchmarks._archive_publication import (
     _prepare_outputs as _real_prepare_outputs,
@@ -45,7 +47,6 @@ from cuprum.unittests._artefact_archive_support import (
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
-    import pathlib as pth
 
 
 def _single_staging_dir(output_dir: pth.Path) -> pth.Path:
@@ -451,3 +452,96 @@ def test_unlink_abandons_when_final_revalidation_fails(
     assert destination.read_text(encoding="utf-8") == "published", (
         "its contents must be untouched"
     )
+
+
+def test_backup_open_failure_still_cleans_up_its_temporary(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: pth.Path,
+) -> None:
+    """A backup that cannot be opened still leaves no restore temporary."""
+    destination, published = _write_a_and_signature(tmp_path)
+    backup = tmp_path / "backup.json"
+    backup.write_text("original", encoding="utf-8")
+    state = _RollbackState()
+    real_open = pth.Path.open
+
+    def refuse_backup_open(
+        self: pth.Path,
+        *args: object,
+        **kwargs: object,
+    ) -> object:
+        """Refuse opening the backup, after the temporary already exists."""
+        if self == backup:
+            msg = "backup unreadable"
+            raise OSError(msg)
+        return real_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(pth.Path, "open", refuse_backup_open)
+
+    _restore_backup(destination, backup, published, state)
+
+    assert state.failures, "the backup-open failure must be recorded"
+    assert not list(tmp_path.glob(".cuprum-*.restore")), (
+        "the temporary created before the backup open must be removed"
+    )
+    assert destination.read_text(encoding="utf-8") == "published", (
+        "the destination must be untouched"
+    )
+
+
+def _run_rollback_with_racing_writer(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: pth.Path,
+    *,
+    with_backup: bool,
+) -> tuple[pth.Path, _RollbackState]:
+    """Run `_rollback_outputs` while a writer takes the path mid-restore."""
+    destination, published = _write_a_and_signature(tmp_path)
+    backup = tmp_path / "backup.json"
+    backup.write_text("original", encoding="utf-8")
+    state = _RollbackState()
+    real_still_owned = _still_owned
+
+    def writer_races(*args: object, **kwargs: object) -> bool:
+        """Take the path, then let the real recheck classify what it finds."""
+        destination.write_text("foreign", encoding="utf-8")
+        return bool(real_still_owned(*args, **kwargs))  # type: ignore[arg-type]
+
+    monkeypatch.setattr(
+        "benchmarks._archive_publication._still_owned",
+        writer_races,
+    )
+
+    _rollback_outputs(
+        {destination: published},
+        {},
+        {destination: backup} if with_backup else {},
+        state,
+    )
+    return destination, state
+
+
+@pytest.mark.parametrize("with_backup", [True, False], ids=["restore", "unlink"])
+def test_rollback_reports_a_destination_a_writer_took_mid_operation(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: pth.Path,
+    *,
+    with_backup: bool,
+) -> None:
+    """A writer that takes the path after classification keeps its file."""
+    destination, state = _run_rollback_with_racing_writer(
+        monkeypatch,
+        tmp_path,
+        with_backup=with_backup,
+    )
+
+    assert destination.read_text(encoding="utf-8") == "foreign", (
+        "the foreign writer's file must survive rollback"
+    )
+    assert destination in state.failed, (
+        "the destination must be reported unresolved, not silently settled"
+    )
+    assert destination not in state.restored, (
+        "nothing was restored over the foreign file"
+    )
+    assert state.failures, "the lost ownership must be recorded as a failure"
