@@ -269,6 +269,9 @@ type _GroupChoice = typ.Literal["inherit", "owned"]
 
 
 @_app.default
+# @codescene(disable:"Excess Number of Function Arguments") The five keyword-only
+# inputs are the CLI's published flags; Cyclopts maps one parameter per flag, so
+# grouping them would break the flag-to-parameter mapping. Reassess 2027-05.
 def _cli(  # ruff: ignore[too-many-arguments] - Cyclopts maps one keyword parameter per CLI flag.
     *,
     timeout: float = 1.0,
