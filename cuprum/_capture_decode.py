@@ -315,7 +315,7 @@ def _trim_head_to_code_point(head: bytes, settings: _DecodeSettings) -> bytes:
     the bytes without them finalize cleanly and the bytes with them do not. A
     codec whose decoding is not prefix-monotonic at all — IDNA and punycode are
     refused for a head-bounded text capture before the run, so they never reach
-    here; see :func:`cuprum._bounded_encoding._reject_unsupported_head_encoding`.
+    here; see :func:`cuprum._bounded_encoding._reject_nonprefix_head`.
 
     A codec that cannot describe its trailing unit — a transform codec such as
     ``base64``, which is not a text encoding at all — is left untrimmed. The
