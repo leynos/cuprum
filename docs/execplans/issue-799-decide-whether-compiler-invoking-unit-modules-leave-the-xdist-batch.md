@@ -99,7 +99,12 @@ xdist figures are described as bounds.
       `test_cargo_build_warnings_contract.py` skipped as designed because that
       leg has no modern-stable toolchain. The same run's only failure was
       mdtablefix on the ADR, a wrap already corrected in a later commit.
-- [ ] Move the PR to ready and merge.
+- [ ] Move the PR to ready and merge. Note that the `main-required-checks`
+      ruleset requires `lint-test`, `coverage`, `benchmark-ratchet` and the
+      wheel jobs. `coverage` and `benchmark-ratchet` are `pull_request`-only, so
+      a `workflow_dispatch` run — which is how CI was started here — cannot
+      satisfy them, and the pull request stays `BLOCKED` until a genuine
+      `pull_request` run exists for the head.
 
 ## Surprises & discoveries
 
