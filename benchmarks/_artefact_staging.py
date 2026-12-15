@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import dataclasses as dc
 import secrets
-import sys
 import typing as typ
 from contextlib import contextmanager
 
@@ -274,29 +273,50 @@ def staging_area(
 
     Raises
     ------
+    ValueError
+        If *token_factory* returns a value that is not one path component.
     OSError
         If the staging tree cannot be created, or cleanup fails on the
         success path. On the failure path a cleanup error is attached as a
         note to the original extraction error instead of replacing it.
     """  # ruff: ignore[docstring-extraneous-exception] - cleanup errors are preserved.
-    name = f"{_STAGING_PREFIX}{token_factory(8)}"
+    suffix = token_factory(8)
+    if not suffix or "/" in suffix:
+        msg = f"token_factory returned a non-component suffix: {suffix!r}"
+        raise ValueError(msg)
+    name = f"{_STAGING_PREFIX}{suffix}"
     area = _open_staging_tree(root_fd, name)
+    primary: BaseException | None = None
     try:
         try:
             yield area
         except BaseException as extraction_error:
+            primary = extraction_error
             _cleanup_after_failure(area, extraction_error)
             raise
         _cleanup_after_success(area)
     finally:
-        # Both descriptors are this extraction's to close regardless of which
-        # cleanup step failed, so attempt each one independently.
-        for descriptor in (area.payload_fd, area.staging_fd):
-            try:
-                close_descriptor(descriptor)
-            except OSError as close_error:
-                _note_cleanup_failure(
-                    sys.exception() or close_error,
-                    "descriptor",
-                    close_error,
-                )
+        _close_area(area, primary)
+
+
+def _close_area(area: StagingArea, primary: BaseException | None) -> None:
+    """Close both staging descriptors, reporting a close failure exactly once.
+
+    *primary* is the extraction or cleanup error already in flight, captured by
+    the caller. ``sys.exception()`` is deliberately not consulted: inside an
+    ``except`` block it reports the close error itself, which would hide the
+    failure.
+    """
+    failures: list[OSError] = []
+    for descriptor in (area.payload_fd, area.staging_fd):
+        try:
+            close_descriptor(descriptor)
+        except OSError as close_error:
+            failures.append(close_error)
+    if not failures:
+        return
+    if primary is not None:
+        for failure in failures:
+            _note_cleanup_failure(primary, "descriptor", failure)
+        return
+    raise failures[0]

@@ -243,3 +243,21 @@ def test_extract_accepts_an_in_root_directory_record(tmp_path: pth.Path) -> None
     assert not (output_dir / "empty").exists(), (
         "a directory record with no file beneath it must not be created"
     )
+
+
+@_POSIX_ONLY
+def test_extract_rejects_a_directory_record_that_is_a_symlink_loop(
+    tmp_path: pth.Path,
+) -> None:
+    """A directory record naming a link loop is rejected on every interpreter."""
+    output_dir = tmp_path / "output"
+    output_dir.mkdir()
+    loop = output_dir / "spin"
+    loop.symlink_to(loop)
+
+    with pytest.raises(ValueError, match=r"symlink loop|not a regular file"):
+        extract_artefact_archive(
+            archive_bytes=_zip_bytes({"spin/": b""}),
+            output_dir=output_dir,
+            limits=_limits(),
+        )

@@ -23,6 +23,7 @@ import typing as typ
 import zipfile
 from contextlib import contextmanager
 
+from benchmarks._archive_destination import require_directory_records_resolvable
 from benchmarks._archive_fs import (
     closing_descriptor,
     identity,
@@ -160,6 +161,14 @@ def _resolve_output_directory(output_dir: pth.Path) -> pth.Path:
         raise ValueError(msg) from exc
 
 
+def _require_single_component(value: str, *, source: str) -> None:
+    """Reject an injected basename that is not one path component."""
+    is_component = bool(value) and "/" not in value and value not in {".", ".."}
+    if not is_component:
+        msg = f"{source} returned a non-component basename: {value!r}"
+        raise ValueError(msg)
+
+
 @contextmanager
 def _prepared_output_root(
     output_dir: pth.Path,
@@ -216,6 +225,7 @@ class _MemberStager:
             return None
         destination = self.target.root.joinpath(*member_path.parts)
         payload_name = self.tokens(16)
+        _require_single_component(payload_name, source="token_factory")
         descriptor = open_payload_file(self.payload_fd, payload_name)
         # Record ownership only after exclusive creation succeeds, so a
         # pre-existing file with this generated name is never cleaned up.
@@ -323,7 +333,8 @@ def extract_artefact_archive(
     archive_bytes : bytes
         Raw bytes of the downloaded artefact ZIP archive.
     output_dir : pathlib.Path
-        Destination directory into which archive members are extracted.
+        Destination directory into which archive members are extracted. It must
+        not contain a ``..`` component; a destination symlink is resolved once.
     limits : ArchiveLimits
         Expanded-size and member-count ceilings enforced during extraction.
     token_factory : collections.abc.Callable[[int], str]
@@ -342,7 +353,9 @@ def extract_artefact_archive(
         If the platform lacks anchored directory operations. Nothing is
         created.
     ValueError
-        If a member name escapes *output_dir*, contains a NUL or backslash,
+        If *output_dir* contains a ``..`` component, an injected basename is
+        not a single component, or a member name escapes *output_dir*,
+        contains a NUL or backslash,
         uses a non-portable or ambiguous spelling, claims the reserved lock
         entry, or the archive exceeds a member-count or expanded-byte ceiling.
         The lexical, member-count, and declared-size checks run before the
@@ -366,6 +379,10 @@ def extract_artefact_archive(
                 names=(LOCK_FILENAME,),
                 windows=sys.platform == "win32",
             ),
+            members=contents.planned,
+        )
+        require_directory_records_resolvable(
+            output_dir=output_dir,
             members=contents.planned,
         )
         # The prepared root descriptor is held across the lock acquisition, so

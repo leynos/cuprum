@@ -21,6 +21,7 @@ import pathlib as pth
 import typing as typ
 import unicodedata
 
+from benchmarks._archive_destination import is_within, resolve_destination
 from benchmarks._artefact_lock import LockReservation, require_lock_path_unclaimed
 
 if typ.TYPE_CHECKING:
@@ -299,18 +300,6 @@ def plan_member_paths(
     return tuple(planned)
 
 
-def _resolve_destination(destination: pth.Path, name: str) -> pth.Path:
-    """Resolve a member destination, reporting a symlink loop as invalid."""
-    try:
-        return destination.resolve()
-    except RuntimeError as exc:
-        # Python 3.12 raises RuntimeError for a symlink loop rather than
-        # OSError, so report the member as an invalid destination instead of
-        # leaking the interpreter-specific failure.
-        msg = f"archive member destination is a symlink loop: {name!r}"
-        raise ValueError(msg) from exc
-
-
 def require_lexical_reservation_clear(
     *,
     reservation: LockReservation,
@@ -377,8 +366,8 @@ def _require_member_reservation_clear(
     if target.reservation.claims_root(member.parts[0]):
         _reject(member.archive_name, _MEMBER_RESERVED)
     destination = target.root.joinpath(*member.parts)
-    resolved = _resolve_destination(destination, member.archive_name)
-    if not _is_within(target.root, resolved):
+    resolved = resolve_destination(destination, member.archive_name)
+    if not is_within(target.root, resolved):
         # A file member's escape is reported by the publication preflight,
         # which owns the "not a regular file" diagnostic. A directory record
         # emits no staged output, so publication never examines it; reject
@@ -392,8 +381,3 @@ def _require_member_reservation_clear(
         destination=resolved,
         reservation=target.reservation,
     )
-
-
-def _is_within(root: pth.Path, candidate: pth.Path) -> bool:
-    """Return whether *candidate* is *root* or one of its descendants."""
-    return candidate == root or root in candidate.parents
