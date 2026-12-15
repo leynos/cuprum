@@ -33,6 +33,7 @@ from tests.helpers.event_parity.fault_rows import (
     SKIPPED_DRAINS,
     ModeFault,
     Row,
+    SkippedDrain,
 )
 
 if typ.TYPE_CHECKING:
@@ -128,41 +129,40 @@ def test_tags_every_phase_is_rejected_by_the_literal_rule() -> None:
     )
 
 
-def test_skipped_final_drain_is_rejected() -> None:
-    """A no-op final drain loses the parked hook's records in every such cell.
+@pytest.mark.parametrize("predicted", SKIPPED_DRAINS, ids=lambda d: d.cell.cell_id)
+def test_skipped_final_drain_is_rejected(predicted: SkippedDrain) -> None:
+    """A no-op final drain loses the parked hook's records in one such cell.
 
     The awaitable hook parks past ``exit`` and yields 200 turns, so a run that
     does not wait for it loses every line record; this is why the drain cannot
-    be checked with a hook that merely yields once. The check runs the whole
-    scope the acceptance criterion names -- every non-silent cell whose hook is
-    ``awaitable`` or ``mixed``, 52 of them -- rather than a sample, and asserts
-    each cell's exact rule set, primary field, and replacement call count. The
+    be checked with a hook that merely yields once. The whole scope the
+    acceptance criterion names is covered -- every non-silent cell whose hook is
+    ``awaitable`` or ``mixed``, 52 of them -- but as one parametrized item per
+    cell rather than a single loop, so each run stays inside the plan's
+    ten-second item budget and a failure names the cell directly. The
     predictions are derived from the cell (see ``_skipped_drain_for``) so the
-    criterion and the test cannot drift apart, and a skipped drain that stopped
-    losing a particular record is caught rather than passing as "some LINES
-    finding".
+    criterion and the test cannot drift apart.
     """
-    for predicted in SKIPPED_DRAINS:
-        report, applied = _run_under("drain_skipped", predicted.cell)
-        cell_id = predicted.cell.cell_id
+    report, applied = _run_under("drain_skipped", predicted.cell)
+    cell_id = predicted.cell.cell_id
 
-        assert applied == predicted.applications, (
-            "the drain fault replaces the drain and counts each call to the "
-            f"replacement, so it must be called {predicted.applications} times; "
-            f"it was called {applied} times in {cell_id}, which means a run "
-            "that never reached its finalization would pass as evidence"
-        )
-        rejected_by = {violation.rule for violation in report.violations}
-        assert rejected_by == predicted.rules, (
-            f"{cell_id}: a skipped drain must be rejected by exactly "
-            f"{sorted(r.value for r in predicted.rules)}, got "
-            f"{sorted(r.value for r in rejected_by)}"
-        )
-        named = {violation.field for violation in report.violations}
-        assert predicted.field in named, (
-            f"{cell_id}: the rejection must name {predicted.field!r}; it named "
-            f"{named!r}"
-        )
+    assert applied == predicted.applications, (
+        "the drain fault replaces the drain and counts each call to the "
+        f"replacement, so it must be called {predicted.applications} times; "
+        f"it was called {applied} times in {cell_id}, which means a run "
+        "that never reached its finalization would pass as evidence"
+    )
+    rejected_by = {violation.rule for violation in report.violations}
+    assert rejected_by == predicted.rules, (
+        f"{cell_id}: a skipped drain must be rejected by exactly "
+        f"{sorted(r.value for r in predicted.rules)}, got "
+        f"{sorted(r.value for r in rejected_by)}"
+    )
+    named = {violation.field for violation in report.violations}
+    assert predicted.field in named, (
+        f"{cell_id}: the rejection must name {predicted.field!r}; it named "
+        f"{named!r}"
+    )
 
 
 def test_a_t5_stamp_fault_is_rejected_by_the_time_rule_alone() -> None:
