@@ -55,6 +55,7 @@ from cuprum._pipeline_stream_native_cleanup import (
 )
 from cuprum._pipeline_stream_native_drain import (
     _drain_before_rust_pump_submission,
+    _release_unactivated_pair,
 )
 from cuprum._streams import _close_stream_writer, _pump_stream
 from cuprum._streams_pump import _current_read_size, _settle_native_hop
@@ -105,6 +106,9 @@ def _pipeline_pump_available() -> bool:
     bool
         Whether the pipeline entry point is callable in this installation.
     """
+    override = _PUMP_STREAM_DISPATCH_TEST_HOOKS.pipeline_pump_available
+    if override is not None:
+        return override
     try:
         from cuprum._streams_rs import has_pipeline_pump
     except ImportError:
@@ -129,6 +133,10 @@ class _PumpStreamDispatchTestHooks:
         ]
         | None
     ) = None
+    # ``None`` means probe the installed wheel. Tests that drive the native
+    # seams set it explicitly, because they patch the submission rather than
+    # building a wheel with the pipeline entry point.
+    pipeline_pump_available: bool | None = None
 
 
 _PUMP_STREAM_DISPATCH_TEST_HOOKS = _PumpStreamDispatchTestHooks()
@@ -159,12 +167,28 @@ def configure_pump_stream_dispatch_for_testing(
     _PUMP_STREAM_DISPATCH_TEST_HOOKS.python_pump = python_pump
 
 
+def set_pipeline_pump_available_for_testing(*, available: bool | None) -> None:
+    """Force the pipeline-capability probe for tests that patch the seams.
+
+    Such a test never builds a wheel with the new entry point, so the real
+    probe would decline before the seam it means to exercise. ``None``
+    restores probing the installed extension.
+
+    Parameters
+    ----------
+    available : bool | None
+        The forced answer, or ``None`` to probe for real.
+    """
+    _PUMP_STREAM_DISPATCH_TEST_HOOKS.pipeline_pump_available = available
+
+
 def reset_pump_stream_dispatch_for_testing() -> None:
     """Reset ``_pump_stream_dispatch`` test hooks to defaults."""
     _PUMP_STREAM_DISPATCH_TEST_HOOKS.force_fd_extraction_failure = False
     _PUMP_STREAM_DISPATCH_TEST_HOOKS.on_rust_fd_path_attempt = None
     _PUMP_STREAM_DISPATCH_TEST_HOOKS.raw_fd_extractor = None
     _PUMP_STREAM_DISPATCH_TEST_HOOKS.python_pump = None
+    _PUMP_STREAM_DISPATCH_TEST_HOOKS.pipeline_pump_available = None
 
 
 async def _run_rust_pump(
@@ -235,7 +259,7 @@ async def _pump_over_raw_fds(
         _log_rust_pump_declined(
             reader_pause.decline_reason or RustPumpDeclineReason.READER_PAUSE_FAILED,
         )
-        return False
+        return _RustHopResult.DECLINED
     # Acquire the worker descriptors before the first await. The hand-off
     # carries descriptor numbers, so opening them after the buffered drain
     # would let a transport that closed during that await release its number
@@ -255,20 +279,30 @@ async def _pump_over_raw_fds(
         )
         _log_rust_pump_declined(RustPumpDeclineReason.DUPLICATE_FDS_UNAVAILABLE)
         _emit_rust_pump_handoff_outcome(RustPumpHandoffOutcome.DUPLICATE_WRITER_FAILED)
-        return False
+        return _RustHopResult.DECLINED
         # The pair is held across the drain, and released on every failing path.
-    await _drain_before_rust_pump_submission(
+    prefix_closed = await _drain_before_rust_pump_submission(
         worker_fds,
         reader_pause,
         lambda: _drain_reader_buffer(reader, writer),
     )
+    if prefix_closed:
+        # The close is already known, so submitting a worker would only make
+        # it block on a read nothing will satisfy. Release the pair we just
+        # acquired and let the dispatcher run the bounded settle instead.
+        _release_unactivated_pair(
+            worker_fds,
+            reader_pause,
+            RustPumpHandoffOutcome.PREFIX_DOWNSTREAM_CLOSED,
+        )
+        return _RustHopResult.DOWNSTREAM_CLOSED
     # These duplicates outlive the caller-facing task: only the completion
     # callback may restore their blocking mode, after native I/O stops.
     state = _activate_rust_pump_state_or_release(worker_fds, reader_pause, handoff)
     if state is None:
         _log_rust_pump_declined(RustPumpDeclineReason.BLOCKING_MODE_UNAVAILABLE)
         _emit_rust_pump_handoff_outcome(RustPumpHandoffOutcome.BLOCKING_SETUP_FAILED)
-        return False
+        return _RustHopResult.DECLINED
 
     # Activation owns the pair now; the release rolls it back if interrupted.
     _release_activated_rust_pump_hold(state)
@@ -289,24 +323,36 @@ async def _settle_paused_reader_callbacks() -> None:
 async def _drain_reader_buffer(
     reader: asyncio.StreamReader,
     writer: asyncio.StreamWriter | None,
-) -> None:
-    """Deliver asyncio-buffered bytes before handing its descriptor to Rust."""
+) -> bool:
+    """Deliver asyncio-buffered bytes before handing its descriptor to Rust.
+
+    Returns
+    -------
+    bool
+        Whether the write found the downstream already gone. A pipeline hop
+        must not submit a worker then: the worker's next read is the
+        unbounded one this whole path exists to avoid, so the close has to be
+        settled from here instead.
+    """
     await _settle_paused_reader_callbacks()
     # The raw descriptor cannot replay bytes the StreamReader already owns.
     # ``getattr`` leaves the native path available on compatible reader types
     # without this CPython implementation detail.
     buffered: bytearray | None = getattr(reader, "_buffer", None)
     if not buffered:
-        return
+        return False
+    downstream_closed = False
     try:
         if writer is not None:
             writer.write(bytes(buffered))
             await writer.drain()
     except (BrokenPipeError, ConnectionResetError):
-        # A closed downstream has a known discard outcome; the native worker
-        # still drains the unread descriptor so the upstream cannot block.
-        pass
-    buffered.clear()
+        # The close is reported, not swallowed: on the pipeline contract the
+        # worker would otherwise block on a read nothing will ever satisfy.
+        downstream_closed = True
+    finally:
+        buffered.clear()
+    return downstream_closed
 
 
 async def _run_python_pump(

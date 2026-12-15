@@ -572,19 +572,36 @@ class _FakeStreamsModule(types.ModuleType):
     """
 
     rust_pump_stream: cabc.Callable[[int, int], int]
+    rust_pump_pipeline_stream: cabc.Callable[[int, int], tuple[int, bool]]
+
+    def has_pipeline_pump(self) -> bool:
+        """Report the pipeline entry point as present, as this stub provides it."""
+        return True
 
 
 def install_fake_pump(
     monkeypatch: pytest.MonkeyPatch,
-    pump: cabc.Callable[[int, int], int],
+    pump: cabc.Callable[[int, int], tuple[int, bool]],
 ) -> None:
-    """Replace the Rust pump entry point with ``pump``."""
+    """Replace both native pump entry points with ``pump``.
+
+    The pipeline hop submits the pipeline entry point, so a stand-in that
+    declared only the standalone one would be absent at the exact seam these
+    tests exercise.
+    """
     fake_streams_rs = _FakeStreamsModule("cuprum._streams_rs")
-    fake_streams_rs.rust_pump_stream = pump
+
+    def standalone(reader_fd: int, writer_fd: int) -> int:
+        """Report the byte count the draining standalone entry point returns."""
+        bytes_written, _closed = pump(reader_fd, writer_fd)
+        return bytes_written
+
+    fake_streams_rs.rust_pump_stream = standalone
+    fake_streams_rs.rust_pump_pipeline_stream = pump
     monkeypatch.setitem(sys.modules, "cuprum._streams_rs", fake_streams_rs)
 
 
-def close_writer_and_succeed(reader_fd: int, writer_fd: int) -> int:
+def close_writer_and_succeed(reader_fd: int, writer_fd: int) -> tuple[int, bool]:
     """Complete a pump, closing the writer it adopts as the real worker does.
 
     The native worker borrows its reader and owns its writer: the writer is
@@ -595,12 +612,16 @@ def close_writer_and_succeed(reader_fd: int, writer_fd: int) -> int:
 
     Returns
     -------
-    int
-        The byte count a completing pump reports, which is zero here.
+    tuple[int, bool]
+        The byte count a completing pump reports, which is zero here, and
+        whether the transfer ended on a downstream close. A clean transfer
+        reports ``False``: the post-close window only exists for a hop that
+        stopped short, and claiming a close here would have every clean hop
+        settle a reader that is already at end of input.
     """
     del reader_fd
     os.close(writer_fd)
-    return 0
+    return 0, False
 
 
 async def cancel_mid_transfer(

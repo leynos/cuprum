@@ -172,7 +172,7 @@ class _ScheduleRunner:
         *,
         engage: cabc.Callable[..., object] | None = None,
         guard_init: cabc.Callable[..., typ.NoReturn] | None = None,
-    ) -> bool:
+    ) -> _pipeline_streams._RustHopResult:
         """Run one hand-off to its settlement and report what it returned."""
         with (
             self._patched(drain, engage=engage, guard_init=guard_init),
@@ -277,7 +277,10 @@ class HandoffSettlementMachine(RuleBasedStateMachine):
     @rule()
     def refused_activation(self) -> None:
         """Fall back to Python when blocking mode is refused."""
-        assert self.runner.run(_drain_completes, engage=fail_engage) is False, (
+        assert (
+            self.runner.run(_drain_completes, engage=fail_engage)
+            is _pipeline_streams._RustHopResult.DECLINED
+        ), (
             "a blocking-mode refusal must let the Python pump carry the hop"
         )
         self._settled(RustPumpHandoffOutcome.BLOCKING_SETUP_FAILED)

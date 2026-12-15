@@ -248,8 +248,16 @@ def clear_backend_caches() -> cabc.Iterator[None]:
         _backend.get_stream_backend.cache_clear()
 
     reset()
-    yield
-    reset()
+    # These tests patch the native submission rather than building a wheel
+    # with the pipeline entry point, so the real capability probe would
+    # decline before the seam each one means to exercise. The dispatch path
+    # itself is what is under test here; the probe has its own coverage.
+    _pipeline_streams.set_pipeline_pump_available_for_testing(available=True)
+    try:
+        yield
+    finally:
+        _pipeline_streams.set_pipeline_pump_available_for_testing(available=None)
+        reset()
 
 
 def _make_blocking_fd_spy(
