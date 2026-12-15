@@ -4864,9 +4864,11 @@ including the upstream-reader release after a post-close drain timeout
 described in [section 13.6](#136-thread-safety-and-asyncio-integration). The
 `python` backend, an `auto` resolution that falls back, and every declined or
 unprepared native hand-off all reach the same `_pump_stream` entry point, so
-every path that selects it shares that rule. A successful native hand-off does
-not, for the reason given in that section: its transfer loop has no bounded
-drain window to expire.
+every path that selects it shares that rule. A successful native hop settles
+through the same bounded window, but after its worker has settled: the native
+transfer stops at the downstream close, and the dispatcher runs the window once
+the worker's reader duplicates are gone, so the reader release happens on both
+backends by the same rule.
 
 Final stdout and stderr consumption currently bypasses this Rust dispatch
 pathway. `rust_consume_stream()` remains a Phase 2 candidate behind the ADR-002
@@ -5308,7 +5310,8 @@ The implementation uses the following splice flags:
 The splice implementation handles errors as follows:
 
 - `EINVAL`: FD type not supported; fall back to read/write
-- `EPIPE` / `ECONNRESET`: Broken pipe; drain reader and return bytes written
+- `EPIPE` / `ECONNRESET`: Broken pipe; stop the transfer and report the bytes
+  written with `downstream_closed` set, leaving the reader for the caller
 - `EBADF` / `ESPIPE` / other errors: Propagate to caller as `OSError`
 
 #### Stream instrumentation
