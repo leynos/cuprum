@@ -966,6 +966,15 @@ differs; injected-double tests assert the double was actually called.
   line-stream paths plus fifteen test constructions, and an incomplete attempt
   failed twenty-four drain tests. It is recorded here as the one outstanding
   item rather than landed half-done.
+- 2026-12-16: Answer the assessment follow-up. `_drain_records` decoded a frame
+  outside the protocol-error guard, so a malformed record could escape and
+  replace the startup error the reclaim is unwinding past; the decode now fails
+  the same way a read failure does, and a malformed-frame regression fails
+  against the old behaviour. The missing-final regression now gives the
+  supervisor a distinct pid and asserts the supervisor's pid is never reported.
+  CI on `c4f44fc7a` is fully green: all ten required contexts pass and
+  `mergeStateStatus` is CLEAN. The remaining blocker is the stale CodeRabbit
+  `CHANGES_REQUESTED`, whose review is paused.
 
 ## Outcomes & retrospective
 

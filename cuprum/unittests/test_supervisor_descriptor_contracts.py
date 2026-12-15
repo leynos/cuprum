@@ -33,8 +33,10 @@ from cuprum._supervisor_spawn import (
 from cuprum._wait4_spawn import _request_cleanup
 from cuprum.unittests._supervisor_review_support import (
     _COMMAND_PID,
+    _SUPERVISOR_PID,
     _AsyncioDelegate,
     _linux_only,
+    _MalformedThenEndReader,
     _posix_only,
     _ReapedDelegate,
     _StartedThenEndReader,
@@ -93,6 +95,34 @@ def test_a_reaped_supervisor_without_a_final_record_is_reported(
     assert f"pid={_COMMAND_PID}" in caplog.text, (
         "the report must name the command's pid, not the supervisor's; got "
         f"{caplog.messages!r}"
+    )
+    assert f"pid={_SUPERVISOR_PID}" not in caplog.text, (
+        "the supervisor's own pid must never be reported as the command's; "
+        f"got {caplog.messages!r}"
+    )
+
+
+def test_a_malformed_record_does_not_escape_the_reclaim(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """An undecodable frame is a channel failure, not the reclaim's error.
+
+    The reclaim is already unwinding past the startup error that stopped the
+    host from using the supervisor. A protocol error escaping the record drain
+    would replace that error, so the decode has to fail the same way a read
+    failure does — reported as missing cleanup, never raised.
+    """
+    with caplog.at_level(logging.WARNING, logger="cuprum._supervised_cleanup"):
+        status = asyncio.run(
+            _reclaim_supervisor(
+                typ.cast("asyncio.subprocess.Process", _ReapedDelegate()),
+                reader=typ.cast("_AsyncFrameReader", _MalformedThenEndReader()),
+            )
+        )
+
+    assert status == 0, f"the reaped supervisor's status must survive; got {status!r}"
+    assert "cuprum.supervised_record_missing" in caplog.text, (
+        f"a malformed frame must still report unproven cleanup; got {caplog.messages!r}"
     )
 
 
