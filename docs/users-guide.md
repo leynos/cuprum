@@ -496,10 +496,15 @@ _Table 3: The typed output operations shared by every command result._
 Four facts are separate, and the interface is careful not to conflate them.
 _Representation_ is whether a payload is text or bytes. _Inline availability_
 is whether the payload reached this result at all: `None` means it did not.
-_Retention_ is whether the payload is the whole stream or a bounded tail. And
-_storage_ is whether the bytes now live in memory or in a file the record
-names. A present value says only that something reached this result. It never
-means the stream was complete, and `None` never means the child wrote nothing.
+_Retention_ is whether the payload is the whole stream or a bounded tail.
+_Storage_ is the backing store the capture record reports, `"memory"` or
+`"file"`. It is provenance, not a claim about current exclusive residency: a
+byte-mode spill reports `storage == "file"` while also reading its bytes back
+inline, and a recorded path does not guarantee the file is still readable. So
+inline availability and the file's current readability are separate facts from
+the recorded store. A present value says only that something reached this
+result. It never means the stream was complete, and `None` never means the
+child wrote nothing.
 
 <!-- tested-example: strict-text-consumption -->
 
