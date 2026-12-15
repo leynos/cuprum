@@ -15,7 +15,11 @@ from cuprum import (
     _pipeline_stream_native_cleanup,
     _pipeline_streams,
 )
-from cuprum.unittests._rust_pump_test_helpers import owned_fds
+from cuprum.unittests._rust_pump_test_helpers import (
+    close_writer_and_succeed,
+    install_fake_pump,
+    owned_fds,
+)
 
 
 class _DuplicateSetupFailure:
@@ -184,7 +188,9 @@ def _exercise_handoff(failure: _DuplicateSetupFailure) -> None:
                 )
             )
 
-            assert handled is False, "blocking failure must select Python fallback"
+            assert handled is _pipeline_streams._RustHopResult.DECLINED, (
+                "blocking failure must select Python fallback"
+            )
         failure.assert_rollback(reader_fd, writer_fd)
 
 
@@ -239,6 +245,9 @@ def test_rust_pump_rolls_back_duplicate_setup_failures(
         fault_error=fault_error,
     )
     failure.install(monkeypatch)
+    # The entry point resolves before the failures this case injects, so a
+    # callable double has to exist for them to be the ones under test.
+    install_fake_pump(monkeypatch, close_writer_and_succeed)
 
     _exercise_handoff(failure)
 
