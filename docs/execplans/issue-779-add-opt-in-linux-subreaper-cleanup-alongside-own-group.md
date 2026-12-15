@@ -540,6 +540,28 @@ differs; injected-double tests assert the double was actually called.
   what stops the case silently ceasing to test an abandonment. A first reply
   claimed otherwise and was corrected on the pull request rather than left
   standing.
+- The forty-eighth round was the first fresh formal review since round 44, and
+  its two Major findings were both real. `_eof_bound` re-anchored the pipe
+  window from any recorded completion, so a callback that finished *after* the
+  work deadline got a fresh two-second window; a survivor writing a line every
+  couple of seconds kept the drain open past the deadline it had overrun.
+  ADR-0034 requires late work to raise, so only an on-time completion
+  re-anchors now. Two capture defects were on the same abandonment path: a
+  released accumulator that had already spilled forwarded the next chunk to a
+  closed file (`ValueError` into the reader), and a spill whose create outlived
+  the release published a handle nothing closed. The stdin writer had a third:
+  `finished_at` is filled by the task's done callback, which asyncio schedules
+  for a later loop pass, so a drain round could see the writer done with the
+  field unset and judge it pending. The review's remaining Minor findings were
+  mostly test quality — a worker parked on a fresh `Event` that `release.set()`
+  never woke, two cases that could pass without the step they named, and two
+  timeouts that never checked the sessioned worker had ended — plus two
+  users'-guide statements that named the wrong diagnostic and denied an expiry
+  that `timeout=None` can still produce. Its second Major finding, that
+  bounding the legacy expiry loses captured text, was measured again and not
+  reproduced: the described scenario reports `'captured-line\n'` on both this
+  head and the base, and the suggested fix reproduces the hosted failures the
+  earlier gate caused.
 
 ## Decision log
 
