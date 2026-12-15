@@ -55,6 +55,11 @@ class MakeRenderError(RuntimeError):
 def make_value(name: str) -> str:
     """Return one Make variable's expanded value, rendered by `make` itself.
 
+    The name is required to be defined, not merely expandable. `make` renders an
+    undefined variable as the empty string and still exits zero, so a mistyped
+    name would otherwise reach a caller as an empty value that every "selects
+    nothing" assertion quietly accepts.
+
     Returns
     -------
     str
@@ -63,9 +68,10 @@ def make_value(name: str) -> str:
     Raises
     ------
     MakeRenderError
-        If `make` cannot render the variable. The message carries `make`'s own
-        stderr, because a selector this module cannot read is the failure a
-        caller needs to see rather than an empty value to assert against.
+        If `make` cannot render the variable, or renders an undefined one. The
+        message carries `make`'s own stderr where it has any, because a selector
+        this module cannot read is the failure a caller needs to see rather than
+        an empty value to assert against.
     """
     completed = subprocess.run(  # ruff: ignore[subprocess-without-shell-equals-true] - fixed argv.
         [  # ruff: ignore[start-process-with-partial-path] - make is on PATH.
@@ -82,7 +88,28 @@ def make_value(name: str) -> str:
     )
     if completed.returncode != 0:
         raise MakeRenderError(name, completed.stderr.strip())
-    return completed.stdout
+    rendered = completed.stdout
+    if not rendered.strip() and not _is_defined(name):
+        raise MakeRenderError(name, "the Makefile does not define this variable")
+    return rendered
+
+
+def _is_defined(name: str) -> bool:
+    """Return whether the Makefile defines ``name``, even to an empty value."""
+    completed = subprocess.run(  # ruff: ignore[subprocess-without-shell-equals-true] - fixed argv.
+        [  # ruff: ignore[start-process-with-partial-path] - make is on PATH.
+            "make",
+            "--no-print-directory",
+            "-s",
+            "--eval",
+            f"show: ; @printf '%s' '$(origin {name})'",
+            "show",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return completed.returncode == 0 and completed.stdout.strip() != "undefined"
 
 
 def baseline_layout() -> Layout:
