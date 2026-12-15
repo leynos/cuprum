@@ -157,9 +157,9 @@ unchanged.
   `cuprum.sh` dominates. The remaining decision was between (a) a scoped
   structural change (deferring the mixins and the two cross-family edges) and
   (b) documenting the measured cost. The bare `import cuprum` path, where no
-  `cuprum.sh` is imported, is a separate case: there the lazy facade removes the
-  whole closure, which is why D4 still delivers it. Recorded at the decision
-  gate below.
+  `cuprum.sh` is imported, is a separate case: there the lazy facade removes
+  the whole closure, which is why D4 still delivers it. Recorded at the
+  decision gate below.
 
 ## Decision gate
 
