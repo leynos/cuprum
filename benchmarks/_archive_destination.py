@@ -38,11 +38,16 @@ def resolve_destination(destination: pth.Path, name: str) -> pth.Path:
     # Python 3.13+ instead resolves a loop to the looping path, so a result that
     # is itself a link, or that exists only through one, is the same invalid
     # destination.
-    if resolved.is_symlink() and not resolved.exists():
-        raise _symlink_loop(name)
-    if not resolved.exists() and _contains_symlink(destination):
+    if _is_unresolved_loop(destination, resolved):
         raise _symlink_loop(name)
     return resolved
+
+
+def _is_unresolved_loop(destination: pth.Path, resolved: pth.Path) -> bool:
+    """Return whether *resolved* is still a loop from *destination*."""
+    if resolved.is_symlink():
+        return not resolved.exists()
+    return not resolved.exists() and _contains_symlink(destination)
 
 
 def _contains_symlink(destination: pth.Path) -> bool:

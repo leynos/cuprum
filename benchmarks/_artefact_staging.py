@@ -307,16 +307,30 @@ def _close_area(area: StagingArea, primary: BaseException | None) -> None:
     ``except`` block it reports the close error itself, which would hide the
     failure.
     """
-    failures: list[OSError] = []
-    for descriptor in (area.payload_fd, area.staging_fd):
-        try:
-            close_descriptor(descriptor)
-        except OSError as close_error:
-            failures.append(close_error)
-    if not failures:
-        return
+    failures = [
+        failure
+        for descriptor in (area.payload_fd, area.staging_fd)
+        if (failure := _try_close(descriptor)) is not None
+    ]
+    _report_close_failures(failures, primary)
+
+
+def _try_close(descriptor: int) -> OSError | None:
+    """Close *descriptor*, returning a close failure instead of raising it."""
+    try:
+        close_descriptor(descriptor)
+    except OSError as close_error:
+        return close_error
+    return None
+
+
+def _report_close_failures(
+    failures: list[OSError],
+    primary: BaseException | None,
+) -> None:
+    """Attach each close failure to *primary*, or raise the first when none."""
     if primary is not None:
         for failure in failures:
             _note_cleanup_failure(primary, "descriptor", failure)
-        return
-    raise failures[0]
+    elif failures:
+        raise failures[0]

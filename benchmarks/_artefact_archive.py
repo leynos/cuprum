@@ -47,6 +47,7 @@ from benchmarks._archive_stream import stream_member_to_disk
 from benchmarks._archive_verify import verify_path_chain
 from benchmarks._artefact_lock import LOCK_FILENAME, LockReservation
 from benchmarks._artefact_lock_handle import LockedOutput, output_directory_lock_handle
+from benchmarks._artefact_ranges import _member_data_end, _parser_archive_bytes
 from benchmarks._artefact_staging import StagingArea, staging_area
 
 if typ.TYPE_CHECKING:
@@ -104,34 +105,6 @@ def _require_declared_expanded_size(
             f"the limit of {limits.max_total_bytes}"
         )
         raise ValueError(msg)
-
-
-def _member_data_end(
-    members: cabc.Sequence[zipfile.ZipInfo],
-    member: zipfile.ZipInfo,
-    *,
-    directory_start: int,
-) -> int:
-    """Return the earliest offset where *member*'s data must stop."""
-    later_offsets = [
-        other.header_offset
-        for other in members
-        if other.header_offset > member.header_offset
-    ]
-    return min((directory_start, *later_offsets))
-
-
-def _parser_archive_bytes(
-    archive_bytes: bytes,
-    layout: ArchiveLayout,
-) -> bytes:
-    """Return bytes that ``ZipFile`` cannot mistake for a ZIP64 locator."""
-    offset = layout.parser_comment_offset
-    if offset is None:
-        return archive_bytes
-    patched = bytearray(archive_bytes)
-    patched[offset : offset + 4] = b"\x00\x00\x00\x00"
-    return bytes(patched)
 
 
 @dc.dataclass(frozen=True, slots=True)
@@ -312,6 +285,28 @@ def _validated_contents(
         )
 
 
+def _require_contents_containable(
+    contents: _ArchiveContents,
+    *,
+    output_dir: pth.Path,
+) -> None:
+    """Run the lexical checks that need no output root."""
+    # The reservation check is purely lexical, so it runs before the output
+    # directory is created. The resolved-alias check still runs under the lock,
+    # once destinations exist.
+    require_lexical_reservation_clear(
+        reservation=LockReservation(
+            names=(LOCK_FILENAME,),
+            windows=sys.platform == "win32",
+        ),
+        members=contents.planned,
+    )
+    require_directory_records_resolvable(
+        output_dir=output_dir,
+        members=contents.planned,
+    )
+
+
 def extract_artefact_archive(
     *,
     archive_bytes: bytes,
@@ -369,20 +364,7 @@ def extract_artefact_archive(
     # ceiling run before the output directory is created. Local-header and CRC
     # checks run while staging, which is still before publication.
     with _validated_contents(archive_bytes, limits) as contents:
-        # The lexical reservation check needs no output root, so it runs before
-        # the output directory is created. The resolved-alias check still runs
-        # under the lock, once destinations exist.
-        require_lexical_reservation_clear(
-            reservation=LockReservation(
-                names=(LOCK_FILENAME,),
-                windows=sys.platform == "win32",
-            ),
-            members=contents.planned,
-        )
-        require_directory_records_resolvable(
-            output_dir=output_dir,
-            members=contents.planned,
-        )
+        _require_contents_containable(contents, output_dir=output_dir)
         # The prepared root descriptor is held across the lock acquisition, so
         # no path lookup can substitute a different directory in between. The
         # lock then spans the reservation checks, staging, every publication
