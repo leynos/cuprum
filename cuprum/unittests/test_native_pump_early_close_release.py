@@ -18,8 +18,6 @@ import asyncio
 import logging
 import typing as typ
 
-import pytest
-
 from cuprum._streams_pump import (
     _POST_CLOSE_DRAIN_TIMEOUT_S,
     _settle_downstream_close,
@@ -36,6 +34,9 @@ from cuprum.unittests._stream_pump_support import (
     _StallingPumpReader,
     _StubPumpReader,
 )
+
+if typ.TYPE_CHECKING:
+    import pytest
 
 # The settle window is bounded, so a generous multiple keeps a slow host from
 # failing on scheduling delay while still proving the drain did not run to the
