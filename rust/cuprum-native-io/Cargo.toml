@@ -29,4 +29,4 @@ cap-std = "4.0.2"
 # `std::io::pipe` replaced the direct `CreatePipe` call, so `Win32_System_Pipes`
 # and the `Win32_Security` types its signature needed are no longer reachable
 # from this crate. `Win32_Foundation` remains: handle observation queries it.
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation"] }
+windows-sys = { version = "0.101.0", features = ["Win32_Foundation"] }
