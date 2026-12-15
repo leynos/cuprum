@@ -34,13 +34,11 @@ from cuprum._stream_transport import _stream_transport
 from cuprum.pump_observation import _current_pump_event_exec_id
 from cuprum.stream_events import StreamOperation, StreamOperationOutcome
 from cuprum.stream_observation import (
-    _complete_stream_operation,
+    _measure_stream_operation,
     _record_stream_read,
-    _start_stream_operation,
 )
 
 if typ.TYPE_CHECKING:
-    from cuprum.events import ExecId
     from cuprum.stream_observation import _StreamOperationMeasurement
 
 # The release is part of the pump's contract, not a separate subsystem, so its
@@ -87,25 +85,22 @@ async def _settle_native_hop(
         ``POST_CLOSE_DRAIN_TIMEOUT`` when it timed out and the reader release
         was attempted.
     """
-    measurement = _start_stream_operation(
-        StreamOperation.NATIVE_HOP_SETTLE,
-        exec_id=_current_pump_event_exec_id(),
-    )
-    outcome = StreamOperationOutcome.FAILED
-    try:
-        outcome = await _settle_downstream_close(
+
+    async def settle(
+        measurement: _StreamOperationMeasurement | None,
+    ) -> StreamOperationOutcome:
+        """Run the bounded window under the caller's measurement."""
+        return await _settle_downstream_close(
             reader,
             read_size=read_size,
             measurement=measurement,
         )
-    except asyncio.CancelledError:
-        # A cancelled settle still closes its aggregate measurement, so an
-        # observer sees one completion rather than a silent gap.
-        outcome = StreamOperationOutcome.CANCELLED
-        raise
-    finally:
-        _complete_stream_operation(measurement, outcome)
-    return outcome
+
+    return await _measure_stream_operation(
+        StreamOperation.NATIVE_HOP_SETTLE,
+        exec_id=_current_pump_event_exec_id(),
+        work=settle,
+    )
 
 
 async def _settle_downstream_close(
