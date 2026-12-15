@@ -77,7 +77,17 @@ xdist figures are described as bounds.
       eight commits; resolved a both-sides addition in the developers' guide and
       reordered the ADR addenda chronologically.
 - [x] (2026-12-15) Pushed and opened draft pull request #851.
-- [ ] Complete the local gate run and move the PR to ready and merge.
+- [x] (2026-12-15) A second CodeRabbit round over the fixes reported zero
+      findings.
+- [x] (2026-12-15) `make check-fmt`, `make python-lint`, `make markdownlint`,
+      `make typecheck`, `make test-selection` and `make github-actions-lint`
+      pass on the settled tree; Whitaker, the spelling gate and Clippy pass as
+      leaves, and no Rust source changed.
+- [ ] `make test-python` on the settled commit. It is slow because the scripts
+      boundary batches compile workspaces and the host's compile-admission pool
+      is shared with several other agents; a build that reports "waiting for a
+      compile slot" is queued, not hung.
+- [ ] Move the PR to ready and merge.
 
 ## Surprises & discoveries
 
