@@ -402,6 +402,16 @@ def _line_work_is_late(
     )
 
 
+def _continue_active_work(
+    execution: _SubprocessExecution,
+    state: _DrainState,
+) -> None:
+    """Return to the wait for active work, or raise if its window has expired."""
+    remaining = _work_remaining(execution, state.work_started, state.clock)
+    if remaining is not None and remaining <= 0:
+        raise _CollectionExpiredError(preserve=False)
+
+
 def _continue_after_wait(
     execution: _SubprocessExecution,
     tasks: _RunTaskOwnership,
@@ -410,9 +420,7 @@ def _continue_after_wait(
 ) -> None:
     """Return to the wait, or raise when the current window has expired."""
     if _work_active(execution, tasks):
-        remaining = _work_remaining(execution, state.work_started, state.clock)
-        if remaining is not None and remaining <= 0:
-            raise _CollectionExpiredError(preserve=False)
+        _continue_active_work(execution, state)
         return
     if _line_work_is_late(execution, state):
         # Late work is a timeout, not a reason to keep waiting. The pipe window

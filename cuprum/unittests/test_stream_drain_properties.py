@@ -162,13 +162,20 @@ def _assert_bound(
     )
 
 
+@dc.dataclass(frozen=True, slots=True)
+class _ExpiryFacts:
+    """The per-step facts an expiry assertion decides from."""
+
+    work_active: bool
+    expired: bool
+    work_expired: bool
+    late: bool
+
+
 def _assert_expiry(
     *,
     raised: _CollectionExpiredError | None,
-    work_active: bool,
-    expired: bool,
-    work_expired: bool,
-    late: bool,
+    facts: _ExpiryFacts,
 ) -> None:
     """Assert the drain expires exactly when its applicable window elapsed.
 
@@ -176,12 +183,12 @@ def _assert_expiry(
     sees a completion past the work deadline, without waiting for the pipe
     window to elapse.
     """
-    window_elapsed = expired or work_expired or late
+    window_elapsed = facts.expired or facts.work_expired or facts.late
     if window_elapsed:
         assert raised is not None, (
             "the drain must expire once its applicable window elapsed"
         )
-        expected_preserve = not work_active and not late
+        expected_preserve = not facts.work_active and not facts.late
         assert raised.preserve is expected_preserve, (
             "only a settled, on-time drain preserves the command's result"
         )
@@ -228,10 +235,12 @@ def _run_step(case: _Case, step: str, delta: float) -> None:
         raised = error
     _assert_expiry(
         raised=raised,
-        work_active=work_active,
-        expired=expired,
-        work_expired=work_expired,
-        late=_last_completion_is_late(case),
+        facts=_ExpiryFacts(
+            work_active=work_active,
+            expired=expired,
+            work_expired=work_expired,
+            late=_last_completion_is_late(case),
+        ),
     )
 
 
