@@ -4799,16 +4799,17 @@ copy. When rollback cannot finish, the staging directory is retained with
 awaiting removal; a partial restore rewrites the backup manifest to the backups
 that remain, and the error says when no manifest could be written. Ownership is
 rechecked immediately before each destructive rollback step, so a writer that
-takes the path after classification is left untouched and reported as
-unresolved; the check narrows the window rather than closing it, and the atomic
-rename remains the only indivisible step. The error also reports each rollback
-and bookkeeping operation that failed, with the failure's own message, so a
-failure that names no destination, such as a failed directory sync in the
-output root, still reads as incomplete recovery rather than a silent success.
-That includes a prepared temporary that could not be removed, which is named
-alongside any other failed step. An interrupt during the rollback sync marks
-destinations in every directory the loop had not yet reached as pending.
-Concurrent path containment remains follow-up work in
+takes the path between classification and that recheck is left untouched and
+reported as unresolved. A writer that acts after the final recheck but before
+the rename or unlink can still lose its file: the check narrows the window
+rather than closing it, and only the rename itself is indivisible. The error
+also reports each rollback and bookkeeping operation that failed, with the
+failure's own message, so a failure that names no destination, such as a failed
+directory sync in the output root, still reads as incomplete recovery rather
+than a silent success. That includes a prepared temporary that could not be
+removed, which is named alongside any other failed step. An interrupt during
+the rollback sync marks destinations in every directory the loop had not yet
+reached as pending. Concurrent path containment remains follow-up work in
 [#787](https://github.com/leynos/cuprum/issues/787).
 
 The [repository layout](repository-layout.md) records module ownership and path
