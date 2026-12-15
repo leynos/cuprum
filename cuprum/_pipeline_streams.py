@@ -56,7 +56,7 @@ from cuprum._pipeline_stream_native_drain import (
     _drain_before_rust_pump_submission,
 )
 from cuprum._streams import _close_stream_writer, _pump_stream
-from cuprum._streams_pump import _current_read_size, _settle_downstream_close
+from cuprum._streams_pump import _current_read_size, _settle_native_hop
 from cuprum.pump_events import RustPumpDeclineReason, RustPumpHandoffOutcome
 from cuprum.pump_observation import _emit_rust_pump_handoff_outcome
 
@@ -362,8 +362,10 @@ async def _pump_stream_dispatch(
         # here, so the drain returns at once and releases nothing, while a hop
         # the worker stopped short of spends the window and then closes the
         # reader. A still-writing producer then meets a broken pipe, exactly as
-        # it does after a Python hop.
-        await _settle_downstream_close(reader, read_size=active_read_size)
+        # it does after a Python hop. The window is measured as its own
+        # operation, and its outcome logged by the release, so the native hop
+        # is as observable as the Python one.
+        await _settle_native_hop(reader, read_size=active_read_size)
         return
 
     await _run_python_pump(reader, writer, read_size=active_read_size)

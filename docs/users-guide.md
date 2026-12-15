@@ -1478,6 +1478,15 @@ when it expires the reader transport is closed. A producer that never stops
 writing therefore meets a broken pipe under either backend, rather than running
 until the pipeline's own deadline on one of them. The guarantee is uniform.
 
+Because a forced close can be the reason a pipeline fails, Cuprum reports it at
+`WARNING` on the `cuprum._streams_pump` logger rather than leaving it to debug
+output. `stream_reader_released` means the transport was closed and the
+producer should meet a broken pipe; `stream_reader_release_skipped` means the
+reader had no transport to close or was already closing, so nothing was
+released. Each record names `cuprum_operation`, the `cuprum_timeout_s` window,
+and the `cuprum_discarded_bytes` the window absorbed. No payload, path, or file
+descriptor is logged.
+
 ## Run commands concurrently
 
 To run independent commands at the same time, pass them to
@@ -4052,16 +4061,16 @@ the returned registration as a context manager or call its `detach()` method.
 Registrations are context-local, like the policy registrations in
 [Apply a policy](#apply-a-policy).
 
-| Channel               | Register with                    | Reports                                                                                                                                             | Ready-made metrics hook                                             |
-| --------------------- | -------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------- |
-| Execution lifecycle   | `sh.observe(hook)`               | An `ExecEvent` per phase; see [Structured execution events](#structured-execution-events)                                                           | `MetricsHook` in `cuprum.adapters.metrics_adapter`                  |
-| Control operations    | `observe_control(hook)`          | A `ControlEvent` per `signal()`, `terminate()`, or `kill()` on a `RunningCommand`                                                                   | `control_metrics_hook` in `cuprum.adapters.control_metrics`         |
-| Capture outcomes      | `observe_capture(hook)`          | A `CaptureEvent` when a bound discards bytes or a spill file moves or fails; see [Bounded capture](#bounded-capture)                                | Not applicable                                                      |
-| Echo fallbacks        | `observe_echo(hook)`             | An `EchoEvent` when echo truncates a line, a sink fails, or bounded delivery drops or abandons output                                               | `EchoMetricsHook` in `cuprum.adapters.echo_metrics`                 |
-| Line-stream lifecycle | `observe_line_stream(hook)`      | A `LineStreamEvent` as a `SafeCmd.lines()` stream spawns, saturates, tears down, or ends                                                            | `line_stream_metrics_hook` in `cuprum.adapters.line_stream_metrics` |
-| Stream operations     | `observe_stream_operation(hook)` | A `StreamOperationEvent` per completed drain or transfer; see [Aggregate Python stream-operation events](#aggregate-python-stream-operation-events) | `stream_operation_metrics_hook` in `cuprum.adapters.stream_metrics` |
-| Rust-pump routing     | `observe_pump(hook)`             | A `PumpEvent` per routing decision; see [Counting pump routing decisions](#counting-pump-routing-decisions)                                         | `PumpMetricsHook` in `cuprum.adapters.pump_metrics`                 |
-| Rust-pump hop spans   | `observe_pump_span(tracer)`      | A span per native hop; see [Rust-pump executor-hop spans](#rust-pump-executor-hop-spans)                                                            | Not applicable                                                      |
+| Channel               | Register with                    | Reports                                                                                                                                                                 | Ready-made metrics hook                                             |
+| --------------------- | -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------- |
+| Execution lifecycle   | `sh.observe(hook)`               | An `ExecEvent` per phase; see [Structured execution events](#structured-execution-events)                                                                               | `MetricsHook` in `cuprum.adapters.metrics_adapter`                  |
+| Control operations    | `observe_control(hook)`          | A `ControlEvent` per `signal()`, `terminate()`, or `kill()` on a `RunningCommand`                                                                                       | `control_metrics_hook` in `cuprum.adapters.control_metrics`         |
+| Capture outcomes      | `observe_capture(hook)`          | A `CaptureEvent` when a bound discards bytes or a spill file moves or fails; see [Bounded capture](#bounded-capture)                                                    | Not applicable                                                      |
+| Echo fallbacks        | `observe_echo(hook)`             | An `EchoEvent` when echo truncates a line, a sink fails, or bounded delivery drops or abandons output                                                                   | `EchoMetricsHook` in `cuprum.adapters.echo_metrics`                 |
+| Line-stream lifecycle | `observe_line_stream(hook)`      | A `LineStreamEvent` as a `SafeCmd.lines()` stream spawns, saturates, tears down, or ends                                                                                | `line_stream_metrics_hook` in `cuprum.adapters.line_stream_metrics` |
+| Stream operations     | `observe_stream_operation(hook)` | A `StreamOperationEvent` per completed drain, transfer, or native-hop settle; see [Aggregate Python stream-operation events](#aggregate-python-stream-operation-events) | `stream_operation_metrics_hook` in `cuprum.adapters.stream_metrics` |
+| Rust-pump routing     | `observe_pump(hook)`             | A `PumpEvent` per routing decision; see [Counting pump routing decisions](#counting-pump-routing-decisions)                                                             | `PumpMetricsHook` in `cuprum.adapters.pump_metrics`                 |
+| Rust-pump hop spans   | `observe_pump_span(tracer)`      | A span per native hop; see [Rust-pump executor-hop spans](#rust-pump-executor-hop-spans)                                                                                | Not applicable                                                      |
 
 _Table 10: Observation channels and their metrics adapters._
 
@@ -5131,13 +5140,19 @@ with observe_stream_operation(stream_operation_metrics_hook(metrics)):
 assert metrics.counters["cuprum_stream_operation_bytes_total"] > 0
 ```
 
-One `StreamOperationEvent` is emitted when each completed stream drain or
-pipeline transfer finishes. It reports aggregate `bytes_consumed`, completed
-`read_operations` (including EOF), and monotonic `duration_s`. Its closed
-`operation` values are `stream_drain` and `pipeline_transfer`; its closed
-`outcome` values are `eof`, `cancelled`, `failed`, `downstream_closed`, and
+One `StreamOperationEvent` is emitted when each completed stream drain,
+pipeline transfer, or native-hop settle finishes. It reports aggregate
+`bytes_consumed`, completed `read_operations` (including EOF), and monotonic
+`duration_s`. Its closed `operation` values are `stream_drain`,
+`pipeline_transfer`, and `native_hop_settle`; its closed `outcome` values are
+`eof`, `cancelled`, `failed`, `downstream_closed`, and
 `post_close_drain_timeout`. No event is emitted per read or per chunk, and no
 payload is included.
+
+`native_hop_settle` covers only the bounded post-close window a Rust-backed hop
+runs after its worker has settled, because the worker wrote that hop's bytes
+and the coordinator does not own the transfer. Its `bytes_consumed` counts what
+the window itself read, not the transfer.
 
 Observer failures are best-effort and do not alter stream execution. `exec_id`
 is present only when an existing pipeline-stage correlation context safely

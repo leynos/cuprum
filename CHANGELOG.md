@@ -177,6 +177,14 @@ _Applications upgrading from 0.2.0-beta3 should follow
   `rust_pump_stream` entry point still returns the byte count, and an ordinary
   downstream close remains a success rather than an error
   ([#822](https://github.com/leynos/cuprum/issues/822)).
+- **A forced reader release is visible without debug logging:** the release
+  that can make a pipeline stage fail now logs `stream_reader_released` or
+  `stream_reader_release_skipped` at `WARNING` on `cuprum._streams_pump`,
+  carrying the operation, the window length, and the discarded byte count.
+  `observe_stream_operation` also gains the `native_hop_settle` operation, so a
+  native Rust hop's post-close window is observed like the pure-Python pump's
+  rather than being reported as a transfer the coordinator did not perform
+  ([#822](https://github.com/leynos/cuprum/issues/822)).
 
 ## [0.2.0-beta3] - 2026-12-13
 

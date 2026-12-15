@@ -16,7 +16,10 @@ import typing as typ
 import pytest
 
 from cuprum._streams import _POST_CLOSE_DRAIN_TIMEOUT_S, _pump_stream
-from cuprum._streams_pump import _relay_chunks
+from cuprum._streams_pump import (
+    _relay_chunks,
+    _release_stream_reader_transport,
+)
 from cuprum.stream_events import StreamOperationOutcome
 from cuprum.unittests._stream_pump_support import (
     _RecordingTransport,
@@ -153,4 +156,68 @@ def test_release_tolerates_a_reader_without_transport() -> None:
 
     assert outcome is StreamOperationOutcome.POST_CLOSE_DRAIN_TIMEOUT, (
         f"a transport-less reader must still report the timeout, got {outcome}"
+    )
+
+
+def test_release_reports_a_forced_close_at_warning(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A forced reader close is diagnosable without raising the log level."""
+
+    async def exercise() -> _RecordingTransport:
+        """Relay through a stalling reader with the window's outcome discarded."""
+        transport = _RecordingTransport()
+        await _relay_chunks(_stalling_reader(transport), _closed_writer())
+        return transport
+
+    with caplog.at_level(logging.WARNING, logger="cuprum._streams_pump"):
+        transport = asyncio.run(
+            asyncio.wait_for(exercise(), timeout=_EXERCISE_TIMEOUT_S)
+        )
+
+    assert transport.close_calls == 1, (
+        f"the forced close must still happen once, got {transport.close_calls}"
+    )
+    released = [
+        record
+        for record in caplog.records
+        if "stream_reader_released" in record.message
+    ]
+    assert len(released) == 1, (
+        "a forced close must emit exactly one WARNING record, got "
+        f"{[record.message for record in released]}"
+    )
+    fields = vars(released[0])
+    assert fields["cuprum_operation"] == "close", (
+        "the release record must name the operation it forced"
+    )
+    assert fields["cuprum_timeout_s"] == _POST_CLOSE_DRAIN_TIMEOUT_S, (
+        "the release record must name the window that expired"
+    )
+    assert isinstance(fields["cuprum_discarded_bytes"], int), (
+        "the release record must report the bytes the window discarded, got "
+        f"{fields['cuprum_discarded_bytes']!r}"
+    )
+
+
+def test_release_reports_a_skipped_close_at_warning(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """An open transport that cannot be closed is reported, not lost."""
+    reader = typ.cast("asyncio.StreamReader", _StallingPumpReader(b"first"))
+
+    with caplog.at_level(logging.WARNING, logger="cuprum._streams_pump"):
+        _release_stream_reader_transport(reader, discarded_bytes=3)
+
+    skipped = [
+        record
+        for record in caplog.records
+        if "stream_reader_release_skipped" in record.message
+    ]
+    assert len(skipped) == 1, (
+        "a release with no transport must be reported at WARNING, got "
+        f"{[record.message for record in skipped]}"
+    )
+    assert vars(skipped[0])["cuprum_reason"] == "no_transport", (
+        "the skipped release must name why it could not close the reader"
     )

@@ -5,10 +5,11 @@ This ExecPlan is a living document. The sections `Constraints`, `Tolerances`,
 `Outcomes & retrospective`, `Conformance basis`, and `Verification plan` must
 be kept up to date as work proceeds.
 
-Status: IN PROGRESS — EP-M1 (Rust transfer policy) and EP-M2 (Python hand-off
-wiring) are implemented and committed as `9c73d57bd`; their Rust and Python
-gate suites pass locally. EP-M3 (documentation review, extension build and the
-end-to-end regression) and EP-M4 (full gates, CodeRabbit, draft PR) remain.
+Status: COMPLETE — all four milestones are implemented. The continuing-producer
+pipeline settles under both backends, and the deterministic gate suite and
+pull-request CI verify the change. The residual limit is the release's own: it
+is best-effort, so a run that must settle whatever its producer does still
+needs a pipeline `timeout=`.
 
 Issue: [#822](https://github.com/leynos/cuprum/issues/822).
 
@@ -124,10 +125,18 @@ close, or pipeline option is introduced.
       (`_settle_downstream_close`) and the reader release live in
       `_streams_pump_release`; `_pump_stream_dispatch` calls the window after a
       native hop settles, and `_relay_chunks` calls the same helper.
-- [ ] EP-M3: Tests — done for rstest, pytest, and the unix BDD scenario; the
-      extension-gated pipeline regression passes with the real wheel. Remaining:
-      the full gate suite.
-- [ ] EP-M4: Gates, CodeRabbit review, draft PR, equilibrium, merge.
+- [x] EP-M3: Tests. rstest, pytest, and the unix BDD scenario cover the
+      stop-on-close contract; `test_native_pump_early_close_release.py` pins the
+      shared window's outcome and release; and the extension-gated
+      `test_native_pump_early_close_release_extension.py` recovers the reported
+      pipeline regression through the real wheel. The Windows-only
+      `windows_tests.rs` is compiled and run by `Native contracts
+      (windows-2022)`, which caught a tail assertion that had only ever passed
+      on the Unix fallback; it now pins the exact unread tail.
+- [x] EP-M4: Full gates and review. `make check-fmt`, `make lint`,
+      `make typecheck`, `make test`, `make markdownlint`, `make nixie` and
+      `make lint-windows` run sequentially for the final head, and the
+      pull-request workflows are green on it.
 
 ## Surprises & Discoveries
 
@@ -226,7 +235,41 @@ close; the standalone pump contract is simply "stop at the close, report it".
 
 ## Outcomes & retrospective
 
-To be completed.
+The design that shipped is the one the plan chose: the Rust transfer stops at
+the downstream close and returns a typed `PumpSummary`, and the Python
+coordinator runs the shared bounded window after the worker settles, so both
+backends release a still-writing producer the same way. The standalone
+`rust_pump_stream` still returns an `int`; no second native entry point was
+needed, because the release belongs to the frame that knows the worker is gone.
+
+What the plan did not anticipate:
+
+- **Where the release runs.** `_RustPumpState.release_reader` already existed,
+  but releasing at settlement from inside the worker's own teardown achieves
+  nothing: a running worker holds reader duplicates that keep the pipe
+  readable. The window has to run in `_pump_stream_dispatch`, after
+  `_run_rust_pump_with_blocking_fds` has returned. This is recorded in
+  *Surprises & Discoveries* and in design § 13.6.
+- **Observability is part of the change.** CodeRabbit's pre-merge review
+  correctly held that extending the release to native hops made the feature
+  less observable, because a forced close was visible only at `DEBUG`. The
+  release now reports `stream_reader_released` and
+  `stream_reader_release_skipped` at `WARNING` with bounded fields, and a
+  native hop measures its settle as a `native_hop_settle` stream operation
+  rather than masquerading as a Python `pipeline_transfer`.
+- **A test that only ever passed on one platform.** The Windows regression
+  asserted that the whole payload remained unread, which holds on the Unix
+  fallback (a suffix check) but not on Windows, where the adapter reads one
+  chunk before its first write. Linux gates never compile `#[cfg(windows)]`, so
+  only `Native contracts (windows-2022)` could catch it. `make lint-windows`
+  type-checks that arm, but nothing substitutes for a Windows test *run*.
+
+Residual limits, unchanged from the design: the release is best-effort. A
+finite burst can outlast the 0.25 s window, a skipped or failed close may leave
+the reader open, and a producer that handles the broken pipe without exiting
+keeps running — so a run that must settle whatever its producer does still
+needs its own pipeline `timeout=`. The change makes the hang unlikely and
+uniform across backends; it does not remove the need for a deadline.
 
 ## Conformance basis
 
@@ -268,3 +311,13 @@ New regressions:
   the upstream reader transport exactly once; a normal hand-off does not.
 - Behaviour: the continuing-producer pipeline settles within its deadline under
   the Rust backend on Linux (the exact scenario that today times out).
+
+Outcome of this plan's acceptance: every gate above ran for the final head and
+passed. The focused Rust suite reports the stop-on-close contract from both
+transfer loops, the new Python modules pin the settle outcome, the release
+record, and the dispatcher wiring (including a negative control that fails when
+the dispatcher bypasses the measured settle), and the extension-gated
+regression observes a `SUBMITTED` native hand-off before asserting the producer
+exited non-zero. `Native contracts (windows-2022)` is the only runner that
+compiles and executes `windows_tests.rs`; `make lint-windows` type-checks that
+arm but does not run it.
