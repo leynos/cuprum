@@ -605,6 +605,16 @@ differs; injected-double tests assert the double was actually called.
   `make markdownlint` both pass on the rebased head, which is the first time
   the full lint gate has been green since the round-49 rebase exposed the
   line-cap failure.
+- The fifty-second round found one more ordering in the spill release.
+  `SpillHandle.close` sets its ``closed`` flag before awaiting the file close,
+  and the unlink follows that await, so a second cancellation landing inside
+  the close skipped the unlink — while `_release_unadopted_spill` had already
+  dropped both its references. The file survived, closed but unnamed. The
+  close-and-unlink is now shielded, so the cancellation is re-raised only once
+  both have finished, and a regression parks the real file close, cancels the
+  release inside it, and fails when the shield is removed. This is the third
+  defect on the same abandonment path, and the pattern is the same each time:
+  an ownership reference dropped before the effect it guards has completed.
 
 ## Decision log
 
