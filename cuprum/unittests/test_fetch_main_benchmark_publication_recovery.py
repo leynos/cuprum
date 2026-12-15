@@ -8,6 +8,7 @@ restore.
 
 from __future__ import annotations
 
+import dataclasses as dc
 import json
 import logging
 import pathlib as pth
@@ -15,9 +16,6 @@ import typing as typ
 
 import pytest
 
-from benchmarks._archive_manifests import (
-    write_unresolved_manifest as _real_write_unresolved_manifest,
-)
 from benchmarks._archive_publication import RollbackIncompleteError
 from benchmarks._archive_publication import (
     _file_signature as _real_file_signature,
@@ -427,6 +425,64 @@ def test_manifest_failure_detail_is_reported(
     _single_staging_dir(output_dir)
 
 
+@dc.dataclass(slots=True)
+class _UnlinkRecord:
+    """Which temporaries a refusal stub reached, by fate."""
+
+    unprepared: list[pth.Path] = dc.field(default_factory=list)
+    moved: list[pth.Path] = dc.field(default_factory=list)
+
+
+def _refusing_unlink(record: _UnlinkRecord) -> cabc.Callable[..., None]:
+    """Build an unlink double that refuses `a.json` and the survivor."""
+    real_unlink = pth.Path.unlink
+
+    def refuse(self: pth.Path, *, missing_ok: bool = False) -> None:
+        """Refuse `a.json` and the surviving temporary, delegate the rest."""
+        if self.name == "a.json":
+            msg = "cannot remove"
+            raise OSError(msg)
+        if ".payload" not in self.name:
+            real_unlink(self, missing_ok=missing_ok)
+            return
+        # `b.json` failed to publish, so only its temporary survives;
+        # `a.json`'s was renamed over the destination.
+        if self.exists():
+            record.unprepared.append(self)
+            msg = "temporary is busy"
+            raise OSError(msg)
+        record.moved.append(self)
+        real_unlink(self, missing_ok=missing_ok)
+
+    return refuse
+
+
+def _assert_only_the_surviving_temporary_is_reported(
+    record: _UnlinkRecord,
+    message: str,
+) -> None:
+    """Require the surviving temporary, and only it, in the cleanup clause."""
+    assert record.unprepared, "the fixture must reach the surviving temporary"
+    assert record.moved, "the published temporary must have been renamed away"
+    assert "prepared temporaries" in message, (
+        "a failed temporary cleanup must be named in the recovery report"
+    )
+    # The published destination and the temporary share a stem, so only the
+    # cleanup clause is checked for the published temporary's name.
+    cleanup_clause = message.split("prepared temporaries:", 1)[-1]
+    for temporary in record.moved:
+        assert not temporary.exists(), (
+            "a temporary that was renamed into place no longer exists"
+        )
+        assert str(temporary) not in cleanup_clause, (
+            "a temporary already published must not be reported as left behind"
+        )
+    for temporary in record.unprepared:
+        assert str(temporary) in message, (
+            "each temporary left behind must be named so the operator can find it"
+        )
+
+
 def test_prepared_temporary_cleanup_failure_is_reported(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: pth.Path,
@@ -434,30 +490,8 @@ def test_prepared_temporary_cleanup_failure_is_reported(
     """A real temporary that cannot be unlinked is named in the report."""
     output_dir = tmp_path / "output"
     output_dir.mkdir()
-    unprepared: list[pth.Path] = []
-    moved: list[pth.Path] = []
-    real_unlink = pth.Path.unlink
-
-    def refuse_output_and_record_temp(
-        self: pth.Path,
-        *,
-        missing_ok: bool = False,
-    ) -> None:
-        """Refuse `a.json`'s removal and the surviving temporary's removal."""
-        if self.name == "a.json":
-            msg = "cannot remove"
-            raise OSError(msg)
-        if ".payload" in self.name and self.exists():
-            # `b.json` failed to publish, so only its temporary survives;
-            # `a.json`'s was renamed over the destination.
-            unprepared.append(self)
-            msg = "temporary is busy"
-            raise OSError(msg)
-        if ".payload" in self.name:
-            moved.append(self)
-        real_unlink(self, missing_ok=missing_ok)
-
-    monkeypatch.setattr(pth.Path, "unlink", refuse_output_and_record_temp)
+    record = _UnlinkRecord()
+    monkeypatch.setattr(pth.Path, "unlink", _refusing_unlink(record))
     monkeypatch.setattr(
         "benchmarks._archive_publication._replace_path",
         _fail_publication({}, fail_name="b.json"),
@@ -470,26 +504,7 @@ def test_prepared_temporary_cleanup_failure_is_reported(
             limits=_limits(),
         )
 
-    assert unprepared, "the fixture must reach the surviving temporary"
-    assert moved, "the published temporary must have been renamed away"
-    message = str(caught.value)
-    assert "prepared temporaries" in message, (
-        "a failed temporary cleanup must be named in the recovery report"
-    )
-    for temporary in moved:
-        assert not temporary.exists(), (
-            "a temporary that was renamed into place no longer exists"
-        )
-        # The published destination and the temporary share a stem, so only
-        # the cleanup clause is checked for this name.
-        cleanup_clause = message.split("prepared temporaries:", 1)[-1]
-        assert str(temporary) not in cleanup_clause, (
-            "a temporary that was already published must not be reported as left behind"
-        )
-    for temporary in unprepared:
-        assert str(temporary) in message, (
-            "each temporary left behind must be named so the operator can find it"
-        )
+    _assert_only_the_surviving_temporary_is_reported(record, str(caught.value))
     _single_staging_dir(output_dir)
 
 
@@ -532,6 +547,32 @@ def test_uninspectable_backup_failure_survives_as_incomplete_recovery(
     _single_staging_dir(output_dir)
 
 
+def _assert_unresolved_manifest(
+    output_dir: pth.Path,
+    *,
+    unknown: pth.Path,
+    removal: pth.Path,
+) -> None:
+    """Require both entries in the retained manifest, not only in the error."""
+    retained = _single_staging_dir(output_dir)
+    unresolved = json.loads(
+        (retained / "backup" / "unresolved.json").read_text(encoding="utf-8")
+    )
+    assert str(unknown) in unresolved["unknown"], (
+        f"the uninspectable destination must be in unknown; found {unresolved!r}"
+    )
+    assert str(removal) in unresolved["removals"], (
+        f"the unremovable output must be in removals; found {unresolved!r}"
+    )
+
+
+def _report_everything_uninspectable(
+    backups: cabc.Mapping[pth.Path, pth.Path],
+) -> tuple[dict[pth.Path, pth.Path], tuple[pth.Path, ...]]:
+    """Report no backup as confirmed present and all as uninspectable."""
+    return {}, tuple(backups)
+
+
 def test_uninspectable_backup_is_written_to_the_unresolved_manifest(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: pth.Path,
@@ -542,44 +583,14 @@ def test_uninspectable_backup_is_written_to_the_unresolved_manifest(
     # `c.json` exists, so preparation takes a backup of it; `a.json` is absent,
     # so its failed removal is what makes recovery incomplete.
     (output_dir / "c.json").write_text("keep", encoding="utf-8")
-    seen: list[set[pth.Path]] = []
-    real_write = _real_write_unresolved_manifest
-
-    def record_unknown(
-        staging_dir: pth.Path,
-        *,
-        removals: cabc.Iterable[pth.Path],
-        unknown: cabc.Iterable[pth.Path],
-        pending: cabc.Iterable[pth.Path],
-    ) -> None:
-        """Record the unknown set the manifest is asked to publish."""
-        seen.append(set(unknown))
-        real_write(
-            staging_dir,
-            removals=removals,
-            unknown=unknown,
-            pending=pending,
-        )
-
     monkeypatch.setattr(pth.Path, "unlink", _refuse_output_unlink)
     monkeypatch.setattr(
         "benchmarks._archive_publication._replace_path",
         _fail_publication({}, fail_name="b.json"),
     )
-
-    def report_uninspectable(
-        backups: cabc.Mapping[pth.Path, pth.Path],
-    ) -> tuple[dict[pth.Path, pth.Path], tuple[pth.Path, ...]]:
-        """Report no backup as confirmed present and all as uninspectable."""
-        return {}, tuple(backups)
-
     monkeypatch.setattr(
         "benchmarks._archive_recovery.existing_backups",
-        report_uninspectable,
-    )
-    monkeypatch.setattr(
-        "benchmarks._archive_recovery.write_unresolved_manifest",
-        record_unknown,
+        _report_everything_uninspectable,
     )
 
     with pytest.raises(RollbackIncompleteError, match="rollback incomplete"):
@@ -593,23 +604,10 @@ def test_uninspectable_backup_is_written_to_the_unresolved_manifest(
             limits=_limits(),
         )
 
-    assert seen, "the unresolved manifest must be written"
-    assert output_dir / "c.json" in seen[0], (
-        "a destination with an uninspectable backup must be in the manifest's "
-        "unknown set, not only in the error text"
-    )
-    # The spy sees the argument; the file is what an operator reads. Read the
-    # retained manifest back so a writer that drops `unknown` when `removals`
-    # is non-empty cannot pass.
-    retained = _single_staging_dir(output_dir)
-    unresolved = json.loads(
-        (retained / "backup" / "unresolved.json").read_text(encoding="utf-8")
-    )
-    assert str(output_dir / "c.json") in unresolved["unknown"], (
-        "the uninspectable destination must appear in the retained manifest's "
-        f"unknown list; found {unresolved!r}"
-    )
-    assert str(output_dir / "a.json") in unresolved["removals"], (
-        "the unremovable output must appear in the retained manifest's "
-        f"removals list; found {unresolved!r}"
+    # A writer that dropped `unknown` whenever `removals` is non-empty would
+    # pass a spy-only check, so the retained file is what is asserted.
+    _assert_unresolved_manifest(
+        output_dir,
+        unknown=output_dir / "c.json",
+        removal=output_dir / "a.json",
     )
