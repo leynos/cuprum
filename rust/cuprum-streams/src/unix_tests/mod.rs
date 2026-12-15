@@ -212,9 +212,17 @@ fn consume_replaces_a_truncated_trailing_sequence(context: StreamContext) { let 
 
 #[scenario(
     path = "tests/features/public_stream_entry_points.feature",
-    name = "Pump stops when the destination hangs up"
+    name = "Pipeline pump stops when the destination hangs up"
 )]
-fn pump_stops_when_the_destination_hangs_up(context: StreamContext) { let _ = context; }
+fn pipeline_pump_stops_when_the_destination_hangs_up(context: StreamContext) { let _ = context; }
+
+#[scenario(
+    path = "tests/features/public_stream_entry_points.feature",
+    name = "Drain pump consumes the source when the destination hangs up"
+)]
+fn drain_pump_consumes_the_source_when_the_destination_hangs_up(context: StreamContext) {
+    let _ = context;
+}
 
 #[scenario(
     path = "tests/features/public_stream_entry_points.feature",
