@@ -124,9 +124,10 @@ class RunOutputOptions(_ResolvedOptionsMixin):
         past a threshold. A *tail* text capture is refused under an encoding
         whose code-point boundaries a cut tail cannot repair (every multi-byte
         codec but UTF-8 and fixed-width UTF-16/32); a *head* capture admits
-        nearly every encoding, refusing only IDNA and punycode, whose decoded
-        text is not a prefix of the stream's. The policy governs the capture tap
-        only: bytes a pipeline stage relays to the next stage are unaffected.
+        nearly every encoding, refusing only those whose decoded text is not a
+        prefix of the stream's (IDNA, punycode, and the unicode-escape family).
+        The policy governs the capture tap only: bytes a pipeline stage relays
+        to the next stage are unaffected.
     capture_stderr : CapturePolicy | bool | None, keyword-only, default=None
         How stderr is captured, resolved exactly as ``capture_stdout`` is and
         independently of it, so the two streams can be configured differently

@@ -303,16 +303,15 @@ def _trim_head_to_code_point(head: bytes, settings: _DecodeSettings) -> bytes:
     stream's *head*. A head begins at the stream's first byte, so only its
     trailing edge can need repair.
 
-    The trim does not simply drop the decoder's pending bytes: a codec can hold
-    a sequence pending that nonetheless decodes to real text when finalized
-    (UTF-7 buffers an open shift ``b"+AKM"`` that already means ``£``), so the
-    pending report alone would discard characters the child wrote. The pending
-    bytes are dropped only when a *strict* final decode of the whole head fails,
-    which is exactly when they are a genuine incomplete trailing unit. IDNA and
-    punycode never reach here — a head capture refuses them before the run
+    The trim returns the *longest* prefix a strict final decode accepts, not
+    simply the head minus its pending bytes: a codec can hold a sequence pending
+    that nonetheless decodes to real text when finalized (UTF-7 buffers an open
+    shift ``b"+AKM"`` that already means ``£``), so dropping every pending byte
+    would discard characters the child wrote. IDNA and punycode never reach here
+    — a head capture refuses them before the run
     (:func:`cuprum._bounded_encoding._reject_nonprefix_head`) — and a transform
     codec that cannot describe its trailing unit is left untrimmed, so its own
-    ``LookupError`` surfaces from the decode as a full capture would raise it.
+    ``LookupError`` surfaces from the decode.
 
     Parameters
     ----------
@@ -344,16 +343,18 @@ def _trim_head_to_code_point(head: bytes, settings: _DecodeSettings) -> bytes:
         return head
     if not pending:
         return head
-    # Pending bytes are only *probably* incomplete (see the docstring). A strict
-    # final decode of the whole head settles it: succeeds means nothing needs
-    # trimming, fails means drop the pending bytes as the genuine incomplete
-    # trailing unit. The head is bounded by ``max_bytes``, so this never scans
-    # the whole stream.
-    try:
-        head.decode(codec)
-    except (UnicodeDecodeError, UnicodeError):
-        return head[: len(head) - pending]
-    return head
+    # The pending report can *overstate* (see the docstring): UTF-7 reports all
+    # five bytes of ``b"+AKMg"`` pending though ``b"+AKM"`` already decodes to
+    # ``£``. Try the longest prefix first and keep the first a strict final
+    # decode accepts; the window is at most ``pending`` bytes.
+    floor = len(head) - pending
+    for end in range(len(head), floor - 1, -1):
+        try:
+            head[:end].decode(codec)
+        except (UnicodeDecodeError, UnicodeError):
+            continue
+        return head[:end]
+    return head[:floor]
 
 
 def _canonical_encoding(encoding: str) -> str:

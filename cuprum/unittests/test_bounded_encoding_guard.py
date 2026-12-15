@@ -214,10 +214,14 @@ def test_the_guard_reads_policy_and_mode_not_just_encoding(
     ("encoding", "is_refused"),
     [
         # IDNA and punycode decode a whole label, so a byte-truncated head under
-        # them is not a prefix of the complete output; no trailing trim can make
-        # that true, so they are refused for a head-bounded text capture.
+        # them is not a prefix of the complete output; the unicode-escape family
+        # gives a backslash sequence a meaning that changes when it is cut. No
+        # trailing trim can make either prefix-monotonic, so they are refused for
+        # a head-bounded text capture.
         pytest.param("idna", True, id="idna-refused"),
         pytest.param("punycode", True, id="punycode-refused"),
+        pytest.param("unicode_escape", True, id="unicode-escape-refused"),
+        pytest.param("raw_unicode_escape", True, id="raw-unicode-escape-refused"),
         # Every prefix-monotonic codec — including the East Asian families the
         # *tail* policy refuses — is admitted, because a head is only ever cut at
         # its trailing edge, which the decoder's finalizable-prefix report mends.

@@ -350,39 +350,59 @@ def test_a_truncating_head_capture_publishes_one_truncation_event() -> None:
 @pytest.mark.parametrize(
     ("encoding", "payload", "max_bytes", "expected"),
     [
-        # UTF-7 buffers an open shift sequence ``b"+AKM"`` that already decodes
-        # to ``£``; a trim that dropped every pending byte would return "".
-        pytest.param("utf-7", b"+AKM-x", 4, "£", id="utf-7-open-shift-retains"),
-        # The same stream with the shift terminator gone still keeps the
-        # decodable prefix rather than dropping it.
-        pytest.param("utf-7", b"+AKM-x", 5, "£", id="utf-7-bound-5"),
-        # A plain UTF-7 tail cut inside a multi-byte shift drops only the
-        # incomplete unit, keeping the complete characters before it.
-        pytest.param("utf-7", "aé".encode("utf-7"), 2, "a", id="utf-7-partial-shift"),
+        # UTF-7 buffers an open shift sequence; the first five bytes
+        # ``b"+AKMg"`` hold ``b"+AKM"``, which already decodes to ``£``. A trim
+        # that dropped every pending byte would return ""; the correct trim
+        # keeps the longest finalizable prefix and counts one byte dropped.
+        pytest.param("utf-7", b"+AKMgrA-", 5, "£", id="utf-7-open-shift-retains"),
+        # A bound that leaves the whole shift ``b"+AKM"`` decodes to ``£`` with
+        # no trailing partial to drop.
+        pytest.param("utf-7", b"+AKM-x", 4, "£", id="utf-7-whole-shift"),
+        # A UTF-7 tail cut inside a multi-byte shift keeps the complete leading
+        # character and drops only the incomplete shift.
+        pytest.param("utf-7", "aé".encode("utf-7"), 3, "a", id="utf-7-partial-shift"),
     ],
 )
-def test_a_head_bound_keeps_a_pending_sequence_that_decodes(
+def test_a_head_bound_keeps_the_longest_finalizable_prefix(
     encoding: str,
     payload: bytes,
     max_bytes: int,
     expected: str,
 ) -> None:
-    """Pending bytes are dropped only when they are genuinely incomplete.
+    """The whole payload is absorbed; truncation runs, then the trim repairs it.
 
-    A codec can hold trailing bytes *pending* that nonetheless decode to real
-    text when finalized: UTF-7 buffers an open shift sequence that already means
-    a character. The trim must decide by what the final decoder accepts, not by
-    the pending report alone, or it discards characters the child wrote.
+    The complete payload is fed so the bound actually discards bytes and the
+    trailing-edge repair runs. A codec can hold trailing bytes *pending* that
+    nonetheless decode to real text when finalized — UTF-7 buffers an open shift
+    that already means a character, and *over-reports* it — so the trim takes the
+    longest finalizable prefix rather than dropping every pending byte. The
+    counts are asserted too, so a trim that kept the right text by dropping the
+    wrong number of bytes fails here.
     """
     sink = _sink(
         HeadBoundedCapture(max_bytes=max_bytes),
         settings=_DecodeSettings(encoding, "strict", capture_bytes=False),
     )
 
-    _absorb(sink, [payload[:max_bytes]])
+    _absorb(sink, [payload])
     final = _finalize(sink)
 
     assert final.payload == expected, (
-        f"a head under {encoding!r} must keep the finalizable prefix; got "
-        f"{final.payload!r}, expected {expected!r}"
+        f"a head under {encoding!r} must keep the longest finalizable prefix; "
+        f"got {final.payload!r}, expected {expected!r}"
     )
+    assert payload.decode(encoding).startswith(expected), (
+        f"the retained text must prefix the stream's decode; {expected!r} does "
+        f"not begin {payload.decode(encoding)!r}"
+    )
+    record = final.capture
+    assert record.total_bytes == len(payload), (
+        f"the record must count the whole stream; got {record.total_bytes}"
+    )
+    # The bound was smaller than the payload, so truncation must have run and
+    # the drop count must account for every byte not retained.
+    assert 0 < record.dropped_bytes < record.total_bytes, (
+        "a payload longer than the bound must drop some but not all bytes; "
+        f"got {record.dropped_bytes} of {record.total_bytes}"
+    )
+    assert record.truncated is True, "a truncating bound reports truncation"

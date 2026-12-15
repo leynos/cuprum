@@ -2481,18 +2481,20 @@ assert record.truncated is True
 
 Like the tail policy, a head bound is a byte count and a decision about what
 the _result_ keeps: it never shortens the relay to a downstream stage or the
-mirror an echo sink receives, and a byte-exact run (`run_bytes()`) keeps the
-child's own bytes untrimmed. The bound itself never stops the run reading the
-stream, but it confers no exemption from backpressure: if a consumer of the
-stream stalls — a line sink that blocks, an echoed destination that cannot keep
-up — the drain waits on it and the child's pipe can fill, exactly as it can
-with any capture policy. A head always begins at the stream's first byte and is
-only ever cut at its _end_, so its trailing edge is all a decoder has to
-repair. That repair works for every prefix-monotonic text encoding, so unlike
-`BoundedCapture` a `HeadBoundedCapture` admits the multi-byte East Asian codecs
-the tail policy refuses; only codecs whose decoded text is not a prefix of the
-stream's — IDNA and punycode, which decode whole labels — are refused for a
-head-bounded text capture.
+mirror an echo sink receives. A byte-exact run (`run_bytes()`) still applies the
+bound — it keeps the first `max_bytes` exactly, without text-boundary repair —
+so it is not the whole stream for a stream longer than the bound. The bound
+itself never stops the run reading the stream, but it confers no exemption from
+backpressure: if a consumer of the stream stalls — a line sink that blocks, an
+echoed destination that cannot keep up — the drain waits on it and the child's
+pipe can fill, exactly as it can with any capture policy. A head always begins
+at the stream's first byte and is only ever cut at its _end_, so its trailing
+edge is all a decoder has to repair. That repair works for every
+prefix-monotonic text encoding, so unlike `BoundedCapture` a
+`HeadBoundedCapture` admits the multi-byte East Asian codecs the tail policy
+refuses; only codecs whose decoded text is not a prefix of the stream's — IDNA
+and punycode, which decode whole labels, and the unicode-escape family, where a
+cut escape changes meaning — are refused for a head-bounded text capture.
 
 ### File-backed capture
 

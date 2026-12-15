@@ -59,9 +59,10 @@ class HeadBoundedCapture:
     decode of the retained prefix mends the seam. A multi-byte East Asian codec,
     refused for a tail capture, is therefore admissible here. The exception is a
     codec whose decoding is not prefix-monotonic — IDNA and punycode decode a
-    whole label, not a prefix of one — so a byte-truncated head under them is
+    whole label, and the unicode-escape family gives a backslash sequence a
+    meaning that changes when it is cut — so a byte-truncated head under them is
     not the beginning of the stream's text. A head-bounded text capture refuses
-    those two before spawning.
+    that handful before spawning.
 
     Parameters
     ----------

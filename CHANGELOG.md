@@ -15,7 +15,8 @@
   head afterwards. Unlike `BoundedCapture`, the head policy admits nearly every
   text encoding — a head is only ever cut at its trailing edge, which the
   decoder repairs — refusing only the codecs whose decoded text is not a prefix
-  of the stream's (IDNA and punycode, which decode whole labels)
+  of the stream's (IDNA and punycode, which decode whole labels, and the
+  unicode-escape family, where a cut escape changes meaning)
   ([#825](https://github.com/leynos/cuprum/issues/825)).
 
 ## [0.2.0-beta3] - 2026-12-13

@@ -1725,11 +1725,12 @@ place the tail path does. Because a head is a prefix whose decode is
 prefix-monotonic for every ordinary codec, a head-bounded text capture admits
 the Shift-JIS and ISO-2022 families the tail policy refuses. The one exception
 is a codec whose decoding is not prefix-monotonic at all: IDNA and punycode
-decode a whole label rather than a prefix of one, so a byte-truncated head
-under them is not the beginning of the stream's text. A head-bounded text
-capture refuses those two before spawning. A head keeps the front of the stream
-and discards the back, so the trimming it needs is strictly simpler than the
-tail's.
+decode a whole label rather than a prefix of one, and the unicode-escape family
+gives a backslash sequence a meaning that changes when it is cut, so a
+byte-truncated head under them is not the beginning of the stream's text. A
+head-bounded text capture refuses that handful before spawning. A head keeps the
+front of the stream and discards the back, so the trimming it needs is strictly
+simpler than the tail's.
 
 A capture policy governs what the *result* retains. It does not govern what a
 pipeline stage hands to the next stage: an interior stage's stdout is the
