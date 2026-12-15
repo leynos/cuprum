@@ -137,19 +137,27 @@ def _repeats(names: cabc.Sequence[str]) -> list[str]:
     return repeated
 
 
-def test_the_baseline_layout_has_one_group_per_individual_target() -> None:
-    """Keep a process per selector entry, plus the one grouped command.
+def test_the_baseline_layout_has_one_group_per_recipe_session() -> None:
+    """Keep a process per selector entry, plus one for each extra session.
 
     Counting processes is the measurement, so the baseline must have the same
     number the recipe starts; otherwise the comparison has a different control.
+    The recipe starts one session per individual entry, then one for the grouped
+    modules and one for the building unit modules (issue #799), so the expected
+    count is derived from the same variables the recipe consults rather than
+    written as a total that would have to be re-derived by hand.
     """
     layout = _baseline_layout(pth.Path.cwd())
     individual = _make_value("PYTEST_INDIVIDUAL_TARGETS").split()
-    grouped = _make_value("PYTEST_GROUPED_TARGETS").split()
+    extra_sessions = [
+        variable
+        for variable in ("PYTEST_GROUPED_TARGETS", "PYTEST_BUILDING_UNIT_TARGETS")
+        if _make_value(variable).split()
+    ]
 
-    assert len(layout.groups) == len(individual) + (1 if grouped else 0), (
-        f"expected {len(individual)} individual groups plus the grouped command, "
-        f"got {len(layout.groups)}"
+    assert len(layout.groups) == len(individual) + len(extra_sessions), (
+        f"expected {len(individual)} individual groups plus one for each of "
+        f"{extra_sessions}, got {len(layout.groups)}"
     )
 
 

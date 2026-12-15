@@ -177,13 +177,20 @@ def test_the_suite_target_recipe_consumes_the_selector() -> None:
 
 
 def test_individual_targets_filter_grouped_invocations() -> None:
-    """Keep grouped test files out of the ordinary one-file pytest loop."""
+    """Keep every module with its own session out of the one-file loop.
+
+    Two lists now have a dedicated session of their own: the grouped modules
+    share a build, and the building unit modules must not build beside each
+    other (issue #799). The loop's list is the selector minus both, and the
+    assertion reads both filters rather than only the older one.
+    """
     variables = makeutil_document().get("variables")
     assert isinstance(variables, list), "makeutil must return Makefile variables"
     individual = _variable_record(variables, _INDIVIDUAL_SELECTOR)
     assert individual.get("raw_value") == (
-        f"$(filter-out $(PYTEST_GROUPED_TARGETS),$({SELECTOR}))"
-    ), "individual pytest targets must exclude exactly the grouped modules"
+        f"$(filter-out $(PYTEST_GROUPED_TARGETS) \\\n"
+        f"  $(PYTEST_BUILDING_UNIT_TARGETS),$({SELECTOR}))"
+    ), "individual pytest targets must exclude exactly the modules with their own session"
 
     selected = _variable_record(variables, "PYTEST_SELECTED_TARGETS")
     assert selected.get("raw_value") == (

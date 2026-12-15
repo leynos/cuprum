@@ -56,8 +56,9 @@ def test_every_python_gate_session_pins_colour(
 
     The expected call sequence is exact rather than a set: the bootstrap
     selector check runs first, then one individual invocation, then one grouped
-    `--dist loadgroup` invocation. A prefix that reached only some of them, or
-    a recipe that stopped running one, changes the sequence and fails here.
+    `--dist loadgroup` invocation, then the building unit modules' serial
+    session. A prefix that reached only some of them, or a recipe that stopped
+    running one, changes the sequence and fails here.
     """
     records, selectors = drive_gate(tmp_path, override_pytest=override_pytest)
     expected = [
@@ -68,12 +69,15 @@ def test_every_python_gate_session_pins_colour(
             "0",
             "--deselect",
             str(selectors.grouped),
+            "--deselect",
+            str(selectors.building),
             str(selectors.individual),
         ],
         ["-v", "-n", "0", "--dist", "loadgroup", str(selectors.grouped)],
+        ["-v", "-n", "0", str(selectors.building)],
     ]
     assert [record["argv"] for record in records] == expected, (
-        "the gate must run the bootstrap, individual, and grouped sessions in "
+        "the gate must run the bootstrap, individual, grouped and building sessions in "
         f"that order; recorded: {[record['argv'] for record in records]!r}"
     )
     for index, record in enumerate(records):
@@ -95,9 +99,9 @@ def test_the_documented_opt_out_keeps_the_gate_runnable(tmp_path: Path) -> None:
     """
     records, _selectors = drive_gate(tmp_path, override_pytest=False, opt_out=True)
 
-    assert len(records) == 3, (
-        "the opt-out must still run the bootstrap, individual and grouped "
-        f"sessions; recorded {len(records)}: {[r['argv'] for r in records]!r}"
+    assert len(records) == 4, (
+        "the opt-out must still run the bootstrap, individual, grouped and "
+        f"building sessions; recorded {len(records)}: {[r['argv'] for r in records]!r}"
     )
     for index, record in enumerate(records):
         for surface in ("environment", "child"):

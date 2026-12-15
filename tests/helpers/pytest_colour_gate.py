@@ -82,10 +82,11 @@ _MAKE_BOOKKEEPING: typ.Final = frozenset({"MAKEFLAGS", "MAKELEVEL", "MFLAGS"})
 
 
 class SelectorFiles(typ.NamedTuple):
-    """The individual and grouped selector files a driven run declares."""
+    """The individual, grouped and building selector files a driven run declares."""
 
     individual: Path
     grouped: Path
+    building: Path
 
 
 def gate_skip_reason() -> str:
@@ -129,7 +130,7 @@ def write_selectors(tmp_path: Path) -> SelectorFiles:
     Returns
     -------
     SelectorFiles
-        The individual and grouped selector files.
+        The individual, grouped and building selector files.
     """
     # `PYTEST_GROUPED_DESELECT` passes the grouped target unquoted, and `make`
     # splits the list on whitespace, so the assertion below states the fixture
@@ -137,6 +138,7 @@ def write_selectors(tmp_path: Path) -> SelectorFiles:
     selectors = SelectorFiles(
         individual=tmp_path / "individual_case.py",
         grouped=tmp_path / "grouped_case.py",
+        building=tmp_path / "building_case.py",
     )
     for selector in selectors:
         selector.write_text("", encoding="utf-8")
@@ -161,8 +163,10 @@ def _gate_selections(
     tool_path = f"{bin_directory}{os.pathsep}{os.environ.get('PATH', '')}"
     selections = [
         f"LOCAL_TOOL_PATH={tool_path}",
-        f"PYTEST_TARGETS={selectors.individual} {selectors.grouped}",
+        f"PYTEST_TARGETS={selectors.individual} {selectors.grouped} "
+        f"{selectors.building}",
         f"PYTEST_GROUPED_TARGETS={selectors.grouped}",
+        f"PYTEST_BUILDING_UNIT_TARGETS={selectors.building}",
         "PYTEST_WORKERS=0",
     ]
     if override_pytest:
