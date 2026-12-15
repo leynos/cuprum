@@ -367,3 +367,32 @@ class _UnreapableDelegate:
         """Never settle."""
         await asyncio.sleep(3600)
         return 0
+
+
+class _ReapedDelegate:
+    """A supervisor delegate that has already exited."""
+
+    pid = _COMMAND_PID
+
+    def kill(self) -> None:
+        """Accept a forced kill that is never needed."""
+
+    async def wait(self) -> int:
+        """Report the supervisor's own exit at once."""
+        await asyncio.sleep(0)
+        return 0
+
+
+class _StartedThenEndReader:
+    """A control reader holding a started record and no final record."""
+
+    def __init__(self) -> None:
+        """Start before the started record."""
+        self._sent = False
+
+    async def next_message(self) -> dict[str, object] | None:
+        """Return the started record once, then end the channel."""
+        if not self._sent:
+            self._sent = True
+            return {"type": "started", "pid": _COMMAND_PID}
+        return None

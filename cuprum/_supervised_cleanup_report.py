@@ -168,11 +168,17 @@ def report_supervised_cleanup(
 
 def report_supervised_final(
     observation: _StageObservation | None,
-    command_pid: int,
+    command_pid: int | None,
     final: _Final | None,
     supervisor_status: int | None,
 ) -> None:
-    """Report a supervised run's final cleanup outcome, if it has one."""
+    """Report a supervised run's final cleanup outcome, if it has one.
+
+    *command_pid* is the command's own identifier, or ``None`` when the
+    supervisor never reported a started command. A missing final record is
+    reported either way, because an absent record leaves cleanup unproven
+    whether or not the command was ever named.
+    """
     if final is None:
         report_supervised_cleanup(
             observation,

@@ -36,6 +36,8 @@ from cuprum.unittests._supervisor_review_support import (
     _AsyncioDelegate,
     _linux_only,
     _posix_only,
+    _ReapedDelegate,
+    _StartedThenEndReader,
     _UnreapableDelegate,
 )
 
@@ -60,6 +62,37 @@ def test_an_unreapable_supervisor_is_reported(
     assert status is None, "an unreapable supervisor has no status"
     assert "cuprum.supervised_reclaim_failed" in caplog.text, (
         f"the unreapable supervisor must be reported; got {caplog.messages!r}"
+    )
+
+
+def test_a_reaped_supervisor_without_a_final_record_is_reported(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A supervisor killed before its final record still reports its cleanup.
+
+    The reclaim used to report only when a final record arrived, so a
+    supervisor stopped before publishing one left cleanup unproven with no
+    diagnostic at all — the case a startup cancellation actually produces. The
+    report must name the command the supervisor admitted starting, not the
+    supervisor's own pid.
+    """
+    with caplog.at_level(logging.WARNING, logger="cuprum._supervised_cleanup"):
+        status = asyncio.run(
+            _reclaim_supervisor(
+                typ.cast("asyncio.subprocess.Process", _ReapedDelegate()),
+                reader=typ.cast("_AsyncFrameReader", _StartedThenEndReader()),
+            )
+        )
+
+    assert status == 0, (
+        f"the reaped supervisor's own status must be reported; got {status!r}"
+    )
+    assert "cuprum.supervised_record_missing" in caplog.text, (
+        f"a missing final record must be reported; got {caplog.messages!r}"
+    )
+    assert f"pid={_COMMAND_PID}" in caplog.text, (
+        "the report must name the command's pid, not the supervisor's; got "
+        f"{caplog.messages!r}"
     )
 
 
