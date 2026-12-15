@@ -1,6 +1,7 @@
-# Architectural decision record (ADR) 034: Opt-in supervised descendants
+# Architectural decision record (ADR) 035: Opt-in supervised descendants
 
-Renumbered from 0033 on 2026-12-12 (duplicate number).
+Renumbered from 0033 on 2026-12-12 (duplicate number), then from 0034 on
+2026-12-15 when `main` took that number for the standalone-stdin policy.
 
 ## Status
 
