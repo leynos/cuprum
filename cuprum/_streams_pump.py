@@ -28,7 +28,6 @@ only attempted, so callers must not reuse that reader either.
 
 from __future__ import annotations
 
-import asyncio
 import contextlib
 import contextvars
 import enum
@@ -56,12 +55,12 @@ from cuprum._streams_pump_release import _settle_native_hop as _settle_native_ho
 from cuprum.pump_observation import _current_pump_event_exec_id
 from cuprum.stream_events import StreamOperation, StreamOperationOutcome
 from cuprum.stream_observation import (
-    _complete_stream_operation,
+    _measure_stream_operation,
     _record_stream_read,
-    _start_stream_operation,
 )
 
 if typ.TYPE_CHECKING:
+    import asyncio
     import collections.abc as cabc
 
     from cuprum.stream_observation import _StreamOperationMeasurement
@@ -122,20 +121,15 @@ async def _pump_stream(
 
     When the downstream stdin closes early (for example because the next stage
     terminates), this helper continues draining stdout to avoid deadlocking
-    upstream stages.
-
-    Raises
-    ------
-    asyncio.CancelledError
-        If the active task is cancelled while pumping.
+    upstream stages. Cancellation while pumping propagates unchanged; the
+    shared measurement records it before it does.
     """
-    measurement = _start_stream_operation(
-        StreamOperation.PIPELINE_TRANSFER,
-        exec_id=_current_pump_event_exec_id(),
-    )
-    outcome = StreamOperationOutcome.EOF
 
-    try:
+    async def transfer(
+        measurement: _StreamOperationMeasurement | None,
+    ) -> StreamOperationOutcome:
+        """Relay the hop and close the writer whatever the relay does."""
+        outcome = StreamOperationOutcome.EOF
         try:
             if reader is not None:
                 outcome = await _relay_chunks(
@@ -147,14 +141,13 @@ async def _pump_stream(
         finally:
             _LOGGER.debug("stream_writer_close_start")
             await _close_stream_writer(writer)
-    except asyncio.CancelledError:
-        outcome = StreamOperationOutcome.CANCELLED
-        raise
-    except BaseException:
-        outcome = StreamOperationOutcome.FAILED
-        raise
-    finally:
-        _complete_stream_operation(measurement, outcome)
+        return outcome
+
+    await _measure_stream_operation(
+        StreamOperation.PIPELINE_TRANSFER,
+        exec_id=_current_pump_event_exec_id(),
+        work=transfer,
+    )
 
 
 async def _relay_chunks(
