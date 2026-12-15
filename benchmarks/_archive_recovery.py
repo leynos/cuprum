@@ -89,15 +89,16 @@ class RollbackIncompleteError(RuntimeError):
         trouble = "; ".join(self.failures)
         trouble_detail = f"; failures: {trouble}" if trouble else ""
         manifest_path = staging_dir / "backup" / "manifest.json"
-        if manifest == "refreshed":
-            recovery = f"see the refreshed {manifest_path}"
-        elif manifest == "stale":
-            recovery = (
-                f"{manifest_path} is stale: written during preparation and "
-                "not refreshed by this recovery"
-            )
-        else:
-            recovery = "no recovery manifest could be written"
+        match manifest:
+            case "refreshed":
+                recovery = f"see the refreshed {manifest_path}"
+            case "stale":
+                recovery = (
+                    f"{manifest_path} is stale: written during preparation and "
+                    "not refreshed by this recovery"
+                )
+            case _:
+                recovery = "no recovery manifest could be written"
         super().__init__(
             f"rollback incomplete; recovery files retained in "
             f"{staging_dir} ({recovery}){detail}{trouble_detail}"
