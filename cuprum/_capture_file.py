@@ -42,6 +42,7 @@ from cuprum._capture_spill_io import (
     _publish_spill,
     _SpillIo,
 )
+from cuprum._process_lifecycle import _shielded_cleanup
 from cuprum.capture_events import CaptureEvent, CaptureEventCategory
 from cuprum.capture_observation import _emit_capture_event
 
@@ -295,8 +296,13 @@ class _FileAccumulator(_SpillFinalize):
 
         Reached when `_spill` ends without adopting its file: the create raised
         the cancellation it recorded after adopting, or the prefix write was
-        cancelled. `SpillHandle.close` is idempotent, so a cleanup that reached
-        the handle first makes this a no-op.
+        cancelled. `SpillHandle.close` sets its ``closed`` flag before awaiting
+        the file close, so a second cancellation landing inside that await would
+        skip the unlink and leave a closed file on disk with no reference to it.
+        The close-and-unlink is therefore shielded: a cancellation arriving
+        during it is re-raised only once both steps have finished. `close` is
+        idempotent, so a cleanup that reached the handle first makes this a
+        no-op.
         """
         provisional = self._provisional
         if provisional is None:
@@ -304,7 +310,7 @@ class _FileAccumulator(_SpillFinalize):
         self._provisional = None
         if self._handle is provisional:
             self._handle = None
-        await provisional.close(remove=True)
+        await _shielded_cleanup(provisional.close(remove=True))
 
     async def _discard_failed_spill(
         self,
