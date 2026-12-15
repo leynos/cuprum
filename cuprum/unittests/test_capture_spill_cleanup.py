@@ -386,3 +386,63 @@ def test_a_cancelled_spill_creation_removes_the_file_it_adopted(
         "a spill whose create was cancelled after adopting must remove its "
         f"file; found {remaining!r}"
     )
+
+
+def test_a_second_cancellation_during_the_release_still_unlinks(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A cancellation inside the release close must not skip the unlink.
+
+    `SpillHandle.close` sets its ``closed`` flag before awaiting the file
+    close, and the unlink follows that await. A second cancellation landing
+    inside the close would skip the unlink for a handle the accumulator has
+    already dropped, leaving a closed file nothing names. The release shields
+    the close and the unlink as one step, so the cancellation is re-raised
+    only after both have finished.
+    """
+    import threading as _threading
+
+    from cuprum._capture_decode import _DecodeSettings
+    from cuprum._capture_file import _FileAccumulator
+    from cuprum._capture_spill_io import _publish_spill
+    from cuprum.capture_policy import FileBackedCapture
+
+    policy = FileBackedCapture(spill_threshold_bytes=4, directory=tmp_path)
+    settings = _DecodeSettings("utf-8", "strict", capture_bytes=False)
+    closing = _threading.Event()
+    finish = _threading.Event()
+
+    async def run_case() -> bool:
+        """Publish a provisional spill, then cancel the release mid-close."""
+        sink = _FileAccumulator(policy=policy, stream="stdout", settings=settings)
+        from cuprum._capture_spill_io import _create_spill
+
+        file = await asyncio.to_thread(_create_spill, tmp_path)
+        provisional = _publish_spill(file)
+        # Reproduce the cancelled-create window: the handle is published, not
+        # promoted, and the accumulator is already released.
+        sink._provisional = provisional
+        sink._handle = provisional
+        sink._released = True
+        original = file.close
+
+        def parked_close() -> None:
+            """Park the file close so a cancellation lands inside it."""
+            closing.set()
+            finish.wait()
+            original()
+
+        monkeypatch.setattr(file, "close", parked_close)
+        release = asyncio.ensure_future(sink._release_unadopted_spill())
+        while not closing.is_set():
+            await asyncio.to_thread(closing.wait, 0.05)
+        release.cancel()
+        finish.set()
+        with contextlib.suppress(asyncio.CancelledError):
+            await release
+        return not await asyncio.to_thread(lambda: list(tmp_path.iterdir()))
+
+    assert asyncio.run(run_case()), (
+        "a cancellation inside the release close must not leave the spill file"
+    )
