@@ -21,6 +21,7 @@ are exercised separately, including success, timeout, and cancellation.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import threading
 import typing as typ
 
@@ -331,4 +332,57 @@ def test_a_spill_published_after_release_leaves_nothing_behind(
 
     assert remaining == [], (
         f"a spill published after release must remove its own file; found {remaining!r}"
+    )
+
+
+def test_a_cancelled_spill_creation_removes_the_file_it_adopted(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A create cancelled after adopting must not leave an unowned spill.
+
+    `_create_published_spill` adopts the new file and *then* re-raises the
+    cancellation it recorded, so `_spill`'s released check never runs. If the
+    abandonment sweep has already released the accumulator, nothing else holds
+    this handle: the file would survive the run that the caller's cancellation
+    is ending. The cancelled path must close and unlink it itself.
+    """
+    import cuprum._capture_spill_io as spill_io
+    from cuprum._capture_accumulators import build_accumulator
+    from cuprum._capture_decode import _DecodeSettings
+    from cuprum.capture_policy import FileBackedCapture
+
+    policy = FileBackedCapture(spill_threshold_bytes=4, directory=tmp_path)
+    settings = _DecodeSettings("utf-8", "strict", capture_bytes=False)
+    real_create = spill_io._create_spill
+    entered = threading.Event()
+    resume = threading.Event()
+
+    def gated_create(directory: pathlib.Path | str | None) -> typ.IO[bytes]:
+        """Hold the create until the case has cancelled and released."""
+        entered.set()
+        resume.wait()
+        return real_create(directory)
+
+    monkeypatch.setattr(spill_io, "_create_spill", gated_create)
+
+    async def run_case() -> list[str]:
+        """Cancel the absorb mid-create, release, then let the create finish."""
+        sink = build_accumulator(policy, stream="stdout", settings=settings)
+        assert sink is not None, "the file-backed policy must build a sink"
+        absorbing = asyncio.ensure_future(sink.absorb(b"over-the-threshold"))
+        while not entered.is_set():
+            await asyncio.to_thread(entered.wait, 0.05)
+        absorbing.cancel()
+        await sink.cleanup()
+        resume.set()
+        with contextlib.suppress(asyncio.CancelledError):
+            await absorbing
+        return await asyncio.to_thread(lambda: [p.name for p in tmp_path.iterdir()])
+
+    remaining = asyncio.run(run_case())
+
+    assert remaining == [], (
+        "a spill whose create was cancelled after adopting must remove its "
+        f"file; found {remaining!r}"
     )

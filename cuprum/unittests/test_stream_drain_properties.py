@@ -141,7 +141,7 @@ def _assert_bound(
         return
     late = _last_completion_is_late(case)
     if late:
-        # ADR-0034: a callback that finished after the work deadline raises the
+        # ADR-0035: a callback that finished after the work deadline raises the
         # run's timeout, so a settled drain with late work neither preserves the
         # result nor waits out a fresh pipe window.
         assert preserve is False, (
