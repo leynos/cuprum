@@ -60,17 +60,33 @@ def _sync_directories(directories: cabc.Iterable[pth.Path]) -> None:
 def remove_prepared_temps(prepared: cabc.Mapping[pth.Path, pth.Path]) -> None:
     """Remove payload temporaries that were not published.
 
+    Every temporary is attempted even after one fails, and the failures are
+    collected into a single `OSError` so a caller can report them without
+    losing the ones that did succeed.
+
     Parameters
     ----------
     prepared : collections.abc.Mapping[pathlib.Path, pathlib.Path]
-        Destinations mapped to their prepared payload temporaries. Removal
-        failures are ignored.
+        Destinations mapped to their prepared payload temporaries.
+
+    Raises
+    ------
+    OSError
+        If any temporary could not be removed. The message names each
+        remaining temporary.
     """
+    failed: list[pth.Path] = []
     for temporary in prepared.values():
         with suppress(OSError):
             temporary.chmod(0o600)
-        with suppress(OSError):
+        try:
             temporary.unlink(missing_ok=True)
+        except OSError:
+            failed.append(temporary)
+    if failed:
+        names = ", ".join(str(path) for path in failed)
+        msg = f"could not remove prepared temporaries: {names}"
+        raise OSError(msg)
 
 
 def _remove_backup(backup: pth.Path) -> bool:

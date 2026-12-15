@@ -428,23 +428,31 @@ def test_prepared_temporary_cleanup_failure_is_reported(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: pth.Path,
 ) -> None:
-    """A failure removing a prepared temporary is recorded, not swallowed."""
+    """A real temporary that cannot be unlinked is named in the report."""
     output_dir = tmp_path / "output"
     output_dir.mkdir()
-    monkeypatch.setattr(pth.Path, "unlink", _refuse_output_unlink)
+    unprepared: list[pth.Path] = []
+    real_unlink = pth.Path.unlink
+
+    def refuse_output_and_record_temp(
+        self: pth.Path,
+        *,
+        missing_ok: bool = False,
+    ) -> None:
+        """Refuse `a.json`'s removal and a prepared temporary's removal."""
+        if self.name == "a.json":
+            msg = "cannot remove"
+            raise OSError(msg)
+        if ".payload" in self.name:
+            unprepared.append(self)
+            msg = "temporary is busy"
+            raise OSError(msg)
+        real_unlink(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(pth.Path, "unlink", refuse_output_and_record_temp)
     monkeypatch.setattr(
         "benchmarks._archive_publication._replace_path",
         _fail_publication({}, fail_name="b.json"),
-    )
-
-    def refuse_cleanup(*_args: object, **_kwargs: object) -> None:
-        """Fail the prepared-temporary cleanup step."""
-        msg = "cleanup blocked"
-        raise OSError(msg)
-
-    monkeypatch.setattr(
-        "benchmarks._archive_recovery.remove_prepared_temps",
-        refuse_cleanup,
     )
 
     with pytest.raises(RollbackIncompleteError, match="rollback incomplete") as caught:
@@ -454,9 +462,15 @@ def test_prepared_temporary_cleanup_failure_is_reported(
             limits=_limits(),
         )
 
-    assert "cleanup blocked" in str(caught.value), (
-        "a failed cleanup step must be named in the recovery report"
+    assert unprepared, "the fixture must reach a provided temporary"
+    message = str(caught.value)
+    assert "prepared temporaries" in message, (
+        "a failed temporary cleanup must be named in the recovery report"
     )
+    for temporary in unprepared:
+        assert str(temporary) in message, (
+            "each temporary left behind must be named so the operator can find it"
+        )
     _single_staging_dir(output_dir)
 
 

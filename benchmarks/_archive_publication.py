@@ -266,7 +266,10 @@ def _recover_publication(
         raise_incomplete(progress, state, context)
     if state.failures:
         raise_incomplete(progress, state, context)
-    remove_prepared_temps(progress.prepared)
+    # Publication succeeded; a leftover temporary is a diagnostic, not a
+    # failure of the published outputs.
+    with suppress(OSError):
+        remove_prepared_temps(progress.prepared)
     _discard_unpublished_backups(progress)
     removed = remove_created_directories(progress.created)
     with suppress(OSError):
