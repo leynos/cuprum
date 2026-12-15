@@ -13,6 +13,7 @@ so the mixin type-checks on its own.
 
 from __future__ import annotations
 
+import abc
 import typing as typ
 
 from cuprum._capture_decode import _DecodeSettings, _render
@@ -48,13 +49,17 @@ class _SpillFinalize:
     _stream: CaptureStreamName
     _total: int
 
+    @abc.abstractmethod
     def _fail_storage(
         self,
         exc: OSError,
         category: CaptureEventCategory,
     ) -> None:
-        """Record a failed storage call; `_FileAccumulator` overrides this."""
-        ...
+        """Record a failed storage call against the stream.
+
+        `_FileAccumulator` implements this; the mixin declares it because its
+        own read-back and flush report their failures through it.
+        """
 
     async def _read_back(self, path: pathlib.Path) -> bytes | None:
         """Return the spill file's bytes, or ``None`` when they cannot be read.
