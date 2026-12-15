@@ -53,8 +53,7 @@ if typ.TYPE_CHECKING:
     import collections.abc as cabc
     import pathlib as pth
 
-#: Source of a generated staging or payload basename of *n* hex characters.
-type TokenFactory = cabc.Callable[[int], str]
+type TokenFactory = cabc.Callable[[int], str]  # basename source, n hex chars
 
 _DEFAULT_ARCHIVE_LIMITS = ArchiveLimits()
 
@@ -163,8 +162,7 @@ def _resolve_output_directory(output_dir: pth.Path) -> pth.Path:
 
 def _require_single_component(value: str, *, source: str) -> None:
     """Reject an injected basename that is not one path component."""
-    is_component = bool(value) and "/" not in value and value not in {".", ".."}
-    if not is_component:
+    if value in {"", ".", ".."} or "/" in value:
         msg = f"{source} returned a non-component basename: {value!r}"
         raise ValueError(msg)
 
@@ -359,8 +357,8 @@ def extract_artefact_archive(
         uses a non-portable or ambiguous spelling, claims the reserved lock
         entry, or the archive exceeds a member-count or expanded-byte ceiling.
         The lexical, member-count, and declared-size checks run before the
-        output directory is created; local headers and payload CRCs are checked
-        while staging. Nothing is published until every member has validated.
+        output directory exists; header and CRC checks run while staging.
+        Nothing is published until every member has validated.
     zipfile.BadZipFile
         If *archive_bytes* is not a valid ZIP archive. Nothing is published.
     OSError
