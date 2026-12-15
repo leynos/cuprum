@@ -204,22 +204,9 @@ class _FileAccumulator(_SpillFinalize):
         except BaseException:
             await self._release_if_already_released()
             raise
-        try:
-            if self._released:
-                # Cleanup ran during the create and saw no handle; release it.
-                await self._release_spill(file)
-                return
-            # ``bytes`` rather than the live buffer: the worker must see the
-            # prefix as it stood when the spill was decided, not whatever a
-            # later read appends before the worker is scheduled.
-            await self._io.run(file.write, bytes(buffered))
-            await self._io.run(file.flush)
-        except OSError as exc:
-            await self._discard_failed_spill(file, exc)
+        written = await self._write_prefix(file, buffered)
+        if not written:
             return
-        except BaseException:
-            await self._release_if_already_released()
-            raise
         self._spilled_bytes = len(buffered)
         self._flushed_bytes = len(buffered)
         self._file = file
@@ -259,6 +246,38 @@ class _FileAccumulator(_SpillFinalize):
         if self._handle is self._provisional:
             self._handle = None
         self._provisional = None
+
+    async def _write_prefix(
+        self,
+        file: typ.IO[bytes],
+        buffered: bytearray,
+    ) -> bool:
+        """Write and flush the buffered prefix, or release the spill instead.
+
+        Returns
+        -------
+        bool
+            ``True`` once the prefix has landed. ``False`` when the spill was
+            released, either because cleanup ran during the create or because
+            the write failed; either way the caller has nothing more to do.
+        """
+        try:
+            if self._released:
+                # Cleanup ran during the create and saw no handle; release it.
+                await self._release_spill(file)
+                return False
+            # ``bytes`` rather than the live buffer: the worker must see the
+            # prefix as it stood when the spill was decided, not whatever a
+            # later read appends before the worker is scheduled.
+            await self._io.run(file.write, bytes(buffered))
+            await self._io.run(file.flush)
+        except OSError as exc:
+            await self._discard_failed_spill(file, exc)
+            return False
+        except BaseException:
+            await self._release_if_already_released()
+            raise
+        return True
 
     async def _release_if_already_released(self) -> None:
         """Release the provisional spill only when cleanup has already run.
