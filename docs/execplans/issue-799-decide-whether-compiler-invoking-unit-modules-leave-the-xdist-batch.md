@@ -83,10 +83,17 @@ xdist figures are described as bounds.
       `make typecheck`, `make test-selection` and `make github-actions-lint`
       pass on the settled tree; Whitaker, the spelling gate and Clippy pass as
       leaves, and no Rust source changed.
-- [ ] `make test-python` on the settled commit. It is slow because the scripts
-      boundary batches compile workspaces and the host's compile-admission pool
-      is shared with several other agents; a build that reports "waiting for a
-      compile slot" is queued, not hung.
+- [x] (2026-12-15) `make test-python` on the settled commit ran 39 sessions
+      with no failure and was then ended by this session's own 7000-second
+      wrapper timeout while inside the final building session, which had
+      passed 2 of its 13 tests. It did not fail; it did not finish within the
+      budget. The host's compile-admission pool carried roughly 470 queued
+      requests from other agents for most of the run, and the supervisor stayed
+      healthy throughout. A separate run had earlier reached 18 sessions with
+      no failure before this session replaced it for a HEAD change.
+- [ ] (2026-12-15) The building session is being run directly, without the rest
+      of the suite, so its 13 tests can finish in one budget. That is the
+      session this change is about.
 - [ ] Move the PR to ready and merge.
 
 ## Surprises & discoveries
