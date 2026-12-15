@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses as dc
 import typing as typ
 
 from cuprum._subprocess_timeout import _raise_timeout_expired, _TimeoutContext
@@ -66,11 +67,13 @@ async def _reclaim_supervisor(
     command still running. ``SIGKILL`` remains the last resort for a supervisor
     that does not settle.
 
-    *reader* lets the reclaim recover the supervisor's own final record within
-    the same budget. That record is the only evidence of whether the command it
-    had already created was cleaned up, so dropping it would leave a startup
-    failure reporting no cleanup outcome at all — not even the survivors the
-    supervisor named.
+    *reader* lets the reclaim recover the records the supervisor published
+    before it was stopped: the command's own identifier when it got as far as
+    reporting one, and its final cleanup record when it published one. Both
+    matter. The final record is the only place the supervisor names the
+    survivors it left, and a supervisor that was killed before publishing one
+    is exactly the case where cleanup is unproven — so an absent record is
+    *reported* rather than silently passing.
 
     Returns
     -------
@@ -79,12 +82,17 @@ async def _reclaim_supervisor(
     """
     if control is not None:
         _request_termination(control)
-    status, final = await _reap_within_budget(delegate, reader)
-    if final is not None:
-        # A startup failure can still leave descendants behind, and the final
-        # record is the only place the supervisor names them. The report is
-        # silent when the record carries no cleanup diagnostics.
-        report_supervised_final(observation, delegate.pid, final, status)
+    status, records = await _reap_within_budget(delegate, reader)
+    if reader is not None:
+        # Reported even with no final record: a killed supervisor's cleanup is
+        # unproven, and ``report_supervised_final`` maps that to the same
+        # record-missing outcome the ordinary exit route publishes.
+        report_supervised_final(
+            observation,
+            records.command_pid,
+            records.final,
+            status,
+        )
     if status is not None:
         return status
     report_supervised_cleanup(
@@ -94,22 +102,35 @@ async def _reclaim_supervisor(
     return None
 
 
+@dc.dataclass(frozen=True, slots=True)
+class _ReclaimedRecords:
+    """What a reclaim recovered from the supervisor's channel.
+
+    ``command_pid`` is the command the supervisor reported starting, or
+    ``None`` when it never got that far; ``final`` is its cleanup record, or
+    ``None`` when it was stopped before publishing one.
+    """
+
+    command_pid: int | None = None
+    final: _Final | None = None
+
+
 async def _reap_within_budget(
     delegate: asyncio.subprocess.Process,
     reader: _AsyncFrameReader | None,
-) -> tuple[int | None, _Final | None]:
-    """Reap the supervisor, collecting its final record while it settles.
+) -> tuple[int | None, _ReclaimedRecords]:
+    """Reap the supervisor, collecting its records while it settles.
 
     Returns
     -------
-    tuple[int | None, _Final | None]
-        The supervisor's status and the final record it published, either of
-        which may be missing.
+    tuple[int | None, _ReclaimedRecords]
+        The supervisor's status and the records it published, either of which
+        may be missing.
     """
     status = await _reap_or_kill(delegate)
     if status is None or reader is None:
-        return status, None
-    return status, await _drain_final(reader)
+        return status, _ReclaimedRecords()
+    return status, await _drain_records(reader)
 
 
 async def _reap_or_kill(delegate: asyncio.subprocess.Process) -> int | None:
@@ -131,25 +152,28 @@ async def _reap_or_kill(delegate: asyncio.subprocess.Process) -> int | None:
         return None
 
 
-async def _drain_final(reader: _AsyncFrameReader) -> _Final | None:
-    """Read the supervisor's remaining records, keeping only its final one.
+async def _drain_records(reader: _AsyncFrameReader) -> _ReclaimedRecords:
+    """Read the supervisor's remaining records, keeping the two that matter.
 
     The channel may hold a started announcement the handshake never consumed,
     so records are read until the stream ends rather than assuming the next one
-    is final. A channel that fails or ends early simply yields no record; the
-    reclaim's own report covers that case.
+    is final. A channel that fails or ends early simply yields what it had; the
+    reclaim's own report covers the rest.
 
     Returns
     -------
-    _Final | None
-        The final record, when the supervisor published one.
+    _ReclaimedRecords
+        The command identifier and final record the supervisor published.
     """
+    command_pid: int | None = None
     final: _Final | None = None
     while (message := await _next_message(reader)) is not None:
-        record = decode_record(message)
-        if isinstance(record, _Final):
-            final = record
-    return final
+        match decode_record(message):
+            case _Started(pid=pid):
+                command_pid = pid
+            case _Final() as record:
+                final = record
+    return _ReclaimedRecords(command_pid=command_pid, final=final)
 
 
 async def _next_message(
