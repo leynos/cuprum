@@ -189,7 +189,7 @@ and the content boundary.
   `RunningBytesCommand`, with independent per-stream readers fed from the
   existing single drain, lossless byte-bounded queues while live, and explicit
   truncation once settlement begins.
-- [ADR-034: Opt-in supervised descendants][adr-034] - accepted decision to add
+- [ADR-035: Opt-in supervised descendants][adr-035] - accepted decision to add
   the Linux-only `ProcessGroupPolicy.SUPERVISE_DESCENDANTS`, which runs a
   dedicated child-subreaper supervisor so a descendant that leaves the
   command's session or group is still stopped and reaped on timeout,
