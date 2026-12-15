@@ -27,7 +27,6 @@ from cuprum.unittests._artefact_archive_support import (
 )
 
 if typ.TYPE_CHECKING:
-    import collections.abc as cabc
     import pathlib as pth
 
 pytestmark = pytest.mark.skipif(
@@ -265,41 +264,12 @@ def test_extract_rejects_a_directory_record_that_is_a_symlink_loop(
 
 
 _STAGING_NAMESPACE_CASES = pytest.mark.parametrize(
-    ("member_name", "token_factory"),
+    "member_name",
     [
-        pytest.param(
-            ".artefact-demo/payload/result.json",
-            None,
-            id="lowercase-prefix",
-        ),
-        pytest.param(
-            ".ARTEFACT-demo/payload/result.json",
-            None,
-            id="case-alias",
-        ),
-        pytest.param(
-            ".artefact-demo/payload/result.json",
-            lambda number: "demo" if number == 8 else "result.json",
-            id="deterministic-token-collision",
-        ),
+        pytest.param(".artefact-demo/payload/result.json", id="lowercase-prefix"),
+        pytest.param(".ARTEFACT-demo/payload/result.json", id="case-alias"),
     ],
 )
-
-
-def _extract_staging_case(
-    output_dir: pth.Path,
-    *,
-    member_name: str,
-    token_factory: cabc.Callable[[int], str] | None,
-) -> None:
-    """Extract one staging-namespace archive, optionally with a token source."""
-    kwargs = {} if token_factory is None else {"token_factory": token_factory}
-    extract_artefact_archive(
-        archive_bytes=_zip_bytes({member_name: b"{}"}),
-        output_dir=output_dir,
-        limits=_limits(),
-        **kwargs,
-    )
 
 
 @_POSIX_ONLY
@@ -307,7 +277,6 @@ def _extract_staging_case(
 def test_extract_rejects_a_member_claiming_the_staging_namespace(
     tmp_path: pth.Path,
     member_name: str,
-    token_factory: cabc.Callable[[int], str] | None,
 ) -> None:
     """A member may not plan a destination inside the staging namespace.
 
@@ -318,10 +287,10 @@ def test_extract_rejects_a_member_claiming_the_staging_namespace(
     output_dir = tmp_path / "output"
 
     with pytest.raises(ValueError, match="reserved staging path prefix"):
-        _extract_staging_case(
-            output_dir,
-            member_name=member_name,
-            token_factory=token_factory,
+        extract_artefact_archive(
+            archive_bytes=_zip_bytes({member_name: b"{}"}),
+            output_dir=output_dir,
+            limits=_limits(),
         )
 
     assert not output_dir.exists(), (

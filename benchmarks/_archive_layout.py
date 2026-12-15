@@ -108,12 +108,14 @@ _WINDOWS_RESERVED_NAMES = frozenset(
 
 def _is_windows_ambiguous_component(part: str) -> bool:
     """Return whether Windows would name *part* differently, or cannot name it."""
-    # Win32 strips trailing dots and spaces, reserves device names (including
+    # Win32 strips leading spaces, trailing dots and spaces, and reserves
+    # device names (including
     # names with an extension, a trailing space, console aliases, and
     # superscript digits), and rejects the characters in `_WINDOWS_FORBIDDEN`,
     # so a spelling it would merge or refuse must not reach a destination.
     return (
         part != part.rstrip(" .")
+        or part.startswith(" ")
         or bool(_WINDOWS_FORBIDDEN.intersection(part))
         or _is_windows_reserved_name(part)
     )

@@ -86,10 +86,11 @@ def output_directory_lock_handle(
     -----
     Acquisition blocks unboundedly on purpose: the extractor that holds the
     lock finishes or exits, and the operating system releases the lock when it
-    exits, so a holder that stops making progress is also the holder that is
-    gone. A deadline here would turn a healthy concurrent extraction into an
-    arbitrary failure for the waiting job. The surrounding workflow job, not
-    this module, owns the overall time budget.
+    exits. A holder that is *alive* but stalled — a suspended process, for
+    instance — keeps the lock, so a waiter can block for as long as that holder
+    lives. This module owns no deadline; the caller owns the time budget. A
+    direct CLI invocation therefore waits indefinitely rather than failing
+    spuriously, and the surrounding workflow job is what bounds the wait.
     """  # ruff: ignore[docstring-extraneous-exception] - helpers raise this contract.
     if sys.platform == "win32":
         msg = "anchored artefact publication requires the POSIX directory lock"

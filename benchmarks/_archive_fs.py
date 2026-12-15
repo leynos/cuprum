@@ -332,13 +332,7 @@ def leaf_mode(parent_fd: int, name: str) -> int | None:
 
 
 def require_regular_leaf(mode: int | None, *, destination: pth.Path) -> None:
-    """Reject an existing leaf that is not a regular file.
-
-    Raises
-    ------
-    ValueError
-        If *mode* exists and is not a regular file's mode.
-    """
+    """Reject an existing leaf that is not a regular file."""
     if mode is not None and not stat.S_ISREG(mode):
         msg = f"extraction destination is not a regular file: {destination}"
         raise ValueError(msg)
@@ -351,8 +345,7 @@ def remove_owned_entries(
     """Remove only the named files below a directory descriptor.
 
     Each name must be a single component naming a file this extraction
-    created. An entry that another writer added is not named here and is left
-    in place, so cleanup never deletes contents it did not create.
+    created. Every entry is attempted even if an earlier unlink fails.
 
     Parameters
     ----------
@@ -361,11 +354,17 @@ def remove_owned_entries(
     owned : collections.abc.Iterable[str]
         Single components this extraction created.
     """
+    failures: list[OSError] = []
     for name in owned:
         try:
             os.unlink(name, dir_fd=descriptor)
         except FileNotFoundError:
             continue
+        except OSError as exc:
+            # Keep going: one failure must not strand the remaining payloads.
+            failures.append(exc)
+    if failures:
+        raise failures[0]
 
 
 def remove_entry(

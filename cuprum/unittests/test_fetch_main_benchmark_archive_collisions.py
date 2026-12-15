@@ -187,6 +187,7 @@ def test_extract_rejects_lexically_equivalent_member_names(
         "question?.json",
         "run\t1.json",
         "run\x01.json",
+        " leading-space.json",
     ],
 )
 def test_extract_rejects_windows_device_components(

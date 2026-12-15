@@ -4856,12 +4856,19 @@ removed. Payload basenames are unlinked by name, so the unlink can remove
 whatever now carries the basename. Cleanup is best effort and staged files can
 remain after a cleanup that could not complete.
 
+#### Archive extraction contracts
+
 Transactional publication (backups, rollback, recovery manifests) is tracked as
 follow-up work in [#785](https://github.com/leynos/cuprum/issues/785).
 
 The [repository layout](repository-layout.md) records module ownership and path
-responsibilities for these components. The behavioural contracts that matter
-when changing extraction are:
+responsibilities for these components. Directory records are validated, not
+just header-checked: a directory record's payload is streamed through the same
+size, CRC, and expansion checks as a file payload and charged to the same
+budget, but it is discarded rather than written. A corrupt directory record
+therefore rejects the archive before any valid sibling is published.
+
+The behavioural contracts that matter when changing extraction are:
 
 - `ArchiveLimits` bounds each member, the whole archive, and the member count;
   `ExpansionBudget` charges those counters while the streaming reader runs.
