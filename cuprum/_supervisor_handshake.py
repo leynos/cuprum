@@ -24,6 +24,7 @@ from cuprum._supervised_cleanup_report import (
 from cuprum._supervisor_channel import _AsyncFrameReader, send_terminate_request
 from cuprum._supervisor_failures import _raise_failure
 from cuprum._supervisor_protocol import (
+    _Exited,
     _Failure,
     _Final,
     _ProtocolError,
@@ -167,28 +168,39 @@ async def _drain_records(reader: _AsyncFrameReader) -> _ReclaimedRecords:
     """
     command_pid: int | None = None
     final: _Final | None = None
-    while (message := await _next_message(reader)) is not None:
-        match decode_record(message):
+    while (record := await _next_record(reader)) is not None:
+        match record:
             case _Started(pid=pid):
                 command_pid = pid
-            case _Final() as record:
-                final = record
+            case _Final() as final_record:
+                final = final_record
     return _ReclaimedRecords(command_pid=command_pid, final=final)
 
 
-async def _next_message(
+async def _next_record(
     reader: _AsyncFrameReader,
-) -> dict[str, object] | None:
-    """Read one remaining record, or ``None`` at end of stream or on failure.
+) -> _Started | _Exited | _Failure | _Final | None:
+    """Read and decode one remaining record, or ``None`` when it cannot be.
+
+    A malformed frame is a channel failure like any other, so the decode is
+    inside the same guard as the read: an escaping ``_ProtocolError`` would
+    replace the startup error the reclaim is unwinding past. Whatever was
+    recovered before the bad frame is still returned by the caller.
 
     Returns
     -------
-    dict[str, object] | None
-        The next raw record, or ``None`` when the channel ended or failed.
+    _Started | _Exited | _Failure | _Final | None
+        The next decoded record, or ``None`` at end of stream or on failure.
     """
     try:
-        return await asyncio.wait_for(reader.next_message(), _RECLAIM_TIMEOUT_S)
+        message = await asyncio.wait_for(reader.next_message(), _RECLAIM_TIMEOUT_S)
     except (TimeoutError, OSError, _ProtocolError):
+        return None
+    if message is None:
+        return None
+    try:
+        return decode_record(message)
+    except _ProtocolError:
         return None
 
 
