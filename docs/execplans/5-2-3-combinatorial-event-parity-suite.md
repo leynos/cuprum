@@ -808,7 +808,13 @@ take effect when the user approves the plan.
   divergence, and a partial-hoist control empties one field while its neighbour
   stays bound and requires the population guard to name it. The metadata
   strategy also moved to `test_line_event_emission_metadata_props.py` when its
-  home module reached 432 lines against the 400-line limit.
+  home module reached 432 lines against the 400-line limit, and the two
+  caller-callback faults moved to `callback_faults.py` when adding the discard
+  fault took `hook_faults.py` to 407. Both splits were found by a gate rather
+  than by inspection: the first by this plan's own cap audit, the second by
+  `make lint`, whose classic Pylint pass runs over the whole tree where a
+  path-restricted local run had reported a clean 10.00/10. The lesson is
+  recorded because it recurred: a narrower local check is not the gate.
 
 ## Outcomes & retrospective
 
