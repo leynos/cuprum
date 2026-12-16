@@ -97,8 +97,6 @@ def _discard_restore_temporary(
         temporary.unlink(missing_ok=True)
     except OSError:
         _retry_restore_temporary(temporary, state)
-    else:
-        return
 
 
 def _retry_restore_temporary(
