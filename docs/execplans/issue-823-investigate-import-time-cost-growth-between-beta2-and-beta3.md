@@ -184,11 +184,16 @@ unchanged.
 The gate was evaluated on 2026-12-14 with the driver, interleaving every sample
 between roots on one pinned CPython 3.13.13:
 
-| variant                                 | `import cuprum` modules | `import cuprum` min | `... import sh` min |
-| --------------------------------------- | ----------------------- | ------------------- | ------------------- |
-| beta3 (baseline)                        | 221                     | 178.9 ms            | 149.2 ms            |
-| `__init__` fully lazy (bare import)     | 1                       | 6.8 ms              | —                   |
-| `__init__` fully lazy (`... import sh`) | 183                     | —                   | 194.2 ms            |
+| variant                               | `import cuprum` modules | `import cuprum` min | `... import sh` min |
+| ------------------------------------- | ----------------------- | ------------------- | ------------------- |
+| beta3 (baseline)                      | 221                     | 178.9 ms            | 149.2 ms            |
+| `__init__` fully lazy (bare import)   | 1                       | 6.8 ms              | —                   |
+| combined experiment (`... import sh`) | 183                     | —                   | 194.2 ms            |
+
+The 183 row is the **combined** experiment, not a lazy `__init__` alone: it
+also deferred `cuprum/sh/__init__.py` and `cuprum/sinks/__init__.py` and
+stubbed the `SafeCmd` mixins. Attributing it to the package facade would claim
+for one change what three produced.
 
 Two facts decide it. First, a bare `import cuprum` collapses to a couple of
 modules and single-digit milliseconds under a lazy `__init__`, so the change is
@@ -198,9 +203,10 @@ runs `__getattr__`, which imports `cuprum.catalogue`, so that path still pays
 for the catalogue's own closure. Second, the
 `from cuprum import Program, ProgramCatalogue, sh` shape — the one every
 one-shot command shim and the README's own example write — still loads the whole
-`cuprum.sh` closure, 183 modules, and its measured time is indistinguishable
-from beta3's 221 modules on a loaded host. The cost is in the run path, not in
-the package facade.
+`cuprum.sh` closure: 183 modules in the combined experiment (a lazy `__init__`
+plus deferred `cuprum/sh` and `cuprum/sinks` facades and stubbed mixins), and
+its measured time there is indistinguishable from beta3's 221 modules on a
+loaded host. The cost is in the run path, not in the package facade.
 
 - D4 (2026-12-14): implement the lazy `cuprum/__init__.py` (issue Task 2). It is
   the change the issue asked for, it is compatible (every name still resolves

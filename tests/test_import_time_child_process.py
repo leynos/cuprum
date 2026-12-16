@@ -51,6 +51,21 @@ def test_parse_child_stdout_takes_the_last_measurement_line() -> None:
     )
 
 
+def test_parse_child_stdout_tolerates_a_prefix_without_a_newline() -> None:
+    """A package that prints without a newline does not corrupt the record.
+
+    `print("loading", end="")` leaves the cursor mid-line, so an unprefixed
+    measurement record would be glued to it and fail to parse even though the
+    import succeeded.
+    """
+    stdout = "loading\nimport=12.5 modules=7\n"
+
+    import_ms, modules, _ = child._parse_stdout("import cuprum", stdout, total_ms=1.0)
+
+    assert import_ms == pytest.approx(12.5), "the record must still parse"
+    assert modules == 7, "the module count must still parse"
+
+
 def test_parse_child_stdout_rejects_unparsable_output() -> None:
     """Missing output is a parser error, not a zero measurement."""
     with pytest.raises(ValueError, match="cannot parse measurement"):

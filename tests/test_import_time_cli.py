@@ -143,6 +143,24 @@ def test_summarize_truncates_a_long_statement(tmp_path: pth.Path) -> None:
     assert "x" * 43 + "..." in table, "the truncation must be visible"
 
 
+def test_summarize_keeps_a_long_label_in_its_column() -> None:
+    """A label wider than the default column shifts nothing out of line."""
+    label = "a" * 40
+    sample = bench.ImportSample("import cuprum", 1.0, 2.0, 1)
+    measurement = bench.ImportMeasurement(
+        label=label, root="/x", statement="import cuprum", samples=(sample,)
+    )
+
+    table = bench.summarize([measurement])
+    header, _, row = table.splitlines()
+
+    assert label in row, "the complete label must be rendered, not truncated"
+    assert header.index("statement") == row.index("import cuprum"), (
+        "the statement cell must start where its header does; got "
+        f"{header.index('statement')} vs {row.index('import cuprum')}"
+    )
+
+
 def test_typed_json_document_is_serializable(tmp_path: pth.Path) -> None:
     """The JSON renderer emits only standard types."""
     sample = bench.ImportSample("import cuprum", 1.5, 2.5, 3)

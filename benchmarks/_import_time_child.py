@@ -68,6 +68,7 @@ _elapsed_ms = (time.perf_counter() - _started) * 1000.0
 _modules = sum(
     1 for name in sys.modules if name == "cuprum" or name.startswith("cuprum.")
 )
+print()
 print(f"import={{_elapsed_ms:.6f}} modules={{_modules}}")
 """
 

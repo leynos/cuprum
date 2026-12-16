@@ -67,8 +67,13 @@ def summarize(measurements: cabc.Iterable[ImportMeasurement]) -> str:
     str
         A multi-line table with one row per measurement.
     """
+    rows = list(measurements)
+    # Size the tree column to the labels present, so a long path from
+    # `_distinct_labels` widens the column instead of pushing every later cell
+    # out of line with its header.
+    tree_width = max([_TREE_COLUMN_WIDTH, *(len(m.label) for m in rows)])
     header = (
-        f"{'tree':<{_TREE_COLUMN_WIDTH}}  "
+        f"{'tree':<{tree_width}}  "
         f"{'statement':<{_STATEMENT_COLUMN_WIDTH}}  "
         f"{'modules':>{_MODULES_COLUMN_WIDTH}}  "
         f"{'import min':>{_MIN_COLUMN_WIDTH}}  "
@@ -76,12 +81,19 @@ def summarize(measurements: cabc.Iterable[ImportMeasurement]) -> str:
         f"{'total min':>{_TOTAL_COLUMN_WIDTH}}"
     )
     lines = [header, "-" * len(header)]
-    lines.extend(_summary_row(measurement) for measurement in measurements)
+    lines.extend(_summary_row(m, tree_width) for m in rows)
     return "\n".join(lines)
 
 
-def _summary_row(measurement: ImportMeasurement) -> str:
+def _summary_row(measurement: ImportMeasurement, tree_width: int) -> str:
     """Render one measurement as a table row.
+
+    Parameters
+    ----------
+    measurement : ImportMeasurement
+        The measurement to render.
+    tree_width : int
+        The width of the tree column, shared with the header.
 
     Returns
     -------
@@ -94,7 +106,7 @@ def _summary_row(measurement: ImportMeasurement) -> str:
     modules, _ = _stable_modules(measurement)
     modules_cell = "?" if modules is None else str(modules)
     return (
-        f"{measurement.label:<{_TREE_COLUMN_WIDTH}}  "
+        f"{measurement.label:<{tree_width}}  "
         f"{statement:<{_STATEMENT_COLUMN_WIDTH}}  "
         f"{modules_cell:>{_MODULES_COLUMN_WIDTH}}  "
         f"{measurement.min_import_ms:>{_MIN_COLUMN_WIDTH}.1f}  "

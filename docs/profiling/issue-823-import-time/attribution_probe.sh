@@ -12,6 +12,11 @@
 # condition therefore measures the mixins with the facade already empty, not
 # the mixins alone; the fourth keeps both earlier changes.
 #
+# A release that lacks a mixin module, or whose `SafeCmd` does not declare the
+# expected bases, records that stage as "n/a" and continues rather than failing:
+# beta2 predates the byte-stream and detached-launch mixins, so its fourth stage
+# is not applicable and the README marks that cell accordingly.
+#
 # Usage: attribution_probe.sh PYTHON TAG_OR_REF OUTPUT_DIR
 set -euo pipefail
 
@@ -86,9 +91,10 @@ find "$out/cuprum" -name '__pycache__' -prune -exec rm -rf {} + 2>/dev/null || t
 count stubbed-mixins > "$out/module-set-stubbed-mixins.txt"
 
 # A stronger variant: drop the three mixin bases from `SafeCmd` entirely, so
-# `safe_cmd` never imports their modules at all. This is the closest
-# reproducible approximation of "removing the mixins".
-"$python" - "$out" <<'PY'
+# `safe_cmd` never imports their modules at all. A release that predates those
+# mixins lacks the imports, so this stage records "n/a" and the run continues
+# rather than aborting half-way; the mutation decides applicability.
+if "$python" - "$out" <<'PY'
 import pathlib
 import sys
 
@@ -100,20 +106,22 @@ for line in (
     "from cuprum._process_handle.owned_start import _OwnedStart\n",
 ):
     if line not in text:
-        msg = f"expected import missing: {line.strip()}"
-        raise SystemExit(msg)
+        print(f"absent import: {line.strip()}", file=sys.stderr)
+        raise SystemExit(1)
     text = text.replace(line, "")
 rewritten = text.replace(
     "    _OwnedStart,\n    _OwnedBytesStart,\n    _DetachedLaunchEntryPoints,\n",
     "",
 )
 if rewritten == text:
-    msg = (
-        "the SafeCmd bases did not match the expected literal, so the mixins "
-        "were not removed; refusing to record a misleading count"
-    )
-    raise SystemExit(msg)
+    print("class bases not rewritten", file=sys.stderr)
+    raise SystemExit(1)
 path.write_text(rewritten, encoding="utf-8")
 PY
-find "$out/cuprum" -name '__pycache__' -prune -exec rm -rf {} + 2>/dev/null || true
-count mixin-bases-removed > "$out/module-set-mixin-bases-removed.txt"
+then
+  find "$out/cuprum" -name '__pycache__' -prune -exec rm -rf {} + 2>/dev/null || true
+  count mixin-bases-removed > "$out/module-set-mixin-bases-removed.txt"
+else
+  echo "mixin-bases-removed not applicable on $revision" >&2
+  printf 'n/a\n' > "$out/module-set-mixin-bases-removed.txt"
+fi

@@ -25,6 +25,13 @@ _ROOTS: dict[str, str] = {
 }
 _OUTPUT = sys.argv[5]
 _PROBE = str(pathlib.Path(__file__).resolve().parent / "run_sync_probe.py")
+#: The most probe output accepted. The record is one short line, so a tree that
+#: prints continuously is broken rather than large. This check runs after the
+#: child has been captured, so it classifies a runaway tree as a failed sample
+#: rather than letting its output reach the summary; it does not itself bound
+#: what `subprocess.run` buffered.
+_MAX_PROBE_OUTPUT_BYTES = 256 * 1024
+
 #: How long one probe may run. A module that blocks during import would
 #: otherwise hang the whole run with no document written; the timeout turns it
 #: into a failed sample instead.
@@ -56,6 +63,15 @@ def sample(root: str) -> dict[str, typ.Any]:
         cwd="/",
         timeout=_PROBE_TIMEOUT_S,
     )
+    if len(completed.stdout) + len(completed.stderr) > _MAX_PROBE_OUTPUT_BYTES:
+        return {
+            "import_ms": None,
+            "workload_ms": None,
+            "modules": None,
+            "ok": False,
+            "interpreter": None,
+            "error": "probe output exceeded the byte ceiling",
+        }
     if completed.returncode != 0:
         # Record the failed run as a sample rather than aborting: the probe's
         # stderr is the evidence for why the root could not be measured, and
@@ -68,7 +84,7 @@ def sample(root: str) -> dict[str, typ.Any]:
             "interpreter": None,
             "error": completed.stderr.strip() or f"exit {completed.returncode}",
         }
-    fields = dict(part.split("=", 1) for part in completed.stdout.split())
+    fields = _measurement_line(completed.stdout)
     return {
         "import_ms": float(fields["import"]),
         "workload_ms": float(fields["workload"]),
@@ -76,6 +92,31 @@ def sample(root: str) -> dict[str, typ.Any]:
         "ok": fields["ok"] == "True",
         "interpreter": fields["interpreter"],
     }
+
+
+def _measurement_line(stdout: str) -> dict[str, str]:
+    """Return the probe's own measurement fields from *stdout*.
+
+    A tree that prints during import would otherwise be fed to ``dict`` and
+    raise, discarding a run that succeeded.
+
+    Returns
+    -------
+    dict[str, str]
+        The fields on the last line that carries the probe's record.
+
+    Raises
+    ------
+    ValueError
+        If no line carries a complete record.
+    """
+    required = {"import", "workload", "modules", "ok", "interpreter"}
+    for line in reversed(stdout.splitlines()):
+        candidate = dict(part.split("=", 1) for part in line.split() if "=" in part)
+        if required <= set(candidate):
+            return candidate
+    msg = f"no measurement record in probe output: {stdout[-400:]!r}"
+    raise ValueError(msg)
 
 
 def summarize(

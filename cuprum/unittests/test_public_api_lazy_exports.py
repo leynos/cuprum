@@ -275,22 +275,32 @@ def _type_checking_imports(tree: ast.Module) -> dict[str, str]:
         for node in tree.body
         if isinstance(node, ast.If) and _is_type_checking_guard(node)
     ]
-    # `from . import sh as sh` reports `module=None, level=1` and binds a
-    # submodule, so its home is `<package>.<name>`; an absolute import names its
-    # module directly. A relative import with a module part is not used here, so
-    # anything without a module name is treated as a submodule binding.
-    homes: dict[str, str] = {}
-    for guard in guards:
-        for statement in guard.body:
-            if not isinstance(statement, ast.ImportFrom):
-                continue
-            for alias in statement.names:
-                bound = alias.asname or alias.name
-                if statement.level and statement.module is None:
-                    homes[bound] = f"cuprum.{alias.name}"
-                elif statement.module is not None:
-                    homes[bound] = statement.module
-    return homes
+    statements = [
+        statement
+        for guard in guards
+        for statement in guard.body
+        if isinstance(statement, ast.ImportFrom)
+    ]
+    return {
+        alias.asname or alias.name: _home(statement, alias)
+        for statement in statements
+        for alias in statement.names
+    }
+
+
+def _home(statement: ast.ImportFrom, alias: ast.alias) -> str:
+    """Return the module a bound name's value comes from.
+
+    Returns
+    -------
+    str
+        The defining module's dotted path. ``from . import sh`` reports
+        ``module=None, level=1`` and binds a submodule of this package, so its
+        home is ``<package>.<name>``; an absolute import names its module.
+    """
+    if statement.module is not None:
+        return statement.module
+    return f"cuprum.{alias.name}"
 
 
 def _is_type_checking_guard(node: ast.AST) -> bool:
