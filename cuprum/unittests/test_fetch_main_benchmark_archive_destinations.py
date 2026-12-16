@@ -239,9 +239,22 @@ def test_extract_rejects_device_destination_before_replacing_earlier_files(
         return device_mode | 0o600
 
     reached: list[str] = []
+    opened: list[str] = []
     import benchmarks._artefact_archive as artefact_archive
 
     real_publish = artefact_archive.publish_staged_outputs
+    real_open = os.open
+
+    def recording_open(
+        path: str | bytes,
+        flags: int,
+        mode: int = 0o777,
+        *,
+        dir_fd: int | None = None,
+    ) -> int:
+        """Record every open by name, so a destination open is visible."""
+        opened.append(os.fsdecode(path))
+        return real_open(path, flags, mode, dir_fd=dir_fd)
 
     def recording_publish(
         outputs: cabc.Sequence[publication.StagedOutput],
@@ -253,6 +266,7 @@ def test_extract_rejects_device_destination_before_replacing_earlier_files(
         reached.append("publish")
         real_publish(outputs, target=target, on_retired=on_retired)
 
+    monkeypatch.setattr(os, "open", recording_open)
     monkeypatch.setattr(publication, "leaf_mode", device_leaf_mode)
     monkeypatch.setattr(
         artefact_archive,
@@ -280,4 +294,8 @@ def test_extract_rejects_device_destination_before_replacing_earlier_files(
     assert reached, (
         "the device must be rejected by the publication preflight, which the "
         "test must actually reach"
+    )
+    assert "second.json" not in opened, (
+        "the device destination must be rejected without ever being opened: "
+        "opening it is what would block on, or write through, the device"
     )
