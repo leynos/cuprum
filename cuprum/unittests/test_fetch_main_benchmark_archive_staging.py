@@ -286,6 +286,17 @@ def test_payload_identity_failure_after_opening_closes_the_descriptor(
     assert any("ownership unverified" in note for note in notes), (
         "the unverified payload entry must be reported on the primary error"
     )
+    # Ownership was never established, so cleanup must leave the whole tree
+    # alone rather than unlink an entry it cannot prove it created.
+    leftovers = [
+        entry
+        for entry in output_root.rglob(staging_module.PAYLOAD_DIRECTORY_NAME)
+        if entry.is_dir()
+    ]
+    assert leftovers, (
+        "the unverified payload entry must remain, since removal without a "
+        "known identity could delete another writer's directory"
+    )
 
 
 @_POSIX_ONLY
