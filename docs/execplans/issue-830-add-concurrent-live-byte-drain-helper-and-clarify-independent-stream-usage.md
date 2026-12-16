@@ -181,7 +181,18 @@ needed no budget increase, and the split-module style there is reused here.
     `test_a_case_variant_of_an_accepted_file_is_rejected`, a pre-existing
     Hypothesis `filter_too_much` health check in a module this change does not
     touch; it passes alone, including under the failing seed.
-  - [ ] Re-run the full `make test` after the module split.
+  - [x] (2026-12-16) Rebased onto main `08b7cf8f0` after it moved, resolving the
+    lazy-export refactor in `cuprum/__init__.py` and `cuprum/_exports.py` by
+    registering the three new names in both.
+  - [x] (2026-12-16) CodeScene: six findings (a large method, two bumpy roads,
+    complexity, and three duplication families) were fixed by refactoring; the
+    hosted check and `cs delta` both report no issues.
+  - [x] (2026-12-16) CodeRabbit round one: twelve findings. Fixed a real
+    supervisor defect (the initiator was misreported and its cause lost), a
+    falsey-exception discard, swallowed-cancellation liveness, loop-escaping
+    `BaseException`, worker-startup cleanup, claim-owner reporting, and four
+    test and documentation races. Regression tests cover the behavioural ones.
+  - [ ] Re-run the full gate chain and CodeRabbit on the final head.
 
 ## Surprises & discoveries
 
@@ -258,6 +269,10 @@ needed no budget increase, and the split-module style there is reused here.
   `collections.abc` only under `TYPE_CHECKING` kept `get_type_hints` working
   while `ByteConsumer.__value__` raised `NameError`. The import is now a
   runtime one, matching `EchoStream`, and a test pins the alias's value.
+- CodeRabbit's review allowance is shared per commenting account and can be
+  exhausted mid-assignment. The retry follows the task's rate-limit rule: a
+  `vsleep` of a random 45 to 90 minutes, then one new request. A rate limit is
+  a wait, not an impasse.
 - The behaviour suite's 400-line Pylint limit applies to `tests/behaviour`
   through `PYLINT_STRICT_TARGETS`; the `--disable=too-many-lines` invocation
   covers only `PYLINT_TEST_TARGETS`. A new behaviour module there must stay
