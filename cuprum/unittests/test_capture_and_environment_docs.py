@@ -27,13 +27,38 @@ from tests.helpers.docs import assert_documents
 # what the guide says. Inline code keeps its exact form, because a renamed API
 # is exactly the drift these tests exist to catch — `start_new_session` must not
 # normalize to `startnewsession`.
-# Both fence characters, up to three leading spaces, and a closer at least as
-# long as the opener: the forms CommonMark accepts. A fenced-only clause must
-# not satisfy a prose assertion.
-_FENCE = re.compile(
-    r"^ {0,3}(?P<fence>`{3,}|~{3,})[^\n]*\n.*?^ {0,3}(?P=fence)[ \t]*$",
-    re.MULTILINE | re.DOTALL,
-)
+# A fence opens with at least three backticks or tildes, indented at most three
+# spaces, and closes with the same character repeated at least as many times. A
+# fenced-only clause must not satisfy a prose assertion, so every form
+# CommonMark accepts has to be stripped. Python's `re` cannot express "a closer
+# at least as long as its opener", hence the line scan.
+_OPENER = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+
+
+def _closes(line: str, character: str, length: int) -> bool:
+    """Report whether *line* closes a fence of *character* at least *length* long."""
+    stripped = line.strip()
+    return set(stripped) == {character} and len(stripped) >= length
+
+
+def _strip_fences(text: str) -> str:
+    """Return *text* with every fenced block replaced by a newline."""
+    kept: list[str] = []
+    opener: tuple[str, int] | None = None
+    for line in text.splitlines(keepends=True):
+        if opener is None:
+            match = _OPENER.match(line)
+            if match is None:
+                kept.append(line)
+            else:
+                fence = match.group(1)
+                opener = (fence[0], len(fence))
+                kept.append("\n")
+        elif _closes(line, *opener):
+            opener = None
+    return "".join(kept)
+
+
 _CODE = re.compile(r"(`[^`\n]+`)")
 _EMPHASIS = re.compile(r"(?<!\*)\*([^*\n]+)\*(?!\*)|(?<!_)_([^_\n]+)_(?!_)")
 _WHITESPACE = re.compile(r"\s+")
@@ -59,7 +84,7 @@ def _normalized_prose(section: str) -> str:
     """
     # Whitespace is collapsed first: an emphasis span can wrap across a source
     # line, and the pattern deliberately does not match a newline.
-    prose = _WHITESPACE.sub(" ", _FENCE.sub(" ", section))
+    prose = _WHITESPACE.sub(" ", _strip_fences(section))
     parts = _CODE.split(prose)
     # Every odd part is an inline code span and is left alone.
     prose = "".join(
@@ -124,6 +149,13 @@ def test_normalized_prose_preserves_inline_identifiers() -> None:
         "~~~text\nUTF-8\n~~~",
         "   ```text\nUTF-8\n   ```",
         "  ~~~text\nUTF-8\n  ~~~",
+        # A closer longer than its opener still closes the block.
+        "~~~text\nUTF-8\n~~~~",
+        "```text\nUTF-8\n````",
+        # A closer that is too short, or the wrong character, does not, so the
+        # clause stays inside code either way.
+        "````text\nUTF-8\n```",
+        "~~~text\nUTF-8\n```",
     ],
 )
 def test_fenced_only_clauses_do_not_satisfy_a_prose_assertion(
@@ -132,6 +164,11 @@ def test_fenced_only_clauses_do_not_satisfy_a_prose_assertion(
     """A clause stated only inside an example is not a prose statement."""
     with pytest.raises(AssertionError, match="UTF-8"):
         assert_prose(section, "UTF-8")
+
+
+def test_a_closed_fence_leaves_the_following_prose_visible() -> None:
+    """Excluding a fence must not swallow what comes after it."""
+    assert_prose("~~~\nUTF-8\n~~~\n\nCapture decodes as UTF-8.", "UTF-8")
 
 
 def test_plain_prose_still_satisfies_a_prose_assertion() -> None:
