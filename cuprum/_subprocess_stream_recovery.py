@@ -18,15 +18,19 @@ if typ.TYPE_CHECKING:
     from cuprum._subprocess_stream_deadline import _CollectionContext
     from cuprum._subprocess_wait_types import _Consumer, _ConsumerPair
 
-__all__ = ["_settled_consumer_payloads", "_settled_consumer_results"]
+__all__ = ["_cancel_and_collect_settled_payloads", "_settled_consumer_results"]
 
 
-def _settled_consumer_payloads(
+def _cancel_and_collect_settled_payloads(
     ctx: _CollectionContext,
 ) -> tuple[str | bytes | None, str | bytes | None]:
-    """Return the payloads of streams whose consumers already settled.
+    """Cancel unfinished consumers, then collect what has already settled.
 
-    A consumer that was cancelled while its callback parked contributes the
+    The name states the command because the cancel is part of the contract,
+    not an implementation detail: the caller reaches this fallback after its
+    own cleanup budget is spent, so asking each reader to stop is what makes
+    the following read return. A consumer that was cancelled while its
+    callback parked contributes the
     empty capture its stream's policy owed, so its neighbour's completed text
     keeps its own position in the reported timeout. Each stream settles
     independently: a reader that suppresses cancellation must not hold the run

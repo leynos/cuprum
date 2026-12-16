@@ -22,6 +22,7 @@ if typ.TYPE_CHECKING:
     from cuprum._supervisor_channel import _AsyncFrameReader
 
 from cuprum._supervisor_fds import above_standard
+from cuprum._supervisor_handshake import _ReclaimContext
 from cuprum._supervisor_process import (
     _SupervisedProcess,
 )
@@ -84,7 +85,9 @@ def test_a_reaped_supervisor_without_a_final_record_is_reported(
         status = asyncio.run(
             _reclaim_supervisor(
                 typ.cast("asyncio.subprocess.Process", _ReapedDelegate()),
-                reader=typ.cast("_AsyncFrameReader", _StartedThenEndReader()),
+                context=_ReclaimContext(
+                    reader=typ.cast("_AsyncFrameReader", _StartedThenEndReader()),
+                ),
             )
         )
 
@@ -118,7 +121,9 @@ def test_a_malformed_record_does_not_escape_the_reclaim(
         status = asyncio.run(
             _reclaim_supervisor(
                 typ.cast("asyncio.subprocess.Process", _ReapedDelegate()),
-                reader=typ.cast("_AsyncFrameReader", _MalformedThenEndReader()),
+                context=_ReclaimContext(
+                    reader=typ.cast("_AsyncFrameReader", _MalformedThenEndReader()),
+                ),
             )
         )
 
@@ -144,7 +149,9 @@ def test_a_never_ending_channel_cannot_extend_the_reclaim_budget(
     status = asyncio.run(
         _reclaim_supervisor(
             typ.cast("asyncio.subprocess.Process", _ReapedDelegate()),
-            reader=typ.cast("_AsyncFrameReader", _ChattyChannelReader()),
+            context=_ReclaimContext(
+                reader=typ.cast("_AsyncFrameReader", _ChattyChannelReader()),
+            ),
         )
     )
     elapsed = time.monotonic() - started

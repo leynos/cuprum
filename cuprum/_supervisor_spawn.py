@@ -30,7 +30,11 @@ from cuprum._process_lifecycle import _shielded_cleanup
 from cuprum._subprocess_timeout import _raise_timeout_expired, _TimeoutContext
 from cuprum._supervisor_channel import _AsyncFrameReader
 from cuprum._supervisor_fds import above_standard
-from cuprum._supervisor_handshake import _read_started, _reclaim_supervisor
+from cuprum._supervisor_handshake import (
+    _read_started,
+    _reclaim_supervisor,
+    _ReclaimContext,
+)
 from cuprum._supervisor_protocol import (
     _MAX_SPAWN_REQUEST_BYTES,
     _PROTOCOL_VERSION,
@@ -318,6 +322,11 @@ async def spawn_supervised_process(
     parent_sock.setblocking(_NON_BLOCKING)
     reader = _AsyncFrameReader(parent_sock)
     completed = False
+    # Whether the supervisor reported a command before the setup failed. A
+    # failure before it did — a refused subreaper, an unreadable request, a
+    # refused spawn — never created a descendant subtree, so there is no
+    # cleanup to report as unproven.
+    command_existed = False
     try:
         startup_timeout = None
         if config.deadline is not None:
@@ -328,6 +337,7 @@ async def spawn_supervised_process(
             startup_timeout=startup_timeout,
             configured_timeout=config.configured_timeout,
         )
+        command_existed = True
         completed = True
         process = _SupervisedProcess(
             delegate,
@@ -348,14 +358,11 @@ async def spawn_supervised_process(
                     _reclaim_supervisor(
                         delegate,
                         parent_sock,
-                        observation=config.observation,
-                        # The supervisor may have published a final record
-                        # before exiting with a startup failure; carry it to
-                        # the report, since it is the only evidence of what
-                        # the cleanup did. The command's pid is whatever the
-                        # record's own status names, so the report does not
-                        # invent one.
-                        reader=reader,
+                        context=_ReclaimContext(
+                            observation=config.observation,
+                            reader=reader,
+                            command_existed=command_existed,
+                        ),
                     )
                 )
             finally:

@@ -371,13 +371,15 @@ def test_a_spill_published_after_release_leaves_nothing_behind(
             # Bounded: a release that started waiting for the in-flight create
             # would deadlock against this gate, so the case must report that
             # rather than hang the suite.
-            done, _ = await asyncio.wait(
-                {asyncio.ensure_future(sink.cleanup())}, timeout=_GATE_WINDOW_S
-            )
+            releasing = asyncio.ensure_future(sink.cleanup())
+            done, _ = await asyncio.wait({releasing}, timeout=_GATE_WINDOW_S)
             assert done, (
                 "the release must not wait for the in-flight spill create it "
                 "cannot complete until this gate is released"
             )
+            # ``done`` proves the release finished, not that it succeeded;
+            # ``asyncio.wait`` never retrieves a raising task's result.
+            await releasing
         finally:
             resume.set()
         await spilling
@@ -429,14 +431,15 @@ def test_a_cancelled_spill_creation_removes_the_file_it_adopted(
         try:
             await _await_gate(entered, absorbing, context="a cancelled spill create")
             absorbing.cancel()
-            done, _ = await asyncio.wait(
-                {asyncio.ensure_future(sink.cleanup())},
-                timeout=_GATE_WINDOW_S,
-            )
+            releasing = asyncio.ensure_future(sink.cleanup())
+            done, _ = await asyncio.wait({releasing}, timeout=_GATE_WINDOW_S)
             assert done, (
                 "the release must not wait for the in-flight spill create it "
                 "cannot complete until this gate is released"
             )
+            # ``done`` proves the release finished, not that it succeeded;
+            # ``asyncio.wait`` never retrieves a raising task's result.
+            await releasing
         finally:
             resume.set()
         # The cancellation is part of the contract, not incidental: the route
