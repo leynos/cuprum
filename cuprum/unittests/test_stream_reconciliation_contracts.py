@@ -66,10 +66,9 @@ def test_the_production_reconcile_settles_captures_and_transports(
         """Park the reconcile on real readers, cancel twice, then release."""
         released = asyncio.Event()
         cancelling = asyncio.Event()
-        process = await _spawn_pipe_holder()
-        # The guard starts here, not at the consumers: a failure while priming
-        # the capture would otherwise leave the child running its sleep.
-        try:
+        # The holder owns the child, so the guard starts at the spawn: a
+        # failure while priming the capture cannot leave the child running.
+        async with _spawn_pipe_holder() as process:
             sink = build_accumulator(policy, stream="stdout", settings=settings)
             assert sink is not None, "the file-backed policy must build a sink"
             await sink.absorb(b"spilled")
@@ -113,14 +112,6 @@ def test_the_production_reconcile_settles_captures_and_transports(
             assert not await asyncio.to_thread(os.listdir, tmp_path), (
                 "the capture spill must be removed at return"
             )
-        finally:
-            # Release the readers before the child dies: a failed lifecycle
-            # assertion above can leave them parked, and `asyncio.run` would
-            # then wait for ever cancelling them instead of reporting the
-            # failure.
-            released.set()
-            process.kill()
-            await process.wait()
 
     asyncio.run(run_case())
 
