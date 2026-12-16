@@ -7,6 +7,24 @@ done.
 
 ## Unreleased
 
+- [x] Document capture decoding defaults, `REPLACE` locale coercion, and the
+  `OWN_GROUP` terminal coupling (issue `#829`): the users' guide states that
+  capture decodes as UTF-8 with `errors="replace"` and contrasts it with
+  `subprocess.run(..., text=True)`; explains `EnvMode.REPLACE` as "no
+  caller-supplied variable" and notes that a platform interpreter may add
+  locale variables at start-up; and records that `ProcessGroupPolicy.OWN_GROUP`
+  implies `start_new_session=True`, so descendant reclamation and the caller's
+  terminal cannot both be had. The coupling addendum is recorded in
+  [ADR-021](adrs/adr-0021-process-group-ownership.md).
+  - [x] State the default codec and error handler beside capture, with the
+    `subprocess` contrast and an executed example of all three outcomes.
+  - [x] Scope the word "empty" for `REPLACE`, including what `UNSET` cannot
+    remove, and prove both halves with an executed example.
+  - [x] State the session-leadership coupling as a capability choice, with the
+    observable `os.getsid(0)` difference and the two honest options for a
+    downstream launcher.
+  - [x] Gate each clause with a documentation contract test so a later rewrite
+    cannot silently drop it.
 - [x] Default standalone command stdin to end-of-file (issue `#819`): a
   standalone command that supplies neither a stdin source nor an explicit
   `RunOutputOptions.stdin` target hands its child `devnull`, so it reads zero

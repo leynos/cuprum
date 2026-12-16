@@ -1,0 +1,126 @@
+"""Documentation contracts for capture decoding, environment, and group policy.
+
+Three behaviours a downstream launcher must get right are stated in the users'
+guide but easy to lose in a later edit: the default capture decoding, the
+provenance of "empty" under ``EnvMode.REPLACE``, and the coupling between
+``ProcessGroupPolicy.OWN_GROUP`` and session leadership. Each contract is
+asserted against the published section, so a rewrite that drops the clause
+fails here rather than in a downstream postmortem.
+
+The clauses name the code the guide describes — ``UTF-8``, ``errors="replace"``,
+``locale.getencoding()``, ``start_new_session=True`` — because a vague sentence
+cannot be checked mechanically. Where the guide states the behaviour by
+contrast, the contrast is asserted too.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from tests.helpers import extract_markdown_subsection, read_users_guide
+from tests.helpers.docs import assert_documents
+
+_DECODING_HEADING = "Decoding captured output"
+_ENVIRONMENT_HEADING = "Choose how a child environment is composed"
+_SESSION_HEADING = "Choose between descendant reclamation and the terminal"
+
+
+@pytest.fixture(scope="module")
+def users_guide() -> str:
+    """Load the users' guide once per module."""
+    return read_users_guide()
+
+
+@pytest.fixture(scope="module")
+def decoding_section(users_guide: str) -> str:
+    """Load the capture-decoding section."""
+    return extract_markdown_subsection(users_guide, heading=_DECODING_HEADING, level=3)
+
+
+@pytest.fixture(scope="module")
+def environment_section(users_guide: str) -> str:
+    """Load the environment-composition section."""
+    return extract_markdown_subsection(
+        users_guide, heading=_ENVIRONMENT_HEADING, level=3
+    )
+
+
+@pytest.fixture(scope="module")
+def session_section(users_guide: str) -> str:
+    """Load the descendant-reclamation-versus-terminal section."""
+    return extract_markdown_subsection(users_guide, heading=_SESSION_HEADING, level=4)
+
+
+@pytest.mark.parametrize(
+    "term",
+    [
+        "UTF-8",
+        'errors="replace"',
+        "U+FFFD",
+        "`ExecutionContext(encoding=…, errors=…)`",
+        "`subprocess.run(..., text=True)`",
+        "`io.TextIOWrapper`",
+        "`locale.getencoding()`",
+        '`errors="strict"`',
+        "`UnicodeDecodeError`",
+    ],
+)
+def test_decoding_section_states_both_defaults_and_the_subprocess_contrast(
+    decoding_section: str,
+    term: str,
+) -> None:
+    """The capture defaults are stated, and stated against ``subprocess``."""
+    assert_documents(decoding_section, term)
+
+
+def test_decoding_section_names_both_failure_modes(decoding_section: str) -> None:
+    """An unknown handler and an unknown codec are told apart from a child's exit."""
+    assert_documents(decoding_section, "`LookupError`")
+    assert_documents(decoding_section, "configuration mistakes")
+
+
+@pytest.mark.parametrize(
+    "term",
+    [
+        "no caller-supplied variable",
+        "PEP 538",
+        "`LC_CTYPE`",
+        "`C.UTF-8`",
+        "`UNSET` cannot remove",
+        "`PYTHONCOERCECLOCALE=0`",
+    ],
+)
+def test_environment_section_scopes_the_word_empty(
+    environment_section: str,
+    term: str,
+) -> None:
+    """``REPLACE`` means no supplied variable, not an empty child environment."""
+    assert_documents(environment_section, term)
+
+
+@pytest.mark.parametrize(
+    "term",
+    [
+        "`start_new_session=True`",
+        "same switch",
+        "POSIX session",
+        "`os.getsid(0) == os.getpid()`",
+        "`/dev/tty`",
+        "controlling terminal",
+        "`SIGINT`",
+        "`SIGHUP`",
+        "`setpgid(0, 0)`",
+    ],
+)
+def test_session_section_states_the_coupling(
+    session_section: str,
+    term: str,
+) -> None:
+    """Session leadership and reclamation are documented as one decision."""
+    assert_documents(session_section, term)
+
+
+def test_session_section_offers_both_honest_options(session_section: str) -> None:
+    """A launcher is told what each policy costs, not merely that one exists."""
+    assert_documents(session_section, "keep `INHERIT`")
+    assert_documents(session_section, "take `OWN_GROUP`")

@@ -638,3 +638,41 @@ caller left running are the caller's to manage, so killing the group there
 would contradict the `run()` contract that a descendant outlives its parent
 unless the run expires. Settlement is a teardown step, reached only from a
 decision that the run is over.
+
+## Addendum (2026-12-16): session leadership is the price of ownership, and it is not separable
+
+The decision outcome above says `OWN_GROUP` spawns the child with
+`start_new_session=True` and names the group it leads. It does not dwell on
+what else a new session means, and a downstream reading only that text can
+reasonably conclude that ownership is a teardown setting — a policy about which
+signal goes where once a run is over. It is not. Session membership is part of
+the child's observable execution from the moment it starts, and the option
+changes it.
+
+The consequences are properties of POSIX sessions rather than of the
+implementation. A session leader's session has no controlling terminal unless
+it acquires one, so a child under `OWN_GROUP` cannot open `/dev/tty` and cannot
+prompt on the terminal its caller is using. Terminal-generated `SIGINT` and
+`SIGHUP` are delivered to the foreground process group of the terminal's
+session, and an owning child is in a different session, so neither reaches it.
+An interactive tool, a job-control shell, or a child that expects a terminal
+cannot run correctly under the option, and no teardown behaviour compensates
+for that.
+
+This was accepted with the option rather than reviewed as its own decision. The
+alternatives are worse for the guarantee the option exists to give: a child
+placed in a new process group but left in the caller's session
+(`setpgid(0, 0)`) provides the group signal without the detachment, but it is
+not what `start_new_session=True` does, it cannot be expressed through the
+current spawn flag, and it retains the terminal signal path that makes an owned
+group's lifetime partly the terminal's business. Delivering ownership without
+session leadership would therefore be a separate capability with its own
+decision record, not a relaxation of this one.
+
+Until such a decision exists, the coupling is documented rather than hidden.
+The users' guide states it as a choice a launcher has to make — keep `INHERIT`
+and forego reclamation, or take `OWN_GROUP` and lose the terminal — and says
+plainly that a caller needing both has to obtain the reclamation from a
+supervisor, a control group, or a container. A future change that separates the
+two is a change to this ADR, and a downstream should not infer from the
+option's name that the separation is merely unimplemented.
