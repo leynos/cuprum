@@ -21,7 +21,6 @@ from __future__ import annotations
 
 import dataclasses as dc
 import secrets
-import sys
 import typing as typ
 from contextlib import contextmanager, suppress
 
@@ -297,25 +296,13 @@ def staging_area(
         success path. On the failure path a cleanup error is attached as a
         note to the original extraction error instead of replacing it.
     """  # ruff: ignore[docstring-extraneous-exception] - cleanup errors are preserved.
-    suffix = token_factory(8)
-    if not suffix or "/" in suffix:
-        msg = f"token_factory returned a non-component suffix: {suffix!r}"
-        raise ValueError(msg)
-    name = f"{_STAGING_PREFIX}{suffix}"
-    area = _open_staging_tree(root_fd, name)
+    area = _open_staging_tree(root_fd, _staging_name(token_factory))
     primary: BaseException | None = None
     try:
         try:
             yield area
-        except RollbackIncompleteError:
-            # The rollback could not restore every destination, so the manifest
-            # has already been refreshed to describe what remains and the
-            # staging tree is the operator's only record. Retain all of it.
-            primary = sys.exception()
-            raise
-        except BaseException as extraction_error:
-            primary = extraction_error
-            _cleanup_after_failure(area, extraction_error)
+        except BaseException as body_error:
+            primary = _clean_up_body_failure(area, body_error)
             raise
         try:
             _cleanup_after_success(area)
@@ -326,6 +313,49 @@ def staging_area(
             raise
     finally:
         _close_area(area, primary)
+
+
+def _staging_name(token_factory: cabc.Callable[[int], str]) -> str:
+    """Return the staging entry's basename, rejecting a non-component suffix.
+
+    Returns
+    -------
+    str
+        The generated staging basename.
+
+    Raises
+    ------
+    ValueError
+        If *token_factory* returns a value that is not one path component.
+    """
+    suffix = token_factory(8)
+    if not suffix or "/" in suffix:
+        msg = f"token_factory returned a non-component suffix: {suffix!r}"
+        raise ValueError(msg)
+    return f"{_STAGING_PREFIX}{suffix}"
+
+
+def _clean_up_body_failure(
+    area: StagingArea,
+    error: BaseException,
+) -> BaseException:
+    """Clean up after a failed body, returning the error to report later.
+
+    A rollback that could not settle every destination has already refreshed
+    the recovery manifest, so the staging tree is the operator's only record
+    and is retained whole. Any other failure is cleaned up, with cleanup
+    problems attached to the original error rather than replacing it.
+
+    Returns
+    -------
+    BaseException
+        The error already in flight, for the descriptor close to report
+        against.
+    """
+    if isinstance(error, RollbackIncompleteError):
+        return error
+    _cleanup_after_failure(area, error)
+    return error
 
 
 def _close_area(area: StagingArea, primary: BaseException | None) -> None:
