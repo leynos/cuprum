@@ -243,6 +243,41 @@ def test_an_allowance_expiry_is_reported(
     )
 
 
+class _UnsettleableProcess:
+    """A supervised process double whose cleanup task never completes."""
+
+    pid = 4_000_010
+    returncode: int | None = None
+    observation = None
+    cleanup_allowance = 2.0
+    allowance_expired = False
+
+    def __init__(self) -> None:
+        """Start with no task; it is created on the running loop below."""
+        self.task: asyncio.Task[None] | None = None
+
+    @property
+    def cleanup_task(self) -> asyncio.Task[None]:
+        """A settlement task that parks for ever on this loop."""
+        if self.task is None:
+            self.task = asyncio.ensure_future(asyncio.sleep(3600))
+        return self.task
+
+    def kill(self) -> None:
+        """Accept the forced request; the task stays parked on purpose."""
+
+    def hard_kill(self) -> None:
+        """Accept the last-resort kill."""
+
+    def mark_cleanup(
+        self,
+        *,
+        incomplete: bool = False,
+        allowance_expired: bool = False,
+    ) -> None:
+        """Accept the cleanup marks."""
+
+
 @dc.dataclass(slots=True)
 class _RecordingObservation:
     """Capture the execution events a reporter emits."""
@@ -443,4 +478,61 @@ def test_a_late_status_error_settles_on_the_remaining_allowance(
     assert seen, "the late status error must reach the settlement"
     assert 0.0 <= seen[0] < 0.3, (
         f"the settlement must get the remainder, not a fresh allowance; got {seen[0]!r}"
+    )
+
+
+def test_the_expiry_event_reports_the_runs_allowance_not_the_remainder(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The reported allowance is the run's, not the narrowed wait.
+
+    The forced-wait branch reaches the settlement after the graceful wait has
+    spent the allowance, so it hands over a remainder that is normally zero.
+    Reporting that remainder would tell an operator the allowance was `0.0 s`
+    when the run actually documented two. This drives the settlement itself,
+    because that is where the expiry is observed and reported.
+    """
+    monkeypatch.setattr(
+        "cuprum._supervisor_teardown._SUPERVISED_CLEANUP_ALLOWANCE_S",
+        0.01,
+    )
+    published: list[typ.Any] = []
+
+    def capture(_observation: object, report: object) -> None:
+        """Record the allowance each cleanup report carries."""
+        published.append(report)
+
+    monkeypatch.setattr(_supervisor_teardown, "report_supervised_cleanup", capture)
+    process = _UnsettleableProcess()
+
+    async def settle() -> None:
+        """Settle with the zero remainder the forced branch passes."""
+        try:
+            await _supervisor_teardown._settle_cleanup(
+                typ.cast("_SupervisedView", process),
+                remaining=0.0,
+            )
+        finally:
+            task = process.task
+            if task is not None:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(settle())
+
+    expired = [
+        report
+        for report in published
+        if report.outcome is GroupTeardownOutcome.SUPERVISED_ALLOWANCE_EXPIRED
+    ]
+    assert expired, (
+        f"the expiry must be reported; got {[r.outcome for r in published]!r}"
+    )
+    reported = expired[0].allowance_s
+    assert reported is not None, (
+        "the expiry must carry an allowance figure; got no value"
+    )
+    assert reported > 0.0, (
+        "the expiry must report the run's allowance, not the narrowed wait's "
+        f"zero remainder; got {reported!r}"
     )

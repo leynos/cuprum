@@ -240,28 +240,31 @@ def test_a_cancelled_production_reconcile_releases_the_run(
     async def run_case() -> None:
         """Cancel the caller early and read what the run left behind."""
         process = await _spawn_pipe_holder()
-        sink = build_accumulator(policy, stream="stdout", settings=settings)
-        assert sink is not None, "the file-backed policy must build a sink"
-        await sink.absorb(b"spilled")
-        assert await asyncio.to_thread(os.listdir, tmp_path), (
-            "the primed capture must create a spill"
-        )
         reader, handling, release = _park_a_reader_that_never_stops()
-        tasks = _owned_tasks((reader, None), (sink, None))
-        # The allowance applies only to the supervised policy; without this the
-        # reconciliation is correctly unbounded and the case would hang. The
-        # bundle is frozen, so the policy is replaced rather than assigned.
-        execution = dc.replace(
-            _execution(policy),
-            process_group=ProcessGroupPolicy.SUPERVISE_DESCENDANTS,
-        )
-        ctx = _CollectionContext(
-            process=process,
-            execution=execution,
-            tasks=tasks,
-            pid=None,
-        )
+        # The child is live from here on, so everything after the spawn sits
+        # inside the protected block: a failed sink or spill assertion above
+        # the `try` would otherwise abandon a running child.
         try:
+            sink = build_accumulator(policy, stream="stdout", settings=settings)
+            assert sink is not None, "the file-backed policy must build a sink"
+            await sink.absorb(b"spilled")
+            assert await asyncio.to_thread(os.listdir, tmp_path), (
+                "the primed capture must create a spill"
+            )
+            tasks = _owned_tasks((reader, None), (sink, None))
+            # The allowance applies only to the supervised policy; without this
+            # the reconciliation is correctly unbounded and the case would hang.
+            # The bundle is frozen, so the policy is replaced, not assigned.
+            execution = dc.replace(
+                _execution(policy),
+                process_group=ProcessGroupPolicy.SUPERVISE_DESCENDANTS,
+            )
+            ctx = _CollectionContext(
+                process=process,
+                execution=execution,
+                tasks=tasks,
+                pid=None,
+            )
             reconciliation = asyncio.ensure_future(
                 _reconcile_bounded(ctx, _settle_group_and_reconcile_consumers)
             )
