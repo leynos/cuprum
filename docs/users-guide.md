@@ -1670,6 +1670,13 @@ relied on the exception keeps the codec it already had and names
 UTF-8 output, another codec where the child writes one; see
 [Decoding captured output](#decoding-captured-output).
 
+A third difference is a capability rather than a default. `subprocess.run()`
+leaves the child in the caller's session, so it keeps the controlling terminal
+and receives terminal signals. Cuprum's default `ProcessGroupPolicy.INHERIT`
+does the same; opting into `OWN_GROUP` for descendant reclamation gives that
+up. See
+[Choose between descendant reclamation and the terminal](#choose-between-descendant-reclamation-and-the-terminal).
+
 Note also the inherited-stdout row. `StdioTarget.inherit()` passes the child's
 stream straight to the parent's own descriptor, as `stdout=None` does, so
 arbitrarily long lines arrive intact. `echo=True` is not equivalent: it mirrors
@@ -3432,16 +3439,17 @@ environment.
 
 "Empty" describes what the child _inherits_, not what it ends up with: no
 variable from the live `os.environ` and no outer overlay reaches it, and the
-mapping passed with the context is then applied. The child does not observe an
-empty environment either, because it adds variables of its own before its code
-runs. A platform interpreter is the case that matters: on glibc, CPython's
-legacy-locale coercion (PEP 538) sets `LC_CTYPE` to a UTF-8 locale such as
-`C.UTF-8` in its own environment before running a program, so a Python child
-started under `REPLACE` reports a variable no overlay supplied. `UNSET` cannot
-remove it: the variable does not exist at spawn time, so there is nothing to
-unset. Disable the coercion in the child with `PYTHONCOERCECLOCALE=0` if the
-child must see only what was supplied, and read the child's environment rather
-than assuming it equals the mapping.
+mapping passed with the context is then applied. An empty mapping therefore
+does not guarantee an empty child environment, because the child can add
+variables itself before its own code runs. A platform interpreter is the case
+that matters: on glibc, CPython's legacy-locale coercion (PEP 538) sets
+`LC_CTYPE` to a UTF-8 locale such as `C.UTF-8` before running a program, so a
+Python child started under `REPLACE` reports a variable no overlay supplied.
+`UNSET` cannot remove it: the variable does not exist at spawn time, so there
+is nothing to unset. `PYTHONCOERCECLOCALE=0` stops that locale addition and
+nothing else — other child code can still export `PWD`, `SHLVL`, or anything of
+its own. Read the child's environment when it must contain only what was
+supplied, rather than assuming it equals the mapping.
 
 <!-- tested-example: env-modes -->
 
