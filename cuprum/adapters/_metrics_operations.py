@@ -253,7 +253,16 @@ def _group_teardown_operations(event: ExecEvent) -> tuple[_MetricOp, ...]:
         _CounterOp("cuprum_group_teardowns_total", 1.0, {"outcome": str(outcome)})
     ]
     if event.settle_s is not None:
-        operations.append(_HistogramOp("cuprum_group_settle_seconds", event.settle_s))
+        # Labelled by outcome, like the counter beside it: the reading means
+        # different things for a settlement timeout and a supervised cleanup
+        # round, and an unlabelled histogram would mix the two distributions.
+        operations.append(
+            _HistogramOp(
+                "cuprum_group_settle_seconds",
+                event.settle_s,
+                {"outcome": str(outcome)},
+            )
+        )
     return tuple(operations)
 
 

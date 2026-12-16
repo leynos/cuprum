@@ -24,6 +24,7 @@ them have always named this module.
 from __future__ import annotations
 
 import dataclasses as dc
+import logging
 import typing as typ
 
 from cuprum import _wait4_spawn
@@ -70,6 +71,8 @@ from cuprum._subprocess_wait import (
     _wait_for_exit_code_within_timeout as _wait_for_exit_code_within_timeout,
 )
 from cuprum._supervisor_teardown import settle_cleanup
+
+_LOGGER = logging.getLogger("cuprum._subprocess_execution")
 
 if typ.TYPE_CHECKING:
     import asyncio
@@ -192,7 +195,19 @@ async def _await_direct_completion(
         # cleanup, including the failures converted above, a cancellation
         # delivered after the command exited, and any failure that bypasses
         # the stream helpers entirely; repeats are no-ops.
-        await _shielded_cleanup(_settle_run_watchdogs(process, execution))
+        #
+        # A settlement failure must not replace the outcome this run already
+        # decided. The caller is owed the timeout, or the cancellation, that
+        # ended the run; cleanup is a side effect of leaving, so a failure in
+        # it is recorded rather than raised over that.
+        try:
+            await _shielded_cleanup(_settle_run_watchdogs(process, execution))
+        except Exception:  # cleanup must not replace the run outcome
+            _LOGGER.warning(
+                "cuprum.cleanup_settlement_failed pid=%s",
+                getattr(process, "pid", None),
+                exc_info=True,
+            )
 
     return _DirectCompletion(
         exit_code=exit_code,

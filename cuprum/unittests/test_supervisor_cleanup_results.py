@@ -159,11 +159,15 @@ def test_a_missing_final_record_is_reported(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """A supervisor that sends no final record is distinguished from a clean run."""
-    with caplog.at_level(logging.WARNING, logger="cuprum._supervisor_process"):
+    with caplog.at_level(logging.WARNING, logger="cuprum._group_teardown"):
         report_supervised_final(None, 4_000_005, None, -signal.SIGKILL)
 
     assert "cuprum.supervised_record_missing" in caplog.text, (
         f"the missing record must be reported; got {caplog.messages!r}"
+    )
+    assert all(record.name == "cuprum._group_teardown" for record in caplog.records), (
+        "the record must come from the logger that emits it; got "
+        f"{[record.name for record in caplog.records]!r}"
     )
     assert "-9" in caplog.text, (
         "the record must name the supervisor status it observed; got "
