@@ -27,7 +27,13 @@ from tests.helpers.docs import assert_documents
 # what the guide says. Inline code keeps its exact form, because a renamed API
 # is exactly the drift these tests exist to catch — `start_new_session` must not
 # normalize to `startnewsession`.
-_FENCE = re.compile(r"^```.*?^```", re.MULTILINE | re.DOTALL)
+# Both fence characters, up to three leading spaces, and a closer at least as
+# long as the opener: the forms CommonMark accepts. A fenced-only clause must
+# not satisfy a prose assertion.
+_FENCE = re.compile(
+    r"^ {0,3}(?P<fence>`{3,}|~{3,})[^\n]*\n.*?^ {0,3}(?P=fence)[ \t]*$",
+    re.MULTILINE | re.DOTALL,
+)
 _CODE = re.compile(r"(`[^`\n]+`)")
 _EMPHASIS = re.compile(r"(?<!\*)\*([^*\n]+)\*(?!\*)|(?<!_)_([^_\n]+)_(?!_)")
 _WHITESPACE = re.compile(r"\s+")
@@ -109,6 +115,28 @@ def test_normalized_prose_preserves_inline_identifiers() -> None:
         "an inline identifier must survive normalization unchanged"
     )
     assert "then wrap" in normalized, "prose emphasis must still be stripped"
+
+
+@pytest.mark.parametrize(
+    "section",
+    [
+        "```text\nUTF-8\n```",
+        "~~~text\nUTF-8\n~~~",
+        "   ```text\nUTF-8\n   ```",
+        "  ~~~text\nUTF-8\n  ~~~",
+    ],
+)
+def test_fenced_only_clauses_do_not_satisfy_a_prose_assertion(
+    section: str,
+) -> None:
+    """A clause stated only inside an example is not a prose statement."""
+    with pytest.raises(AssertionError, match="UTF-8"):
+        assert_prose(section, "UTF-8")
+
+
+def test_plain_prose_still_satisfies_a_prose_assertion() -> None:
+    """The control for the fenced cases above."""
+    assert_prose("Capture decodes as UTF-8.", "UTF-8")
 
 
 def test_normalized_prose_tolerates_emphasis_across_a_line_break() -> None:

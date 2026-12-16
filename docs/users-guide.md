@@ -4384,15 +4384,15 @@ inherits the caller's position rather than granting one: a caller with no
 controlling terminal, or outside the terminal's foreground process group,
 passes that state on unchanged.
 
-| Behaviour                                   | `INHERIT` (default)              | `OWN_GROUP`                       |
-| ------------------------------------------- | -------------------------------- | --------------------------------- |
-| Child's session                             | The caller's                     | A new one, led by the child       |
-| Child's process group                       | The caller's                     | A new one, led by the child       |
-| `os.getsid(0) == os.getpid()` in the child  | False                            | True                              |
-| Opens `/dev/tty` (a controlling terminal)   | Only if the caller has one       | Not initially; it may acquire one |
-| Terminal `SIGINT` reaches the child         | Only if the caller is foreground | No                                |
-| Terminal hang-up reaches the child          | Only if the caller is foreground | No                                |
-| Teardown reclaims a descendant in the group | No                               | Yes                               |
+| Behaviour                                     | `INHERIT` (default)              | `OWN_GROUP`                       |
+| --------------------------------------------- | -------------------------------- | --------------------------------- |
+| Child's session                               | The caller's                     | A new one, led by the child       |
+| Child's process group                         | The caller's                     | A new one, led by the child       |
+| `os.getsid(0) == os.getpid()` in the child    | False                            | True                              |
+| Opens `/dev/tty` (a controlling terminal)     | Only if the caller has one       | Not initially; it may acquire one |
+| Terminal `SIGINT` reaches child (from caller) | Only if the caller is foreground | No                                |
+| Terminal hang-up reaches child (from caller)  | Only if the caller is foreground | No                                |
+| Teardown reclaims a descendant in the group   | No                               | Yes                               |
 
 _Table 11: What `ProcessGroupPolicy` changes, beyond who teardown signals._
 
