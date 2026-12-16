@@ -183,6 +183,23 @@ launcher honours the gate. Require evidence in the owning work items.
   compiler scope with outstanding server work retains its token, including
   across recovery.
 
+### Evidence for the gate
+
+For [#805], exhaustively test the finite launch states above with a caller that
+requests placement. Assume the manager reports membership truthfully and
+prevents unauthorized moves. Check that the caller authorizes release only
+after verifying the same child and boundary, and that the launcher cannot
+execute the target without release. Include a negative control where the
+manager acknowledges placement but reports the wrong boundary.
+
+Use property tests (Hypothesis for Python or proptest for Rust) to vary the
+order of release, cancellation, timeout, child death and channel loss. Compare
+the implementation with the model. For each held child, exactly one of release
+and abort must win and exactly one owner must reap it. Exercise the manager
+assumptions separately with real placement and denied migration tests. These
+are future acceptance criteria. This record establishes no implementation
+guarantee or proof.
+
 ## Outstanding decisions
 
 Before acceptance, confirm that [#805] owns the identity guarantee through a
