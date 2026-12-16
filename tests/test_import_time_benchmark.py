@@ -16,6 +16,8 @@ import sys
 from unittest import mock
 
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 
 from benchmarks import _import_time_sampling as sampling
 from benchmarks import import_time_benchmark as bench
@@ -303,4 +305,67 @@ def test_measure_once_resolves_a_relative_pycache_prefix(
     assert seen, "the child must have been invoked once"
     assert pth.Path(str(seen[0])).is_absolute(), (
         f"a relative prefix must be resolved before the child, got {seen!r}"
+    )
+
+
+@st.composite
+def _tree_layouts(draw: st.DrawFn) -> tuple[tuple[pth.Path, ...], tuple[str, ...]]:
+    """Generate distinct root paths and a statement sequence for a comparison."""
+    root_count = draw(st.integers(min_value=1, max_value=3))
+    statement_count = draw(st.integers(min_value=1, max_value=3))
+    roots = tuple(pth.Path(f"/scratch/tree{index}") for index in range(root_count))
+    statements = tuple(f"import cuprum{index}" for index in range(statement_count))
+    return roots, statements
+
+
+@given(layout=_tree_layouts(), repeat=st.integers(min_value=1, max_value=3))
+def test_compare_trees_reports_every_pair_exactly_once(
+    layout: tuple[tuple[pth.Path, ...], tuple[str, ...]],
+    repeat: int,
+) -> None:
+    """Every ``(root, statement)`` pair is measured exactly ``repeat`` times.
+
+    The finite table cases pin interleaving on named shapes; this covers the
+    range: any number of roots and statements, any repeat, and the two
+    invariants that must hold for all of them — one measurement per pair, and
+    ``repeat`` samples inside it. Root resolution is stubbed so the generated
+    paths need not exist.
+    """
+    roots, statements = layout
+    samples = {
+        (root_index, statement_index): []
+        for root_index in range(len(roots))
+        for statement_index in range(len(statements))
+    }
+    calls: list[tuple[int, int]] = []
+
+    def record(
+        root: pth.Path, statement: str, _timeout: float, _pycache: object = None
+    ) -> object:
+        """Record which pair was sampled, then fake a sample."""
+        root_index = roots.index(root)
+        statement_index = statements.index(statement)
+        calls.append((root_index, statement_index))
+        return bench.ImportSample(statement, 1.0, 2.0, 1)
+
+    with (
+        mock.patch.object(sampling, "_resolve_root", lambda root: root),
+        mock.patch.object(sampling, "measure_once", record),
+    ):
+        measurements = bench.compare_trees(
+            roots, statements, bench.SampleConfig(repeat=repeat)
+        )
+
+    assert len(measurements) == len(roots) * len(statements), (
+        "there must be one measurement per root and statement, got "
+        f"{len(measurements)} for {len(roots)}x{len(statements)}"
+    )
+    assert all(len(m.samples) == repeat for m in measurements), (
+        f"each measurement must hold {repeat} samples"
+    )
+    assert len(calls) == len(roots) * len(statements) * repeat, (
+        f"expected {len(roots) * len(statements) * repeat} samples, got {len(calls)}"
+    )
+    assert set(calls) == set(samples), (
+        f"every pair must be sampled at least once, missing {set(samples) - set(calls)}"
     )
