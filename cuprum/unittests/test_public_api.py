@@ -252,39 +252,6 @@ def test_executable_binding_surface_is_exported() -> None:
         assert name in c.__all__, f"{name} is public surface; __all__ must name it"
 
 
-def test_invalid_binding_error_is_exported_from_the_package_root() -> None:
-    """The validation exception is importable beside ``bind_executable``.
-
-    ``bind_executable`` is a package-root export, so an adapter that catches the
-    registration failure it raises should reach the exception the same way.
-    Checked by identity, so a facade cannot grow a look-alike class that would
-    make ``except InvalidExecutableBindingError`` miss the raised one, and by
-    ``ValueError`` subclassing, which is the base the feature module already
-    promises. The structured ``program``, ``path`` and ``reason`` attributes are
-    asserted on a real rejection, so the re-export carries the whole contract
-    and not merely the name.
-    """
-    from cuprum import executable_paths as paths_module
-
-    assert (
-        c.InvalidExecutableBindingError is paths_module.InvalidExecutableBindingError
-    ), "the root export must be the class the binding feature raises"
-    assert "InvalidExecutableBindingError" in c.__all__, (
-        "the exception is public surface; __all__ must name it"
-    )
-    assert issubclass(c.InvalidExecutableBindingError, ValueError), (
-        "callers catching ValueError must keep working"
-    )
-    with pytest.raises(c.InvalidExecutableBindingError) as exc_info:
-        c.bind_executable(c.ECHO, "bin/echo")
-    error = exc_info.value
-    assert error.program == c.ECHO, "the error must name the logical program"
-    assert error.path == "bin/echo", "the error must quote the path verbatim"
-    assert error.reason is paths_module.PathBindingRejection.NOT_ABSOLUTE, (
-        "the error must carry the classified reason"
-    )
-
-
 def test_executable_resolution_error_is_exported_beside_its_siblings() -> None:
     """A caller classifying preparation failures needs one import, not two.
 

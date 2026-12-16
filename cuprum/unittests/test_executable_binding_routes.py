@@ -137,6 +137,35 @@ def _make_command(program: Program, catalogue: ProgramCatalogue) -> SafeCmd:
     return sh.make(program, catalogue=catalogue)()
 
 
+def _assert_text_route(
+    result: CommandResult,
+    scope: _RouteScope,
+    route: str,
+) -> None:
+    """Assert a text-result route ran the local file, not the ``PATH`` decoy."""
+    assert (result.stdout or "").startswith(f"{scope.expected}:"), (
+        f"{route} must run the local file, got {result.stdout!r}"
+    )
+    assert scope.path_marker not in (result.stdout or ""), (
+        f"{route} must not run the PATH file, got {result.stdout!r}"
+    )
+
+
+def _assert_bytes_route(
+    result: BytesCommandResult,
+    scope: _RouteScope,
+    route: str,
+) -> None:
+    """Assert a byte-result route ran the local file, not the ``PATH`` decoy."""
+    stdout = result.stdout or b""
+    assert stdout.startswith(scope.expected.encode()), (
+        f"{route} must run the local file, got {result.stdout!r}"
+    )
+    assert scope.path_marker.encode() not in stdout, (
+        f"{route} must not run the PATH file, got {result.stdout!r}"
+    )
+
+
 @pytest.fixture
 def route_scope(
     tmp_path: Path,
@@ -171,25 +200,14 @@ def test_run_sync_selects_the_local_file(route_scope: _RouteScope) -> None:
         output=RunOutputOptions(capture=True, echo=False),
         context=route_scope.context,
     )
-    assert (result.stdout or "").startswith(f"{route_scope.expected}:"), (
-        f"run_sync must run the local file, got {result.stdout!r}"
-    )
-    assert route_scope.path_marker not in (result.stdout or ""), (
-        f"run_sync must not run the PATH file, got {result.stdout!r}"
-    )
+    _assert_text_route(result, route_scope, "run_sync")
 
 
 @_requires_posix
 def test_run_bytes_sync_selects_the_local_file(route_scope: _RouteScope) -> None:
     """The byte-result route runs the local file too."""
     result = route_scope.command.run_bytes_sync(context=route_scope.context)
-    stdout = result.stdout or b""
-    assert stdout.startswith(route_scope.expected.encode()), (
-        f"run_bytes_sync must run the local file, got {result.stdout!r}"
-    )
-    assert route_scope.path_marker.encode() not in stdout, (
-        f"run_bytes_sync must not run the PATH file, got {result.stdout!r}"
-    )
+    _assert_bytes_route(result, route_scope, "run_bytes_sync")
 
 
 @_requires_posix
@@ -205,9 +223,7 @@ def test_start_selects_the_local_file(route_scope: _RouteScope) -> None:
         return await handle.wait()
 
     result = asyncio.run(orchestrate())
-    assert (result.stdout or "").startswith(f"{route_scope.expected}:"), (
-        f"start must run the local file, got {result.stdout!r}"
-    )
+    _assert_text_route(result, route_scope, "start")
 
 
 @_requires_posix
@@ -220,9 +236,7 @@ def test_start_bytes_selects_the_local_file(route_scope: _RouteScope) -> None:
         return await handle.wait()
 
     result = asyncio.run(orchestrate())
-    assert (result.stdout or b"").startswith(route_scope.expected.encode()), (
-        f"start_bytes must run the local file, got {result.stdout!r}"
-    )
+    _assert_bytes_route(result, route_scope, "start_bytes")
 
 
 @_requires_posix

@@ -346,29 +346,53 @@ def resolve_binding(binding: ExecutableBinding, *, cwd: str | None) -> str:
     if resolved.is_absolute():
         return str(resolved)
     if cwd is not None:
-        composed = str(Path(cwd) / resolved)
-        # A ``"."``-like directory composes ``"./tool"`` to the bare ``"tool"``,
-        # which the platform would then search for on ``PATH``. The execution
-        # boundary always passes an absolute anchor, so this is only reachable
-        # through a direct call — but the invariant belongs to the helper too:
-        # an explicit path never resolves to a bare name.
-        if names_explicit_path(stored) and not carries_host_separator(composed):
-            return stored
-        return composed
+        return _anchor_at_cwd(stored, resolved, cwd)
     if names_explicit_path(stored):
-        # An explicit relative path already carries a separator, so the child
-        # resolves it against its inherited directory and never consults
-        # ``PATH``. Returning the stored spelling verbatim keeps that meaning;
-        # round-tripping it through ``Path`` would strip a leading ``./`` and
-        # turn it back into a bare name.
-        if carries_host_separator(stored):
-            return stored
-        # A drive-letter spelling on a POSIX host is explicit but carries no
-        # host separator, so leaving it verbatim would make the platform treat
-        # it as a searchable bare name. Anchoring it here makes the lookup
-        # fail closed instead of silently finding some other executable.
-        return str(Path.cwd() / resolved)
+        return _anchor_explicit_without_cwd(stored, resolved)
     return str(resolved)
+
+
+def _anchor_at_cwd(stored: str, resolved: Path, cwd: str) -> str:
+    """Compose an explicit path with *cwd*, never reducing it to a bare name.
+
+    A ``"."``-like directory composes ``"./tool"`` to the bare ``"tool"``, which
+    the platform would then search for on ``PATH``. The execution boundary
+    always passes an absolute anchor, so this is only reachable through a direct
+    call — but the invariant belongs to the helper too: an explicit path never
+    resolves to a bare name.
+
+    Returns
+    -------
+    str
+        The composed path, or the stored spelling when composing would drop the
+        explicit marker.
+    """
+    composed = str(Path(cwd) / resolved)
+    if names_explicit_path(stored) and not carries_host_separator(composed):
+        return stored
+    return composed
+
+
+def _anchor_explicit_without_cwd(stored: str, resolved: Path) -> str:
+    """Resolve an explicit relative path with no directory, keeping it explicit.
+
+    A spelling that already carries a separator is returned verbatim: the child
+    resolves it against its inherited directory and never consults ``PATH``, and
+    round-tripping it through ``Path`` would strip a leading ``./`` and turn it
+    back into a bare name. A drive-letter spelling on a POSIX host carries no
+    POSIX separator, so it is anchored against the working directory instead,
+    which makes the lookup fail closed rather than finding an unrelated
+    executable.
+
+    Returns
+    -------
+    str
+        The verbatim stored spelling, or an anchored path for a foreign
+        separator-less drive spelling.
+    """
+    if carries_host_separator(stored):
+        return stored
+    return str(Path.cwd() / resolved)
 
 
 __all__ = [
