@@ -1099,6 +1099,31 @@ differs; injected-double tests assert the double was actually called.
   `main` landed in `sh/execution.py` were tightened where they repeated the
   module's own guidance.
 
+- 2026-12-16: The full review of `d55ec75db` returned two blocking pre-merge
+  checks and about thirty inline findings. Worked so far, each verified:
+  - **Testing (blocking):** the post-start supervision failure route had no
+    test. `test_a_post_start_failure_reclaims_the_running_command` drives
+    `_supervisor_runtime.main` with a real command that records its pid, then
+    fails `_supervise`; it asserts exit 70 and that the pid is reaped, and it
+    fails when `reclaim_after_failure` is removed, as the review required.
+  - **Unit Architecture 1–2:** `settle_cleanup` and `_reclaim_supervisor` now
+    return what they found (`_CleanupOutcome`, `_ReclaimResult`) and the caller
+    reports it, so each query is assertable without a reporting double. The
+    control-socket close moved to the record's own `release`.
+  - **Unit Architecture 3–4:** `_raise_if_io_finished_late` is renamed
+    `_finalize_captures_and_raise_if_io_finished_late`, and
+    `publish_group_outcome` returns `_PublishOutcome` so a raising hook is
+    `HOOK_FAILED` rather than indistinguishable from a delivered event.
+  - **Unit Architecture 5 (partial):** the drain now reaches the line tracker
+    through `_CollectionContext.activity` and `_DrainState.activity` rather
+    than the frozen bundle. The field remains on `_SubprocessExecution` as the
+    composition root, because four other modules compose callbacks against it
+    and moving those is wider than this round. Recorded as partial, not done.
+  - Six inline items are also repaired: the `awaital` typo, first-person plan
+    prose, the inverted `expire_during_wait` flag, and a tautological
+    assertion. The remaining inline items are listed in the review and are not
+    yet worked.
+
 ## Outcomes & retrospective
 
 Implementation and documentation are complete. The deterministic gates
