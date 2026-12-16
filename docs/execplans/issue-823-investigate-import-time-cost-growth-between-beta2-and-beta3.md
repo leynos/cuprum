@@ -247,10 +247,10 @@ The `sh` row of the table above reads 216 rather than 210 because it was taken
 later, after `main`'s head-bounded capture work (#825) added six modules to the
 run path: `cuprum._capture_bound`, `cuprum._capture_head_accumulator`,
 `cuprum._capture_head_policy`, `cuprum._capture_outcome`,
-`cuprum.sh.output_views` and `cuprum.sh.partial_output_views`. Comparing the two
-module sets shows exactly those six added and none removed. The two counts are
-not a discrepancy to reconcile: each belongs to the tree it was measured on,
-and the conclusion — the run path dominates, the facade does not — holds on
+`cuprum.sh.output_views` and `cuprum.sh.partial_output_views`. Comparing the
+two module sets shows exactly those six added and none removed. The two counts
+are not a discrepancy to reconcile: each belongs to the tree it was measured
+on, and the conclusion — the run path dominates, the facade does not — holds on
 both.
 
 Lessons:
