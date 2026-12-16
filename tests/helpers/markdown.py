@@ -79,6 +79,19 @@ def _track_containers(containers: list[int], line: str) -> int:
     return containers[-1] if containers else 0
 
 
+def _after_list_marker(line: str) -> str:
+    """Return *line* with a leading list marker removed, or *line* unchanged.
+
+    A fence may open on the list-marker line itself, as in ``- ```text``. The
+    marker and the whitespace after it are not part of the fence, so measuring
+    the opener against the item's content indent needs them gone.
+    """
+    match = _LIST_ITEM.match(line)
+    if match is None:
+        return line
+    return " " * (len(match.group(1)) + len(match.group(2)) + 1) + line[match.end() :]
+
+
 def _opens_fence(container: int, line: str) -> re.Match[str] | None:
     """Return the opener match for *line*, or ``None`` if it does not open one.
 
@@ -88,13 +101,18 @@ def _opens_fence(container: int, line: str) -> re.Match[str] | None:
     own content indent has already accounted for the difference, so only the
     offset from that indent decides.
 
+    A fence may also open on the list-marker line itself, as in ``- ```text``.
+    A leading list marker is therefore removed before the fence pattern is
+    applied; the indentation check still measures the original line, because
+    that is what the container offset is about.
+
     Returns
     -------
     re.Match of str or None
         The fence-run and info-string groups, or ``None`` when *line* does not
         open a fence.
     """
-    match = _FENCE.match(line)
+    match = _FENCE.match(_after_list_marker(line))
     if match is None:
         return None
     return None if _leading_indent(line) > container + _MAX_OPENER_OFFSET else match

@@ -435,9 +435,10 @@ settings, though. `StdinInput(text=...)` is encoded before the child starts, so
 a misconfigured handler raises there even under byte mode; and a _bounded_ echo
 that truncates a line decodes the retained prefix with the caller's handler, so
 an unknown `errors` value raises `LookupError` from the truncation path. In
-text mode that same truncation decode obeys `errors="strict"`, so an oversized
-line carrying an undecodable byte raises `UnicodeDecodeError` rather than
-replacing it.
+text mode, truncation with capture on and `errors="strict"` also raises
+`UnicodeDecodeError` when the invalid byte falls inside the retained prefix.
+With capture off, or with the byte outside that prefix, the truncation drops
+the undecodable byte and mirrors a shorter prefix instead of raising.
 
 This is not what `subprocess.run(..., text=True)` does. With no `encoding` and
 no `errors`, `subprocess` opens the streams through `io.TextIOWrapper`, whose

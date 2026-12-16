@@ -13,9 +13,11 @@ done.
   `subprocess.run(..., text=True)`; explains `EnvMode.REPLACE` as excluding
   every inherited variable while still applying the supplied mapping, and notes
   that a platform interpreter may add locale variables at start-up; and records
-  that `ProcessGroupPolicy.OWN_GROUP` implies `start_new_session=True`, so
-  descendant reclamation and the caller's controlling-terminal relationship
-  cannot both be had. The decision is recorded in
+  that `ProcessGroupPolicy.OWN_GROUP` implies `start_new_session=True`, so it
+  cannot provide descendant reclamation and the caller's controlling-terminal
+  relationship together; an external supervisor or control group can supply the
+  reclamation while the child keeps the caller's session. The decision is
+  recorded in
   [ADR-036](adrs/adr-0036-session-leadership-inseparable-from-process-group-ownership.md),
   which amends [ADR-021](adrs/adr-0021-process-group-ownership.md).
   - [x] State the default codec and error handler beside capture, with the

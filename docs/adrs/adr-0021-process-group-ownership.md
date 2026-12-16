@@ -678,15 +678,17 @@ changes it.
 
 The consequences are properties of POSIX sessions rather than of the
 implementation. A session leader's session has no controlling terminal unless
-it acquires one, so a child under `OWN_GROUP` cannot open `/dev/tty` and has no
-terminal of its own for job control. A terminal `SIGINT` goes to the foreground
-process group of the terminal's session, and a hang-up sends `SIGHUP` to the
-session leader (whose termination then signals the foreground group). An owning
-child is in a different session, so neither path reaches it. A tool that
-requires `/dev/tty` or controlling-terminal job control cannot run correctly
-under the option, and no teardown behaviour compensates for that. Ordinary
-terminal I/O through explicitly inherited standard streams is a different case
-and still works, as the paragraph below records.
+it acquires one, so *before acquisition* a child under `OWN_GROUP` cannot open
+`/dev/tty` and has no terminal of its own for job control. A terminal `SIGINT`
+goes to the foreground process group of the terminal's session, and a hang-up
+sends `SIGHUP` to the session leader (whose termination then signals the
+foreground group). An owning child is in a different session, so neither path
+reaches it *from the caller's terminal*; a terminal it later acquires can
+signal its own foreground group. A tool that requires `/dev/tty` or
+controlling-terminal job control cannot run correctly under the option until it
+acquires one, and no teardown behaviour compensates for that. Ordinary terminal
+I/O through explicitly inherited standard streams is a different case and still
+works, as the paragraph below records.
 
 Prompting is not itself a consequence of the session. `setsid` removes the
 controlling-terminal relationship; it does not close descriptors the child was

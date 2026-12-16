@@ -66,7 +66,14 @@ Spawn with `setpgid(0, 0)` rather than `start_new_session=True`. The child
 leads a new process group and stays in the caller's session, so it keeps the
 controlling terminal while teardown can still signal the group.
 
-This gives a launcher both capabilities and is the strongest option on
+It preserves the controlling-terminal *relationship*, which is not the same as
+preserving foreground behaviour. If the caller is in the terminal's foreground
+group, the child's new group is a background group, and a terminal read from it
+can stop the child with `SIGTTIN` unless the caller arranges otherwise. The
+option is therefore closer to what a launcher needs than `start_new_session`,
+but it is not a drop-in for `subprocess.run`'s terminal behaviour either.
+
+Even so, it gives a launcher both capabilities and is the strongest option on
 behaviour. It is also a new spawn primitive with its own failure modes. The
 direct child is a process-group leader and cannot itself call `setsid()` while
 it remains one, so any detachment is a descendant's doing — a non-leader

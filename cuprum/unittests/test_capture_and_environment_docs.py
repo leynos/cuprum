@@ -157,6 +157,9 @@ def test_normalized_prose_preserves_inline_identifiers() -> None:
         "> ~~~text\n> UTF-8\n> ~~~",
         "> ```text\n> UTF-8\n> ```",
         "- item:\n\n  ```text\n  UTF-8\n  ```",
+        # A fence may open on the list-marker line itself.
+        "- ```text\n  UTF-8\n  ```",
+        "- ~~~text\n  UTF-8\n  ~~~",
     ],
 )
 def test_fenced_only_clauses_do_not_satisfy_a_prose_assertion(
