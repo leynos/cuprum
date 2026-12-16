@@ -3173,12 +3173,12 @@ it may be found on `PATH`.
 
 The distinction is preserved through validation and normalization. A relative
 `"./tool"` keeps its `./`; only redundant separators and `.` segments are
-collapsed. So the value returned by
-`executable_path("./tool", allow_relative= True)` is `"./tool"`, and it still
-means an explicit path when it is reused to build another binding. Rejected as
-a _directory spelling_, rather than collapsed to a searchable bare name, are
-`"."`, `"./"` and a trailing separator such as `"tool/"`, because running a
-directory or searching for `tool` is not what the caller meant.
+collapsed. So `executable_path("./tool", allow_relative=True)` returns
+`"./tool"`, and it still means an explicit path when it is reused to build
+another binding. Rejected as a _directory spelling_, rather than collapsed to a
+searchable bare name, are `"."`, `"./"` and a trailing separator such as
+`"tool/"`, because running a directory or searching for `tool` is not what the
+caller meant.
 
 Which directory an explicit relative path is anchored at depends on the
 execution. When `ExecutionContext.cwd` is set, the path is anchored there once
