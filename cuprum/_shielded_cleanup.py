@@ -1,7 +1,7 @@
 """Cancellation-safe cleanup: the shield every teardown route runs under.
 
 ``_shielded_cleanup`` is the package's one answer to "finish this, even if the
-caller is being cancelled". It retries a shielded awaital until the owned task
+caller is being cancelled". It retries a shielded awaitable until the owned task
 finishes, so a cancellation cannot abandon a child that is being stopped or a
 descriptor that is being closed.
 
