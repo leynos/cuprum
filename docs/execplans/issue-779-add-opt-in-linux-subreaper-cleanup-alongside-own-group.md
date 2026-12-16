@@ -999,6 +999,36 @@ differs; injected-double tests assert the double was actually called.
   `_watch_writer_completion`; the shim test now proves a pre-existing `cuprum`
   entry is kept and `argv` passes through; and the spawn-config cases build the
   real `_SubprocessExecution` instead of a `SimpleNamespace`.
+- 2026-12-16: Work the ten threads the GitHub API still listed as unresolved.
+  Seven were answered earlier and are only un-resolved in the UI; four were
+  open, and three of those were real.
+  - `_reclaim_supervisor` suppressed its missing-final report on
+    `command_existed` alone. That flag is the *host's* knowledge and stays
+    false whenever the handshake timed out or was cancelled — while the
+    reclaim's own drain is what recovers the started record proving a command
+    existed. The report is now suppressed only when neither the flag nor the
+    recovered record names a command.
+  - The forced-wait branch of `terminate_supervised_process` still handed the
+    settlement a fresh allowance after the graceful wait had spent it. The
+    earlier rebuttal covered only the graceful branch; the forced branch is
+    reached *later*, so it now draws on the remainder too. The late-stdin
+    producer contract re-runs clean.
+  - The late-line worker printed its line on a release timeout, so a delayed
+    host could satisfy the ordering assertion by accident. It now exits
+    without printing.
+  - `finish_cleanup` already recorded its cleanup state before reporting it;
+    that ordering had no test, and now has one that makes the report raise.
+  All four regressions were confirmed to fail against the pre-fix code by
+  reverting each fix in turn.
+- 2026-12-16: Two remaining threads need a decision rather than a repair.
+  `run_sync()` hanging on a cancellation-suppressing `on_line` hook (the second
+  half of the `_subprocess_stream_wait` finding) reproduces here in a
+  standalone probe: the run emits `subprocess_timeout_expired`, the hook
+  swallows the cancellation, and the process never exits. It reproduces
+  identically against a `git archive` of `origin/main`, where
+  `SUPERVISE_DESCENDANTS` does not exist at all, so it is pre-existing library
+  behaviour outside this policy's surface and this change does not ship a
+  half-fix for it. It is recorded here rather than silently dropped.
 
 ## Outcomes & retrospective
 
