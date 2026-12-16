@@ -33,6 +33,11 @@ Then start from the release the application uses today:
   then continue with the beta2 section.
 - **0.2.0-beta2:** read [Upgrading from 0.2.0-beta2](#upgrading-from-020-beta2).
 
+Whichever release the application uses, read
+[Defaults that differ from `subprocess`](#defaults-that-differ-from-subprocess)
+if a launcher replaced `subprocess.run()`. Those defaults did not change in
+0.2.0, but they are the ones a migration silently relies on.
+
 Both checklists class each row by obligation. _Required if called_ means that
 code matching the row must be edited, because it now fails or does the wrong
 thing. _Review if enabled_ means that such code still runs but may behave
@@ -391,41 +396,6 @@ in Table 3 before upgrading.
 
 _Table 3: Upgrade checklist for applications using 0.2.0-beta3._
 
-### Capture decoding does not follow `subprocess`
-
-Nothing changed here in the next prerelease, but a caller arriving from
-`subprocess.run(..., text=True)` should know the defaults differ, because the
-difference is silent. Cuprum decodes captured output as UTF-8 with
-`errors="replace"`; `subprocess` uses the locale encoding with
-`errors="strict"`. An undecodable byte therefore becomes `U+FFFD` under Cuprum
-where it raised `UnicodeDecodeError` under `subprocess`.
-
-A migrated call that relied on the exception restores the old contract by
-naming both settings:
-`context=ExecutionContext(encoding="utf-8", errors="strict")`. A call that
-would rather keep the bytes uses `run_bytes()` or `run_bytes_sync()` instead.
-See [Decoding captured output](users-guide.md#decoding-captured-output) for the
-full comparison and an executed example of all three outcomes.
-
-### A replacement environment is not an empty one
-
-`EnvMode.REPLACE` means no variable reached the child from Cuprum or from an
-outer overlay. It does not mean the child observes an empty environment: a
-platform interpreter can add variables before its own code runs, and CPython's
-PEP 538 locale coercion sets `LC_CTYPE` on a glibc host. `UNSET` cannot remove
-that variable, because it does not exist at spawn time. A caller that must see
-only what it supplied sets `PYTHONCOERCECLOCALE=0` in the child's environment.
-See
-[Choose how a child environment is composed](users-guide.md#choose-how-a-child-environment-is-composed).
-
-### Process-group ownership costs the terminal
-
-`ProcessGroupPolicy.OWN_GROUP` spawns the child with `start_new_session=True`,
-so it leads a new session and cannot open `/dev/tty` or receive terminal
-`SIGINT` and `SIGHUP`. A launcher that must preserve the caller's session keeps
-`INHERIT` and forgoes descendant reclamation. See
-[Choose between descendant reclamation and the terminal](users-guide.md#choose-between-descendant-reclamation-and-the-terminal).
-
 ### A command with no input reads end-of-file
 
 In beta3, a `run()`, `run_sync()`, `run_bytes()`, `run_bytes_sync()`, `lines()`,
@@ -499,6 +469,44 @@ beside a source is still refused before the child starts, and pipelines are
 untouched: the first stage has always read `/dev/null`. See
 [A command with no input reads end-of-file](users-guide.md#a-command-with-no-input-reads-end-of-file)
 for the full contract.
+
+## Defaults that differ from `subprocess`
+
+A launcher moved from `subprocess` often expects the standard library's
+defaults to carry over. Three do not, and each was reported by a downstream
+adoption rather than found here. None is new in this release; they are recorded
+so a migration can check them deliberately rather than meet them in production.
+
+### Capture decoding does not follow `subprocess`
+
+Cuprum decodes captured output as UTF-8 with `errors="replace"`; `subprocess`
+uses the locale encoding with `errors="strict"`. An undecodable byte therefore
+becomes `U+FFFD` under Cuprum where it raised `UnicodeDecodeError` under
+`subprocess`. A migrated call that relied on the exception restores the old
+contract by naming both settings:
+`context=ExecutionContext(encoding="utf-8", errors="strict")`. A call that
+would rather keep the bytes uses `run_bytes()` or `run_bytes_sync()` instead.
+See [Decoding captured output](users-guide.md#decoding-captured-output) for the
+full comparison and an executed example of all three outcomes.
+
+### A replacement environment is not an empty one
+
+`EnvMode.REPLACE` means no variable reached the child from Cuprum or from an
+outer overlay. It does not mean the child observes an empty environment: a
+platform interpreter can add variables before its own code runs, and CPython's
+PEP 538 locale coercion sets `LC_CTYPE` on a glibc host. `UNSET` cannot remove
+that variable, because it does not exist at spawn time. A caller that must see
+only what it supplied sets `PYTHONCOERCECLOCALE=0` in the child's environment.
+See
+[Choose how a child environment is composed](users-guide.md#choose-how-a-child-environment-is-composed).
+
+### Process-group ownership costs the terminal
+
+`ProcessGroupPolicy.OWN_GROUP` spawns the child with `start_new_session=True`,
+so it leads a new session and cannot open `/dev/tty` or receive terminal
+`SIGINT` and `SIGHUP`. A launcher that must preserve the caller's session keeps
+`INHERIT` and forgoes descendant reclamation. See
+[Choose between descendant reclamation and the terminal](users-guide.md#choose-between-descendant-reclamation-and-the-terminal).
 
 ## Breaking changes
 
