@@ -3,11 +3,14 @@
 #
 # Extracts a release with `git archive` so no wheel or editable install can
 # shadow the tree, then counts the `cuprum.*` modules reached from
-# `import cuprum.sh` under three conditions: as shipped, with an emptied
-# `cuprum/__init__.py`, and with the three `SafeCmd` mixin modules emptied.
-# The third isolates the mixins' own import closures from the ordinary
-# internal imports, which is the distinction the ExecPlan's attribution rests
-# on.
+# `import cuprum.sh` under four conditions: as shipped, with an emptied
+# `cuprum/__init__.py`, with the three `SafeCmd` mixin modules replaced by
+# stubs, and with the mixin bases dropped from `SafeCmd` altogether.
+#
+# The conditions are cumulative: the tree is mutated in place and measured
+# after each change, so each count keeps every earlier intervention. The third
+# condition therefore measures the mixins with the facade already empty, not
+# the mixins alone; the fourth keeps both earlier changes.
 #
 # Usage: attribution_probe.sh PYTHON TAG_OR_REF OUTPUT_DIR
 set -euo pipefail

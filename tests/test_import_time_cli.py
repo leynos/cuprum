@@ -86,27 +86,27 @@ def test_main_defaults_to_the_standard_statements(
     # Literal expectations, not a loop over DEFAULT_STATEMENTS: a loop fed from
     # the same constant the code renders from passes whatever that constant
     # becomes, so it cannot catch a default that was dropped, reordered or
-    # renamed. These four rows are the documented set, in order.
-    for expected in (
+    # renamed. These four labels are the documented set, in order.
+    expected = [
         "import cuprum",
         "from cuprum import Program",
         "from cuprum import Program, ProgramCatalogu...",
         "import cuprum.sh",
-    ):
-        assert expected in table, f"the default table must include {expected!r}"
-    # Order matters: the cheapest statement is reported first, and a reordering
-    # would change which row a reader compares against which.
-    positions = [
-        table.index(expected)
-        for expected in (
-            "import cuprum",
-            "from cuprum import Program",
-            "from cuprum import Program, ProgramCatalogu...",
-            "import cuprum.sh",
-        )
     ]
-    assert positions == sorted(positions), (
-        f"the documented statements must appear in order, got {positions}"
+    # The statement is the second column, and it contains spaces, so read it by
+    # its column span rather than by splitting. Complete cells matter: "from
+    # cuprum import Program" is a prefix of the combined row's label, so a
+    # substring search would find that row first and accept a swap.
+    header, _, *rows = table.splitlines()
+    start = header.index("statement")
+    end = header.index("modules")
+    statements = [
+        line[start:end].strip()
+        for line in rows
+        if line.strip() and not set(line) <= {"-"}
+    ]
+    assert statements == expected, (
+        f"the documented statements must appear in order, got {statements}"
     )
     assert table.count("cuprum") >= 4, "every default row must reach its own line"
 
@@ -177,3 +177,45 @@ def test_measurement_json_reports_an_unstable_count_without_losing_samples(
     assert rendered["modules"] is None, "an unstable count must serialize as null"
     assert "modules_error" in rendered, "the reason must be carried alongside"
     assert len(rendered["samples"]) == 2, "the raw samples must be preserved"
+
+
+def test_main_exits_non_zero_when_a_module_count_is_unstable(
+    tmp_path: pth.Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A non-deterministic tree exits 1 after still writing its samples.
+
+    The measurement is not comparable, so a scripted caller must see a failure
+    rather than an exit 0 beside a document. The document is written first, so
+    the raw samples that show *why* the count varied survive the failure.
+    """
+    sample_a = bench.ImportSample("import cuprum", 1.0, 2.0, 41)
+    sample_b = bench.ImportSample("import cuprum", 1.0, 2.0, 42)
+    unstable = bench.ImportMeasurement(
+        label="tree",
+        root=str(tmp_path),
+        statement="import cuprum",
+        samples=(sample_a, sample_b),
+    )
+    root = suite_root(tmp_path, "tree", '"""Package."""\n')
+    output = tmp_path / "out.json"
+    monkeypatch.setattr(bench, "benchmark_tree", lambda *_a, **_k: (unstable,))
+
+    exit_code = bench.main([
+        "--root",
+        str(root),
+        "--statement",
+        "import cuprum",
+        "--repeat",
+        "2",
+        "--output",
+        str(output),
+        "--json",
+    ])
+
+    assert exit_code == 1, f"an unstable count must exit 1, got {exit_code}"
+    assert output.exists(), "the document must be written before the failure"
+    assert "unstable module count" in capsys.readouterr().err, (
+        "the reason must be reported on stderr"
+    )

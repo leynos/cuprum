@@ -5590,9 +5590,8 @@ recompute it. Pass `--compare <root>` twice to interleave two import roots —
 directories that *contain* a `cuprum` package, such as two `git archive`
 extractions — so a drifting load biases each equally. The harness asserts no
 threshold: it produces the numbers, and a human decides whether a delta is
-worth a code change. See
-[Package-root import cost and lazy re-exports](#package-root-import-cost-and-lazy-re-exports)
-for what the measurements showed and the follow-up they justify.
+worth a code change. See [the facade's measured cost][facade-import-cost] for
+what the measurements showed and the follow-up they justify.
 
 Generate a dry-run plan without executing hyperfine:
 
@@ -12069,10 +12068,11 @@ not benefit. The growth between beta2 and beta3 is in that closure — 148
 modules with an empty package facade in beta2, 209 in beta3 — and removing it
 would mean restructuring `cuprum.sh`'s import graph (the `SafeCmd` mixin bases
 and the ordinary internal imports listed in
-[the issue's ExecPlan](execplans/issue-823-investigate-import-time-cost-growth-between-beta2-and-beta3.md)),
-not deferring the facade. `benchmarks/import_time_benchmark.py` measures the
-before/after reproducibly; the raw records are under
-`docs/profiling/issue-823-import-time/`, including
+[the issue's ExecPlan][execplan-823]), not deferring the facade.
+`benchmarks/import_time_benchmark.py` measures the before/after reproducibly;
+the raw records are under `docs/profiling/issue-823-import-time/`, including
 `candidate-statement-paths.json`, which holds one sample set per access path.
 
+[execplan-823]: execplans/issue-823-investigate-import-time-cost-growth-between-beta2-and-beta3.md
+[facade-import-cost]: #package-root-import-cost-and-lazy-re-exports
 [issue-823]: https://github.com/leynos/cuprum/issues/823

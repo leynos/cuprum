@@ -128,13 +128,21 @@ no wheel and no developer install can shadow the tree) and counting
   `_subprocess_execution`, `_streams`, `_pipeline_internals`,
   `_process_lifecycle`, `_bounded_encoding`). Beta2's own floor was **148**.
 
-  `attribution_probe.sh` in the evidence directory reproduces these counts and
-  isolates the mixins: stubbing the three mixin modules drops beta3 to **206**
-  and removing the bases from `SafeCmd` altogether to **204**. Deferring
+  `attribution_probe.sh` in the evidence directory reproduces these counts. Its
+  conditions are cumulative — it mutates one tree and measures after each
+  change — so stubbing the three mixin modules drops beta3 to **206** *with the
+  facade already emptied*, and removing the bases from `SafeCmd` altogether
+  further drops it to **204** with both earlier changes retained. Deferring
   `cuprum/sh/__init__.py` and `cuprum/sinks/__init__.py` as well as stubbing
-  the mixins took the count to **183**; that figure belongs to the combined
-  experiment, not to the mixins alone. Every intermediate count above 183 is
-  therefore ordinary internal imports, not the facade.
+  the mixins took the count to **183**, again cumulatively; that figure belongs
+  to the combined experiment, not to the mixins alone.
+
+  Because the facades stay eager in the 206 and 204 rows, those counts cannot
+  be attributed to the mixins and internal imports exclusively: the eager
+  `cuprum/sh/__init__.py` and `cuprum/sinks/__init__.py` remain in the closure
+  for every row. The probe therefore bounds the mixin contribution rather than
+  partitioning the closure, and the attribution to "the run path" rests on the
+  import graph and the `-X importtime` profiles, not on these counts alone.
 - A separate, unrelated cross-family edge exists:
   `cuprum._process_handle_errors` imports `cuprum.byte_streams` purely for
   `StreamClosure`, and `cuprum._bounded_encoding` imports

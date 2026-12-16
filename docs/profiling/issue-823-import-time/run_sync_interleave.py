@@ -20,6 +20,10 @@ _REPEAT = int(sys.argv[2])
 _ROOTS: dict[str, str] = {"baseline": sys.argv[3], "candidate": sys.argv[4]}
 _OUTPUT = sys.argv[5]
 _PROBE = str(pathlib.Path(__file__).resolve().parent / "run_sync_probe.py")
+#: How long one probe may run. A module that blocks during import would
+#: otherwise hang the whole run with no document written; the timeout turns it
+#: into a failed sample instead.
+_PROBE_TIMEOUT_S = 120.0
 _ENV = {
     "PATH": os.defpath,
     "PYTHONNOUSERSITE": "1",
@@ -45,6 +49,7 @@ def sample(root: str) -> dict[str, typ.Any]:
         text=True,
         env=_ENV,
         cwd="/",
+        timeout=_PROBE_TIMEOUT_S,
         check=True,
     )
     fields = dict(part.split("=", 1) for part in completed.stdout.split())
@@ -66,12 +71,25 @@ def summarize(
     -------
     dict[str, typing.Any]
         The record written to the JSON document.
+
+    Raises
+    ------
+    ValueError
+        If no sample in *rows* succeeded, so no timing could be summarized.
     """
-    imports = [row["import_ms"] for row in rows]
-    workloads = [row["workload_ms"] for row in rows]
-    modules = sorted({int(row["modules"]) for row in rows})
+    # A run whose command failed still reports a timing. Such a sample must not
+    # reach the minimum or median, or a fast failure would read as a fast
+    # workload; the count is reported so an excluded sample is visible.
+    good = [row for row in rows if row["ok"]]
+    failed = len(rows) - len(good)
+    if not good:
+        msg = f"{label}: no successful samples out of {len(rows)}"
+        raise ValueError(msg)
+    imports = [row["import_ms"] for row in good]
+    workloads = [row["workload_ms"] for row in good]
+    modules = sorted({int(row["modules"]) for row in good})
     print(
-        f"{label:6} modules={modules} "
+        f"{label:6} modules={modules} ok={len(good)}/{len(rows)} "
         f"import min={min(imports):7.1f} med={statistics.median(imports):7.1f} "
         f"workload min={min(workloads):7.2f} med={statistics.median(workloads):7.2f}"
     )
@@ -80,6 +98,8 @@ def summarize(
         "root": root,
         "modules": modules,
         "samples": rows,
+        "samples_ok": len(good),
+        "samples_failed": failed,
         "import_min_ms": min(imports),
         "import_median_ms": statistics.median(imports),
         "workload_min_ms": min(workloads),

@@ -208,7 +208,37 @@ def main(argv: cabc.Sequence[str] | None = None) -> int:
         print(json.dumps(document, indent=2))
     else:
         print(summarize(measurements))
-    return 0
+    # Report an unstable module count after the table and JSON are written, so
+    # the raw samples survive for a reader who wants to see why it varied.
+    unstable = [m for m in measurements if _unstable_reason(m) is not None]
+    if not unstable:
+        return 0
+    print(
+        "unstable module count: the tree is not deterministic and cannot be compared",
+        file=sys.stderr,
+    )
+    for measurement in unstable:
+        print(
+            f"  {measurement.label} {measurement.statement!r}: "
+            f"{_unstable_reason(measurement)}",
+            file=sys.stderr,
+        )
+    return 1
+
+
+def _unstable_reason(measurement: ImportMeasurement) -> str | None:
+    """Return why *measurement*'s module count varied, or ``None`` if it did not.
+
+    Returns
+    -------
+    str | None
+        The instability description when the samples disagree, else ``None``.
+    """
+    try:
+        _ = measurement.modules
+    except ValueError as exc:
+        return str(exc)
+    return None
 
 
 if __name__ == "__main__":

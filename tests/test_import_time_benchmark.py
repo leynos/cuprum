@@ -10,6 +10,7 @@ not a property it can promise on a shared host.
 
 from __future__ import annotations
 
+import collections
 import pathlib as pth
 import re
 import sys
@@ -363,9 +364,11 @@ def test_compare_trees_reports_every_pair_exactly_once(
     assert all(len(m.samples) == repeat for m in measurements), (
         f"each measurement must hold {repeat} samples"
     )
-    assert len(calls) == len(roots) * len(statements) * repeat, (
-        f"expected {len(roots) * len(statements) * repeat} samples, got {len(calls)}"
-    )
-    assert set(calls) == set(samples), (
-        f"every pair must be sampled at least once, missing {set(samples) - set(calls)}"
+    # Compare per-pair counts, not just the total: a comparison that samples one
+    # pair too often and another too little has the right total and still passes
+    # a set-membership check, so the distribution is what has to be asserted.
+    expected_counts = dict.fromkeys(samples, repeat)
+    assert dict(collections.Counter(calls)) == expected_counts, (
+        "every pair must be sampled exactly "
+        f"{repeat} times, got {dict(collections.Counter(calls))}"
     )

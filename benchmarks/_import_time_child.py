@@ -252,7 +252,7 @@ def invoke_child(
     context = _RunContext(
         statement=statement, root=root, timeout_s=timeout_s, deadline=deadline
     )
-    with subprocess.Popen(  # ruff: ignore[subprocess-without-shell-equals-true] - argv form; the child code is generated here, not caller input
+    with subprocess.Popen(  # ruff: ignore[subprocess-without-shell-equals-true] - argv form; the -c code is built here from the operator's own --statement, which runs only on their machine
         [sys.executable, "-P", "-S", "-c", code, str(root)],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,

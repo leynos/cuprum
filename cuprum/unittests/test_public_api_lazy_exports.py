@@ -119,14 +119,18 @@ def test_a_star_import_exposes_the_published_surface() -> None:
     it is where a name declared in ``__all__`` but missing from the resolution
     table would fail rather than merely look absent.
     """
+    # The star import runs at module level so no `exec` is needed. Everything
+    # else is imported afterwards, and only names the star import bound are
+    # kept, so the helper imports cannot mask a missing published name.
     script = (
+        "from cuprum import *  # noqa: F403\n"
+        "namespace = dict(globals())\n"
         "import json\n"
-        "namespace = {}\n"
-        "exec('from cuprum import *', namespace)\n"
         "import cuprum\n"
-        "missing = [n for n in cuprum.__all__ if n not in namespace]\n"
-        "extra = [n for n in namespace if not n.startswith('__')"
-        " and n not in cuprum.__all__]\n"
+        "bound = {k for k in namespace if not k.startswith('__')"
+        " and k not in {'json', 'cuprum'}}\n"
+        "missing = [n for n in cuprum.__all__ if n not in bound]\n"
+        "extra = [n for n in bound if n not in cuprum.__all__]\n"
         "print(json.dumps({'missing': missing, 'extra': extra}))\n"
     )
 
