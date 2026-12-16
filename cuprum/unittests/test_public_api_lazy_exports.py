@@ -53,36 +53,58 @@ def test_every_reexport_resolves_to_its_defining_object(name: str) -> None:
     )
 
 
-def test_first_access_to_every_export_matches_the_defining_object() -> None:
-    """First access to each export resolves correctly in a fresh interpreter.
+@pytest.mark.parametrize("name", sorted(HOME_BY_NAME))
+def test_first_access_to_an_export_matches_its_defining_object(name: str) -> None:
+    """First access to one export resolves correctly in a fresh interpreter.
 
-    The in-process identity test above imports the defining module first, which
-    binds its name on the package and would let a facade that resolved the wrong
-    object pass. This case reads every export in a fresh interpreter before
-    anything imports the defining modules, so it exercises the first-access path
-    itself: ``cuprum.<name> is <home>.<name>`` for the whole surface, in one
-    child process.
+    Each name gets its own child process. A single child reading all of them
+    would not isolate first access: two exports can share a home, so an earlier
+    lookup can import the module a later one needs, and the later lookup would
+    then pass without exercising ``__getattr__`` at all. Here ``cuprum.<name>``
+    is the first thing the child reads, and the comparison runs afterwards.
     """
-    script = (
-        "import json\n"
-        "import cuprum\n"
-        "from cuprum._exports import HOME_BY_NAME\n"
-        "import importlib\n"
-        "mismatched = []\n"
-        "for name, home in HOME_BY_NAME.items():\n"
-        "    value = getattr(cuprum, name)\n"
-        "    module = importlib.import_module(home)\n"
-        "    if value is not getattr(module, name):\n"
-        "        mismatched.append(name)\n"
-        "print(json.dumps(mismatched))\n"
+    resolved = _first_access_identity_in_fresh_process(name, HOME_BY_NAME[name])
+
+    assert resolved is True, (
+        f"cuprum.{name} must be {HOME_BY_NAME[name]}.{name} on first access in a "
+        "fresh interpreter"
     )
 
-    mismatched = typ.cast("list[str]", json.loads(_run_in_fresh_process(script)))
 
-    assert mismatched == [], (
-        "every export must be its defining module's object on first access in a "
-        f"fresh interpreter; mismatched: {mismatched}"
+def test_representative_import_orders_agree() -> None:
+    """Reaching the surface in different orders yields the same objects.
+
+    Which module a lookup imports first depends on the order a caller touches
+    the names, so the facade must not depend on it. Each order runs in its own
+    child and reports the identity outcome for the whole surface.
+    """
+    orders = (
+        ("Program", "ProgramCatalogue", "sh"),
+        ("sh", "Program", "ProgramCatalogue"),
+        ("ProgramCatalogue", "sh", "Program"),
     )
+    for order in orders:
+        script = (
+            "import json\n"
+            "import cuprum\n"
+            "import importlib\n"
+            "from cuprum._exports import HOME_BY_NAME, SUBMODULES\n"
+            f"order = {order!r}\n"
+            "bad = []\n"
+            "for name in order:\n"
+            "    value = getattr(cuprum, name)\n"
+            "    if name in SUBMODULES:\n"
+            "        expected = importlib.import_module(SUBMODULES[name])\n"
+            "    else:\n"
+            "        expected = getattr(\n"
+            "            importlib.import_module(HOME_BY_NAME[name]), name\n"
+            "        )\n"
+            "    if value is not expected:\n"
+            "        bad.append(name)\n"
+            "print(json.dumps(bad))\n"
+        )
+        bad = typ.cast("list[str]", json.loads(_run_in_fresh_process(script)))
+        assert bad == [], f"order {order} resolved {bad} to the wrong object"
 
 
 def test_a_star_import_exposes_the_published_surface() -> None:
@@ -292,6 +314,23 @@ def _run_in_fresh_process(script: str) -> str:
         env={"PYTHONPATH": str(_package_root()), "PATH": "/usr/bin:/bin"},
     )
     return completed.stdout.strip()
+
+
+def _first_access_identity_in_fresh_process(name: str, home: str) -> bool:
+    """Read ``cuprum.<name>`` first in a fresh interpreter and compare identity.
+
+    Returns
+    -------
+    bool
+        ``True`` when the first attribute access yields *home*'s object.
+    """
+    stdout = _run_in_fresh_process(
+        "import cuprum\n"
+        f"value = cuprum.{name}\n"
+        f"import {home} as home\n"
+        f"print(value is getattr(home, {name!r}))\n"
+    )
+    return stdout == "True"
 
 
 def _missing_from_dir_in_fresh_process() -> list[str]:

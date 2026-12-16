@@ -83,9 +83,32 @@ def test_main_defaults_to_the_standard_statements(
 
     table = capsys.readouterr().out
     assert "modules" in table, "the default rendering is the summary table"
-    for statement in bench.DEFAULT_STATEMENTS:
-        rendered = statement if len(statement) <= 46 else statement[:43] + "..."
-        assert rendered in table, f"the table must include {statement!r}"
+    # Literal expectations, not a loop over DEFAULT_STATEMENTS: a loop fed from
+    # the same constant the code renders from passes whatever that constant
+    # becomes, so it cannot catch a default that was dropped, reordered or
+    # renamed. These four rows are the documented set, in order.
+    for expected in (
+        "import cuprum",
+        "from cuprum import Program",
+        "from cuprum import Program, ProgramCatalogu...",
+        "import cuprum.sh",
+    ):
+        assert expected in table, f"the default table must include {expected!r}"
+    # Order matters: the cheapest statement is reported first, and a reordering
+    # would change which row a reader compares against which.
+    positions = [
+        table.index(expected)
+        for expected in (
+            "import cuprum",
+            "from cuprum import Program",
+            "from cuprum import Program, ProgramCatalogu...",
+            "import cuprum.sh",
+        )
+    ]
+    assert positions == sorted(positions), (
+        f"the documented statements must appear in order, got {positions}"
+    )
+    assert table.count("cuprum") >= 4, "every default row must reach its own line"
 
 
 def test_main_reports_bad_arguments_as_usage_errors(tmp_path: pth.Path) -> None:

@@ -25,7 +25,9 @@ rather than trust them.
 - `run-sync-3.13.json`, `run_sync_probe.py`, `run_sync_interleave.py`: the
   one-shot `run_sync` workload the issue is actually about — build a catalogue,
   make a command, run it — sampled 30 times per tree on CPython 3.13.13 and
-  interleaved by `run_sync_interleave.py`.
+  interleaved by `run_sync_interleave.py`. Every sample records the child's own
+  `ok` flag and interpreter version, so the document itself shows that all 60
+  commands succeeded on the interpreter it names.
 - `attribution_probe.sh`: regenerates the attribution counts below from a
   `git archive` of a release, so the empty-facade and mixin experiments can be
   re-run rather than taken on trust.

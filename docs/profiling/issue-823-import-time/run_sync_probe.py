@@ -34,5 +34,5 @@ _WORKLOAD_MS = (time.perf_counter() - _STARTED_WORKLOAD) * 1000.0
 
 print(
     f"import={_IMPORT_MS:.6f} workload={_WORKLOAD_MS:.6f} "
-    f"modules={_MODULES} ok={_result.ok}"
+    f"modules={_MODULES} ok={_result.ok} interpreter={sys.version.split()[0]}"
 )

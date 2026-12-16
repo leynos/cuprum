@@ -5573,6 +5573,27 @@ Run the hyperfine end-to-end throughput benchmarks, which write
 make benchmark-e2e
 ```
 
+Measure the fixed cost a process pays to import Cuprum, which the throughput
+harnesses deliberately amortize away:
+
+```bash
+make benchmark-import
+```
+
+It writes `dist/benchmarks/import-time.json` and prints the same summary table.
+Each sample runs in a fresh interpreter started with `-P`, `-S` and a cleared
+environment, so a developer's editable install cannot shadow the tree under
+test. The repeat count is `IMPORT_TIME_REPEAT` (default 20), and every raw
+sample is retained in the document rather than only the summary, because the
+minimum is the figure to quote on a loaded host and a reader may want to
+recompute it. Pass `--compare <root>` twice to interleave two import roots —
+directories that *contain* a `cuprum` package, such as two `git archive`
+extractions — so a drifting load biases each equally. The harness asserts no
+threshold: it produces the numbers, and a human decides whether a delta is
+worth a code change. See
+[Package-root import cost and lazy re-exports](#package-root-import-cost-and-lazy-re-exports)
+for what the measurements showed and the follow-up they justify.
+
 Generate a dry-run plan without executing hyperfine:
 
 ```bash

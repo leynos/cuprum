@@ -17,7 +17,7 @@ import typing as typ
 
 _PYTHON = sys.argv[1]
 _REPEAT = int(sys.argv[2])
-_ROOTS: dict[str, str] = {"a": sys.argv[3], "b": sys.argv[4]}
+_ROOTS: dict[str, str] = {"baseline": sys.argv[3], "candidate": sys.argv[4]}
 _OUTPUT = sys.argv[5]
 _PROBE = str(pathlib.Path(__file__).resolve().parent / "run_sync_probe.py")
 _ENV = {
@@ -27,13 +27,17 @@ _ENV = {
 }
 
 
-def sample(root: str) -> dict[str, float]:
+def sample(root: str) -> dict[str, typ.Any]:
     """Run one fresh-interpreter probe against *root*.
+
+    The probe's ``ok`` field is kept rather than parsed and dropped: a run whose
+    command failed still reports a timing, and a record that discarded the flag
+    could not establish that every measured workload succeeded.
 
     Returns
     -------
-    dict[str, float]
-        The probe's ``import``, ``workload`` and ``modules`` fields.
+    dict[str, float | bool]
+        The probe's ``import``, ``workload``, ``modules`` and ``ok`` fields.
     """
     completed = subprocess.run(  # ruff: ignore[subprocess-without-shell-equals-true] - argv form, fixed probe
         [_PYTHON, "-P", "-S", _PROBE, root],
@@ -48,11 +52,13 @@ def sample(root: str) -> dict[str, float]:
         "import_ms": float(fields["import"]),
         "workload_ms": float(fields["workload"]),
         "modules": float(fields["modules"]),
+        "ok": fields["ok"] == "True",
+        "interpreter": fields["interpreter"],
     }
 
 
 def summarize(
-    label: str, root: str, rows: list[dict[str, float]]
+    label: str, root: str, rows: list[dict[str, typ.Any]]
 ) -> dict[str, typ.Any]:
     """Build one measurement record and print its summary line.
 
@@ -83,14 +89,16 @@ def summarize(
 
 def main() -> None:
     """Sample both roots round by round and write the document."""
-    samples: dict[str, list[dict[str, float]]] = {name: [] for name in _ROOTS}
+    samples: dict[str, list[dict[str, typ.Any]]] = {name: [] for name in _ROOTS}
     for _ in range(_REPEAT):
         for name, root in _ROOTS.items():
             samples[name].append(sample(root))
 
     records = [summarize(name, _ROOTS[name], samples[name]) for name in _ROOTS]
     document = {
-        "interpreter": sys.version,
+        "interpreter": sorted({
+            row["interpreter"] for rows in samples.values() for row in rows
+        }),
         "repeat": _REPEAT,
         "workload": (
             "ProgramCatalogue.from_programs + sh.make + python('-c','pass').run_sync()"

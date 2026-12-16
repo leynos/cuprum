@@ -118,6 +118,31 @@ build keeps the same typing support as a binary install. No configuration is
 needed: a checker that resolves the installed package picks the marker up on
 its own.
 
+### What `import cuprum` loads
+
+Public names resolve on first use rather than at import. A bare `import cuprum`
+loads only the package itself — a few milliseconds rather than the hundreds of
+modules and ~150 ms that importing the whole surface used to cost — and
+touching a name such as `Program`, `ProgramCatalogue` or `sh` imports just the
+module that defines it. The cost therefore follows what a program actually
+reaches:
+
+- `import cuprum` alone is the cheapest.
+- `cuprum.Program` adds its own small module.
+- `cuprum.ProgramCatalogue` pulls in `cuprum.catalogue`, which is larger.
+- `cuprum.sh` still loads the whole run path, so a one-shot `run_sync` caller
+  pays about what it did before. That cost is a separate, tracked question; the
+  lazy facade does not change it.
+
+Two consequences are worth knowing. Names are still the real objects from their
+defining modules, so `cuprum.Program is cuprum.program.Program` and
+`isinstance` and identity checks behave as before. And because an import now
+happens at the attribute read rather than at `import cuprum`, a broken
+installation reports its `ImportError` at the first use of the affected name. A
+program that wants to fail early should touch the names it needs, or import
+their defining modules directly, before doing work that assumes the package is
+sound.
+
 ## Run a command
 
 Running a command takes four steps, and each one has a job:
