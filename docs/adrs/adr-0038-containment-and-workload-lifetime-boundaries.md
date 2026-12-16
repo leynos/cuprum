@@ -154,14 +154,24 @@ every Cuprum event.
    the instance was replaced or inspection failed, retain the charge until
    independent reconciliation accounts for that work.
 3. For direct work or a verified in-scope kache configuration, verified
-   emptiness discharges the scope obligation. For detached sccache work, keep
-   the token in `SERVER_DRAIN` until the managed service is stopped and its
-   control group independently verified empty under ADR-006. A scheduler would
-   likewise require its own terminal work receipt.
+   emptiness discharges the scope obligation. For detached sccache work, a
+   conservative policy holds the token in `SERVER_DRAIN` until the service
+   stops and its control group is verified empty. A scheduler would likewise
+   require its own terminal work receipt.
 4. Persist the evidence and return capacity exactly once per reservation
    only after all obligations clear. On restart reconcile outstanding records
    before admitting replacements. Buildlimits retains guildmaster, systemd
    policy, admission, cache accounting and crash recovery.
+
+The [ADR-006 addendum][addendum] describes a less restrictive policy. It
+estimates surplus capacity from visible compiler trees. An accepted request may
+have no visible compiler yet, and an idle group can receive credit for another
+group’s compiler. Either can lead to premature release. This estimate cannot
+prove drain. Stopped-and-empty evidence still governs start-up and recovery
+accounting. The pinned [Buildlimits ADR-012][attribution] marks this refinement
+as proposed and implemented on an issue branch. Verify the deployed policy
+before relying on attributed release. Neither policy derives capacity from
+`settled`.
 
 ## Consequences and follow-ups
 
@@ -216,6 +226,8 @@ launcher mechanism and supported platform combinations belong there.
 [launch]: https://github.com/leynos/buildlimits/blob/29173fba5a56671790807beb1b1a4f426e25e3d0/buildlimits/launch.py
 [groups]: https://github.com/leynos/buildlimits/blob/29173fba5a56671790807beb1b1a4f426e25e3d0/buildlimits/groups.py
 [cache]: https://github.com/leynos/buildlimits/blob/29173fba5a56671790807beb1b1a4f426e25e3d0/docs/adrs/adr-0006-kache-cache-backend.md
+[addendum]: https://github.com/leynos/buildlimits/blob/29173fba5a56671790807beb1b1a4f426e25e3d0/docs/adrs/adr-0006-kache-cache-backend.md#L766-L776
+[attribution]: https://github.com/leynos/buildlimits/blob/29173fba5a56671790807beb1b1a4f426e25e3d0/docs/adrs/adr-0012-attributed-server-drain-release.md
 [coverage]: https://github.com/leynos/shared-actions/blob/a9e83dc3b9692e13912aeef001968007f99d232f/.github/actions/generate-coverage/scripts/_coverage_command.py
 [cgroup]: https://docs.kernel.org/admin-guide/cgroup-v2.html
 [scope]: https://www.freedesktop.org/software/systemd/man/latest/systemd.scope.html
