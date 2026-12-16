@@ -214,8 +214,14 @@ def _watch_writer_completion(
         # callback the loop ran after it. The clock here is only the fallback
         # for a writer that never reached its own timestamp, such as one
         # cancelled before it started.
+        #
+        # The recorded value is tested against ``None`` rather than for truth:
+        # a monotonic clock may legitimately read exactly ``0.0``, and a
+        # truthiness test would replace that on-time stamp with the later
+        # callback clock, turning a run that met its deadline into a timeout.
         if completion.finished_at is None:
-            completion.finished_at = _recorded_completion(tasks) or clock()
+            recorded = _recorded_completion(tasks)
+            completion.finished_at = clock() if recorded is None else recorded
         idle.set()
 
     writer.add_done_callback(record)

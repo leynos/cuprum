@@ -418,6 +418,27 @@ class _MalformedThenEndReader:
         raise OSError
 
 
+class _StartedThenStallsReader:
+    """A control reader that publishes a started record, then stalls.
+
+    The channel never ends and never publishes a final record, so the reclaim's
+    shared deadline expires while the drain is still reading. That makes it the
+    case where partial progress either survives the cancellation or is lost.
+    """
+
+    def __init__(self) -> None:
+        """Start before the started record."""
+        self._sent = False
+
+    async def next_message(self) -> dict[str, object] | None:
+        """Yield the started record once, then never return again."""
+        if not self._sent:
+            self._sent = True
+            return {"type": "started", "pid": _COMMAND_PID}
+        await asyncio.sleep(3600)
+        return None
+
+
 class _EmptyChannelReader:
     """A control reader that ends before publishing anything.
 
