@@ -44,6 +44,7 @@ __all__ = [
     "_GatedProcess",
     "_HandleConfig",
     "_byte_handle",
+    "_stage_observation",
 ]
 
 #: Grace the teardown allows between ``SIGTERM`` and ``SIGKILL``. Short,
@@ -109,10 +110,33 @@ class _GatedProcess:
         return self.returncode
 
     def publish(self, code: int) -> None:
-        """Publish *code* as the double's exit and release its waiter."""
+        """Publish *code* as the double's exit and release its waiter.
+
+        Idempotent: the safety release may have already published a code, and
+        a caller publishing its own afterwards would otherwise have to know.
+        """
         if self.returncode is None:
             self.returncode = code
         self.release.set()
+
+    def release_after(self, seconds: float) -> None:
+        """Release the double after *seconds*, whatever the test is doing.
+
+        This exists to turn a hang into a failure. A teardown with no ceiling
+        never returns the caller, and a shielded wait absorbs the cancellation
+        a test timeout would deliver, so a broken implementation would stall
+        the whole session rather than failing one case. Releasing the child
+        from a timer the loop owns means a broken implementation returns — late
+        — and the case's own assertions then fail on the facts they check.
+
+        The delay must be far longer than every bound and grace a case uses, so
+        it cannot fire while the behaviour under test is passing.
+        """
+        asyncio.get_running_loop().call_later(
+            seconds,
+            self.publish,
+            _KILLED,
+        )
 
 
 @dc.dataclass(slots=True)
@@ -176,6 +200,29 @@ async def _consumer(delay: float = 0.0) -> _CapturedDrain:
     """Stand in for a consumer that has already drained its pipe."""
     await asyncio.sleep(max(0, delay))
     return captured(b"")
+
+
+def _stage_observation() -> _StageObservation:
+    """Return an observation with no hooks, for a seam that needs one.
+
+    The bounded teardown reports a handoff against an observation, so a test
+    that drives it directly needs a real one. Nothing observes this, which is
+    also the unobserved case the handoff must tolerate.
+
+    Returns
+    -------
+    _StageObservation
+        The observation, carrying a fresh execution id and no hooks.
+    """
+    return _StageObservation(
+        cmd=python_builder()("-c", "pass"),
+        hooks=_ExecutionHooks(before_hooks=(), after_hooks=(), observe_hooks=()),
+        tags={},
+        cwd=None,
+        env_overlay=None,
+        pending_tasks=[],
+        wall_clock=time.monotonic,
+    )
 
 
 def _byte_handle(

@@ -24,15 +24,18 @@ import typing as typ
 
 import pytest
 
+from cuprum._process_handle.settle import _settle_teardown_bounded
 from cuprum._teardown_supervisor import (
     _REAP_OPERATION,
     _supervised_teardown_count,
+    _TeardownBound,
 )
 from cuprum.unittests._byte_teardown_support import (
     _byte_handle,
     _EventRecorder,
     _GatedProcess,
     _HandleConfig,
+    _stage_observation,
 )
 from cuprum.unittests._signal_statuses import _TERMINATED
 
@@ -43,11 +46,24 @@ if typ.TYPE_CHECKING:
 _UNREACHED_BOUND = 30.0
 #: A bound that expires while the reap is still gated.
 _EXPIRED_BOUND = 0.02
+#: The stop failure the arbitration cases raise and match on.
+_STOP_FAILED = "stop failed"
+#: The block failure that must outrank a teardown failure.
+_BLOCK_FAILED = "block failed"
+#: Reported when the settle runs after a stop the arbitration rejected.
+_SETTLE_RAN = "settle ran"
 #: How long a settlement is given to publish its end. The suite's own timeout
 #: is 30 s; this is the per-case budget and is only reached by a real hang.
 _SETTLE_TIMEOUT_S = 10.0
 #: Event-loop turns allowed for a finished teardown's done callback to run.
 _SUPERVISOR_TURNS = 20
+#: How long a gated child is left gated before the loop releases it anyway.
+#:
+#: Far longer than any bound or grace a case uses, so it never fires while the
+#: behaviour under test is passing. It exists so an implementation that ignored
+#: its bound returns late and fails its assertions, rather than absorbing the
+#: cancellation a test timeout delivers and stalling the session.
+_SAFETY_RELEASE_S = 5.0
 
 
 async def _settle(recorder: _EventRecorder) -> None:
@@ -77,6 +93,7 @@ def _gated_handle(
 ) -> tuple[RunningBytesCommand, _GatedProcess]:
     """Return a byte handle and its gated child, observed through *recorder*."""
     process = _GatedProcess()
+    process.release_after(_SAFETY_RELEASE_S)
     handle, _observation = _byte_handle(
         process,
         _HandleConfig(
@@ -302,6 +319,77 @@ def test_a_teardown_that_finishes_inside_the_bound_reports_as_before() -> None:
         assert handle.result is not None, "the settlement must be recorded"
         assert recorder.of_phase("teardown_error") == [], (
             f"a teardown inside its bound must not hand off, got {recorder.phases!r}"
+        )
+
+    asyncio.run(scenario())
+
+
+def test_a_teardown_failure_inside_the_bound_reaches_the_caller() -> None:
+    """A bound the teardown beats changes only the waiting, not the rule.
+
+    The arbitration the shared teardown states must survive the ceiling: with
+    no block exception pending, an ordinary teardown failure is what the caller
+    is owed. This drives the seam directly, because a handle's own stop cannot
+    be made to fail on demand.
+    """
+
+    async def failing_stop() -> None:
+        """Suspend once, then raise: the failure a real stop can produce."""
+        await asyncio.sleep(0)
+        raise RuntimeError(_STOP_FAILED)
+
+    async def settle() -> typ.Never:
+        """Fail the case: a failed stop must keep the settle out of the result."""
+        await asyncio.sleep(0)
+        raise AssertionError(_SETTLE_RAN)
+
+    async def scenario() -> None:
+        """Fail the stop inside a generous bound and check it propagates."""
+        with pytest.raises(RuntimeError, match=_STOP_FAILED):
+            await _settle_teardown_bounded(
+                failing_stop(),
+                settle,
+                None,
+                bound=_TeardownBound(
+                    timeout=_UNREACHED_BOUND,
+                    observation=_stage_observation(),
+                    pid=None,
+                ),
+            )
+
+    asyncio.run(scenario())
+
+
+def test_a_block_error_still_suppresses_a_teardown_failure_inside_the_bound() -> None:
+    """The bound does not disturb the suppression the block's error earns.
+
+    A block that already failed keeps its own error: the teardown's ordinary
+    failure is not raised over it. The bounded path must not turn that into a
+    raise just because it drives the pair through a task.
+    """
+
+    async def failing_stop() -> None:
+        """Suspend once, then raise: the failure a real stop can produce."""
+        await asyncio.sleep(0)
+        raise RuntimeError(_STOP_FAILED)
+
+    async def settle() -> typ.Never:
+        """Fail the case: a failed stop must keep the settle out of the result."""
+        await asyncio.sleep(0)
+        raise AssertionError(_SETTLE_RAN)
+
+    async def scenario() -> None:
+        """Fail the stop beside a pending block error and check silence."""
+        # Must not raise: the block's own error is what the caller sees.
+        await _settle_teardown_bounded(
+            failing_stop(),
+            settle,
+            RuntimeError(_BLOCK_FAILED),
+            bound=_TeardownBound(
+                timeout=_UNREACHED_BOUND,
+                observation=_stage_observation(),
+                pid=None,
+            ),
         )
 
     asyncio.run(scenario())

@@ -280,6 +280,12 @@ async def _settle_teardown_bounded[T, ResultT: _AnyCommandResult](
         return
     # ``_settle_teardown`` raises into the task what the unbounded path raises
     # to its caller, so reading the task is the whole of the arbitration here.
+    # A cancelled task has no exception to read — ``exception()`` raises the
+    # cancellation it ended with — and nothing here cancels it, so that state
+    # means the loop is shutting down and there is no teardown outcome to
+    # report.
+    if task.cancelled():
+        return
     failure = task.exception()
     if failure is not None:
         raise failure
