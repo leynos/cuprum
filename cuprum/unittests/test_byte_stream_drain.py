@@ -16,6 +16,7 @@ import pytest
 
 from cuprum import (
     ConsumerCancelledError,
+    EchoStream,
     ExecutionContext,
     LiveStreamError,
     RunOutputOptions,
@@ -24,12 +25,13 @@ from cuprum import (
     StreamClosure,
     StreamClosures,
 )
+from cuprum._byte_stream.claim import _StreamClaim
 from cuprum.unittests._live_byte_stream_support import _PYTHON
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
-    from cuprum import ByteChunk, RunningBytesCommand
+    from cuprum import ByteChunk, ByteStreamReader, RunningBytesCommand
 
 #: The payload each child writes to one stream before its four bytes to the
 #: other. It must exceed the *whole* unread slack — the live queue, asyncio's
@@ -315,17 +317,35 @@ _HELD_SHORT = (
 async def _refused_while_held(
     hold: cabc.Callable[[RunningBytesCommand], cabc.Awaitable[None]],
 ) -> None:
-    """Start *hold*, prove a drain is refused, then release and drain again."""
+    """Start *hold*, prove a drain is refused, then release and drain again.
+
+    Whether the reader is owned is observed through the reader itself, so the
+    refusal check runs against the precondition it depends on rather than a
+    fixed delay. A runner slow enough to matter makes this wait, not fail.
+    """
     async with await _start(_HELD_SHORT) as handle:
         held = asyncio.ensure_future(hold(handle))
-        await asyncio.sleep(0.05)
+        await _wait_until_claimed(handle.stdout)
         with pytest.raises(StreamClaimedError) as raised:
             await handle.drain(stderr=_discard)
-        assert raised.value.stream is not None, "the refusal must name a stream"
+        assert raised.value.stream is EchoStream.STDOUT, (
+            f"the refusal must name the conflicting stdout reader, got "
+            f"{raised.value.stream!r}"
+        )
         await asyncio.wait_for(held, _AWAIT_TIMEOUT_S)
         await asyncio.wait_for(handle.drain(), _AWAIT_TIMEOUT_S)
         result = await handle.wait()
     assert result.ok, f"the child exited {result.exit_code}"
+
+
+async def _wait_until_claimed(reader: ByteStreamReader) -> None:
+    """Wait until *reader* is claimed by a consumer other than this drain."""
+    deadline = asyncio.get_running_loop().time() + _AWAIT_TIMEOUT_S
+    while reader._claim is _StreamClaim.FREE:
+        assert asyncio.get_running_loop().time() < deadline, (
+            "the holding consumer never claimed its reader"
+        )
+        await asyncio.sleep(0.01)
 
 
 def test_drain_refuses_a_reader_another_drain_owns() -> None:
@@ -413,6 +433,82 @@ def test_drain_reports_a_self_cancelled_consumer_as_a_consumer_error() -> None:
             )
             assert isinstance(raised.value.__cause__, asyncio.CancelledError), (
                 "the consumer's cancellation must be chained"
+            )
+            await asyncio.wait_for(handle.wait(), _AWAIT_TIMEOUT_S)
+
+    asyncio.run(scenario())
+
+
+def test_drain_names_the_consumer_that_initiated_the_stop() -> None:
+    """The stream named is the one whose consumer stopped, not its sibling.
+
+    stderr cancels itself while stdout is still waiting for input, so a
+    supervisor that reported the first *cancelled* task would blame stdout.
+    The error must name stderr and chain stderr's own cancellation.
+    """
+
+    async def scenario() -> None:
+        """Cancel the stderr consumer while stdout is parked on the queue."""
+
+        async def cancelling(_chunk: ByteChunk) -> None:
+            """End the stderr consumer with its own cancellation."""
+            await asyncio.sleep(0)
+            raise asyncio.CancelledError
+
+        code = (
+            "import sys, time\n"
+            "sys.stderr.buffer.write(b'e')\n"
+            "sys.stderr.buffer.flush()\n"
+            "time.sleep(1.0)\n"
+            "sys.stdout.buffer.write(b'o')\n"
+            "sys.stdout.buffer.flush()\n"
+        )
+        async with await _start(code) as handle:
+            with pytest.raises(ConsumerCancelledError) as raised:
+                await asyncio.wait_for(
+                    handle.drain(stderr=cancelling),
+                    _AWAIT_TIMEOUT_S,
+                )
+            assert raised.value.stream == "stderr", (
+                f"the initiator is stderr, got {raised.value.stream!r}"
+            )
+            assert isinstance(raised.value.__cause__, asyncio.CancelledError), (
+                "the initiator's cancellation must be chained"
+            )
+            await asyncio.wait_for(handle.wait(), _AWAIT_TIMEOUT_S)
+
+    asyncio.run(scenario())
+
+
+def test_drain_surfaces_a_base_exception_from_a_consumer() -> None:
+    """A consumer's ``SystemExit`` reaches the caller, not the event loop.
+
+    Without containment it would escape the worker task, so ``gather`` would
+    never return and the caller would never see it.
+    """
+
+    async def scenario() -> None:
+        """Raise ``SystemExit`` from the stdout consumer."""
+
+        async def exiting(_chunk: ByteChunk) -> None:
+            """End the consumer with a base exception."""
+            await asyncio.sleep(0)
+            raise SystemExit(3)
+
+        code = (
+            "import sys, time\n"
+            "sys.stdout.buffer.write(b'x' * 4096)\n"
+            "sys.stdout.buffer.flush()\n"
+            "time.sleep(1.0)\n"
+        )
+        async with await _start(code) as handle:
+            with pytest.raises(SystemExit) as raised:
+                await asyncio.wait_for(
+                    handle.drain(stdout=exiting),
+                    _AWAIT_TIMEOUT_S,
+                )
+            assert raised.value.code == 3, (
+                f"the consumer's own exit must propagate, got {raised.value!r}"
             )
             await asyncio.wait_for(handle.wait(), _AWAIT_TIMEOUT_S)
 

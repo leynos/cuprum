@@ -84,12 +84,16 @@ _HELD = (
     "sys.stdin.buffer.read()\n"
 )
 
+# Writes both streams and then waits for stdin, so the parent's ``aclose()``
+# cannot race the child's own exit. Without the wait, a fast exit could publish
+# ``EOF`` before the close and the scenario would fail for the wrong reason.
 _BOTH_SHORT = (
     "import sys\n"
     "sys.stdout.buffer.write(b'out')\n"
     "sys.stdout.buffer.flush()\n"
     "sys.stderr.buffer.write(b'err')\n"
     "sys.stderr.buffer.flush()\n"
+    "sys.stdin.buffer.read()\n"
 )
 
 
@@ -248,31 +252,53 @@ async def drain_held_while_observing(child: Child) -> Observation:
 
 
 async def competing_drains(child: Child) -> Observation:
-    """Start a drain, then attempt a second while the first owns the readers."""
+    """Start a drain, then attempt a second while the first owns the readers.
+
+    The second drain is bounded, and the handle is owned by an ``async with``
+    block from before either drain starts. If the ownership check ever stops
+    refusing, the second drain would wait for EOF while the child waits for
+    stdin, so the bound is what turns a regression into a failure instead of a
+    hung suite, and the block is what still stops the child on that failure.
+
+    Returns
+    -------
+    Observation
+        The refusal, plus the winning drain's closures and clean-end flag.
+    """
     released = asyncio.Event()
     observation = Observation()
     handle = await _held_handle(child, released)
-    first = asyncio.ensure_future(handle.drain(stdout=_consumer_into(bytearray())))
-    await asyncio.sleep(0.05)
-    try:
-        await handle.drain()
-    except StreamClaimedError as error:
-        observation.refusal = error
-    await _finish_held(handle, observation, first, released)
+    async with handle:
+        first = asyncio.ensure_future(handle.drain(stdout=_consumer_into(bytearray())))
+        await asyncio.sleep(0.05)
+        try:
+            await asyncio.wait_for(handle.drain(), AWAIT_TIMEOUT_S)
+        except StreamClaimedError as error:
+            observation.refusal = error
+        await _finish_held(handle, observation, first, released)
     return observation
 
 
 async def closed_then_drained(child: Child) -> Observation:
     """Close stdout before draining both streams."""
+    released = asyncio.Event()
     err = bytearray()
     observation = Observation()
-    async with await _PYTHON("-c", child.code).start_bytes() as handle:
+    handle = await _held_handle(child, released)
+    try:
         await handle.stdout.aclose()
+        released.set()
         closures = await asyncio.wait_for(
             handle.drain(stderr=_consumer_into(err)),
             AWAIT_TIMEOUT_S,
         )
-        observation.result = await handle.wait(timeout=AWAIT_TIMEOUT_S)
+        observation.result = await asyncio.wait_for(
+            handle.wait(timeout=AWAIT_TIMEOUT_S),
+            AWAIT_TIMEOUT_S,
+        )
+    finally:
+        released.set()
+        await handle.terminate()
     observation.err = bytes(err)
     _record_closures(observation, closures)
     return observation

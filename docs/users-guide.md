@@ -4377,10 +4377,11 @@ a separately serviced diagnostic channel. A process fake is exactly this shape.
 The two streams also end independently. One may finish while the other and the
 child remain live, and an application may close an unneeded reader with
 `aclose()` without closing the other or stopping the child, while capture
-continues. Two platform limits apply: a stream ends when every handle to its
-pipe closes (so a descendant that inherited the pipe can delay `EOF` past the
-direct child's exit), and a pipe closed by a still-running child is reported as
-`EOF` on POSIX but not on Windows.
+continues. A stream ends when every *write* handle to its pipe is closed, on
+both platforms: a child that wants to end stdout early must close the
+descriptor itself rather than only the Python stream object, and a descendant
+that inherited the pipe keeps it open and can delay `EOF` past the direct
+child's exit.
 
 The streams may also need different framing, destinations, consumers, and
 backpressure. Binary stdout and diagnostic stderr are a natural pair; each
@@ -4457,13 +4458,15 @@ from cuprum import Program, ProgramCatalogue, StdinStream, StreamClosure, sh
 
 catalogue = ProgramCatalogue.from_programs(sys.executable, name="live-repl")
 python = sh.make(Program(sys.executable), catalogue=catalogue)
+# Binary I/O on purpose: text mode translates newlines on Windows, which would
+# make the byte assertion below platform-dependent.
 CHILD = (
     "import sys\n"
-    "sys.stdout.write('ready>')\n"
-    "sys.stdout.flush()\n"
-    "line = sys.stdin.readline()\n"
-    "sys.stdout.write('echo:' + line)\n"
-    "sys.stdout.flush()\n"
+    "sys.stdout.buffer.write(b'ready>')\n"
+    "sys.stdout.buffer.flush()\n"
+    "line = sys.stdin.buffer.readline()\n"
+    "sys.stdout.buffer.write(b'echo:' + line)\n"
+    "sys.stdout.buffer.flush()\n"
 )
 
 

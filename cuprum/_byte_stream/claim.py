@@ -73,7 +73,28 @@ def _take_manual_claim(reader: ByteStreamReader) -> None:
     if claim is _StreamClaim.FREE:
         reader._claim = _StreamClaim.MANUAL
         return
-    raise StreamClaimedError(reader.stream, owner="the drain helper")
+    raise StreamClaimedError(reader.stream, owner=_owner_of(claim))
+
+
+def _owner_of(claim: _StreamClaim) -> str:
+    """Describe who holds *claim*, for the refusal message.
+
+    The description is derived from the conflicting claim rather than fixed by
+    the refusing call site, so a manual-versus-manual conflict does not blame
+    the drain helper and a drain-versus-drain conflict does not claim "another
+    consumer" when it is really another drain.
+
+    Parameters
+    ----------
+    claim : _StreamClaim
+        The claim already held, which is never ``FREE`` at a refusal.
+
+    Returns
+    -------
+    str
+        ``"the drain helper"`` or ``"another consumer"``.
+    """
+    return "the drain helper" if claim is _StreamClaim.DRAIN else "another consumer"
 
 
 def _release_manual_claim(reader: ByteStreamReader) -> None:
@@ -110,7 +131,7 @@ def _claim_for_drain(readers: tuple[ByteStreamReader, ...]) -> None:
         None,
     )
     if conflict is not None:
-        raise StreamClaimedError(conflict.stream, owner="another consumer")
+        raise StreamClaimedError(conflict.stream, owner=_owner_of(conflict._claim))
     for reader in readers:
         reader._claim = _StreamClaim.DRAIN
 

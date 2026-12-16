@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import typing as typ
 
+import pytest
 from hypothesis import HealthCheck, settings
 from hypothesis import strategies as st
 from hypothesis.stateful import (
@@ -198,3 +199,41 @@ def test_claim_machine_reaches_contended_and_released_states() -> None:
         suppress_health_check=[HealthCheck.too_slow, HealthCheck.filter_too_much],
     )
     _SeededMachine.TestCase().runTest()
+
+
+def test_the_refusal_names_the_actual_holder() -> None:
+    """A manual-versus-manual conflict does not blame the drain helper.
+
+    The owner description is derived from the conflicting claim, not fixed at
+    the refusing call site, so a caller can tell which consumer is in the way.
+    """
+    stdout = ByteStreamReader(EchoStream.STDOUT, _ByteQueue(16))
+    stderr = ByteStreamReader(EchoStream.STDERR, _ByteQueue(16))
+
+    _take_manual_claim(stdout)
+    with pytest.raises(StreamClaimedError) as manual_conflict:
+        _take_manual_claim(stdout)
+    assert manual_conflict.value.owner == "another consumer", (
+        f"a manual conflict must name the other consumer, got "
+        f"{manual_conflict.value.owner!r}"
+    )
+
+    _release_manual_claim(stdout)
+    _claim_for_drain((stdout, stderr))
+    with pytest.raises(StreamClaimedError) as drain_conflict:
+        _take_manual_claim(stderr)
+    assert drain_conflict.value.owner == "the drain helper", (
+        f"a drain conflict must name the helper, got {drain_conflict.value.owner!r}"
+    )
+
+
+def test_a_drain_conflict_is_all_or_nothing() -> None:
+    """A refused drain leaves the free reader free as well."""
+    stdout = ByteStreamReader(EchoStream.STDOUT, _ByteQueue(16))
+    stderr = ByteStreamReader(EchoStream.STDERR, _ByteQueue(16))
+    _take_manual_claim(stderr)
+    with pytest.raises(StreamClaimedError):
+        _claim_for_drain((stdout, stderr))
+    assert stdout._claim is _StreamClaim.FREE, (
+        "a refused drain must not claim the free reader"
+    )
