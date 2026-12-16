@@ -276,8 +276,12 @@ def _run_cleanup(
         )
         if _expire_budget(state, children, deadline):
             break
-        live = set(children)
-        state.signalled = {pair for pair in state.signalled if pair[0] in live}
+        # Signal history is retired when a child is reaped, not when it stops
+        # appearing in a scan. A `/proc` children read can transiently omit a
+        # live, unreaped child as its siblings exit, and forgetting that child's
+        # history would send it a second SIGTERM mid-shutdown. `_reap` clears a
+        # pid's history at the moment it is reaped, which is also the earliest
+        # point its pid can be reused.
         _signal_round(
             state,
             children,

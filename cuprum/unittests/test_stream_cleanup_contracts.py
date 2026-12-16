@@ -59,13 +59,25 @@ def test_wait_for_exit_publishes_before_cleanup_settles(
             typ.cast("_AsyncFrameReader", _HeldFinalReader(release)),
             _COMMAND_PID,
         )
+        # Observe the exit wait as a retained task under a bound rather than
+        # awaiting it directly. If this ever regressed to waiting for cleanup,
+        # the await would park on the final record that *this* case is holding
+        # and the test would hang instead of failing; `asyncio.wait` reports
+        # that as a local assertion without waiting for the parked task.
+        exit_wait = asyncio.ensure_future(process.wait_for_exit())
         try:
-            exit_code = await process.wait_for_exit()
+            done, _ = await asyncio.wait({exit_wait}, timeout=5.0)
+            assert exit_wait in done, (
+                "the exit must be published before the held final record "
+                "settles, so waiting for it must not block on cleanup"
+            )
             assert not process.cleanup_incomplete, (
                 "the exit must publish before the held final record settles"
             )
+            exit_code = exit_wait.result()
         finally:
             release.set()
+            await asyncio.gather(exit_wait, return_exceptions=True)
         await settle_cleanup(process)
         return exit_code, process
 

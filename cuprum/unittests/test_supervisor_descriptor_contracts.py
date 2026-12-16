@@ -32,7 +32,7 @@ from cuprum._supervisor_spawn import (
     _start_supervisor,
     _SupervisedSpawnConfig,
 )
-from cuprum._wait4_spawn import _request_cleanup
+from cuprum._wait4_spawn import _request_cleanup, _settle_raw_supervisor
 from cuprum.unittests._supervisor_review_support import (
     _COMMAND_PID,
     _SUPERVISOR_PID,
@@ -44,8 +44,42 @@ from cuprum.unittests._supervisor_review_support import (
     _posix_only,
     _ReapedDelegate,
     _StartedThenEndReader,
+    _StartedThenStallsReader,
     _UnreapableDelegate,
 )
+
+
+class _SettlingRawDelegate:
+    """A raw wait4 supervisor double that settles on its own or on a kill."""
+
+    returncode: int | None = None
+
+    def __init__(self, *, settle_after_kill: bool = False) -> None:
+        """Choose whether a kill is what lets this supervisor exit.
+
+        Without that, the supervisor settles on its own at the first wait,
+        which is the cooperative case the allowance exists to bound.
+        """
+        self._settle_after_kill = settle_after_kill
+        if not settle_after_kill:
+            self.returncode = 0
+        self.waits = 0
+        self.killed = False
+
+    def kill(self) -> None:
+        """Record the kill and, if configured, let the next wait return."""
+        self.killed = True
+        if self._settle_after_kill:
+            self.returncode = -9
+
+    async def wait(self) -> int:
+        """Report the status once the supervisor has settled, else park."""
+        self.waits += 1
+        if self.returncode is not None:
+            return self.returncode
+        await asyncio.sleep(3600)
+        msg = "the wait must be cancelled by its caller"
+        raise AssertionError(msg)
 
 
 def test_an_unreapable_supervisor_is_reported(
@@ -197,6 +231,43 @@ def test_a_malformed_record_does_not_escape_the_reclaim(
     )
 
 
+def test_records_recovered_before_the_deadline_still_report_cleanup(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A drain cancelled at the deadline keeps the records it already read.
+
+    The channel publishes a started record and then stalls without ending, so
+    the shared deadline expires mid-drain. The started record is the only
+    evidence a command existed; discarding it on timeout would suppress the
+    missing-final report for a supervisor that really did create one.
+    """
+    monkeypatch.setattr("cuprum._supervisor_handshake._RECLAIM_TIMEOUT_S", 0.3)
+
+    with caplog.at_level(logging.WARNING, logger="cuprum._supervised_cleanup"):
+        status = asyncio.run(
+            _reclaim_supervisor(
+                typ.cast("asyncio.subprocess.Process", _ReapedDelegate()),
+                context=_ReclaimContext(
+                    reader=typ.cast(
+                        "_AsyncFrameReader",
+                        _StartedThenStallsReader(),
+                    ),
+                    command_existed=False,
+                ),
+            )
+        )
+
+    assert status == 0, f"the reaped supervisor's status must survive; got {status!r}"
+    assert "cuprum.supervised_record_missing" in caplog.text, (
+        "the started record recovered before the deadline must still report the "
+        f"missing final record; got {caplog.messages!r}"
+    )
+    assert f"pid={_COMMAND_PID}" in caplog.text, (
+        f"the report must name the recovered command; got {caplog.messages!r}"
+    )
+
+
 def test_a_never_ending_channel_cannot_extend_the_reclaim_budget(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -243,6 +314,58 @@ def test_attachment_failure_sends_a_forced_terminate(
 
     assert messages == [{"type": "terminate", "force": True}], (
         f"the supervisor must receive a forced terminate; got {messages!r}"
+    )
+
+
+def test_a_reaped_raw_supervisor_is_awaited_without_a_kill(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A supervisor that settles on its own is awaited and left alone."""
+    monkeypatch.setattr(
+        "cuprum._wait4_spawn._SUPERVISED_CLEANUP_ALLOWANCE_S",
+        0.5,
+    )
+    delegate = _SettlingRawDelegate()
+
+    asyncio.run(
+        _settle_raw_supervisor(typ.cast("asyncio.subprocess.Process", delegate))
+    )
+
+    assert delegate.waits == 1, (
+        f"the supervisor must be awaited once; got {delegate.waits}"
+    )
+    assert not delegate.killed, "a supervisor that settled must not be killed"
+
+
+def test_a_stalled_raw_supervisor_is_killed_and_reaped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A supervisor still running at the allowance is killed, then awaited.
+
+    The attachment-failure route reaches this with the raw wait4 child, which
+    the shared supervised teardown cannot settle: it looks for the wrapper that
+    only a completed handshake builds, finds none, and reports a delivered stop
+    without waiting. Without this path the host would return the attachment
+    error with the supervisor still running and never reaped.
+    """
+    monkeypatch.setattr(
+        "cuprum._wait4_spawn._SUPERVISED_CLEANUP_ALLOWANCE_S",
+        0.05,
+    )
+    monkeypatch.setattr("cuprum._wait4_spawn._FORCED_EXIT_WAIT_S", 0.05)
+    delegate = _SettlingRawDelegate(settle_after_kill=True)
+
+    asyncio.run(
+        _settle_raw_supervisor(typ.cast("asyncio.subprocess.Process", delegate))
+    )
+
+    assert delegate.killed, "a supervisor still running at the allowance must be killed"
+    assert delegate.waits >= 2, (
+        "the killed supervisor must be awaited again so it is reaped; got "
+        f"{delegate.waits} waits"
+    )
+    assert delegate.returncode is not None, (
+        "the killed supervisor must be reaped, not left a zombie"
     )
 
 

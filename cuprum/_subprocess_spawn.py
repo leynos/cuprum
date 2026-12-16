@@ -53,6 +53,7 @@ from cuprum._stdio_ownership import (
     _output_stdio,
     _stdin_stdio,
 )
+from cuprum._subprocess_context import _validate_process_group_platform
 from cuprum._subprocess_spawn_config import (
     direct_spawn_config,
     supervised_spawn_config,
@@ -321,6 +322,14 @@ async def _spawn_subprocess(
     # The borrowed flush sits between the opens and the spawn for the same
     # reason the opens do: this is the last moment before the fork, and it is
     # the only moment that is adjacent to it on every path.
+    # The platform refusal runs before any owned target is opened, because
+    # ``StdioTarget.path`` opens with ``O_TRUNC``: a request this platform
+    # cannot honour would otherwise empty the caller's file and only then
+    # raise, leaving a change that cannot be undone for a run that never
+    # started. The check reads only the policy, so it needs nothing the opens
+    # produce, and the spawn configs still validate for the callers that build
+    # them directly.
+    _validate_process_group_platform(execution.process_group)
     opened = _open_owned_stdio(execution)
     try:
         _flush_borrowed_stdio(execution)
