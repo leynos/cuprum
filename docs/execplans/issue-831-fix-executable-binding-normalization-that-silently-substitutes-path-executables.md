@@ -380,6 +380,11 @@ path-selection semantics, not inode pinning or a sandbox.
       CHANGELOG, beta3 migration notes; all new examples gated and passing)
 - [ ] EP-M6: full gates, CodeRabbit, draft PR, merge (in progress)
 
+Draft pull request: <https://github.com/leynos/cuprum/pull/870>. Because the
+local host volume could not sustain the Rust-dependent gates, pull-request CI
+is the authoritative run for `rust-lint` and the full `make test`; the empty
+commit `c6e182a76` starts it without a `[skip ci]` marker.
+
 Gate status at `ed4c9b6bf` (tree frozen for code):
 
 - `make check-fmt` — pass.
