@@ -29,6 +29,7 @@ from cuprum._subprocess_stream_post_exit import (
 )
 
 if typ.TYPE_CHECKING:
+    from cuprum._line_callbacks import _LineActivity
     from cuprum._subprocess_stream_deadline import _Consume
     from cuprum._subprocess_wait_types import _DrainPair
 
@@ -207,11 +208,21 @@ async def _await_consumers_bounded(
     """
     clock = _drain_clock(ctx.execution)
     started = clock()
+    # The run's tracker is the context's, so the drain state and the round
+    # waiters observe the same record the callbacks update. The execution
+    # bundle is consulted only for a context built without one.
+    activity = typ.cast(
+        "_IdleActivity | None",
+        ctx.activity
+        if ctx.activity is not None
+        else getattr(ctx.execution, "line_activity", None),
+    )
     state = _DrainState(
         unproven=unproven,
         work_started=started,
         clock=clock,
         writer=writer,
+        activity=typ.cast("_LineActivity | None", activity),
     )
     # The fixed settle window belongs to an unproven cleanup: it exists because
     # a survivor may still hold the pipe, not because every run has a budget.
@@ -220,10 +231,6 @@ async def _await_consumers_bounded(
     # the drain never applied. The post-drain checks need the instant itself:
     # the drain names it locally and they run after this frame has gone.
     writer.work_started = started if unproven else None
-    activity = typ.cast(
-        "_IdleActivity | None",
-        getattr(ctx.execution, "line_activity", None),
-    )
     consumer = asyncio.ensure_future(consume())
     try:
         while True:
