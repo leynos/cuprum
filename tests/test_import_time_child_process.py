@@ -66,6 +66,27 @@ def test_measure_once_honours_the_sample_deadline(tmp_path: pth.Path) -> None:
         bench.measure_once(root, "import cuprum", timeout_s=0.2)
 
 
+def test_a_watchdog_kill_is_classified_the_same_every_time(
+    tmp_path: pth.Path,
+) -> None:
+    """Repeating the deadline kill never misreports it as an import failure.
+
+    A single run is not enough: the guard used to wait on the same ``Popen``
+    as the caller, so its record of the kill could be lost, and the failure
+    showed up in roughly one run in fifteen. Repeating the kill exercises the
+    interleaving often enough to fail reliably if the race returns.
+    """
+    root = suite_root(
+        tmp_path,
+        "tree",
+        '"""Package."""\n\nimport time\n\ntime.sleep(30)\n',
+    )
+
+    for _ in range(30):
+        with pytest.raises(child.subprocess.TimeoutExpired, match=r"did not finish"):
+            bench.measure_once(root, "import cuprum", timeout_s=0.15)
+
+
 def test_measure_once_refuses_oversized_child_output(tmp_path: pth.Path) -> None:
     """A child that floods a stream fails the sample rather than the host."""
     root = suite_root(
