@@ -16,6 +16,7 @@ import pytest
 
 import benchmarks._archive_fs as archive_fs
 import benchmarks._artefact_staging as staging_module
+import benchmarks._artefact_staging_create as create_module
 
 if typ.TYPE_CHECKING:
     import pathlib as pth
@@ -53,7 +54,7 @@ def test_staging_setup_failure_removes_the_owned_entry(
             raise OSError(msg)
         real_mkdir(parent_fd, name, mode=mode)
 
-    monkeypatch.setattr(staging_module, "mkdir_entry", failing_payload_mkdir)
+    monkeypatch.setattr(create_module, "mkdir_entry", failing_payload_mkdir)
     root_fd = os.open(output_root, os.O_RDONLY | os.O_DIRECTORY)
     try:
         with (
@@ -85,7 +86,7 @@ def test_unverified_payload_ownership_is_reported_not_removed(
     error = OSError("setup failed")
     root_fd = os.open(output_root, os.O_RDONLY | os.O_DIRECTORY)
     try:
-        staging_module._remove_payload_entry_if_owned(root_fd, None, error)
+        create_module.remove_payload_entry_if_owned(root_fd, None, error)
     finally:
         os.close(root_fd)
 
@@ -118,7 +119,7 @@ def test_extract_propagates_a_payload_open_failure(
         msg = "cannot open payload"
         raise OSError(msg)
 
-    monkeypatch.setattr(staging_module, "_open_created_payload", fail_open)
+    monkeypatch.setattr(create_module, "open_created_payload", fail_open)
 
     with pytest.raises(OSError, match="cannot open payload") as excinfo:
         extract_artefact_archive(
@@ -153,7 +154,7 @@ def test_staging_identity_failure_closes_the_descriptor(
     output_root = tmp_path / "output"
     output_root.mkdir()
     created: list[int] = []
-    real_create = staging_module._create_staging_entry
+    real_create = create_module.create_staging_entry
 
     def recording_create(root_fd: int, name: str) -> int:
         """Record the staging descriptor the extraction receives."""
@@ -166,8 +167,8 @@ def test_staging_identity_failure_closes_the_descriptor(
         msg = "identity lookup failed"
         raise OSError(msg)
 
-    monkeypatch.setattr(staging_module, "_create_staging_entry", recording_create)
-    monkeypatch.setattr(staging_module, "identity", failing_identity)
+    monkeypatch.setattr(create_module, "create_staging_entry", recording_create)
+    monkeypatch.setattr(create_module, "identity", failing_identity)
     root_fd = os.open(output_root, os.O_RDONLY | os.O_DIRECTORY)
     try:
         with (
@@ -216,7 +217,7 @@ def test_extract_propagates_a_payload_creation_failure(
             raise OSError(msg)
         real_mkdir(parent_fd, name, mode=mode)
 
-    monkeypatch.setattr(staging_module, "mkdir_entry", fail_payload_mkdir)
+    monkeypatch.setattr(create_module, "mkdir_entry", fail_payload_mkdir)
 
     with pytest.raises(OSError, match="cannot create payload") as excinfo:
         extract_artefact_archive(
@@ -251,8 +252,8 @@ def test_payload_identity_failure_after_opening_closes_the_descriptor(
     output_root = tmp_path / "output"
     output_root.mkdir()
     opened: list[int] = []
-    real_open = staging_module._open_created_payload
-    real_identity = staging_module.identity
+    real_open = create_module.open_created_payload
+    real_identity = create_module.identity
 
     def recording_open(staging_fd: int) -> int:
         """Record the payload descriptor this extraction opened."""
@@ -267,8 +268,8 @@ def test_payload_identity_failure_after_opening_closes_the_descriptor(
             raise OSError(msg)
         return real_identity(descriptor)
 
-    monkeypatch.setattr(staging_module, "_open_created_payload", recording_open)
-    monkeypatch.setattr(staging_module, "identity", failing_payload_identity)
+    monkeypatch.setattr(create_module, "open_created_payload", recording_open)
+    monkeypatch.setattr(create_module, "identity", failing_payload_identity)
     root_fd = os.open(output_root, os.O_RDONLY | os.O_DIRECTORY)
     try:
         with (
