@@ -80,36 +80,28 @@ class Capture:
         Per-stream one-element buffers the pump appends to.
     overflow : StreamOverflowError | None
         The first stream overflow, if either stream passed the ceiling.
+    totals : dict[str, int]
+        Per-stream byte totals for the ceiling check.
     """
 
     sinks: dict[str, list[bytes]]
     overflow: StreamOverflowError | None = None
+    totals: dict[str, int] = dc.field(default_factory=dict)
 
 
-def _account(capture: Capture, name: str, chunk: bytes, total: int) -> int:
-    """Add *chunk* to *capture*, recording an overflow past the ceiling.
-
-    Returns
-    -------
-    int
-        The running byte total for the stream after this chunk.
-    """
-    total += len(chunk)
+def _account(capture: Capture, name: str, chunk: bytes) -> None:
+    """Add *chunk* to *capture*, recording an overflow past the ceiling."""
+    total = capture.totals.get(name, 0) + len(chunk)
+    capture.totals[name] = total
     if total > MAX_CHILD_OUTPUT_BYTES:
         if capture.overflow is None:
             capture.overflow = StreamOverflowError(name, total)
     else:
         capture.sinks[name][0] += chunk
-    return total
 
 
-def _read_once(
-    fd: int,
-    name: str,
-    capture: Capture,
-    totals: dict[str, int],
-) -> bool:
-    """Read one ready pipe once, updating *capture* and *totals*.
+def _read_once(fd: int, name: str, capture: Capture) -> bool:
+    """Read one ready pipe once, updating *capture*.
 
     Returns
     -------
@@ -119,7 +111,7 @@ def _read_once(
     chunk = os.read(fd, _READ_CHUNK_BYTES)
     if not chunk:
         return False
-    totals[name] = _account(capture, name, chunk, totals[name])
+    _account(capture, name, chunk)
     return True
 
 
@@ -178,12 +170,22 @@ def _pump_loop(
     ``names`` maps each open file descriptor to its stream name and is mutated as
     streams reach end-of-file, so the loop ends when it empties.
     """
-    totals = dict.fromkeys(names.values(), 0)
     while names and capture.overflow is None:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             return
-        for key, _ in selector.select(min(remaining, SELECT_INTERVAL_S)):
-            if not _read_once(key.fd, names[key.fd], capture, totals):
-                selector.unregister(key.fd)
-                del names[key.fd]
+        _drain_ready(selector, names, capture, min(remaining, SELECT_INTERVAL_S))
+
+
+def _drain_ready(
+    selector: selectors.BaseSelector,
+    names: dict[int, str],
+    capture: Capture,
+    wait_s: float,
+) -> None:
+    """Read every pipe the selector reports ready within *wait_s*, once each."""
+    for key, _ in selector.select(wait_s):
+        if _read_once(key.fd, names[key.fd], capture):
+            continue
+        selector.unregister(key.fd)
+        del names[key.fd]
