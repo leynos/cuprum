@@ -3,7 +3,7 @@
 The driver's product is a document a human reads, either as the summary table
 or as JSON, so these cases pin the boundary that owns it: argument handling, the
 file/stdout contract, and the rendering of a measurement whose module count
-could not be stabilised. Sampling itself is covered beside the driver in
+could not be stabilized. Sampling itself is covered beside the driver in
 ``test_import_time_benchmark.py``.
 """
 
