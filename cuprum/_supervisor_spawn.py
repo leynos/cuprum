@@ -30,14 +30,14 @@ from cuprum._process_lifecycle import _shielded_cleanup
 from cuprum._subprocess_timeout import _raise_timeout_expired, _TimeoutContext
 from cuprum._supervisor_channel import _AsyncFrameReader
 from cuprum._supervisor_fds import above_standard
-from cuprum._supervisor_handshake import (
-    _read_started,
-    _reclaim_supervisor,
-    _ReclaimContext,
-)
+from cuprum._supervisor_handshake import _read_started
 from cuprum._supervisor_protocol import (
     _MAX_SPAWN_REQUEST_BYTES,
     _PROTOCOL_VERSION,
+)
+from cuprum._supervisor_reclaim import (
+    _reclaim_supervisor,
+    _ReclaimContext,
 )
 from cuprum._wait4_spawn import DirectProcessConfig, spawn_direct_process
 
