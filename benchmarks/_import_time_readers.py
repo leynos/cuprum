@@ -158,18 +158,32 @@ def pump_streams(
         msg = "child stdio was not a pipe"
         raise RuntimeError(msg)
     names = {process.stdout.fileno(): "stdout", process.stderr.fileno(): "stderr"}
-    totals = {"stdout": 0, "stderr": 0}
     selector = selectors.DefaultSelector()
     for fd in names:
         selector.register(fd, selectors.EVENT_READ)
     try:
-        while names and capture.overflow is None:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                break
-            for key, _ in selector.select(min(remaining, SELECT_INTERVAL_S)):
-                if not _read_once(key.fd, names[key.fd], capture, totals):
-                    selector.unregister(key.fd)
-                    del names[key.fd]
+        _pump_loop(selector, names, capture, deadline)
     finally:
         selector.close()
+
+
+def _pump_loop(
+    selector: selectors.BaseSelector,
+    names: dict[int, str],
+    capture: Capture,
+    deadline: float,
+) -> None:
+    """Drain readable pipes until both close, overflow, or *deadline* passes.
+
+    ``names`` maps each open file descriptor to its stream name and is mutated as
+    streams reach end-of-file, so the loop ends when it empties.
+    """
+    totals = dict.fromkeys(names.values(), 0)
+    while names and capture.overflow is None:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return
+        for key, _ in selector.select(min(remaining, SELECT_INTERVAL_S)):
+            if not _read_once(key.fd, names[key.fd], capture, totals):
+                selector.unregister(key.fd)
+                del names[key.fd]
