@@ -137,32 +137,19 @@ def _make_command(program: Program, catalogue: ProgramCatalogue) -> SafeCmd:
     return sh.make(program, catalogue=catalogue)()
 
 
-def _assert_text_route(
-    result: CommandResult,
-    scope: _RouteScope,
-    route: str,
-) -> None:
-    """Assert a text-result route ran the local file, not the ``PATH`` decoy."""
-    assert (result.stdout or "").startswith(f"{scope.expected}:"), (
-        f"{route} must run the local file, got {result.stdout!r}"
-    )
-    assert scope.path_marker not in (result.stdout or ""), (
-        f"{route} must not run the PATH file, got {result.stdout!r}"
-    )
+def _assert_route(stdout: bytes | None, scope: _RouteScope, route: str) -> None:
+    """Assert a route's captured stdout is the local file, not the PATH decoy.
 
-
-def _assert_bytes_route(
-    result: BytesCommandResult,
-    scope: _RouteScope,
-    route: str,
-) -> None:
-    """Assert a byte-result route ran the local file, not the ``PATH`` decoy."""
-    stdout = result.stdout or b""
-    assert stdout.startswith(scope.expected.encode()), (
-        f"{route} must run the local file, got {result.stdout!r}"
+    The bytes are what the child wrote; a text route encodes its ``str`` before
+    calling this, so one assertion serves both result families rather than two
+    near-identical helpers.
+    """
+    payload = stdout or b""
+    assert payload.startswith(scope.expected.encode()), (
+        f"{route} must run the local file, got {payload!r}"
     )
-    assert scope.path_marker.encode() not in stdout, (
-        f"{route} must not run the PATH file, got {result.stdout!r}"
+    assert scope.path_marker.encode() not in payload, (
+        f"{route} must not run the PATH file, got {payload!r}"
     )
 
 
@@ -200,43 +187,43 @@ def test_run_sync_selects_the_local_file(route_scope: _RouteScope) -> None:
         output=RunOutputOptions(capture=True, echo=False),
         context=route_scope.context,
     )
-    _assert_text_route(result, route_scope, "run_sync")
+    _assert_route((result.stdout or "").encode(), route_scope, "run_sync")
 
 
 @_requires_posix
 def test_run_bytes_sync_selects_the_local_file(route_scope: _RouteScope) -> None:
     """The byte-result route runs the local file too."""
     result = route_scope.command.run_bytes_sync(context=route_scope.context)
-    _assert_bytes_route(result, route_scope, "run_bytes_sync")
+    _assert_route(result.stdout, route_scope, "run_bytes_sync")
 
 
 @_requires_posix
 def test_start_selects_the_local_file(route_scope: _RouteScope) -> None:
     """The handle route runs the local file."""
-
-    async def orchestrate() -> CommandResult:
-        """Start the command and await its outcome."""
-        handle = await route_scope.command.start(
-            output=RunOutputOptions(capture=True),
-            context=route_scope.context,
-        )
-        return await handle.wait()
-
-    result = asyncio.run(orchestrate())
-    _assert_text_route(result, route_scope, "start")
+    result = asyncio.run(_start_and_wait(route_scope))
+    _assert_route((result.stdout or "").encode(), route_scope, "start")
 
 
 @_requires_posix
 def test_start_bytes_selects_the_local_file(route_scope: _RouteScope) -> None:
     """The byte-handle route runs the local file."""
+    result = asyncio.run(_start_bytes_and_wait(route_scope))
+    _assert_route(result.stdout, route_scope, "start_bytes")
 
-    async def orchestrate() -> BytesCommandResult:
-        """Start the command in byte mode and await its outcome."""
-        handle = await route_scope.command.start_bytes(context=route_scope.context)
-        return await handle.wait()
 
-    result = asyncio.run(orchestrate())
-    _assert_bytes_route(result, route_scope, "start_bytes")
+async def _start_and_wait(scope: _RouteScope) -> CommandResult:
+    """Start the command capturing text and await its outcome."""
+    handle = await scope.command.start(
+        output=RunOutputOptions(capture=True),
+        context=scope.context,
+    )
+    return await handle.wait()
+
+
+async def _start_bytes_and_wait(scope: _RouteScope) -> BytesCommandResult:
+    """Start the command in byte mode and await its outcome."""
+    handle = await scope.command.start_bytes(context=scope.context)
+    return await handle.wait()
 
 
 @_requires_posix
