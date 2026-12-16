@@ -129,6 +129,8 @@ def test_environment_section_scopes_the_word_empty(
         "`SIGHUP`",
         "session leader",
         "foreground process group",
+        "`TIOCSCTTY`",
+        "initial state",
         "`setpgid(0, 0)`",
     ],
 )
@@ -157,5 +159,5 @@ def test_session_section_separates_prompting_from_the_controlling_terminal(
 ) -> None:
     """An inherited descriptor still prompts, so the guide must not claim otherwise."""
     assert_documents(session_section, "`StdioTarget.inherit()`")
-    assert_documents(session_section, "do not follow from the session alone")
+    assert_documents(session_section, "need none of this")
     assert_documents(session_section, "`tcsetpgrp`")

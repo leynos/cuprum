@@ -5978,13 +5978,14 @@ Windows.
 
 Ownership and session leadership are one decision in this release because
 `_ownership_spawn_kwargs` maps `OWN_GROUP` to `start_new_session=True` and to
-nothing else. The child therefore leads a new POSIX session, which means it has
-no controlling terminal: it cannot open `/dev/tty`, and neither terminal signal
-reaches it — `SIGINT`, sent to the foreground process group, and a hang-up's
-`SIGHUP`, sent to the session leader. A descendant reclamation the caller wants
-without that detachment is not expressible through the policy; `setpgid(0, 0)`
-would create a group without a session, and is deliberately unused. The users'
-guide states the trade-off as a capability choice, and
+nothing else. The child therefore leads a new POSIX session and inherits no
+controlling terminal: `/dev/tty` and terminal signals are unavailable until it
+acquires one with `TIOCSCTTY`, and neither `SIGINT` (sent to the foreground
+process group) nor a hang-up's `SIGHUP` (sent to the session leader) reaches
+anything it owns. A descendant reclamation the caller wants without that
+detachment is not expressible through the policy; `setpgid(0, 0)` would create
+a group without a session, and is deliberately unused. The users' guide states
+the trade-off as a capability choice, and
 [ADR-021](adrs/adr-0021-process-group-ownership.md) records that the coupling
 was accepted with the option rather than reviewed as a separate decision.
 

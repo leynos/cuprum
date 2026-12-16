@@ -54,11 +54,11 @@ class ProcessGroupPolicy(enum.StrEnum):
     end-of-file on inherited pipes instead of holding a timed-out run's drain
     open.
 
-    The new session is inseparable from the ownership: the child has no
-    controlling terminal, so it cannot open ``/dev/tty`` and terminal-generated
-    ``SIGINT`` and ``SIGHUP`` never reach it. An explicitly inherited stream
-    can still reach the caller's terminal. No policy owns a group without a
-    session, so a caller needing that session keeps ``INHERIT``.
+    The new session is inseparable from the ownership: the child does not
+    inherit the caller's controlling terminal, so ``/dev/tty`` and its signals
+    are not available initially. A session leader can later acquire an unused
+    terminal with ``TIOCSCTTY``; an inherited stream still reaches the caller's,
+    and a caller needing that session keeps ``INHERIT``.
 
     Ownership is bounded. A descendant that leaves the group deliberately —
     with ``setsid()`` or ``setpgid()`` — is outside it and outside the
@@ -140,7 +140,7 @@ class ExecutionContext:
     encoding:
         Character encoding used when decoding subprocess output. UTF-8 by
         default, unlike :func:`subprocess.run` with ``text=True``, which uses
-        the locale encoding unless UTF-8 Mode is on.
+        the locale's unless UTF-8 Mode is on.
     errors:
         Decoding error handler. ``"replace"`` by default, unlike
         :func:`subprocess.run` with ``text=True``, whose strict handler raises.

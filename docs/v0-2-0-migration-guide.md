@@ -531,9 +531,10 @@ See
 ### Process-group ownership costs the terminal
 
 `ProcessGroupPolicy.OWN_GROUP` spawns the child with `start_new_session=True`,
-so it leads a new session and cannot open `/dev/tty` or receive terminal
-`SIGINT` and `SIGHUP`. A launcher that must preserve the caller's session keeps
-`INHERIT` and forgoes descendant reclamation. See
+so it leads a new session and does not inherit the caller's controlling
+terminal: `/dev/tty` and terminal `SIGINT` and `SIGHUP` are unavailable until
+it acquires one with `TIOCSCTTY`. A launcher that must preserve the caller's
+session keeps `INHERIT` and forgoes descendant reclamation. See
 [Choose between descendant reclamation and the terminal](users-guide.md#choose-between-descendant-reclamation-and-the-terminal).
 
 ## Breaking changes

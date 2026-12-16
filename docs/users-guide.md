@@ -4353,15 +4353,15 @@ inherits the caller's position rather than granting one: a caller with no
 controlling terminal, or outside the terminal's foreground process group,
 passes that state on unchanged.
 
-| Behaviour                                   | `INHERIT` (default)              | `OWN_GROUP`                 |
-| ------------------------------------------- | -------------------------------- | --------------------------- |
-| Child's session                             | The caller's                     | A new one, led by the child |
-| Child's process group                       | The caller's                     | A new one, led by the child |
-| `os.getsid(0) == os.getpid()` in the child  | False                            | True                        |
-| Opens `/dev/tty` (a controlling terminal)   | Only if the caller has one       | No                          |
-| Terminal `SIGINT` reaches the child         | Only if the caller is foreground | No                          |
-| Terminal hang-up reaches the child          | Yes, through the session leader  | No                          |
-| Teardown reclaims a descendant in the group | No                               | Yes                         |
+| Behaviour                                   | `INHERIT` (default)              | `OWN_GROUP`                       |
+| ------------------------------------------- | -------------------------------- | --------------------------------- |
+| Child's session                             | The caller's                     | A new one, led by the child       |
+| Child's process group                       | The caller's                     | A new one, led by the child       |
+| `os.getsid(0) == os.getpid()` in the child  | False                            | True                              |
+| Opens `/dev/tty` (a controlling terminal)   | Only if the caller has one       | Not initially; it may acquire one |
+| Terminal `SIGINT` reaches the child         | Only if the caller is foreground | No                                |
+| Terminal hang-up reaches the child          | Only if the caller is foreground | No                                |
+| Teardown reclaims a descendant in the group | No                               | Yes                               |
 
 _Table 11: What `ProcessGroupPolicy` changes, beyond who teardown signals._
 
@@ -4372,26 +4372,30 @@ group and receives it with the caller, while a caller that is not in the
 foreground group neither receives it nor passes it on.
 
 A hang-up is different. The terminal sends `SIGHUP` to the _session leader_,
-not to the foreground group, and it is the leader's termination that then sends
-`SIGHUP` to the foreground group. Under `INHERIT` that path reaches the child
-either way, because the child shares the leader's session; a leader that
-ignores the hang-up can leave the group unsignalled, which is the leader's
-behaviour rather than a property of the policy.
+not to the foreground group, and it is the leader's termination that then
+signals the foreground group. Sharing a session therefore does not deliver it
+on its own: a child in a background process group is not the foreground group,
+so the kernel's second step passes it by. A shell that forwards the signal can
+still deliver it, but that is the shell's behaviour rather than the kernel's. A
+leader that ignores the hang-up leaves the group unsignalled as well, which is
+again the leader's behaviour rather than a property of the policy.
 
-Under `OWN_GROUP` the child is in a different session, which has no controlling
-terminal at all, so neither signal reaches it: the run can then be ended only
-through Cuprum's own teardown, or by the child's own deadline. An abrupt parent
-death can therefore leave an owning group running where `INHERIT` would have
-let the terminal end it.
+Under `OWN_GROUP` the child is in a different session, which inherits no
+controlling terminal, so neither signal reaches it: the run can then be ended
+only through Cuprum's own teardown, or by the child's own deadline. An abrupt
+parent death can therefore leave an owning group running where `INHERIT` would
+have let the terminal end it.
 
-A child that asks for the controlling terminal — by opening `/dev/tty`, or by a
-job-control operation such as `tcsetpgrp` — cannot have one under `OWN_GROUP`.
-Prompts are a narrower case and do not follow from the session alone: `setsid`
-removes the controlling-terminal relationship, not the descriptors a child was
-given. A child whose stdin and stdout are explicitly inherited with
-`StdioTarget.inherit()` can still read from and write to the caller's terminal
-and prompt on it. What it loses is everything that addresses the terminal as
-_its_ controlling terminal, and any terminal-generated signal.
+The prohibition is about the initial state rather than a permanent one. The
+child does not inherit the caller's controlling terminal, so a child that asks
+for one — by opening `/dev/tty`, or by a job-control operation such as
+`tcsetpgrp` — gets nothing at start-up. A session leader may later acquire an
+_unused_ terminal with `TIOCSCTTY`, after which both `/dev/tty` and terminal
+signals are available to it. Prompts are a third case and need none of this:
+`setsid` removes the controlling-terminal relationship, not the descriptors a
+child was given, so a child whose stdin and stdout are explicitly inherited with
+`StdioTarget.inherit()` can read from and write to the caller's terminal and
+prompt on it throughout.
 
 The session change is observable directly. This example reads the child's
 session identifier under both policies. Off POSIX, it checks only `INHERIT`;

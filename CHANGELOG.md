@@ -113,13 +113,13 @@ _Applications upgrading from 0.2.0-beta3 should follow
 - **`OWN_GROUP` and terminal coupling stated as a choice:** a new
   "Choose between descendant reclamation and the terminal" subsection records
   that `ProcessGroupPolicy.OWN_GROUP` implies `start_new_session=True`, so the
-  child leads a new session, loses the controlling terminal, and no longer
-  receives terminal `SIGINT` or a hang-up `SIGHUP`. It gives both honest
-  options for a launcher and states that ownership without a new session is a
-  separate capability this release does not offer. An executed example reads
-  `os.getsid(0)` under both policies, and
-  [ADR-021](docs/adrs/adr-0021-process-group-ownership.md) gains an addendum
-  ([#829](https://github.com/leynos/cuprum/issues/829)).
+  child leads a new session and does not inherit the caller's controlling
+  terminal: `/dev/tty` and terminal `SIGINT` and `SIGHUP` are unavailable
+  unless it later acquires one. It gives both honest options for a launcher and
+  states that ownership without a new session is a separate capability this
+  release does not offer. An executed example reads `os.getsid(0)` under both
+  policies, and [ADR-021](docs/adrs/adr-0021-process-group-ownership.md) gains
+  an addendum ([#829](https://github.com/leynos/cuprum/issues/829)).
 <!-- markdownlint-disable-next-line MD024 -->
 ### Fixed
 
