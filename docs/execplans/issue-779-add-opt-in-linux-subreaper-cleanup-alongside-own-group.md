@@ -1067,6 +1067,37 @@ differs; injected-double tests assert the double was actually called.
   the second time a replayed rerere resolution has carried a stale number
   across a rebase; the fix is to re-check numbering collisions after every
   rebase rather than trusting a conflict-free replay.
+- 2026-12-16: Worked the review of the rebased candidate. Two findings were
+  observable behaviour and the rest were bounded-wait and state-retention
+  repairs; each has a regression that was checked against the pre-fix code.
+  - A supervised run on an unsupported platform emptied an owned
+    `StdioTarget.path(...)` before refusing it, because the platform check ran
+    after the `O_TRUNC` open. The check now runs first.
+  - A failed pipe attachment left the raw wait4 supervisor unreaped: the shared
+    teardown looks for the wrapper only a completed handshake builds, found
+    none, and reported a delivered stop without waiting.
+  - The reclaim discarded records its drain had already recovered when the
+    shared deadline expired; the drain now fills a caller-owned record.
+  - A recorded writer completion of `0.0` was replaced by the later callback
+    clock; the check is now `is None` rather than truthiness.
+  - A transient `/proc` scan omission forgot a live child's signal history and
+    re-sent `SIGTERM`; the scan-based filter is gone and reap time retires it.
+  - The wake-up pipe's write end leaked once per lifecycle; both ends are now
+    released, with rollback if installation fails.
+  - A proven drain classified its expiry differently depending on whether the
+    deadline fell before or during a wait; the bound is re-decided before
+    raising, which also re-anchors the pipe window for a callback that finished
+    during the wait.
+  - The expiry event reported the narrowed wait rather than the run's
+    allowance, which on the forced branch read as `0.0 s`.
+- 2026-12-16: Two gate slips of my own, both worth recording. The inline expiry
+  re-decision dropped `_await_consumers_bounded` to a 9.84 code-health score,
+  so it was extracted; and the one-line trim of `sh/execution.py` introduced
+  the -ise spelling of "unrecognized" in a file the spelling gate checks. The
+  line cap also forced two real splits: the reclaim moved out of
+  `_supervisor_handshake.py` into `_supervisor_reclaim.py`, and the docstrings
+  `main` landed in `sh/execution.py` were tightened where they repeated the
+  module's own guidance.
 
 ## Outcomes & retrospective
 
