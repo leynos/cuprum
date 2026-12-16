@@ -55,31 +55,29 @@ class ProcessGroupPolicy(enum.StrEnum):
 
     The new session is inseparable from the ownership: the child does not
     inherit the caller's controlling terminal, so ``/dev/tty`` and its signals
-    are not available initially. A session leader can later acquire an unused
-    terminal with ``TIOCSCTTY``; an inherited stream still reaches the caller's,
-    and a caller needing that session keeps ``INHERIT``.
+    are unavailable initially. A session leader can later acquire an unused one
+    with ``TIOCSCTTY``; an inherited stream still reaches the caller's, and a
+    caller needing that session keeps ``INHERIT``.
 
-    Ownership is bounded: a descendant that leaves the group deliberately, with
-    ``setsid()`` or ``setpgid()``, is outside the guarantee, as are the run's
-    ancestors, its siblings, and any process predating the spawn.
+    Ownership is bounded: a descendant that leaves the group deliberately is
+    outside it, as are the run's ancestors, siblings, and older processes.
 
     ``SUPERVISE_DESCENDANTS`` gives the run a dedicated Linux child-subreaper
     supervisor. When a descendant's parent exits, the supervisor adopts it even
     if it changed session or group, so teardown on timeout or cancellation
-    stops and reaps the whole subtree, including a worker that called
-    ``setsid()``. Survivors are stopped on ordinary exit too, so a
-    process that must outlive its launcher belongs on ``launch_detached()``.
-    Only the supervisor's own unreaped children are signalled, so a recycled
-    identifier cannot be. Cleanup is bounded, not absolute: a descendant in
-    uninterruptible sleep when the forced window ends survives and is reported
-    as incomplete, and one a tracer reparents leaves the scanned subtree. It is
-    not a sandbox. The policy is Linux-only, and only ``run()`` /
-    ``run_sync()`` and their byte counterparts accept it.
+    reaps the whole subtree, including a worker that called ``setsid()``.
+    Survivors are stopped on ordinary exit too; a process that must outlive its
+    launcher belongs on ``launch_detached()``. Only unreaped children are
+    signalled. Cleanup is bounded: a descendant in uninterruptible sleep when
+    the forced window ends survives and is reported as incomplete, and one a
+    tracer reparents leaves the scanned subtree. Not a sandbox. The policy is
+    Linux-only, and only ``run()`` / ``run_sync()`` and their byte counterparts
+    accept it.
 
     ``OWN_GROUP`` is rejected with a :class:`ValueError` at spawn on Windows,
     which has no POSIX process group and no way to assign a Job Object
-    atomically with process creation. ``SUPERVISE_DESCENDANTS`` is rejected
-    with a :class:`ValueError` before a child exists on every other platform.
+    atomically with process creation; ``SUPERVISE_DESCENDANTS`` is rejected
+    with one before a child exists elsewhere.
     """
 
     INHERIT = "inherit"
@@ -134,38 +132,33 @@ class ExecutionContext:
     stderr_sink:
         Text sink for echoing stderr; defaults to the active ``sys.stderr``.
         Without an ``on_idle`` callback it also receives the idle heartbeat,
-        written and flushed synchronously on the run's loop, so its ``write``
-        and ``flush`` must return promptly: a blocking sink delays the run's
-        reads, timeout handling, and cancellation. Hand a slow destination to a
-        worker thread, an executor, or a non-blocking drain such as a queue fed
-        with ``put_nowait``; a separate task on that loop still competes with
-        the parent's reads.
+        written and flushed synchronously on the run's loop, so ``write`` and
+        ``flush`` must return promptly: a blocking sink delays reads, timeout
+        handling, and cancellation. Hand a slow destination to a worker thread,
+        an executor, or a non-blocking drain such as a ``put_nowait`` queue; a
+        task on that loop competes with the parent's reads too.
     encoding:
         Character encoding for decoding output. UTF-8 by default, unlike
-        :func:`subprocess.run` with ``text=True``, which uses the locale's
-        unless UTF-8 Mode is on.
+        :func:`subprocess.run` with ``text=True``, which uses the locale's.
     errors:
-        Decoding error handler. ``"replace"`` by default, unlike
-        :func:`subprocess.run` with ``text=True``, whose strict handler raises.
+        Decoding error handler: ``"replace"``, unlike
+        :func:`subprocess.run` with ``text=True`` and its strict handler.
     tags:
         Optional metadata attached to structured execution events.
     env_mode:
         Environment policy applied when rendering ``env``.
     process_group:
-        Whether the run owns the child's process group. ``INHERIT`` keeps the
-        child in the parent's group and signals only the direct child on
-        teardown; ``OWN_GROUP`` spawns it as leader of its own session and
-        process group on POSIX and terminates that whole group. A member may be
-        given as a :class:`ProcessGroupPolicy` or as its string spelling, which
-        ``__post_init__`` resolves and validates.
+        Teardown ownership of the child's group; see
+        :class:`ProcessGroupPolicy` for what each member does. A member may be
+        given as the enum or as its string spelling, which ``__post_init__``
+        resolves and rejects if it names none.
     teardown_timeout:
         Optional bound, in seconds, on the caller's wait for a live byte
         handle's ``async with`` teardown; ``None`` waits however long it takes.
-        A number hands the stop, reap, and settlement to a supervised task when
-        it expires, reporting the overrun as ``teardown_error`` with
-        ``operation="reap"``: the child is still reaped and no waiter leaks, but
-        only the caller's wait is bounded, not the child or ``cancel_grace``;
-        ``start()`` ignores it.
+        A number hands the stop, reap, and settlement to a supervised task at
+        expiry, reporting ``teardown_error`` with ``operation="reap"``: the
+        child is still reaped and no waiter leaks, but only the caller's wait
+        is bounded. ``start()`` ignores it.
     """
 
     env: _EnvMapping = None
@@ -195,13 +188,10 @@ class ExecutionContext:
             If ``process_group`` names no member, or a grace is invalid.
         """
         object.__setattr__(
-            self,
-            "process_group",
-            _parse_process_group_policy(self.process_group),
+            self, "process_group", _parse_process_group_policy(self.process_group)
         )
         cleanup_grace = _validate_timeout(
-            self.native_pump_cleanup_grace,
-            "ExecutionContext native_pump_cleanup_grace",
+            self.native_pump_cleanup_grace, "ExecutionContext cleanup grace"
         )
         if cleanup_grace is None:
             msg = "ExecutionContext native_pump_cleanup_grace must not be None"
