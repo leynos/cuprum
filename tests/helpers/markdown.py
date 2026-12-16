@@ -85,6 +85,11 @@ def _after_list_marker(line: str) -> str:
     A fence may open on the list-marker line itself, as in ``- ```text``. The
     marker and the whitespace after it are not part of the fence, so measuring
     the opener against the item's content indent needs them gone.
+
+    Returns
+    -------
+    str
+        The line with its marker replaced by equivalent spaces, or unchanged.
     """
     match = _LIST_ITEM.match(line)
     if match is None:
@@ -112,7 +117,7 @@ def _opens_fence(container: int, line: str) -> re.Match[str] | None:
         The fence-run and info-string groups, or ``None`` when *line* does not
         open a fence.
     """
-    match = _FENCE.match(_after_list_marker(line))
+    match = _FENCE.match(line)
     if match is None:
         return None
     return None if _leading_indent(line) > container + _MAX_OPENER_OFFSET else match
@@ -133,11 +138,24 @@ def _fence_from_outside(
         The state after *line*, and whether the line lies inside a fence.
     """
     container = _track_containers(containers, line)
-    match = _opens_fence(container, line)
+    # A fence may open on the list-marker line itself. The item's content
+    # indent is established first, so the opener's own indentation can be
+    # judged against it rather than against the top level, and the closer is
+    # then interpreted within the item. Removal happens only here: a closing
+    # fence never carries a list marker, so `_fence_from_inside` must see the
+    # line as written.
+    content = _content_indent(line)
+    marker = _LIST_ITEM.match(line) if content is not None else None
+    if content is not None and marker is not None:
+        containers.append(content)
+        container = content
+        # More than four columns after the marker means the item begins with
+        # indented code, so the line is not a fence at all.
+        opens = _columns(marker.group(3)) <= _SPACES_THAT_SET_CONTENT
+        match = _FENCE.match(_after_list_marker(line)) if opens else None
+    else:
+        match = _opens_fence(container, line)
     if match is None:
-        content = _content_indent(line)
-        if content is not None:
-            containers.append(content)
         return None, False
     run, rest = match.group(2), match.group(3)
     # A backtick opener whose info string contains a backtick is content, per
