@@ -2739,15 +2739,22 @@ methods, so every exit path still stops and reaps the child.
 #### Bound the teardown's wait for a live byte handle
 
 Leaving the `async with` block stops the child, reaps it, and settles the run,
-and by default the block waits for all three however long they take. The grace
-between `SIGTERM` and `SIGKILL` is bounded, but the reap that follows is not: a
-child the kernel is holding in uninterruptible sleep receives `SIGKILL` only
-when its kernel wait finishes, so the reaper waits that long too.
+and by default the block waits for all three however long they take. On POSIX
+the grace between `SIGTERM` and `SIGKILL` is bounded, but the reap that follows
+is not: a child the kernel is holding in uninterruptible sleep receives
+`SIGKILL` only when its kernel wait finishes, so the reaper waits that long
+too. On Windows both stop operations use `TerminateProcess` rather than sending
+`SIGTERM` and `SIGKILL`, so the grace window does not apply, but the wait for
+the child to be reaped is likewise unbounded.
 
 A caller that owns one generation of a child at a time can bound its own part
-of that wait with `ExecutionContext.teardown_timeout`. The example sets a
-ceiling generous enough for a cooperative child, so the block settles exactly
-as it would without the option:
+of that wait with `ExecutionContext.teardown_timeout`. The bound covers the
+caller that sets it only: a later `terminate()` or `kill()` on the same handle
+queues behind the same stop lock and can stay blocked for as long as the
+outstanding reap, so the bound does not make a handle's control operations
+prompt while a child is in uninterruptible sleep. The example sets a ceiling
+generous enough for a cooperative child, so the block settles exactly as it
+would without the option:
 
 <!-- tested-example: bounded-teardown -->
 
@@ -2768,10 +2775,12 @@ async def run_one_generation() -> None:
         context=context
     ) as handle:
         assert handle.result is None, "nothing settles while the block runs"
-    # A cooperative child exits on SIGTERM well inside the ceiling, so the
-    # block waited for the reap and the outcome is already recorded.
+    # A cooperative child exits well inside the ceiling, so the block waited
+    # for the reap and the outcome is already recorded. POSIX reports the
+    # signal; Windows ends the child with a status of 1.
+    expected = {1} if sys.platform == "win32" else {-15, -9}
     result = await handle.wait()
-    assert result.exit_code in {-15, -9}, result.exit_code
+    assert result.exit_code in expected, result.exit_code
 
 
 asyncio.run(run_one_generation())

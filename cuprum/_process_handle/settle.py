@@ -293,18 +293,24 @@ def _raise_teardown_outcome(
     """Raise what the finished teardown owes, reading its outcome once.
 
     A cancellation the caller absorbed outranks the task's own failure: it is a
-    request to stop, not a wait to finish. The pair is still adopted on an
-    expired bound's terms, and a failure the caller can no longer be handed is
-    recorded rather than abandoned. A handed-off or cancelled pair owes
-    nothing.
+    request to stop, not a wait to finish. The failure the caller can no longer
+    be handed is recorded rather than abandoned. A handed-off pair owes nothing
+    further, and is not adopted a second time: ``_await_or_adopt`` already
+    retained it and reported the handoff when the bound expired.
+
+    A task that finished cancelled owes its cancellation. That is what the
+    unbounded path does — :func:`_arbitrate` re-raises it — and the bounded path
+    must arbitrate identically, or a caller that cancelled the pair would be
+    told the teardown succeeded.
     """
     if waited.cancellation is not None:
-        # Retired before the cancellation propagates: a caller owed its
-        # cancellation cannot be handed the teardown's failure as well, but the
-        # failure still happened and must not disappear with the task.
-        _abandon_running(task, bound)
+        if not waited.handed_off:
+            # Retired before the cancellation propagates: a caller owed its
+            # cancellation cannot be handed the teardown's failure as well, but
+            # the failure still happened and must not disappear with the task.
+            _abandon_running(task, bound)
         raise waited.cancellation
-    if waited.handed_off or task.cancelled():
+    if waited.handed_off:
         return
     failure = task.exception()
     if failure is not None:

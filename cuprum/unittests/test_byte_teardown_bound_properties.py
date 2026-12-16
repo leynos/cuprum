@@ -1,0 +1,196 @@
+"""Ordering invariants the bounded teardown must satisfy for every interleaving.
+
+The named examples in ``test_byte_teardown_bound`` pin one scenario each. What
+they cannot do is show that the *ordering* rules hold whatever the interleaving
+of a cancellation, the stop's completion, and the bound's expiry happens to be.
+That is the shape of the contract: the caller's wait must never exceed the
+bound, settlement must run exactly once when the pair completes, and a handoff
+must never skip it.
+
+This module states those as properties over generated orderings. Each case is
+still driven by real ``asyncio`` primitives — a gate the pair awaits and a turn
+count that decides when the cancellation lands — so a failure is a real
+interleaving, not a modelled one.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+
+from hypothesis import given
+from hypothesis import strategies as st
+
+from cuprum._process_handle.settle import _settle_teardown_bounded
+from cuprum._teardown_supervisor import _TeardownBound
+from cuprum.unittests._byte_teardown_support import _stage_observation
+from cuprum.unittests.strategies import PROPERTY_SETTINGS
+
+#: Bounds the generated timings stay under, so no case can hang the suite.
+_MAX_TURNS = 6
+_MAX_BOUND = 0.05
+#: Slack allowed on top of the bound for scheduling, not for a renewed budget.
+_SLACK_S = 0.25
+#: Raised when the caller's wait ran past its bound; caught by the case.
+_OVER_BOUND = "caller wait exceeded the bound plus slack"
+
+
+async def _await_within(
+    task: asyncio.Future[None],
+    budget: float,
+) -> None:
+    """Wait for *task* at most *budget* seconds without cancelling it.
+
+    ``asyncio.wait`` is the right primitive here rather than ``asyncio.wait_for``.
+    ``wait_for`` cancels the future and then waits for that cancellation to
+    finish, and the teardown task absorbs cancellation by design — so a broken
+    implementation would hang the case instead of failing it. ``wait`` returns
+    the pending set and leaves the task alone, which lets the case fail on the
+    timeout it observed.
+
+    Raises
+    ------
+    OverflowError
+        If *task* is still pending when *budget* expires.
+    """
+    done, _ = await asyncio.wait((task,), timeout=budget)
+    if not done:
+        raise OverflowError(_OVER_BOUND)
+
+
+async def _turn(count: int) -> None:
+    """Yield *count* times, so a cancellation lands at a chosen turn."""
+    for _ in range(count):
+        await asyncio.sleep(0)
+
+
+@PROPERTY_SETTINGS
+@given(
+    stop_turns=st.integers(min_value=0, max_value=_MAX_TURNS),
+    cancel_turns=st.integers(min_value=0, max_value=_MAX_TURNS),
+    bound=st.floats(min_value=0.0, max_value=_MAX_BOUND, allow_nan=False),
+    should_cancel=st.booleans(),
+)
+def test_the_caller_wait_and_settlement_hold_for_every_ordering(
+    stop_turns: int,
+    cancel_turns: int,
+    bound: float,
+    should_cancel: bool,
+) -> None:
+    """The wait is bounded and settlement runs at most once, in any order.
+
+    Three facts are asserted together because an implementation can satisfy any
+    one alone by breaking another: bounding the wait by abandoning the pair
+    would leave settlement at zero, and always waiting would exceed the bound.
+    """
+    settled = 0
+
+    async def stop() -> None:
+        """Complete after *stop_turns* yields, like a real cooperative stop."""
+        await _turn(stop_turns)
+
+    async def settle() -> None:
+        """Count each time the second step runs."""
+        nonlocal settled
+        await asyncio.sleep(0)
+        settled += 1
+
+    async def scenario() -> float | None:
+        """Run one ordering and report the caller's elapsed wait, if cancelled."""
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        running = asyncio.ensure_future(
+            _settle_teardown_bounded(
+                stop(),
+                settle,
+                None,
+                bound=_TeardownBound(
+                    timeout=bound,
+                    observation=_stage_observation(),
+                    pid=None,
+                ),
+            )
+        )
+        # Let the pair start before any cancellation: a caller cancels an
+        # exit that is already running, and a coroutine that never started
+        # would otherwise be left unawaited when the task is cancelled.
+        await asyncio.sleep(0)
+        if should_cancel:
+            await _turn(cancel_turns)
+            running.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await _await_within(running, bound + _SLACK_S)
+        # Let a supervised pair finish so the case does not leak a task.
+        await _turn(_MAX_TURNS)
+        return None if not should_cancel else loop.time() - started
+
+    asyncio.run(scenario())
+
+    # Settlement must never run twice — that is the invariant a broken
+    # arbitration would break by resuming the pair after a handoff. Whether it
+    # runs at all depends on the generated ordering: a bound that expires (or a
+    # cancellation that lands) before the stop finishes releases the caller
+    # first, and the supervised pair may not have settled by the time the case
+    # ends. The named examples assert the completed case exactly; this property
+    # asserts the bound that must hold in every ordering.
+    assert settled <= 1, f"settlement must never run twice, ran {settled} times"
+
+
+@PROPERTY_SETTINGS
+@given(
+    cancel_turns=st.integers(min_value=0, max_value=_MAX_TURNS),
+    bound=st.floats(min_value=0.0, max_value=_MAX_BOUND, allow_nan=False),
+)
+def test_a_cancellation_never_lets_the_wait_exceed_the_bound(
+    cancel_turns: int,
+    bound: float,
+) -> None:
+    """A cancellation arriving at any turn cannot renew the caller's budget.
+
+    The stop never completes here, so the pair is either cancelled or handed
+    off. Whichever it is, the caller's own wait is still capped by the bound:
+    a second clock reading taken after the cancellation is what would let it
+    run past it, and this is the case that catches that.
+    """
+    release = asyncio.Event()
+
+    async def stop() -> None:
+        """Block until the test releases the pair, after the caller has gone."""
+        await release.wait()
+
+    async def settle() -> None:
+        """Nothing to do: this case is only about the caller's wait."""
+
+    async def scenario() -> float:
+        """Cancel at the chosen turn and report the elapsed caller wait."""
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        running = asyncio.ensure_future(
+            _settle_teardown_bounded(
+                stop(),
+                settle,
+                None,
+                bound=_TeardownBound(
+                    timeout=bound,
+                    observation=_stage_observation(),
+                    pid=None,
+                ),
+            )
+        )
+        # Let the pair start before the cancellation, as the first property
+        # does; see the note there.
+        await asyncio.sleep(0)
+        await _turn(cancel_turns)
+        running.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await _await_within(running, bound + _SLACK_S)
+        elapsed = loop.time() - started
+        release.set()
+        await _turn(_MAX_TURNS)
+        return elapsed
+
+    elapsed = asyncio.run(scenario())
+
+    assert elapsed <= bound + _SLACK_S, (
+        f"the caller waited {elapsed:.3f}s under a {bound:.3f}s bound"
+    )

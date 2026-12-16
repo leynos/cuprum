@@ -250,9 +250,11 @@ survey rather than from a small estimate.
   bounds the caller, not the child.
 - Reusing `stop_lock` across the handoff could deadlock a later public stop.
   Mitigation: the handoff changes no locking; the supervised task keeps the
-  lock exactly as the inline path does, and a later `terminate()`/`kill()`
-  queues behind it — bounded by its own grace, not by the caller's bound.
-  Record this in the users' guide.
+  lock exactly as the inline path does. A later `terminate()` or `kill()`
+  therefore queues behind the same lock and can stay blocked for as long as the
+  post-`SIGKILL` reap does — the bound bounds the *caller that set it*, not a
+  later control call, and that reap has no ceiling. State this plainly in the
+  users' guide; it is a limitation the change neither introduces nor resolves.
 - The byte handle's settlement needs a real drain to exercise end to end.
   Mitigation: reuse the existing stub consumers and the production record
   assembly, as `cuprum/unittests/_running_command_support.py` already does for

@@ -135,11 +135,19 @@ operation label.
 
 ## Known risks and limitations
 
-- The bound bounds the caller, not the event loop. A supervised task still
-  running when `asyncio.run()` closes the loop is cancelled by the runner,
-  which is the same state a cancelled caller would have produced before this
-  change. The done callback records that as `teardown_abandoned` rather than
-  raising.
+- The bound bounds the caller, not the event loop, and not a later control
+  call. `asyncio.run()` cancels every task still pending when it closes the
+  loop and then *waits* for those cancellations to complete. A supervised task
+  cancelled that way re-enters the shielded, unbounded wait of its own cleanup,
+  so shutdown can block for as long as the post-`SIGKILL` reap does. The done
+  callback records `teardown_abandoned` only if the task reaches completion; a
+  reap that never completes keeps the task pending and the callback never runs.
+  This wait already exists on the base path — a caller that awaited teardown
+  indefinitely has the same exposure — and this change does not resolve it; it
+  is stated here so the limitation is not mistaken for one the bound removes.
+- By the same mechanism, a later `terminate()` or `kill()` on the same handle
+  queues behind `stop_lock` and can stay blocked while a supervised reap is
+  outstanding, even with a bound set.
 - A failure discovered after the handoff is not raised to the caller. It reaches
   an operator on `teardown_error` and the log channel. This is the documented
   trade, and it is why the option is opt-in.

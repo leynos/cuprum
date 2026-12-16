@@ -339,10 +339,12 @@ def test_a_teardown_failure_inside_the_bound_reaches_the_caller() -> None:
         await asyncio.sleep(0)
         raise RuntimeError(_STOP_FAILED)
 
-    async def settle() -> typ.Never:
-        """Fail the case: a failed stop must keep the settle out of the result."""
-        await asyncio.sleep(0)
-        raise AssertionError(_SETTLE_RAN)
+    settled = 0
+
+    async def settle() -> None:
+        """Record that the second step ran, as the contract requires."""
+        nonlocal settled
+        settled += 1
 
     async def scenario() -> None:
         """Fail the stop inside a generous bound and check it propagates."""
@@ -359,6 +361,9 @@ def test_a_teardown_failure_inside_the_bound_reaches_the_caller() -> None:
             )
 
     asyncio.run(scenario())
+    assert settled == 1, (
+        f"the settle must still run exactly once after a failed stop, got {settled}"
+    )
 
 
 def test_a_block_error_still_suppresses_a_teardown_failure_inside_the_bound() -> None:
@@ -374,10 +379,12 @@ def test_a_block_error_still_suppresses_a_teardown_failure_inside_the_bound() ->
         await asyncio.sleep(0)
         raise RuntimeError(_STOP_FAILED)
 
-    async def settle() -> typ.Never:
-        """Fail the case: a failed stop must keep the settle out of the result."""
-        await asyncio.sleep(0)
-        raise AssertionError(_SETTLE_RAN)
+    settled = 0
+
+    async def settle() -> None:
+        """Record that the second step ran, despite the suppressed failure."""
+        nonlocal settled
+        settled += 1
 
     async def scenario() -> None:
         """Fail the stop beside a pending block error and check silence."""
@@ -394,6 +401,10 @@ def test_a_block_error_still_suppresses_a_teardown_failure_inside_the_bound() ->
         )
 
     asyncio.run(scenario())
+    assert settled == 1, (
+        "the settle must run exactly once even when its failure is suppressed, "
+        f"got {settled}"
+    )
 
 
 def test_a_failure_beside_the_callers_cancellation_is_recorded(

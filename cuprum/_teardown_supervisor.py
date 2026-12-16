@@ -148,11 +148,22 @@ def _report_supervised_failure(
 
     Reached when the caller is owed its own cancellation and the teardown also
     failed: the cancellation wins, but the failure still happened, and a caller
-    that never learns of it would be told its teardown was clean. Only the
-    class name is recorded, so no message carrying a path or command payload
-    reaches a log.
+    that never learns of it would be told its teardown was clean. Both channels
+    carry it — the ``teardown_error`` observe event and the log record — so an
+    event-driven diagnostic sees it as well as an operator reading logs. Only
+    the class name travels, so no message carrying a path or command payload
+    reaches either channel.
     """
     _log_supervised("failed", bound, type(failure).__name__)
+    _safe_emit(
+        bound.observation,
+        "teardown_error",
+        _EventDetails(
+            pid=bound.pid,
+            operation=_REAP_OPERATION,
+            error_type=type(failure).__name__,
+        ),
+    )
 
 
 def _teardown_finished(task: asyncio.Task[None], bound: _TeardownBound) -> None:
@@ -165,19 +176,19 @@ def _teardown_finished(task: asyncio.Task[None], bound: _TeardownBound) -> None:
 
     A cancelled task is the loop shutting down under it, not a teardown
     failure: the child's reap is abandoned by the runtime, and there is no
-    caller left to tell. That case is recorded rather than raised, because a
-    done callback has nobody to raise to.
+    caller left to tell. That case is log-only, because a done callback has
+    nobody to raise to and the ``teardown_error`` vocabulary describes a
+    failure rather than a runtime shutdown.
     """
     _SUPERVISED.discard(task)
     if task.cancelled():
         _log_supervised("abandoned", bound, asyncio.CancelledError.__name__)
         return
     failure = task.exception()
-    _log_supervised(
-        "failed" if failure is not None else "completed",
-        bound,
-        None if failure is None else type(failure).__name__,
-    )
+    if failure is None:
+        _log_supervised("completed", bound, None)
+        return
+    _report_supervised_failure(bound, failure)
 
 
 def _adopt_teardown(task: asyncio.Task[None], bound: _TeardownBound) -> None:
