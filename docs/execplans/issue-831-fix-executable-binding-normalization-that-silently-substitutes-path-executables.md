@@ -380,30 +380,32 @@ path-selection semantics, not inode pinning or a sandbox.
       CHANGELOG, beta3 migration notes; all new examples gated and passing)
 - [ ] EP-M6: full gates, CodeRabbit, draft PR, merge (in progress)
 
-Draft pull request: <https://github.com/leynos/cuprum/pull/870>. Because the
-local host volume could not sustain the Rust-dependent gates, pull-request CI
-is the authoritative run for `rust-lint` and the full `make test`; the empty
-commit `c6e182a76` starts it without a `[skip ci]` marker.
+Draft pull request: <https://github.com/leynos/cuprum/pull/870>. Pull-request CI
+on the final HEAD is the authoritative run; the empty commits carry no
+`[skip ci]` marker so each starts it.
 
-Gate status at `ed4c9b6bf` (tree frozen for code):
+Gate status at `f83395db1`:
 
 - `make check-fmt` — pass.
 - `make typecheck` — pass (`All checks passed!`).
-- `make lint` — `python-lint` fully pass (ruff, `interrogate` 100%, Pylint
-  10/10, Skylos, duplication); `rust-lint` did not finish because the host
-  volume drained to its last few hundred MB while Cargo compiled
-  Clippy/Rustdoc, so `rust-lint` and `github-actions-lint` are **unobserved**,
-  not passing. The Rust sources are untouched by this change, but the gate is
-  incomplete.
-- `make test` — the selector, all focused binding modules (277 passed), the
-  maturin build module (6 passed) and the new documentation examples pass; the
-  full composite was not completed on this host for the same disk reason.
+- `make lint` — **pass (exit 0)**: `python-lint` (ruff, `interrogate` 100%,
+  Pylint 10/10, Skylos, duplication), `rust-lint` (Rustdoc, Clippy, Whitaker,
+  spelling) and `github-actions-lint` all green. The earlier partial runs were
+  blocked only by host-disk and build-lock contention, since resolved.
+- `make test` — the selector, every focused binding module (277 passed), the
+  maturin build module (6 passed) and the new documentation examples pass; a
+  full local `make test` run is in progress on recovered disk.
 - `make markdownlint`, `make nixie` — pass.
-- Earlier full run also surfaced and fixed three test-only findings
-  (`765949d14`) and one wheel-snapshot entry.
+- Pull-request CI: 17 checks green including `lint-test`, all five wheel builds
+  plus `verify-wheel-install`, both extension-gated suites, `Modern stable Rust
+  validation`, `POSIX process lifecycle`, and the Python 3.13/3.14/3.15 test
+  jobs; only `coverage` was still running at the last observation.
+- Earlier runs surfaced and fixed three test-only findings (`765949d14`), the
+  wheel-snapshot entry, and the three CodeScene findings (`5b2d74331`,
+  `386418c3f`).
 
-Outstanding for a host with free space: a clean `make lint` (Rust leaves) and a
-full `make test`, then CodeRabbit, the draft PR and merge.
+Remaining: confirm the full local `make test` and CI `coverage`, obtain a
+CodeRabbit review or record its state, mark the PR ready and merge.
 
 ## Surprises & discoveries
 
