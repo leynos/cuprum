@@ -20,10 +20,13 @@ from cuprum._byte_stream import reader as reader_module
 
 _LIVE_NAMES = (
     "ByteChunk",
+    "ByteConsumer",
     "ByteStreamReader",
     "LiveStreamError",
     "RunningBytesCommand",
+    "StreamClaimedError",
     "StreamClosure",
+    "StreamClosures",
 )
 
 
@@ -55,6 +58,12 @@ def test_live_names_resolve_to_their_defining_modules() -> None:
     )
     assert c.RunningBytesCommand is handle_module.RunningBytesCommand, (
         "RunningBytesCommand must come from the handle module"
+    )
+    assert c.StreamClosures is byte_streams.StreamClosures, (
+        "StreamClosures must come from byte_streams"
+    )
+    assert c.StreamClaimedError is _process_handle_errors.StreamClaimedError, (
+        "StreamClaimedError must come from the handle errors module"
     )
 
 
@@ -88,6 +97,22 @@ def test_live_annotations_resolve_at_runtime() -> None:
     start_hints = typ.get_type_hints(sh.SafeCmd.start_bytes)
     assert start_hints["return"] is c.RunningBytesCommand, (
         "SafeCmd.start_bytes must return RunningBytesCommand"
+    )
+    drain_hints = typ.get_type_hints(c.RunningBytesCommand.drain)
+    assert drain_hints["return"] is c.StreamClosures, (
+        "RunningBytesCommand.drain must return StreamClosures"
+    )
+    for stream in ("stdout", "stderr"):
+        assert drain_hints[stream] == c.ByteConsumer | None, (
+            f"drain's {stream} consumer must be an optional ByteConsumer, "
+            f"got {drain_hints[stream]!r}"
+        )
+    closures_hints = typ.get_type_hints(c.StreamClosures)
+    assert closures_hints["stdout"] is c.StreamClosure, (
+        "StreamClosures.stdout must be a StreamClosure"
+    )
+    assert closures_hints["stderr"] is c.StreamClosure, (
+        "StreamClosures.stderr must be a StreamClosure"
     )
 
 

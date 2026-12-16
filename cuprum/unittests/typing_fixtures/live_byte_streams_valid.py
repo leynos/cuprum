@@ -12,13 +12,31 @@ import typing as typ
 from cuprum import (
     ECHO,
     ByteChunk,
+    ByteConsumer,
     BytesCommandResult,
     ByteStreamReader,
     EchoStream,
     RunningBytesCommand,
     StreamClosure,
+    StreamClosures,
     sh,
 )
+
+
+async def live_byte_drain_types_resolve() -> None:
+    """Assert the drain helper's signatures, both call shapes, and its result."""
+
+    async def collect(_chunk: ByteChunk) -> None:
+        """Record a chunk; the body is a stand-in, the signature is the contract."""
+
+    consumer: ByteConsumer = collect
+    handle = await sh.make(ECHO)("-n", "x").start_bytes()
+    closures = await handle.drain(stdout=consumer, stderr=consumer)
+    typ.assert_type(closures, StreamClosures)
+    typ.assert_type(closures.stdout, StreamClosure)
+    typ.assert_type(closures.stderr, StreamClosure)
+    typ.assert_type(await handle.drain(), StreamClosures)
+    typ.assert_type(closures.both_ended_cleanly(), bool)
 
 
 async def live_byte_stream_types_resolve() -> None:
