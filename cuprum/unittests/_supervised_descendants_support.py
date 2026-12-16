@@ -95,6 +95,13 @@ if pid == 0:
         release_deadline = time.monotonic() + 10.0
         while not os.path.exists(release) and time.monotonic() < release_deadline:
             time.sleep(0.01)
+        if not os.path.exists(release):
+            # The test never released this line, so it cannot have seen the
+            # pipe window. Printing anyway would let a delayed host produce a
+            # line that happens to follow the window, turning a broken
+            # handshake into a passing ordering assertion. Stop without the
+            # line so the test fails as the handshake failure it is.
+            os._exit(0)
         print("late-line", flush=True)
     while True:
         time.sleep(60)
