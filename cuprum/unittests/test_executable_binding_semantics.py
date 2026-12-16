@@ -51,6 +51,11 @@ _native_windows = pytest.mark.skipif(
 )
 
 
+def _names_a_separator(text: str) -> bool:
+    """Report whether *text* carries a path separator under either spelling."""
+    return "/" in text or "\\" in text
+
+
 @pytest.mark.parametrize(
     ("raw", "cwd", "expected"),
     [
@@ -89,11 +94,26 @@ def test_resolution_follows_the_semantics_table(
     cwd: str | None,
     expected: str,
 ) -> None:
-    """Each row resolves to the file the table requires."""
+    """Each row resolves to the file the table requires.
+
+    A row whose directory is ``None`` or ``"."`` tests the *spelling* contract,
+    so it is compared exactly: ``Path("./tool") == Path("tool")`` would erase
+    the very marker the row exists to protect. A row that anchors inside a real
+    directory is compared as a native path, because Windows composes it with
+    backslashes; that still pins the file, since an absent or wrong target
+    parses to a different path.
+    """
     binding = executable_binding(PROGRAM, raw, allow_relative=True)
-    assert resolve_binding(binding, cwd=cwd) == expected, (
-        f"{raw!r} under cwd {cwd!r} must resolve to {expected!r}"
-    )
+    resolved = resolve_binding(binding, cwd=cwd)
+    if cwd is None or cwd == ".":
+        assert resolved == expected, (
+            f"{raw!r} under cwd {cwd!r} must keep the spelling {expected!r}, "
+            f"got {resolved!r}"
+        )
+    else:
+        assert Path(resolved) == Path(expected), (
+            f"{raw!r} under cwd {cwd!r} must resolve to {expected!r}, got {resolved!r}"
+        )
 
 
 def test_an_explicit_relative_path_never_reads_as_a_bare_name() -> None:
@@ -105,7 +125,7 @@ def test_an_explicit_relative_path_never_reads_as_a_bare_name() -> None:
     """
     explicit = executable_binding(PROGRAM, "./tool", allow_relative=True)
     resolved = resolve_binding(explicit, cwd=None)
-    assert os.sep in resolved or resolved.startswith("."), (
+    assert _names_a_separator(resolved) or resolved.startswith("."), (
         f"an explicit path must keep a separator, got {resolved!r}"
     )
     bare = executable_binding(PROGRAM, "tool", allow_relative=True)
@@ -124,7 +144,7 @@ def test_a_dot_directory_never_composes_an_explicit_path_to_a_bare_name() -> Non
     """
     binding = executable_binding(PROGRAM, "./tool", allow_relative=True)
     resolved = resolve_binding(binding, cwd=".")
-    assert os.sep in resolved, (
+    assert _names_a_separator(resolved), (
         f"a dot directory must not yield the bare name {resolved!r}"
     )
     assert resolved == "./tool", (
@@ -175,13 +195,20 @@ def test_a_relative_path_without_the_opt_in_is_refused() -> None:
     """The constructor still refuses a relative path unless opted in."""
     with pytest.raises(InvalidExecutableBindingError) as exc_info:
         executable_binding(PROGRAM, "./tool")
-    assert exc_info.value.reason is PathBindingRejection.NOT_ABSOLUTE
+    assert exc_info.value.reason is PathBindingRejection.NOT_ABSOLUTE, (
+        f"a relative path without the opt-in must be rejected as NOT_ABSOLUTE, "
+        f"got {exc_info.value.reason}"
+    )
 
 
 def test_repeated_binding_resolves_identically() -> None:
     """Resolving the same binding repeatedly is stable."""
     binding = executable_binding(PROGRAM, "./tool", allow_relative=True)
-    assert resolve_binding(binding, cwd=None) == resolve_binding(binding, cwd=None)
+    first = resolve_binding(binding, cwd=None)
+    second = resolve_binding(binding, cwd=None)
+    assert first == second, (
+        f"repeated resolution must be stable, got {first!r} then {second!r}"
+    )
 
 
 @_native_windows
@@ -227,6 +254,24 @@ def test_a_foreign_drive_spelling_is_never_a_searchable_bare_name() -> None:
     )
 
 
+def test_a_foreign_drive_spelling_is_anchored_under_a_dot_directory() -> None:
+    r"""A ``"."`` directory must not reduce a drive spelling to a bare name.
+
+    ``Path(".") / "C:\tools\tool.exe"`` is the bare ``"C:\tools\tool.exe"`` on
+    POSIX, which the platform would then search for on ``PATH``. The same
+    fail-closed anchoring that applies with no directory applies here, so the
+    resolved string is absolute and carries a host separator.
+    """
+    if os.name == "nt":
+        pytest.skip("POSIX-only lexical behaviour")
+    binding = executable_binding(PROGRAM, r"C:\tools\tool.exe")
+    resolved = resolve_binding(binding, cwd=".")
+    assert os.sep in resolved, (
+        f"a dot directory must anchor the drive spelling, not yield a bare name: "
+        f"{resolved!r}"
+    )
+
+
 @pytest.mark.parametrize(
     "raw",
     ["/", "//"],
@@ -251,7 +296,7 @@ def test_a_unc_spelling_stays_an_explicit_path() -> None:
     binding = executable_binding(PROGRAM, raw, allow_relative=True)
     assert binding.path == raw, "a UNC spelling is stored verbatim"
     resolved = resolve_binding(binding, cwd=None)
-    assert resolved.startswith("//"), (
+    assert resolved.startswith(("//", "\\\\")), (
         f"a UNC path must keep its leading separator, got {resolved!r}"
     )
 

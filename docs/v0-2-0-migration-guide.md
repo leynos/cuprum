@@ -380,10 +380,11 @@ for the full toolchain requirements.
 
 ## Upgrading from 0.2.0-beta3
 
-The next prerelease changes one default that beta3 shipped, and the change is
-deliberate: a standalone command given no input used to inherit the parent's
-stdin and now reads end-of-file. Audit the application against the single row
-in Table 3 before upgrading.
+The next prerelease changes one default and corrects one defect that beta3
+shipped, and both changes are deliberate: a standalone command given no input
+used to inherit the parent's stdin and now reads end-of-file, and an explicit
+relative executable path no longer falls back to `PATH`. Audit the application
+against both rows in Table 3 before upgrading.
 
 | Obligation         | Change                                                                                                      | Affects code that…                                                                                          |
 | ------------------ | ----------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
@@ -1866,7 +1867,9 @@ An absent, directory, or non-executable target fails through the ordinary
 launch error (`FileNotFoundError` or `PermissionError`) with no fallback to the
 catalogued name or to a same-named executable elsewhere. The example plants a
 same-named decoy earlier on `PATH` and shows the local file is the one that
-runs:
+runs. It writes a POSIX shell script as the executable, which is what the
+example's own test does; a Windows deployment supplies an `.exe` or a
+`sys.executable`-based script instead, with the same binding and assertions:
 
 <!-- tested-example: migration-explicit-relative-path -->
 

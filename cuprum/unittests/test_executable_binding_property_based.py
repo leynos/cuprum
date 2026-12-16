@@ -452,12 +452,17 @@ def test_a_dot_prefixed_binding_resolves_to_an_explicit_target(
     """
     binding = executable_binding(PROGRAM, path, allow_relative=True)
     resolved = resolve_binding(binding, cwd=cwd)
+
+    def carries_a_separator(text: str) -> bool:
+        """Report whether *text* has a separator under either spelling."""
+        return "/" in text or "\\" in text
+
     if cwd is None:
-        assert "/" in resolved or resolved.startswith("."), (
+        assert carries_a_separator(resolved) or resolved.startswith("."), (
             f"{path!r} with no cwd resolved to the bare name {resolved!r}"
         )
     else:
-        assert "/" in resolved, (
+        assert carries_a_separator(resolved), (
             f"{path!r} under cwd {cwd!r} must anchor with a separator, got {resolved!r}"
         )
 

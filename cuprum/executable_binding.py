@@ -347,17 +347,20 @@ def resolve_binding(binding: ExecutableBinding, *, cwd: str | None) -> str:
 def _anchor_at_cwd(stored: str, resolved: Path, cwd: str) -> str:
     """Compose with *cwd*, keeping an explicit path from becoming a bare name.
 
-    A ``"."``-like directory would compose ``"./tool"`` to ``"tool"``, which the
-    platform then searches for on ``PATH``; the stored spelling is kept instead.
+    A ``"."``-like directory composes ``"./tool"`` to the bare ``"tool"``, which
+    the platform then searches for on ``PATH``. When that happens the explicit
+    spelling is recovered the same way the no-directory path recovers it: a
+    spelling carrying a separator is kept verbatim, and a separator-less drive
+    spelling is anchored to fail closed rather than become a lookup.
 
     Returns
     -------
     str
-        The composed path, or the stored spelling to preserve the marker.
+        The composed path, or an explicit spelling that keeps its marker.
     """
     composed = str(Path(cwd) / resolved)
     if names_explicit_path(stored) and not carries_host_separator(composed):
-        return stored
+        return _anchor_explicit_without_cwd(stored, resolved)
     return composed
 
 

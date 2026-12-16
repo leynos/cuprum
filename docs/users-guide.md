@@ -3381,8 +3381,10 @@ restore a lost directory marker, do so at the point the value is created.
 
 Separator handling is host-native rather than a blanket replacement. On POSIX a
 backslash is an ordinary filename character, so a spelling that uses only
-backslashes — including a backslash UNC — is a single bare name on this host,
-exactly as the filesystem would treat it. A forward-slash UNC
+backslashes and has no drive-letter prefix — including a backslash UNC such as
+`\\server\share` — is a single bare name on this host, exactly as the
+filesystem would treat it. It is then anchored against the working directory
+rather than handed to `PATH`, so it fails closed. A forward-slash UNC
 (`//server/share/tool`), a drive-letter spelling, and a POSIX absolute path are
 all explicit paths and never become lookups.
 
