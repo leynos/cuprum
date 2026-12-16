@@ -404,7 +404,7 @@ def test_a_forced_wait_status_error_settles_on_the_remaining_allowance(
         "the forced-wait settlement must be bounded by the run's remainder, "
         "not handed the full allowance again"
     )
-    assert 0.0 <= typ.cast("float", seen[0]) < 0.3, (
+    assert 0.0 <= seen[0] < 0.3, (
         f"the settlement must get the remainder, not a fresh allowance; got {seen[0]!r}"
     )
 
