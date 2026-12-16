@@ -189,8 +189,11 @@ The shared seams the byte path builds on are deliberately small:
   all-or-nothing drain acquisition, so a second concurrent consumer is refused
   rather than silently splitting the stream.
 - `cuprum/_byte_stream/drain.py` owns the concurrent drain behind
-  `RunningBytesCommand.drain`, its sibling-cancelling supervisor, and its
-  failure classification. It reuses the readers and claims and never settles.
+  `RunningBytesCommand.drain` and its failure classification. It reuses the
+  readers and claims and never settles.
+- `cuprum/_byte_stream/supervisor.py` owns the workers' ending record, the
+  sibling cancellation a failure causes, and the containment that keeps a
+  consumer's `SystemExit` from escaping the event loop.
 
 ## Dispatch specification harness
 
