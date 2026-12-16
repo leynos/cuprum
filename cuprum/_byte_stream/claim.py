@@ -1,4 +1,4 @@
-"""Who owns a live byte reader right now.
+"""Which consumer owns a live byte reader right now.
 
 A ``ByteStreamReader`` supports exactly one consumer. Two consumers on one
 reader do not fail: they split the chunk stream between them, and each sees a
@@ -6,16 +6,18 @@ plausible-looking subsequence of the child's output. That is the worst kind of
 bug to diagnose from a protocol mismatch, so the reader keeps a small claim
 instead.
 
-The claim is deliberately coarse. It is held only while a read is actually in
-flight, so an ordinary sequential pattern — iterate stdout, then iterate stderr,
-then hand both to the drain helper — is never refused. What it refuses is
-genuine overlap: a manual read racing the helper, two overlapping helper calls,
-or a second manual reader started before the first one's read has returned.
+The claim is held for a manual read only while that read is actually waiting on
+the queue. A drain, by contrast, holds it for its whole run. That asymmetry is
+deliberate: a drain is a bounded operation the caller asked for, whereas a
+manual ``async for`` loop is indistinguishable from one the caller has simply
+stopped pulling, and holding a claim across such a loop would refuse the
+supported "read a prefix by hand, then drain the rest" pattern.
 
-The router cannot see an "idle" manual iterator. A loop that has simply stopped
-asking holds nothing, which is why a helper claim is only refused while a
-manual read is awaiting, and why the users' guide states the handoff rule
-rather than pretending the reader can identify every historical owner.
+So the claim refuses genuine overlap — a manual read racing a drain, two
+overlapping drains, or a second manual read started before the first one's queue
+await has returned — and nothing else. It cannot see an idle manual iterator,
+which is why the users' guide states the handoff rule rather than pretending the
+reader can identify every historical owner.
 """
 
 from __future__ import annotations
