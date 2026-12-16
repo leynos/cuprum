@@ -5004,6 +5004,11 @@ The behavioural contracts that matter when changing extraction are:
   than discarding the only recoverable copy. Its recovery manifests are
   best-effort: the backup manifest can be stale, and `backup/unresolved.json`
   can be absent when its write fails.
+- The staging tree is created by `benchmarks/_artefact_staging_create.py` and
+  cleaned up by `benchmarks/_artefact_staging.py`. Creation opens each entry
+  once, so the descriptor that proves ownership is the descriptor later
+  operations use; the lifecycle module owns the normal exit, the retained tree
+  after an incomplete rollback, and the descriptor close.
 - `extract_artefact_archive` takes a `token_factory` (`TokenFactory`) that
   supplies the generated staging and payload basenames. The only production
   default is `secrets.token_hex`, supplied at the composition root; tests

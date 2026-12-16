@@ -1,0 +1,211 @@
+"""Creation of the private benchmark artefact staging tree.
+
+A staging area is created one verified component at a time below the pinned
+output root: the staging directory, then the payload directory inside it. Each
+entry is opened once, so the descriptor that proves ownership is also the one
+later operations use; a second lookup could pick up a substitution.
+
+Creation is separate from the lifecycle in :mod:`benchmarks._artefact_staging`
+because the two fail differently. Here a setup failure cleans up whatever it
+created and attaches any cleanup failure to the original error as a note. The
+lifecycle module owns the normal exit, the retained tree, and the descriptor
+close.
+
+Creation and the extractor's first `open` are separate calls, so a writer
+already inside the private staging directory could race them; that window is
+outside the concurrency guarantee.
+"""
+
+from __future__ import annotations
+
+import dataclasses as dc
+from contextlib import suppress
+
+from benchmarks._archive_fs import (
+    close_descriptor,
+    identity,
+    mkdir_entry,
+    open_directory_child,
+    remove_entry,
+)
+
+#: Permission bits for the staging and payload directories.
+STAGING_MODE = 0o700
+#: Name of the payload directory inside the staging tree.
+PAYLOAD_DIRECTORY_NAME = "payload"
+
+
+@dc.dataclass(slots=True)
+class StagingArea:
+    """Pinned descriptors and the payload entries this extraction created.
+
+    Attributes
+    ----------
+    root_fd : int
+        Pinned output-root descriptor.
+    name : str
+        Basename of the staging entry below the output root.
+    staging_fd : int
+        Descriptor for the staging directory.
+    payload_fd : int
+        Descriptor for the payload directory inside the staging tree.
+    owned : list[str]
+        Basenames of the payload files this extraction created. Cleanup removes
+        exactly these, so a file another writer placed in the private staging
+        directory is never removed.
+    """
+
+    root_fd: int
+    name: str
+    staging_fd: int
+    payload_fd: int
+    owned: list[str] = dc.field(default_factory=list)
+
+    def retire(self, name: str) -> None:
+        """Stop treating *name* as owned once its staged entry has moved.
+
+        The staged basename is vacant after publication renames it away, so a
+        file that later appears there is not this extraction's to remove.
+        """
+        with suppress(ValueError):
+            self.owned.remove(name)
+
+
+def note_cleanup_failure(error: BaseException, action: str, failure: OSError) -> None:
+    """Attach a cleanup failure to the primary error as a note."""
+    error.add_note(f"staging {action} could not be removed: {failure}")
+
+
+def close_preserving(error: BaseException, descriptor: int) -> None:
+    """Close *descriptor*, noting a failure instead of replacing *error*."""
+    try:
+        close_descriptor(descriptor)
+    except OSError as close_error:
+        error.add_note(f"descriptor {descriptor} could not be closed: {close_error}")
+
+
+def create_staging_entry(root_fd: int, name: str) -> int:
+    """Create the staging directory and return its descriptor.
+
+    One open serves both creation and later use, so no second lookup can pick
+    up a substituted directory at the same name.
+
+    Returns
+    -------
+    int
+        Descriptor for the created staging directory.
+
+    Raises
+    ------
+    OSError
+        If creation or the single open fails. An entry whose ownership cannot
+        be established is left in place with a note.
+    """
+    mkdir_entry(root_fd, name, mode=STAGING_MODE)
+    try:
+        return open_directory_child(root_fd, name)
+    except OSError as error:
+        error.add_note(
+            f"staging directory entry {name!r} was created but its ownership "
+            "could not be verified; it has been left in place"
+        )
+        raise
+
+
+def open_created_payload(staging_fd: int) -> int:
+    """Open the payload directory this call just created."""
+    return open_directory_child(staging_fd, PAYLOAD_DIRECTORY_NAME)
+
+
+def remove_staging_entry_if_owned(
+    root_fd: int,
+    name: str,
+    expected: tuple[int, int],
+    error: BaseException,
+) -> None:
+    """Remove the staging entry only while it still matches *expected*."""
+    try:
+        remove_entry(root_fd, name, expected=expected)
+    except OSError as cleanup_error:
+        note_cleanup_failure(error, "directory entry", cleanup_error)
+
+
+def remove_payload_entry_if_owned(
+    staging_fd: int,
+    expected: tuple[int, int] | None,
+    error: BaseException,
+) -> None:
+    """Remove the payload entry only while it still matches *expected*.
+
+    *expected* is the identity observed on the descriptor this extraction
+    opened immediately after creating the entry. When it is ``None`` the
+    extraction never established ownership, so the entry is left in place and
+    the uncertainty is noted.
+    """
+    if expected is None:
+        note_cleanup_failure(
+            error,
+            "payload directory (ownership unverified)",
+            OSError("payload entry ownership could not be established"),
+        )
+        return
+    try:
+        remove_entry(
+            staging_fd,
+            PAYLOAD_DIRECTORY_NAME,
+            expected=expected,
+        )
+    except OSError as cleanup_error:
+        note_cleanup_failure(error, "payload directory", cleanup_error)
+
+
+def open_staging_tree(root_fd: int, name: str) -> StagingArea:
+    """Create and open the staging and payload descriptors.
+
+    The payload directory is created and opened once; its descriptor both
+    proves ownership and serves as the staging payload handle. Opening it a
+    second time to observe its identity would drop an open failure that the
+    first open did not report.
+
+    Returns
+    -------
+    StagingArea
+        Descriptors for the created staging and payload directories.
+
+    Raises
+    ------
+    OSError
+        If a directory cannot be created, opened, or identified. Entries whose
+        ownership cannot be established are left in place with a note.
+    """  # ruff: ignore[docstring-extraneous-exception] - cleanup errors are noted.
+    staging_fd = create_staging_entry(root_fd, name)
+    try:
+        expected = identity(staging_fd)
+    except BaseException as error:
+        error.add_note(
+            f"staging directory entry {name!r} has an unverified identity; "
+            "it has been left in place"
+        )
+        close_preserving(error, staging_fd)
+        raise
+    payload_fd: int | None = None
+    payload_expected: tuple[int, int] | None = None
+    payload_created = False
+    try:
+        mkdir_entry(staging_fd, PAYLOAD_DIRECTORY_NAME, mode=STAGING_MODE)
+        payload_created = True
+        payload_fd = open_created_payload(staging_fd)
+        payload_expected = identity(payload_fd)
+    except BaseException as error:
+        if payload_fd is not None:
+            # The identity was never established, so the entry stays, but the
+            # descriptor this extraction opened is still its to close.
+            close_preserving(error, payload_fd)
+        # Only a payload entry that was actually created can be unverified; a
+        # failed `mkdir` leaves nothing to describe.
+        if payload_created:
+            remove_payload_entry_if_owned(staging_fd, payload_expected, error)
+        remove_staging_entry_if_owned(root_fd, name, expected, error)
+        close_preserving(error, staging_fd)
+        raise
+    return StagingArea(root_fd, name, staging_fd, payload_fd)
