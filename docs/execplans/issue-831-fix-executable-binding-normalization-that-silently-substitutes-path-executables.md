@@ -395,7 +395,7 @@ Gate status at `673bb1e68`:
 - `make test` — **pass**: every Python session (including the building-unit
   session), the full Rust suite (312 tests) and doctests all green, zero `make`
   errors. An earlier scrutineer run reported one failure in
-  `test_rust_formatter_toolchain`; that was a concurrency artifact — it globbed
+  `test_rust_formatter_toolchain`; that was a concurrency artefact — it globbed
   another agent's live `rust/target/.cuprum-test-run.*` scratch tree, not
   repository source — and it did not reproduce.
 - `make markdownlint`, `make nixie` — pass.
