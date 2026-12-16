@@ -11336,6 +11336,21 @@ raises what it owes rather than returning it, because every caller either
 raises it or leaves it to the caller above, and a returned exception invites
 one to be dropped.
 
+`_settle_teardown_bounded` in the same module adds a caller-facing ceiling to
+that rule for a live byte handle. It runs `_settle_teardown` inside one task
+and awaits it through `asyncio.wait` against a single absolute deadline, so a
+cancellation absorbed while waiting cannot renew the budget and the shield's
+guarantee becomes a supervision rather than a wait with no end. When the
+deadline expires the task is handed to `cuprum/_teardown_supervisor.py`, which
+retains it in a module-level strong reference set — the loop's own reference to
+a task is weak, so an unretained task could be collected mid-reap — attaches a
+done callback that retrieves the outcome and logs it, and reports the handoff
+once with `operation="reap"`. The reuse is deliberate: the bounded and
+unbounded paths must arbitrate identically, and only the unbounded path's
+docstring needs to state the rule twice. One rule for anyone editing this area:
+do not add a second reaper, and do not cancel the settlement to bound a caller.
+The settlement is the only thing that reaps the child.
+
 Callers routed through `_shielded_cleanup` now include
 `_await_teardown_shielded`; the timeout, cancellation, and stdin-failure
 cleanup paths in `_run_subprocess_with_streams`

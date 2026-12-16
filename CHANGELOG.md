@@ -67,6 +67,20 @@ _Applications upgrading from 0.2.0-beta3 should follow
   it, with unchanged object identity. No behaviour changes
   ([#827](https://github.com/leynos/cuprum/issues/827)).
 
+- **Bounded, supervised teardown for `start_bytes()`:**
+  `ExecutionContext.teardown_timeout` bounds the caller's wait for a live byte
+  handle's `async with` teardown. The grace between `SIGTERM` and `SIGKILL` was
+  already bounded, but the reap that follows it had no ceiling, so a child the
+  kernel held in uninterruptible sleep kept its reaper — and the caller —
+  waiting. When the bound expires the stop, reap, and settlement continue under
+  a task Cuprum retains and the overrun is reported on the `teardown_error`
+  observe event with `operation="reap"`: the caller proceeds, the child is
+  still reaped, and no waiter is leaked. The default is `None`, which keeps
+  today's wait-through-cleanup contract; `start()` handles ignore the field. A
+  teardown failure discovered after the handoff is reported on that event and
+  the `cuprum.lifecycle` log record rather than being raised
+  ([#832](https://github.com/leynos/cuprum/issues/832)).
+
 <!-- markdownlint-disable-next-line MD024 -->
 ### Changed
 

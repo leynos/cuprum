@@ -172,6 +172,7 @@
       'cuprum/_subprocess_wait.py',
       'cuprum/_subprocess_wait_types.py',
       'cuprum/_teardown_policy.py',
+      'cuprum/_teardown_supervisor.py',
       'cuprum/_testing.py',
       'cuprum/_timeout_reporting.py',
       'cuprum/_wait4_process.py',

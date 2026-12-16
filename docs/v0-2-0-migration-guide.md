@@ -388,15 +388,18 @@ for the full toolchain requirements.
 
 ## Upgrading from 0.2.0-beta3
 
-The next prerelease changes one default and corrects one defect that beta3
-shipped, and both changes are deliberate: a standalone command given no input
-used to inherit the parent's stdin and now reads end-of-file, and an explicit
-relative executable path no longer falls back to `PATH`. Audit the application
-against both rows in Table 3 before upgrading.
+The next prerelease changes one default, corrects one defect beta3 shipped, and
+adds one opt-in field whose name becomes a reserved builder keyword. All three
+are deliberate: a standalone command given no input used to inherit the
+parent's stdin and now reads end-of-file; an explicit relative executable path
+no longer falls back to `PATH`; and a live byte handle's teardown can be
+bounded. Audit the application against all three rows in Table 3 before
+upgrading.
 
 | Obligation         | Change                                                                                                      | Affects code that…                                                                                          |
 | ------------------ | ----------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
 | Required if called | [An explicit relative path never falls back to `PATH`](#an-explicit-relative-path-never-falls-back-to-path) | binds `"./name"` (or another relative path) and relied on it being looked up on `PATH` when no `cwd` is set |
+| Required if called | [A live byte handle's teardown can be bounded](#a-live-byte-handles-teardown-can-be-bounded)                | passes `teardown_timeout=` to a builder as a child flag                                                     |
 | Review if enabled  | [A command with no input reads end-of-file](#a-command-with-no-input-reads-end-of-file)                     | runs a command that reads its own stdin and relied on inheriting the parent's stream                        |
 
 _Table 3: Upgrade checklist for applications using 0.2.0-beta3._
@@ -474,6 +477,69 @@ beside a source is still refused before the child starts, and pipelines are
 untouched: the first stage has always read `/dev/null`. See
 [A command with no input reads end-of-file](users-guide.md#a-command-with-no-input-reads-end-of-file)
 for the full contract.
+
+### A live byte handle's teardown can be bounded
+
+`SafeCmd.start_bytes()` bounds the grace between `SIGTERM` and `SIGKILL` on
+POSIX (Windows ends the child with `TerminateProcess` instead), but the reap
+that follows had no ceiling: a child the kernel holds in uninterruptible sleep
+keeps its reaper waiting, and the `async with` block waits with it. A caller
+that owns one generation of a child at a time could not start the next until
+that wait ended.
+
+`ExecutionContext` gains a trailing `teardown_timeout` field that bounds the
+_caller's_ wait. When it expires, the stop, reap, and settlement continue under
+a task Cuprum retains, the overrun is reported on the `teardown_error` observe
+event with `operation="reap"`, and the block returns:
+
+<!-- tested-example: migration-bounded-teardown -->
+
+```python
+import asyncio
+import sys
+
+from cuprum import ExecutionContext, Program, ProgramCatalogue, sh
+
+catalogue = ProgramCatalogue.from_programs(sys.executable, name="bounded-teardown")
+python = sh.make(Program(sys.executable), catalogue=catalogue)
+CHILD = "import time; time.sleep(30)"
+
+
+async def reap_under(context: ExecutionContext) -> int:
+    """Leave the block and report what the settled run produced."""
+    async with await python("-c", CHILD).start_bytes(context=context) as handle:
+        assert handle.result is None, "nothing settles while the block runs"
+    return (await handle.wait()).exit_code
+
+
+default = asyncio.run(reap_under(ExecutionContext(cancel_grace=0.2)))
+bounded = asyncio.run(
+    reap_under(ExecutionContext(cancel_grace=0.2, teardown_timeout=5.0))
+)
+# Both forms reap the child; the bounded one only adds a ceiling on the wait.
+expected = {1} if sys.platform == "win32" else {-15, -9}
+assert default in expected, default
+assert bounded in expected, bounded
+```
+
+A run that never sets the field keeps the wait-through-cleanup contract: `None`
+is the default, `RunningCommand` (`start()`) ignores the field entirely, and
+the escalation to `SIGKILL` still happens if the child is unsettled when
+`cancel_grace` expires, however small the bound is. One compatibility change
+does apply even to a caller that never sets it, and it is listed in Table 3:
+because the field is an `ExecutionContext` field, it joins the builder's
+reserved keywords, so a call that passes `teardown_timeout=` to a builder as a
+child flag now raises `TypeError` instead of rendering
+`--teardown-timeout=...`. Pass the flag positionally instead. The one behaviour
+to know before opting in is the trade: a teardown failure discovered after the
+handoff is reported on the `teardown_error` event and the `cuprum.lifecycle`
+log record rather than being raised from the block. See
+[Bound the teardown's wait for a live byte handle](users-guide.md#bound-the-teardowns-wait-for-a-live-byte-handle)
+for the full contract.
+
+The keyword is refused with the documented `TypeError`; see
+[Execution options are no longer child flags](#execution-options-are-no-longer-child-flags)
+for the migration.
 
 ## Breaking changes
 

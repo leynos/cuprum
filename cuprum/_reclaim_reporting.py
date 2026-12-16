@@ -53,12 +53,15 @@ type _ReclaimOperation = typ.Literal[
 ]
 
 #: Every ``teardown_error`` operation this package emits: the reclaim's own
-#: categories above, plus the single ``drain`` category the timeout reporter
-#: uses for a teardown that could not finish. Kept beside the type that defines
-#: most of them so a consumer that bounds a label by this set — the metrics
-#: adapter does — has one place to read it from. A test asserts the two agree,
-#: so adding a category here without adding it to the type, or the reverse,
-#: fails rather than silently degrading a label.
+#: categories above, plus the two categories that are not reclaim steps. The
+#: timeout reporter's ``drain`` names a stream consumer that could not finish,
+#: and ``reap`` names a teardown that outlived its caller's bound and continues
+#: under supervision — reported by ``cuprum._teardown_supervisor``, which owns
+#: the literal. Kept beside the type that defines most of them so a consumer
+#: that bounds a label by this set — the metrics adapter does — has one place
+#: to read it from. A test asserts the reclaim type and this set agree, so
+#: adding a category to one and not the other fails rather than silently
+#: degrading a label.
 _TEARDOWN_OPERATIONS: frozenset[str] = frozenset({
     "terminate",
     "task_settle",
@@ -67,6 +70,7 @@ _TEARDOWN_OPERATIONS: frozenset[str] = frozenset({
     "transport_close",
     "capture_cleanup",
     "drain",
+    "reap",
 })
 
 

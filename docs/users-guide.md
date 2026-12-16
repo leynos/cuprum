@@ -267,10 +267,10 @@ whether to omit or substitute an optional flag before building.
 Names that configure _how_ a command runs are reserved: every field of
 `ExecutionContext` (currently `env`, `env_mode`, `cwd`, `cancel_grace`,
 `native_pump_cleanup_grace`, `timeout`, `stdout_sink`, `stderr_sink`,
-`encoding`, `errors`, `tags`, and `process_group`) and the parameters of
-`run_sync` (`output`, `timeout`, `context`, `stdin`). Passing one to a builder
-as a keyword raises `TypeError` instead of rendering it as a child flag, and
-the message names the right place for it:
+`encoding`, `errors`, `tags`, `process_group`, and `teardown_timeout`) and the
+parameters of `run_sync` (`output`, `timeout`, `context`, `stdin`). Passing one
+to a builder as a keyword raises `TypeError` instead of rendering it as a child
+flag, and the message names the right place for it:
 
 <!-- tested-example: reserved-execution-options -->
 
@@ -2736,6 +2736,107 @@ task that merely stored the handle, does not settle it. `signal()` does not
 settle it. Keep the handle owned by an `async with` block, or call one of those
 methods, so every exit path still stops and reaps the child.
 
+#### Bound the teardown's wait for a live byte handle
+
+Leaving the `async with` block stops the child, reaps it, and settles the run,
+and by default the block waits for all three however long they take. On POSIX
+the grace between `SIGTERM` and `SIGKILL` is bounded, but the reap that follows
+is not: a child the kernel is holding in uninterruptible sleep receives
+`SIGKILL` only when its kernel wait finishes, so the reaper waits that long
+too. On Windows both stop operations use `TerminateProcess` rather than sending
+`SIGTERM` and `SIGKILL`: the first stop is already forced, so `cancel_grace` is
+a wait _after_ it rather than a delay before it, and the wait for the child to
+be reaped is likewise unbounded.
+
+A caller that owns one generation of a child at a time can bound its own part
+of that wait with `ExecutionContext.teardown_timeout`. The bound covers the
+caller that sets it only: a later `terminate()` or `kill()` on the same handle
+queues behind the same stop lock and can stay blocked for as long as the
+outstanding reap, so the bound does not make a handle's control operations
+prompt while a child is in uninterruptible sleep. The example sets a ceiling
+generous enough for a cooperative child, so the block settles exactly as it
+would without the option:
+
+<!-- tested-example: bounded-teardown -->
+
+```python
+import asyncio
+import sys
+
+from cuprum import ExecutionContext, Program, ProgramCatalogue, sh
+
+catalogue = ProgramCatalogue.from_programs(sys.executable, name="bounded-teardown")
+python = sh.make(Program(sys.executable), catalogue=catalogue)
+
+
+async def run_one_generation() -> None:
+    """Start a child, then leave the block under a caller-facing ceiling."""
+    context = ExecutionContext(cancel_grace=1.0, teardown_timeout=5.0)
+    async with await python("-c", "import time; time.sleep(30)").start_bytes(
+        context=context
+    ) as handle:
+        assert handle.result is None, "nothing settles while the block runs"
+    # A cooperative child exits well inside the ceiling, so the block waited
+    # for the reap and the outcome is already recorded. POSIX reports the
+    # signal; Windows ends the child with a status of 1.
+    expected = {1} if sys.platform == "win32" else {-15, -9}
+    result = await handle.wait()
+    assert result.exit_code in expected, result.exit_code
+
+
+asyncio.run(run_one_generation())
+```
+
+The pathological case it exists for cannot be published as a runnable example,
+because it needs a child the kernel holds in uninterruptible sleep:
+
+- `uninterruptible-child`:
+  a `D`-state child receives `SIGKILL` only when its kernel wait finishes, and
+  no unprivileged test can put a child into that state, so the handoff is
+  demonstrated by the gated child doubles in
+  `cuprum/unittests/test_byte_teardown_bound.py` rather than here. The shape is
+  the example above with a bound smaller than the reap: the block returns, the
+  overrun appears as the `reap` event, and `wait()` reports the settlement when
+  the child is finally reaped.
+
+When the bound expires, three things happen rather than one. The caller
+proceeds. The same stop, reap, and settlement keep running under a task Cuprum
+retains, so the child is still reaped and no waiter is leaked. And the overrun
+is reported, once, on the `teardown_error` observe event with
+`operation="reap"`, alongside a `cuprum.lifecycle` log record naming the same
+child and bound.
+
+The trade is the one fact the caller no longer receives: a failure discovered
+after the handoff is reported on those two channels rather than raised from the
+block. That is why the option is opt-in. With the field left `None` — the
+default — the block waits for the teardown and raises its failure exactly as
+before, and `RunningCommand` (`start()`) ignores the field entirely.
+
+The bound is the caller's alone. It does not shorten `cancel_grace`: if the
+child is still unsettled when the grace expires, the `SIGKILL` is sent after it
+however small the bound, and a child that does not act on that signal keeps
+running. On POSIX those are `SIGTERM` then `SIGKILL`; on Windows both stop
+operations use `TerminateProcess`, so the grace elapsing is what decides
+escalation there too. It does not bound the child, and it does not replace
+`wait(timeout=...)`, which bounds one caller's wait for the outcome. A
+cancellation a caller absorbed while waiting still reaches it, so an enclosing
+timeout or task group sees the request it made.
+
+Two limitations are worth stating plainly. First, the bound is the caller's
+only: `asyncio.run()` cancels every task still pending when it closes the loop
+and then _waits_ for those cancellations, and a cancelled supervised task
+re-enters its own shielded, unbounded wait, so **program shutdown can block
+until the child is reaped**. A log record names an abandoned teardown only if
+the task reaches completion, which a reap that never finishes does not. This
+wait already exists on the default path — a caller that awaited teardown
+indefinitely has the same exposure — and the bound does not remove it. A
+program that must guarantee the reap should await the handle's `wait()` before
+its loop ends.
+
+Second, a later `terminate()` or `kill()` on the same handle queues behind the
+stop lock, which the supervised stop still holds while it waits for that
+unbounded reap, so a second control call can stay blocked even with a bound set.
+
 A `StdinStream` producer that fails while the handle is merely held also
 requests an immediate stop, so the child cannot stay blocked on input nobody
 will send. Settlement then raises `StdinSourceError`, and the failure keeps its
@@ -4790,9 +4891,15 @@ that carry the same bounded category:
 `operation` is one of `terminate`, `task_settle`, `stdin_close`,
 `output_discard`, `transport_close`, or `capture_cleanup`, so an operator can
 tell a child that could not be stopped from a descriptor or spill file that
-could not be released. Only the error's class name is recorded, never its
-message, so a path or command payload does not reach a log. Reporting is
-best-effort: a handler that raises cannot replace the error the caller is
+could not be released. A live byte handle's teardown that outlived its
+`ExecutionContext.teardown_timeout` reports `operation="reap"` instead. That
+label names the teardown overrun rather than any particular step: the bound
+covers the stop and the settlement together, so a child already reaped while
+the settlement still waits on its capture may raise it. Read it as "the caller
+stopped waiting here", not as "the child is unreaped" — the `settled` event
+reports how the run actually ended. Only the error's class name is recorded,
+never its message, so a path or command payload does not reach a log. Reporting
+is best-effort: a handler that raises cannot replace the error the caller is
 already unwinding, and the steps after the failed one still run.
 
 ### Structured execution events
@@ -5156,18 +5263,20 @@ The hook collects:
   the bounded `operation` naming the cleanup step that failed, alongside the
   `program` and `project` labels every metric carries. `drain` counts a
   stream-consumer drain that could not finish on a run that was handed back to
-  its caller. The remaining values — `terminate`, `task_settle`, `stdin_close`,
+  its caller, and `reap` counts a live byte handle's teardown that outlived its
+  `ExecutionContext.teardown_timeout` and continued under supervision. The
+  remaining values — `terminate`, `task_settle`, `stdin_close`,
   `output_discard`, `transport_close`, and `capture_cleanup` — each count one
   step of the reclaim that runs when a child's startup fails after its spawn,
   and only the routes that implement that reclaim emit them. A `teardown_error`
   event naming any other operation is counted as `unknown`, so a hand-built
   event cannot shatter the series. If you previously summed this counter
   expecting drain failures alone, filter on `operation="drain"`: a sum over
-  every operation also includes reclaim failures. Grouping by `operation` gives
-  the breakdown. Treat the label set as a compatibility surface: a release may
-  add an operation, so a collector, dashboard, or alert that enumerates these
-  values should tolerate an unfamiliar one rather than drop the sample or fail
-  the scrape
+  every operation also includes each reclaim step and the `reap` overruns.
+  Grouping by `operation` gives the breakdown. Treat the label set as a
+  compatibility surface: a release may add an operation, so a collector,
+  dashboard, or alert that enumerates these values should tolerate an
+  unfamiliar one rather than drop the sample or fail the scrape
 - `cuprum_capture_eof_grace_expired_total`: Counter of capturing drains that
   reach the fixed EOF-grace limit with readers still pending
 - `cuprum_pipeline_fail_fast_total`: Counter incremented once per pipeline torn

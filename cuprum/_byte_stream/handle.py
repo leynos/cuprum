@@ -23,7 +23,9 @@ from cuprum._byte_stream.reader import (
 )
 from cuprum._byte_stream.settlement import bytes_settlement_plan
 from cuprum._process_handle.base import _OwnedCommandHandle
+from cuprum._process_handle.settle import _settle_teardown_bounded
 from cuprum._process_handle.settlement import _Settlement
+from cuprum._teardown_supervisor import _TeardownBound
 
 # The result type is a public return annotation, so it must remain a runtime
 # name: ``typing.get_type_hints`` resolves ``wait`` from this module's globals.
@@ -32,6 +34,8 @@ from cuprum.sh.byte_results import (
 )
 
 if typ.TYPE_CHECKING:
+    import types
+
     from cuprum._byte_stream.wiring import _ByteStreams
     from cuprum._process_handle.tasks import _HandleRun
 
@@ -66,6 +70,16 @@ class RunningBytesCommand(_OwnedCommandHandle["BytesCommandResult"]):
     :class:`~cuprum.sh.TimeoutExpired` carrying the bytes captured before the
     deadline; because the child is stopped and reaped, the outcome is recorded
     and every later wait or control operation reports it.
+
+    Leaving the ``async with`` block stops, reaps, and settles the child, and
+    by default waits for all three however long they take. A caller that owns
+    one generation at a time can bound that wait with
+    :attr:`~cuprum.sh.ExecutionContext.teardown_timeout`. When the bound
+    expires, the caller proceeds and the same stop, reap, and settlement
+    continue under a supervised task: the child is still reclaimed and no
+    waiter is leaked, but a failure discovered after the handoff is reported on
+    the ``teardown_error`` observe event and the ``cuprum.lifecycle`` log
+    record rather than being raised from the block.
     """
 
     __slots__ = ("_streams",)
@@ -176,3 +190,43 @@ class RunningBytesCommand(_OwnedCommandHandle["BytesCommandResult"]):
         """  # ruff: ignore[docstring-extraneous-exception] - both errors propagate from settlement
         deadline = self._run.default_timeout if timeout is None else timeout
         return await self._settlement.outcome(deadline)
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        traceback: types.TracebackType | None,
+    ) -> None:
+        """Settle the child on exit, within the context's teardown bound.
+
+        The stop and the settle are the shared base's, unchanged, until a
+        caller opts in with
+        :attr:`~cuprum.sh.ExecutionContext.teardown_timeout`. With the field
+        left ``None`` this delegates straight to the base and the contract is
+        exactly what every handle has today: the block waits for cleanup, and a
+        teardown failure with no block exception is raised.
+
+        A bound runs the same pair under a ceiling. When the ceiling expires the
+        caller is released and a supervised task finishes the teardown, which is
+        why the child is still reaped. The bound is the caller's alone: it does
+        not shorten ``cancel_grace``, does not skip the ``SIGKILL``, and does
+        not bound the child.
+
+        Never suppresses: the block's own exception reaches the caller
+        unchanged, and a cancellation the caller absorbed is re-raised — see
+        :func:`~cuprum._process_handle.settle._settle_teardown_bounded`.
+        """
+        bound = self._run.execution.ctx.teardown_timeout
+        if bound is None:
+            await super().__aexit__(exc_type, exc, traceback)
+            return
+        await _settle_teardown_bounded(
+            self._stop(None),
+            self._settlement.outcome,
+            exc,
+            bound=_TeardownBound(
+                timeout=bound,
+                observation=self._run.execution.observation,
+                pid=self._run.process.pid,
+            ),
+        )

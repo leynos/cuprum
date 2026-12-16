@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses as dc
 import typing as typ
 
 import pytest
@@ -220,6 +221,50 @@ def test_execution_context_rejects_none_native_pump_cleanup_grace() -> None:
     """Native cleanup must receive a concrete finite grace value."""
     with pytest.raises(ValueError, match="native_pump_cleanup_grace must not be None"):
         ExecutionContext(native_pump_cleanup_grace=typ.cast("float", None))
+
+
+@pytest.mark.parametrize(
+    ("bound", "expected"),
+    [
+        pytest.param(None, None, id="unset-waits-through-cleanup"),
+        pytest.param(0, 0.0, id="zero-is-a-valid-instant-bound"),
+        pytest.param(0.25, 0.25, id="fractional"),
+        pytest.param(5, 5.0, id="int-coerced-to-float"),
+    ],
+)
+def test_execution_context_validates_teardown_timeout(
+    bound: float | None,
+    expected: float | None,
+) -> None:
+    """The teardown bound accepts ``None`` and coerces finite non-negatives."""
+    context = ExecutionContext(teardown_timeout=bound)
+
+    assert context.teardown_timeout == expected, (
+        "ExecutionContext must retain the validated teardown bound, found "
+        f"{context.teardown_timeout!r}"
+    )
+
+
+@pytest.mark.parametrize("bound", [float("inf"), float("nan"), -0.1])
+def test_execution_context_rejects_invalid_teardown_timeout(bound: float) -> None:
+    """The teardown bound rejects non-finite and negative values."""
+    with pytest.raises(ValueError, match="timeout"):
+        ExecutionContext(teardown_timeout=bound)
+
+
+def test_the_teardown_timeout_is_the_last_context_field() -> None:
+    """The new field is appended, so no established positional slot moves.
+
+    ``ExecutionContext`` grew this field after its positional callers were
+    written, so inserting it anywhere but the end would silently rebind an
+    existing argument. Pinning the tail is what keeps the append a deliberate
+    decision rather than a convention someone has to remember.
+    """
+    fields = [field.name for field in dc.fields(ExecutionContext)]
+
+    assert fields[-1] == "teardown_timeout", (
+        f"teardown_timeout must be appended last, got {fields[-3:]!r}"
+    )
 
 
 @pytest.mark.crosshair

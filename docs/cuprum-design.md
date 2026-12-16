@@ -6335,6 +6335,41 @@ reconciliation or the transport release. No task is abandoned: the two drains,
 the stdin writer, and the settlement task are either awaited, cancelled and
 gathered, or reclaimed by the attachment failure path.
 
+#### 13.11.5a A bounded, supervised teardown
+
+The shielded teardown above has no ceiling, and for the reap that is not an
+oversight: a child the kernel holds in uninterruptible sleep receives `SIGKILL`
+only when its kernel wait finishes, so no bound on the child exists to apply.
+What can be bounded is the caller's part of the wait, and
+`ExecutionContext.teardown_timeout` does exactly that for a live byte handle.
+The decision and its alternatives are recorded in
+[ADR-037](adrs/adr-0037-bound-a-live-byte-handles-teardown-for-its-caller.md).
+
+The bounded path is `_settle_teardown_bounded` in
+`cuprum/_process_handle/settle.py`. It runs `_settle_teardown` — the same two
+shielded steps and the same `_arbitrate` rule — inside one task, and awaits
+that task through `asyncio.wait` against a single absolute deadline. One task
+and not two, because a bound expiring between the stop and the settle would
+skip the settle; one deadline and not one per turn, because a cancellation that
+arrives and resumes must not renew the budget. `asyncio.wait` is the primitive
+because it returns a pending set without cancelling it, which is what makes the
+wait a supervision rather than a cancellation.
+
+When the deadline expires, `cuprum/_teardown_supervisor.py` takes ownership: it
+retains the task in a module-level strong reference set — the event loop holds
+only a weak reference, so an unretained task could be collected mid-reap — and
+attaches a done callback that retrieves the outcome and records how the
+teardown ended on the `cuprum.lifecycle` logger. The handoff itself is reported
+once on the `teardown_error` observe event with `operation="reap"`, which is a
+member of the bounded operation set the metrics adapter labels from.
+
+Two properties follow from reusing `_settle_teardown` rather than restating it.
+The bounded and unbounded paths cannot drift apart in their arbitration, and
+the child is reaped by the same task the unbounded path awaits, so the handoff
+changes who waits and not who reaps. The default path is untouched: with the
+field left `None`, `RunningBytesCommand.__aexit__` delegates to the shared base
+and nothing in this section runs.
+
 #### 13.11.6 Module boundaries
 
 - `cuprum/byte_streams.py` owns the public vocabulary: `ByteChunk`,
