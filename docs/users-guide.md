@@ -4880,11 +4880,14 @@ that carry the same bounded category:
 `output_discard`, `transport_close`, or `capture_cleanup`, so an operator can
 tell a child that could not be stopped from a descriptor or spill file that
 could not be released. A live byte handle's teardown that outlived its
-`ExecutionContext.teardown_timeout` reports `operation="reap"` instead: the
-child is still being reaped, and the event marks the point at which the caller
-stopped waiting for it. Only the error's class name is recorded, never its
-message, so a path or command payload does not reach a log. Reporting is
-best-effort: a handler that raises cannot replace the error the caller is
+`ExecutionContext.teardown_timeout` reports `operation="reap"` instead. That
+label names the teardown overrun rather than any particular step: the bound
+covers the stop and the settlement together, so a child already reaped while
+the settlement still waits on its capture may raise it. Read it as "the caller
+stopped waiting here", not as "the child is unreaped" — the `settled` event
+reports how the run actually ended. Only the error's class name is recorded,
+never its message, so a path or command payload does not reach a log. Reporting
+is best-effort: a handler that raises cannot replace the error the caller is
 already unwinding, and the steps after the failed one still run.
 
 ### Structured execution events

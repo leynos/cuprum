@@ -400,12 +400,18 @@ All commands run from the repository root of the worktree.
 
 5. Run the full gates in order, capturing each to a log:
 
-   ```plaintext
+   ```bash
+   set -o pipefail
    make check-fmt 2>&1 | tee /tmp/check-fmt-cuprum-issue-832.out
    make lint 2>&1 | tee /tmp/lint-cuprum-issue-832.out
    make typecheck 2>&1 | tee /tmp/typecheck-cuprum-issue-832.out
    make test 2>&1 | tee /tmp/test-cuprum-issue-832.out
    ```
+
+   `pipefail` is what makes the transcript usable as evidence: without it a
+   pipeline reports `tee`'s status, so a failing gate and a passing one look
+   the same at the prompt. Read each gate as failed unless the shell said
+   otherwise.
 
 6. Push over SSH and open the draft pull request with `Closes #832` in the
    summary, `(#832)` in the title, and the Lody session link under
@@ -544,6 +550,14 @@ touched.
 - Decision: the handoff's `error_type` is `"TimeoutError"`, the category of the
   overrun. It names what happened rather than an exception that was raised,
   which matches how the `timeout` phase already uses the field.
+- Decision amended after review: the supervised task is started with no block
+  exception, and suppression is applied at the waiting caller instead. Starting
+  it with the block's exception let its own `_arbitrate` swallow a teardown
+  failure discovered after the handoff, so the supervisor logged a clean
+  completion for a teardown that failed. `_raise_teardown_outcome` now takes
+  the pending exception and honours it only while the caller is still waiting.
+  A named example covers it, and mutating the task back to `exc` reproduces the
+  clean-completion report.
 - Decision: the ADR is numbered 037, not 036. Rationale: `main` accepted its own
   ADR-036 (session leadership is inseparable from process-group ownership)
   while this branch was open, so the number this plan originally claimed was

@@ -409,6 +409,57 @@ def test_a_block_error_still_suppresses_a_teardown_failure_inside_the_bound() ->
     )
 
 
+def test_a_block_error_does_not_hide_a_failure_after_the_handoff(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A post-handoff failure reaches the log even when the block failed.
+
+    The block's own error suppresses an ordinary teardown failure inside the
+    bound, because raising it would replace the error that caused the exit.
+    After the handoff there is no caller left to suppress for, so the same
+    failure must still be recorded: a task started with the block's exception
+    would have it swallowed by the arbitration and report a clean completion.
+    """
+
+    async def scenario() -> None:
+        """Fail the teardown after the caller was released by the bound."""
+        release = asyncio.Event()
+
+        async def stop() -> None:
+            """Hold the teardown past the bound, then fail."""
+            await release.wait()
+            raise RuntimeError(_STOP_FAILED)
+
+        async def settle() -> typ.Never:
+            """Fail the case: a failed stop keeps the settle out of the result."""
+            await asyncio.sleep(0)
+            raise AssertionError(_SETTLE_RAN)
+
+        with caplog.at_level(logging.INFO, logger="cuprum.lifecycle"):
+            await _settle_teardown_bounded(
+                stop(),
+                settle,
+                RuntimeError(_BLOCK_FAILED),
+                bound=_TeardownBound(
+                    timeout=_EXPIRED_BOUND,
+                    observation=_stage_observation(),
+                    pid=None,
+                ),
+            )
+            # The caller has returned; let the supervised pair reach its end.
+            release.set()
+            for _ in range(_SUPERVISOR_TURNS):
+                await asyncio.sleep(0)
+
+        assert any(
+            "teardown_failed" in record.getMessage()
+            and "RuntimeError" in record.getMessage()
+            for record in caplog.records
+        ), f"the post-handoff failure must be recorded, got {caplog.records!r}"
+
+    asyncio.run(scenario())
+
+
 def test_a_failure_beside_the_callers_cancellation_is_recorded(
     caplog: pytest.LogCaptureFixture,
 ) -> None:

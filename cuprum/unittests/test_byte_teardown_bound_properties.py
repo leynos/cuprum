@@ -48,6 +48,12 @@ async def _await_within(
     the pending set and leaves the task alone, which lets the case fail on the
     timeout it observed.
 
+    A task that finished is asked for its result, so an unexpected failure —
+    an error the store or the registry produced, which the case's own
+    assertions would otherwise never see — fails the property rather than
+    passing it. The expected ``CancelledError`` still reaches the caller, which
+    suppresses it.
+
     Raises
     ------
     OverflowError
@@ -56,6 +62,7 @@ async def _await_within(
     done, _ = await asyncio.wait((task,), timeout=budget)
     if not done:
         raise OverflowError(_OVER_BOUND)
+    task.result()
 
 
 async def _turn(count: int) -> None:
