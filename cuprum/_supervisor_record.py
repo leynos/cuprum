@@ -9,7 +9,7 @@ protocol — so they are separate units here.
 
 This module owns the second one. Every fallible step is named for what it can
 fail at: :meth:`_SupervisorRecord.read_final` stops at end of stream,
-:meth:`_SupervisorRecord.finish_cleanup` reaps the supervisor and records
+:meth:`_SupervisorRecord.settle_cleanup` reaps the supervisor and records
 whether its cleanup can be trusted, and :meth:`_SupervisorRecord.mark_cleanup`
 records an outcome a *caller* forced. The allowance the host spent is recorded
 here too, because a later settlement in the same run must not start a second
@@ -22,6 +22,7 @@ handle owns delivery, this unit only records what the replies mean.
 from __future__ import annotations
 
 import asyncio
+import dataclasses as dc
 import time
 import typing as typ
 
@@ -53,6 +54,20 @@ if typ.TYPE_CHECKING:
 
 # One decoded record, or ``None`` at end of stream or after a decode failure.
 type _Record = _Exited | _Failure | _Final | _Started | None
+
+
+@dc.dataclass(frozen=True, slots=True)
+class _CleanupOutcome:
+    """What a settlement found, for the caller that reports it.
+
+    ``final`` is ``None`` when the supervisor was stopped before publishing a
+    cleanup record; ``supervisor_status`` is its own exit status.
+    """
+
+    observation: _StageObservation | None
+    command_pid: int
+    final: _Final | None
+    supervisor_status: int
 
 
 class _SupervisorRecord:
@@ -145,16 +160,16 @@ class _SupervisorRecord:
             case _Final():
                 self._publish_exit(record)
                 self.cleanup_task = asyncio.create_task(
-                    self.finish_cleanup(record, read_final)
+                    self._settle_and_report(record, read_final)
                 )
             case _Exited():
                 self._publish_exit(record)
                 self.cleanup_task = asyncio.create_task(
-                    self.finish_cleanup(None, read_final)
+                    self._settle_and_report(None, read_final)
                 )
             case _:
                 self.cleanup_task = asyncio.create_task(
-                    self.finish_cleanup(None, read_final)
+                    self._settle_and_report(None, read_final)
                 )
         if self.returncode is None:
             msg = f"the supervisor did not record the exit status of command {self.pid}"
@@ -171,43 +186,75 @@ class _SupervisorRecord:
             )
         self.returncode = record.exit_code
 
-    async def finish_cleanup(
+    async def settle_cleanup(
         self,
         final: _Final | None,
         read_final: cabc.Callable[[], cabc.Awaitable[_Final | None]],
-    ) -> None:
-        """Read the final record, reap the supervisor, and log diagnostics.
+    ) -> _CleanupOutcome:
+        """Read the final record, reap the supervisor, and report the outcome.
 
         *read_final* is supplied by the handle rather than called here so the
         handle's own seam stays the one a test can replace: the record unit
         never resolves a name the handle does not publish.
+
+        This is a query over the supervisor's own state: it records the cleanup
+        fields and returns what it found. Publishing the outcome is the
+        caller's, so a settlement can be asserted without a reporting double,
+        and closing the control socket belongs to the handle that owns it.
+
+        Returns
+        -------
+        _CleanupOutcome
+            The final record, the supervisor's status, and the observation the
+            outcome is reported against.
         """
+        if final is None:
+            final = await read_final()
+        supervisor_status = await self._delegate.wait()
+        # Record the cleanup state before the caller reports it. A logging
+        # handler that raises would otherwise abort the reporting frame with
+        # the wrapper still claiming the cleanup was complete — and the drain
+        # reads that claim to decide how long a survivor may hold a pipe.
+        # A missing final record leaves cleanup unproven, not settled; once
+        # settlement has forced the supervisor, that stays true even if a late
+        # record arrives.
+        self.cleanup_incomplete = (
+            self.cleanup_incomplete or final is None or _has_cleanup_diagnostics(final)
+        )
+        if final is not None:
+            self.escalated = final.escalated
+        return _CleanupOutcome(
+            observation=self.observation,
+            command_pid=self.pid,
+            final=final,
+            supervisor_status=supervisor_status,
+        )
+
+    async def _settle_and_report(
+        self,
+        final: _Final | None,
+        read_final: cabc.Callable[[], cabc.Awaitable[_Final | None]],
+    ) -> None:
+        """Settle the cleanup, report it, and release the control socket."""
         try:
-            if final is None:
-                final = await read_final()
-            supervisor_status = await self._delegate.wait()
-            # Record the cleanup state before reporting it. A logging handler
-            # that raises would otherwise abort this frame with the wrapper
-            # still claiming the cleanup was complete — and the drain reads
-            # that claim to decide how long a survivor may hold a pipe.
-            # A missing final record leaves cleanup unproven, not settled; once
-            # settlement has forced the supervisor, that stays true even if a
-            # late record arrives.
-            self.cleanup_incomplete = (
-                self.cleanup_incomplete
-                or final is None
-                or _has_cleanup_diagnostics(final)
-            )
-            if final is not None:
-                self.escalated = final.escalated
-            report_supervised_final(
-                self.observation,
-                self.pid,
-                final,
-                supervisor_status,
-            )
+            outcome = await self.settle_cleanup(final, read_final)
+            self.report_cleanup(outcome)
         finally:
-            self._control.close()
+            self.release()
+
+    @staticmethod
+    def report_cleanup(outcome: _CleanupOutcome) -> None:
+        """Publish a settled outcome, reporting only what was found."""
+        report_supervised_final(
+            outcome.observation,
+            outcome.command_pid,
+            outcome.final,
+            outcome.supervisor_status,
+        )
+
+    def release(self) -> None:
+        """Close the control socket this record reads from."""
+        self._control.close()
 
     async def next_record(self) -> _Record:
         """Read one record, converting channel and decode failures to ``None``."""

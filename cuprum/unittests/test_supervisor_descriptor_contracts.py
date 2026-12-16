@@ -26,7 +26,7 @@ from cuprum._supervisor_process import (
     _SupervisedProcess,
 )
 from cuprum._supervisor_protocol import _FrameDecoder
-from cuprum._supervisor_reclaim import _ReclaimContext
+from cuprum._supervisor_reclaim import _ReclaimContext, report_reclaim
 from cuprum._supervisor_spawn import (
     _reclaim_supervisor,
     _start_supervisor,
@@ -82,6 +82,17 @@ class _SettlingRawDelegate:
         raise AssertionError(msg)
 
 
+def _reclaim_and_report(
+    delegate: asyncio.subprocess.Process,
+    *,
+    context: _ReclaimContext | None = None,
+) -> int | None:
+    """Reclaim a supervisor, report the outcome, and return its status."""
+    result = asyncio.run(_reclaim_supervisor(delegate, context=context))
+    report_reclaim(result)
+    return result.status
+
+
 def test_an_unreapable_supervisor_is_reported(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
@@ -90,12 +101,10 @@ def test_an_unreapable_supervisor_is_reported(
     monkeypatch.setattr("cuprum._supervisor_reclaim._RECLAIM_TIMEOUT_S", 0.01)
 
     with caplog.at_level(logging.WARNING, logger="cuprum._supervisor_reclaim"):
-        status = asyncio.run(
-            _reclaim_supervisor(
-                typ.cast(
-                    "asyncio.subprocess.Process",
-                    _UnreapableDelegate(),
-                )
+        status = _reclaim_and_report(
+            typ.cast(
+                "asyncio.subprocess.Process",
+                _UnreapableDelegate(),
             )
         )
 
@@ -117,13 +126,11 @@ def test_a_reaped_supervisor_without_a_final_record_is_reported(
     supervisor's own pid.
     """
     with caplog.at_level(logging.WARNING, logger="cuprum._supervised_cleanup"):
-        status = asyncio.run(
-            _reclaim_supervisor(
-                typ.cast("asyncio.subprocess.Process", _ReapedDelegate()),
-                context=_ReclaimContext(
-                    reader=typ.cast("_AsyncFrameReader", _StartedThenEndReader()),
-                ),
-            )
+        status = _reclaim_and_report(
+            typ.cast("asyncio.subprocess.Process", _ReapedDelegate()),
+            context=_ReclaimContext(
+                reader=typ.cast("_AsyncFrameReader", _StartedThenEndReader()),
+            ),
         )
 
     assert status == 0, (
@@ -156,14 +163,12 @@ def test_a_recovered_started_record_reports_a_hung_up_handshake(
     reported.
     """
     with caplog.at_level(logging.WARNING, logger="cuprum._supervised_cleanup"):
-        status = asyncio.run(
-            _reclaim_supervisor(
-                typ.cast("asyncio.subprocess.Process", _ReapedDelegate()),
-                context=_ReclaimContext(
-                    reader=typ.cast("_AsyncFrameReader", _StartedThenEndReader()),
-                    command_existed=False,
-                ),
-            )
+        status = _reclaim_and_report(
+            typ.cast("asyncio.subprocess.Process", _ReapedDelegate()),
+            context=_ReclaimContext(
+                reader=typ.cast("_AsyncFrameReader", _StartedThenEndReader()),
+                command_existed=False,
+            ),
         )
 
     assert status == 0, (
@@ -189,14 +194,12 @@ def test_a_pre_command_failure_reports_no_missing_record(
     started.
     """
     with caplog.at_level(logging.WARNING, logger="cuprum._supervised_cleanup"):
-        asyncio.run(
-            _reclaim_supervisor(
-                typ.cast("asyncio.subprocess.Process", _ReapedDelegate()),
-                context=_ReclaimContext(
-                    reader=typ.cast("_AsyncFrameReader", _EmptyChannelReader()),
-                    command_existed=False,
-                ),
-            )
+        _reclaim_and_report(
+            typ.cast("asyncio.subprocess.Process", _ReapedDelegate()),
+            context=_ReclaimContext(
+                reader=typ.cast("_AsyncFrameReader", _EmptyChannelReader()),
+                command_existed=False,
+            ),
         )
 
     assert "cuprum.supervised_record_missing" not in caplog.text, (
@@ -216,13 +219,11 @@ def test_a_malformed_record_does_not_escape_the_reclaim(
     failure does — reported as missing cleanup, never raised.
     """
     with caplog.at_level(logging.WARNING, logger="cuprum._supervised_cleanup"):
-        status = asyncio.run(
-            _reclaim_supervisor(
-                typ.cast("asyncio.subprocess.Process", _ReapedDelegate()),
-                context=_ReclaimContext(
-                    reader=typ.cast("_AsyncFrameReader", _MalformedThenEndReader()),
-                ),
-            )
+        status = _reclaim_and_report(
+            typ.cast("asyncio.subprocess.Process", _ReapedDelegate()),
+            context=_ReclaimContext(
+                reader=typ.cast("_AsyncFrameReader", _MalformedThenEndReader()),
+            ),
         )
 
     assert status == 0, f"the reaped supervisor's status must survive; got {status!r}"
@@ -245,17 +246,15 @@ def test_records_recovered_before_the_deadline_still_report_cleanup(
     monkeypatch.setattr("cuprum._supervisor_reclaim._RECLAIM_TIMEOUT_S", 0.3)
 
     with caplog.at_level(logging.WARNING, logger="cuprum._supervised_cleanup"):
-        status = asyncio.run(
-            _reclaim_supervisor(
-                typ.cast("asyncio.subprocess.Process", _ReapedDelegate()),
-                context=_ReclaimContext(
-                    reader=typ.cast(
-                        "_AsyncFrameReader",
-                        _StartedThenStallsReader(),
-                    ),
-                    command_existed=False,
+        status = _reclaim_and_report(
+            typ.cast("asyncio.subprocess.Process", _ReapedDelegate()),
+            context=_ReclaimContext(
+                reader=typ.cast(
+                    "_AsyncFrameReader",
+                    _StartedThenStallsReader(),
                 ),
-            )
+                command_existed=False,
+            ),
         )
 
     assert status == 0, f"the reaped supervisor's status must survive; got {status!r}"
@@ -281,13 +280,11 @@ def test_a_never_ending_channel_cannot_extend_the_reclaim_budget(
     monkeypatch.setattr("cuprum._supervisor_reclaim._RECLAIM_TIMEOUT_S", 0.3)
 
     started = time.monotonic()
-    status = asyncio.run(
-        _reclaim_supervisor(
-            typ.cast("asyncio.subprocess.Process", _ReapedDelegate()),
-            context=_ReclaimContext(
-                reader=typ.cast("_AsyncFrameReader", _ChattyChannelReader()),
-            ),
-        )
+    status = _reclaim_and_report(
+        typ.cast("asyncio.subprocess.Process", _ReapedDelegate()),
+        context=_ReclaimContext(
+            reader=typ.cast("_AsyncFrameReader", _ChattyChannelReader()),
+        ),
     )
     elapsed = time.monotonic() - started
 
@@ -545,4 +542,52 @@ def test_close_output_transports_handles_an_absent_stream(
     present = "stderr" if missing == "stdout" else "stdout"
     assert getattr(delegate, present)._transport.closed, (
         f"the present {present} transport must still close"
+    )
+
+
+def test_a_reclaim_result_reports_without_a_reporting_double() -> None:
+    """The reclaim returns what it found, so the result is assertable alone.
+
+    Reporting used to be welded into the reclaim, so a test could only observe
+    it through a logging or event double. The result is now the queryable
+    answer: a reaped supervisor, the records its channel yielded, and no
+    reclamation failure.
+    """
+    result = asyncio.run(
+        _reclaim_supervisor(
+            typ.cast("asyncio.subprocess.Process", _ReapedDelegate()),
+            context=_ReclaimContext(
+                reader=typ.cast("_AsyncFrameReader", _StartedThenEndReader()),
+            ),
+        )
+    )
+
+    assert result.status == 0, (
+        f"the reaped supervisor's status must be reported; got {result.status!r}"
+    )
+    assert result.records.command_pid == _COMMAND_PID, (
+        "the result must carry the command the supervisor admitted starting; "
+        f"got {result.records.command_pid!r}"
+    )
+    assert result.records.final is None, (
+        "this channel published no final record, so the result must not invent one"
+    )
+
+
+def test_an_unreapable_reclaim_result_reports_no_status(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A supervisor that could not be reaped is a result, not an exception."""
+    monkeypatch.setattr("cuprum._supervisor_reclaim._RECLAIM_TIMEOUT_S", 0.01)
+    result = asyncio.run(
+        _reclaim_supervisor(
+            typ.cast(
+                "asyncio.subprocess.Process",
+                _UnreapableDelegate(),
+            )
+        )
+    )
+
+    assert result.status is None, (
+        f"an unreapable supervisor has no status; got {result.status!r}"
     )
