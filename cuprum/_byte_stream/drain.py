@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import typing as typ
 
 from cuprum._byte_stream.claim import _claim_for_drain, _release_drain_claims
@@ -121,25 +122,23 @@ async def _run_consumers(
     first before the claims are released, or a retry would compete with a live
     worker for chunks.
     """
-    tasks: list[asyncio.Task[None]] = []
-    supervisor = _Supervisor(tasks)
+    supervisor = _Supervisor()
     try:
-        tasks.extend((
-            asyncio.ensure_future(_consume(streams.stdout, stdout)),
-            asyncio.ensure_future(_consume(streams.stderr, stderr)),
-        ))
+        for reader, consumer in (
+            (streams.stdout, stdout),
+            (streams.stderr, stderr),
+        ):
+            supervisor.register(reader.stream, _consume(reader, consumer))
     except BaseException:
-        await _join_workers(tasks)
+        await _join_workers(supervisor.tasks)
         raise
-    for task in tasks:
-        task.add_done_callback(supervisor.notify)
     try:
-        await asyncio.gather(*tasks, return_exceptions=True)
+        await asyncio.gather(*supervisor.tasks, return_exceptions=True)
     finally:
         # A caller cancellation reaches this block before the tasks it
         # interrupted have stopped. Cancelling and joining them under a shield
         # keeps a second cancellation from abandoning a consumer mid-read.
-        await _join_workers(tasks)
+        await _join_workers(supervisor.tasks)
     failure = supervisor.failure()
     if failure is not None:
         raise failure
@@ -190,12 +189,12 @@ async def _consume(
     """  # ruff: ignore[docstring-extraneous-exception] - the reader and the consumer raise
     while True:
         try:
-            async with _contained(reader.stream):
-                chunk = await reader._read_chunk()
-                if consumer is not None:
-                    await _deliver(consumer, chunk, reader.stream)
+            chunk = await reader._read_chunk()
         except StopAsyncIteration:
             return
+        if consumer is not None:
+            async with _contained(reader.stream):
+                await _deliver(consumer, chunk, reader.stream)
         if _task_cancellation_requested():
             # The consumer may have swallowed a cancellation delivered to this
             # task. Reading again would keep the worker alive against the
@@ -291,47 +290,74 @@ class _EscapedError(Exception):
 
 
 class _Supervisor:
-    """The two drain workers, the recorded outcomes, and who ended them.
+    """The drain's workers, the outcome each recorded, and who ended the run.
 
-    The done callback records which worker ended on its own and with what,
-    *before* cancelling the sibling. That ordering is what lets the caller be
-    told the truth: without it, both tasks read as cancelled and the first is
-    reported, which may be the innocent sibling rather than the consumer that
-    actually stopped.
+    A worker records its own ending *before* the supervisor cancels its
+    sibling, and the sibling's resulting cancellation is marked as the
+    supervisor's doing. Without both halves the caller is told the wrong story:
+    two cancelled tasks read alike, and the first of them — which may be the
+    innocent sibling — would be reported as the stream that failed.
     """
 
-    __slots__ = ("_initiators", "tasks")
+    __slots__ = ("_cancelled_by_us", "_endings", "tasks")
 
-    def __init__(self, tasks: list[asyncio.Task[None]]) -> None:
-        """Bind the workers and prepare the initiator record."""
-        self.tasks = tasks
-        self._initiators: list[BaseException | None] = [None] * len(tasks)
+    def __init__(self) -> None:
+        """Create an empty supervisor; ``register`` adds each worker."""
+        self.tasks: list[asyncio.Task[None]] = []
+        self._endings: dict[asyncio.Task[None], tuple[EchoStream, object]] = {}
+        self._cancelled_by_us: set[asyncio.Task[None]] = set()
 
-    def notify(self, finished: asyncio.Task[None]) -> None:
-        """Record how *finished* ended, then cancel any running sibling.
+    def register(
+        self,
+        stream: EchoStream,
+        coroutine: cabc.Coroutine[object, object, None],
+    ) -> None:
+        """Create and track one worker, and attach its ending callback.
 
-        A task that returned normally leaves its sibling alone. A task that
-        failed with an exception, or that ended cancelled, is an initiator: its
-        recorded outcome names the stream and carries the cause a caller needs.
-        """
-        index = self.tasks.index(finished)
-        if not finished.cancelled() and finished.exception() is None:
-            return
-        self._initiators[index] = (
-            asyncio.CancelledError() if finished.cancelled() else finished.exception()
-        )
+        A task factory may raise while creating the task; the coroutine is
+        closed in that case so it does not warn, and workers already
+        registered stay tracked for the caller to join.
+
+        Parameters
+        ----------
+        stream : EchoStream
+            Which stream the worker consumes.
+        coroutine : collections.abc.Coroutine
+            The worker coroutine to schedule.
+
+        Raises
+        ------
+        BaseException
+            Whatever the task factory raised, after closing *coroutine*.
+        """  # ruff: ignore[docstring-extraneous-exception] - the factory's error propagates
+        try:
+            task = asyncio.ensure_future(coroutine)
+        except BaseException:
+            coroutine.close()
+            raise
+        self.tasks.append(task)
+        task.add_done_callback(functools.partial(self._notify, stream))
+
+    def _notify(self, stream: EchoStream, finished: asyncio.Task[None]) -> None:
+        """Record how *finished* ended, then cancel any running sibling."""
+        if finished not in self._cancelled_by_us:
+            self._endings[finished] = (stream, _ending_of(finished))
+        if finished.cancelled() or finished.exception() is not None:
+            self._cancel_others(finished)
+
+    def _cancel_others(self, finished: asyncio.Task[None]) -> None:
+        """Cancel every sibling still running, marking them as ours."""
         for task in self.tasks:
             if task is not finished and not task.done():
+                self._cancelled_by_us.add(task)
                 task.cancel()
 
     def failure(self) -> BaseException | None:
         """Return the failure to raise, or ``None`` for a clean drain.
 
-        A real exception outranks a cancellation, and among exceptions the order
-        is stdout then stderr. A task that ended cancelled without an initiator
-        recorded is reported as :class:`ConsumerCancelledError` naming its
-        stream; a task the supervisor cancelled because its sibling initiated
-        the stop is not itself a failure, so it is never reported as one.
+        A real exception outranks a cancellation, and among exceptions the
+        order is stdout then stderr. A worker the supervisor cancelled because
+        its sibling ended the run is not itself a failure.
 
         Returns
         -------
@@ -339,37 +365,52 @@ class _Supervisor:
             The failure to raise, or ``None`` when both streams ended normally.
         """
         for task in self.tasks:
-            if task.cancelled():
-                continue
-            error = task.exception()
-            if isinstance(error, _EscapedError) and error.__cause__ is not None:
-                return error.__cause__
-            if error is not None:
-                return error
-        return self._cancellation_failure()
-
-    def _cancellation_failure(self) -> BaseException | None:
-        """Return the initiator's cancellation error, or the first cancelled one.
-
-        ``ConsumerCancelledError`` chains the initiator's own
-        ``CancelledError`` so a caller can inspect it, which is why the cause is
-        assigned rather than returned from a ``raise``.
-
-        Returns
-        -------
-        BaseException | None
-            The initiator's failure, or ``None`` when no worker initiated a
-            stop.
-        """
-        for index, recorded in enumerate(self._initiators):
-            if recorded is None:
-                continue
-            if isinstance(recorded, asyncio.CancelledError):
-                error = ConsumerCancelledError(_STREAM_NAMES[index].value)
-                error.__cause__ = recorded
-                return error
-            return recorded
+            failure = _task_failure(task)
+            if failure is not None:
+                return failure
+        for task in self.tasks:
+            if task in self._endings and task.cancelled():
+                stream, _ = self._endings[task]
+                return ConsumerCancelledError(stream.value)
         return None
+
+
+def _ending_of(task: asyncio.Task[None]) -> object:
+    """Return a worker's exception, a sentinel cancellation, or ``None``.
+
+    Returns
+    -------
+    object
+        The task's exception, :data:`_CANCELLED`, or ``None``.
+    """
+    if task.cancelled():
+        return _CANCELLED
+    return task.exception()
+
+
+def _task_failure(task: asyncio.Task[None]) -> BaseException | None:
+    """Return the failure one worker represents, or ``None``.
+
+    An ordinary exception is returned unchanged. A worker that ended cancelled
+    of its own accord becomes :class:`ConsumerCancelledError`, chained to the
+    cancellation. A loop-escaping exception is unwrapped so the caller sees the
+    consumer's own ``SystemExit`` or ``KeyboardInterrupt``.
+
+    Returns
+    -------
+    BaseException | None
+        The failure this worker represents, or ``None`` when it did not fail.
+    """
+    if task.cancelled():
+        return None
+    error = task.exception()
+    if isinstance(error, _EscapedError) and error.__cause__ is not None:
+        return error.__cause__
+    return error
+
+
+#: Marker for a worker that ended cancelled, distinct from a real exception.
+_CANCELLED = object()
 
 
 def _published_closure(reader: ByteStreamReader) -> StreamClosure:

@@ -4090,9 +4090,9 @@ capacity. Cuprum deliberately delivers live bytes losslessly: while a reader is
 live, its queue waits for space rather than dropping a byte, so a consumer that
 stops reading applies backpressure to the child. A child that fills stderr
 before it writes anything to stdout therefore cannot progress until stderr is
-being read, and a parent that awaits stdout's end-of-stream first waits for
-ever. The guideline ("consume each stream concurrently") is correct, but it is
-easy to read past, and a sequential example invites the hang.
+being read, and a parent that awaits stdout's end-of-stream first waits
+forever. The guideline ("consume each stream concurrently") is correct, but it
+is easy to read past, and a sequential example invites the hang.
 
 `drain()` removes that avoidable deadlock by servicing both live streams at
 once, including a stream the caller does not want. It cannot guarantee progress
@@ -4377,7 +4377,7 @@ a separately serviced diagnostic channel. A process fake is exactly this shape.
 The two streams also end independently. One may finish while the other and the
 child remain live, and an application may close an unneeded reader with
 `aclose()` without closing the other or stopping the child, while capture
-continues. A stream ends when every *write* handle to its pipe is closed, on
+continues. A stream ends when every _write_ handle to its pipe is closed, on
 both platforms: a child that wants to end stdout early must close the
 descriptor itself rather than only the Python stream object, and a descendant
 that inherited the pipe keeps it open and can delay `EOF` past the direct

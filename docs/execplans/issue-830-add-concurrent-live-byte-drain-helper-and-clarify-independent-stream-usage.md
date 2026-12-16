@@ -192,7 +192,15 @@ needed no budget increase, and the split-module style there is reused here.
     falsey-exception discard, swallowed-cancellation liveness, loop-escaping
     `BaseException`, worker-startup cleanup, claim-owner reporting, and four
     test and documentation races. Regression tests cover the behavioural ones.
-  - [ ] Re-run the full gate chain and CodeRabbit on the final head.
+  - [x] (2026-12-16) CodeRabbit round two: 17 findings. Two were real defects
+    in the round-one refactor: the supervisor sized its initiator record before
+    any worker was registered, so `notify` raised `IndexError` and never
+    cancelled the sibling; and a consumer raising `StopAsyncIteration` was read
+    as reader exhaustion. Both are fixed, the supervisor now records each
+    worker's own ending and excludes a supervisor-requested cancellation, and
+    worker registration is per-worker and safe under a scheduling failure. The
+    rest were test determinism, an assertion gap, spelling, and style.
+  - [ ] Re-run the full gate chain on the final head.
 
 ## Surprises & discoveries
 
