@@ -323,20 +323,77 @@ from a missing system file. The error subclasses `RuntimeError`, and a resolver
 that raises `ExecutableResolutionError` itself is propagated unchanged rather
 than wrapped a second time.
 
+`ExecutableResolutionError` is exported from the package root beside
+`UnknownProgramError` and `ForbiddenProgramError`, and `cuprum.sh` re-exports
+it next to `UnknownProgramError` as well. The three answer one question — why
+did this command not reach the point of starting a child? — even though each is
+raised by a different layer. A caller that classifies preparation failures
+catches them together, and forcing it to learn which module each name lives in
+would be a discovery cost with no behavioural payoff. Importing all three from
+`cuprum` is the intended route; `ForbiddenProgramError` is not bound on
+`cuprum.sh`, so a facade-only importer takes that one from the package root.
+The definition remains in `cuprum.executable_binding`, which stays importable,
+so neither import path loses identity.
+
+##### Path intent and the resolution namespace
+
+An executable string is selected in one of two namespaces, and the spelling
+chooses which. An **explicit path** — anything carrying a directory component
+(`./tool`, `bin/tool`) or an absolute path — names a file the operating system
+executes directly; it is never looked up on `PATH`. A **bare name** (`tool`) is
+an intentional platform lookup. This distinction is an invariant of the
+feature, not an incidental detail: a binding is an intentional mapping from a
+logical catalogue identity to an executable, so accidental substitution by a
+same-named `PATH` executable is as unacceptable as the resolver-returns-`None`
+substitution the module already refuses.
+
+The invariant is established where the intent is still legible — in the raw
+string, before any lossy `pathlib` normalization, since
+`PurePath("./tool").as_posix()` is `"tool"`.
+`executable_path("./tool", allow_relative=True)` therefore returns `"./tool"`,
+and the intent-preserving normalizer in `cuprum.executable_intent` re-attaches a
+`./` prefix to any explicit relative path whose normalized form lost its
+directory component. A bare name is left bare. Directory spellings — `"."`,
+`"./"`, and a trailing separator such as `"tool/"` — are refused with a
+classified rejection rather than collapsed to a searchable bare name.
+
+`resolve_binding` then preserves the namespace at the spawn boundary. An
+absolute path is returned unchanged. An explicit relative path is anchored at
+the execution directory when one is supplied, and otherwise returned verbatim:
+its separator is what stops the operating system from treating it as a bare
+name, so the child resolves it against its inherited directory and never on
+`PATH`. A bare name keeps its existing contract — anchored at a supplied
+directory, and otherwise handed to the platform, including on `PATH`. A foreign
+drive-letter spelling on a POSIX host carries no POSIX separator, so it is
+anchored against the working directory rather than passed through, which makes
+the lookup fail closed instead of finding an unrelated executable. A `cwd` of
+`"."` would compose an explicit path down to a bare name the same way; the
+helper keeps the explicit spelling instead, so the invariant holds even off the
+execution path, which always supplies an absolute anchor.
+
+The pure resolver is deliberately not made absolute for a relative execution
+directory: its documented contract is a verbatim join, the execution path
+already supplies an absolute `_execution_cwd`, and splitting the two keeps the
+single-anchoring guarantee falsifiable on its own. A path-like input is defined
+by the representation it actually exposes through `os.fspath`; `Path("./tool")`
+has already discarded the marker, so it is an intentional bare name at this
+boundary, and a caller requests local-path intent by passing the `"./tool"`
+`str` or an absolute path.
+
 ##### Resolution and its limits
 
 Validation of an `ExecutablePath` is **advisory**. Construction is purely
 syntactic: it checks the shape of the string (it is non-empty, absolute unless
-`allow_relative=True`, and carries no NUL or `..` segment) and consults the
-filesystem not at all, so a path may be validated and bound before the file it
-names exists. The optional filesystem probe is separate and opt-in: callers
-that want an early warning invoke `advisory_path_rejection`, which reports an
-obviously unusable path via an existence check, a regular-file test, and an
-`os.access` execute-bit probe. That probe is itself partial, skipping bare
-names (whose `PATH` resolution Cuprum does not replicate) and the whole check
-on Windows, where the execute bit is not part of a file's identity. No step,
-alone or combined with the other, guarantees that the file executed later is
-the file inspected:
+`allow_relative=True`, carries no NUL or `..` segment, and names a file rather
+than a directory) and consults the filesystem not at all, so a path may be
+validated and bound before the file it names exists. The optional filesystem
+probe is separate and opt-in: callers that want an early warning invoke
+`advisory_path_rejection`, which reports an obviously unusable path via an
+existence check, a regular-file test, and an `os.access` execute-bit probe.
+That probe is itself partial, skipping bare names (whose `PATH` resolution
+Cuprum does not replicate) and the whole check on Windows, where the execute
+bit is not part of a file's identity. No step, alone or combined with the
+other, guarantees that the file executed later is the file inspected:
 
 - the path may be replaced, renamed, or re-pointed by a symlink between the
   check and the `exec`, a time-of-check-to-time-of-use (TOCTOU) window that no
@@ -612,13 +669,13 @@ reflects that capture may be disabled by the options value.
 Similar shape to `SafeCmd`, but constructed from raw argv. Only created through
 `cuprum.unsafe` or deliberate adapters.
 
-#### 6.1.4 `Pipeline[Out]`
+#### 6.1.4 `Pipeline`
 
 Represents a pipeline of commands connected via stdin/stdout:
 
 ```python
-class Pipeline(Generic[Out]):
-    parts: tuple[SafeCmd[Any], ...]
+class Pipeline:
+    parts: tuple[SafeCmd, ...]
 
     async def run(
         self,
@@ -644,8 +701,8 @@ emit a `DeprecationWarning`. Supplying both `output=RunOutputOptions(...)` and
 legacy `capture` / `echo` flags in the same call raises `ValueError`, because
 the intended output behaviour would be ambiguous.
 
-For the public design, the exact generic parameters are kept simple: we do
-**not** attempt to encode full pipeline structure at the type level.
+The shipped class is non-generic. Section 8.2.2 proposes typed joins on a
+separate surface.
 
 #### 6.1.5 `PipelineResult`
 
@@ -690,13 +747,85 @@ Contract notes:
   neither stream. A caller reading only `PipelineResult.captures` sees the
   final stage alone. The policy for a stream therefore bounds what the *result*
   keeps and never what a stage hands downstream.
-- When a stage exits non-zero, Cuprum terminates the remaining pipeline stages
-  and sets `PipelineResult.failure_index` to the stage that triggered
-  termination.
+- `PipelineResult.failure_index` records the first observed non-zero exit,
+  even when no termination follows. Section 8.2 describes the ordering rule.
 
 `TimeoutExpired.output` and `stderr` remain `str | bytes | None` and may
 contain partial output. A timeout can stop a child before its streams have been
 fully drained, so timeout exceptions do not use `CapturedResult`.
+
+#### 6.1.5a Shared typed output views
+
+Both result families expose one typed, non-owning view over their streams, so
+an adapter can read a text result and a byte result through the same operations
+without branching on the concrete class:
+
+```python
+@dataclass(frozen=True, slots=True)
+class StreamOutput[T]:
+    value: T | None
+    capture: CapturedStream | None
+
+    def require_value(self) -> T: ...
+    def value_or(self, default: T) -> T: ...
+    def as_text(
+        self, *, encoding: str = "utf-8", errors: str = "replace"
+    ) -> "StreamOutput[str]": ...
+
+
+@dataclass(frozen=True, slots=True)
+class OutputStreams[T]:
+    stdout: StreamOutput[T]
+    stderr: StreamOutput[T]
+
+    def require_values(self) -> tuple[T, T]: ...
+    def as_text(
+        self, *, encoding: str = "utf-8", errors: str = "replace"
+    ) -> "OutputStreams[str]": ...
+```
+
+`CommandResult.streams` and `CapturedResult.streams` are `OutputStreams[str]`;
+`BytesCommandResult.streams` is `OutputStreams[bytes]`. The views live in
+`cuprum.sh.output_views`. `cuprum.sh.partial_output_views` holds
+`project_partial_outputs`, which applies the same normalization to the two
+independently typed fields a `TimeoutExpired` carries, and `TextDecoding`, the
+codec-and-error policy value it takes so the decode choice travels as one
+parameter.
+
+The contract is deliberately narrow.
+
+- A view is built on each access from the payloads and records the result
+  already holds. It adds no dataclass field, no cache, no payload copy, and no
+  cleanup duty. Reading `.streams` opens, stats, materializes, and deletes
+  nothing, so a result's equality, layout, and spill-file lifetime are
+  unaffected.
+- The operations are inline operations. `require_value` and `require_values`
+  check presence alone and preserve an empty payload; `value_or` substitutes
+  only for `None`; `as_text` decodes retained bytes under an explicit codec and
+  returns text and absence untouched. None of them reads a file or asserts that
+  a capture was complete. A bounded capture stays present and short, and a text
+  spill stays absent, both reported by the record beside the payload.
+- A capture record is provenance, not proof of capture. A hand-built public
+  result may carry a payload with `captures=()`, an uncaptured stream
+  contributes no record, and a recorded path does not guarantee a readable
+  file. The view reports the record it was given and invents no more precise
+  absence.
+- Text projection decodes the bytes the run retains. It cannot recreate a native
+  text run after truncation, cannot recover original bytes from a string, and
+  never re-applies a codec to text. The codec name is validated whenever bytes
+  are decoded. An error-handler name is consulted only when a decode fails, so
+  an unknown handler escapes notice on decodable bytes in a normal run; CPython
+  validates handler names eagerly, and so raises earlier, under development mode
+  (`-X dev`) and in debug builds.
+- The generic is invariant where `T` is consumed by `value_or(default: T)`. A
+  union of the two result families reaches one `OutputStreams[str]` through
+  `as_text`; no cast, `Any`, or widened field is required of the caller.
+
+The comprehensive stream, retention, storage, and outcome model is planned for
+v0.3.0 in [#835](https://github.com/leynos/cuprum/issues/835), coordinating with
+[#818](https://github.com/leynos/cuprum/issues/818). That design gives these
+views a coherent evolution path without making the limited v0.2.0 repair wait
+for heterogeneous pipeline execution.
 
 #### 6.1.6 Byte-exact results
 
@@ -994,8 +1123,8 @@ classDiagram
 
 *Figure 3: Relationships among the typed command core types.*
 
-Under the hood, this produces a `Pipeline[str]` instance, starts all component
-processes concurrently, and streams data between them.
+Composition produces a non-generic `Pipeline`. Running it starts the component
+processes and streams data between them.
 
 ##### Design decisions
 
@@ -1004,12 +1133,9 @@ processes concurrently, and streams data between them.
 - Only the final stage's stdout is captured. Intermediate stage stdout is
   streamed into the next stage and represented as `None` on its stage result.
 - `echo=True` tees the final stage stdout and all stage stderr streams.
-- Pipelines apply fail-fast semantics: the first stage to exit non-zero
-  terminates every other still-running stage — upstream producers and
-  downstream consumers alike — unless it is the final stage, in which case
-  nothing is left running to terminate. A single-stage pipeline terminates
-  nothing for the same reason. The failing stage is surfaced via
-  `result.failure` / `result.failure_index`.
+- The first observed non-zero exit determines `result.failure` and
+  `result.failure_index`. Only a non-final first failure triggers fail-fast
+  termination of other eligible stages in a command-only pipeline.
 
 #### 6.2.4 Context manipulation and allowlists
 
@@ -1997,13 +2123,24 @@ Implementation notes (current state):
   without child-resource accounting return `None` for all three resource
   fields. Pipeline-stage resource fields are always `None` because concurrent
   reaping cannot be attributed to individual stages.
-- Output streams are decoded as UTF-8 with replacement for undecodable bytes to
-  avoid runtime errors while keeping observability.
+- Output streams are decoded as UTF-8 with `errors="replace"` for undecodable
+  bytes to avoid runtime errors while keeping observability. Both are
+  `ExecutionContext` defaults (`_DEFAULT_ENCODING`, `_DEFAULT_ERROR_HANDLING`),
+  so a caller can name another codec or handler per run. The pair deliberately
+  differs from `subprocess.run(..., text=True)`, which uses
+  `locale.getencoding()` (UTF-8 under UTF-8 Mode) and `errors="strict"`; a
+  caller migrating a call that relied on `UnicodeDecodeError` names the strict
+  handler explicitly, and a caller that needs the child's bytes uses byte mode
+  instead.
 - Environment overrides are supplied via an `ExecutionContext` and composed
   without mutating global state. The base they compose over depends on the
   active `EnvMode`: `INHERIT` and `OVERLAY` merge the overrides on top of
   `os.environ`, while `REPLACE` starts from an empty environment and keeps only
-  what the overlays supply.
+  what the overlays supply. "Empty" is a statement about what Cuprum renders,
+  not a promise about what the child observes: the child's own start-up may add
+  variables, and CPython's PEP 538 locale coercion sets `LC_CTYPE` in a child
+  on a glibc host even when the rendered environment was empty. That variable
+  is outside the composition, so `UNSET` cannot remove it.
 - Cancellation sends `terminate`, waits 0.5s, and escalates to `kill` to ensure
   child processes are not left running.
 
@@ -2315,6 +2452,17 @@ Test scenario: within `with sh.scoped(ScopeConfig(timeout=3.0)):`, passing
 Semantics (aligned with `subprocess.run` and plumbum):
 
 - `timeout` is a wall-clock limit in seconds (float accepted).
+- `timeout` is one budget for the *run* from the spawn onwards, not one per
+  wait. The run samples a monotonic start immediately before it spawns and
+  spends the remainder from that instant across every later phase: the exit
+  wait, the streamed post-exit boundary, and the line-stream collect. A slow
+  spawn therefore debits the budget rather than granting a fresh full timeout
+  at the first exit wait. The preparation that runs *before* the start is
+  sampled — the allowlist and catalogue checks, the `plan` event, and the
+  before hooks — is outside the budget, so a slow preparation is not bounded by
+  `timeout`. A non-positive remainder expires deterministically, and the
+  configured timeout — not the remainder — is what `TimeoutExpired.timeout` and
+  the timeout diagnostics report.
 - On expiry, Cuprum terminates the process, waits for `cancel_grace`, and then
   kills if needed, matching existing cancellation behaviour.
 - Raise a `TimeoutExpired` exception that mirrors
@@ -2938,14 +3086,14 @@ or a stopped one.*
 
 ### 8.2 Pipelines and Structured Concurrency
 
-For pipelines, Cuprum must:
+For command-only pipelines, Cuprum must:
 
 - spawn all component processes;
 - connect stdout of each process to stdin of the next using pipes;
 - run I/O loops that shuttle data between processes without deadlocking (e.g.
   non‑blocking reads/writes, backpressure awareness);
-- coordinate completion: a pipeline finishes when the last process exits;
-  intermediate failures must be handled according to defined policy.
+- coordinate completion across all process waits and stream settlement,
+  applying the failure policy even if the last stage has already exited.
 
 Using `TaskGroup` (where available) or an equivalent pattern, Cuprum treats the
 pipeline as a **single structured task**: entering the context starts all
@@ -3010,14 +3158,11 @@ file-level CodeScene `Low Cohesion` finding; see the
 [ADR-007](adrs/adr-0007-subprocess-execution-module-boundaries.md) addendum of
 2026-09-19.
 
-Error propagation policy (to be finalized, but roughly):
-
-- Pipelines fail fast: once any stage exits non-zero, Cuprum terminates every
-  other still-running stage — upstream as well as downstream — leaving the
-  failed stage to report its own exit.
-- The overall pipeline result surfaces the stage that triggered termination
-  via `PipelineResult.failure` / `PipelineResult.failure_index`, alongside the
-  per-stage results for diagnostics.
+For command-only pipelines, `PipelineResult.failure` and
+`PipelineResult.failure_index` identify the first observed non-zero exit. If
+that stage precedes the final position, Cuprum terminates other eligible stages
+upstream and downstream. A final-stage first failure remains visible without
+triggering fail-fast termination.
 
 For screen readers: The following sequence diagram shows how fail-fast
 termination selects which stages to stop.
@@ -3090,8 +3235,9 @@ target rather than the definition. New code imports it from
   over a lower-indexed stage that fails later.
 - `should_terminate_others(completed_idx)` is the query. It inspects state
   without changing it, so it is repeatable, and answers `True` only when the
-  completion is the latched first failure *and* is not the final stage — a
-  failing final stage has nothing left to stop.
+  completion is the latched first failure and its position precedes the final
+  stage. This positional guard says nothing about whether an upstream writer is
+  still running.
 
 Completion order governs, but it cannot separate stages that settle together.
 `asyncio.wait` returns the settled tasks as an unordered set, so
@@ -3142,6 +3288,109 @@ ordering transition are not edited by accident together. The logging lives with
 the runtime concerns for the same reason the clock read does: the command and
 query must stay free of side effects to remain symbolically verifiable. The
 developers' guide documents the fields and the verification commands.
+
+#### 8.2.2 Heterogeneous typed pipelines (proposed)
+
+[RFC 0003](rfcs/rfc-0003-heterogeneous-typed-pipelines.md) proposes a v0.3.0
+extension for [#818](https://github.com/leynos/cuprum/issues/818). Today
+`SafeCmd | SafeCmd` yields the command-only `Pipeline` of §6.1.4. Keep its flat
+command tuple, output rules, byte and text results, errors, events, native
+dispatch and synchronous entry points. No migration is needed. The following
+names describe the proposal only.
+
+A `Source[T]` joined to a `Filter[T, U]` produces a `Source[U]`. Joining a
+matching `Sink[U]` closes the chain into `Flow[None]` for per-item effects. A
+`Collector[U, R]` instead reduces the iterator to one value and closes the
+chain into `Flow[R]`. Neither terminal can feed another stage. Check invariant
+port classes and framing before execution and validate items at delivery for
+untyped callers.
+
+Awaiting `Flow[R].run()` returns the shared `Settlement[R]` on ordinary
+completion. A successful sink has a present `None`. A successful collector has
+a present reduction result, even for an empty stream. Publish neither on early
+return, failed delivery or late process failure. Keep the tagged value separate
+from retained output and per-stage status.
+
+For example, given two safe commands, a byte source, a strict UTF-8 line
+decoder, a line selector and matching terminal consumers, the proposed
+compositions read as follows.
+
+```python
+await (data | flow.command(first) | lines | select | store_lines).run()
+await (flow.start(first) | rewrite_bytes | flow.command(second) | store_bytes).run()
+await (data | lines | select | store_lines).run()
+```
+
+`start` supplies immediate EOF. `command` takes bytes from its predecessor.
+Only stdout feeds the next stage. Decode across chunk boundaries, cap the
+pending frame and flush a final unterminated line. Require explicit encoding
+and framing to return to bytes. Use `bytes`, `TextChunk` for decoded pieces and
+`str` for lines, then admit nominal records and collectors in the joint v0.3.0
+increment. A record requires an explicit serializer to cross a process
+boundary. For example, `records | flow.collect(Entry, count)` closes a
+`Source[Entry]` into a `Flow[int]` when `count` asynchronously consumes the
+iterator and returns its length.
+
+[RFC 0004][flow-contract] and [roadmap §18][flow-output-plan] under
+[#835](https://github.com/leynos/cuprum/issues/835) own representation,
+storage, outcome types, record adapters, collectors and the joint contract
+scenarios. Section 17 owns command adapters, composition, execution and
+qualification. Use the shared closure contract in the first byte slice and the
+shared framing contract for line joins. Arbitrary object retention and tee
+remain deferred.
+
+The following lifecycle shows where the single owner joins successful and
+interrupted runs. Each acquisition enters its rollback set immediately.
+
+```plaintext
+validate every stage -> acquire downstream first -> release demand
+                              |                         |
+                         partial start           EOF on each edge
+                              |                   or interruption
+                              v                         |
+                         stop and unwind <--------------+ on failure
+                              |                         |
+                              +-> join tasks and reap <-+ on success
+                                          |
+                                settle and report
+```
+
+Apply §8.2.1 preflight to every expanded command before starting any stage.
+Preserve scoped allowlists, validation, explicit argv and execution context.
+Host callbacks run with the caller's privileges outside command policy. Only
+cooperative tasks qualify. Blocking code needs a separate process if the caller
+requires enforceable interruption.
+
+Reserve finite credit before each pull. Writer drain or consumption releases
+it. Bound chunks separately from item counts and application-owned memory. Keep
+one drain per stream, including concurrent stderr drainage. Share reads with
+capture and echo. A lossless tee waits for all consumers. Presentation sinks
+and optional telemetry cannot take data ownership. Reuse eligible native pumps
+between commands without a second reader. Unlike a live reader in §13.11, a
+successful join must deliver every accepted item before settling.
+
+Reuse the completion ordering but drop the final-position guard for mixed
+execution. A failing sink or collector must wake blocked writers and stop
+upstream work even though it occupies the last position.
+
+On early closure wake writers, stop the upstream prefix, drain the suffix and
+report incomplete delivery. Extend completion ordering to host failures and
+non-zero exits, keeping the first observed failure and resolving batch ties by
+stage index. On failure, timeout or cancellation, close inputs, cancel tasks,
+terminate remaining children and join all owned work. Repeated cancellation
+rejoins one shielded cleanup under a shared teardown budget. Report overruns
+and retain ownership until joined. Uncooperative Python code can outlive that
+budget.
+
+Keep actual exits and terminal process events distinct from stage outcomes.
+Identify host work by position and kind, with success, failure, cancellation,
+timeout, abandonment or early closure and no synthetic process fields. Emit
+redacted terminal observations even for skipped positions. The
+[roadmap](roadmap.md#17-heterogeneous-typed-pipelines) gates these changes on
+real-child delivery, teardown, compatibility and performance evidence.
+
+[flow-contract]: https://github.com/leynos/cuprum/blob/59b161c22d49bfc207481e27ea096d1b99b5021e/docs/rfcs/rfc-0004-typed-stream-output-and-result-contracts.md
+[flow-output-plan]: https://github.com/leynos/cuprum/blob/59b161c22d49bfc207481e27ea096d1b99b5021e/docs/roadmap.md#18-typed-output-and-settlement
 
 ### 8.3 Parallel Execution (non‑pipeline)
 
@@ -5868,6 +6117,19 @@ bounds the wait. `OWN_GROUP` reaches descendants that remained in the group,
 retains both PGID-reuse windows described in
 [ADR-021](adrs/adr-0021-process-group-ownership.md), and remains unavailable on
 Windows.
+
+Ownership and session leadership are one decision in this release because
+`_ownership_spawn_kwargs` maps `OWN_GROUP` to `start_new_session=True` and to
+nothing else. The child therefore leads a new POSIX session and inherits no
+controlling terminal: `/dev/tty` and terminal signals are unavailable until it
+acquires one with `TIOCSCTTY`, and neither `SIGINT` (sent to the foreground
+process group) nor a hang-up's `SIGHUP` (sent to the session leader) reaches
+anything it owns. A descendant reclamation the caller wants without that
+detachment is not expressible through the policy; `setpgid(0, 0)` would create
+a group without a session, and is deliberately unused. The users' guide states
+the trade-off as a capability choice, and
+[ADR-021](adrs/adr-0021-process-group-ownership.md) records that the coupling
+was accepted with the option rather than reviewed as a separate decision.
 
 ### 13.11 Owned live byte-stream handle
 

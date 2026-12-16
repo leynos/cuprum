@@ -34,6 +34,10 @@ open each document.
 - [Bounded-integer audition evidence](bounded-integer-audition-evidence.md)
   - the adapter crate, boundary and arithmetic tests, Wireframe integration
   harness, dependency setup, measured results, and reproduction commands.
+- [Timeout-completion evidence for #821](issue-821-timeout-completion-evidence.md)
+  - the phase-resolved before/after measurements behind the one-execution-
+    deadline correction, the tool that produced them, and what remains
+    unexplained.
 - [Documentation style guide](documentation-style-guide.md) - documentation
   spelling, structure, Markdown, roadmap, RFC, and ADR rules.
 - [Scripting standards](scripting-standards.md) - conventions for project helper
@@ -201,6 +205,10 @@ and the content boundary.
   decision to take one exclusive lock per worktree for every active project
   environment operation, covering direct Make gates and repository-owned
   workflow entrypoints.
+- [ADR-036: Session leadership is inseparable from process-group
+  ownership][adr-036] - accepted decision that `OWN_GROUP` changes the child's
+  session as well as its process group, amending ADR-021, and that owning a
+  group without a new session is a separate future capability.
 
 ## Requests for comments
 
@@ -211,6 +219,8 @@ and the content boundary.
   vocabulary for presence flags, option values, repeated options, and separated
   positional operands, plus a guard against keyword flags landing after a `--`
   separator.
+- [RFC 0003: Heterogeneous typed pipelines][rfc-0003] - proposed typed joins,
+  ownership and settlement for local commands and host stages.
 
 ## Planning and validation references
 
@@ -296,6 +306,7 @@ and the content boundary.
 [adr-034]: adrs/adr-0034-default-standalone-command-stdin-to-end-of-file.md
 [execplan-777]: execplans/issue-777-audition-validated-integer-crates-at-the-buffersize-boundary.md
 [adr-035]: adrs/adr-0035-serialize-worktree-project-environment-access.md
+[adr-036]: adrs/adr-0036-session-leadership-inseparable-from-process-group-ownership.md
 [local-validation]: local-validation-of-github-actions-with-act-and-pytest.md
 [migration-020]: v0-2-0-migration-guide.md
 [rstest-bdd-guide]: rstest-bdd-users-guide.md
@@ -310,3 +321,4 @@ and the content boundary.
 [tee-read-size-sweep]: tee-hotpath-read-size-sweep-2026-08-29.md
 [rfc-0001]: rfcs/rfc-0001-execution-interception.md
 [rfc-0002]: rfcs/rfc-0002-command-composition-helpers.md
+[rfc-0003]: rfcs/rfc-0003-heterogeneous-typed-pipelines.md

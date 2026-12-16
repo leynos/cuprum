@@ -1,8 +1,9 @@
 """Publication state for the benchmark artefact extractor.
 
-The progress record tracks prepared temporaries, backups, and published
-signatures for one extraction. The rollback state collects the recovery
-outcomes, and signatures identify files by inode, size, and modification time.
+The publication record tracks the backups, ownership signatures, and created
+directories for one extraction. The rollback state collects the recovery
+outcomes, and signatures identify files by inode, size, modification time, and
+mode.
 """
 
 from __future__ import annotations
@@ -25,20 +26,20 @@ class _FileSignature(typ.NamedTuple):
 
 
 @dc.dataclass(slots=True)
-class _PublishProgress:
-    """Track prepared temporaries, backups, and created directories."""
+class _PublishRecord:
+    """Track prepared backups and the ownership of every destination.
 
-    prepared: dict[pth.Path, pth.Path] = dc.field(default_factory=dict)
+    A rename preserves the staged payload's inode, size, modification time,
+    and mode, so its signature also identifies the destination once the
+    payload has landed. Ownership is only ever inferred by comparing a
+    destination against a signature recorded here.
+    """
+
+    expected: dict[pth.Path, _FileSignature | None] = dc.field(default_factory=dict)
+    staged: dict[pth.Path, _FileSignature] = dc.field(default_factory=dict)
+    previous: dict[pth.Path, _FileSignature | None] = dc.field(default_factory=dict)
+    published: dict[pth.Path, _FileSignature | None] = dc.field(default_factory=dict)
     backups: dict[pth.Path, pth.Path] = dc.field(default_factory=dict)
-    expected: dict[pth.Path, _FileSignature | None] = dc.field(
-        default_factory=dict,
-    )
-    previous: dict[pth.Path, _FileSignature | None] = dc.field(
-        default_factory=dict,
-    )
-    published: dict[pth.Path, _FileSignature | None] = dc.field(
-        default_factory=dict,
-    )
     created: set[pth.Path] = dc.field(default_factory=set)
 
 

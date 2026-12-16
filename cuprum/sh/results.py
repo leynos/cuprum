@@ -29,12 +29,15 @@ from cuprum.sh.byte_results import (
 from cuprum.sh.byte_results import (
     BytesPipelineResult as BytesPipelineResult,
 )
+from cuprum.sh.output_views import OutputStreams as OutputStreams
+from cuprum.sh.output_views import stream_outputs
 
 __all__ = [
     "BytesCommandResult",
     "BytesPipelineResult",
     "CapturedResult",
     "CommandResult",
+    "OutputStreams",
     "PipelineResult",
 ]
 
@@ -162,6 +165,30 @@ class CommandResult:
             ``True`` exactly when ``exit_code`` is zero.
         """
         return self.exit_code == 0
+
+    @property
+    def streams(self) -> OutputStreams[str]:
+        """Both streams as typed, non-owning views.
+
+        The view is built on each access from this result's payloads and
+        capture records, so it adds no field, copies no payload, and performs
+        no file access. A stream with no payload is reported as absent, and a
+        stream with no record as having no capture: neither is given a reason
+        the result does not carry.
+
+        Returns
+        -------
+        OutputStreams[str]
+            This result's stdout and stderr as text views.
+
+        Examples
+        --------
+        >>> from cuprum import ECHO
+        >>> result = CommandResult(ECHO, (), 0, 1, "out", "")
+        >>> result.streams.stdout.require_value()
+        'out'
+        """
+        return stream_outputs(self.stdout, self.stderr, self.captures)
 
     def require_captured(self) -> "CapturedResult":
         """Narrow to ``CapturedResult`` after checking both text streams.

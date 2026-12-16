@@ -59,6 +59,33 @@ stdout and each stage's stderr are strings, while interior-stage stdout remains
 `.stderr` remain `str | bytes | None` and may be partial; timeout construction
 does not use `CapturedResult`.
 
+## Typed output views
+
+`cuprum.sh.output_views` owns `StreamOutput[T]` and `OutputStreams[T]`, the
+shared view over a result's payloads and capture records.
+`CommandResult.streams` and `BytesCommandResult.streams` are thin properties
+that build one with the module-private `stream_outputs` factory, which pairs
+each record with its stream by `record.stream`. The module deliberately imports
+only `cuprum.capture_policy`; it must not reach into result, pipeline,
+execution, or file-lifecycle code, so the views stay a pure, non-owning
+projection and never touch a spill file.
+
+Because a stream record is matched by name rather than by position, a helper
+that builds or consumes `captures` must keep the stdout-then-stderr ordering
+and the one-record-per-captured-stream rule: `_recorded_captures` in
+`cuprum._result_assembly` already owns that flattening. The views assume a
+record's absence means "no record reported", never "capture disabled", so do
+not teach them to infer a reason the result does not carry.
+
+`cuprum.sh.partial_output_views.project_partial_outputs` is the one consumer
+outside the result classes. It reuses `stream_outputs(...).as_text(...)` rather
+than reimplementing the decode, so a change to projection policy is made once.
+The generic parameter is invariant because `value_or(default: T)` consumes `T`;
+a static fixture in `cuprum/unittests/typing_fixtures/output_views_valid.py`
+pins that a union of the two result families reaches `OutputStreams[str]` only
+through `as_text`, and the negative half in `test_sh_typing_contract.py` pins
+the diagnostics a wrong default or a union without projection must produce.
+
 ## Published documentation examples
 
 `tests/behaviour/test_documentation_examples_behaviour.py` checks every fenced
@@ -1199,6 +1226,20 @@ count there. `tests/test_ci_pure_batch_routing_contract.py` drives the
 `test-python` recipe with a stubbed `uv` and asserts the recorded worker count
 and `--dist` option for each batch, including the `PYTEST_PURE_WORKERS=0`
 opt-out.
+
+Three of the `cuprum/unittests` modules build when the Rust toolchain is
+present, and they are the exception to that exception: they run in one serial
+session of their own, at `-n 0`, and every other loop session deselects them.
+`loadfile` keeps a module's tests together but does not keep a module to
+itself, so two of them can compile at once and race on the cdylib both stage at
+`rust/target/maturin/`. Issue #799 measured it: six of six serial runs passed
+and three of six four-worker runs failed with
+`failed to open file …/rust/target/maturin/lib_rust_backend_native.so`. They
+are named by `PYTEST_BUILDING_UNIT_TARGETS`, and `PYTEST_BUILDING_UNIT_WORKERS`
+is pinned to `0` rather than following `PYTEST_WORKERS`, because CI passes
+`auto` and inheriting it would fan them out again. Do not add a building module
+to the xdist batches without the same treatment; the session is the fresh build
+the ADR's decision driver requires.
 
 The opt-in session-evidence plugin records what a run collected and how it
 ended, and it is faithful under xdist. Under `--dist loadfile` every worker
@@ -4339,18 +4380,21 @@ telemetry architecture and its design rationale are recorded in the
 
 `make test` runs pytest serially by default, apart from the `cuprum/unittests`,
 `tests/test_ci_*` and `tests/behaviour` batches, which `PYTEST_PURE_WORKERS`
-runs under xdist (`0` makes them serial). Set `PYTEST_WORKERS` to a positive
-worker count to enable xdist for every other batch explicitly. The grouped
-branch, which runs the modules in `PYTEST_GROUPED_TARGETS`, always passes
-`--dist loadgroup`: those modules share session-scoped distribution builds and
-carry an `xdist_group` marker, so a positive worker count keeps every consumer
-of one shared build on a single worker instead of repeating the build once per
-worker. Set `CARGO_BUILD_JOBS=N` to bound Cargo's build parallelism; `make`
-passes it through unchanged, and Cargo uses every core when it is unset. Set
-`TEST_JOBS=N` for the test-thread count, which nextest takes as
-`--test-threads` and the `cargo test` fallback takes after `--`.
-`BUILD_JOBS=-jN` is appended verbatim to the Rust test commands and no longer
-sets `CARGO_BUILD_JOBS` or `RAYON_NUM_THREADS`.
+runs under xdist (`0` makes them serial). The three `cuprum/unittests` modules
+in `PYTEST_BUILDING_UNIT_TARGETS` are excluded from that: they build when the
+Rust toolchain is present, they race on a shared maturin staging path when two
+run at once, so they run in one serial session and every other session
+deselects them. Set `PYTEST_WORKERS` to a positive worker count to enable xdist
+for every other batch explicitly. The grouped branch, which runs the modules in
+`PYTEST_GROUPED_TARGETS`, always passes `--dist loadgroup`: those modules share
+session-scoped distribution builds and carry an `xdist_group` marker, so a
+positive worker count keeps every consumer of one shared build on a single
+worker instead of repeating the build once per worker. Set `CARGO_BUILD_JOBS=N`
+to bound Cargo's build parallelism; `make` passes it through unchanged, and
+Cargo uses every core when it is unset. Set `TEST_JOBS=N` for the test-thread
+count, which nextest takes as `--test-threads` and the `cargo test` fallback
+takes after `--`. `BUILD_JOBS=-jN` is appended verbatim to the Rust test
+commands and no longer sets `CARGO_BUILD_JOBS` or `RAYON_NUM_THREADS`.
 
 `PYTEST_EXTRA_DESELECT` (empty by default) is appended to the grouped pytest
 command. The hosted `typecheck-test` matrix sets it to
@@ -4790,48 +4834,143 @@ Every platform reserves the lock filename so an archive member cannot claim it,
 including through lexical normalization, resolved symlink aliases, and Windows
 case, trailing-character, alternate-stream, and short-name aliases.
 
-Publication inside that lock is transactional. Each staged payload is copied
-beside its destination, an existing destination is hard-linked (or copied where
-hard links are unsupported) into a backup, and every destination is replaced
-atomically. A backup whose content identity does not match the version observed
-during preparation is rejected, so rollback cannot restore a version that
-slipped in while the backup was taken. A failure restores every destination
-this run still owns and removes the prepared temporaries, backups, and
-directories the run actually created. Ownership is checked with an inode, size,
-modification-time, and permission-mode signature, so rollback refuses to
-overwrite a foreign writer, a mode change, or a symlink. Prepared payloads,
-copied backups, the recovery manifests, replacements, and rollback changes are
-flushed and their directories synced. This is the strongest durability the
-platform file API offers: directory syncing is skipped on Windows, and macOS
-`fsync` does not flush the drive cache, so it is not an absolute power-loss
-guarantee. A hard-link backup shares its inode with the destination, so a
-writer holding a descriptor opened before publication can mutate the backup in
-place and those bytes would be restored; closing that needs an independent
-snapshot, tracked in [#855](https://github.com/leynos/cuprum/issues/855). A
-restored destination keeps its backup until the restore's directory sync
-succeeds, so an incomplete restore still has a separate recovery copy. When
-rollback cannot finish, the staging directory is retained with
-`backup/manifest.json` mapping each backup to its destination and
-`backup/unresolved.json` listing outputs left pending, uninspectable, or still
-awaiting removal; a partial restore rewrites the backup manifest to the backups
-that remain, and the error says when no manifest could be written. Ownership is
-rechecked immediately before each destructive rollback step, so a writer that
-takes the path between classification and that recheck is left untouched and
-reported as unresolved. A writer that acts after the final recheck but before
-the rename or unlink can still lose its file: the check narrows the window
-rather than closing it, and only the rename itself is indivisible. The error
-also reports each rollback and bookkeeping operation that failed, with the
-failure's own message, so a failure that names no destination, such as a failed
-directory sync in the output root, still reads as incomplete recovery rather
-than a silent success. That includes a prepared temporary that could not be
-removed, which is named alongside any other failed step. An interrupt during
-the rollback sync marks destinations in every directory the loop had not yet
-reached as pending. Concurrent path containment remains follow-up work in
-[#787](https://github.com/leynos/cuprum/issues/787).
+Publication requires anchored directory operations: `dir_fd`, `O_DIRECTORY`, and
+`O_NOFOLLOW`. A platform without them — Windows among them — fails before
+creating the output directory, because CPython implements `dir_fd` only on
+POSIX. The Windows `LockFileEx` branch in `benchmarks/_artefact_lock.py`
+remains the lock's own contract for callers that hold it directly; artefact
+extraction itself is POSIX-only. A symlink the caller supplies as the
+destination is the caller's choice, so the path is resolved once before any
+containment check; a link loop is rejected. From that point the resolved output
+root must be symlink-free: the output root is created one component at a time
+below a verified parent, so a symlink swapped in before a `mkdir` is rejected
+rather than followed. The created root's descriptor is held across lock
+acquisition: the lock opens a fresh readable descriptor (`flock` requires one)
+and rejects it unless its identity matches the prepared root, so the locked
+root is the directory this extraction created rather than one that replaced it
+at the path. All existing destinations are preflighted before the first
+replacement, and each is checked again immediately before its rename; the
+pinned root is revalidated before every member-parent creation, and the
+member's parent is rewalked by path and compared with the descriptor about to
+receive the rename. Components are created and opened relative to their parent,
+symlinked components and non-regular destinations (symlinks, FIFOs, sockets,
+devices, and directories) are refused, and the final replacement uses `rename`
+with both directory descriptors. Staging cleanup removes only the entries the
+extraction created. The output root path is rewalked from the filesystem root
+without following links before each replacement. The lexical layout policy
+rejects escaping names, duplicate or case-insensitively colliding names,
+differing directory spellings, file-versus-directory prefix collisions, members
+that claim the reserved lock entry, and components Windows would fold through
+trailing dots or spaces, drive qualifiers, or alternate data streams, before
+any member is written.
+
+#### Publication transaction
+
+*Normative.* Publication inside that lock is transactional, and the transaction
+is layered over the containment above. `benchmarks/_archive_commit.py` runs the
+all-target preflight, then backs up every existing destination, then replaces
+each one; `benchmarks/_archive_rollback.py` undoes whatever landed when a later
+step fails.
+
+- Every staged payload is already destination-local: it is created exclusively
+  in the private staging payload directory under the pinned staging descriptor,
+  and its ownership signature is recorded there. The publication rename moves
+  that inode under the destination's name, so the recorded signature is also
+  the destination's signature once published.
+- An existing destination is hard-linked (or copied where hard links are
+  unsupported) into a backup beside itself. A backup whose content identity
+  does not match the version observed during preparation is rejected, so
+  rollback cannot restore a version that slipped in while the backup was taken.
+  The leaf type is rechecked immediately before each backup, because the
+  preflight and the backup are separate system calls and linking a FIFO swapped
+  in between would block.
+- `backup/manifest.json` is written once every backup exists, before the first
+  rename. It maps each backup to its output-relative destination and lives in
+  the staging directory, which is retained for manual recovery.
+- Ownership is decided from an inode, size, modification-time, and
+  permission-mode signature. Rollback refuses to overwrite a foreign writer, a
+  mode change, or a symlink, and reports the destination as unresolved instead.
+  A replaced destination has its recorded permission mode restored after the
+  rename, so a refresh cannot widen a file the operator had restricted.
+- On success every backup is removed except one that is itself a published
+  destination, which is left alone. On failure each destination this run
+  replaced is restored from its backup or removed when it had none, and the
+  directories the run actually created are removed.
+- Backups, the manifests, replacements, and rollback changes are flushed and
+  their directories synced. This is the strongest durability the platform file
+  API offers: directory syncing is skipped on Windows, and macOS `fsync` does
+  not flush the drive cache, so it is not an absolute power-loss guarantee. A
+  hard-link backup shares its inode with the destination, so a writer holding a
+  descriptor opened before publication can mutate the backup in place and those
+  bytes would be restored; closing that needs an independent snapshot, tracked
+  in [#855](https://github.com/leynos/cuprum/issues/855). A restored
+  destination keeps its backup until the restore's directory sync succeeds, so
+  an incomplete restore still has a separate recovery copy.
+- When rollback cannot finish, the staging directory is retained with
+  `backup/manifest.json` and `backup/unresolved.json`, the latter listing
+  outputs left pending, uninspectable, or still awaiting removal. A partial
+  restore rewrites the backup manifest to the backups that remain, and the
+  error says when no manifest could be written. `RollbackIncompleteError` is
+  re-raised without staging cleanup, so the retained tree survives.
+- Ownership is rechecked immediately before each destructive rollback step, so
+  a writer that takes the path between classification and that recheck is left
+  untouched and reported as unresolved. A writer that acts after the final
+  recheck but before the rename or unlink can still lose its file: the check
+  narrows the window rather than closing it, and only the rename itself is
+  indivisible.
+- The error reports each rollback and bookkeeping operation that failed, with
+  the failure's own message, so a failure that names no destination, such as a
+  failed directory sync in the output root, still reads as incomplete recovery
+  rather than a silent success. An interrupt during the rollback sync marks
+  destinations in every directory the loop had not yet reached as pending.
+
+Content validation finishes before publication starts. A publication error can
+still leave earlier files replaced; the transaction is what restores them.
+Directory descriptors prevent symlink redirection, but they cannot prevent a
+verified directory from being moved after the last check or a file from being
+replaced after publication.
+
+#### Concurrency guarantee
+
+*Normative.* Publication is contained against a non-cooperating writer that
+replaces a path component with a symlink, substitutes a destination, or plants
+a special file, **as observed by the recheck that runs before each rename**.
+
+*Limit.* Each recheck and the operation it guards are separate system calls, so
+a writer acting in the interval after the last recheck can still land a member
+in a directory that has moved, or replace a leaf between the leaf check and the
+rename. Closing that interval needs a containment primitive the filesystem does
+not offer; the guarantee is therefore stated over changes the recheck can
+observe.
+
+*Excluded.* A writer that already has write access inside the private staging
+directory is outside the guarantee: POSIX cannot atomically create-and-open a
+directory, so a writer could race creation and the extractor's first `open`.
+
+#### Cleanup guarantee
+
+*Normative.* Cleanup removes only the entries this extraction created. A
+directory whose ownership cannot be established is left in place; an unlink
+failure after successful publication propagates rather than reporting success;
+on the failure path a cleanup error is attached as a note to the primary error.
+
+*Limit.* The identity comparison and the removal are separate calls, so cleanup
+does not guarantee the entry is still the same directory when it is removed; a
+writer that swaps in an empty directory between them can have that directory
+removed. Payload basenames are unlinked by name, so the unlink can remove
+whatever now carries the basename. Cleanup is best effort and staged files can
+remain after a cleanup that could not complete.
+
+#### Archive extraction contracts
 
 The [repository layout](repository-layout.md) records module ownership and path
-responsibilities for these components. The behavioural contracts that matter
-when changing extraction are:
+responsibilities for these components. Directory records are validated, not
+just header-checked: a directory record's payload is streamed through the same
+size, CRC, and expansion checks as a file payload and charged to the same
+budget, but it is discarded rather than written. A corrupt directory record
+therefore rejects the archive before any valid sibling is published.
+
+The behavioural contracts that matter when changing extraction are:
 
 - `ArchiveLimits` bounds each member, the whole archive, and the member count;
   `ExpansionBudget` charges those counters while the streaming reader runs.
@@ -4848,16 +4987,31 @@ when changing extraction are:
 - A genuine archive-level ZIP64 end record and locator are distinguished from
   locator-shaped central file comments. A verified locator signature inside a
   comment is neutralized before `ZipFile` reads the archive.
-- Member paths are contained under the output root, and the lock filename is
-  reserved on every platform.
-- Staged members are published only after every member validates, and that
-  publication is a transaction: it prepares destination-local payloads and
-  backups, replaces each destination atomically, and rolls back every replaced
-  destination it still owns on failure.
+- Raw member names are validated before any output I/O: NULs, backslashes,
+  absolute paths, parent traversal, Windows-equivalent spellings, duplicate
+  names, differing directory spellings, file-versus-directory prefixes, and the
+  reserved lock entry are rejected.
+- Every descriptor walk uses `O_NOFOLLOW`; payload files are created
+  exclusively under generated basenames and recorded only after creation
+  succeeds; and cleanup removes only the recorded entries relative to the
+  pinned staging descriptor. The [repository layout](repository-layout.md)
+  names the modules that perform these operations.
+- Staged members are published only after every member validates, through
+  verified directory descriptors, after an all-target preflight, and as one
+  transaction: destination-local backups are written before the first rename,
+  and every destination this run replaced is restored or removed on failure.
 - An incomplete rollback retains the staging directory and its backups rather
   than discarding the only recoverable copy. Its recovery manifests are
   best-effort: the backup manifest can be stale, and `backup/unresolved.json`
   can be absent when its write fails.
+- `extract_artefact_archive` takes a `token_factory` (`TokenFactory`) that
+  supplies the generated staging and payload basenames. The only production
+  default is `secrets.token_hex`, supplied at the composition root; tests
+  inject a deterministic source instead of reading randomness a second way. The
+  returned value must be a single path component, and a member may not claim
+  the staging prefix `.artefact-` under any case folding.
+- The archive and artefact modules and their responsibilities are recorded in
+  the [repository layout](repository-layout.md).
 - `benchmarks/_github_http.py` — authenticated GitHub request construction,
   bounded response reads, retries, and cross-origin redirect policy for
   benchmark baseline discovery and downloads. `_load_bounded_response_bytes`
@@ -11531,7 +11685,9 @@ Three observe events are added to `ExecPhase`:
   timeout), `error_type` (`"TimeoutError"`), and `timeout_mode`, which
   distinguishes an `"elapsed_deadline"` wall-clock expiry from a
   `"non_positive_immediate"` expiry taken for a non-positive (`timeout <= 0`)
-  deadline that never awaits the process.
+  deadline that never awaits the process. `timeout_s` is always the value the
+  caller configured, never the remainder the run had left: an operator reading
+  the diagnostic has to be able to match it to the argument they passed.
 - **`teardown_error`** — emitted when cancelling and draining a stream
   consumer surfaces an unexpected exception during teardown. Fields: `operation`
   (`"drain"`), `pid`, and `error_type` (the comma-joined failure classes). The
@@ -11593,6 +11749,67 @@ and `subprocess_teardown_drain_failed` (`ERROR`, `cuprum_teardown_outcome` of
 event carries the same streams in its note: the event has no field for them,
 and which reader stopped is what separates a failure that ended the run from
 one a teardown merely absorbed.
+
+### One execution budget
+
+A configured `timeout` is a budget for the *run*, not for each wait inside it.
+The run samples one monotonic instant immediately before it spawns and carries
+it as `_SubprocessExecution.started_at`; every phase from that instant on — the
+spawn itself, the exit wait, and the post-exit boundaries — then spends the
+remainder measured from it, through the single expression
+`cuprum._subprocess_deadline._deadline_for_collection`. Its arithmetic lives in
+the pure kernel `_remaining_budget`, which the exit wait, the streamed
+post-exit boundary, and the line-stream collect all reach.
+
+The start is sampled *after* the preparation that precedes the spawn — the
+allowlist and catalogue checks, the `plan` event, the before hooks, and
+building the execution bundle, all in `_prepare_owned_command` — so that
+preparation is outside this budget and a slow preparation is not bounded by
+`timeout`. The budget covers the spawn and everything after it, and nothing
+before it.
+
+The exit wait used to be the exception: it wrapped itself in a fresh relative
+`execution.timeout`, which refunded the time the spawn had already spent. A run
+whose spawn was slow, or that had reached the exit wait with most of its budget
+gone, then received another full timeout there. That is the accounting defect
+[#821](https://github.com/leynos/cuprum/issues/821) fixes; a regression test in
+`cuprum/unittests/test_one_run_deadline.py` pins it, and
+`cuprum/unittests/test_one_run_deadline_crosshair.py` proves both a reset and a
+re-based budget violate the exactness contract.
+
+Two rules follow, and both are why the code is shaped as it is:
+
+- A non-positive *configured* timeout is answered before any clock is read, so
+  `timeout=0` is decided by configuration rather than by scheduling. A positive
+  timeout whose remainder a phase finds already spent takes the same immediate
+  branch, and reports `mode="elapsed_deadline"` rather than
+  `"non_positive_immediate"`, because the caller did not configure a
+  non-positive value.
+- An owned `RunningCommand.wait(timeout=...)` is *not* covered by this budget.
+  Its bundle is built with `timeout=None`, so the exit wait there is unbounded
+  and the caller's deadline wraps the shared settlement task separately. The
+  handle bounds one wait call, not the child's lifetime; ADR 0033 owns that
+  contract and this accounting does not change it.
+
+#### Measuring timeout completion
+
+`scripts/bench_timeout_completion.py` is the timeout-completion measurement
+CLI. Its scenarios are `cooperative` (a sleep `SIGTERM` ends), `immune` (a
+child that ignores `SIGTERM`, so the escalation must fire), and `noop` (a child
+that exits at once), plus `all`; `--group inherit` or `--group owned` selects
+the process-group policy. It writes a JSON report and reports measurements
+without any pass/fail threshold, because latency depends on host load.
+
+`scripts/timeout_completion_phase.py` is the internal phase-record module: it
+owns the phase stamping, the interval calculation, and the summary, and it
+drives runs through the public `sh.observe()` hook rather than private state.
+
+Run it with
+`uv run --group dev python scripts/bench_timeout_completion.py --help`. Its own
+tests, `scripts/tests/test_bench_timeout_completion.py`, are selected through
+`PYTEST_TARGETS` in the `Makefile`. Recorded results and the environment they
+were taken on live in
+[the #821 evidence document](issue-821-timeout-completion-evidence.md).
 
 ## Subprocess stdin injection
 

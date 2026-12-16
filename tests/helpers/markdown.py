@@ -13,6 +13,9 @@ _FENCE = re.compile(r"^([ \t]*)(`{3,}|~{3,})(.*)$")
 # indent, which is what a nested fence is measured against.
 _LIST_ITEM = re.compile(r"^([ \t]*)((?:[-*+]|\d{1,9}[.)]))([ \t]+)")
 
+# The markers that begin a block-quote line, and the space after them.
+_QUOTE_PREFIX = re.compile(r"^ {0,3}(?:> ?)+")
+
 # An opener may sit this many columns further in than the container it belongs
 # to. CommonMark counts four, measured the same way, as indented code.
 _MAX_OPENER_OFFSET = 3
@@ -79,6 +82,24 @@ def _track_containers(containers: list[int], line: str) -> int:
     return containers[-1] if containers else 0
 
 
+def _after_list_marker(line: str) -> str:
+    """Return *line* with a leading list marker removed, or *line* unchanged.
+
+    A fence may open on the list-marker line itself, as in ``- ```text``. The
+    marker and the whitespace after it are not part of the fence, so measuring
+    the opener against the item's content indent needs them gone.
+
+    Returns
+    -------
+    str
+        The line with its marker replaced by equivalent spaces, or unchanged.
+    """
+    match = _LIST_ITEM.match(line)
+    if match is None:
+        return line
+    return " " * (len(match.group(1)) + len(match.group(2)) + 1) + line[match.end() :]
+
+
 def _opens_fence(container: int, line: str) -> re.Match[str] | None:
     """Return the opener match for *line*, or ``None`` if it does not open one.
 
@@ -88,13 +109,51 @@ def _opens_fence(container: int, line: str) -> re.Match[str] | None:
     own content indent has already accounted for the difference, so only the
     offset from that indent decides.
 
+    A fence may also open on the list-marker line itself, as in ``- ```text``.
+    A leading list marker is therefore removed before the fence pattern is
+    applied; the indentation check still measures the original line, because
+    that is what the container offset is about.
+
     Returns
     -------
     re.Match of str or None
         The fence-run and info-string groups, or ``None`` when *line* does not
         open a fence.
     """
-    match = _FENCE.match(line)
+    match = _FENCE.match(_after_quote(line))
+    if match is None:
+        return None
+    return None if _leading_indent(line) > container + _MAX_OPENER_OFFSET else match
+
+
+def _after_quote(line: str) -> str:
+    """Return *line* with any block-quote marker removed.
+
+    Fence rules are relative to the quote, so a quoted fence line is measured
+    from where its quote's content begins. A line inside a fence that begins
+    with ``>`` is content, but that line never reaches here: only lines outside
+    a fence are tested for an opener or a marker.
+
+    Returns
+    -------
+    str
+        The line with its quote markers removed.
+    """
+    return _QUOTE_PREFIX.sub("", line)
+
+
+def _opens_list_item(container: int, line: str) -> re.Match[str] | None:
+    """Return the list-item match for *line* when it may start an item here.
+
+    A marker indented past the current container is indented code rather than a
+    list item, and nothing inside it is a fence at this level.
+
+    Returns
+    -------
+    re.Match of str or None
+        The list-item match, or ``None`` when *line* does not start an item.
+    """
+    match = _LIST_ITEM.match(_after_quote(line))
     if match is None:
         return None
     return None if _leading_indent(line) > container + _MAX_OPENER_OFFSET else match
@@ -115,11 +174,25 @@ def _fence_from_outside(
         The state after *line*, and whether the line lies inside a fence.
     """
     container = _track_containers(containers, line)
-    match = _opens_fence(container, line)
+    # A fence may open on the list-marker line itself. The item's content
+    # indent is established first, so the opener's own indentation can be
+    # judged against it rather than against the top level, and the closer is
+    # then interpreted within the item. Removal happens only here: a closing
+    # fence never carries a list marker, so `_fence_from_inside` must see the
+    # line as written.
+    marker = _opens_list_item(container, line)
+    if marker is None:
+        match = _opens_fence(container, line)
+    else:
+        content = _content_indent(line) or 0
+        containers.append(content)
+        # More than four columns after the marker means the item begins with
+        # indented code, so the line is not a fence at all.
+        opens = _columns(marker.group(3)) <= _SPACES_THAT_SET_CONTENT
+        match = _FENCE.match(_after_list_marker(line)) if opens else None
+        if match is not None:
+            container = content
     if match is None:
-        content = _content_indent(line)
-        if content is not None:
-            containers.append(content)
         return None, False
     run, rest = match.group(2), match.group(3)
     # A backtick opener whose info string contains a backtick is content, per
@@ -178,7 +251,7 @@ def _step_fence(
     return _fence_from_inside(opener, container, line)
 
 
-def _fenced_line_indexes(markdown: str) -> set[int]:
+def fenced_line_indexes(markdown: str) -> set[int]:
     """Return the indexes of the lines enclosed by fenced code blocks.
 
     A fence opens on a run of at least three backticks or tildes. Knowing which
@@ -254,7 +327,7 @@ def _next_heading_start(markdown: str, *, level: int, start: int) -> int | None:
         The offset of the heading, or ``None`` when the section runs to the end
         of the document.
     """
-    fenced = _fenced_line_indexes(markdown)
+    fenced = fenced_line_indexes(markdown)
     heading = re.compile(rf"^#{{1,{level}}}\s", re.MULTILINE)
     for match in heading.finditer(markdown, start):
         line_index = markdown.count("\n", 0, match.start())

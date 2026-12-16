@@ -54,6 +54,12 @@ class ProcessGroupPolicy(enum.StrEnum):
     end-of-file on inherited pipes instead of holding a timed-out run's drain
     open.
 
+    The new session is inseparable from the ownership: the child does not
+    inherit the caller's controlling terminal, so ``/dev/tty`` and its signals
+    are not available initially. A session leader can later acquire an unused
+    terminal with ``TIOCSCTTY``; an inherited stream still reaches the caller's,
+    and a caller needing that session keeps ``INHERIT``.
+
     Ownership is bounded. A descendant that leaves the group deliberately —
     with ``setsid()`` or ``setpgid()`` — is outside it and outside the
     guarantee, as are the run's ancestors, its siblings, and any process that
@@ -105,7 +111,10 @@ class ExecutionContext:
     Attributes
     ----------
     env:
-        Environment variable overlay applied to the subprocess.
+        Environment variable overlay applied to the subprocess. Under
+        :class:`~cuprum.context.EnvMode`'s ``REPLACE`` policy it is the whole
+        caller-supplied environment, but the child may still add variables of
+        its own before its code runs.
     cwd:
         Working directory for the subprocess.
     cancel_grace:
@@ -129,9 +138,12 @@ class ExecutionContext:
         enough: draining that queue still competes with the parent's stream
         reads.
     encoding:
-        Character encoding used when decoding subprocess output.
+        Character encoding used when decoding subprocess output. UTF-8 by
+        default, unlike :func:`subprocess.run` with ``text=True``, which uses
+        the locale's unless UTF-8 Mode is on.
     errors:
-        Error handling strategy applied during decoding.
+        Decoding error handler. ``"replace"`` by default, unlike
+        :func:`subprocess.run` with ``text=True``, whose strict handler raises.
     tags:
         Optional metadata attached to structured execution events.
     env_mode:

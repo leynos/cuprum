@@ -5,6 +5,7 @@
 _Applications upgrading from 0.2.0-beta3 should follow
 [Upgrading from 0.2.0-beta3](docs/v0-2-0-migration-guide.md#upgrading-from-020-beta3)._
 
+<!-- markdownlint-disable-next-line MD024 -->
 ### Added
 
 - **Head-bounded capture policy:** `RunOutputOptions` accepts
@@ -22,6 +23,50 @@ _Applications upgrading from 0.2.0-beta3 should follow
   unicode-escape family, where a cut escape changes meaning)
   ([#825](https://github.com/leynos/cuprum/issues/825)).
 
+- **One typed output interface for text and byte results:** `CommandResult`,
+  `CapturedResult`, and `BytesCommandResult` now expose a `streams` property.
+  Each stream offers `value`, `capture`, `require_value()`,
+  `value_or(default)`, and `as_text(encoding=..., errors=...)`, and the pair
+  offers `require_values()` and `as_text(...)`. A text result's views carry
+  `str` and a byte result's carry `bytes`, so an adapter can read either family
+  through one shared code path and reach text only through an explicit
+  projection. The views are built on access from the payloads and records a
+  result already holds, so no field, copy, or file access is added
+  ([#820](https://github.com/leynos/cuprum/issues/820)).
+
+  ```python
+  text = result.streams.as_text(encoding="utf-8", errors="replace")
+  outcome = {
+      "exit_code": result.exit_code,
+      "stdout": text.stdout.value_or(""),
+      "stderr": text.stderr.value_or(""),
+  }
+  ```
+
+  `require_value()` preserves an empty `""`/`b""` and raises `ValueError` only
+  when the payload is absent. `value_or` substitutes only for `None`; a text
+  stream spilled to a file therefore takes the default, which is deliberately
+  lossy and not evidence the child wrote nothing. Neither operation reads a
+  file or claims the capture was complete. `require_captured()` remains the
+  checked narrowing for text callers who want the narrowed class.
+
+- **`project_partial_outputs`:** a public helper that normalizes the partial
+  `TimeoutExpired.output` and `.stderr` fields through the same projection,
+  taking each field's own `str | bytes | None` union and preserving absence
+  ([#820](https://github.com/leynos/cuprum/issues/820)).
+
+- **`ExecutableResolutionError` is importable from the package root:**
+  `cuprum` re-exports it beside `UnknownProgramError` and
+  `ForbiddenProgramError`, so a caller that classifies preparation failures
+  catches all three from one import. `cuprum.sh` re-exports it too, next to
+  `UnknownProgramError` (import `ForbiddenProgramError` from `cuprum` when a
+  facade importer needs that one as well). Previously only
+  `cuprum.executable_binding`, the definition site, exported it, which meant an
+  adapter distinguishing catalogue, scope, and resolver refusals had to know
+  which module each name came from. `cuprum.executable_binding` still exports
+  it, with unchanged object identity. No behaviour changes
+  ([#827](https://github.com/leynos/cuprum/issues/827)).
+
 <!-- markdownlint-disable-next-line MD024 -->
 ### Changed
 
@@ -37,6 +82,94 @@ _Applications upgrading from 0.2.0-beta3 should follow
   stdin through, and an explicit `StdioTarget.pipe()` still gives an
   immediately closed pipe. Pipelines are unchanged: the first stage has always
   read `/dev/null` ([#819](https://github.com/leynos/cuprum/issues/819)).
+
+- **Migration guidance for captured output:** the 0.2.0 migration guide no
+  longer advises replacing every `result.stdout or ""` with a strict check. It
+  now presents a strict policy (`require_captured()`, `require_value()`) and a
+  deliberately lossy policy (`value_or("")`) side by side, and states the
+  presence-only guarantee of `CapturedResult` and `require_captured()`,
+  including bounded captures
+  ([#820](https://github.com/leynos/cuprum/issues/820)).
+
+- **Stated capture-decoding defaults and the `subprocess` contrast:** the users'
+  guide gains a "Decoding captured output" section stating that capture decodes
+  as UTF-8 with `errors="replace"`, and contrasting that with
+  `subprocess.run(..., text=True)`, which uses `locale.getencoding()` (or UTF-8
+  under UTF-8 Mode) with `errors="strict"`. A caller migrating a call that
+  relied on `UnicodeDecodeError` now has a documented way to keep that
+  contract, and an executed example that observes all three outcomes. The
+  migration section and troubleshooting table point at it
+  ([#829](https://github.com/leynos/cuprum/issues/829)).
+
+- **A precise account of `EnvMode.REPLACE`:** "empty environment" is now
+  explained as _nothing inherited_ — no parent variable and no outer overlay,
+  with the supplied mapping then applied — rather than as an environment the
+  child starts with. The section states that a platform interpreter may add
+  variables of its own — CPython's PEP 538 coercion sets `LC_CTYPE` on glibc —
+  and that `UNSET` cannot remove a variable that does not exist at spawn time.
+  An executed example shows both halves
+  ([#829](https://github.com/leynos/cuprum/issues/829)).
+
+- **`OWN_GROUP` and terminal coupling stated as a choice:** a new
+  "Choose between descendant reclamation and the terminal" subsection records
+  that `ProcessGroupPolicy.OWN_GROUP` implies `start_new_session=True`, so the
+  child leads a new session and does not inherit the caller's controlling
+  terminal: `/dev/tty` and terminal `SIGINT` and `SIGHUP` are unavailable
+  unless it later acquires one. It gives both honest options for a launcher and
+  states that ownership without a new session is a separate capability this
+  release does not offer. An executed example reads `os.getsid(0)` under both
+  policies, and [ADR-021](docs/adrs/adr-0021-process-group-ownership.md) gains
+  an addendum ([#829](https://github.com/leynos/cuprum/issues/829)).
+<!-- markdownlint-disable-next-line MD024 -->
+### Fixed
+
+- **Benchmark artefact publication is now transactional:** extraction could
+  replace some archived baseline files and then fail, leaving a mixed set of
+  old and new baselines with no copy of the overwritten ones. Publication now
+  stages every member first, backs up each existing destination beside itself,
+  and replaces each destination atomically. If any later step fails, every
+  destination the run replaced is restored from its backup (or removed when it
+  had none), provided the run still owns it; ownership is decided from an
+  inode, size, modification-time, and permission-mode signature, so a file
+  another writer has taken, a mode change, or a symlink is left untouched and
+  reported instead. An incomplete rollback retains the staging directory with
+  `backup/manifest.json` mapping each backup to its destination and
+  `backup/unresolved.json` naming the outputs left pending, and raises
+  `RollbackIncompleteError` chained to the original failure. A refresh also
+  keeps a destination's original permission bits
+  ([#785](https://github.com/leynos/cuprum/issues/785)).
+
+- **A configured timeout is one budget from the spawn onwards, not one per
+  wait:** the exit wait used to start a fresh relative `timeout` after the
+  spawn, while the post-exit boundaries subtracted elapsed time from the run's
+  earlier start. A run whose spawn, or whose earlier phases, had already spent
+  part of the budget was therefore refunded all of it at the first exit wait,
+  and on a slow host that refund is a visible completion delay. Every phase
+  from the sampled start onwards now spends the remainder, a spent remainder
+  expires deterministically, and the configured timeout is still what
+  `TimeoutExpired.timeout` reports
+  ([#821](https://github.com/leynos/cuprum/issues/821)). The preparation
+  before the start is sampled — the catalogue checks and before hooks — remains
+  outside the budget.
+
+- **An explicit relative executable path can no longer become a `PATH`
+  lookup:** `bind_executable(PROG, "./tool", allow_relative=True)` was
+  documented as selecting `./tool` in the run's working directory, but
+  normalization turned `"./tool"` into the bare name `"tool"`, which the
+  operating system resolved on `PATH`. With no execution directory it could
+  therefore run a different, `PATH`-installed executable of the same name. The
+  explicit-path/bare-name distinction now survives normalization and resolution:
+  `executable_path("./tool", allow_relative=True)` returns `"./tool"`, an
+  explicit relative path is anchored at the execution directory (or resolved
+  against the inherited one, never `PATH`) and an absent, directory, or
+  non-executable target fails through the ordinary launch error with no
+  fallback. Directory spellings (`"."`, `"tool/"`) are refused rather than
+  collapsed to a searchable name, and `InvalidExecutableBindingError` is now
+  exported from the package root beside `bind_executable`
+  ([#831](https://github.com/leynos/cuprum/issues/831)). Applications that
+  relied on `"./name"` falling back to `PATH` must opt into an intentional
+  bare-name lookup by binding `"name"` instead; see
+  [Upgrading from 0.2.0-beta3](docs/v0-2-0-migration-guide.md#upgrading-from-020-beta3).
 
 ## [0.2.0-beta3] - 2026-12-13
 
@@ -274,6 +407,7 @@ _Applications upgrading from 0.2.0-beta2 should follow
   tested recipe for bounding how long a `RunningCommand` may be held
   ([#707](https://github.com/leynos/cuprum/issues/707)).
 
+<!-- markdownlint-disable-next-line MD024 -->
 ### Fixed
 
 - **`git_checkout()` cannot restore a path by mistake (breaking):** the

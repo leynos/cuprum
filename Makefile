@@ -180,12 +180,34 @@ PYTEST_WORKERS ?= 0
 # Three batches run under xdist: the in-package unit tests, the
 # `tests/test_ci_*` workflow contracts and the pytest-bdd behaviour modules.
 # They spend most of their time waiting on timeouts and child processes rather
-# than on the CPU, so four workers beat two even on two vCPUs. Three unit
-# modules do build when the toolchain is present; ADR-0030's 2026-12-10
-# addendum names them. `loadfile` keeps each module's
-# fixtures on one worker. Set `PYTEST_PURE_WORKERS=0` to run them serially.
+# than on the CPU, so four workers beat two even on two vCPUs. `loadfile` keeps
+# each module's fixtures on one worker. Set `PYTEST_PURE_WORKERS=0` to run them
+# serially.
+#
+# The three unit modules that build when the Rust toolchain is present are
+# excepted, because `loadfile` keeps a module's tests together but does not keep
+# a module to itself. Two of them can therefore compile at once, and both stage
+# their cdylib at `rust/target/maturin/`, so each can delete the file the other
+# is about to audit. Issue #799 measured it: six of six serial runs passed, and
+# three of six four-worker runs failed with `failed to open file
+# .../rust/target/maturin/lib_rust_backend_native.so`, naming
+# `test_maturin_build.py` twice and `test_rust_pump_debug_abort.py` once. They
+# run as one serial session of their own, which is the fresh build ADR-0030's
+# decision driver requires.
 PYTEST_PURE_WORKERS ?= 4
 PYTEST_PURE_DIST ?= loadfile
+PYTEST_BUILDING_UNIT_TARGETS ?= cuprum/unittests/test_cargo_build_warnings_contract.py \
+  cuprum/unittests/test_maturin_build.py \
+  cuprum/unittests/test_rust_pump_debug_abort.py
+# The worker count is pinned, not inherited from `PYTEST_WORKERS`: CI passes
+# `auto`, which would fan them out again, and `0` is the whole point.
+PYTEST_BUILDING_UNIT_WORKERS ?= 0
+# The `cuprum/unittests/test_*.py` glob collects these modules too, so every
+# other session drops them by name; otherwise the xdist session would run them
+# beside each other again. `--deselect` is the argument the recipe passes and
+# the `-` prefix is the same claim in a layout.
+PYTEST_BUILDING_UNIT_DESELECT = \
+  $(foreach target,$(PYTEST_BUILDING_UNIT_TARGETS),--deselect $(target))
 # The parser half of the workflow integration harness. Deliberately separate
 # from ACT_SCENARIO_TARGETS: this half is pure string handling over recorded
 # `act` output, so it runs in the default suite on every machine. Only the
@@ -195,6 +217,7 @@ ACT_PARSER_TARGETS ?= tests/integration/test_act_stream_parsing.py
 ACT_SCENARIO_TARGETS ?= tests/integration/test_workflow_integration.py \
   tests/integration/test_extension_typecheck_integration.py
 PYTEST_TARGETS ?= cuprum/unittests/test_*.py \
+  $(PYTEST_BUILDING_UNIT_TARGETS) \
   tests/test_ci_*.py \
   tests/test_distribution_artefacts.py \
   tests/test_distribution_build.py \
@@ -212,6 +235,7 @@ PYTEST_TARGETS ?= cuprum/unittests/test_*.py \
   tests/test_required_outcomes_guard.py \
   tests/test_rust_pump_writer_handoff_terminal_paths.py \
   tests/test_running_command_children_contract.py \
+  scripts/tests/test_bench_timeout_completion.py \
   scripts/tests/test_boundary_*.py \
   scripts/tests/test_cargo_diagnostics.py \
   scripts/tests/test_cargo_preparation.py \
@@ -235,7 +259,11 @@ PYTEST_TARGETS ?= cuprum/unittests/test_*.py \
 # Packaging consumers share session-scoped builds, so run them in one pytest process.
 PYTEST_GROUPED_TARGETS ?= tests/test_native_sdist.py tests/test_py_typed_marker.py \
   cuprum/unittests/test_doctest_warning_contract.py
-PYTEST_INDIVIDUAL_TARGETS = $(filter-out $(PYTEST_GROUPED_TARGETS),$(PYTEST_TARGETS))
+# Modules the individual loop leaves out. The grouped list is a set of
+# build-sharing modules; the building unit list is the modules that must not
+# build beside one another (issue #799). Both keep their own session.
+PYTEST_INDIVIDUAL_TARGETS = $(filter-out $(PYTEST_GROUPED_TARGETS) \
+  $(PYTEST_BUILDING_UNIT_TARGETS),$(PYTEST_TARGETS))
 PYTEST_SELECTED_TARGETS = $(sort $(foreach target,$(PYTEST_TARGETS),$(wildcard $(target))))
 PYTEST_GROUPED_DESELECT = $(foreach target,$(PYTEST_GROUPED_TARGETS),--deselect $(target))
 # Modules a caller keeps out of a session, as `--deselect` arguments. The matrix
@@ -726,24 +754,37 @@ test-python: test-selection build uv $(VENV_TOOLS) makeutil ## Run the Python su
 	  set -- $$pattern; [ -e "$$1" ] || continue; \
 	  workers=$(PYTEST_WORKERS); dist=; \
 	  case "$$1" in cuprum/unittests/*|tests/test_ci_*|tests/behaviour/*) workers=$(PYTEST_PURE_WORKERS); dist="--dist $(PYTEST_PURE_DIST)";; esac; \
-	  RUSTFLAGS="$(PYTEST_RUSTFLAGS)" $(PYTEST) -v -n $$workers $$dist $(PYTEST_GROUPED_DESELECT) $(PYTEST_EXTRA_DESELECT) "$$@" || exit $$?; \
+	  RUSTFLAGS="$(PYTEST_RUSTFLAGS)" $(PYTEST) -v -n $$workers $$dist $(PYTEST_GROUPED_DESELECT) $(PYTEST_BUILDING_UNIT_DESELECT) $(PYTEST_EXTRA_DESELECT) "$$@" || exit $$?; \
 	done
 	@$(PYTEST_COLOUR_COMMAND); set -- $(filter $(PYTEST_GROUPED_TARGETS),$(PYTEST_SELECTED_TARGETS)); \
 	if [ "$$#" -gt 0 ]; then \
 	  RUSTFLAGS="$(PYTEST_RUSTFLAGS)" $(PYTEST) -v -n $(PYTEST_WORKERS) --dist loadgroup "$$@" || exit $$?; \
+	fi
+	@$(PYTEST_COLOUR_COMMAND); set -- $(filter $(PYTEST_BUILDING_UNIT_TARGETS),$(PYTEST_SELECTED_TARGETS)); \
+	if [ "$$#" -gt 0 ]; then \
+	  RUSTFLAGS="$(PYTEST_RUSTFLAGS)" $(PYTEST) -v -n $(PYTEST_BUILDING_UNIT_WORKERS) "$$@" || exit $$?; \
 	fi
 
 # The layout runner expresses the same selection as `test-python`, so #607 can
 # compare groupings without changing what runs. `PYTEST_LAYOUT_BASELINE` is the
 # recipe above written as data: one `+`-joined group per individual entry, each
 # carrying the grouped modules' deselections, then one group for the grouped
-# command. `PYTEST_LAYOUT_GROUPS` is empty until a candidate is qualified.
+# command, then one for the building unit modules' serial session.
+# `PYTEST_LAYOUT_GROUPS` is empty until a candidate is qualified.
 #
 # Both are rendered from the existing selectors rather than restated, so this
 # cannot drift into a second source of truth for what the suite collects.
+#
+# Each group carries only the deselections it needs. The loop's sessions drop
+# both sets, because the `cuprum/unittests/test_*.py` glob would otherwise run a
+# module that has its own session; the grouped and building sessions claim their
+# own modules and drop only the others' members.
 PYTEST_LAYOUT ?= baseline
 PYTEST_LAYOUT_RUNNER ?= scripts/pytest_batches.py
-PYTEST_LAYOUT_BASELINE ?= $(subst $(space),|,$(strip   $(foreach target,$(PYTEST_INDIVIDUAL_TARGETS),    $(target)$(subst $(space),,$(foreach skip,$(PYTEST_GROUPED_TARGETS),+-$(skip))))  $(if $(filter $(PYTEST_GROUPED_TARGETS),$(PYTEST_SELECTED_TARGETS)),    $(subst $(space),+,$(filter $(PYTEST_GROUPED_TARGETS),$(PYTEST_SELECTED_TARGETS)))+!loadgroup)))
+PYTEST_LAYOUT_GROUPED_SKIPS = $(subst $(space),,$(foreach skip,$(PYTEST_GROUPED_TARGETS),+-$(skip)))
+PYTEST_LAYOUT_BUILDING_SKIPS = $(subst $(space),,$(foreach skip,$(PYTEST_BUILDING_UNIT_TARGETS),+-$(skip)))
+PYTEST_LAYOUT_LOOP_SKIPS = $(PYTEST_LAYOUT_GROUPED_SKIPS)$(PYTEST_LAYOUT_BUILDING_SKIPS)
+PYTEST_LAYOUT_BASELINE ?= $(subst $(space),|,$(strip   $(foreach target,$(PYTEST_INDIVIDUAL_TARGETS),    $(target)$(PYTEST_LAYOUT_LOOP_SKIPS))  $(if $(filter $(PYTEST_GROUPED_TARGETS),$(PYTEST_SELECTED_TARGETS)),    $(subst $(space),+,$(filter $(PYTEST_GROUPED_TARGETS),$(PYTEST_SELECTED_TARGETS)))+!loadgroup$(PYTEST_LAYOUT_BUILDING_SKIPS))  $(if $(filter $(PYTEST_BUILDING_UNIT_TARGETS),$(PYTEST_SELECTED_TARGETS)),    $(subst $(space),+,$(filter $(PYTEST_BUILDING_UNIT_TARGETS),$(PYTEST_SELECTED_TARGETS)))$(PYTEST_LAYOUT_GROUPED_SKIPS))))
 PYTEST_LAYOUT_GROUPS ?=
 PYTEST_PARALLEL_TARGETS ?=
 PYTEST_PARALLEL_WORKERS ?= 2

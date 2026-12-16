@@ -78,8 +78,27 @@ def _relative_path(draw: st.DrawFn) -> str:
     return "/".join(draw(_SEGMENTS))
 
 
+@st.composite
+def _dot_prefixed_path(draw: st.DrawFn) -> str:
+    """Compose an explicit ``./``-prefixed relative path.
+
+    The defect this feature fixes is specific to a single-component path
+    prefixed by ``./``: :class:`~pathlib.PurePath` collapses ``"./tool"`` to
+    ``"tool"``, erasing the marker that distinguishes a path from a bare name.
+    The plain relative generator above always draws at least one ``/``, so it
+    can never reach that boundary; this one does.
+
+    Returns
+    -------
+    str
+        A ``./``-prefixed path with exactly one trailing segment.
+    """
+    return f"./{draw(_SAFE_SEGMENT)}"
+
+
 _ABSOLUTE_PATH = _absolute_path()
 _RELATIVE_PATH = _relative_path()
+_DOT_PREFIXED_PATH = _dot_prefixed_path()
 # ``ExecutionContext`` accepts a relative working directory, and that spelling
 # is where the double-anchoring defect lived: the resolution base and the spawn
 # directory were the same relative string, so the child resolved a relative
@@ -107,6 +126,10 @@ _TEXT_WITNESSES = (
     (PathBindingRejection.NUL, "/opt/to\x00ol", False),
     (PathBindingRejection.PARENT_SEGMENT, "/opt/../bin", True),
     (PathBindingRejection.PARENT_SEGMENT, "/opt/../bin", False),
+    (PathBindingRejection.DIRECTORY_ONLY, ".", True),
+    (PathBindingRejection.DIRECTORY_ONLY, ".", False),
+    (PathBindingRejection.TRAILING_SEPARATOR, "tool/", True),
+    (PathBindingRejection.TRAILING_SEPARATOR, "tool/", False),
     (PathBindingRejection.NOT_ABSOLUTE, "bin/tool", False),
 )
 
@@ -385,4 +408,106 @@ def test_resolution_never_depends_on_the_host_working_directory(raw: str) -> Non
     assert resolve_binding(binding, cwd=None) == resolve_binding(
         binding,
         cwd=str(Path.cwd()),
+    )
+
+
+# --------------------------------------------------------------------------
+# Explicit-path intent survives normalization and reconstruction
+# --------------------------------------------------------------------------
+
+
+@given(path=_DOT_PREFIXED_PATH)
+def test_a_dot_prefixed_path_keeps_a_separator_through_normalization(
+    path: str,
+) -> None:
+    """``"./tool"`` normalizes to a spelling that still carries a separator.
+
+    This is the namespace invariant at the heart of issue #831: a caller who
+    spelled an explicit current-directory path must be able to tell, from the
+    stored value alone, that the executable is a file rather than a name to
+    look up on ``PATH``. ``PurePath("./tool").as_posix()`` is ``"tool"``, so a
+    normalization that only re-spells the value violates this and turns the
+    lookup into a different executable.
+    """
+    normalized = executable_path(path, allow_relative=True)
+    assert "/" in normalized or normalized.startswith("."), (
+        f"{path!r} normalized to {normalized!r}, losing its directory component"
+    )
+    assert not Path(normalized).is_absolute(), (
+        "a relative input must not become absolute during normalization"
+    )
+
+
+@given(path=_DOT_PREFIXED_PATH, cwd=_CWD)
+def test_a_dot_prefixed_binding_resolves_to_an_explicit_target(
+    path: str,
+    cwd: str | None,
+) -> None:
+    """Resolution keeps the explicit namespace under every directory policy.
+
+    With a directory the target is anchored inside it; without one it keeps a
+    separator so the child resolves it locally. Either way the resolved string
+    is never a bare name, which is what stops ``PATH`` from deciding which
+    executable runs.
+    """
+    binding = executable_binding(PROGRAM, path, allow_relative=True)
+    resolved = resolve_binding(binding, cwd=cwd)
+
+    def carries_a_separator(text: str) -> bool:
+        """Report whether *text* has a separator under either spelling."""
+        return "/" in text or "\\" in text
+
+    if cwd is None:
+        assert carries_a_separator(resolved) or resolved.startswith("."), (
+            f"{path!r} with no cwd resolved to the bare name {resolved!r}"
+        )
+    else:
+        assert carries_a_separator(resolved), (
+            f"{path!r} under cwd {cwd!r} must anchor with a separator, got {resolved!r}"
+        )
+
+
+@given(path=_DOT_PREFIXED_PATH)
+def test_normalizing_twice_preserves_the_explicit_namespace(path: str) -> None:
+    """A second normalization neither restores nor loses the marker.
+
+    The guide states plainly that a path-like which already discarded its
+    spelling cannot have it recovered; the honest claim here is that the
+    explicit spelling survives when it was present in the string handed in.
+    """
+    once = executable_path(path, allow_relative=True)
+    twice = executable_path(once, allow_relative=True)
+    assert twice == once, "Normalization must be idempotent on an explicit path"
+    assert "/" in twice or twice.startswith("."), (
+        f"re-normalizing {path!r} lost its directory component: {twice!r}"
+    )
+
+
+@given(segments=st.lists(_SAFE_SEGMENT, min_size=2, max_size=4))
+def test_a_multi_component_relative_path_keeps_its_separator(
+    segments: list[str],
+) -> None:
+    """A relative path with a directory component never becomes a bare name.
+
+    The minimum of two segments is deliberate: a one-segment relative path is a
+    bare name, which legitimately stays bare. This property is about the
+    multi-component shape, which always carries a separator to preserve.
+    """
+    path = "/".join(segments)
+    normalized = executable_path(path, allow_relative=True)
+    assert "/" in normalized, (
+        f"{path!r} normalized to {normalized!r}, losing its directory component"
+    )
+
+
+@given(path=_ABSOLUTE_PATH, cwd=_CWD)
+def test_an_absolute_binding_is_never_relativised(path: str, cwd: str | None) -> None:
+    """Normalizing and resolving an absolute path keeps it absolute."""
+    normalized = executable_path(path)
+    assert Path(normalized).is_absolute(), (
+        f"an absolute path must stay absolute, got {normalized!r}"
+    )
+    binding = executable_binding(PROGRAM, normalized)
+    assert Path(resolve_binding(binding, cwd=cwd)).is_absolute(), (
+        "resolution must not relativise an absolute binding"
     )

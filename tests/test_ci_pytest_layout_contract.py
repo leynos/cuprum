@@ -4,16 +4,14 @@ Issue #607 compares pytest *groupings*, so the one thing a layout must never do
 is change what runs. The baseline layout is the Make recipe written as data, and
 these tests hold it to that claim: it must select exactly what `test-python`
 selects, it must keep every compiler-invoking module out of a merged group, and
-it must leave the default target untouched.
-
-The tests read the Makefile the way `make` does, through `tests/helpers`, rather
-than pasting the expected file list. A pasted list would agree with the driver
-on the day it was written and disagree silently afterwards.
+it must leave the default target untouched. The tests read the Makefile the way
+`make` does, through `tests/helpers`, rather than pasting the expected file
+list: a pasted list would agree with the driver on the day it was written and
+disagree silently afterwards.
 """
 
 from __future__ import annotations
 
-import os
 import pathlib as pth
 import subprocess  # ruff: ignore[suspicious-subprocess-import] - run the real recipe.
 import sys
@@ -21,8 +19,13 @@ import typing as typ
 
 import pytest
 
-from scripts.pytest_layout import Layout, Selection, expand_group, parse_groups
+from scripts.pytest_layout import expand_group
 from tests.helpers.makefile import variable_expansion
+from tests.helpers.pytest_layout_baseline import (
+    baseline_layout,
+    consolidated_selections,
+    make_value,
+)
 from tests.helpers.suite_classification import (
     COMPILER_INVOKING_MODULES,
     FRESH_PROCESS_MODULES,
@@ -37,43 +40,14 @@ from tests.helpers.suite_selection import (
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
-#: The layout the experiment compares against, and the candidate's name. A
-#: mismatch here would let a typo in the workflow run the baseline while
-#: reporting it as the candidate.
-BASELINE = "baseline"
+#: The candidate layout's name. The baseline's name is imported with the
+#: helper that renders it, so the two cannot disagree.
 CONSOLIDATED = "consolidated"
 
 #: The target that must keep its original recipe. The layout route is opt-in,
 #: so nothing a contributor runs by default may change.
 DEFAULT_TARGET = "test-python"
 OPT_IN_TARGET = "test-python-layout"
-
-
-def _baseline_layout(root: pth.Path) -> Layout:
-    """Return the baseline layout the Makefile renders."""
-    rendered = os.environ.get("CUPRUM_PYTEST_LAYOUT_BASELINE") or _make_value(
-        "PYTEST_LAYOUT_BASELINE"
-    )
-    return Layout(BASELINE, parse_groups(rendered))
-
-
-def _make_value(name: str) -> str:
-    """Return one Make variable's expanded value, rendered by `make` itself."""
-    completed = subprocess.run(  # ruff: ignore[subprocess-without-shell-equals-true] - fixed argv.
-        [  # ruff: ignore[start-process-with-partial-path] - make is on PATH.
-            "make",
-            "--no-print-directory",
-            "-s",
-            "--eval",
-            f"show: ; @printf '%s' '$({name})'",
-            "show",
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert completed.returncode == 0, completed.stderr
-    return completed.stdout
 
 
 def test_the_default_target_still_uses_the_shell_loop() -> None:
@@ -111,7 +85,7 @@ def test_the_baseline_layout_selects_exactly_what_the_selector_selects() -> None
     selected a file twice would report a slower run and a longer suite at the
     same time, and neither difference would be the change under test.
     """
-    layout = _baseline_layout(pth.Path.cwd())
+    layout = baseline_layout()
     selected = selected_paths(variable_expansion(SELECTOR))
     expected = sorted(str(path) for path in selected)
 
@@ -137,25 +111,64 @@ def _repeats(names: cabc.Sequence[str]) -> list[str]:
     return repeated
 
 
-def test_the_baseline_layout_has_one_group_per_individual_target() -> None:
-    """Keep a process per selector entry, plus the one grouped command.
+def test_the_baseline_layout_has_one_group_per_recipe_session() -> None:
+    """Keep a process per selector entry, plus one for each extra session.
 
     Counting processes is the measurement, so the baseline must have the same
-    number the recipe starts; otherwise the comparison has a different control.
+    number the recipe starts. The recipe starts one session per individual
+    entry, then one each for the grouped modules and the building unit modules
+    (issue #799), so the count is derived from the variables the recipe reads.
     """
-    layout = _baseline_layout(pth.Path.cwd())
-    individual = _make_value("PYTEST_INDIVIDUAL_TARGETS").split()
-    grouped = _make_value("PYTEST_GROUPED_TARGETS").split()
+    layout = baseline_layout()
+    individual = make_value("PYTEST_INDIVIDUAL_TARGETS").split()
+    extra = [
+        name
+        for name in ("PYTEST_GROUPED_TARGETS", "PYTEST_BUILDING_UNIT_TARGETS")
+        if make_value(name).split()
+    ]
 
-    assert len(layout.groups) == len(individual) + (1 if grouped else 0), (
-        f"expected {len(individual)} individual groups plus the grouped command, "
+    assert len(layout.groups) == len(individual) + len(extra), (
+        f"expected {len(individual)} individual groups plus one per {extra}, "
         f"got {len(layout.groups)}"
+    )
+
+
+def test_the_building_group_is_its_own_group_and_carries_the_loop_skips() -> None:
+    """Keep the building modules together and out of every other group.
+
+    A count alone would accept a baseline that swapped the grouped and building
+    groups, or that dropped the building skip list from the loop's groups.
+    Asserting membership is what the recipe's route actually claims: the three
+    modules run in one group of their own, and no loop group still collects
+    them through the `cuprum/unittests/test_*.py` glob.
+    """
+    layout = baseline_layout()
+    building = set(make_value("PYTEST_BUILDING_UNIT_TARGETS").split())
+    expanded = layout.expanded()
+
+    holders = [index for index, group in enumerate(expanded) if building & set(group)]
+    assert len(holders) == 1, (
+        f"the building modules must appear in exactly one group, not {len(holders)}: "
+        f"{holders}"
+    )
+    assert set(expanded[holders[0]]) == building, (
+        "that group must hold the building modules and nothing else; found "
+        f"{sorted(set(expanded[holders[0]]) - building)}"
+    )
+    loop_groups = [
+        group
+        for index, group in enumerate(expanded)
+        if index != holders[0] and building & set(group)
+    ]
+    assert not loop_groups, (
+        "no other group may collect a building module, which the glob would do "
+        "without the loop's skip list"
     )
 
 
 def test_no_group_names_a_file_twice() -> None:
     """Refuse an overlapping group, which would run one test twice."""
-    layout = _baseline_layout(pth.Path.cwd())
+    layout = baseline_layout()
     for index, group in enumerate(layout.expanded()):
         assert len(group) == len(set(group)), (
             f"group {index} selects a file twice: {_repeats(group)}"
@@ -168,7 +181,7 @@ def test_the_scenario_suite_stays_out_of_every_layout() -> None:
     `ACT_SCENARIO_TARGETS` is deliberately outside `PYTEST_TARGETS`; a layout
     that reached them would make the default suite require a container.
     """
-    layout = _baseline_layout(pth.Path.cwd())
+    layout = baseline_layout()
     scenarios = {
         str(path) for path in selected_paths(variable_expansion(SCENARIO_SELECTOR))
     }
@@ -185,7 +198,7 @@ def test_compiler_modules_are_never_merged_into_a_multi_entry_group() -> None:
     is a real build, so merging it would let one batch reuse another's build
     and quietly stop testing a cold build.
     """
-    merged = _consolidated_selections()
+    merged = consolidated_selections()
     for selection in merged:
         overlap = set(selection.files).intersection(COMPILER_INVOKING_MODULES)
         assert not overlap or len(selection.files) == 1, (
@@ -196,7 +209,7 @@ def test_compiler_modules_are_never_merged_into_a_multi_entry_group() -> None:
 
 def test_fresh_process_modules_are_never_merged() -> None:
     """Hold the stricter class to the same rule, with its own message."""
-    merged = _consolidated_selections()
+    merged = consolidated_selections()
     for selection in merged:
         overlap = set(selection.files).intersection(FRESH_PROCESS_MODULES)
         assert not overlap or len(selection.files) == 1, (
@@ -205,34 +218,13 @@ def test_fresh_process_modules_are_never_merged() -> None:
         )
 
 
-def _consolidated_selections() -> tuple[Selection, ...]:
-    """Return the declared candidate groups, expanded to the files they select.
-
-    The check must run on expanded files, not on the literal entries. A merged
-    entry such as `cuprum/unittests/test_*.py` would never equal a classified
-    path, so comparing entries would miss a compiler module hidden inside a
-    glob.
-
-    Returns
-    -------
-    tuple of Selection
-        One per declared candidate group, or empty when no candidate exists.
-    """
-    rendered = os.environ.get("CUPRUM_PYTEST_LAYOUT_GROUPS") or _make_value(
-        "PYTEST_LAYOUT_GROUPS"
-    )
-    if not rendered.strip():
-        return ()
-    return tuple(expand_group(group) for group in parse_groups(rendered))
-
-
 def test_every_merged_group_is_explicitly_cleared() -> None:
     """Require each merged file to be declared, not merely unclassified.
 
     Absence from the compiler classification is an unknown boundary, so a
     merged group may contain only modules a reviewer has cleared.
     """
-    for selection in _consolidated_selections():
+    for selection in consolidated_selections():
         if len(selection.files) > 1:
             require_merge_candidates_are_declared(selection.files)
 

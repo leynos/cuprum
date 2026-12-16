@@ -12,7 +12,7 @@ from __future__ import annotations
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from benchmarks._archive_publication import _classify_ownership
+from benchmarks._archive_ownership import _classify_ownership
 from benchmarks._archive_state import _FileSignature
 
 # Signatures from a small integer pool so generated cases collide often

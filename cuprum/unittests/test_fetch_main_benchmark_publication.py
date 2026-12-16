@@ -16,8 +16,6 @@ import typing as typ
 import pytest
 
 from benchmarks._archive_preparation import _sibling_path as _real_sibling_path
-from benchmarks._archive_publication import _file_signature as _real_file_signature
-from benchmarks._archive_publication import _replace_path as _real_replace_path
 from benchmarks._artefact_archive import extract_artefact_archive
 from cuprum.unittests._artefact_archive_support import (
     archive_limits as _limits,
@@ -27,6 +25,11 @@ from cuprum.unittests._artefact_archive_support import (
 )
 from cuprum.unittests._artefact_archive_support import (
     zip_bytes as _zip_bytes,
+)
+from cuprum.unittests._benchmark_publication_hooks import (
+    InstallRequest,
+    patch_install,
+    real_install,
 )
 
 if typ.TYPE_CHECKING:
@@ -193,8 +196,9 @@ def test_existing_destination_is_preserved_without_copying(
     assert [source for source, _ in linked] == [str(existing)], (
         "the existing file should be preserved by a hard link"
     )
-    assert len(copies) == 1, (
-        "only the payload may be copied; the backup must use the hard link"
+    assert not copies, (
+        "the staged payload is renamed, not copied, and the backup is a hard "
+        "link, so publication copies nothing"
     )
 
 
@@ -235,20 +239,14 @@ def test_signature_failure_before_publish_preserves_existing(
     existing = output_dir / "a.json"
     existing.write_text("keep", encoding="utf-8")
 
-    def flaky_signature(
-        path: pth.Path,
-        *,
-        follow_symlinks: bool = True,
-    ) -> _FileSignature | None:
-        """Fail when inspecting the staged payload."""
-        if ".cuprum-" in path.name:
-            msg = "signature unavailable"
-            raise OSError(msg)
-        return _real_file_signature(path, follow_symlinks=follow_symlinks)
+    def refuse_staged_signature(*_args: object, **_kwargs: object) -> _FileSignature:
+        """Fail when inspecting a staged payload."""
+        msg = "signature unavailable"
+        raise OSError(msg)
 
     monkeypatch.setattr(
-        "benchmarks._archive_publication._file_signature",
-        flaky_signature,
+        "benchmarks._artefact_member_staging._staged_signature",
+        refuse_staged_signature,
     )
 
     with pytest.raises(OSError, match="signature unavailable"):
@@ -348,8 +346,9 @@ def test_publication_falls_back_to_copy_without_hard_links(
         limits=_limits(),
     )
 
-    assert copies == [64 * 1024, 64 * 1024], (
-        "payload and backup copies should each use a bounded 64 KiB chunk"
+    assert copies == [64 * 1024], (
+        "the copied backup must use a bounded 64 KiB chunk; the staged payload "
+        "is renamed rather than copied"
     )
     assert existing.read_text(encoding="utf-8") == '{"new": true}', (
         "the destination should hold the new content"
@@ -373,16 +372,17 @@ def test_system_exit_during_publication_rolls_back(
         "b.json": b'{"second": true}',
     })
 
-    def interrupted_replace(source: pth.Path, destination: pth.Path) -> None:
+    def exit_while_publishing(
+        request: InstallRequest,
+        source_fd: int,
+        destination_fd: int,
+    ) -> None:
         """Exit while publishing the second member."""
-        if destination.name == "b.json":
+        if request.destination.name == "b.json":
             raise SystemExit(1)
-        _real_replace_path(source, destination)
+        real_install(request, source_fd, destination_fd)
 
-    monkeypatch.setattr(
-        "benchmarks._archive_publication._replace_path",
-        interrupted_replace,
-    )
+    patch_install(monkeypatch, exit_while_publishing)
 
     with pytest.raises(SystemExit):
         extract_artefact_archive(

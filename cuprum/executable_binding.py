@@ -43,6 +43,10 @@ import dataclasses as dc
 import os
 from pathlib import Path
 
+from cuprum.executable_intent import (
+    carries_host_separator,
+    names_explicit_path,
+)
 from cuprum.executable_paths import (
     ExecutablePath,
     InvalidExecutableBindingError,
@@ -282,11 +286,20 @@ def _checked_resolver_result(result: object) -> str:
 def resolve_binding(binding: ExecutableBinding, *, cwd: str | None) -> str:
     """Evaluate *binding* into the executable string to run.
 
-    A resolver is called once and its result is used verbatim. A path binding is
-    returned as-is when it is already absolute; a relative path binding is
-    anchored at ``cwd`` when one is supplied, and returned unchanged otherwise,
-    leaving the platform to resolve it — against ``PATH`` for a bare name, or
-    relative to the process's own working directory otherwise.
+    A resolver is called once and its result is used verbatim. A static path is
+    resolved by the namespace it names, so executable selection never changes
+    just because a same-named file exists elsewhere:
+
+    - An **absolute** path is returned unchanged; a directory never displaces it.
+    - An **explicit relative** path (one carrying a separator) is anchored at
+      ``cwd`` when supplied, and otherwise returned verbatim: its separator
+      stops the operating system treating it as a bare name, so the child
+      resolves it locally and never on ``PATH``.
+    - A **bare name** (``"tool"``) is an intentional lookup, anchored at ``cwd``
+      when supplied and otherwise left to the platform, including on ``PATH``.
+
+    A foreign drive-letter spelling on POSIX, and a ``cwd`` of ``"."``, are both
+    handled so an explicit path never degrades to a bare name.
 
     Parameters
     ----------
@@ -307,13 +320,64 @@ def resolve_binding(binding: ExecutableBinding, *, cwd: str | None) -> str:
     ...     cwd="/srv/project",
     ... )
     '/srv/project/bin/tool'
+    >>> resolve_binding(
+    ...     executable_binding("tool", "./tool", allow_relative=True),
+    ...     cwd="/srv/project",
+    ... )
+    '/srv/project/tool'
+    >>> resolve_binding(
+    ...     executable_binding("tool", "./tool", allow_relative=True),
+    ...     cwd=None,
+    ... )
+    './tool'
     """
     if binding.resolver is not None:
         return _checked_resolver_result(binding.resolver())
-    resolved = Path(str(binding.path))
-    if cwd is None or resolved.is_absolute():
+    stored = str(binding.path)
+    resolved = Path(stored)
+    if resolved.is_absolute():
         return str(resolved)
-    return str(Path(cwd) / resolved)
+    if cwd is not None:
+        return _anchor_at_cwd(stored, resolved, cwd)
+    if names_explicit_path(stored):
+        return _anchor_explicit_without_cwd(stored, resolved)
+    return str(resolved)
+
+
+def _anchor_at_cwd(stored: str, resolved: Path, cwd: str) -> str:
+    """Compose with *cwd*, keeping an explicit path from becoming a bare name.
+
+    A ``"."``-like directory composes ``"./tool"`` to the bare ``"tool"``, which
+    the platform then searches for on ``PATH``. When that happens the explicit
+    spelling is recovered the same way the no-directory path recovers it: a
+    spelling carrying a separator is kept verbatim, and a separator-less drive
+    spelling is anchored to fail closed rather than become a lookup.
+
+    Returns
+    -------
+    str
+        The composed path, or an explicit spelling that keeps its marker.
+    """
+    composed = str(Path(cwd) / resolved)
+    if names_explicit_path(stored) and not carries_host_separator(composed):
+        return _anchor_explicit_without_cwd(stored, resolved)
+    return composed
+
+
+def _anchor_explicit_without_cwd(stored: str, resolved: Path) -> str:
+    """Return an explicit path verbatim, or anchor a separator-less drive spelling.
+
+    A separator keeps the child resolving locally rather than on ``PATH``; a
+    foreign drive spelling has none, so it is anchored to fail closed.
+
+    Returns
+    -------
+    str
+        The verbatim spelling, or an anchored path for a drive spelling.
+    """
+    if carries_host_separator(stored):
+        return stored
+    return str(Path.cwd() / resolved)
 
 
 __all__ = [

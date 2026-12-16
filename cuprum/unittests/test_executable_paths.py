@@ -157,6 +157,65 @@ def test_executable_path_normalization_is_idempotent() -> None:
     assert executable_path(once) == once
 
 
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("./tool", "./tool"),
+        ("././tool", "./tool"),
+        ("bin/./tool", "bin/tool"),
+        ("bin//tool", "bin/tool"),
+        ("tool", "tool"),
+    ],
+)
+def test_executable_path_keeps_explicit_relative_intent(
+    raw: str,
+    expected: str,
+) -> None:
+    """Normalization may simplify spelling but must not erase directory intent.
+
+    ``PurePath("./tool").as_posix()`` is ``"tool"``, so a normalization that
+    only re-spells the path silently turns an explicit current-directory
+    reference into a bare name, which the operating system then searches for on
+    ``PATH``. A bare ``"tool"`` stays bare — that spelling is an intentional
+    lookup — but anything that named a directory keeps a directory component.
+    """
+    assert executable_path(raw, allow_relative=True) == expected, (
+        f"{raw!r} must normalize to {expected!r} without losing its directory component"
+    )
+
+
+def test_executable_path_reuse_preserves_explicit_intent() -> None:
+    """The returned value retains explicit intent when reused as a binding.
+
+    A caller who validates a path with :func:`executable_path` and then hands
+    the result to ``executable_binding`` must not have the intent eroded by the
+    reuse; the value is the contract.
+    """
+    validated = executable_path("./tool", allow_relative=True)
+    assert validated == "./tool", "validation must retain the explicit marker"
+    reused = executable_path(validated, allow_relative=True)
+    assert reused == validated, "normalizing a normalized value must be idempotent"
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [".", "./", "./.", "tool/", "/opt/tools/"],
+)
+def test_executable_path_rejects_directory_shaped_spellings(raw: str) -> None:
+    """A directory spelling is refused rather than collapsed to a bare name.
+
+    ``"tool/"`` normalizes to ``"tool"`` and would become a ``PATH`` lookup for
+    a different executable; ``"."`` names a directory. Both are classified
+    errors rather than a reinterpretation of what the caller wrote.
+    """
+    with pytest.raises(InvalidExecutableBindingError) as exc_info:
+        executable_path(raw, allow_relative=True)
+    assert exc_info.value.reason in {
+        PathBindingRejection.DIRECTORY_ONLY,
+        PathBindingRejection.TRAILING_SEPARATOR,
+    }, f"{raw!r} must be refused as a directory spelling, got {exc_info.value.reason}"
+
+
 def test_executable_path_reports_reason_and_no_program() -> None:
     """A standalone validation reports the reason and no logical identity."""
     with pytest.raises(InvalidExecutableBindingError) as exc_info:

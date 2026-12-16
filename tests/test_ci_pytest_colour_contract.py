@@ -56,8 +56,9 @@ def test_every_python_gate_session_pins_colour(
 
     The expected call sequence is exact rather than a set: the bootstrap
     selector check runs first, then one individual invocation, then one grouped
-    `--dist loadgroup` invocation. A prefix that reached only some of them, or
-    a recipe that stopped running one, changes the sequence and fails here.
+    `--dist loadgroup` invocation, then the building unit modules' serial
+    session. A prefix that reached only some of them, or a recipe that stopped
+    running one, changes the sequence and fails here.
     """
     records, selectors = drive_gate(tmp_path, override_pytest=override_pytest)
     expected = [
@@ -68,17 +69,57 @@ def test_every_python_gate_session_pins_colour(
             "0",
             "--deselect",
             str(selectors.grouped),
+            "--deselect",
+            str(selectors.building),
             str(selectors.individual),
         ],
         ["-v", "-n", "0", "--dist", "loadgroup", str(selectors.grouped)],
+        ["-v", "-n", "0", str(selectors.building)],
     ]
     assert [record["argv"] for record in records] == expected, (
-        "the gate must run the bootstrap, individual, and grouped sessions in "
-        f"that order; recorded: {[record['argv'] for record in records]!r}"
+        "the gate must run the bootstrap, individual, grouped and building "
+        "sessions in that order; recorded: "
+        f"{[record['argv'] for record in records]!r}"
     )
     for index, record in enumerate(records):
         assert_policy(record["environment"], subject=f"session {index} environment")
         assert_policy(record["child"], subject=f"session {index} child environment")
+
+
+@pytest.mark.timeout(GATE_TIMEOUT_SECONDS + 30)
+def test_the_building_session_ignores_the_caller_worker_count(tmp_path: Path) -> None:
+    """The pinned building worker count must beat a non-zero `PYTEST_WORKERS`.
+
+    CI passes `PYTEST_WORKERS=auto`, and the building session runs alone so its
+    builds are ordered. A recipe that read `PYTEST_WORKERS` there would fan the
+    three modules out again and restore the race issue #799 measured. With the
+    caller's value at four, only the pinned variable can produce `-n 0`, so this
+    case fails if the recipe stops reading it.
+    """
+    records, selectors = drive_gate(tmp_path, override_pytest=False, workers=4)
+    # Session 0 is the bootstrap selector check, which takes no worker flag at
+    # all. The remaining two before the building session are the loop and the
+    # grouped command, and both must follow the caller's four workers.
+    sessions = [record["argv"] for record in records]
+    followed = ("-v", "-n", "4")
+    building_argv = sessions[-1]
+
+    assert len(sessions) == 4, (
+        f"the run must still start four sessions; recorded: {sessions!r}"
+    )
+    assert tuple(building_argv[:3]) == ("-v", "-n", "0"), (
+        "the building session must ignore the caller's worker count and stay "
+        f"serial; recorded: {building_argv!r}"
+    )
+    for index in (1, 2):
+        assert tuple(sessions[index][:3]) == followed, (
+            f"session {index} must follow the caller's four workers; "
+            f"recorded: {sessions[index]!r}"
+        )
+    assert building_argv[-1] == str(selectors.building), (
+        "the building session must run the building selector; recorded: "
+        f"{building_argv!r}"
+    )
 
 
 @pytest.mark.timeout(GATE_TIMEOUT_SECONDS + 30)
@@ -95,9 +136,9 @@ def test_the_documented_opt_out_keeps_the_gate_runnable(tmp_path: Path) -> None:
     """
     records, _selectors = drive_gate(tmp_path, override_pytest=False, opt_out=True)
 
-    assert len(records) == 3, (
-        "the opt-out must still run the bootstrap, individual and grouped "
-        f"sessions; recorded {len(records)}: {[r['argv'] for r in records]!r}"
+    assert len(records) == 4, (
+        "the opt-out must still run the bootstrap, individual, grouped and "
+        f"building sessions; recorded {len(records)}: {[r['argv'] for r in records]!r}"
     )
     for index, record in enumerate(records):
         for surface in ("environment", "child"):

@@ -1,383 +1,315 @@
-"""Publication and rollback for staged benchmark artefact outputs.
+"""Publication of validated benchmark artefact members.
 
-Destination-local payloads and backups are prepared by the preparation
-module; this module replaces each destination atomically and restores the
-backups when a replacement fails. If rollback cannot establish ownership,
-staging retains a manifest and records unresolved outputs for the operator.
+Members are staged under a pinned output-directory descriptor and moved into
+place only after every member has been validated. Publication requires
+``dir_fd``-relative operations and ``O_NOFOLLOW``; a platform without them is
+rejected before an output directory is created.
+
+All existing destinations are preflighted before the first replacement, and
+each destination is checked again immediately before its rename. Every
+directory component is opened relative to a verified parent descriptor, and
+the resolved output path is rewalked from the filesystem root without
+following links, so a swapped ancestor observed by a recheck aborts publication
+instead of redirecting it. Each recheck and the operation it guards are separate
+system calls, so a component moved after the final recheck and before the
+rename can still receive the member; that interval is outside the guarantee.
+
+This module owns one rename at a time and the containment that makes it safe.
+The publication transaction — backups, rollback, and recovery manifests —
+lives in :mod:`benchmarks._archive_commit` and :mod:`benchmarks._archive_rollback`.
 """
 
 from __future__ import annotations
 
-import os
-import pathlib as pth
-import shutil
+import dataclasses as dc
 import typing as typ
-from contextlib import suppress
+from contextlib import contextmanager
 
-from benchmarks._archive_cleanup import (
-    _sync_directories,
-    _sync_directory,
-    discard_backup,
-    discard_backups,
-    remove_created_directories,
-    remove_prepared_temps,
+from benchmarks._archive_fs import identity, rename_entry
+from benchmarks._archive_leaf import leaf_mode, require_regular_leaf
+from benchmarks._archive_verify import (
+    verify_opened_chain,
+    verify_parent_within_root,
+    verify_path_chain,
 )
-from benchmarks._archive_manifests import write_backup_manifest
-from benchmarks._archive_ownership import (
-    _classify_ownership,
-    _discard_restore_temporary,
-    _still_owned,
+from benchmarks._archive_walk import (
+    ChainRecheck,
+    _ChainRequest,
+    open_directory_chain,
+    open_existing_parent,
 )
-from benchmarks._archive_preparation import (
-    _COPY_CHUNK_BYTES,
-    _apply_metadata,
-    _open_exclusive,
-    _prepare_outputs,
-    _sibling_path,
-)
-from benchmarks._archive_recovery import (
-    RollbackIncompleteError,
-    raise_incomplete,
-)
-from benchmarks._archive_state import (
-    _file_signature,
-    _PublishProgress,
-    _RecoveryContext,
-    _RollbackState,
-)
-
-# Callers catch this around `publish_staged_outputs`; the import is the re-export.
-__all__ = ["RollbackIncompleteError", "publish_staged_outputs"]
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
-
-    from benchmarks._archive_state import _FileSignature
-
-
-def _replace_path(source: pth.Path, destination: pth.Path) -> None:
-    """Replace *destination* with *source* atomically."""
-    pth.Path.replace(source, destination)
+    import pathlib as pth
 
 
-def _collect_unlink_failure(
-    destination: pth.Path,
-    signature: _FileSignature | None,
-    state: _RollbackState,
-) -> None:
-    """Unlink *destination* when ownership still holds, recording failures."""
-    try:
-        if not _still_owned(destination, signature, state):
-            return
-        destination.unlink(missing_ok=True)
-    except OSError as exc:
-        state.failures.append(exc)
-        state.removals.add(destination)
-        state.failed.add(destination)
+@dc.dataclass(frozen=True, slots=True)
+class StagedOutput:
+    """A staged payload and the destination it will replace.
 
-
-def _restore_backup(
-    destination: pth.Path,
-    backup: pth.Path,
-    signature: _FileSignature | None,
-    state: _RollbackState,
-) -> None:
-    """Copy *backup* over *destination* without consuming the backup."""
-    temporary = _sibling_path(destination, ".restore")
-    # Clean up only a temporary this call created: `_sibling_path` accepts a
-    # dangling symlink (its `exists()` is False) that `_open_exclusive` then
-    # refuses, and unlinking that name would delete another run's file.
-    created = False
-    try:
-        # Record ownership as soon as the exclusive open returns, before the
-        # backup opens, so a backup-open failure still leaves it tracked.
-        sink = _open_exclusive(temporary)
-        created = True
-        with sink, backup.open("rb") as source:
-            shutil.copyfileobj(source, sink, length=_COPY_CHUNK_BYTES)
-            sink.flush()
-            source_stat = os.fstat(source.fileno())
-            _apply_metadata(temporary, sink.fileno(), source_stat)
-            os.fsync(sink.fileno())
-        if _still_owned(destination, signature, state):
-            _replace_path(temporary, destination)
-            state.restored.add(destination)
-    except OSError as exc:
-        state.failures.append(exc)
-        state.failed.add(destination)
-    finally:
-        if created:
-            _discard_restore_temporary(temporary, state)
-
-
-def _undo_owned_output(
-    destination: pth.Path,
-    backup: pth.Path | None,
-    signature: _FileSignature | None,
-    state: _RollbackState,
-) -> None:
-    """Restore the backup or remove a published file this run still owns."""
-    if backup is None:
-        _collect_unlink_failure(destination, signature, state)
-    else:
-        _restore_backup(destination, backup, signature, state)
-
-
-def _rollback_outputs(
-    published: cabc.Mapping[pth.Path, _FileSignature | None],
-    previous: cabc.Mapping[pth.Path, _FileSignature | None],
-    backups: cabc.Mapping[pth.Path, pth.Path],
-    state: _RollbackState,
-) -> None:
-    """Restore or remove this run's files, recording any failures."""
-    for destination, signature in reversed(list(published.items())):
-        try:
-            current_signature = _file_signature(destination, follow_symlinks=False)
-        except OSError as exc:
-            state.failures.append(exc)
-            state.unknown.add(destination)
-        else:
-            match _classify_ownership(
-                current_signature,
-                signature,
-                previous.get(destination),
-                has_backup=destination in backups,
-            ):
-                case "owned":
-                    _undo_owned_output(
-                        destination,
-                        backups.get(destination),
-                        signature,
-                        state,
-                    )
-                    state.changed.add(destination)
-                case "foreign":
-                    # Another writer owns the path; keep the backup and report it.
-                    msg = (
-                        f"cannot establish ownership of {destination}; backup retained"
-                    )
-                    state.failures.append(OSError(msg))
-                    state.failed.add(destination)
-                case "unchanged" | "absent":
-                    pass
-        if destination not in state.failed:
-            state.resolved.add(destination)
-
-
-def _discard_durable_restores(
-    progress: _PublishProgress,
-    state: _RollbackState,
-    directory: pth.Path,
-) -> None:
-    """Discard backups whose restores are now durable in *directory*."""
-    for destination in [d for d in state.restored if d.parent == directory]:
-        backup = progress.backups.get(destination)
-        if backup is None:
-            state.restored.discard(destination)
-        elif discard_backup(backup):
-            del progress.backups[destination]
-            state.restored.discard(destination)
-
-
-def _mark_unresolved(state: _RollbackState, affected: cabc.Set[pth.Path]) -> None:
-    """Record *affected* destinations as neither failed nor resolved."""
-    state.failed.update(affected)
-    state.resolved.difference_update(affected)
-
-
-def _sync_one_rollback_directory(
-    progress: _PublishProgress,
-    state: _RollbackState,
-    directory: pth.Path,
-) -> None:
-    """Sync one rollback directory, recording whether its restores are durable."""
-    if not directory.is_dir():
-        return
-    # An ordinary failure leaves the destinations in *directory* unresolved.
-    affected = {
-        destination for destination in state.changed if destination.parent == directory
-    }
-    try:
-        _sync_directory(directory)
-    except OSError as exc:
-        state.failures.append(exc)
-        _mark_unresolved(state, affected)
-        return
-    # The sync has returned, so this directory's restores are durable. An
-    # interrupt during the backup cleanup must not revoke that, which is why
-    # the cleanup runs outside the sync's own failure handling.
-    state.synced.add(directory)
-    _discard_durable_restores(progress, state, directory)
-
-
-def _sync_rollback_directories(
-    progress: _PublishProgress,
-    state: _RollbackState,
-) -> None:
-    """Sync every directory changed by rollback, recording sync failures."""
-    try:
-        directories = {destination.parent for destination in state.changed}
-        directories.update(directory.parent for directory in progress.created)
-        ordered = sorted(
-            directories,
-            key=lambda path: len(path.parts),
-            reverse=True,
-        )
-        for directory in ordered:
-            _sync_one_rollback_directory(progress, state, directory)
-    except BaseException as exc:
-        # An interrupt is not an ordinary failure: every restored destination
-        # whose directory has not completed its sync must be reported. This
-        # handler spans the whole pass, so an interrupt raised while the
-        # directory set is being built is covered too. Directories that did
-        # complete are recorded in `state.synced` and stay resolved.
-        state.failures.append(exc)
-        unsynced = {
-            destination
-            for destination in state.changed
-            if destination.parent not in state.synced
-        }
-        _mark_unresolved(state, unsynced)
-        state.restored.difference_update(unsynced)
-        raise
-
-
-def _recover_publication(
-    progress: _PublishProgress,
-    *,
-    staging_dir: pth.Path,
-    output_root: pth.Path,
-    cause: BaseException,
-) -> None:
-    """Roll back publication, retaining staging when recovery is incomplete."""
-    state = _RollbackState()
-    context = _RecoveryContext(staging_dir, output_root, cause)
-    try:
-        _rollback_outputs(
-            progress.published,
-            progress.previous,
-            progress.backups,
-            state,
-        )
-    except BaseException as rollback_error:  # ruff: ignore[blind-except] - must retain staging.
-        state.failures.append(rollback_error)
-        try:
-            _sync_rollback_directories(progress, state)
-        except BaseException as sync_error:  # ruff: ignore[blind-except] - must retain staging.
-            state.failures.append(sync_error)
-        raise_incomplete(progress, state, context)
-    try:
-        _sync_rollback_directories(progress, state)
-    except BaseException:  # ruff: ignore[blind-except] - interruptions must retain staging.
-        raise_incomplete(progress, state, context)
-    if state.failures:
-        raise_incomplete(progress, state, context)
-    # Publication succeeded; a leftover temporary is a diagnostic, not a
-    # failure of the published outputs, but it must not disappear entirely.
-    try:
-        remove_prepared_temps(progress.prepared)
-    except OSError as exc:
-        cause.add_note(f"prepared temporary cleanup failed: {exc}")
-    _discard_unpublished_backups(progress)
-    removed = remove_created_directories(progress.created)
-    with suppress(OSError):
-        _sync_directories({directory.parent for directory in removed})
-
-
-def _replace_prepared_output(
-    destination: pth.Path,
-    *,
-    progress: _PublishProgress,
-) -> None:
-    """Atomically replace one destination with its prepared payload."""
-    expected = progress.expected.get(destination)
-    if expected is not None and destination not in progress.backups:
-        msg = f"backup missing for {destination}"
-        raise ValueError(msg)
-    if _file_signature(destination, follow_symlinks=False) != expected:
-        msg = f"destination changed after preparation: {destination}"
-        raise ValueError(msg)
-    temporary = progress.prepared[destination]
-    # Record ownership only from a payload that actually exists: a missing
-    # temporary would otherwise publish `None` as this run's signature, which
-    # a later rollback reads as "owned" and restores a backup over a file
-    # this run never replaced.
-    payload_signature = _file_signature(temporary)
-    if payload_signature is None:
-        msg = f"prepared payload is missing: {temporary}"
-        raise ValueError(msg)
-    progress.previous[destination] = expected
-    progress.published[destination] = payload_signature
-    _replace_path(temporary, destination)
-
-
-def _replace_prepared_outputs(progress: _PublishProgress) -> None:
-    """Replace every destination with its prepared payload."""
-    for destination in progress.prepared:
-        _replace_prepared_output(destination, progress=progress)
-
-
-def _sync_replaced_directories(progress: _PublishProgress) -> None:
-    """Sync destination directories and the parents of created directories."""
-    directories = {destination.parent for destination in progress.published}
-    directories.update(directory.parent for directory in progress.created)
-    _sync_directories(directories)
-
-
-def _discard_unpublished_backups(progress: _PublishProgress) -> None:
-    """Discard backups that are not also destinations this run published."""
-    discard_backups({
-        destination: backup
-        for destination, backup in progress.backups.items()
-        if backup not in progress.published
-    })
-
-
-def publish_staged_outputs(
-    outputs: cabc.Mapping[pth.Path, pth.Path],
-    *,
-    staging_dir: pth.Path,
-    output_root: pth.Path,
-) -> None:
-    """Replace each destination, rolling back if publication fails.
-
-    Parameters
+    Attributes
     ----------
-    outputs : collections.abc.Mapping[pathlib.Path, pathlib.Path]
-        Staged payload paths keyed by their final destinations.
-    staging_dir : pathlib.Path
-        Staging directory containing the payload and recovery manifest.
-    output_root : pathlib.Path
-        Resolved output directory receiving the published files.
+    destination : pathlib.Path
+        Absolute path the payload will be renamed onto.
+    payload_parts : tuple[str, ...]
+        Components of the payload path below the pinned payload directory.
+    """
 
-    Raises
-    ------
-    BaseException
-        Re-raised after every published destination is rolled back.
-    RollbackIncompleteError
-        If rollback cannot restore a destination; staging, its manifest, and
-        the backups remain for manual recovery.
-    """  # ruff: ignore[docstring-extraneous-exception] - helpers raise these for the public contract.
-    progress = _PublishProgress()
-    try:
-        _prepare_outputs(
+    destination: pth.Path
+    payload_parts: tuple[str, ...]
+
+
+#: Callback invoked with each payload basename after its rename succeeds.
+type PayloadRetired = cabc.Callable[[str], None]
+
+#: Callback invoked with each directory publication created, by root-relative
+#: components, so the caller can remove it when publication later fails.
+type DirectoryCreated = cabc.Callable[[tuple[str, ...]], None]
+
+
+@dc.dataclass(frozen=True, slots=True)
+class PublicationTarget:
+    """The pinned descriptors publication operates through.
+
+    Attributes
+    ----------
+    output_root : pathlib.Path
+        Resolved extraction root that bounds every destination.
+    output_fd : int
+        Pinned descriptor for *output_root*, held by the output-directory lock.
+    payload_fd : int
+        Pinned descriptor for the private staging payload directory.
+    """
+
+    output_root: pth.Path
+    output_fd: int
+    payload_fd: int
+
+
+def _preflight_targets(
+    outputs: cabc.Sequence[StagedOutput],
+    *,
+    output_root: pth.Path,
+    output_fd: int,
+) -> None:
+    """Reject every existing non-regular destination before publication."""
+    for output in outputs:
+        relative = output.destination.relative_to(output_root)
+        try:
+            with open_existing_parent(
+                output_fd,
+                relative.parts[:-1],
+                destination=output.destination,
+            ) as parent_fd:
+                if parent_fd is None:
+                    continue
+                require_regular_leaf(
+                    leaf_mode(parent_fd, relative.parts[-1]),
+                    destination=output.destination,
+                )
+        except OSError as exc:
+            # The descriptor-relative stat reports only the basename, so attach
+            # the full destination: two `baseline.json` members in different
+            # directories are otherwise indistinguishable.
+            exc.add_note(f"while preflighting {output.destination}")
+            raise
+
+
+@dc.dataclass(frozen=True, slots=True)
+class _ParentRequest:
+    """The destination, recheck, and creation callback for one parent walk.
+
+    Attributes
+    ----------
+    destination : pathlib.Path
+        Destination whose parent is being created, used in diagnostics.
+    recheck : ChainRecheck
+        Revalidates the pinned root and the components opened so far.
+    on_created : DirectoryCreated or None
+        Called with the opened components of each directory created here.
+    """
+
+    destination: pth.Path
+    recheck: ChainRecheck
+    on_created: DirectoryCreated | None
+
+
+@contextmanager
+def _created_verified_parent(
+    output_fd: int,
+    parts: cabc.Sequence[str],
+    *,
+    request: _ParentRequest,
+) -> cabc.Iterator[int]:
+    """Create the member parent and confirm its path still identifies it."""
+    destination = request.destination
+    create = _ChainRequest(
+        destination,
+        create=True,
+        recheck=request.recheck,
+        on_created=request.on_created,
+    )
+    with open_directory_chain(output_fd, parts, request=create) as parent_fd:
+        with open_directory_chain(
+            output_fd,
+            parts,
+            request=_ChainRequest(destination, create=False),
+        ) as reopened:
+            if identity(reopened) != identity(parent_fd):
+                msg = f"destination directory changed during publication: {destination}"
+                raise ValueError(msg)
+        yield parent_fd
+
+
+@dc.dataclass(frozen=True, slots=True)
+class _InstallRequest:
+    """The one rename that makes a staged member visible at its destination.
+
+    Attributes
+    ----------
+    destination : pathlib.Path
+        Absolute destination the payload is renamed onto.
+    payload_name : str
+        Single component of the staged payload below the payload directory.
+    """
+
+    destination: pth.Path
+    payload_name: str
+
+
+@dc.dataclass(frozen=True, slots=True)
+class Publisher:
+    """Replace staged payloads through one pinned pair of descriptors.
+
+    Preflight every destination first, then replace them one at a time. The
+    caller owns the transaction around this sequence; each replacement is
+    atomic on its own, and each is revalidated immediately before its rename.
+
+    Attributes
+    ----------
+    target : PublicationTarget
+        The pinned output root and private payload directory.
+    expected_root : tuple[int, int]
+        Device and inode identity the output root must keep reporting.
+    on_retired : PayloadRetired
+        Called with each payload basename after its rename succeeds.
+    on_created : DirectoryCreated or None
+        Called with the root-relative components of each directory this
+        publication created, so a failed run can remove what it made.
+    """
+
+    target: PublicationTarget
+    expected_root: tuple[int, int]
+    on_retired: PayloadRetired
+    on_created: DirectoryCreated | None = None
+
+    @property
+    def output_root(self) -> pth.Path:
+        """The resolved output root every destination is checked against."""
+        return self.target.output_root
+
+    def preflight(self, outputs: cabc.Sequence[StagedOutput]) -> None:
+        """Reject every existing non-regular destination before any rename."""
+        verify_path_chain(self.output_root, self.expected_root)
+        _preflight_targets(
             outputs,
-            output_root=output_root,
-            progress=progress,
+            output_root=self.output_root,
+            output_fd=self.target.output_fd,
         )
-        write_backup_manifest(
-            progress.backups,
-            staging_dir=staging_dir,
-            output_root=output_root,
+
+    def replace(self, output: StagedOutput) -> None:
+        """Replace one destination through verified directory descriptors."""
+        verify_path_chain(self.output_root, self.expected_root)
+        relative = output.destination.relative_to(self.output_root)
+        try:
+            self._replace(output, relative)
+        except OSError as exc:
+            exc.add_note(f"while publishing {output.destination}")
+            raise
+
+    def _recheck_root(
+        self,
+        prefix: cabc.Sequence[str],
+        identities: cabc.Sequence[tuple[int, int]],
+    ) -> None:
+        """Revalidate the pinned root and every already-opened parent."""
+        verify_path_chain(self.output_root, self.expected_root)
+        if prefix:
+            verify_opened_chain(
+                self.output_root,
+                names=tuple(prefix),
+                expected=tuple(identities),
+                expected_root=self.expected_root,
+            )
+
+    def _replace(self, output: StagedOutput, relative: pth.Path) -> None:
+        """Create the member parent, revalidate it, then rename the payload."""
+        parent = self.output_root.joinpath(*relative.parts[:-1])
+        with _created_verified_parent(
+            self.target.output_fd,
+            relative.parts[:-1],
+            request=_ParentRequest(
+                output.destination,
+                self._recheck_root,
+                self.on_created,
+            ),
+        ) as parent_fd:
+            # Rewalk the parent path without following a link, checking the
+            # locked root and the parent in the same walk. A separate root
+            # check would accept a parent moved beneath a replacement root
+            # between the two traversals.
+            verify_parent_within_root(
+                parent,
+                identity(parent_fd),
+                root=self.output_root,
+                expected_root=self.expected_root,
+            )
+            require_regular_leaf(
+                leaf_mode(parent_fd, relative.parts[-1]),
+                destination=output.destination,
+            )
+            with open_directory_chain(
+                self.target.payload_fd,
+                output.payload_parts[:-1],
+                request=_ChainRequest(output.destination, create=False),
+            ) as source_fd:
+                self.install(
+                    _InstallRequest(output.destination, output.payload_parts[-1]),
+                    source_fd=source_fd,
+                    destination_fd=parent_fd,
+                )
+                # The staged entry no longer exists under its old name, so drop
+                # it from cleanup ownership. Without this, a file another writer
+                # later placed at that basename would be unlinked as "owned".
+                self.on_retired(output.payload_parts[-1])
+
+    @staticmethod
+    def install(
+        request: _InstallRequest,
+        *,
+        source_fd: int,
+        destination_fd: int,
+    ) -> None:
+        """Rename the staged payload onto its destination.
+
+        This is the single step that makes a member visible at its
+        destination, so it is also the seam a transaction test drives: a
+        subclass can fail or delay it, or install a different file first, and
+        the transaction's behaviour is the behaviour a real rename produces.
+
+        Parameters
+        ----------
+        request : _InstallRequest
+            The destination and the staged payload's basename.
+        source_fd : int
+            Borrowed descriptor for the private payload directory.
+        destination_fd : int
+            Borrowed descriptor for the verified destination parent.
+        """
+        rename_entry(
+            request.payload_name,
+            request.destination.name,
+            source_fd=source_fd,
+            destination_fd=destination_fd,
         )
-        _replace_prepared_outputs(progress)
-        _sync_replaced_directories(progress)
-    except BaseException as exc:
-        _recover_publication(
-            progress,
-            staging_dir=staging_dir,
-            output_root=output_root,
-            cause=exc,
-        )
-        raise
-    _discard_unpublished_backups(progress)

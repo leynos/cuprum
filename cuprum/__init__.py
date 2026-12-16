@@ -81,6 +81,8 @@ from cuprum.echo_events import (
 )
 from cuprum.echo_observation import EchoHookRegistration, observe_echo
 from cuprum.events import ExecEvent, ExecHook
+from cuprum.executable_binding import ExecutableResolutionError
+from cuprum.executable_paths import InvalidExecutableBindingError
 from cuprum.exit_status_guard import install_exit_status_guard
 from cuprum.line_stream_events import (
     LineStreamEvent,
@@ -127,6 +129,7 @@ from cuprum.sh import (
     IOOptions,
     LineStream,
     LiveStreamError,
+    OutputStreams,
     Pipeline,
     PipelineResult,
     ProcessGroupPolicy,
@@ -143,8 +146,11 @@ from cuprum.sh import (
     StdinStream,
     StdioTarget,
     StreamClosure,
+    StreamOutput,
+    TextDecoding,
     TimeoutExpired,
     UnsupportedSignalError,
+    project_partial_outputs,
 )
 
 from . import builders, sh
@@ -199,6 +205,7 @@ __all__ = [
     "ExecEvent",
     "ExecHook",
     "ExecutableBindingRegistration",
+    "ExecutableResolutionError",
     "ExecutionContext",
     "FileBackedCapture",
     "ForbiddenProgramError",
@@ -206,6 +213,7 @@ __all__ = [
     "HeadBoundedCapture",
     "HookRegistration",
     "IOOptions",
+    "InvalidExecutableBindingError",
     "LineEvent",
     "LineHook",
     "LineStream",
@@ -217,6 +225,7 @@ __all__ = [
     "LineStreamSink",
     "LiveStreamError",
     "LoggingHookRegistration",
+    "OutputStreams",
     "Pipeline",
     "PipelineResult",
     "ProcessGroupPolicy",
@@ -246,6 +255,8 @@ __all__ = [
     "StdinStream",
     "StdioTarget",
     "StreamClosure",
+    "StreamOutput",
+    "TextDecoding",
     "TimeoutExpired",
     "UnknownProgramError",
     "UnsupportedSignalError",
@@ -269,6 +280,7 @@ __all__ = [
     "observe_line_stream",
     "observe_pump",
     "observe_pump_span",
+    "project_partial_outputs",
     "resolve_env",
     "run_concurrent",
     "run_concurrent_sync",

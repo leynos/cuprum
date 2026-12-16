@@ -16,11 +16,11 @@ import pytest
 from benchmarks._archive_manifests import (
     write_backup_manifest as _real_write_backup_manifest,
 )
-from benchmarks._archive_publication import (
-    RollbackIncompleteError,
-)
-from benchmarks._archive_publication import (
+from benchmarks._archive_ownership import (
     _replace_path as _real_replace_path,
+)
+from benchmarks._archive_rollback import (
+    RollbackIncompleteError,
 )
 from benchmarks._artefact_archive import extract_artefact_archive
 from cuprum.unittests._artefact_archive_support import (
@@ -28,6 +28,12 @@ from cuprum.unittests._artefact_archive_support import (
 )
 from cuprum.unittests._artefact_archive_support import (
     zip_bytes as _zip_bytes,
+)
+from cuprum.unittests._benchmark_publication_hooks import (
+    InstallRequest,
+    fail_on,
+    patch_install,
+    real_install,
 )
 
 if typ.TYPE_CHECKING:
@@ -41,19 +47,6 @@ def _two_member_archive() -> bytes:
         "a.json": b'{"new": true}',
         "b.json": b'{"second": true}',
     })
-
-
-def _failing_replace() -> cabc.Callable[[pth.Path, pth.Path], None]:
-    """Return a replacement that fails the second publication."""
-
-    def replace(source: pth.Path, destination: pth.Path) -> None:
-        """Fail b.json so rollback starts."""
-        if destination.name == "b.json":
-            msg = "publication failed"
-            raise OSError(msg)
-        _real_replace_path(source, destination)
-
-    return replace
 
 
 def test_rollback_syncs_each_changed_directory(
@@ -72,13 +65,10 @@ def test_rollback_syncs_each_changed_directory(
         synced.append(directory.resolve())
 
     monkeypatch.setattr(
-        "benchmarks._archive_publication._sync_directory",
+        "benchmarks._archive_rollback._sync_directory",
         record_sync,
     )
-    monkeypatch.setattr(
-        "benchmarks._archive_publication._replace_path",
-        _failing_replace(),
-    )
+    patch_install(monkeypatch, fail_on("b.json"))
 
     with pytest.raises(OSError, match="publication failed"):
         extract_artefact_archive(
@@ -111,13 +101,10 @@ def test_rollback_sync_failure_retains_staging(
         raise OSError(msg)
 
     monkeypatch.setattr(
-        "benchmarks._archive_publication._sync_directory",
+        "benchmarks._archive_rollback._sync_directory",
         fail_sync,
     )
-    monkeypatch.setattr(
-        "benchmarks._archive_publication._replace_path",
-        _failing_replace(),
-    )
+    patch_install(monkeypatch, fail_on("b.json"))
 
     with pytest.raises(RollbackIncompleteError, match="rollback incomplete"):
         extract_artefact_archive(
@@ -149,9 +136,9 @@ def test_backup_directories_are_synced_before_the_manifest(
     (output_dir / "a.json").write_text("keep", encoding="utf-8")
     events: list[tuple[str, pth.Path | None]] = []
 
-    def record_sync(directory: pth.Path) -> None:
-        """Record the directory that would be synced."""
-        events.append(("sync", directory.resolve()))
+    def record_sync(directories: cabc.Iterable[pth.Path]) -> None:
+        """Record each directory that would be synced."""
+        events.extend(("sync", directory.resolve()) for directory in directories)
 
     def record_manifest(
         backups: cabc.Mapping[pth.Path, pth.Path],
@@ -168,11 +155,11 @@ def test_backup_directories_are_synced_before_the_manifest(
         )
 
     monkeypatch.setattr(
-        "benchmarks._archive_preparation._sync_directory",
+        "benchmarks._archive_commit._sync_directories",
         record_sync,
     )
     monkeypatch.setattr(
-        "benchmarks._archive_publication.write_backup_manifest",
+        "benchmarks._archive_commit.write_backup_manifest",
         record_manifest,
     )
 
@@ -204,13 +191,10 @@ def test_interrupted_rollback_sync_retains_staging(
         raise KeyboardInterrupt
 
     monkeypatch.setattr(
-        "benchmarks._archive_publication._sync_directory",
+        "benchmarks._archive_rollback._sync_directory",
         interrupt_sync,
     )
-    monkeypatch.setattr(
-        "benchmarks._archive_publication._replace_path",
-        _failing_replace(),
-    )
+    patch_install(monkeypatch, fail_on("b.json"))
 
     with pytest.raises(RollbackIncompleteError, match="rollback incomplete"):
         extract_artefact_archive(
@@ -236,28 +220,25 @@ def test_partial_restore_syncs_the_completed_restore(
         path.write_text("keep", encoding="utf-8")
     events: list[str] = []
 
-    def fail_some(source: pth.Path, destination: pth.Path) -> None:
-        """Fail c.json's publication and b.json's restore."""
-        if destination.name == "c.json":
-            msg = "publication failed"
-            raise OSError(msg)
+    def fail_b_restore(source: pth.Path, destination: pth.Path) -> None:
+        """Fail b.json's restore, recording the restores that succeed."""
         if destination.name == "b.json" and ".restore" in source.name:
             msg = "restore failed"
             raise OSError(msg)
-        kind = "restore" if ".restore" in source.name else "replace"
-        events.append(f"{kind}:{destination}")
+        events.append(f"restore:{destination}")
         _real_replace_path(source, destination)
 
     def record_sync(directory: pth.Path) -> None:
         """Record the directory that would be synced."""
         events.append(f"sync:{directory.resolve()}")
 
+    patch_install(monkeypatch, fail_on("c.json"))
     monkeypatch.setattr(
-        "benchmarks._archive_publication._replace_path",
-        fail_some,
+        "benchmarks._archive_rollback._replace_path",
+        fail_b_restore,
     )
     monkeypatch.setattr(
-        "benchmarks._archive_publication._sync_directory",
+        "benchmarks._archive_rollback._sync_directory",
         record_sync,
     )
 
@@ -323,17 +304,18 @@ def test_hard_linked_backup_is_synced_before_replacement(
         events.append(("fsync", os.fstat(descriptor).st_ino))
         real_fsync(descriptor)
 
-    def record_replace(source: pth.Path, destination: pth.Path) -> None:
-        """Record the replacement and delegate to the real implementation."""
-        events.append(("replace", destination.name))
-        _real_replace_path(source, destination)
+    def record_install(
+        request: InstallRequest,
+        source_fd: int,
+        destination_fd: int,
+    ) -> None:
+        """Record the publication and delegate to the real rename."""
+        events.append(("replace", request.destination.name))
+        real_install(request, source_fd, destination_fd)
 
     monkeypatch.setattr("benchmarks._archive_preparation.os.link", record_link)
     monkeypatch.setattr("benchmarks._archive_preparation.os.fsync", record_fsync)
-    monkeypatch.setattr(
-        "benchmarks._archive_publication._replace_path",
-        record_replace,
-    )
+    patch_install(monkeypatch, record_install)
 
     extract_artefact_archive(
         archive_bytes=_two_member_archive(),
@@ -363,26 +345,15 @@ def test_interrupted_rollback_sync_reports_every_unsynced_directory(
     restored = [deep / "one.json", shallow / "two.json"]
     for path in [*restored, output_dir / "three.json"]:
         path.write_text("keep", encoding="utf-8")
-    real_replace = _real_replace_path
-
-    def fail_last(source: pth.Path, destination: pth.Path) -> None:
-        """Fail the final publication so all three destinations roll back."""
-        if destination == output_dir / "three.json":
-            msg = "publication failed"
-            raise OSError(msg)
-        real_replace(source, destination)
 
     def interrupt_deep(_directory: pth.Path) -> None:
         """Interrupt the sync at the deepest directory only."""
         if _directory.resolve() == deep.resolve():
             raise KeyboardInterrupt
 
+    patch_install(monkeypatch, fail_on("three.json"))
     monkeypatch.setattr(
-        "benchmarks._archive_publication._replace_path",
-        fail_last,
-    )
-    monkeypatch.setattr(
-        "benchmarks._archive_publication._sync_directory",
+        "benchmarks._archive_rollback._sync_directory",
         interrupt_deep,
     )
 

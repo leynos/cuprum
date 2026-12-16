@@ -19,6 +19,7 @@ import typing as typ
 import pytest
 
 from tests.helpers.docs import repo_root
+from tests.helpers.makefile import variable_expansion
 from tests.helpers.pytest_colour_gate import (
     GATE_TIMEOUT_SECONDS,
     drive_batches,
@@ -54,14 +55,34 @@ def _pure_selectors() -> list[str]:
     ]
 
 
+def _deselect_arguments() -> list[str]:
+    """Return the `--deselect` arguments every loop session must carry.
+
+    Each building unit module is also matched by the `cuprum/unittests/test_*.py`
+    glob, so a loop session that did not drop it would run it beside the others
+    again. The list is read from the Makefile rather than restated, so a change
+    to it is a change to this expectation.
+
+    Returns
+    -------
+    list of str
+        The `--deselect` arguments, one module per pair, in selector order.
+    """
+    modules = variable_expansion("PYTEST_BUILDING_UNIT_TARGETS")
+    return [word for module in modules for word in ("--deselect", module)]
+
+
 @pytest.mark.timeout(GATE_TIMEOUT_SECONDS + 30)
 def test_pure_batches_run_under_the_pure_worker_defaults(tmp_path: Path) -> None:
     """Pure batches take four `loadfile` workers; other batches stay on `-n 0`."""
     pure = _pure_selectors()
     serial = _first(_SERIAL_GLOB)
     argvs = drive_batches(tmp_path, [*pure, serial])
-    expected = [["-v", "-n", "4", "--dist", "loadfile", target] for target in pure]
-    expected.append(["-v", "-n", "0", serial])
+    skips = _deselect_arguments()
+    expected = [
+        ["-v", "-n", "4", "--dist", "loadfile", *skips, target] for target in pure
+    ]
+    expected.append(["-v", "-n", "0", *skips, serial])
     assert argvs == expected, (
         "pure batches must run with the pure worker count and distribution, "
         f"and the rest with PYTEST_WORKERS and no --dist; recorded: {argvs!r}"
@@ -88,10 +109,41 @@ def test_pure_batches_follow_the_caller_distribution(tmp_path: Path) -> None:
         [pure, serial],
         overrides=("PYTEST_PURE_WORKERS=2", "PYTEST_PURE_DIST=load"),
     )
+    skips = _deselect_arguments()
     expected = [
-        ["-v", "-n", "2", "--dist", "load", pure],
-        ["-v", "-n", "0", serial],
+        ["-v", "-n", "2", "--dist", "load", *skips, pure],
+        ["-v", "-n", "0", *skips, serial],
     ]
     assert argvs == expected, (
         f"the caller's worker count and distribution must reach pytest: {argvs!r}"
+    )
+
+
+@pytest.mark.timeout(GATE_TIMEOUT_SECONDS + 30)
+def test_building_unit_modules_run_in_one_serial_session_of_their_own(
+    tmp_path: Path,
+) -> None:
+    """The three building modules must not take the xdist branch.
+
+    `loadfile` keeps a module's tests together but does not keep a module to
+    itself, so two of these modules could compile at once and race on the shared
+    maturin staging directory (issue #799). They run together in one serial
+    session, so the builds are ordered within one process rather than spread
+    across workers, and the session deselects nothing it is meant to run.
+
+    The case sets a non-zero `PYTEST_WORKERS`, which the driver otherwise pins
+    to `0`. Without it, a recipe that read `PYTEST_WORKERS` for this session
+    would record the same `-n 0` and pass, so the pin would be untested.
+    """
+    building = variable_expansion("PYTEST_BUILDING_UNIT_TARGETS")
+    argvs = drive_batches(tmp_path, list(building), overrides=("PYTEST_WORKERS=4",))
+
+    assert len(argvs) == 1, (
+        "the building unit modules must run in exactly one session, not one "
+        f"process each and not one per module; recorded: {argvs!r}"
+    )
+    assert argvs[0] == ["-v", "-n", "0", *building], (
+        "the pinned building worker count must beat the caller's "
+        "PYTEST_WORKERS, so the session stays serial; recorded: "
+        f"{argvs!r}"
     )
