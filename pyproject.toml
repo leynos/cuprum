@@ -831,6 +831,13 @@ exclude = ["unittests/**"]
 
 [[tool.duplication_gate.allow]]
 members = [
+    "cuprum/_process_handle/settle.py",
+    "cuprum/_subprocess_stream_direct.py",
+]
+reason = "Two independent layers guarding the same asyncio idiom: return None for a settlement task that never completed or was cancelled. The owned-handle module answers it for a byte-handle teardown and the stream module for a post-exit reconciliation, and each does different work either side of the guard, so a shared helper would import one layer into the other to save three lines. Scoped by file because nose reports these as fragments without unit names."
+
+[[tool.duplication_gate.allow]]
+members = [
     "cuprum/_pipeline_types.py",
     "cuprum/_pipeline_internals.py",
     "cuprum/_subprocess_spawn.py",
