@@ -463,7 +463,7 @@ touched.
 - [x] EP-M3: route `RunningBytesCommand.__aexit__` through the bound.
 - [x] EP-M4: ADR, design, users' guide, migration guide, changelog, roadmap,
       indexes.
-- [ ] EP-M5: full gates, push, draft pull request.
+- [x] EP-M5: full gates, push, draft pull request.
 
 ## Surprises & Discoveries
 

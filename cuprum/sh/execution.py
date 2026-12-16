@@ -1,10 +1,9 @@
 """Execution context, timeout, and stdin types for ``cuprum.sh``.
 
 These types describe how a command or pipeline stage is run rather than what
-it does: the environment overlay, working directory, process-group ownership,
-cancellation grace periods, echo sinks, and encoding used to run it, alongside
-the timeout exception and stdin payload types that accompany execution. The
-``cuprum.sh`` package re-exports them.
+it does: the environment, working directory, process-group ownership, grace
+periods, echo sinks, and encoding, with the timeout and stdin payload types
+that accompany execution. The ``cuprum.sh`` package re-exports them.
 """
 
 from __future__ import annotations
@@ -86,11 +85,6 @@ def _parse_process_group_policy(
     gets the same validation a member does, and an unrecognized spelling is
     rejected here rather than silently resolving to a different policy.
 
-    Parameters
-    ----------
-    raw:
-        A :class:`ProcessGroupPolicy` member or its string value.
-
     Returns
     -------
     ProcessGroupPolicy
@@ -111,32 +105,29 @@ class ExecutionContext:
     Attributes
     ----------
     env:
-        Environment variable overlay applied to the subprocess. Under
+        Environment overlay applied to the subprocess. Under
         :class:`~cuprum.context.EnvMode`'s ``REPLACE`` policy it is the whole
-        caller-supplied environment, but the child may still add variables of
-        its own before its code runs.
+        caller-supplied environment, but the child may add variables of its own.
     cwd:
         Working directory for the subprocess.
     cancel_grace:
-        Seconds to wait after SIGTERM before escalating to SIGKILL.
+        Seconds after SIGTERM before escalating to SIGKILL.
     native_pump_cleanup_grace:
-        Seconds to wait for a cancelled native-pump worker before its
-        descriptor cleanup is deferred to its completion callback.
+        Seconds to wait for a cancelled native-pump worker before its cleanup
+        is deferred to its completion callback.
     timeout:
-        Optional runtime timeout in seconds. ``None`` means no override.
+        Optional runtime timeout in seconds; ``None`` means no override.
     stdout_sink:
-        Text sink for echoing stdout; defaults to the active ``sys.stdout``.
+        Text sink for echoing stdout; defaults to ``sys.stdout``.
     stderr_sink:
         Text sink for echoing stderr; defaults to the active ``sys.stderr``.
-        When no ``on_idle`` callback is supplied, it also receives the idle
-        heartbeat's keepalive line, written and flushed synchronously on the
-        run's event loop, so its ``write`` and ``flush`` must return promptly:
-        a sink that blocks delays the run's stream reads, timeout handling,
-        and cancellation. Hand a slow destination to a worker thread, an
-        executor, or a genuinely non-blocking drain such as a queue fed with
-        ``put_nowait``. A separate asyncio task on the run's own loop is not
-        enough: draining that queue still competes with the parent's stream
-        reads.
+        Without an ``on_idle`` callback it also receives the idle heartbeat,
+        written and flushed synchronously on the run's loop, so its ``write``
+        and ``flush`` must return promptly: a blocking sink delays the run's
+        reads, timeout handling, and cancellation. Hand a slow destination to a
+        worker thread, an executor, or a non-blocking drain such as a queue fed
+        with ``put_nowait``; a separate task on that loop still competes with
+        the parent's reads.
     encoding:
         Character encoding used when decoding subprocess output. UTF-8 by
         default, unlike :func:`subprocess.run` with ``text=True``, which uses
@@ -147,22 +138,22 @@ class ExecutionContext:
     tags:
         Optional metadata attached to structured execution events.
     env_mode:
-        Environment policy applied when rendering ``env`` for the subprocess.
+        Environment policy applied when rendering ``env``.
     process_group:
         Whether the run owns the child's process group. ``INHERIT`` keeps the
         child in the parent's group and signals only the direct child on
-        teardown; ``OWN_GROUP`` spawns the child as the leader of its own
-        session and process group on POSIX and terminates that whole group.
-        A member may be given either as a :class:`ProcessGroupPolicy` or as the
-        string spelling of one, which ``__post_init__`` resolves and validates.
+        teardown; ``OWN_GROUP`` spawns it as leader of its own session and
+        process group on POSIX and terminates that whole group. A member may be
+        given as a :class:`ProcessGroupPolicy` or as its string spelling, which
+        ``__post_init__`` resolves and validates.
     teardown_timeout:
         Optional bound, in seconds, on the caller's wait for a live byte
-        handle's ``async with`` teardown. ``None`` awaits that teardown however
-        long it takes. A number leaves the stop, reap, and settlement running
-        under a supervised task once it expires, reporting the overrun on the
-        ``teardown_error`` event with ``operation="reap"``: the child is still
-        reaped and no waiter is leaked while the caller proceeds. It bounds
-        neither the child nor ``cancel_grace``, and ``start()`` ignores it.
+        handle's ``async with`` teardown; ``None`` waits however long it takes.
+        A number hands the stop, reap, and settlement to a supervised task when
+        it expires, reporting the overrun as ``teardown_error`` with
+        ``operation="reap"``: the child is still reaped and no waiter leaks, but
+        only the caller's wait is bounded, not the child or ``cancel_grace``;
+        ``start()`` ignores it.
 
     """
 
@@ -178,15 +169,14 @@ class ExecutionContext:
     tags: cabc.Mapping[str, object] | None = None
     env_mode: EnvMode = EnvMode.OVERLAY
     process_group: ProcessGroupPolicy | str = ProcessGroupPolicy.INHERIT
-    # Appended last so no established positional slot is rebound; this one
-    # never was positional before it existed.
+    # Appended last, so no established positional slot is rebound.
     teardown_timeout: float | None = None
 
     def __post_init__(self) -> None:
         """Normalize the process-group policy, then validate both graces.
 
-        The policy accepts a string so a caller can spell it as its value; this
-        narrows it to a member, which consumers then compare with ``is``.
+        The policy takes a string so a caller can spell it as its value; this
+        narrows it to a member, which consumers compare with ``is``.
 
         Raises
         ------
@@ -206,8 +196,7 @@ class ExecutionContext:
             msg = "ExecutionContext native_pump_cleanup_grace must not be None"
             raise ValueError(msg)
         object.__setattr__(self, "native_pump_cleanup_grace", cleanup_grace)
-        # Checked here so a rejected bound surfaces before a child starts;
-        # ``None`` stays ``None``, the wait-through default.
+        # Checked here so a rejected bound surfaces before a child starts.
         object.__setattr__(
             self,
             "teardown_timeout",
@@ -218,9 +207,9 @@ class ExecutionContext:
     def resolved_process_group(self) -> ProcessGroupPolicy:
         """The policy behind the declared ``ProcessGroupPolicy | str`` field.
 
-        ``__post_init__`` normalizes the field, but the declared type stays
-        wide because a caller may spell the policy as a string. This is the
-        narrow view the execution layer reads, so it never has to parse.
+        ``__post_init__`` normalizes the field, but the declared type stays wide
+        because a caller may spell it as a string. This is the narrow view the
+        execution layer reads, so it never has to parse.
 
         Returns
         -------
