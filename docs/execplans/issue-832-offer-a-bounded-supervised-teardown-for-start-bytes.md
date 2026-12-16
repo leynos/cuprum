@@ -474,6 +474,39 @@ touched.
   because `_CONTEXT_OPTIONS` is derived from `dc.fields(ExecutionContext)`. The
   drift guard in `cuprum/unittests/test_sh.py` therefore needs no edit, but the
   users' guide's handwritten field list does.
+- The 400-line ceiling bit harder than the survey predicted:
+  `cuprum/sh/execution.py` was at 388 lines, and the field plus its
+  `Attributes` entry and validation took it to 401. The surrounding docstrings
+  were tightened to 399 rather than the contract trimmed; the class docstring's
+  restatement of how the process-group policy is parsed moved into
+  `__post_init__`, where a reader looking for the validation already is.
+- The byte handle's settlement waits out the capture end-of-file grace after
+  the child is reaped, so `settled` arrives several turns after the exit. The
+  test waits on an event the recorder sets rather than polling for a fixed
+  number of loop turns; a fixed count was the first attempt and failed under
+  the real grace.
+- A stub child needs `stdout` and `stderr` attributes, because reconciliation
+  releases the output transports a real owner would have opened. Without them
+  the supervised settlement failed with `AttributeError` — which the log
+  channel reported cleanly, incidentally confirming the supervision's own
+  failure path works.
+- A handle's observation must have emitted `plan` before `settled` means
+  anything: `emit_terminal` is a no-op for a run that never announced intent.
+  The support module now emits `plan` where production preparation does.
+- Two defects in the first draft were found by review and by mutation runs, not
+  by a failing assertion. A caller that absorbed a cancellation raised it
+  before the handoff was considered, so its wait ran to the full bound. And
+  when the caller's cancellation won, the task's own failure was never
+  retrieved, which the runtime reports at collection as "Task exception was
+  never retrieved" — blaming loop shutdown for a teardown that really failed.
+  Both are covered now: the two routes that stop waiting share one retention
+  helper, and the outcome is retrieved and recorded before the cancellation
+  propagates.
+- A mutation that removes the bound does not fail a case quickly; it stalls,
+  because the shielded wait absorbs the cancellation `pytest-timeout` delivers.
+  The gated double now arms a safety release far longer than any bound a case
+  uses, which turns that stall into the assertion failure the case already
+  checks.
 
 ## Decision log
 

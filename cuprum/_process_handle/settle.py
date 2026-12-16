@@ -317,6 +317,9 @@ async def _settle_teardown_bounded[T, ResultT: _AnyCommandResult](
             _report_supervised_failure(bound, failure)
         raise waited.cancellation
     if waited.handed_off or task.cancelled():
+        # A cancelled task has no exception to read: ``exception()`` raises the
+        # cancellation it ended with. Nothing here cancels the pair, so that
+        # state means the loop is shutting down under it.
         return
     failure = task.exception()
     if failure is not None:
