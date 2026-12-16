@@ -304,7 +304,7 @@ def test_a_bare_name_still_performs_an_intentional_path_lookup(
             context=context,
         )
 
-    assert result.stdout.startswith(f"{_PATH_MARKER}:"), (
+    assert (result.stdout or "").startswith(f"{_PATH_MARKER}:"), (
         f"a bare name must still be looked up on PATH, got {result.stdout!r}"
     )
 

@@ -37,7 +37,7 @@ if typ.TYPE_CHECKING:
     import collections.abc as cabc
     from pathlib import Path
 
-    from cuprum.sh import CommandResult, SafeCmd
+    from cuprum.sh import BytesCommandResult, CommandResult, SafeCmd
 
 _TOOL_NAME = "routeprobe"
 _LOCAL_MARKER = "LOCAL-ROUTE"
@@ -183,10 +183,11 @@ def test_run_sync_selects_the_local_file(route_scope: _RouteScope) -> None:
 def test_run_bytes_sync_selects_the_local_file(route_scope: _RouteScope) -> None:
     """The byte-result route runs the local file too."""
     result = route_scope.command.run_bytes_sync(context=route_scope.context)
-    assert result.stdout.startswith(route_scope.expected.encode()), (
+    stdout = result.stdout or b""
+    assert stdout.startswith(route_scope.expected.encode()), (
         f"run_bytes_sync must run the local file, got {result.stdout!r}"
     )
-    assert route_scope.path_marker.encode() not in result.stdout, (
+    assert route_scope.path_marker.encode() not in stdout, (
         f"run_bytes_sync must not run the PATH file, got {result.stdout!r}"
     )
 
@@ -196,6 +197,7 @@ def test_start_selects_the_local_file(route_scope: _RouteScope) -> None:
     """The handle route runs the local file."""
 
     async def orchestrate() -> CommandResult:
+        """Start the command and await its outcome."""
         handle = await route_scope.command.start(
             output=RunOutputOptions(capture=True),
             context=route_scope.context,
@@ -212,12 +214,13 @@ def test_start_selects_the_local_file(route_scope: _RouteScope) -> None:
 def test_start_bytes_selects_the_local_file(route_scope: _RouteScope) -> None:
     """The byte-handle route runs the local file."""
 
-    async def orchestrate() -> CommandResult:
+    async def orchestrate() -> BytesCommandResult:
+        """Start the command in byte mode and await its outcome."""
         handle = await route_scope.command.start_bytes(context=route_scope.context)
         return await handle.wait()
 
     result = asyncio.run(orchestrate())
-    assert result.stdout.startswith(route_scope.expected.encode()), (
+    assert (result.stdout or b"").startswith(route_scope.expected.encode()), (
         f"start_bytes must run the local file, got {result.stdout!r}"
     )
 
@@ -227,6 +230,7 @@ def test_lines_selects_the_local_file(route_scope: _RouteScope) -> None:
     """The line-iteration route runs the local file."""
 
     async def collect() -> list[str]:
+        """Iterate the streamed lines and return their text."""
         async with route_scope.command.lines(
             output=RunOutputOptions(capture=True, echo=False),
             context=route_scope.context,

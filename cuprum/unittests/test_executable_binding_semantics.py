@@ -26,6 +26,7 @@ real-child routes module on the platform that can run them.
 from __future__ import annotations
 
 import os
+import typing as typ
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
 import pytest
@@ -199,7 +200,8 @@ def test_a_foreign_drive_spelling_is_never_a_searchable_bare_name() -> None:
     assert resolved != r"C:\tools\tool.exe", (
         "leaving the drive spelling verbatim would be a PATH lookup on POSIX"
     )
-    assert PureWindowsPath(binding.path) == PureWindowsPath(r"C:\tools\tool.exe"), (
+    stored = typ.cast("str", binding.path)
+    assert PureWindowsPath(stored) == PureWindowsPath(r"C:\tools\tool.exe"), (
         "the stored spelling must still name the same Windows location"
     )
 

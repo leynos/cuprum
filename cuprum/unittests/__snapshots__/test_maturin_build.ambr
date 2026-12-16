@@ -235,6 +235,7 @@
       'cuprum/echo_observation.py',
       'cuprum/events.py',
       'cuprum/executable_binding.py',
+      'cuprum/executable_intent.py',
       'cuprum/executable_paths.py',
       'cuprum/exit_status_guard.py',
       'cuprum/line_stream_events.py',
