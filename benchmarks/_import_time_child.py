@@ -102,6 +102,7 @@ class _StreamOverflowError(Exception):
     """
 
     def __init__(self, stream: str, bytes_read: int) -> None:
+        """Build the error with a message naming the stream and byte count."""
         super().__init__(
             f"wrote {bytes_read} bytes to {stream}, over the "
             f"{MAX_CHILD_OUTPUT_BYTES}-byte bound; the tree is not a "
