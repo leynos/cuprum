@@ -12,10 +12,21 @@ Both the public stop operations and :meth:`RunningCommand.__aexit__` need that
 ordering, so the rule is stated once here rather than repeated on each of them.
 The functions take the stop as an awaitable and the settle as a factory rather
 than a handle, so the weighing can be exercised without constructing a run.
+
+``_settle_teardown_bounded`` is the same pair under a caller-facing ceiling. A
+reap has no natural bound — a child the kernel is holding in uninterruptible
+sleep keeps its reaper waiting — so an opted-in caller can name how long it is
+willing to wait. The pair still runs to completion; only the caller's await of
+it is bounded, and the surplus continues under
+:mod:`cuprum._teardown_supervisor`. The bound is taken as one absolute deadline
+rather than per step, because two clock readings would let the budget be
+renewed by a cancellation arriving between them.
 """
 
 from __future__ import annotations
 
+import asyncio
+import dataclasses as dc
 import typing as typ
 
 from cuprum._process_lifecycle import (
@@ -24,6 +35,11 @@ from cuprum._process_lifecycle import (
     _TerminationOutcome,
 )
 from cuprum._result_types import _AnyCommandResult
+from cuprum._teardown_supervisor import (
+    _adopt_teardown,
+    _report_teardown_handoff,
+    _TeardownBound,
+)
 from cuprum.control_events import ControlOutcome
 from cuprum.control_observation import _complete_control
 
@@ -35,6 +51,7 @@ if typ.TYPE_CHECKING:
 __all__ = [
     "_settle_after_stop",
     "_settle_teardown",
+    "_settle_teardown_bounded",
     "_stop_outcome_from",
 ]
 
@@ -149,6 +166,123 @@ async def _settle_teardown[T, ResultT: _AnyCommandResult](
     stop_step = await _run_shielded_step(stop)
     settle_step = await _run_shielded_step(settle())
     _arbitrate(stop_step, settle_step, pending=exc)
+
+
+@dc.dataclass(frozen=True, slots=True)
+class _TeardownWait:
+    """How waiting for a bounded teardown ended, for the caller to act on.
+
+    Three outcomes and they are not interchangeable. ``handed_off`` means the
+    bound expired and the task is now supervised, so the caller owes nothing
+    further. Otherwise the task finished, and the caller must read its outcome
+    exactly as the unbounded path would. ``cancellation`` is carried in both
+    cases because a cancellation the caller absorbed while waiting outranks
+    whatever the task produced — it is a request that the task stop, not a
+    failure to report.
+    """
+
+    cancellation: asyncio.CancelledError | None
+    handed_off: bool
+
+
+async def _await_or_adopt(
+    task: asyncio.Task[None],
+    bound: _TeardownBound,
+    deadline: float,
+) -> _TeardownWait:
+    """Wait for *task* until *deadline*, adopting it if the clock runs out.
+
+    ``asyncio.wait`` is what makes this a supervision rather than a
+    cancellation. It returns the pending set without touching the task, so a
+    caller's cancellation never reaches the teardown the task is driving, and
+    the loop below re-enters instead of unwinding. That is the shield
+    :func:`~cuprum._process_lifecycle._settle_shielded` gives, with one
+    addition: a clock. The deadline is absolute and taken once by the caller,
+    so a cancellation that arrives and resumes cannot renew the budget.
+
+    Two things end the wait. The task finishes, and the caller reads its
+    outcome. Or the clock runs out, and the task is adopted and the handoff
+    reported before the caller is released.
+
+    Returns
+    -------
+    _TeardownWait
+        Whether the task was handed off, and the first cancellation absorbed
+        while waiting (``None`` when none arrived).
+    """
+    loop = asyncio.get_running_loop()
+    absorbed: asyncio.CancelledError | None = None
+    while not task.done():
+        remaining = deadline - loop.time()
+        if remaining <= 0:
+            _report_teardown_handoff(bound)
+            _adopt_teardown(task, bound)
+            return _TeardownWait(absorbed, handed_off=True)
+        try:
+            await asyncio.wait((task,), timeout=remaining)
+        except asyncio.CancelledError as cancelled:
+            # Absorbed rather than propagated: the task is the only thing
+            # reaping the child, so unwinding here would abandon it. The first
+            # cancellation is kept and re-raised once the task has finished or
+            # the bound has fired, so the request is honoured without being
+            # served by deserting the teardown.
+            if absorbed is None:
+                absorbed = cancelled
+    return _TeardownWait(absorbed, handed_off=False)
+
+
+async def _settle_teardown_bounded[T, ResultT: _AnyCommandResult](
+    stop: cabc.Awaitable[T],
+    settle: cabc.Callable[[], cabc.Awaitable[ResultT]],
+    exc: BaseException | None,
+    *,
+    bound: _TeardownBound,
+) -> None:
+    """Settle the child, but return to the caller within *bound* seconds.
+
+    The supervised work is :func:`_settle_teardown` itself, run in the task
+    this caller stops waiting for. Reusing it rather than restating its two
+    steps is what guarantees the bounded and unbounded paths arbitrate
+    identically: a cancellation still outranks an ordinary failure, a stop's
+    failure still outranks the settle's, and a block's own exception still
+    suppresses an ordinary teardown failure. One task and not two, because a
+    bound expiring between the stop and the settle would skip the settle — the
+    half-owned state this module exists to prevent.
+
+    A teardown that outlives the bound is adopted and the caller is released
+    without an error of its own. That is the documented trade: the child is
+    still reaped and no waiter is leaked, but a failure discovered after the
+    bound reaches an operator through the handoff event and the log record
+    rather than being raised into a frame that has already returned.
+
+    A cancellation the caller absorbed while waiting still propagates even when
+    the task failed on its own, because losing it would leave the task marked
+    cancelled with no matching ``CancelledError`` for an enclosing timeout or
+    task group to observe.
+    """
+    task = asyncio.ensure_future(_settle_teardown(stop, settle, exc))
+    try:
+        waited = await _await_or_adopt(
+            task,
+            bound,
+            asyncio.get_running_loop().time() + bound.timeout,
+        )
+    except BaseException:
+        # A failure here is this frame's, not the teardown's: the pair must
+        # still finish, on the same terms the bound uses.
+        if not task.done():
+            _report_teardown_handoff(bound)
+            _adopt_teardown(task, bound)
+        raise
+    if waited.cancellation is not None:
+        raise waited.cancellation
+    if waited.handed_off:
+        return
+    # ``_settle_teardown`` raises into the task what the unbounded path raises
+    # to its caller, so reading the task is the whole of the arbitration here.
+    failure = task.exception()
+    if failure is not None:
+        raise failure
 
 
 def _arbitrate[U, V](

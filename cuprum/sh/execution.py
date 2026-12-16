@@ -157,6 +157,22 @@ class ExecutionContext:
         the string spelling of one, which ``__post_init__`` resolves to the
         member it names and rejects if it names none. See
         :class:`ProcessGroupPolicy`.
+    teardown_timeout:
+        Optional bound, in seconds, on the caller's wait for a live byte
+        handle's ``async with`` teardown. ``None`` waits for that teardown to
+        finish however long it takes, which is the contract every handle had
+        before this option existed. A number bounds only *this caller*: when it
+        expires, the stop, reap, and settlement continue under a supervised
+        background task and the overrun is reported on the ``teardown_error``
+        observe event with ``operation="reap"``. The child is therefore still
+        reaped and no waiter is leaked, but a failure discovered after the
+        bound reaches an operator through that event and the
+        ``cuprum.lifecycle`` log record rather than being raised here.
+        It bounds neither the child nor ``cancel_grace``: a child that does not
+        act on ``SIGKILL`` keeps running, and the escalation to ``SIGKILL``
+        still happens after the grace however small this bound is. Applies to
+        ``start_bytes()`` handles; ``start()`` handles keep their wait-through
+        teardown. See the users' guide for the full contract.
 
     """
 
@@ -172,9 +188,12 @@ class ExecutionContext:
     tags: cabc.Mapping[str, object] | None = None
     env_mode: EnvMode = EnvMode.OVERLAY
     process_group: ProcessGroupPolicy | str = ProcessGroupPolicy.INHERIT
+    # Last, so every established positional slot keeps its field. This one was
+    # never positional before it existed, so appending rebinds nothing.
+    teardown_timeout: float | None = None
 
     def __post_init__(self) -> None:
-        """Normalize the process-group policy, then validate the cleanup grace.
+        """Normalize the process-group policy, then validate the cleanup graces.
 
         The field accepts a plain string so a caller can spell the policy as
         its value; ``__post_init__`` narrows it to a member, which every
@@ -187,7 +206,8 @@ class ExecutionContext:
         ------
         ValueError
             If ``process_group`` names no member, or
-            ``native_pump_cleanup_grace`` is not a valid grace period.
+            ``native_pump_cleanup_grace`` is not a valid grace period, or
+            ``teardown_timeout`` is negative or not finite.
         """
         object.__setattr__(
             self,
@@ -202,6 +222,15 @@ class ExecutionContext:
             msg = "ExecutionContext native_pump_cleanup_grace must not be None"
             raise ValueError(msg)
         object.__setattr__(self, "native_pump_cleanup_grace", cleanup_grace)
+        # Coerced and range-checked here so a caller sees a rejected bound on
+        # construction rather than on the teardown of a child it spent time
+        # starting. ``None`` stays ``None``: it is the default wait-through
+        # contract, not a zero-length bound.
+        object.__setattr__(
+            self,
+            "teardown_timeout",
+            _validate_timeout(self.teardown_timeout, "ExecutionContext"),
+        )
 
     @property
     def resolved_process_group(self) -> ProcessGroupPolicy:
