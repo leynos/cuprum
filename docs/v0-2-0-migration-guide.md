@@ -495,16 +495,23 @@ relied on the exception restores it by keeping the codec it had and naming
 `errors="strict"`. The pair below is the mechanical edit; a call whose output
 is in a different codec names that codec instead of `utf-8`:
 
-- `errors-strict`: a Before/After pair, whose `argv` and `command` stand for
-  the caller's own values rather than a runnable script.
+- `errors-strict-before`: the call being replaced, whose `argv` stands for the
+  caller's own arguments rather than a runnable script.
+- `errors-strict-after`: the replacement edit, whose `command` stands for the
+  caller's already-built command.
 
-<!-- illustrative-example: errors-strict -->
+**Before**, with `subprocess` decoding under the locale codec and a strict
+handler:
 
+<!-- illustrative-example: errors-strict-before -->
 ```python
-# Before: subprocess decodes with the locale codec and a strict handler.
 run = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8")
+```
 
-# After: name the same codec and handler on the execution context.
+**After**, naming the same codec and handler on the execution context:
+
+<!-- illustrative-example: errors-strict-after -->
+```python
 run = command.run_sync(
     context=ExecutionContext(encoding="utf-8", errors="strict")
 )
