@@ -416,3 +416,18 @@ class _MalformedThenEndReader:
             self._sent = True
             return {"type": "not-a-record-type"}
         raise OSError
+
+
+class _ChattyChannelReader:
+    """A control reader that never ends, yielding a record on every read.
+
+    A drain with one shared budget stops when that budget elapses. A drain
+    that re-armed its read timeout on every record would keep reading this
+    channel for as long as it was allowed to, which is what the shared-budget
+    regression discriminates against.
+    """
+
+    async def next_message(self) -> dict[str, object]:
+        """Yield another started record at once, for ever."""
+        await asyncio.sleep(0.01)
+        return {"type": "started", "pid": _COMMAND_PID}
