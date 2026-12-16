@@ -2757,9 +2757,7 @@ import sys
 
 from cuprum import ExecutionContext, Program, ProgramCatalogue, sh
 
-catalogue = ProgramCatalogue.from_programs(
-    sys.executable, name="bounded-teardown"
-)
+catalogue = ProgramCatalogue.from_programs(sys.executable, name="bounded-teardown")
 python = sh.make(Program(sys.executable), catalogue=catalogue)
 
 

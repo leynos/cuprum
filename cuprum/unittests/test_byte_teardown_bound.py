@@ -20,6 +20,7 @@ settlement, and result assembly.
 from __future__ import annotations
 
 import asyncio
+import logging
 import typing as typ
 
 import pytest
@@ -391,5 +392,67 @@ def test_a_block_error_still_suppresses_a_teardown_failure_inside_the_bound() ->
                 pid=None,
             ),
         )
+
+    asyncio.run(scenario())
+
+
+def test_a_failure_beside_the_callers_cancellation_is_recorded(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The cancellation wins, but the teardown's failure is still recorded.
+
+    A caller owed its cancellation cannot be handed the teardown's failure as
+    well, and a task destroyed with an unretrieved exception would blame the
+    loop's shutdown for a teardown that really did fail. The record is what
+    keeps the failure visible without disturbing the precedence.
+
+    The stop waits on a gate the test releases after cancelling the caller, so
+    the failure lands while the cancellation is still the outcome the caller
+    is owed. That ordering is the point: the two facts coincide only when the
+    task finishes between the cancellation and the caller's re-raise.
+    """
+
+    async def scenario() -> None:
+        """Cancel the caller, then fail the teardown as it unwinds."""
+        release = asyncio.Event()
+
+        async def stop() -> None:
+            """Hold the teardown open until the test cancels, then fail."""
+            await release.wait()
+            raise RuntimeError(_STOP_FAILED)
+
+        async def settle() -> typ.Never:
+            """Fail the case: a failed stop keeps the settle out of the result."""
+            await asyncio.sleep(0)
+            raise AssertionError(_SETTLE_RAN)
+
+        with caplog.at_level(logging.INFO, logger="cuprum.lifecycle"):
+            running = asyncio.ensure_future(
+                _settle_teardown_bounded(
+                    stop(),
+                    settle,
+                    None,
+                    bound=_TeardownBound(
+                        timeout=_UNREACHED_BOUND,
+                        observation=_stage_observation(),
+                        pid=None,
+                    ),
+                )
+            )
+            # Let the pair start and park on the gate, then cancel the caller.
+            for _ in range(4):
+                await asyncio.sleep(0)
+            running.cancel()
+            release.set()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(running, timeout=5.0)
+
+        # Retrieved by the code under test, so no "never retrieved" warning can
+        # follow, and the record names it.
+        assert any(
+            "teardown_failed" in record.getMessage()
+            and "RuntimeError" in record.getMessage()
+            for record in caplog.records
+        ), f"the teardown failure must be recorded, got {caplog.records!r}"
 
     asyncio.run(scenario())

@@ -49,6 +49,7 @@ __all__ = [
     "_REAP_OPERATION",
     "_TeardownBound",
     "_adopt_teardown",
+    "_report_supervised_failure",
     "_report_teardown_handoff",
     "_supervised_teardown_count",
 ]
@@ -137,6 +138,21 @@ def _report_teardown_handoff(bound: _TeardownBound) -> None:
             ),
         ),
     )
+
+
+def _report_supervised_failure(
+    bound: _TeardownBound,
+    failure: BaseException,
+) -> None:
+    """Record a teardown failure its caller cannot be handed.
+
+    Reached when the caller is owed its own cancellation and the teardown also
+    failed: the cancellation wins, but the failure still happened, and a caller
+    that never learns of it would be told its teardown was clean. Only the
+    class name is recorded, so no message carrying a path or command payload
+    reaches a log.
+    """
+    _log_supervised("failed", bound, type(failure).__name__)
 
 
 def _teardown_finished(task: asyncio.Task[None], bound: _TeardownBound) -> None:

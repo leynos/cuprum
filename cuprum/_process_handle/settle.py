@@ -37,6 +37,7 @@ from cuprum._process_lifecycle import (
 from cuprum._result_types import _AnyCommandResult
 from cuprum._teardown_supervisor import (
     _adopt_teardown,
+    _report_supervised_failure,
     _report_teardown_handoff,
     _TeardownBound,
 )
@@ -231,6 +232,40 @@ async def _await_or_adopt(
     return _TeardownWait(absorbed, handed_off=False)
 
 
+def _retired_failure(task: asyncio.Task[None]) -> BaseException | None:
+    """Return the failure a finished task carries, retrieving it either way.
+
+    Reading ``exception()`` is also what stops a failed task being reported at
+    garbage collection as one whose exception was never retrieved. A task that
+    is still running has no outcome to read yet and is supervised instead, and
+    a cancelled task has none — ``exception()`` raises the cancellation it
+    ended with — so only a task that finished some other way is asked.
+
+    Returns
+    -------
+    BaseException | None
+        The failure the task ended with, or ``None`` when it is still running,
+        succeeded, or was cancelled.
+    """
+    if not task.done() or task.cancelled():
+        return None
+    return task.exception()
+
+
+def _abandon_running(task: asyncio.Task[None], bound: _TeardownBound) -> None:
+    """Hand a still-running teardown to the supervisor, reporting the overrun.
+
+    The single place a caller stops waiting for the pair. Both routes reach it
+    — the bound expiring, and a cancellation arriving first — and neither may
+    abandon the task without retaining it, because the task is the only thing
+    that reaps the child.
+    """
+    if task.done():
+        return
+    _report_teardown_handoff(bound)
+    _adopt_teardown(task, bound)
+
+
 async def _settle_teardown_bounded[T, ResultT: _AnyCommandResult](
     stop: cabc.Awaitable[T],
     settle: cabc.Callable[[], cabc.Awaitable[ResultT]],
@@ -255,12 +290,15 @@ async def _settle_teardown_bounded[T, ResultT: _AnyCommandResult](
     bound reaches an operator through the handoff event and the log record
     rather than being raised into a frame that has already returned.
 
-    A cancellation the caller absorbed while waiting still propagates even when
-    the task failed on its own, because losing it would leave the task marked
-    cancelled with no matching ``CancelledError`` for an enclosing timeout or
-    task group to observe.
+    A cancellation the caller absorbed while waiting is raised before the
+    handoff is considered, because it is a request that this task stop rather
+    than a wait to be finished. The pair is then adopted exactly as an expired
+    bound would adopt it, and a failure the caller can no longer be handed is
+    recorded instead of abandoned.
     """
-    task = asyncio.ensure_future(_settle_teardown(stop, settle, exc))
+    task: asyncio.Task[None] = asyncio.ensure_future(
+        _settle_teardown(stop, settle, exc)
+    )
     try:
         waited = await _await_or_adopt(
             task,
@@ -268,23 +306,17 @@ async def _settle_teardown_bounded[T, ResultT: _AnyCommandResult](
             asyncio.get_running_loop().time() + bound.timeout,
         )
     except BaseException:
-        # A failure here is this frame's, not the teardown's: the pair must
-        # still finish, on the same terms the bound uses.
-        if not task.done():
-            _report_teardown_handoff(bound)
-            _adopt_teardown(task, bound)
+        # A failure here is this frame's, not the teardown's, so the pair must
+        # still finish on the same terms the bound uses.
+        _abandon_running(task, bound)
         raise
     if waited.cancellation is not None:
+        _abandon_running(task, bound)
+        failure = _retired_failure(task)
+        if failure is not None:
+            _report_supervised_failure(bound, failure)
         raise waited.cancellation
-    if waited.handed_off:
-        return
-    # ``_settle_teardown`` raises into the task what the unbounded path raises
-    # to its caller, so reading the task is the whole of the arbitration here.
-    # A cancelled task has no exception to read — ``exception()`` raises the
-    # cancellation it ended with — and nothing here cancels it, so that state
-    # means the loop is shutting down and there is no teardown outcome to
-    # report.
-    if task.cancelled():
+    if waited.handed_off or task.cancelled():
         return
     failure = task.exception()
     if failure is not None:

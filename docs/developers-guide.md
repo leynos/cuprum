@@ -11347,9 +11347,9 @@ a task is weak, so an unretained task could be collected mid-reap — attaches a
 done callback that retrieves the outcome and logs it, and reports the handoff
 once with `operation="reap"`. The reuse is deliberate: the bounded and
 unbounded paths must arbitrate identically, and only the unbounded path's
-docstring needs to state the rule twice. One rule for anyone editing this
-area: do not add a second reaper, and do not cancel the settlement to bound a
-caller. The settlement is the only thing that reaps the child.
+docstring needs to state the rule twice. One rule for anyone editing this area:
+do not add a second reaper, and do not cancel the settlement to bound a caller.
+The settlement is the only thing that reaps the child.
 
 Callers routed through `_shielded_cleanup` now include
 `_await_teardown_shielded`; the timeout, cancellation, and stdin-failure
