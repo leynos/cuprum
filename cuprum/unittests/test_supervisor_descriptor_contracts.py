@@ -13,6 +13,7 @@ import logging
 import os
 import signal
 import socket
+import time
 import typing as typ
 
 import pytest
@@ -35,6 +36,7 @@ from cuprum.unittests._supervisor_review_support import (
     _COMMAND_PID,
     _SUPERVISOR_PID,
     _AsyncioDelegate,
+    _ChattyChannelReader,
     _linux_only,
     _MalformedThenEndReader,
     _posix_only,
@@ -123,6 +125,37 @@ def test_a_malformed_record_does_not_escape_the_reclaim(
     assert status == 0, f"the reaped supervisor's status must survive; got {status!r}"
     assert "cuprum.supervised_record_missing" in caplog.text, (
         f"a malformed frame must still report unproven cleanup; got {caplog.messages!r}"
+    )
+
+
+def test_a_never_ending_channel_cannot_extend_the_reclaim_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The reap and the record reads share one deadline, not one each.
+
+    The reader yields a record on every read and never ends. A drain that
+    re-armed its read timeout per record would run for as long as it was
+    allowed to, so the reclaim must return once its one shared budget has
+    elapsed, keeping the reaped status and whatever it had already read.
+    """
+    monkeypatch.setattr("cuprum._supervisor_handshake._RECLAIM_TIMEOUT_S", 0.3)
+
+    started = time.monotonic()
+    status = asyncio.run(
+        _reclaim_supervisor(
+            typ.cast("asyncio.subprocess.Process", _ReapedDelegate()),
+            reader=typ.cast("_AsyncFrameReader", _ChattyChannelReader()),
+        )
+    )
+    elapsed = time.monotonic() - started
+
+    assert elapsed < 2.0, (
+        "an open channel must not extend the reclaim past its shared budget; "
+        f"took {elapsed:.3f}s"
+    )
+    assert status == 0, (
+        "the reaped supervisor's own status must survive an unread channel; "
+        f"got {status!r}"
     )
 
 
