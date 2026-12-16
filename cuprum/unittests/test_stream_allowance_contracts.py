@@ -18,8 +18,10 @@ from cuprum import _subprocess_stream_direct as _stream_direct
 from cuprum._stream_drain_finish import _CapturedDrain
 from cuprum._subprocess_stream_deadline import (
     _CollectionContext,
+    _CollectionExpiredError,
 )
 from cuprum._subprocess_stream_direct import _reconcile_within_allowance
+from cuprum._subprocess_stream_post_exit import _WriterCompletion
 from cuprum.unittests._stream_contract_support import (
     _owned_tasks,
     _RecordedTimeoutError,
@@ -590,3 +592,68 @@ async def _settle_late_with_capture() -> _CapturedDrain:
     """Settle with captured text after the supervised allowance would expire."""
     await asyncio.sleep(0.2)
     return _CapturedDrain(payload="settled-text")
+
+
+def test_a_proven_drain_expires_the_same_way_inside_or_before_a_wait() -> None:
+    """A proven drain's expiry outcome must not depend on wait scheduling.
+
+    The same pending reader with no stdin writer or line callback must receive
+    the same ``preserve`` value whether the deadline had already expired when
+    the round began or expired while it waited. The round selects its bound
+    before the wait, so the expiry is re-decided afterwards rather than raising
+    with the pre-wait classification; both schedules must therefore agree.
+    """
+    from cuprum._subprocess_stream_wait import _await_consumers_bounded
+
+    async def run_case(*, expire_during_wait: bool) -> _CollectionExpiredError:
+        """Drain a reader that never finishes, expiring at entry or mid-wait."""
+        loop = asyncio.get_running_loop()
+        # A 0.2 s run whose deadline is reached either before the first round
+        # or during its wait.
+        started_at = loop.time() - (0.2 if expire_during_wait else 0.0)
+        execution = types.SimpleNamespace(
+            timeout=0.2,
+            started_at=started_at,
+            supervises_descendants=True,
+            on_line=None,
+            line_activity=None,
+            observation=types.SimpleNamespace(monotonic_clock=loop.time),
+        )
+        consuming = asyncio.Event()
+
+        async def consume() -> _DrainPair:
+            """Stay pending, as a reader waiting on a held-open pipe does."""
+            consuming.set()
+            await asyncio.sleep(30.0)
+            return typ.cast("_DrainPair", None)
+
+        ctx = _CollectionContext(
+            process=typ.cast("asyncio.subprocess.Process", None),
+            execution=typ.cast("_SubprocessExecution", execution),
+            tasks=_owned_tasks((None, None)),
+            pid=None,
+        )
+        drain = asyncio.ensure_future(
+            _await_consumers_bounded(
+                ctx,
+                consume,
+                _WriterCompletion(finished_at=0.0),
+                unproven=False,
+            )
+        )
+        try:
+            with pytest.raises(_CollectionExpiredError) as excinfo:
+                await asyncio.wait_for(drain, 10.0)
+            return excinfo.value
+        finally:
+            drain.cancel()
+            await asyncio.gather(drain, return_exceptions=True)
+
+    at_entry = asyncio.run(run_case(expire_during_wait=False))
+    during_wait = asyncio.run(run_case(expire_during_wait=True))
+
+    assert at_entry.preserve is during_wait.preserve, (
+        "the expiry outcome must depend on the state at expiry, not on whether "
+        f"the deadline fell before or during the wait; got {at_entry.preserve} "
+        f"and {during_wait.preserve}"
+    )
