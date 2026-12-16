@@ -127,6 +127,60 @@ async def _abandon_suppressed(consumer: asyncio.Task[_DrainPair]) -> None:
         await asyncio.gather(consumer, return_exceptions=True)
 
 
+def _renewed_proven_window(
+    ctx: _CollectionContext,
+    state: _DrainState,
+) -> bool:
+    """Re-decide a proven drain's bound after an empty round.
+
+    The round chose its bound before waiting, so a deadline that expired
+    *during* the wait would otherwise raise with the pre-wait classification —
+    a different outcome from the same state arriving at the next round already
+    expired, and one that skips the pipe window a survivor-held pipe is owed.
+    A callback that finished during the wait is the same problem: re-deciding
+    re-anchors the EOF window from its recorded completion, so output arriving
+    in the rest of that renewed window is still collected rather than lost to
+    the stale anchor.
+
+    Returns
+    -------
+    bool
+        ``True`` when a renewed window means the drain should keep waiting.
+    """
+    bound, _ = _drain_bound(ctx.execution, ctx.tasks, state)
+    return bound is not None and bound > 0
+
+
+def _next_bound(
+    ctx: _CollectionContext,
+    state: _DrainState,
+) -> float | None:
+    """Return the bound for one round of the drain."""
+    bound, _ = _drain_bound(ctx.execution, ctx.tasks, state)
+    return bound
+
+
+def _round_may_continue(
+    ctx: _CollectionContext,
+    state: _DrainState,
+    now: float,
+) -> bool:
+    """Return whether the drain keeps waiting after an empty round.
+
+    An unproven drain re-arms its windows and continues; a proven one stops
+    once its deadline has expired and no renewed window replaces it.
+
+    Returns
+    -------
+    bool
+        ``True`` when another round should run.
+    """
+    if state.unproven:
+        _continue_after_wait(ctx.execution, ctx.tasks, state, now)
+        return True
+    return _renewed_proven_window(ctx, state)
+
+
 async def _await_consumers_bounded(
     ctx: _CollectionContext,
     consume: _Consume,
@@ -173,28 +227,17 @@ async def _await_consumers_bounded(
     consumer = asyncio.ensure_future(consume())
     try:
         while True:
-            bound, _ = _drain_bound(ctx.execution, ctx.tasks, state)
             done = await _wait_one_round(
                 consumer,
                 _round_waiters(activity, state, ctx),
-                bound=bound,
+                bound=_next_bound(ctx, state),
             )
             if consumer in done:
                 return consumer.result()
             if done:
                 continue
-            if not state.unproven:
-                # Re-decide before expiring. The bound above was chosen before
-                # the wait, so a deadline that expired *during* it would
-                # otherwise raise with the pre-wait decision — a different
-                # outcome from the same state arriving at the next round
-                # already expired, and one that skips the pipe window a
-                # survivor-held pipe is owed. A renewed window loops instead.
-                bound, _ = _drain_bound(ctx.execution, ctx.tasks, state)
-                if bound is not None and bound > 0:
-                    continue
+            if not _round_may_continue(ctx, state, clock()):
                 raise _CollectionExpiredError(preserve=state.preserve)
-            _continue_after_wait(ctx.execution, ctx.tasks, state, clock())
     finally:
         await _abandon_suppressed(consumer)
 
