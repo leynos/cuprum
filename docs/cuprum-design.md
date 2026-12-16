@@ -6477,8 +6477,12 @@ separately.
   closure, and capacity-wait surface over one queue, and carries the claim slot.
 - `cuprum/_byte_stream/claim.py` owns the claim token, the manual-claim rules,
   and the all-or-nothing drain acquisition.
-- `cuprum/_byte_stream/drain.py` owns the concurrent drain, its supervisor, and
-  its failure classification.
+- `cuprum/_byte_stream/drain.py` owns the concurrent drain and its failure
+  classification.
+- `cuprum/_byte_stream/supervisor.py` owns the drain's worker supervisor: the
+  per-worker ending record, the sibling cancellation it causes, the
+  loop-escaping-exception containment, and the rule choosing which failure to
+  report. It is separate so neither module nears the 400-line ceiling.
 - `cuprum/_byte_stream/wiring.py` builds the per-stream taps the stream spawn
   attaches, and owns the read-size cap decision.
 - `cuprum/_byte_stream/owned_start.py` owns `start_bytes()` and the spawn that
