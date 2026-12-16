@@ -35,8 +35,8 @@ raising out of ``warning`` is that application's decision to make.
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import dataclasses as dc
+import enum
 import logging
 import types
 import typing as typ
@@ -244,10 +244,23 @@ class GroupOutcomeEvent:
     settle_s: float | None = None
 
 
+class _PublishOutcome(enum.Enum):
+    """What happened when a teardown outcome was published.
+
+    Teardown cannot fail on a subscriber's behalf, so the failure is reported
+    rather than raised: ``HOOK_FAILED`` is the answer a caller inspects when it
+    needs to know the event did not reach the observer.
+    """
+
+    DELIVERED = "delivered"
+    SKIPPED = "skipped"
+    HOOK_FAILED = "hook_failed"
+
+
 def publish_group_outcome(
     observation: _StageObservation | None,
     event: GroupOutcomeEvent,
-) -> None:
+) -> _PublishOutcome:
     """Publish one bounded teardown outcome as an execution event, best-effort.
 
     An absent observation means this route has no execution to correlate the
@@ -257,10 +270,19 @@ def publish_group_outcome(
     channels are emitted together rather than the event replacing the record.
 
     A hook failure is swallowed for the reason the module docstring gives:
-    teardown is already unwinding a cancellation or a timeout.
+    teardown is already unwinding a cancellation or a timeout. It is not
+    silent, though — the outcome says the hook raised, because a blanket
+    ``suppress`` leaves a failing subscriber indistinguishable from a
+    delivered event.
+
+    Returns
+    -------
+    _PublishOutcome
+        Whether the event reached the hook, was skipped for want of an
+        observation, or was swallowed because the hook raised.
     """
     if observation is None:
-        return
+        return _PublishOutcome.SKIPPED
     details = _EventDetails(
         pid=event.pid,
         operation=event.operation,
@@ -268,8 +290,20 @@ def publish_group_outcome(
         group_outcome=event.outcome,
         settle_s=event.settle_s,
     )
-    with contextlib.suppress(Exception, asyncio.CancelledError):
+    return _emit_into(observation, details)
+
+
+def _emit_into(
+    observation: _StageObservation,
+    details: _EventDetails,
+) -> _PublishOutcome:
+    """Emit one event, reporting a hook failure rather than raising it."""
+    failed = False
+    try:
         observation.emit("group_teardown", details)
+    except (Exception, asyncio.CancelledError):  # ruff: ignore[blind-except] - a subscriber's failure must not abort teardown.
+        failed = True
+    return _PublishOutcome.HOOK_FAILED if failed else _PublishOutcome.DELIVERED
 
 
 def _emit_event(
@@ -317,6 +351,7 @@ def report_group_teardown(
 __all__ = [
     "GroupOutcomeEvent",
     "GroupTeardownReport",
+    "_PublishOutcome",
     "publish_group_outcome",
     "report_group_teardown",
     "unsignalable_report",
