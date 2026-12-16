@@ -9,21 +9,27 @@ directly rather than through a spawned supervisor.
 
 from __future__ import annotations
 
-import types
-import typing as typ
+import sys
+import time
 
 import pytest
 
-from cuprum import ExecutionContext, ProcessGroupPolicy, RunOutputOptions
+from cuprum import (
+    ExecutionContext,
+    ProcessGroupPolicy,
+    Program,
+    ProgramCatalogue,
+    RunOutputOptions,
+    ScopeConfig,
+    scoped,
+    sh,
+)
+from cuprum._pipeline_types import _ExecutionHooks, _StageObservation
 from cuprum._stdio_plan import _resolve_stdio
+from cuprum._subprocess_spawn import _SubprocessExecution
 from cuprum._subprocess_spawn_config import supervised_spawn_config
 from cuprum._supervisor_control import _force_requested
 from cuprum.unittests._supervisor_review_support import _linux_only, _posix_only
-
-if typ.TYPE_CHECKING:
-    from cuprum._pipeline_types import _StageObservation
-    from cuprum._subprocess_execution import _SubprocessExecution
-    from cuprum.sh import SafeCmd
 
 pytestmark = _posix_only
 
@@ -31,41 +37,53 @@ pytestmark = _posix_only
 def _execution(timeout: float | None) -> _SubprocessExecution:
     """Return a supervised execution bundle carrying *timeout*.
 
+    Built through the real bundle and observation rather than a
+    ``SimpleNamespace``: the config reads ``ctx``, ``observation``, ``stdio``,
+    and ``process_group`` from it, so a stand-in that drifts from the real shape
+    would let the test pass against a bundle production never builds.
+
     Returns
     -------
     _SubprocessExecution
         A bundle whose deadline is only what *timeout* implies.
     """
-    observation = typ.cast(
-        "_StageObservation",
-        types.SimpleNamespace(
-            argv0="probe",
-            monotonic_clock=lambda: 100.0,
-            emit=lambda *_args, **_kwargs: None,
+    catalogue, program = _spawn_config_catalogue()
+    with scoped(ScopeConfig(allowlist=catalogue.allowlist)):
+        command = sh.make(program, catalogue=catalogue)("--version")
+    return _SubprocessExecution(
+        cmd=command,
+        ctx=ExecutionContext(process_group=ProcessGroupPolicy.SUPERVISE_DESCENDANTS),
+        capture_stdout=None,
+        capture_stderr=None,
+        echo_stdout=False,
+        echo_stderr=False,
+        max_echo_line_bytes=None,
+        sink_session=None,
+        timeout=timeout,
+        observation=_StageObservation(
+            cmd=command,
+            hooks=_ExecutionHooks(
+                before_hooks=(),
+                after_hooks=(),
+                observe_hooks=(),
+            ),
+            tags={},
+            cwd=None,
+            env_overlay=None,
+            pending_tasks=[],
+            wall_clock=time.monotonic,
         ),
+        stdio=_resolve_stdio(None, RunOutputOptions(capture=False, echo=False)),
+        started_at=100.0,
+        process_group=ProcessGroupPolicy.SUPERVISE_DESCENDANTS,
     )
-    cmd = typ.cast("SafeCmd", types.SimpleNamespace(argv=("probe",), program="probe"))
-    return typ.cast(
-        "_SubprocessExecution",
-        types.SimpleNamespace(
-            cmd=cmd,
-            ctx=ExecutionContext(),
-            capture_stdout=None,
-            capture_stderr=None,
-            echo_stdout=False,
-            echo_stderr=False,
-            max_echo_line_bytes=None,
-            sink_session=None,
-            timeout=timeout,
-            observation=observation,
-            stdio=_resolve_stdio(None, RunOutputOptions(capture=False, echo=False)),
-            started_at=100.0,
-            process_group=ProcessGroupPolicy.SUPERVISE_DESCENDANTS,
-            consumes_stdout=False,
-            consumes_stderr=False,
-            pipes=frozenset(),
-        ),
-    )
+
+
+def _spawn_config_catalogue() -> tuple[ProgramCatalogue, Program]:
+    """Return a catalogue and program for the bundle's command."""
+    catalogue = ProgramCatalogue.from_programs(sys.executable, name="spawn-config")
+    program = Program(sys.executable)
+    return catalogue, program
 
 
 @_linux_only
