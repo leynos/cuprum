@@ -103,6 +103,26 @@ def _account(capture: Capture, name: str, chunk: bytes, total: int) -> int:
     return total
 
 
+def _read_once(
+    fd: int,
+    name: str,
+    capture: Capture,
+    totals: dict[str, int],
+) -> bool:
+    """Read one ready pipe once, updating *capture* and *totals*.
+
+    Returns
+    -------
+    bool
+        ``False`` when the stream reached end-of-file and should be unregistered.
+    """
+    chunk = os.read(fd, _READ_CHUNK_BYTES)
+    if not chunk:
+        return False
+    totals[name] = _account(capture, name, chunk, totals[name])
+    return True
+
+
 def pump_streams(
     process: subprocess.Popen[bytes],
     capture: Capture,
@@ -143,19 +163,13 @@ def pump_streams(
     for fd in names:
         selector.register(fd, selectors.EVENT_READ)
     try:
-        while names:
+        while names and capture.overflow is None:
             remaining = deadline - time.monotonic()
-            if remaining <= 0 or capture.overflow is not None:
+            if remaining <= 0:
                 break
             for key, _ in selector.select(min(remaining, SELECT_INTERVAL_S)):
-                name = names[key.fd]
-                chunk = os.read(key.fd, _READ_CHUNK_BYTES)
-                if not chunk:
+                if not _read_once(key.fd, names[key.fd], capture, totals):
                     selector.unregister(key.fd)
                     del names[key.fd]
-                    continue
-                totals[name] = _account(capture, name, chunk, totals[name])
-                if capture.overflow is not None:
-                    break
     finally:
         selector.close()
