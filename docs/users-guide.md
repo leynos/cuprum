@@ -1170,7 +1170,7 @@ That replacement is scoped to byte mode. `ExecutionContext.errors` keeps its
 meaning everywhere else: a text-mode run with `errors="strict"` still raises
 `UnicodeDecodeError` from line observation and from echo on undecodable bytes.
 A byte-exact run instead returns the child's own bytes for the caller to
-validate. The capture cannot both promise bytes nobody decoded and let a decode
+validate. The capture cannot both promise bytes nobody decoded and let decoding
 decide its outcome — though two narrow paths still decode, as
 [Decoding captured output](#decoding-captured-output) records: an encoded
 `StdinInput(text=...)` payload, and a bounded echo that truncates a line.
@@ -4425,7 +4425,8 @@ passes that state on unchanged.
 | Terminal hang-up reaches child (from caller)  | Only if the caller is foreground | No                                |
 | Teardown reclaims a descendant in the group   | No                               | Yes                               |
 
-_Table 11: What `ProcessGroupPolicy` changes, beyond who teardown signals._
+_Table 11: What `ProcessGroupPolicy` changes, beyond which processes teardown
+signals._
 
 Terminal-generated signals are the least obvious rows, and the two signals do
 not travel the same way. A terminal `SIGINT` goes to the foreground process

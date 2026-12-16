@@ -13,6 +13,9 @@ _FENCE = re.compile(r"^([ \t]*)(`{3,}|~{3,})(.*)$")
 # indent, which is what a nested fence is measured against.
 _LIST_ITEM = re.compile(r"^([ \t]*)((?:[-*+]|\d{1,9}[.)]))([ \t]+)")
 
+# The markers that begin a block-quote line, and the space after them.
+_QUOTE_PREFIX = re.compile(r"^ {0,3}(?:> ?)+")
+
 # An opener may sit this many columns further in than the container it belongs
 # to. CommonMark counts four, measured the same way, as indented code.
 _MAX_OPENER_OFFSET = 3
@@ -117,10 +120,26 @@ def _opens_fence(container: int, line: str) -> re.Match[str] | None:
         The fence-run and info-string groups, or ``None`` when *line* does not
         open a fence.
     """
-    match = _FENCE.match(line)
+    match = _FENCE.match(_after_quote(line))
     if match is None:
         return None
     return None if _leading_indent(line) > container + _MAX_OPENER_OFFSET else match
+
+
+def _after_quote(line: str) -> str:
+    """Return *line* with any block-quote marker removed.
+
+    Fence rules are relative to the quote, so a quoted fence line is measured
+    from where its quote's content begins. A line inside a fence that begins
+    with ``>`` is content, but that line never reaches here: only lines outside
+    a fence are tested for an opener or a marker.
+
+    Returns
+    -------
+    str
+        The line with its quote markers removed.
+    """
+    return _QUOTE_PREFIX.sub("", line)
 
 
 def _opens_list_item(container: int, line: str) -> re.Match[str] | None:
@@ -134,7 +153,7 @@ def _opens_list_item(container: int, line: str) -> re.Match[str] | None:
     re.Match of str or None
         The list-item match, or ``None`` when *line* does not start an item.
     """
-    match = _LIST_ITEM.match(line)
+    match = _LIST_ITEM.match(_after_quote(line))
     if match is None:
         return None
     return None if _leading_indent(line) > container + _MAX_OPENER_OFFSET else match

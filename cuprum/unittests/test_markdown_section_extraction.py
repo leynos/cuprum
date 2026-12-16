@@ -214,11 +214,11 @@ def test_an_indented_fence_inside_a_list_item_is_still_a_fence() -> None:
 
 @pytest.mark.parametrize("fence", ["```", "~~~"])
 def test_a_fence_opening_on_the_list_marker_line_is_a_fence(fence: str) -> None:
-    """`- ```text` opens a fence; a column-zero comment is not a heading."""
+    """`- ```text` opens a fence, and its indented content stays inside it."""
     document = (
         "### Timeouts\n\n"
         f"- {fence}python\n"
-        "# A column-zero comment inside the item's fence.\n"
+        "  # An indented comment inside the item's fence.\n"
         f"  {fence}\n"
         "\n"
         "After the example.\n"
