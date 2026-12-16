@@ -14,6 +14,7 @@ import typing as typ
 
 import pytest
 
+from cuprum import _subprocess_stream_direct as _stream_direct
 from cuprum._stream_drain_finish import _CapturedDrain
 from cuprum._subprocess_stream_deadline import (
     _CollectionContext,
@@ -33,6 +34,54 @@ if typ.TYPE_CHECKING:
     from cuprum._subprocess_wait_types import _DrainPair, _RunTaskOwnership
 
 pytestmark = _posix_only
+
+
+class _RetainedSettle:
+    """Retain the settlement task the allowance helper starts.
+
+    ``_reconcile_within_allowance`` starts a ``settle`` task and abandons it at
+    the allowance. The task outlives the helper's frame, so a caller that
+    awaits only the helper's own coroutine never sees that task's outcome: a
+    double that raises after the release would leave its failure unretrieved,
+    and the loop would report it rather than the case. This seam keeps a handle
+    on the task so the case can assert it ended as intended.
+    """
+
+    def __init__(self) -> None:
+        """Start with no retained task."""
+        self.task: asyncio.Task[_DrainPair] | None = None
+
+    def install(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Replace the module's ``_start_settle`` with a retaining wrapper."""
+        real = _stream_direct._start_settle
+
+        def retaining(
+            ctx: _CollectionContext,
+            reconcile: cabc.Callable[..., cabc.Awaitable[_DrainPair]],
+            *,
+            preserve: bool = False,
+        ) -> asyncio.Task[_DrainPair]:
+            """Start the real settlement and keep the task."""
+            self.task = real(ctx, reconcile, preserve=preserve)
+            return self.task
+
+        monkeypatch.setattr(_stream_direct, "_start_settle", retaining)
+
+    async def retrieve(self) -> BaseException | None:
+        """Await the retained task and report its outcome, if it failed.
+
+        Returns
+        -------
+        BaseException | None
+            The settlement's own failure, or ``None`` when it never completed,
+            was cancelled, or finished cleanly.
+        """
+        if self.task is None:
+            return None
+        await asyncio.wait({self.task}, timeout=2.0)
+        if not self.task.done() or self.task.cancelled():
+            return None
+        return self.task.exception()
 
 
 def _bare_execution() -> _SubprocessExecution:
@@ -81,7 +130,9 @@ def _legacy_execution() -> _SubprocessExecution:
     )
 
 
-def test_the_exit_route_abandons_a_reconciliation_that_never_finishes() -> None:
+def test_the_exit_route_abandons_a_reconciliation_that_never_finishes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """The exit route's shielded reconcile returns and releases its captures.
 
     The exit wait reconciles under a shield so a caller's cancellation cannot
@@ -89,7 +140,12 @@ def test_the_exit_route_abandons_a_reconciliation_that_never_finishes() -> None:
     that shield unbounded: the reconciliation gets the allowance and is
     abandoned, with the run's capture sinks closed, so the caller's error can
     propagate.
+
+    The abandoned settlement task outlives the helper, so the case retrieves
+    its outcome rather than leaving the raised ``AssertionError`` to the loop.
     """
+    retained = _RetainedSettle()
+    retained.install(monkeypatch)
 
     async def run_case() -> None:
         """Park the reconcile past the allowance and require it to return."""
@@ -145,7 +201,15 @@ def test_the_exit_route_abandons_a_reconciliation_that_never_finishes() -> None:
             release.set()
             # Bounded teardown: the reconciliation is still parked behind its
             # own absorb loop, and the case must fail promptly when it does.
+            # The settlement's own outcome is retrieved here too, so its
+            # deliberate ``AssertionError`` surfaces as a case failure rather
+            # than as an unretrieved task exception after the loop closes.
+            failure = await retained.retrieve()
             await asyncio.wait({reconciliation}, timeout=2.0)
+        assert isinstance(failure, AssertionError), (
+            "the released settlement must have reached its own assertion, which "
+            f"the case must retrieve; got {failure!r}"
+        )
 
     asyncio.run(run_case())
 
@@ -265,6 +329,10 @@ def test_an_abandoned_exit_reconcile_keeps_the_settled_stream(
     its ``TimeoutExpired`` will carry instead of being replaced by an empty
     pair. This drives `_reconcile_shielded` itself, so the fallback is what is
     under test.
+
+    The abandoned settlement outlives the helper frame, so the case retrieves
+    its outcome; otherwise its deliberate ``AssertionError`` would surface as an
+    unretrieved task exception rather than a case result.
     """
     from cuprum._subprocess_stream_exit import _reconcile_shielded
 
@@ -272,6 +340,8 @@ def test_an_abandoned_exit_reconcile_keeps_the_settled_stream(
         "cuprum._subprocess_stream_direct._INCOMPLETE_CLEANUP_DRAIN_S",
         0.05,
     )
+    retained = _RetainedSettle()
+    retained.install(monkeypatch)
 
     async def run_case() -> str | bytes | None:
         """Settle one stream, park the other, and decode the exit route's pair."""
@@ -314,7 +384,12 @@ def test_an_abandoned_exit_reconcile_keeps_the_settled_stream(
             )
         finally:
             release.set()
+            failure = await retained.retrieve()
             await asyncio.wait({stubborn}, timeout=2.0)
+        assert isinstance(failure, AssertionError), (
+            "the released settlement must have reached its own assertion, which "
+            f"the case must retrieve; got {failure!r}"
+        )
         return drains[0].payload
 
     assert asyncio.run(run_case()) == "settled-text", (
@@ -331,11 +406,17 @@ def test_a_cancelled_abandonment_still_raises_the_cancellation(
     the work outlives the allowance instead, the release runs and the recorded
     cancellation must still reach the caller rather than being replaced by the
     task's own error.
+
+    The abandoned settlement is retained and its outcome retrieved, so the
+    deliberate ``AssertionError`` its release raises is read here rather than
+    left to the loop.
     """
     monkeypatch.setattr(
         "cuprum._subprocess_stream_direct._INCOMPLETE_CLEANUP_DRAIN_S",
         0.05,
     )
+    retained = _RetainedSettle()
+    retained.install(monkeypatch)
 
     async def run_case() -> None:
         """Cancel the wait, keep the work parked, and require cancellation."""
@@ -369,7 +450,12 @@ def test_a_cancelled_abandonment_still_raises_the_cancellation(
                 await asyncio.wait_for(reconciliation, 5.0)
         finally:
             release.set()
+            failure = await retained.retrieve()
             await asyncio.wait({reconciliation}, timeout=2.0)
+        assert isinstance(failure, AssertionError), (
+            "the released settlement must have reached its own assertion, which "
+            f"the case must retrieve; got {failure!r}"
+        )
 
     asyncio.run(run_case())
 
