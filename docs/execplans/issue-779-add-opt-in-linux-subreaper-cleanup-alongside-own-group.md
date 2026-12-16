@@ -1034,13 +1034,26 @@ differs; injected-double tests assert the double was actually called.
   UI; they were answered with the code that fixes them rather than a repeated
   claim. `_reclaim_supervisor`'s suppression, the forced-wait allowance, the
   late-line worker, and the inherited-descriptor helper were real and are fixed
-  above. Three dispositions are rebuttals backed by measurement: the
-  pipe-window regression the reviewer asked for already exists and was timed at
-  ~0.45 s against a 2.0 s EOF window, the five "missing" layout rows belong to
-  modules that predate this branch and were never in that table, and the
-  allowance tests do retain and retrieve their abandoned workers. The
+  above. Two dispositions are rebuttals backed by measurement: the pipe-window
+  regression the reviewer asked for already exists and was timed at ~0.45 s
+  against a 2.0 s EOF window, and the five "missing" layout rows belong to
+  modules that predate this branch and were never in that table. The
   `_settle_consumers` bound and the `run_sync()` hang are one pre-existing
   defect outside this policy's surface, recorded rather than half-fixed.
+- 2026-12-16: One rebuttal was wrong, and the reviewer's follow-up was right.
+  I had said the allowance tests retrieve their abandoned workers. They await
+  the outer coroutine, but `_reconcile_within_allowance` starts a separate
+  `settle` task that outlives that frame, and a double raising after release
+  left its `AssertionError` unretrieved. A probe reproduced it through the
+  loop's exception handler. Three cases now retain the settlement through a
+  patched `_start_settle` and assert it reached its own assertion. The lesson
+  is that "the test awaits something" is not evidence it awaits the task whose
+  outcome the case depends on.
+- 2026-12-16: I also posted replies naming commits (`37887e41b`,
+  `f885c50ef`) before pushing them, so CodeRabbit checked the old head and
+  could not find the fixes it was asked to confirm. The dispositions were then
+  re-posted against the head that actually contains them. Pushing before asking
+  for confirmation is the rule this cost me.
 
 ## Outcomes & retrospective
 
