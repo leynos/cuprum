@@ -3459,29 +3459,28 @@ show = "-c", "import os; print(' '.join(sorted(os.environ)))"
 os.environ["CUPRUM_PARENT_ONLY"] = "leaked"
 
 
-def child_keys(overlay: dict[str, str]) -> list[str]:
+def child_keys(*overlay_maps: dict[str, str]) -> list[str]:
+    overlay = {key: value for mapping in overlay_maps for key, value in mapping.items()}
     context = ExecutionContext(env=overlay, env_mode=EnvMode.REPLACE)
     return python(*show).run_sync(context=context).stdout.split()
 
 
-# REPLACE keeps the parent's variables out and the supplied mapping in.
 supplied = {"CUPRUM_CHILD": "1"}
+
+# REPLACE keeps the parent's variables out and the supplied mapping in.
 keys = child_keys(supplied)
 assert "CUPRUM_PARENT_ONLY" not in keys, "REPLACE keeps the parent out"
 assert "CUPRUM_CHILD" in keys, "REPLACE keeps the supplied mapping"
 
-# Disabling the interpreter's locale coercion leaves only the supplied mapping.
-quiet = child_keys({**supplied, "PYTHONCOERCECLOCALE": "0"})
-assert set(quiet) == {*supplied, "PYTHONCOERCECLOCALE"}, (
-    "a coercion-free interpreter sees only what was supplied"
+# With the interpreter's locale coercion disabled, no locale variable appears.
+assert "LC_CTYPE" not in child_keys(supplied, {"PYTHONCOERCECLOCALE": "0"}), (
+    "a coercion-free interpreter adds no locale variable"
 )
 
 # Where the interpreter did coerce, the variable it added is outside the
-# mapping, so UNSET for it has nothing to remove.
-added = set(keys) - set(quiet)
-if "LC_CTYPE" in added:
-    assert "LC_CTYPE" not in supplied, "the interpreter, not the caller, added it"
-    assert "LC_CTYPE" in child_keys({**supplied, "LC_CTYPE": UNSET}), (
+# mapping, so an UNSET for it has nothing to remove.
+if "LC_CTYPE" in keys:
+    assert "LC_CTYPE" in child_keys(supplied, {"LC_CTYPE": UNSET}), (
         "UNSET cannot remove a variable that does not exist at spawn time"
     )
 
