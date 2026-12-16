@@ -50,7 +50,9 @@ def test_submission_never_waits_behind_a_busy_worker() -> None:
         f"but only {started_count} of {submitted} started while all workers "
         f"were busy"
     )
-    assert [future.result(timeout=5.0) for future in futures] == [(0, False)] * submitted, (
+    assert [future.result(timeout=5.0) for future in futures] == [
+        (0, False)
+    ] * submitted, (
         "every worker must report the pipeline entry point's zero-byte, "
         "clean-transfer summary"
     )
