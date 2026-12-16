@@ -155,7 +155,7 @@ class _RunContext:
     timeout_s: float
 
 
-@dc.dataclass
+@dc.dataclass(slots=True)
 class _Capture:
     """The shared state one bounded child run fills.
 
