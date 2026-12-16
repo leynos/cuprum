@@ -245,8 +245,12 @@ class TimeoutExpired(TimeoutError):  # ruff: ignore[error-suffix-on-exception-na
         -------
         str | bytes | None
             Captured standard output, or ``None`` when the stream was not
-            captured or a :class:`~cuprum.capture_policy.FileBackedCapture`
-            spilled it to a file, exactly as on a completed result.
+            captured, or when a spilled
+            :class:`~cuprum.capture_policy.FileBackedCapture` left no payload
+            to report. A text-mode spill always reports ``None``, because no
+            read-back is attempted; a byte-mode spill reports the bytes when
+            the read-back succeeds and ``None`` only when it fails. This is the
+            same rule a completed result follows.
         """
         return self.output
 

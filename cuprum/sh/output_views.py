@@ -81,7 +81,10 @@ class StreamOutput[T: _Payload]:
         not say *why* it is absent: capture may have been disabled, a text-mode
         spill may have moved the bytes to a file, a byte-mode spill may have
         failed to be read back, or a hand-built result may simply carry no
-        payload. :attr:`capture` is the record that distinguishes them.
+        payload. When :attr:`capture` holds a record, its ``storage`` and
+        ``storage_failed`` fields identify a spill or a storage failure. A
+        missing record does not identify the cause, because an uncaptured
+        stream and a hand-built absence both report no record.
     capture:
         The capture record this result reported for the stream, or ``None`` when
         it reported none. See :class:`cuprum.capture_policy.CapturedStream` for
