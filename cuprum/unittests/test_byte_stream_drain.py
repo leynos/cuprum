@@ -9,6 +9,7 @@ sizes or timing.
 from __future__ import annotations
 
 import asyncio
+import io
 import typing as typ
 
 import pytest
@@ -469,7 +470,7 @@ async def _discard(_chunk: ByteChunk) -> None:
     await asyncio.sleep(0)
 
 
-class _FailingSink:
+class _FailingSink(io.StringIO):
     """A text sink whose write always fails, failing the drain that echoes."""
 
     def write(self, _text: str) -> int:

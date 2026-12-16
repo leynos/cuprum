@@ -11,6 +11,10 @@ Accepted on 2026-11-27. Cuprum adds `SafeCmd.start_bytes()`, returning a
 handle retains the existing owned lifecycle and settles to a
 `BytesCommandResult`.
 
+Amended 2026-12-16: the handle gains `drain()`, a concurrent drain of both
+readers with exclusive ownership and explicit failure handling. See the
+2026-12-16 amendment below.
+
 ## Date
 
 2026-11-27.
@@ -288,3 +292,69 @@ discarding close separately.
 `test_close_after_eof_keeps_the_clean_terminal_state` pins the discarding close
 by reaching `EOF` with a queued chunk and asserting the queue is empty
 afterwards ([#834](https://github.com/leynos/cuprum/issues/834)).
+### Amendment (2026-12-16): a handle-level concurrent drain
+
+The accepted decision left the *choreography* of reading both streams to the
+caller, and the users' guide showed a sequential example followed by a warning
+to read concurrently. That warning was not enough: an adopter who copied the
+example against a child that filled stderr first got a silent hang, which
+leynos reported from Ishiban's use of `cuprum==0.2.0b3`. A corrected
+`asyncio.gather()` example alone would still leave every adopter to reproduce
+the same ownership and failure handling.
+
+`RunningBytesCommand.drain(stdout=..., stderr=...)` is now the supported
+spelling. It consumes the two existing readers concurrently and returns a
+`StreamClosures` pair carrying each reader's actual terminal closure. Both
+consumers are optional asynchronous callables over `ByteChunk`; an omitted one
+consumes and discards that stream. The helper reuses the readers, queues,
+pumps, capture, and settlement machinery unchanged and adds no dependency.
+Per-stream order and the existing byte bound hold; each consumer is awaited
+before the next chunk on its stream, so a slow consumer applies its own
+backpressure.
+
+Three properties are at least as important as the concurrency itself.
+
+The helper does **not** settle. It does not call `wait()`, close stdin, signal
+the child, or release the live queues. Settlement's queue release — the part of
+this ADR that makes a stalled consumer unable to hold teardown open — would
+otherwise truncate a drain that raced it. The child's exit and the two stream
+ends remain three distinct events, and the caller still obtains the
+`BytesCommandResult` from `wait()` afterwards.
+
+Ownership is exclusive. A reader carries a claim that is `FREE` between reads,
+`MANUAL` while a manual `__anext__` awaits the queue, and `DRAIN` for a whole
+helper call. Acquiring both readers is all-or-nothing: every reader is checked
+before any is mutated, so a refusal on the second leaves the first free. A
+conflict raises the new `StreamClaimedError`, because two consumers on one
+reader would each receive a plausible-looking half of the child's output. The
+claim covers genuine overlap only, so every pre-existing sequential pattern
+still works and a manual loop may be followed by a drain. An *idle* manual
+iterator cannot be identified as an owner, which the guide states as a
+limitation rather than pretending the reader can see it.
+
+Failure handling is explicit rather than delegated to `asyncio.TaskGroup`.
+Measured on CPython 3.15.2, a `TaskGroup` whose child raises
+`asyncio.CancelledError` does not cancel its siblings and never exits, and
+`asyncio.wait(return_when=FIRST_EXCEPTION)` ignores cancelled futures. Either
+would leave a sibling parked on a queue. The implementation therefore creates
+one task per stream, attaches a done callback that cancels the sibling on an
+exception *or* a cancellation, joins both under a shield, and only then
+releases the claims. A consumer's own exception propagates unchanged; a
+`FAILED` reader propagates as `LiveStreamError`; and a consumer that ends
+cancelled while the caller was not cancelled is reported as
+`ConsumerCancelledError` naming its stream with the original cancellation
+chained, so an enclosing `asyncio.timeout()` cannot mistake it for its own
+expiry. The caller's own cancellation still propagates as `CancelledError`.
+
+No timeout parameter was added. `wait(timeout=...)` is wait-relative by
+contract, so passing the same relative value to a drain and then to a wait
+would not be one total budget. The supported recipe is an outer
+`asyncio.timeout()` around the owned context, whose expiry cancels the whole
+interaction and therefore stops and settles the child; the guide publishes it.
+This keeps `drain()` clear of the deadline redesign tracked separately.
+
+The independent readers are unchanged and remain first-class, as this ADR
+required. They express interactions `drain()` cannot: observing a stdout
+prefix, coordinating a barrier, writing or closing stdin, and closing an unused
+reader while the child continues. The guide explains those cases and shows both
+a correct `asyncio.gather()` shape and an interactive example.

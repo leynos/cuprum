@@ -4113,16 +4113,33 @@ a shielded cleanup failure that a cancelled caller cannot receive. The record
 is best-effort: a raising logging handler can drop it, but it never replaces
 the cancellation.
 
+`cuprum/_byte_stream/drain.py` owns `RunningBytesCommand.drain`: the concurrent
+read of both readers, its supervisor, and its failure classification.
+`cuprum/_byte_stream/claim.py` owns the ownership token. A reader is `FREE`
+between reads, `MANUAL` across one `__anext__` queue await, and `DRAIN` for a
+whole helper call. Acquisition checks both readers before mutating either, so
+it is all-or-nothing; keep it that way, because a refusal that left one reader
+claimed would strand it. The supervisor is explicit and not a `TaskGroup`:
+measured on CPython 3.15.2, a `TaskGroup` whose child raises `CancelledError`
+does not cancel its siblings and never exits. Preserve the done callback that
+cancels the sibling on an exception *or* a cancellation, and preserve the
+shielded join that runs before the claims are released.
+
 Re-use policy: a new live-reader behaviour belongs in the queue or the drain
 tap, not in a second pipe reader; a new terminal state belongs in
 `StreamClosure` and must be added to the queue's publish rule and the reader's
 iteration rule together. A new handle-wide lifecycle rule belongs in
 `_OwnedCommandHandle`, and a byte-specific stop or settlement step belongs in
 `cuprum/_byte_stream/settlement.py` or in a reconcile hook, not in a second
-copy of the coordinator. The public vocabulary (`ByteChunk`, `StreamClosure`,
-`ByteStreamReader`, `RunningBytesCommand`, `LiveStreamError`) is re-exported
-from `cuprum` and `cuprum.sh`; see design section 13.11.6 for the module
-boundaries and the users' guide for the caller-visible contract.
+copy of the coordinator. A new *consumption shape* — a filter, a sink, or a
+delivery policy over both streams — belongs beside `drain()` and must reuse the
+readers and their claims rather than opening a second read path; it must also
+not settle, for the same ADR-032 reason `drain()` does not. The public
+vocabulary (`ByteChunk`, `ByteConsumer`, `StreamClosure`, `StreamClosures`,
+`ByteStreamReader`, `RunningBytesCommand`, `LiveStreamError`,
+`StreamClaimedError`) is re-exported from `cuprum` and `cuprum.sh`; see design
+section 13.11.6 for the module boundaries and the users' guide for the
+caller-visible contract.
 
 ### Live-byte test infrastructure
 

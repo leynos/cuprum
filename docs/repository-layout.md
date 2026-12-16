@@ -185,6 +185,12 @@ The shared seams the byte path builds on are deliberately small:
   byte run's queues. `_ReconcileHooks` in
   `cuprum/_process_handle/coordinator.py` carries the byte run's before-drain
   queue release and after-drain transport release.
+- `cuprum/_byte_stream/claim.py` owns the reader ownership token and the
+  all-or-nothing drain acquisition, so a second concurrent consumer is refused
+  rather than silently splitting the stream.
+- `cuprum/_byte_stream/drain.py` owns the concurrent drain behind
+  `RunningBytesCommand.drain`, its sibling-cancelling supervisor, and its
+  failure classification. It reuses the readers and claims and never settles.
 
 ## Dispatch specification harness
 
