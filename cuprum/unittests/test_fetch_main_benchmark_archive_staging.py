@@ -244,6 +244,47 @@ def test_extract_propagates_a_payload_creation_failure(
 
 @_POSIX_ONLY
 @_ANCHORED_ONLY
+def test_staging_entry_creation_failure_leaves_nothing_behind(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: pth.Path,
+) -> None:
+    """A failure to create the staging entry itself leaves no entry behind."""
+    from benchmarks._artefact_archive import extract_artefact_archive
+    from cuprum.unittests._artefact_archive_support import (
+        archive_limits as _limits,
+    )
+    from cuprum.unittests._artefact_archive_support import zip_bytes as _zip_bytes
+
+    output_dir = tmp_path / "output"
+    output_dir.mkdir()
+    existing = output_dir / "baseline.json"
+    existing.write_text("keep", encoding="utf-8")
+
+    def fail_staging_mkdir(parent_fd: int, name: str, *, mode: int = 0o777) -> None:
+        """Fail creating the staging entry below the output root."""
+        del parent_fd, name, mode
+        msg = "cannot create staging directory"
+        raise OSError(msg)
+
+    monkeypatch.setattr(create_module, "mkdir_entry", fail_staging_mkdir)
+
+    with pytest.raises(OSError, match="cannot create staging directory"):
+        extract_artefact_archive(
+            archive_bytes=_zip_bytes({"baseline.json": b"{}"}),
+            output_dir=output_dir,
+            limits=_limits(),
+        )
+
+    assert existing.read_text(encoding="utf-8") == "keep", (
+        "the failed extraction must not replace the existing destination"
+    )
+    assert [entry.name for entry in output_dir.iterdir()] == ["baseline.json"], (
+        "no staging entry was created, so nothing may remain beside the output"
+    )
+
+
+@_POSIX_ONLY
+@_ANCHORED_ONLY
 def test_payload_identity_failure_after_opening_closes_the_descriptor(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: pth.Path,
