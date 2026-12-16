@@ -73,6 +73,10 @@ class _FakeStreamsRs(types.ModuleType):
     rust_pump_stream: cabc.Callable[[int, int], int]
     rust_pump_pipeline_stream: cabc.Callable[[int, int], tuple[int, bool]]
 
+    def _load_native(self) -> object:
+        """Return this shim, as the real loader returns the native module."""
+        return self
+
 
 def _isolate_native_pump_runtime(monkeypatch: pytest.MonkeyPatch) -> None:
     """Give one test its own native-pump executor and retention set.
@@ -92,10 +96,6 @@ def _isolate_native_pump_runtime(monkeypatch: pytest.MonkeyPatch) -> None:
         "retained_futures",
         set(),
     )
-    # The capability probe and the entry-point lookup both live in the entry
-    # module, and the shim this test substitutes has no `_load_native`. State
-    # both answers explicitly so the test never depends on which other module
-    # last reset the override.
 
 
 def _install_fake_pump(

@@ -24,6 +24,25 @@ from cuprum.pump_events import RustPumpHandoffOutcome
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
+    import types
+
+
+def _live_shim() -> types.ModuleType:
+    """Return the shim module currently installed under its import name.
+
+    ``import cuprum._streams_rs`` yields whatever object the import system
+    has bound, and a caller that substitutes ``sys.modules`` is asking for
+    that substitute. Reading the live entry rather than a module-level import
+    keeps this module honest about which backend it is talking to.
+
+    Returns
+    -------
+    types.ModuleType
+        The module the import system currently serves for that name.
+    """
+    import importlib
+
+    return importlib.import_module("cuprum._streams_rs")
 
 
 def load_pipeline_pump() -> cabc.Callable[[int, int], tuple[int, bool]]:
@@ -52,7 +71,7 @@ def load_pipeline_pump() -> cabc.Callable[[int, int], tuple[int, bool]]:
     # Import the shim module on every call rather than holding the reference
     # imported at module load: a missing shim must surface as a load failure
     # here, which is the contract the caller's rollback relies on.
-    import cuprum._streams_rs as native_shim
+    native_shim = _live_shim()
 
     # A substituted module attribute is the caller's stand-in for this
     # installation; a real substitution also covers the raw backend, which is
@@ -88,7 +107,7 @@ def has_pipeline_pump() -> bool:
     # A substituted wrapper attribute is the caller's answer for this
     # installation; otherwise ask the loaded extension, which is what a real
     # older wheel would lack.
-    import cuprum._streams_rs as native_shim
+    native_shim = _live_shim()
 
     forced = getattr(native_shim, "has_pipeline_pump", None)
     if forced is not None:
