@@ -54,12 +54,25 @@ def _request_termination(control: socket.socket) -> None:
         send_terminate_request(control, force=True)
 
 
+@dc.dataclass(frozen=True, slots=True)
+class _ReclaimContext:
+    """The host-side facts a reclaim reports against.
+
+    ``command_existed`` is false when the supervisor failed before creating a
+    command, which is the one case whose missing records are not unproven
+    cleanup because there was no subtree to clean up.
+    """
+
+    observation: _StageObservation | None = None
+    reader: _AsyncFrameReader | None = None
+    command_existed: bool = True
+
+
 async def _reclaim_supervisor(
     delegate: asyncio.subprocess.Process,
     control: socket.socket | None = None,
     *,
-    observation: _StageObservation | None = None,
-    reader: _AsyncFrameReader | None = None,
+    context: _ReclaimContext | None = None,
 ) -> int | None:
     """Stop and reap a supervisor whose startup did not produce a command.
 
@@ -68,39 +81,53 @@ async def _reclaim_supervisor(
     command still running. ``SIGKILL`` remains the last resort for a supervisor
     that does not settle.
 
-    *reader* lets the reclaim recover the records the supervisor published
-    before it was stopped: the command's own identifier when it got as far as
-    reporting one, and its final cleanup record when it published one. Both
-    matter. The final record is the only place the supervisor names the
-    survivors it left, and a supervisor that was killed before publishing one
-    is exactly the case where cleanup is unproven — so an absent record is
-    *reported* rather than silently passing.
+    *context* carries the host-side facts the report is written from: the
+    observation it is emitted against, the channel its records are read from,
+    and whether a command ever existed. The records are the command's own
+    identifier and its final cleanup record, which is the only place the
+    supervisor names the survivors it left — so an absent record is
+    *reported* as unproven rather than silently passing, except when no
+    command ever existed to clean up.
 
     Returns
     -------
     int | None
         The supervisor's status, or ``None`` when it could not be reaped.
     """
+    facts = context if context is not None else _ReclaimContext()
     if control is not None:
         _request_termination(control)
-    status, records = await _reap_within_budget(delegate, reader)
-    if reader is not None:
-        # Reported even with no final record: a killed supervisor's cleanup is
-        # unproven, and ``report_supervised_final`` maps that to the same
-        # record-missing outcome the ordinary exit route publishes.
-        report_supervised_final(
-            observation,
-            records.command_pid,
-            records.final,
-            status,
-        )
+    status, records = await _reap_within_budget(delegate, facts.reader)
+    _report_reclaim(facts, records, status)
     if status is not None:
         return status
     report_supervised_cleanup(
-        observation,
+        facts.observation,
         SupervisedCleanupReport.reclaim_failed(delegate.pid),
     )
     return None
+
+
+def _report_reclaim(
+    facts: _ReclaimContext,
+    records: _ReclaimedRecords,
+    status: int | None,
+) -> None:
+    """Publish what the reclaim recovered, or that it recovered nothing.
+
+    A failure that never let a command exist has no subtree whose cleanup
+    could be unproven, so it is the one case that publishes no record.
+    """
+    if facts.reader is None:
+        return
+    if not facts.command_existed and records.final is None:
+        return
+    report_supervised_final(
+        facts.observation,
+        records.command_pid,
+        records.final,
+        status,
+    )
 
 
 @dc.dataclass(frozen=True, slots=True)

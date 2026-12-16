@@ -23,6 +23,8 @@ from cuprum import (
 )
 from cuprum.unittests._supervised_descendants_support import (
     _linux_only,
+    _reap_on_failure,
+    _reap_on_failure_async,
     assert_running,
     python_command,
     start_tree,
@@ -90,14 +92,15 @@ def test_run_sync_uses_the_supervised_policy(tmp_path: Path) -> None:
     """
     pid_file = tmp_path / "run-sync.pid"
 
-    with pytest.raises(TimeoutExpired):
-        tree_command(pid_file, "sleep").run_sync(
-            context=supervised_context(cancel_grace=0.2, timeout=1.0),
-            output=RunOutputOptions(capture=True),
-        )
-
-    worker_pid = int(pid_file.read_text(encoding="utf-8"))
-    asyncio.run(wait_dead(worker_pid, context="run_sync timeout worker"))
+    with _reap_on_failure(pid_file, context="run_sync timeout worker"):
+        with pytest.raises(TimeoutExpired):
+            tree_command(pid_file, "sleep").run_sync(
+                context=supervised_context(cancel_grace=0.2, timeout=1.0),
+                output=RunOutputOptions(capture=True),
+            )
+        if pid_file.exists():
+            worker_pid = int(pid_file.read_text(encoding="utf-8"))
+            asyncio.run(wait_dead(worker_pid, context="run_sync timeout worker"))
 
 
 def test_run_bytes_uses_the_supervised_policy(tmp_path: Path) -> None:
@@ -110,13 +113,17 @@ def test_run_bytes_uses_the_supervised_policy(tmp_path: Path) -> None:
 
     async def run_case() -> None:
         """Time out a byte run and require its sessioned worker to die."""
-        with pytest.raises(TimeoutExpired):
-            await tree_command(pid_file, "sleep").run_bytes(
-                context=supervised_context(cancel_grace=0.2, timeout=1.0),
-                output=RunOutputOptions(capture=True),
-            )
-        worker_pid = int(pid_file.read_text(encoding="utf-8"))
-        await wait_dead(worker_pid, context="run_bytes timeout worker")
+        async with _reap_on_failure_async(pid_file, context="run_bytes timeout worker"):
+            with pytest.raises(TimeoutExpired):
+                await tree_command(pid_file, "sleep").run_bytes(
+                    context=supervised_context(cancel_grace=0.2, timeout=1.0),
+                    output=RunOutputOptions(capture=True),
+                )
+            # The byte run can expire before the worker arms its pid file, so
+            # read it only when it exists; the fallback reap covers the rest.
+            if pid_file.exists():
+                worker_pid = int(pid_file.read_text(encoding="utf-8"))
+                await wait_dead(worker_pid, context="run_bytes timeout worker")
 
     asyncio.run(run_case())
 

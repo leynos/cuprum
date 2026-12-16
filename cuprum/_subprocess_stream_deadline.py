@@ -34,7 +34,7 @@ from cuprum._subprocess_stream_post_exit import (
     _reported_timeout,
     _WriterCompletion,
 )
-from cuprum._subprocess_stream_recovery import _settled_consumer_payloads
+from cuprum._subprocess_stream_recovery import _cancel_and_collect_settled_payloads
 from cuprum._subprocess_stream_settlement import _reconcile_bounded
 from cuprum._subprocess_timeout import _handle_stream_timeout
 
@@ -134,7 +134,7 @@ async def _reconcile_collection_timeout(
         # The reconciliation window expired, but a stream that already
         # settled still holds text the caller was promised: report it from
         # the settled consumers instead of discarding the completed capture.
-        stdout_text, stderr_text = _settled_consumer_payloads(ctx)
+        stdout_text, stderr_text = _cancel_and_collect_settled_payloads(ctx)
         _handle_stream_timeout(
             exc,
             stdout_text=stdout_text,
@@ -382,10 +382,8 @@ __all__ = [
     "_CollectionContext",
     "_CollectionExpiredError",
     "_CollectionExpiry",
+    "_cancel_and_collect_settled_payloads",
     "_reconcile_collection_timeout",
-    # Re-exported from the recovery module: the expiry route here is its only
-    # production caller, and the tests reach for it by this path.
-    "_settled_consumer_payloads",
     "_work_active",
     "_work_remaining",
 ]

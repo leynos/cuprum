@@ -975,6 +975,20 @@ differs; injected-double tests assert the double was actually called.
   CI on `c4f44fc7a` is fully green: all ten required contexts pass and
   `mergeStateStatus` is CLEAN. The remaining blocker is the stale CodeRabbit
   `CHANGES_REQUESTED`, whose review is paused.
+- 2026-12-16: Reconcile the formal review of `7f9d6bb0b` and the two failed
+  pre-merge rows. The reclaim no longer publishes a missing-record outcome for
+  a startup failure that never let a command exist, and it receives the host
+  facts as one `_ReclaimContext`. The settlement draws on what remains of the
+  run's allowance instead of starting a second one. The `sh/execution.py`
+  guarantee now states that a tracer-reparented descendant can survive
+  unreported. The side-effecting recovery helper is renamed
+  `_cancel_and_collect_settled_payloads`, matching what it does. Nine inline
+  test findings are repaired, including a failing-then-retrieved cleanup task,
+  a silence assertion for an absent signal target, settlement assertions moved
+  before the gather that would settle them, fallback reaping for both entry
+  points, Linux-only marks on the spawn-config cases, and inert signal-handler
+  doubles so `main()` cannot leave the pytest process on `SIG_DFL`. A direct
+  contract test now covers the `_supervise.py` shim.
 
 ## Outcomes & retrospective
 

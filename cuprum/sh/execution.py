@@ -72,10 +72,11 @@ class ProcessGroupPolicy(enum.StrEnum):
     descendants are stopped on ordinary exit too, so a process that must
     outlive its launcher belongs on ``launch_detached()``. The supervisor
     signals only its own unreaped children, so a recycled identifier cannot be
-    signalled. Cleanup is bounded, not absolute: a descendant in
-    uninterruptible sleep outlasts the bound, and a tracer that reparents one
-    moves it outside the subtree, so either is reported as incomplete cleanup
-    rather than reaped. It is not a sandbox: a process outside the subtree is
+    signalled. Cleanup is bounded, not absolute: a descendant still in
+    uninterruptible sleep when the forced window ends survives, and is
+    reported as incomplete cleanup. A descendant a tracer reparents leaves the
+    subtree the supervisor scans, so it is outside the guarantee and can
+    survive unreported. It is not a sandbox: a process outside the subtree is
     out of reach. The policy is Linux-only and available only through
     ``run()`` / ``run_sync()`` and their byte counterparts; other entry points
     reject it.
