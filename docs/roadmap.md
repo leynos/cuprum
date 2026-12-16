@@ -1502,28 +1502,30 @@ changing how unrelated streams are treated.
 
 ## 17. Heterogeneous typed pipelines
 
-[Issue #818](https://github.com/leynos/cuprum/issues/818) proposes the
-following implementation issues for [RFC 0003][flow-rfc] and
-[design §8.2.2][flow-design]. After RFC review, open each accepted task
-separately with its number, dependencies, target and evidence linked back
-to #818. Target §17.1 for v0.3.0. Publication of the RFC completes no
-runtime task and adds no gate to
+[Issue #818](https://github.com/leynos/cuprum/issues/818) tracks
+[RFC 0003][flow-rfc] and [design §8.2.2][flow-design]. Target §17.1 and the
+joint record and collector increment for v0.3.0. [RFC 0004][flow-contract] and
+[§18][flow-output-plan] under [#835][flow-shared] own shared contracts and
+joint issues. Section 17 owns execution and its qualification. The RFC
+completes no runtime task and adds no gate to
 [beta3](https://github.com/leynos/cuprum/issues/763).
 
 ### 17.1. Deliver a bounded linear chain
 
-- [ ] 17.1.1. Prove a private byte path from an async source through a real
-  command and a host filter to a sink ([component algebra][flow-algebra]).
+- [ ] 17.1.1. [#862][flow-862] Prove a private byte path from an async
+  source through a real command and host filter to a sink
+  ([component algebra][flow-algebra]).
   - Requires RFC review, §2.1 and agreement with
-    [#835](https://github.com/leynos/cuprum/issues/835) on byte credit,
+    [18.1.1][flow-857] on byte credit,
     closure and outcome vocabulary. Reuse [ADR-032][flow-live] drainage and
     [#445](https://github.com/leynos/cuprum/issues/445) writer ordering.
   - Success requires exact ordered delivery, a measurable stop in pulls
     under exhausted credit, concurrent stderr progress and no effects on
     invalid joins or denied commands. Run under an external watchdog.
-- [ ] 17.1.2. Integrate mixed settlement and fail-fast reporting
+- [ ] 17.1.2. [#863][flow-863] Settle mixed runs and report fail-fast decisions
   ([stopping and settlement][flow-stop]).
-  - Requires 17.1.1. Reuse [#437](https://github.com/leynos/cuprum/issues/437)
+  - Requires 17.1.1 and the shared outcomes from [18.1.1][flow-857].
+    Reuse [#437](https://github.com/leynos/cuprum/issues/437)
     control. Consult [#809](https://github.com/leynos/cuprum/issues/809)
     for synchronous polling and
     [#810](https://github.com/leynos/cuprum/issues/810)
@@ -1532,16 +1534,21 @@ runtime task and adds no gate to
     orders, one terminal observation per stage and no leaked task, child
     or descriptor after partial start, host faults, early EOF, blocked
     writes, timeout and repeated cancellation.
-- [ ] 17.1.3. Expose typed joins and explicit line conversion
+- [ ] 17.1.3. [#864][flow-864] Expose typed joins and explicit line conversion
   ([proposed design][flow-algebra]).
-  - Requires 17.1.2 and shared framing and outcome agreement with #835.
+  - Requires 17.1.2 and the conversion kernel from [18.2.2][flow-859].
   - Success requires positive and negative typing fixtures, runtime
     rejection for untyped misuse, exact split UTF-8 and newline cases,
     and passing command–filter–command and host-only scenarios. Publish
     usage and opt-in migration guidance with the API.
-- [ ] 17.1.4. Qualify command segments for release
+- [ ] 17.1.4. [#865][flow-865] Qualify command segments for release
   ([verification and decision gates][flow-checks]).
-  - Requires 17.1.3. Keep §8.3 independent.
+  - Requires 17.1.3 followed by [18.3.1][flow-860] and the mandatory
+    delivery scenarios of [18.3.2][flow-861]. Keep §8.3 independent.
+    Repeat file cases after [18.2.1][flow-858].
+  - The joint scenarios must deliver nominal records to a collector,
+    distinguish a present count or sink `None` from unavailable results,
+    and withhold values after early closure or late failure.
   - Success requires unchanged
     [#444](https://github.com/leynos/cuprum/issues/444)
     byte and text contracts, output options and events, equivalent Python
@@ -1554,15 +1561,16 @@ runtime task and adds no gate to
 Each candidate requires 17.1.4 and a separate release decision. Defer these
 until the core establishes the resource costs in [RFC 0003][flow-rfc].
 
-- [ ] 17.2.1. Admit nominal host records when generated joins reject implicit
-  serialization and tests distinguish item credit from object memory.
-- [ ] 17.2.2. Add explicit iterable and file adapters only where cancellation
+- [ ] 17.2.1. Add explicit iterable and file adapters only where cancellation
   tests prove bounded cooperative shutdown and exactly-once owned close.
-- [ ] 17.2.3. Integrate lossless tee and retained taps with
+- [ ] 17.2.2. Integrate lossless byte tee and retained taps with
   [#443](https://github.com/leynos/cuprum/issues/443) and #835 when a slow
   branch backpressures the chain and capture truncation leaves delivery
   byte-exact. Require measured benefit before adding native specialization.
+  Defer arbitrary object storage and tee pending resource accounting and replay
+  rules.
 
+[flow-shared]: https://github.com/leynos/cuprum/issues/835
 [flow-plan]: #17-heterogeneous-typed-pipelines
 [flow-rfc]: rfcs/rfc-0003-heterogeneous-typed-pipelines.md
 [flow-design]: cuprum-design.md#822-heterogeneous-typed-pipelines-proposed
@@ -1570,3 +1578,14 @@ until the core establishes the resource costs in [RFC 0003][flow-rfc].
 [flow-algebra]: rfcs/rfc-0003-heterogeneous-typed-pipelines.md#component-algebra
 [flow-stop]: rfcs/rfc-0003-heterogeneous-typed-pipelines.md#stopping-and-settlement
 [flow-checks]: rfcs/rfc-0003-heterogeneous-typed-pipelines.md#verification-and-decision-gates
+[flow-857]: https://github.com/leynos/cuprum/issues/857
+[flow-858]: https://github.com/leynos/cuprum/issues/858
+[flow-859]: https://github.com/leynos/cuprum/issues/859
+[flow-860]: https://github.com/leynos/cuprum/issues/860
+[flow-861]: https://github.com/leynos/cuprum/issues/861
+[flow-862]: https://github.com/leynos/cuprum/issues/862
+[flow-863]: https://github.com/leynos/cuprum/issues/863
+[flow-864]: https://github.com/leynos/cuprum/issues/864
+[flow-865]: https://github.com/leynos/cuprum/issues/865
+[flow-contract]: https://github.com/leynos/cuprum/blob/63f63eea0a3ea85d1ef5ed94e7dd05a1f55b02e4/docs/rfcs/rfc-0004-typed-stream-output-and-result-contracts.md
+[flow-output-plan]: https://github.com/leynos/cuprum/blob/63f63eea0a3ea85d1ef5ed94e7dd05a1f55b02e4/docs/roadmap.md#18-typed-output-and-settlement

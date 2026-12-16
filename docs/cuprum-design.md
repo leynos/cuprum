@@ -702,9 +702,8 @@ Contract notes:
   neither stream. A caller reading only `PipelineResult.captures` sees the
   final stage alone. The policy for a stream therefore bounds what the *result*
   keeps and never what a stage hands downstream.
-- When a stage exits non-zero, Cuprum terminates the remaining pipeline stages
-  and sets `PipelineResult.failure_index` to the stage that triggered
-  termination.
+- `PipelineResult.failure_index` records the first observed non-zero exit,
+  even when no termination follows. Section 8.2 describes the ordering rule.
 
 `TimeoutExpired.output` and `stderr` remain `str | bytes | None` and may
 contain partial output. A timeout can stop a child before its streams have been
@@ -1089,11 +1088,9 @@ processes concurrently, and streams data between them.
 - Only the final stage's stdout is captured. Intermediate stage stdout is
   streamed into the next stage and represented as `None` on its stage result.
 - `echo=True` tees the final stage stdout and all stage stderr streams.
-- Pipelines apply fail-fast semantics: the first stage to exit non-zero
-  terminates every other still-running stage — upstream producers and
-  downstream consumers alike — including when the final stage fails first.
-  The failing stage is surfaced via
-  `result.failure` / `result.failure_index`.
+- The first observed non-zero exit determines `result.failure` and
+  `result.failure_index`. Only a non-final first failure triggers fail-fast
+  termination of other eligible stages in a command-only pipeline.
 
 #### 6.2.4 Context manipulation and allowlists
 
@@ -3185,8 +3182,9 @@ target rather than the definition. New code imports it from
   over a lower-indexed stage that fails later.
 - `should_terminate_others(completed_idx)` is the query. It inspects state
   without changing it, so it is repeatable, and answers `True` only when the
-  completion is the latched first failure *and* is not the final stage — a
-  failing final stage has nothing left to stop.
+  completion is the latched first failure and its position precedes the final
+  stage. This positional guard says nothing about whether an upstream writer is
+  still running.
 
 Completion order governs, but it cannot separate stages that settle together.
 `asyncio.wait` returns the settled tasks as an unordered set, so
@@ -3240,18 +3238,25 @@ developers' guide documents the fields and the verification commands.
 
 #### 8.2.2 Heterogeneous typed pipelines (proposed)
 
-[RFC 0003](rfcs/rfc-0003-heterogeneous-typed-pipelines.md) proposes a
-v0.3.0 extension for [#818](https://github.com/leynos/cuprum/issues/818).
-Today `SafeCmd | SafeCmd` yields the command-only `Pipeline` of §6.1.4.
-Keep its flat command tuple, output rules, byte and text results, errors,
-events, native dispatch and synchronous entry points. No migration is needed.
-The following names describe the proposal only.
+[RFC 0003](rfcs/rfc-0003-heterogeneous-typed-pipelines.md) proposes a v0.3.0
+extension for [#818](https://github.com/leynos/cuprum/issues/818). Today
+`SafeCmd | SafeCmd` yields the command-only `Pipeline` of §6.1.4. Keep its flat
+command tuple, output rules, byte and text results, errors, events, native
+dispatch and synchronous entry points. No migration is needed. The following
+names describe the proposal only.
 
-A `Source[T]` joined to a `Filter[T, U]` produces a `Source[U]`. Joining
-a matching `Sink[U]` closes the chain into a runnable `Flow`. Port classes
-are invariant and checked before execution. Validate items at delivery for
-untyped callers. The sink acknowledges each item asynchronously and the run
-returns settlement. No sink value doubles as process status.
+A `Source[T]` joined to a `Filter[T, U]` produces a `Source[U]`. Joining a
+matching `Sink[U]` closes the chain into `Flow[None]` for per-item effects. A
+`Collector[U, R]` instead reduces the iterator to one value and closes the
+chain into `Flow[R]`. Neither terminal can feed another stage. Check invariant
+port classes and framing before execution and validate items at delivery for
+untyped callers.
+
+Awaiting `Flow[R].run()` returns the shared `Settlement[R]` on ordinary
+completion. A successful sink has a present `None`. A successful collector has
+a present reduction result, even for an empty stream. Publish neither on early
+return, failed delivery or late process failure. Keep the tagged value separate
+from retained output and per-stage status.
 
 For example, given two safe commands, a byte source, a strict UTF-8 line
 decoder, a line selector and matching terminal consumers, the proposed
@@ -3266,10 +3271,20 @@ await (data | lines | select | store_lines).run()
 `start` supplies immediate EOF. `command` takes bytes from its predecessor.
 Only stdout feeds the next stage. Decode across chunk boundaries, cap the
 pending frame and flush a final unterminated line. Require explicit encoding
-and framing to return to bytes. The core admits only `bytes` and `str`.
-Roadmap 17.2.1 defers nominal records, which would require an explicit
-encoder to cross a process boundary. Agree shared outcome types with
-[#835](https://github.com/leynos/cuprum/issues/835) before exposing them.
+and framing to return to bytes. Use `bytes`, `TextChunk` for decoded pieces and
+`str` for lines, then admit nominal records and collectors in the joint v0.3.0
+increment. A record requires an explicit serializer to cross a process
+boundary. For example, `records | flow.collect(Entry, count)` closes a
+`Source[Entry]` into a `Flow[int]` when `count` asynchronously consumes the
+iterator and returns its length.
+
+[RFC 0004][flow-contract] and [roadmap §18][flow-output-plan] under
+[#835](https://github.com/leynos/cuprum/issues/835) own representation,
+storage, outcome types, record adapters, collectors and the joint contract
+scenarios. Section 17 owns command adapters, composition, execution and
+qualification. Use the shared closure contract in the first byte slice and the
+shared framing contract for line joins. Arbitrary object retention and tee
+remain deferred.
 
 The following lifecycle shows where the single owner joins successful and
 interrupted runs. Each acquisition enters its rollback set immediately.
@@ -3289,33 +3304,40 @@ validate every stage -> acquire downstream first -> release demand
 
 Apply §8.2.1 preflight to every expanded command before starting any stage.
 Preserve scoped allowlists, validation, explicit argv and execution context.
-Host callbacks run with the caller's privileges outside command policy.
-Only cooperative tasks qualify. Blocking code needs a separate process if
-the caller requires enforceable interruption.
+Host callbacks run with the caller's privileges outside command policy. Only
+cooperative tasks qualify. Blocking code needs a separate process if the caller
+requires enforceable interruption.
 
 Reserve finite credit before each pull. Writer drain or consumption releases
-it. Bound chunks separately from item counts and application-owned memory.
-Keep one drain per stream, including concurrent stderr drainage. Share reads
-with capture and echo. A lossless tee waits for all consumers. Presentation
-sinks and optional telemetry cannot take data ownership. Reuse eligible
-native pumps between commands without a second reader. Unlike a live reader
-in §13.11, a successful join must deliver every accepted item before settling.
+it. Bound chunks separately from item counts and application-owned memory. Keep
+one drain per stream, including concurrent stderr drainage. Share reads with
+capture and echo. A lossless tee waits for all consumers. Presentation sinks
+and optional telemetry cannot take data ownership. Reuse eligible native pumps
+between commands without a second reader. Unlike a live reader in §13.11, a
+successful join must deliver every accepted item before settling.
 
-On early closure wake writers, stop the upstream prefix, drain the suffix
-and report incomplete delivery. Extend completion ordering to host failures
-and non-zero exits, keeping the first observed failure and resolving batch
-ties by stage index. On failure, timeout or cancellation, close inputs,
-cancel tasks, terminate remaining children and join all owned work. Repeated
-cancellation rejoins one shielded cleanup under a shared teardown budget.
-Report overruns and retain ownership until joined. Uncooperative Python
-code can outlive that budget.
+Reuse the completion ordering but drop the final-position guard for mixed
+execution. A failing sink or collector must wake blocked writers and stop
+upstream work even though it occupies the last position.
+
+On early closure wake writers, stop the upstream prefix, drain the suffix and
+report incomplete delivery. Extend completion ordering to host failures and
+non-zero exits, keeping the first observed failure and resolving batch ties by
+stage index. On failure, timeout or cancellation, close inputs, cancel tasks,
+terminate remaining children and join all owned work. Repeated cancellation
+rejoins one shielded cleanup under a shared teardown budget. Report overruns
+and retain ownership until joined. Uncooperative Python code can outlive that
+budget.
 
 Keep actual exits and terminal process events distinct from stage outcomes.
 Identify host work by position and kind, with success, failure, cancellation,
-timeout, abandonment or early closure and no synthetic process fields.
-Emit redacted terminal observations even for skipped positions. The
-[roadmap](roadmap.md#17-heterogeneous-typed-pipelines) gates these changes
-on real-child delivery, teardown, compatibility and performance evidence.
+timeout, abandonment or early closure and no synthetic process fields. Emit
+redacted terminal observations even for skipped positions. The
+[roadmap](roadmap.md#17-heterogeneous-typed-pipelines) gates these changes on
+real-child delivery, teardown, compatibility and performance evidence.
+
+[flow-contract]: https://github.com/leynos/cuprum/blob/63f63eea0a3ea85d1ef5ed94e7dd05a1f55b02e4/docs/rfcs/rfc-0004-typed-stream-output-and-result-contracts.md
+[flow-output-plan]: https://github.com/leynos/cuprum/blob/63f63eea0a3ea85d1ef5ed94e7dd05a1f55b02e4/docs/roadmap.md#18-typed-output-and-settlement
 
 ### 8.3 Parallel Execution (non‑pipeline)
 
