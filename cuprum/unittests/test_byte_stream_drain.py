@@ -19,6 +19,7 @@ from cuprum import (
     ExecutionContext,
     LiveStreamError,
     RunOutputOptions,
+    StdinStream,
     StreamClaimedError,
     StreamClosure,
     StreamClosures,
@@ -166,33 +167,67 @@ def test_drain_handles_the_stdout_first_child() -> None:
 
 
 def test_drain_does_not_settle_the_run() -> None:
-    """A drain leaves the child running and the result unset."""
+    """A drain leaves the child running and the result unset.
 
-    async def scenario() -> None:
-        """Drain, then prove the child has not been stopped or settled."""
+    The child writes one byte to stdout and then blocks on stdin, so its
+    streams do not end on their own. The stdout consumer releases stdin from
+    inside the drain, which is the only way this child can finish; the stderr
+    consumer only records. A drain that returned with both streams at ``EOF``
+    and ``result`` still ``None`` therefore proves the helper did not settle,
+    rather than merely winning a race with a child about to exit.
+    """
+
+    async def scenario() -> tuple[bytes, bool]:
+        """Drain a stdin-gated child, releasing it from the callback."""
         code = (
-            "import sys, time\n"
-            "sys.stdout.buffer.write(b'ready')\n"
+            "import sys\n"
+            "sys.stdout.buffer.write(b'go')\n"
             "sys.stdout.buffer.flush()\n"
-            "time.sleep(0.3)\n"
+            "sys.stdin.buffer.read()\n"
             "sys.stderr.buffer.write(b'late')\n"
             "sys.stderr.buffer.flush()\n"
         )
-        async with await _start(code) as handle:
-            out = bytearray()
-            err = bytearray()
-            await asyncio.wait_for(
-                handle.drain(stdout=_collect(out), stderr=_collect(err)),
+        released = asyncio.Event()
+
+        async def produce() -> cabc.AsyncIterator[bytes]:
+            """Hold the child's stdin open until a consumer releases it."""
+            await released.wait()
+            for _ in ():
+                yield b""
+
+        async def release_then_record(chunk: ByteChunk) -> None:
+            """Release the child once its only stdout byte has arrived."""
+            await asyncio.sleep(0)
+            released.set()
+            seen_stdout.append(chunk.data)
+
+        seen_stdout: list[bytes] = []
+        err = bytearray()
+        handle = await _PYTHON("-c", code).start_bytes(
+            stdin=StdinStream(produce()),
+            max_buffered_bytes=_SMALL_BOUND,
+        )
+        try:
+            closures = await asyncio.wait_for(
+                handle.drain(stdout=release_then_record, stderr=_collect(err)),
                 _AWAIT_TIMEOUT_S,
             )
-            assert handle.result is None, "a drain must not settle the run"
+            unsettled = handle.result is None
+            assert closures.both_ended_cleanly(), (
+                f"both streams must end cleanly, got {closures!r}"
+            )
             assert handle.pid is not None, "the child must still be owned"
-            result = await handle.wait()
+            result = await asyncio.wait_for(handle.wait(), _AWAIT_TIMEOUT_S)
+        finally:
+            released.set()
+            await handle.terminate()
         assert result.ok, f"the child exited {result.exit_code}"
-        assert bytes(out) == b"ready"
-        assert bytes(err) == b"late"
+        assert b"".join(seen_stdout) == b"go", f"stdout consumer saw {seen_stdout!r}"
+        assert bytes(err) == b"late", f"stderr consumer received {bytes(err)!r}"
+        return b"".join(seen_stdout), unsettled
 
-    asyncio.run(scenario())
+    _out, unsettled = asyncio.run(scenario())
+    assert unsettled, "a drain must not settle a run whose child is still live"
 
 
 def test_drain_reports_the_closures_a_reader_already_reached() -> None:
