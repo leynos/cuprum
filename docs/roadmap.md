@@ -60,6 +60,23 @@ done.
   - [x] Correct the pipeline docstrings that claimed the head inherited stdin.
   - [x] Document the migration, including redirected parent input, in the users'
     guide, the migration guide, and the changelog.
+- [x] A concurrent live-byte drain (issue `#830`):
+  `RunningBytesCommand.drain()` consumes both live readers concurrently and
+  reports each stream's actual closure, so an adopter does not have to
+  reproduce the concurrency choreography for a child that can fill either
+  stream first. The users' guide now leads with the helper, explains the
+  backpressure mechanism and why the independent readers remain, and the
+  bounded-capture section gains a fail-closed example. The decision amends
+  [ADR-032](adrs/adr-0032-owned-live-byte-streams.md).
+  - [x] Add the public vocabulary, the reader claim, and the helper without
+    changing any existing signature.
+  - [x] Supervise both consumers with a sibling-cancelling supervisor, since a
+    `TaskGroup` does not cancel siblings for a cancelled consumer.
+  - [x] Prove the Ishiban failure with a real-child regression and a
+    sequential-reader control, and cover cancellation, contention, and
+    recovery deterministically.
+  - [x] Rewrite the guide, amend the ADR, and update the design, developer,
+    layout, changelog, and migration documents.
 - [x] Owned live byte streams (issue `#706`): `SafeCmd.start_bytes()` returns a
   `RunningBytesCommand` whose `stdout` and `stderr` are independent
   `ByteStreamReader`s over lossless, byte-bounded per-stream queues, with

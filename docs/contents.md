@@ -256,6 +256,9 @@ and the content boundary.
   - [Import-time cost plan][execplan-823] - attribution of the beta2-to-beta3
     import regression and the lazy package-root facade it justified, with the
     measured evidence under `profiling/issue-823-import-time/`.
+  - [Concurrent live-byte drain plan][execplan-830] - implementation and
+    validation for issue #830's `RunningBytesCommand.drain()` and the users'
+    guide correction that replaces the hanging read order.
 - [Tee hot-path profiling baseline (2026-06-12)][tee-baseline] - measured
   hotspot verdicts from the tee profiling harness, gating ADR-002 Phase 2.
 - [Tee hot-path read-size sweep (2026-08-29)][tee-read-size-sweep] - the
@@ -320,6 +323,7 @@ and the content boundary.
 [adr-033]: adrs/adr-0033-owned-handle-lifetime-budget.md
 [adr-034]: adrs/adr-0034-default-standalone-command-stdin-to-end-of-file.md
 [execplan-777]: execplans/issue-777-audition-validated-integer-crates-at-the-buffersize-boundary.md
+[execplan-830]: execplans/issue-830-add-concurrent-live-byte-drain-helper-and-clarify-independent-stream-usage.md
 [execplan-832]: execplans/issue-832-offer-a-bounded-supervised-teardown-for-start-bytes.md
 [adr-035]: adrs/adr-0035-serialize-worktree-project-environment-access.md
 [adr-036]: adrs/adr-0036-session-leadership-inseparable-from-process-group-ownership.md
