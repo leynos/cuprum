@@ -126,12 +126,22 @@ async def settle_cleanup(process: asyncio.subprocess.Process) -> None:
     await _settle_cleanup(supervised)
 
 
-async def _settle_cleanup(supervised: _SupervisedView) -> None:
-    """Settle one wrapper's cleanup within its allowance."""
+async def _settle_cleanup(
+    supervised: _SupervisedView,
+    *,
+    remaining: float | None = None,
+) -> None:
+    """Settle one wrapper's cleanup within its allowance.
+
+    *remaining* is what a caller has left of the run's allowance; ``None``
+    means the full allowance is still available.
+    """
     task = supervised.cleanup_task
     if task is None or supervised.allowance_expired:
         return
     allowance = supervised.cleanup_allowance
+    if remaining is not None:
+        allowance = max(0.0, min(allowance, remaining))
     try:
         await asyncio.wait_for(asyncio.shield(task), allowance)
     except TimeoutError:
@@ -184,10 +194,15 @@ async def terminate_supervised_process(
         return True
     process.terminate()
     allowance = max(0.0, grace_period) + _SUPERVISED_CLEANUP_ALLOWANCE_S
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + allowance
     try:
         await asyncio.wait_for(process.wait(), allowance)
     except _SupervisedStatusMissingError:
-        await _settle_cleanup(process)
+        # The status error can arrive late in this graceful wait, so the
+        # settlement draws on what the wait left. The whole teardown, not each
+        # phase, is what the documented bound covers.
+        await _settle_cleanup(process, remaining=max(0.0, deadline - loop.time()))
         return False
     except TimeoutError:
         process.kill()
