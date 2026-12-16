@@ -184,6 +184,15 @@ async def _await_consumers_bounded(
             if done:
                 continue
             if not state.unproven:
+                # Re-decide before expiring. The bound above was chosen before
+                # the wait, so a deadline that expired *during* it would
+                # otherwise raise with the pre-wait decision — a different
+                # outcome from the same state arriving at the next round
+                # already expired, and one that skips the pipe window a
+                # survivor-held pipe is owed. A renewed window loops instead.
+                bound, _ = _drain_bound(ctx.execution, ctx.tasks, state)
+                if bound is not None and bound > 0:
+                    continue
                 raise _CollectionExpiredError(preserve=state.preserve)
             _continue_after_wait(ctx.execution, ctx.tasks, state, clock())
     finally:
