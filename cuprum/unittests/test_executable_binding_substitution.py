@@ -364,3 +364,94 @@ def test_the_execution_boundary_shares_the_same_namespace_rule(
         f"the resolver's result is used verbatim, got {result.resolved_path!r}"
     )
     assert local.exists(), "the local target must remain the file that ran"
+
+
+@_requires_posix
+def test_a_binding_registered_before_the_target_runs_once_it_appears(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Construction is syntactic, so a binding may precede the file it names.
+
+    The binding is registered while ``./toolprobe`` is absent, then the file is
+    created and the same binding executes. This pins that the fix did not turn
+    construction into a filesystem probe: a binding is valid to create before
+    the target exists, and the launch fails only if it is still absent when a
+    command runs.
+    """
+    workdir, pathdir = _local_env(tmp_path)
+    monkeypatch.chdir(workdir)
+    program = Program(_TOOL_NAME)
+    catalogue = _catalogue(program, name="substitution-created-later")
+    local = workdir / _TOOL_NAME
+    assert not local.exists(), "the target must be absent at registration time"
+
+    with (
+        scoped(ScopeConfig(allowlist=frozenset([program]))),
+        bind_executable(program, f"./{_TOOL_NAME}", allow_relative=True),
+    ):
+        # Registration succeeded with no file present; now create it.
+        _write_executable(
+            local,
+            _SCRIPT.format(interpreter=sys.executable, marker=_LOCAL_MARKER),
+        )
+        _write_executable(
+            pathdir / _TOOL_NAME,
+            _SCRIPT.format(interpreter=sys.executable, marker=_PATH_MARKER),
+        )
+        result = sh.make(program, catalogue=catalogue)().run_sync(
+            output=RunOutputOptions(capture=True, echo=False),
+            context=ExecutionContext(
+                env={"PATH": str(pathdir)},
+                env_mode=EnvMode.OVERLAY,
+            ),
+        )
+
+    assert result.stdout == f"{_LOCAL_MARKER}:./{_TOOL_NAME}\n", (
+        f"the file created after registration must run, got {result.stdout!r}"
+    )
+
+
+@_requires_posix
+def test_a_command_built_before_the_scope_binds_when_it_runs(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Selection happens at execution, so a pre-built command still binds.
+
+    The command is constructed outside any scope and only executed inside the
+    binding's scope. A run that resolved at construction would use the
+    catalogued name — the ``PATH`` decoy here — so only the local marker proves
+    the binding applied at spawn.
+    """
+    workdir, pathdir = _local_env(tmp_path)
+    monkeypatch.chdir(workdir)
+    program = Program(_TOOL_NAME)
+    catalogue = _catalogue(program, name="substitution-built-earlier")
+    command = sh.make(program, catalogue=catalogue)()
+    _write_executable(
+        workdir / _TOOL_NAME,
+        _SCRIPT.format(interpreter=sys.executable, marker=_LOCAL_MARKER),
+    )
+    _write_executable(
+        pathdir / _TOOL_NAME,
+        _SCRIPT.format(interpreter=sys.executable, marker=_PATH_MARKER),
+    )
+    context = ExecutionContext(
+        env={"PATH": str(pathdir)},
+        env_mode=EnvMode.OVERLAY,
+    )
+
+    with (
+        scoped(ScopeConfig(allowlist=frozenset([program]))),
+        bind_executable(program, f"./{_TOOL_NAME}", allow_relative=True),
+    ):
+        result = command.run_sync(
+            output=RunOutputOptions(capture=True, echo=False),
+            context=context,
+        )
+
+    assert result.stdout == f"{_LOCAL_MARKER}:./{_TOOL_NAME}\n", (
+        f"a command built before the scope must bind at execution, got "
+        f"{result.stdout!r}"
+    )
