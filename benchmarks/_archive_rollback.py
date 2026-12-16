@@ -207,10 +207,16 @@ def _rollback_outputs(
 def _discard_durable_restores(
     record: _PublishRecord,
     state: _RollbackState,
-    directory: pth.Path,
 ) -> None:
-    """Discard backups whose restores are now durable in *directory*."""
-    for destination in [d for d in state.restored if d.parent == directory]:
+    """Discard the backups of restores whose directory sync has returned.
+
+    This runs as its own step after the sync pass, so the sync records only
+    durability. A backup is held until the sync of the directory holding its
+    restored destination has returned, because until then the backup is the
+    only durable copy; an interrupted sync pass therefore keeps every backup
+    whose durability was never established.
+    """
+    for destination in [d for d in state.restored if d.parent in state.synced]:
         backup = record.backups.get(destination)
         if backup is None:
             state.restored.discard(destination)
@@ -226,7 +232,6 @@ def _mark_unresolved(state: _RollbackState, affected: cabc.Set[pth.Path]) -> Non
 
 
 def _sync_one_rollback_directory(
-    record: _PublishRecord,
     state: _RollbackState,
     directory: pth.Path,
 ) -> None:
@@ -243,18 +248,21 @@ def _sync_one_rollback_directory(
         state.failures.append(exc)
         _mark_unresolved(state, affected)
         return
-    # The sync has returned, so this directory's restores are durable. An
-    # interrupt during the backup cleanup must not revoke that, which is why
-    # the cleanup runs outside the sync's own failure handling.
+    # The sync has returned, so this directory's restores are durable. The
+    # backups those restores no longer need are discarded by a separate step,
+    # so this pass only records durability.
     state.synced.add(directory)
-    _discard_durable_restores(record, state, directory)
 
 
 def _sync_rollback_directories(
     record: _PublishRecord,
     state: _RollbackState,
 ) -> None:
-    """Sync every directory changed by rollback, recording sync failures."""
+    """Sync every directory changed by rollback, recording sync failures.
+
+    The pass records which directories are durable in ``state.synced``; it
+    performs no cleanup, so an interruption leaves every backup in place.
+    """
     try:
         directories = {destination.parent for destination in state.changed}
         directories.update(directory.parent for directory in record.created)
@@ -264,7 +272,7 @@ def _sync_rollback_directories(
             reverse=True,
         )
         for directory in ordered:
-            _sync_one_rollback_directory(record, state, directory)
+            _sync_one_rollback_directory(state, directory)
     except BaseException as exc:
         # An interrupt is not an ordinary failure: every restored destination
         # whose directory has not completed its sync must be reported. This
@@ -311,12 +319,20 @@ def _finish_recovery(
     try:
         _sync_rollback_directories(record, state)
     except BaseException:  # ruff: ignore[blind-except] - interruptions must retain staging.
+        # The pass raised, so only the directories whose sync returned are
+        # durable; their backups are safe to drop, and the rest stay because
+        # the refreshed manifest must still name them.
+        _discard_durable_restores(record, state)
         raise_incomplete(record, state, context)
+    # Every restored destination's directory is durable now, so the backups
+    # that protected them are no longer the only copy. Dropping them before
+    # the report is what makes a refreshed manifest list only the backups that
+    # remain.
+    _discard_durable_restores(record, state)
     if state.failures:
         raise_incomplete(record, state, context)
-    # Publication failed but every destination was restored. A staged payload
-    # that never landed is still staging ownership, which the staging cleanup
-    # removes; it is not a failure of the rolled-back outputs.
+    # A staged payload that never landed is still staging ownership, which the
+    # staging cleanup removes; it is not a failure of the rolled-back outputs.
     discard_settled_backups(record)
     removed = remove_created_directories(record.created)
     with suppress(OSError):
