@@ -41,6 +41,7 @@ from cuprum._subprocess_timeout import _handle_stream_timeout
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
+    from cuprum._line_callbacks import _LineActivity
     from cuprum._subprocess_execution import _SubprocessExecution
     from cuprum._subprocess_wait_types import (
         _DrainContext,
@@ -51,12 +52,19 @@ if typ.TYPE_CHECKING:
 
 @dc.dataclass(frozen=True, slots=True)
 class _CollectionContext:
-    """The run state one streamed post-exit collection reconciles."""
+    """The run state one streamed post-exit collection reconciles.
+
+    *activity* is the run's mutable line tracker, carried here rather than on
+    the frozen execution configuration: it changes as callbacks start and end,
+    and a bundle that every stage reads for its settings is the wrong place for
+    state that moves.
+    """
 
     process: asyncio.subprocess.Process
     execution: _SubprocessExecution
     tasks: _RunTaskOwnership
     pid: int | None
+    activity: _LineActivity | None = None
 
 
 class _CollectionExpiredError(TimeoutError):
@@ -162,14 +170,28 @@ async def _reconcile_collection_timeout(
 def _work_active(
     execution: _SubprocessExecution,
     tasks: _RunTaskOwnership,
+    activity: _LineActivity | None = None,
 ) -> bool:
-    """Return whether line or stdin work is running right now."""
+    """Return whether line or stdin work is running right now.
+
+    *activity* is the run's line tracker. It is passed in rather than read from
+    the execution configuration, whose bundle is frozen: a record of what
+    callbacks are doing changes many times per run and does not belong on a
+    configuration every stage reads for its settings.
+
+    Returns
+    -------
+    bool
+        Whether line or stdin work is still running.
+    """
     if tasks.stdin_task is not None and not tasks.stdin_task.done():
         return True
     if getattr(execution, "on_line", None) is None:
         return False
-    activity = getattr(execution, "line_activity", None)
-    return activity is not None and activity.in_flight > 0
+    tracker = (
+        activity if activity is not None else getattr(execution, "line_activity", None)
+    )
+    return tracker is not None and tracker.in_flight > 0
 
 
 def _work_remaining(
@@ -202,6 +224,9 @@ class _DrainState:
     writer: _WriterCompletion
     settled_since: float | None = None
     preserve: bool = False
+    # The run's mutable line tracker. It lives here, with the other per-wait
+    # state, rather than on the frozen execution configuration.
+    activity: _LineActivity | None = None
 
 
 def _late_completion(
@@ -250,6 +275,7 @@ def _work_deadline_for_drain(
 def _eof_bound(
     execution: _SubprocessExecution,
     state: _DrainState,
+    activity: _LineActivity | None = None,
 ) -> tuple[float, bool]:
     """Return the pipe-window budget and whether it preserves the result.
 
@@ -273,8 +299,10 @@ def _eof_bound(
         The seconds left in the pipe window, and whether an expiry now would
         preserve the command's result.
     """
-    activity = getattr(execution, "line_activity", None)
-    completed = getattr(activity, "last_completed", None)
+    tracker = (
+        activity if activity is not None else getattr(execution, "line_activity", None)
+    )
+    completed = getattr(tracker, "last_completed", None)
     started = state.settled_since
     if started is None:
         started = state.clock()
@@ -302,30 +330,40 @@ def _drain_bound(
     execution: _SubprocessExecution,
     tasks: _RunTaskOwnership,
     state: _DrainState,
+    activity: _LineActivity | None = None,
 ) -> tuple[float | None, bool]:
-    """Return one wait's bound and whether it preserves the result."""
+    """Return one wait's bound and whether it preserves the result.
+
+    *activity* is the run's line tracker; see :func:`_work_active`.
+
+    Returns
+    -------
+    tuple[float | None, bool]
+        The seconds this wait may run, and whether an expiry now preserves the
+        command's result.
+    """
     if not state.unproven:
         state.preserve = False
         remaining = _deadline_for_collection(execution)
         if _supervised_deadline_expired(execution, remaining):
-            if _work_active(execution, tasks) or _io_finished_late(
+            if _work_active(execution, tasks, state.activity) or _io_finished_late(
                 execution,
                 state.writer,
             ):
                 return 0.0, False
             if state.settled_since is None:
                 state.settled_since = state.clock()
-            bound, preserves = _eof_bound(execution, state)
+            bound, preserves = _eof_bound(execution, state, activity)
             state.preserve = preserves
             return bound, preserves
         return remaining, False
-    if _work_active(execution, tasks):
+    if _work_active(execution, tasks, state.activity):
         state.settled_since = None
         state.preserve = False
         return _work_remaining(execution, state.work_started, state.clock), False
     if state.settled_since is None:
         state.settled_since = state.clock()
-    bound, preserves = _eof_bound(execution, state)
+    bound, preserves = _eof_bound(execution, state, activity)
     state.preserve = preserves
     return bound, preserves
 
@@ -360,7 +398,7 @@ def _continue_after_wait(
     now: float,
 ) -> None:
     """Return to the wait, or raise when the current window has expired."""
-    if _work_active(execution, tasks):
+    if _work_active(execution, tasks, state.activity):
         _continue_active_work(execution, state)
         return
     if _line_work_is_late(execution, state):

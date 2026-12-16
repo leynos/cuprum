@@ -35,11 +35,11 @@ import dataclasses as dc
 import typing as typ
 
 from cuprum import _wait4_spawn
+from cuprum._constants import DEFAULT_MAX_LINE_CHARS
 
 # Imported at runtime, not under ``TYPE_CHECKING``: the two policies below are
 # the bundle's own default values, so the names must resolve when the class body
 # executes.
-from cuprum._constants import DEFAULT_MAX_LINE_CHARS
 from cuprum._line_callbacks import _LineActivity
 from cuprum._pipeline_types import _EventDetails
 from cuprum._stdio_ownership import (
@@ -143,10 +143,11 @@ class _SubprocessExecution:
     idle: _IdleMonitor | None = None
     delivery_worker: _DeliveryWorker | None = None
     delivery_grace_s: float | None = None
-    relay_diagnostics: tuple[_RelayDiagnostics, _RelayDiagnostics] | None = None
-    # Shared per-line activity record, so the post-exit collection can tell a
-    # reader waiting for end-of-file from a callback still running.
+    # The run's line tracker. It is mutable state rather than configuration,
+    # so the stream drain carries it on its own per-run context; this field is
+    # the composition root that creates it for the run.
     line_activity: _LineActivity = dc.field(default_factory=_LineActivity)
+    relay_diagnostics: tuple[_RelayDiagnostics, _RelayDiagnostics] | None = None
 
     @property
     def owns_process_group(self) -> bool:
