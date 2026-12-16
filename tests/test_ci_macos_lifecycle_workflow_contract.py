@@ -10,7 +10,13 @@ the declaration; the runtime contract belongs to
 
 from __future__ import annotations
 
+import ast
+import fnmatch
 import typing as typ
+
+if typ.TYPE_CHECKING:
+    import collections.abc as cabc
+from pathlib import Path
 
 from tests.helpers.ci_runners import MACOS_LABEL
 from tests.helpers.ci_shared_actions import pins_action
@@ -60,6 +66,15 @@ SUPPORT_PATHS = frozenset({
     "cuprum/unittests/_supervisor_cleanup_support.py",
 })
 PRODUCTION_PATHS = frozenset({
+    # Modules the selected cases import but no glob above reaches. Without
+    # these, a pull request that changes them skips the leg entirely.
+    "cuprum/_capture_accumulators.py",
+    "cuprum/_capture_decode.py",
+    "cuprum/_capture_types.py",
+    "cuprum/_line_callbacks.py",
+    "cuprum/_wait4_spawn.py",
+    "cuprum/capture_policy.py",
+    "cuprum/unittests/_supervised_descendants_support.py",
     "cuprum/_process*.py",
     "cuprum/_supervise*.py",
     "cuprum/_supervisor*.py",
@@ -306,3 +321,41 @@ def test_the_result_summary_runs_even_when_the_leg_fails() -> None:
     assert "LIFECYCLE_OUTCOME" in script, (
         "the summary must name the guarded step's outcome"
     )
+
+
+def test_the_path_sets_cover_every_module_the_cases_import() -> None:
+    """Every cuprum module the selected cases import is watched by the leg.
+
+    The leg is selected by path, so a module it imports but the filter omits
+    would let a pull request change what the leg measures without running it.
+    The sets are only worth pinning if they cover the real imports, which makes
+    this the check that keeps them honest as the cases grow.
+    """
+    imported = _cuprum_modules_imported_by(TARGETS)
+    declared = PRODUCTION_PATHS | SUPPORT_PATHS
+    uncovered = sorted(
+        module
+        for module in imported
+        if not any(fnmatch.fnmatch(module, pattern) for pattern in declared)
+    )
+
+    assert not uncovered, (
+        "these modules are imported by the selected cases but no declared path "
+        f"or glob reaches them: {uncovered}"
+    )
+
+
+def _cuprum_modules_imported_by(targets: cabc.Iterable[str]) -> set[str]:
+    """Return the ``cuprum`` modules *targets* import, as repository paths."""
+    root = Path(__file__).resolve().parents[1]
+    imported: set[str] = set()
+    for target in targets:
+        tree = ast.parse((root / target).read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.ImportFrom):
+                continue
+            module = node.module
+            if module is None or module.split(".")[0] != "cuprum":
+                continue
+            imported.add(module.replace(".", "/") + ".py")
+    return {module for module in imported if (root / module).is_file()}
