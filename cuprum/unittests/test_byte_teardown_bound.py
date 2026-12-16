@@ -231,7 +231,7 @@ def test_the_handoff_event_names_the_bounded_reap_operation() -> None:
             f"the event must name the child, got {event!r}"
         )
         assert getattr(event, "error_type", None) == TimeoutError.__name__, (
-            f"the overrun must be categorised as a timeout, got {event!r}"
+            f"the overrun must be categorized as a timeout, got {event!r}"
         )
         assert "teardown exceeded" in str(getattr(event, "note", "")), (
             f"the note must describe the overrun, got {event!r}"

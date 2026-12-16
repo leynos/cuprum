@@ -153,26 +153,16 @@ class ExecutionContext:
         child in the parent's group and signals only the direct child on
         teardown; ``OWN_GROUP`` spawns the child as the leader of its own
         session and process group on POSIX and terminates that whole group.
-        A member may be given either as a :class:`ProcessGroupPolicy` or as
-        the string spelling of one, which ``__post_init__`` resolves to the
-        member it names and rejects if it names none. See
-        :class:`ProcessGroupPolicy`.
+        A member may be given either as a :class:`ProcessGroupPolicy` or as the
+        string spelling of one, which ``__post_init__`` resolves and validates.
     teardown_timeout:
         Optional bound, in seconds, on the caller's wait for a live byte
-        handle's ``async with`` teardown. ``None`` waits for that teardown to
-        finish however long it takes, which is the contract every handle had
-        before this option existed. A number bounds only *this caller*: when it
-        expires, the stop, reap, and settlement continue under a supervised
-        background task and the overrun is reported on the ``teardown_error``
-        observe event with ``operation="reap"``. The child is therefore still
-        reaped and no waiter is leaked, but a failure discovered after the
-        bound reaches an operator through that event and the
-        ``cuprum.lifecycle`` log record rather than being raised here.
-        It bounds neither the child nor ``cancel_grace``: a child that does not
-        act on ``SIGKILL`` keeps running, and the escalation to ``SIGKILL``
-        still happens after the grace however small this bound is. Applies to
-        ``start_bytes()`` handles; ``start()`` handles keep their wait-through
-        teardown. See the users' guide for the full contract.
+        handle's ``async with`` teardown. ``None`` awaits that teardown however
+        long it takes. A number leaves the stop, reap, and settlement running
+        under a supervised task once it expires, reporting the overrun on the
+        ``teardown_error`` event with ``operation="reap"``: the child is still
+        reaped and no waiter is leaked while the caller proceeds. It bounds
+        neither the child nor ``cancel_grace``, and ``start()`` ignores it.
 
     """
 
@@ -188,26 +178,20 @@ class ExecutionContext:
     tags: cabc.Mapping[str, object] | None = None
     env_mode: EnvMode = EnvMode.OVERLAY
     process_group: ProcessGroupPolicy | str = ProcessGroupPolicy.INHERIT
-    # Last, so every established positional slot keeps its field. This one was
-    # never positional before it existed, so appending rebinds nothing.
+    # Appended last so no established positional slot is rebound; this one
+    # never was positional before it existed.
     teardown_timeout: float | None = None
 
     def __post_init__(self) -> None:
-        """Normalize the process-group policy, then validate the cleanup graces.
+        """Normalize the process-group policy, then validate both graces.
 
-        The field accepts a plain string so a caller can spell the policy as
-        its value; ``__post_init__`` narrows it to a member, which every
-        consumer in the execution layer then compares with ``is``. Without
-        this step a string would compare unequal to every member and silently
-        select the default, so a caller asking for an owned group would get
-        the inherited one and no error to show for it.
+        The policy accepts a string so a caller can spell it as its value; this
+        narrows it to a member, which consumers then compare with ``is``.
 
         Raises
         ------
         ValueError
-            If ``process_group`` names no member, or
-            ``native_pump_cleanup_grace`` is not a valid grace period, or
-            ``teardown_timeout`` is negative or not finite.
+            If ``process_group`` names no member, or a grace is invalid.
         """
         object.__setattr__(
             self,
@@ -222,10 +206,8 @@ class ExecutionContext:
             msg = "ExecutionContext native_pump_cleanup_grace must not be None"
             raise ValueError(msg)
         object.__setattr__(self, "native_pump_cleanup_grace", cleanup_grace)
-        # Coerced and range-checked here so a caller sees a rejected bound on
-        # construction rather than on the teardown of a child it spent time
-        # starting. ``None`` stays ``None``: it is the default wait-through
-        # contract, not a zero-length bound.
+        # Checked here so a rejected bound surfaces before a child starts;
+        # ``None`` stays ``None``, the wait-through default.
         object.__setattr__(
             self,
             "teardown_timeout",

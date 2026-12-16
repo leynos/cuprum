@@ -475,6 +475,39 @@ untouched: the first stage has always read `/dev/null`. See
 [A command with no input reads end-of-file](users-guide.md#a-command-with-no-input-reads-end-of-file)
 for the full contract.
 
+### A live byte handle's teardown can be bounded
+
+`SafeCmd.start_bytes()` bounds the grace between `SIGTERM` and `SIGKILL`, but
+the reap that follows had no ceiling: a child the kernel holds in
+uninterruptible sleep keeps its reaper waiting, and the `async with` block
+waits with it. A caller that owns one generation of a child at a time could not
+start the next until that wait ended.
+
+`ExecutionContext` gains a trailing `teardown_timeout` field that bounds the
+_caller's_ wait. When it expires, the stop, reap, and settlement continue under
+a task Cuprum retains, the overrun is reported on the `teardown_error` observe
+event with `operation="reap"`, and the block returns:
+
+```python
+from cuprum import ExecutionContext
+
+context = ExecutionContext(cancel_grace=3.0, teardown_timeout=5.0)
+```
+
+Nothing changes unless a caller sets it. `None` is the default and keeps the
+wait-through-cleanup contract, `RunningCommand` (`start()`) ignores the field
+entirely, and the escalation to `SIGKILL` still happens after `cancel_grace`
+however small the bound is. The one behaviour to know before opting in is the
+trade: a teardown failure discovered after the handoff is reported on the
+`teardown_error` event and the `cuprum.lifecycle` log record rather than being
+raised from the block. See
+[Bound the teardown's wait for a live byte handle](users-guide.md#bound-the-teardowns-wait-for-a-live-byte-handle)
+for the full contract.
+
+Because the field is an `ExecutionContext` field, it also joins the builder's
+reserved keywords: a child flag of that name is refused with the documented
+`TypeError`.
+
 ## Breaking changes
 
 ### Capture and echo moved to `RunOutputOptions`

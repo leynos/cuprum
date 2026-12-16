@@ -29,6 +29,21 @@ done.
     downstream launcher.
   - [x] Gate each clause with a documentation contract test, so a later rewrite
     cannot silently drop it.
+- [x] Bounded, supervised teardown for `start_bytes()` (issue `#832`):
+  `ExecutionContext.teardown_timeout` bounds the caller's wait for a live byte
+  handle's `async with` teardown, and the stop, reap, and settlement continue
+  under a supervised task when it expires. The decision is recorded in
+  [ADR-037](adrs/adr-0037-bound-a-live-byte-handles-teardown-for-its-caller.md).
+  - [x] Add the opt-in context field, appended last and validated on
+    construction.
+  - [x] Implement the supervised teardown, reusing the existing stop and
+    settlement arbitration rather than restating it.
+  - [x] Report the overrun on the `teardown_error` event with the bounded
+    `reap` operation, and keep the default path untouched.
+  - [x] Prove the caller's wait is bounded while the child is still supervised,
+    with gated doubles rather than a kernel-level stall.
+  - [x] Document the contract, the trade, and the option's interaction with the
+    reserved builder keywords.
 - [x] Default standalone command stdin to end-of-file (issue `#819`): a
   standalone command that supplies neither a stdin source nor an explicit
   `RunOutputOptions.stdin` target hands its child `devnull`, so it reads zero

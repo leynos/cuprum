@@ -1,9 +1,9 @@
 # Offer a bounded, supervised teardown for `start_bytes` (#832)
 
-This ExecPlan (execution plan) is a living document. The sections
-`Constraints`, `Tolerances`, `Risks`, `Progress`, `Surprises & Discoveries`,
-`Decision log`, `Outcomes & retrospective`, `Conformance basis`, and
-`Verification plan` must be kept up to date as work proceeds.
+This ExecPlan (execution plan) is a living document. The sections `Constraints`,
+`Tolerances`, `Risks`, `Progress`, `Surprises & Discoveries`, `Decision log`,
+`Outcomes & retrospective`, `Conformance basis`, and `Verification plan` must
+be kept up to date as work proceeds.
 
 Status: IN PROGRESS
 
@@ -19,10 +19,10 @@ ceiling, and the caller with it.
 
 That matters for a caller that owns a long-lived child one generation at a
 time. An observer or stream owner that cancels one generation and awaits its
-teardown cannot start the next generation until the reap returns. The
-adopter's previous in-house adapter bounded that wait with a seven-second
-backstop, but the backstop abandoned the reap and leaked an unreaped child,
-which is the failure a caller must not cause.
+teardown cannot start the next generation until the reap returns. The adopter's
+previous in-house adapter bounded that wait with a seven-second backstop, but
+the backstop abandoned the reap and leaked an unreaped child, which is the
+failure a caller must not cause.
 
 After this change, a caller can set a *caller-facing* bound on the teardown of
 a live byte handle:
@@ -46,11 +46,10 @@ Nothing changes by default. `teardown_timeout` is `None` unless a caller sets
 it, and `None` means today's wait-through-cleanup contract, unchanged for both
 `RunningCommand` and `RunningBytesCommand`.
 
-Observable success looks like this. In a repository checkout, after the
-change:
+Observable success looks like this. In a repository checkout, after the change:
 
 ```plaintext
-$ make check-fmt && make lint && make typecheck && make test
+make check-fmt && make lint && make typecheck && make test
 ...
 all gates pass
 ```
@@ -80,8 +79,8 @@ appears at all.
   bytes; include waiting and cleanup in the operation's budget; keep locks
   narrow and ordered.
 - `AGENTS.md`, "Refactoring heuristics & workflow", abstraction policy: sweep
-  for equivalent behaviour before adding a helper, document its scope and
-  reuse policy, and record the decision in the design documentation.
+  for equivalent behaviour before adding a helper, document its scope and reuse
+  policy, and record the decision in the design documentation.
 - `docs/users-guide.md`, the live-byte-stream and teardown-diagnostics
   contracts, which this change extends.
 
@@ -98,8 +97,8 @@ unit tests under `cuprum/unittests/`, behavioural tests under
 `tests/behaviour/` driven by `pytest-bdd` features in `tests/features/`, and
 documentation under `docs/`. The gates are Make targets: `make check-fmt`,
 `make lint`, `make typecheck`, `make test`, `make markdownlint`, and
-`make nixie`. The documentation example gate executes every fenced Python
-block preceded by `<!-- tested-example: name -->` in `README.md`,
+`make nixie`. The documentation example gate executes every fenced Python block
+preceded by `<!-- tested-example: name -->` in `README.md`,
 `docs/users-guide.md`, `docs/v0-2-0-migration-guide.md`, and
 `docs/scripting-standards.md`; the parser is
 `tests/behaviour/_documentation_examples_support.py` and the runner is
@@ -117,9 +116,9 @@ implements `__aexit__` as one call:
 await _settle_teardown(self._stop(None), self._settlement.outcome, exc)
 ```
 
-`_settle_teardown` (`cuprum/_process_handle/settle.py`) runs two shielded
-steps and arbitrates between them: a cancellation outranks an ordinary failure,
-and the stop's failure outranks the settle's. `_run_shielded_step` and
+`_settle_teardown` (`cuprum/_process_handle/settle.py`) runs two shielded steps
+and arbitrates between them: a cancellation outranks an ordinary failure, and
+the stop's failure outranks the settle's. `_run_shielded_step` and
 `_settle_shielded` (`cuprum/_process_lifecycle.py`) implement the shield. They
 create a task, `await asyncio.shield(task)`, and on cancellation re-enter
 `while not task.done(): await asyncio.wait((task,))` — an unbounded wait. That
@@ -134,10 +133,10 @@ and then `_settle_after_escalation` awaits `target.wait_for_exit()`. For a
 handle that target is `_await_process_exit(process)` — an unbounded wait for
 the child's status. That is the second, and decisive, unbounded wait.
 
-The settle step is `_Settlement.outcome` (`cuprum/_process_handle/settlement.py`),
-which starts (once) and awaits the one settlement task. For a byte handle that
-task is `_settle_bytes_handle_run` (`cuprum/_byte_stream/settlement.py`),
-which waits for the exit again through
+The settle step is `_Settlement.outcome`
+(`cuprum/_process_handle/settlement.py`), which starts (once) and awaits the
+one settlement task. For a byte handle that task is `_settle_bytes_handle_run`
+(`cuprum/_byte_stream/settlement.py`), which waits for the exit again through
 `_wait_for_exit_code_within_timeout` (`cuprum/_subprocess_deadline.py`),
 reconciles the run's tasks, publishes the readers' terminal states, and records
 the `BytesCommandResult`. A handle's execution bundle carries no deadline
@@ -171,9 +170,8 @@ grace cancels a caller's wait and defers descriptor cleanup to a completion
 callback, but it governs a descriptor, not a child process that must be reaped.
 This change needs the reaping guarantee kept, not traded.
 
-Sizing survey. The touched production files are
-`cuprum/sh/execution.py` (388 lines, 12 to add),
-`cuprum/_process_handle/settle.py` (222 lines, ~45 to add),
+Sizing survey. The touched production files are `cuprum/sh/execution.py` (388
+lines, 12 to add), `cuprum/_process_handle/settle.py` (222 lines, ~45 to add),
 `cuprum/_process_handle/base.py` (335 lines, 0 to 5),
 `cuprum/_byte_stream/handle.py` (178 lines, ~20 to add), and one new module
 (`cuprum/_teardown_supervisor.py`, ~110 lines). `cuprum/_process_lifecycle.py`
@@ -273,12 +271,12 @@ Add `teardown_timeout: float | None = None` as the last field of
 `_validate_timeout` helper in `__post_init__` (finite, non-negative, coerced to
 float), with a NumPy `Attributes` entry stating that it bounds the caller's
 wait for a live byte handle's teardown, that `None` waits through cleanup, and
-that it does not bound the child. Extend `cuprum/unittests/test_context_timeouts.py`
-with a parametrised table over accepted (`None`, `0`, `0.25`, an int) and
-rejected (`inf`, `-0.1`) values.
+that it does not bound the child. Extend
+`cuprum/unittests/test_context_timeouts.py` with a parametrized table over
+accepted (`None`, `0`, `0.25`, an int) and rejected (`inf`, `-0.1`) values.
 
-End state: the field exists, validates, and is inert. Acceptance: the new
-table passes; `make lint` for the touched modules passes.
+End state: the field exists, validates, and is inert. Acceptance: the new table
+passes; `make lint` for the touched modules passes.
 
 ### EP-M2: the supervised teardown primitive
 
@@ -294,13 +292,14 @@ bound, through `_safe_emit`.
 
 `cuprum/_process_handle/settle.py` gains `_settle_teardown_bounded`, which
 mirrors `_settle_teardown` but runs the pair in one task and bounds the
-caller's await of it. It must: create the task once; await `asyncio.wait((task,))
-` against an absolute deadline computed once, so a cancellation cannot reset
-the budget; absorb `CancelledError` while the task is still running and
-re-raise the captured cancellation once it finishes or the bound expires; on
-expiry adopt the task and report the handoff; on completion use the existing
-`_arbitrate` rule unchanged. Cancellation therefore still outranks an ordinary
-failure, and the block's exception still suppresses a teardown failure.
+caller's await of it. It must: create the task once; await
+`asyncio.wait((task,))` against an absolute deadline computed once, so a
+cancellation cannot reset the budget; absorb `CancelledError` while the task is
+still running and re-raise the captured cancellation once it finishes or the
+bound expires; on expiry adopt the task and report the handoff; on completion
+use the existing `_arbitrate` rule unchanged. Cancellation therefore still
+outranks an ordinary failure, and the block's exception still suppresses a
+teardown failure.
 
 Add `"reap"` to `_TEARDOWN_OPERATIONS` in `cuprum/_reclaim_reporting.py` with a
 comment naming its emitter and distinguishing it from the reclaim categories,
@@ -315,26 +314,28 @@ existing `test_settle_arbitration.py` cases still pass unchanged.
 Override `__aexit__` in `cuprum/_byte_stream/handle.py`. When
 `self._run.execution.ctx.teardown_timeout` is `None`, call
 `super().__aexit__(exc_type, exc, traceback)` — the shared path, untouched.
-Otherwise call `_settle_teardown_bounded(self._stop(None), self._settlement.outcome, exc, bound=..., handoff=...)`.
-Document the override in the class docstring: what the bound covers, what it
-does not, and that a late failure is reported rather than raised.
+Otherwise call `_settle_teardown_bounded` with the handle's stop, its
+settlement, the block's exception, and the bound read from the context. Document
+the override in the class docstring: what the bound covers, what it does not,
+and that a late failure is reported rather than raised.
 
-End state: the opt-in bound is reachable through the public API. Acceptance:
-a handle-level test shows the block exiting before the reap gate opens, and the
+End state: the opt-in bound is reachable through the public API. Acceptance: a
+handle-level test shows the block exiting before the reap gate opens, and the
 supervised task settling after it does.
 
 ### EP-M4: documentation
 
-- New ADR `docs/adrs/adr-0036-bound-the-caller-facing-teardown-of-a-live-byte-handle.md`
+- New ADR
+  `docs/adrs/adr-0036-bound-the-caller-facing-teardown-of-a-live-byte-handle.md`
   following the repository ADR template: status, date, context, drivers,
   options considered (abandon the reap; cancel the settlement; bound at the
   handle; bound the child), decision outcome, migration, risks, rationale.
 - `docs/users-guide.md`: a new subsection under the live-byte-stream material
-  stating the contract, with an illustrative fence plus its justifying bullet
-  (a `D`-state child cannot be produced in a published example); update the
-  `ExecutionContext` field list in "Execution options are not child flags";
-  add `reap` to both operation vocabularies (the teardown-diagnostics list and
-  the `cuprum_teardown_errors_total` label list).
+  stating the contract, with an illustrative fence plus its justifying bullet (a
+  `D`-state child cannot be produced in a published example); update the
+  `ExecutionContext` field list in "Execution options are not child flags"; add
+  `reap` to both operation vocabularies (the teardown-diagnostics list and the
+  `cuprum_teardown_errors_total` label list).
 - `docs/v0-2-0-migration-guide.md`: a subsection under "Upgrading from
   0.2.0-beta3" describing the additive option and who should set it.
 - `CHANGELOG.md`: an `### Added` entry under `## [0.2.0-beta4]`.
@@ -346,9 +347,8 @@ supervised task settling after it does.
   responsibility and the supervision convention.
 - `docs/contents.md`: index the ADR and this ExecPlan.
 
-End state: the change is documented where the repository expects it.
-Acceptance: `make markdownlint`, `make nixie`, and the documentation example
-gate pass.
+End state: the change is documented where the repository expects it. Acceptance:
+`make markdownlint`, `make nixie`, and the documentation example gate pass.
 
 ### EP-M5: gates and delivery
 
@@ -367,21 +367,21 @@ All commands run from the repository root of the worktree.
    for the expected reason:
 
    ```plaintext
-   $ uv run pytest cuprum/unittests/test_byte_teardown_bound.py -q
+   uv run pytest cuprum/unittests/test_byte_teardown_bound.py -q
    E   AttributeError: ... has no attribute 'teardown_timeout'
    ```
 
 2. Implement EP-M1, re-run the focused tests, then run:
 
    ```plaintext
-   $ uv run pytest cuprum/unittests/test_context_timeouts.py -q
+   uv run pytest cuprum/unittests/test_context_timeouts.py -q
    ```
 
 3. Implement EP-M2 and EP-M3, then re-run the focused module and the existing
    arbitration and teardown modules:
 
    ```plaintext
-   $ uv run pytest cuprum/unittests/test_byte_teardown_bound.py \
+   uv run pytest cuprum/unittests/test_byte_teardown_bound.py \
        cuprum/unittests/test_settle_arbitration.py \
        cuprum/unittests/test_running_command_lifecycle_waits.py \
        cuprum/unittests/test_live_byte_stream_cancellation.py -q
@@ -390,19 +390,19 @@ All commands run from the repository root of the worktree.
 4. Commit the code milestone, then write EP-M4 and run:
 
    ```plaintext
-   $ make fmt
-   $ make check-fmt
-   $ make markdownlint
-   $ make nixie
+   make fmt
+   make check-fmt
+   make markdownlint
+   make nixie
    ```
 
 5. Run the full gates in order, capturing each to a log:
 
    ```plaintext
-   $ make check-fmt 2>&1 | tee /tmp/check-fmt-cuprum-issue-832.out
-   $ make lint 2>&1 | tee /tmp/lint-cuprum-issue-832.out
-   $ make typecheck 2>&1 | tee /tmp/typecheck-cuprum-issue-832.out
-   $ make test 2>&1 | tee /tmp/test-cuprum-issue-832.out
+   make check-fmt 2>&1 | tee /tmp/check-fmt-cuprum-issue-832.out
+   make lint 2>&1 | tee /tmp/lint-cuprum-issue-832.out
+   make typecheck 2>&1 | tee /tmp/typecheck-cuprum-issue-832.out
+   make test 2>&1 | tee /tmp/test-cuprum-issue-832.out
    ```
 
 6. Push over SSH and open the draft pull request with `Closes #832` in the
@@ -411,8 +411,7 @@ All commands run from the repository root of the worktree.
 
 ## Validation and acceptance
 
-The contract is proved at two seams and checked for non-interference at a
-third.
+The contract is proved at two seams and checked for non-interference at a third.
 
 - Bounded caller wait. A seam test drives `_settle_teardown_bounded` with a
   stop that blocks on an `asyncio.Event` the test controls. The call returns
@@ -424,13 +423,12 @@ third.
   The supervisee then finishes, and a subsequent turn shows no pending tasks
   and no unretrieved exception.
 - Diagnostics. The call emits exactly one `teardown_error` event, with
-  `operation == "reap"`, `pid` matching the child, `error_type ==
-  "TimeoutError"`, and a `note` naming the bound. `settled` is emitted later by
-  the settlement, never at handoff.
+  `operation == "reap"`, `pid` matching the child,
+  `error_type == "TimeoutError"`, and a `note` naming the bound. `settled` is
+  emitted later by the settlement, never at handoff.
 - Non-interference. With `teardown_timeout=None` the same gated stop makes the
   caller wait, no `teardown_error` event appears, and no supervised task is
-  retained — which is what stops the handoff path from firing on every
-  teardown.
+  retained — which is what stops the handoff path from firing on every teardown.
 - Escalation survives. With a bound shorter than the grace, the gated stop
   still receives `SIGKILL` after the grace, proving the handoff does not
   truncate the escalation.
@@ -447,11 +445,11 @@ Every step is re-runnable. The new tests use `asyncio.run` per case and gates
 that are always released in a `finally`, so a failed assertion cannot strand a
 supervised task for the next case. The supervised-task registry is module-level
 and drains itself through the done callback; a test that leaks an entry is
-detected by the "no pending tasks" assertion rather than silently tolerated.
-If a gate hangs, re-run the single test module with
-`uv run pytest ... -q -x`; the suite's 30-second `pytest-timeout` reports the
-stalled case by name rather than wedging the session. No destructive step is
-involved, and no persisted state is touched.
+detected by the "no pending tasks" assertion rather than silently tolerated. If
+a gate hangs, re-run the single test module with `uv run pytest ... -q -x`; the
+suite's 30-second `pytest-timeout` reports the stalled case by name rather than
+wedging the session. No destructive step is involved, and no persisted state is
+touched.
 
 ## Progress
 
@@ -473,16 +471,16 @@ involved, and no persisted state is touched.
 - `cuprum/_process_lifecycle.py` is exactly 400 lines, the repository ceiling,
   so the supervisor cannot live beside the shield helpers it complements.
 - `teardown_timeout` joins the builder's reserved keywords automatically,
-  because `_CONTEXT_OPTIONS` is derived from `dc.fields(ExecutionContext)`.
-  The drift guard in `cuprum/unittests/test_sh.py` therefore needs no edit,
-  but the users' guide's hand-written field list does.
+  because `_CONTEXT_OPTIONS` is derived from `dc.fields(ExecutionContext)`. The
+  drift guard in `cuprum/unittests/test_sh.py` therefore needs no edit, but the
+  users' guide's handwritten field list does.
 
 ## Decision log
 
 - Decision: bound the caller at the byte handle's `__aexit__`, not in the
-  shared base class. Rationale: the issue and its coding plan scope the
-  feature to `start_bytes()`, and `RunningCommand`'s published teardown is
-  wait-through cleanup. Recorded in ADR-036.
+  shared base class. Rationale: the issue and its coding plan scope the feature
+  to `start_bytes()`, and `RunningCommand`'s published teardown is wait-through
+  cleanup. Recorded in ADR-036.
 - Decision: carry the bound on `ExecutionContext`, appended last. Rationale:
   the context already carries the two other cleanup bounds, and appending
   avoids rebinding a positional slot.
@@ -505,10 +503,10 @@ involved, and no persisted state is touched.
 
 ## Outcomes & retrospective
 
-Not yet complete. On completion this section will state which acceptance
-checks passed, what the measured gate results were, and what the implementation
-taught about the teardown contract. Anything left undone will be stated as an
-explicit remaining gap rather than omitted.
+Not yet complete. On completion this section will state which acceptance checks
+passed, what the measured gate results were, and what the implementation taught
+about the teardown contract. Anything left undone will be stated as an explicit
+remaining gap rather than omitted.
 
 ## Verification plan
 
@@ -531,10 +529,10 @@ bound. Non-vacuity: the companion case with a bound larger than the gate's
 release time returns only after the test releases the gate, showing the bound
 is what ended the wait when it did.
 
-INV-3 (supervision). The abandoned work is neither cancelled nor lost: the
-stop task remains pending across the handoff, completes when the gate opens,
-the settlement records `handle.result`, the `settled` event is emitted after
-the handoff and not before, the registry drains, and no task is left pending.
+INV-3 (supervision). The abandoned work is neither cancelled nor lost: the stop
+task remains pending across the handoff, completes when the gate opens, the
+settlement records `handle.result`, the `settled` event is emitted after the
+handoff and not before, the registry drains, and no task is left pending.
 Method: named example with ordering assertions on an event list. Non-vacuity:
 the assertion that `settled` is absent at handoff time is checked before the
 gate opens, so an implementation that settled inline would fail it.
@@ -552,8 +550,8 @@ bound expired first; an ordinary teardown failure with a pending block
 exception is still suppressed. Method: two named examples, plus the existing
 `test_settle_arbitration.py` cases, which must pass unchanged. Non-vacuity: the
 bounded path is asserted to propagate the cancellation rather than the
-supervised task's later failure, which an implementation that raised the
-task's exception would fail.
+supervised task's later failure, which an implementation that raised the task's
+exception would fail.
 
 INV-6 (escalation survives the handoff). A bound shorter than the grace still
 leads to `SIGKILL` being delivered once the grace elapses. Method: a named
@@ -570,11 +568,11 @@ closes the loop; and a `SIGKILL` aimed at a process in uninterruptible sleep is
 delivered when that kernel wait completes. The last is the issue's premise and
 is why this defers the reap instead of retrying the signal.
 
-A finite contract, so named examples and one parametrised validation table are
+A finite contract, so named examples and one parametrized validation table are
 the proportionate methods; no property test, model check, or proof is planned,
 because the behaviour turns on ordering between a small number of explicitly
 gated steps rather than on an input domain. The `ExecutionContext` validation
-table is parameterised over its accepted and rejected values, which is the
+table is parameterized over its accepted and rejected values, which is the
 whole of that boundary.
 
 No formal verification is selected for this work. There is no non-trivial
@@ -584,6 +582,6 @@ orderings, and the gated examples above observe them directly.
 ## Revision note
 
 - Initial draft, 2026-12-16: written before implementation, from a survey of
-  the teardown, settlement, observation, and documentation surfaces. It
-  records the design carried in issue #832's coding plan and the decisions
-  above; the remaining work is EP-M1 through EP-M5.
+  the teardown, settlement, observation, and documentation surfaces. It records
+  the design carried in issue #832's coding plan and the decisions above; the
+  remaining work is EP-M1 through EP-M5.

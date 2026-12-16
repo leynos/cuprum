@@ -84,6 +84,7 @@ _Table 1: Major repository paths and their ownership boundaries._
 | `cuprum/_process_handle/owned_start.py` | Contributes `SafeCmd.start()` — the run inputs it resolves, capture forced on, and the spawn behind it — through the `_OwnedStart` mixin.                                                                                    |
 | `cuprum/_process_handle/reclaim.py`     | Owns `_reclaim_failed_start`: the guarded termination and transport release both `start()` and `start_bytes()` use when the child exists but announcement or attachment fails; reports each stage through `_ReclaimFailure`. |
 | `cuprum/_cleanup_reporting.py`          | Owns `_report_discarded_cleanup`, the best-effort record for a shielded cleanup failure that a cancelled caller cannot receive.                                                                                              |
+| `cuprum/_teardown_supervisor.py`        | Owns a teardown that outlived its caller's `ExecutionContext.teardown_timeout`: the strong-reference retention, the done callback that reports how it ended, and the `reap` handoff event.                                   |
 
 _Table 2: modules that implement the owned running-command handles._
 
