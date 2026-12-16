@@ -297,7 +297,7 @@ def _run_supervised(
         the host is told about.
     """
     flags = {"terminate": False}
-    wake_fd = install_signal_handlers(flags)
+    wake_pipe = install_signal_handlers(flags)
     command: subprocess.Popen[bytes] | None = None
     ledger: _Ledger | None = None
     try:
@@ -309,7 +309,9 @@ def _run_supervised(
         ledger = _Ledger(command_pid=command.pid)
         _send(control, {"type": "started", "pid": command.pid})
         close_standard_streams(control.fileno())
-        final = _supervise(_Awaiting(control, wake_fd, flags), request, ledger)
+        final = _supervise(
+            _Awaiting(control, wake_pipe.read_fd, flags), request, ledger
+        )
     except BaseException as error:
         # Every failure escapes as the report the host is owed. The category is
         # deliberately broad: a permission error, a protocol error, and a
@@ -317,7 +319,7 @@ def _run_supervised(
         reclaim_after_failure(command, ledger, request)
         raise _SupervisionError(error) from error
     finally:
-        restore_signal_handlers(wake_fd)
+        restore_signal_handlers(wake_pipe)
     return final_message(final)
 
 

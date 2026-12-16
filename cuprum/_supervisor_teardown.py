@@ -139,7 +139,12 @@ async def _settle_cleanup(
     task = supervised.cleanup_task
     if task is None or supervised.allowance_expired:
         return
-    allowance = supervised.cleanup_allowance
+    # The run's allowance and the wait's bound are different figures. The
+    # report below names the allowance the run documented, because that is what
+    # an operator needs to explain the expiry; the wait uses whatever is left,
+    # which on the forced-wait branch is normally nothing at all.
+    full_allowance = supervised.cleanup_allowance
+    allowance = full_allowance
     if remaining is not None:
         allowance = max(0.0, min(allowance, remaining))
     try:
@@ -165,7 +170,7 @@ async def _settle_cleanup(
                 supervised.observation,
                 SupervisedCleanupReport.allowance_expired(
                     supervised.pid,
-                    allowance_s=allowance,
+                    allowance_s=full_allowance,
                 ),
             )
 

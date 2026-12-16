@@ -114,6 +114,11 @@ def test_the_production_reconcile_settles_captures_and_transports(
                 "the capture spill must be removed at return"
             )
         finally:
+            # Release the readers before the child dies: a failed lifecycle
+            # assertion above can leave them parked, and `asyncio.run` would
+            # then wait for ever cancelling them instead of reporting the
+            # failure.
+            released.set()
             process.kill()
             await process.wait()
 

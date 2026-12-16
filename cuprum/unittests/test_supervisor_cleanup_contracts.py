@@ -215,6 +215,13 @@ def test_an_outer_expiry_records_that_the_allowance_is_spent(
     finalizer calls `settle_cleanup` again and waits a second allowance.
     """
     process = _UnreapableProcess()
+    # The graceful wait runs the real allowance before any forced wait is
+    # reached, so patch it too: otherwise every run spends the full
+    # two-second allowance as wall-clock time to exercise this branch.
+    monkeypatch.setattr(
+        "cuprum._supervisor_teardown._SUPERVISED_CLEANUP_ALLOWANCE_S",
+        0.01,
+    )
     monkeypatch.setattr(
         "cuprum._supervisor_teardown._FORCED_EXIT_WAIT_S",
         0.01,

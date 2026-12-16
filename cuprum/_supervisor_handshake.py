@@ -139,13 +139,17 @@ def _report_reclaim(
     )
 
 
-@dc.dataclass(frozen=True, slots=True)
+@dc.dataclass(slots=True)
 class _ReclaimedRecords:
     """What a reclaim recovered from the supervisor's channel.
 
     ``command_pid`` is the command the supervisor reported starting, or
     ``None`` when it never got that far; ``final`` is its cleanup record, or
     ``None`` when it was stopped before publishing one.
+
+    The record is mutable on purpose: the drain fills one in place while it
+    reads, so a deadline that cancels the drain still leaves everything
+    recovered up to that point with the caller.
     """
 
     command_pid: int | None = None
@@ -182,11 +186,18 @@ async def _reap_within_budget(
     # The reap may already have spent the whole budget; a negative remainder
     # then expires at once, which is the intended "no time left to read" case.
     remaining = max(0.0, deadline - loop.time())
+    # The drain writes into a record the caller owns, so whatever it recovered
+    # before the deadline expires survives the cancellation of its coroutine.
+    # Replacing the result with an empty one would discard a started record the
+    # drain had already read — which is the only evidence a command existed, and
+    # so the difference between reporting unproven cleanup and suppressing it.
+    records = _ReclaimedRecords()
     try:
         async with asyncio.timeout(remaining):
-            return status, await _drain_records(reader)
+            await _drain_records(reader, records)
     except TimeoutError:
-        return status, _ReclaimedRecords()
+        pass
+    return status, records
 
 
 async def _reap_or_kill(delegate: asyncio.subprocess.Process) -> int | None:
@@ -208,7 +219,10 @@ async def _reap_or_kill(delegate: asyncio.subprocess.Process) -> int | None:
         return None
 
 
-async def _drain_records(reader: _AsyncFrameReader) -> _ReclaimedRecords:
+async def _drain_records(
+    reader: _AsyncFrameReader,
+    records: _ReclaimedRecords,
+) -> _ReclaimedRecords:
     """Read the supervisor's remaining records, keeping the two that matter.
 
     The channel may hold a started announcement the handshake never consumed,
@@ -216,20 +230,21 @@ async def _drain_records(reader: _AsyncFrameReader) -> _ReclaimedRecords:
     is final. A channel that fails or ends early simply yields what it had; the
     reclaim's own report covers the rest.
 
+    *records* is filled in place rather than returned, so a cancellation
+    arriving between two reads keeps whatever was already recovered.
+
     Returns
     -------
     _ReclaimedRecords
         The command identifier and final record the supervisor published.
     """
-    command_pid: int | None = None
-    final: _Final | None = None
     while (record := await _next_record(reader)) is not None:
         match record:
             case _Started(pid=pid):
-                command_pid = pid
+                records.command_pid = pid
             case _Final() as final_record:
-                final = final_record
-    return _ReclaimedRecords(command_pid=command_pid, final=final)
+                records.final = final_record
+    return records
 
 
 async def _next_record(

@@ -39,6 +39,10 @@ from cuprum._rusage import (
     child_rusage_delta,
     wait4_resource_measurement_available,
 )
+from cuprum._supervisor_errors import (
+    _FORCED_EXIT_WAIT_S,
+    _SUPERVISED_CLEANUP_ALLOWANCE_S,
+)
 from cuprum._supervisor_protocol import encode_terminate
 from cuprum._teardown_policy import _TeardownPolicy
 from cuprum._wait4_process import _Wait4Process
@@ -151,13 +155,19 @@ async def spawn_wait4_process(
     except BaseException:
         if config.cleanup_control_fd is not None:
             _request_cleanup(config.cleanup_control_fd)
-        supervised = config.cleanup_control_fd is not None
-        await _settle_spawned_child(
-            process,
-            owns_group=config.start_new_session and not supervised,
-            grace=config.failure_grace_s,
-            supervised=supervised,
-        )
+            # The supervisor is settled here rather than through the shared
+            # teardown: `process` is still the raw wait4 child, so that route
+            # finds no `_SupervisedProcess` wrapper and reports a delivered
+            # stop without waiting for or escalating anything. Awaiting it
+            # directly, then killing it as a last resort, keeps this path's
+            # bound even when a supervisor stalls, and never signals a group.
+            await _settle_raw_supervisor(process)
+        else:
+            await _settle_spawned_child(
+                process,
+                owns_group=config.start_new_session,
+                grace=config.failure_grace_s,
+            )
         raise
     return process
 
@@ -176,6 +186,32 @@ def _request_cleanup(control_fd: int) -> None:
     # direct child.
     with contextlib.suppress(OSError):
         os.write(control_fd, frame)
+
+
+async def _settle_raw_supervisor(process: asyncio.subprocess.Process) -> None:
+    """Reap a raw supervisor that was asked to clean up, escalating if it stalls.
+
+    The supervisor was just told to clean up by ``_request_cleanup``, so the
+    wait gives it the ordinary cleanup allowance rather than the spawn-failure
+    grace: it has descendants to stop and reap before it can exit. A supervisor
+    still running at the allowance is killed and awaited again, so this path
+    never returns to its caller with an unreaped direct child.
+
+    Group signalling is deliberately absent. The supervisor shares the caller's
+    group, so signalling it as a group would reach the caller and its siblings;
+    a signal aimed at the supervisor alone leaves the descendants to the
+    cleanup request it was already given.
+    """
+    try:
+        await asyncio.wait_for(process.wait(), _SUPERVISED_CLEANUP_ALLOWANCE_S)
+    except TimeoutError:
+        pass
+    else:
+        return
+    with contextlib.suppress(OSError):
+        process.kill()
+    with contextlib.suppress(TimeoutError):
+        await asyncio.wait_for(process.wait(), _FORCED_EXIT_WAIT_S)
 
 
 async def _settle_spawned_child(

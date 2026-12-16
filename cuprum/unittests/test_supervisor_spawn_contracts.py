@@ -20,7 +20,7 @@ import pytest
 if typ.TYPE_CHECKING:
     from cuprum._supervisor_channel import _AsyncFrameReader
 
-from cuprum import TimeoutExpired
+from cuprum import TimeoutExpired, _supervisor_signals
 from cuprum._supervisor_handshake import _read_first_message
 from cuprum._supervisor_process import (
     _SupervisedProcess,
@@ -41,6 +41,48 @@ from cuprum.unittests._supervisor_review_support import (
     _spawn_config,
     _Stdin,
 )
+
+
+def test_restoring_the_handlers_closes_both_wake_up_endpoints() -> None:
+    """The wake-up pipe is released in full, not left half open.
+
+    ``signal.set_wakeup_fd(-1)`` disables wake-ups and returns the previous
+    descriptor without closing it, so a restore that closed only the read end
+    would leak the write end once per supervisor lifecycle.
+    """
+    from cuprum import _supervisor_signals as signals_module
+
+    flags = {"terminate": False}
+    pipe = signals_module.install_signal_handlers(flags)
+    try:
+        assert pipe.read_fd > 2, (
+            "the read endpoint must sit above the standard descriptors; got "
+            f"{pipe.read_fd}"
+        )
+        assert pipe.write_fd > 2, (
+            "the write endpoint must sit above the standard descriptors; got "
+            f"{pipe.write_fd}"
+        )
+        read_fd, write_fd = pipe.read_fd, pipe.write_fd
+    finally:
+        signals_module.restore_signal_handlers(pipe)
+
+    open_fds = {
+        name: _is_open(fd) for fd, name in ((read_fd, "read"), (write_fd, "write"))
+    }
+    assert open_fds == {"read": False, "write": False}, (
+        "restoring the handlers must close both wake-up endpoints; still open: "
+        f"{[name for name, is_open in open_fds.items() if is_open]}"
+    )
+
+
+def _is_open(fd: int) -> bool:
+    """Report whether *fd* still names an open descriptor."""
+    try:
+        os.fstat(fd)
+    except OSError:
+        return False
+    return True
 
 
 def test_an_oversized_spawn_request_is_refused(
@@ -253,12 +295,12 @@ def test_a_spawn_failure_exits_the_supervisor_non_zero(
     monkeypatch.setattr(
         _supervisor_runtime,
         "install_signal_handlers",
-        lambda _flags: -1,
+        lambda _flags: _supervisor_signals._WakeUpPipe(-1, -1),
     )
     monkeypatch.setattr(
         _supervisor_runtime,
         "restore_signal_handlers",
-        lambda _wake_fd: None,
+        lambda _wake_pipe: None,
     )
 
     # The supervisor closes the descriptors it is given, so this case owns a
