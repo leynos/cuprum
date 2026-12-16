@@ -292,13 +292,19 @@ def resolve_binding(binding: ExecutableBinding, *, cwd: str | None) -> str:
     - An **absolute** path is returned unchanged; a working directory never
       displaces it.
     - An **explicit relative** path (one carrying a directory component) is
-      anchored at ``cwd`` when supplied and at the process's own directory when
-      not, and the result is absolute. The operating system therefore executes
-      that exact file and never consults ``PATH``, which is what stops an
-      explicit ``"./tool"`` from becoming a lookup for a different ``tool``.
+      anchored at ``cwd`` when supplied, and otherwise returned verbatim: its
+      separator is what stops the operating system from treating it as a bare
+      name, so the child resolves it against its inherited directory and never
+      on ``PATH``. That is what keeps an explicit ``"./tool"`` from becoming a
+      lookup for a different ``tool``.
     - A **bare name** (``"tool"``) is an intentional lookup: anchored at ``cwd``
       when supplied, and otherwise returned unchanged so the platform resolves
       it, including on ``PATH``.
+
+    The one foreign spelling without a host separator — a Windows drive-letter
+    path on a POSIX host — is anchored against the working directory instead of
+    being passed through, so it fails closed rather than becoming a searchable
+    bare name.
 
     Parameters
     ----------
