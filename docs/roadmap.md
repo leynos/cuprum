@@ -14,9 +14,10 @@ done.
   every inherited variable while still applying the supplied mapping, and notes
   that a platform interpreter may add locale variables at start-up; and records
   that `ProcessGroupPolicy.OWN_GROUP` implies `start_new_session=True`, so
-  descendant reclamation and the caller's terminal cannot both be had. The
-  coupling addendum is recorded in
-  [ADR-021](adrs/adr-0021-process-group-ownership.md).
+  descendant reclamation and the caller's controlling-terminal relationship
+  cannot both be had. The decision is recorded in
+  [ADR-036](adrs/adr-0036-session-leadership-inseparable-from-process-group-ownership.md),
+  which amends [ADR-021](adrs/adr-0021-process-group-ownership.md).
   - [x] State the default codec and error handler beside capture, with the
     `subprocess` contrast and an executed example of all three outcomes.
   - [x] Scope the word "empty" for `REPLACE`, including what `UNSET` cannot

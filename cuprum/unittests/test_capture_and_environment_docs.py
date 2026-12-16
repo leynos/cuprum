@@ -51,7 +51,9 @@ def _normalized_prose(section: str) -> str:
     str
         The section's prose, normalized for a substring comparison.
     """
-    prose = _FENCE.sub(" ", section)
+    # Whitespace is collapsed first: an emphasis span can wrap across a source
+    # line, and the pattern deliberately does not match a newline.
+    prose = _WHITESPACE.sub(" ", _FENCE.sub(" ", section))
     parts = _CODE.split(prose)
     # Every odd part is an inline code span and is left alone.
     prose = "".join(
@@ -107,6 +109,12 @@ def test_normalized_prose_preserves_inline_identifiers() -> None:
         "an inline identifier must survive normalization unchanged"
     )
     assert "then wrap" in normalized, "prose emphasis must still be stripped"
+
+
+def test_normalized_prose_tolerates_emphasis_across_a_line_break() -> None:
+    """Rewrapping must not defeat emphasis stripping."""
+    assert_prose("what the *child\ninherits*", "what the child inherits")
+    assert_prose("what the _child\ninherits_", "what the child inherits")
 
 
 def test_assert_prose_accepts_emphasis_and_rejects_a_renamed_identifier() -> None:

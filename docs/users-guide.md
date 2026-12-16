@@ -1671,10 +1671,10 @@ UTF-8 output, another codec where the child writes one; see
 [Decoding captured output](#decoding-captured-output).
 
 A third difference is a capability rather than a default. `subprocess.run()`
-leaves the child in the caller's session, so it keeps the controlling terminal
-and receives terminal signals. Cuprum's default `ProcessGroupPolicy.INHERIT`
-does the same; opting into `OWN_GROUP` for descendant reclamation gives that
-up. See
+leaves the child in the caller's session and process group, so it keeps the
+controlling terminal and — when that group is the terminal's foreground group —
+receives terminal signals. Cuprum's default `ProcessGroupPolicy.INHERIT` does
+the same; opting into `OWN_GROUP` for descendant reclamation gives that up. See
 [Choose between descendant reclamation and the terminal](#choose-between-descendant-reclamation-and-the-terminal).
 
 Note also the inherited-stdout row. `StdioTarget.inherit()` passes the child's
@@ -3464,13 +3464,22 @@ catalogue = ProgramCatalogue.from_programs(sys.executable, name="env-modes")
 python = sh.make(Program(sys.executable), catalogue=catalogue)
 show = "-c", "import os; print(os.getenv('CUPRUM_DEMO'), os.getenv('CUPRUM_KEEP'))"
 
+# Save the original value, so the example leaves os.environ as it found it.
+missing = object()
+saved = os.environ.get("CUPRUM_KEEP", missing)
 os.environ["CUPRUM_KEEP"] = "kept"
-with env({"CUPRUM_DEMO": "overlaid"}, CUPRUM_DEMO="won"):
-    assert python(*show).run_sync().stdout == "won kept\n"
-with env({"CUPRUM_DEMO": UNSET, "CUPRUM_KEEP": UNSET}):
-    assert python(*show).run_sync().stdout == "None None\n"
-with env({"CUPRUM_DEMO": "only"}, mode=EnvMode.REPLACE):
-    assert python(*show).run_sync().stdout == "only None\n"
+try:
+    with env({"CUPRUM_DEMO": "overlaid"}, CUPRUM_DEMO="won"):
+        assert python(*show).run_sync().stdout == "won kept\n"
+    with env({"CUPRUM_DEMO": UNSET, "CUPRUM_KEEP": UNSET}):
+        assert python(*show).run_sync().stdout == "None None\n"
+    with env({"CUPRUM_DEMO": "only"}, mode=EnvMode.REPLACE):
+        assert python(*show).run_sync().stdout == "only None\n"
+finally:
+    if saved is missing:
+        del os.environ["CUPRUM_KEEP"]
+    else:
+        os.environ["CUPRUM_KEEP"] = saved
 ```
 
 <!-- tested-example: replace-locale-coercion -->
@@ -3485,6 +3494,8 @@ from cuprum.context import EnvMode, UNSET
 catalogue = ProgramCatalogue.from_programs(sys.executable, name="replace-env")
 python = sh.make(Program(sys.executable), catalogue=catalogue)
 show = "-c", "import os; print(' '.join(sorted(os.environ)))"
+missing = object()
+saved = os.environ.get("CUPRUM_PARENT_ONLY", missing)
 os.environ["CUPRUM_PARENT_ONLY"] = "leaked"
 
 
@@ -3495,25 +3506,29 @@ def child_keys(*overlay_maps: dict[str, str]) -> list[str]:
 
 
 supplied = {"CUPRUM_CHILD": "1"}
+try:
+    # REPLACE keeps the parent's variables out and the supplied mapping in.
+    keys = child_keys(supplied)
+    assert "CUPRUM_PARENT_ONLY" not in keys, "REPLACE keeps the parent out"
+    assert "CUPRUM_CHILD" in keys, "REPLACE keeps the supplied mapping"
 
-# REPLACE keeps the parent's variables out and the supplied mapping in.
-keys = child_keys(supplied)
-assert "CUPRUM_PARENT_ONLY" not in keys, "REPLACE keeps the parent out"
-assert "CUPRUM_CHILD" in keys, "REPLACE keeps the supplied mapping"
-
-# With the interpreter's locale coercion disabled, no locale variable appears.
-assert "LC_CTYPE" not in child_keys(supplied, {"PYTHONCOERCECLOCALE": "0"}), (
-    "a coercion-free interpreter adds no locale variable"
-)
-
-# Where the interpreter did coerce, the variable it added is outside the
-# mapping, so an UNSET for it has nothing to remove.
-if "LC_CTYPE" in keys:
-    assert "LC_CTYPE" in child_keys(supplied, {"LC_CTYPE": UNSET}), (
-        "UNSET cannot remove a variable that does not exist at spawn time"
+    # With the interpreter's locale coercion disabled, no locale variable
+    # appears.
+    assert "LC_CTYPE" not in child_keys(supplied, {"PYTHONCOERCECLOCALE": "0"}), (
+        "a coercion-free interpreter adds no locale variable"
     )
 
-del os.environ["CUPRUM_PARENT_ONLY"]
+    # Where the interpreter did coerce, the variable it added is outside the
+    # mapping, so an UNSET for it has nothing to remove.
+    if "LC_CTYPE" in keys:
+        assert "LC_CTYPE" in child_keys(supplied, {"LC_CTYPE": UNSET}), (
+            "UNSET cannot remove a variable that does not exist at spawn time"
+        )
+finally:
+    if saved is missing:
+        del os.environ["CUPRUM_PARENT_ONLY"]
+    else:
+        os.environ["CUPRUM_PARENT_ONLY"] = saved
 ```
 
 The last case shows a replacement policy discarding the inherited
