@@ -253,14 +253,22 @@ def _retired_failure(task: asyncio.Task[None]) -> BaseException | None:
 
 
 def _abandon_running(task: asyncio.Task[None], bound: _TeardownBound) -> None:
-    """Hand a still-running teardown to the supervisor, reporting the overrun.
+    """Hand a teardown past its caller to the supervisor, or retire its failure.
 
-    The single place a caller stops waiting for the pair. Both routes reach it
-    — the bound expiring, and a cancellation arriving first — and neither may
-    abandon the task without retaining it, because the task is the only thing
-    that reaps the child.
+    The single place a caller stops waiting for the pair. Every route reaches
+    it — the bound expiring, a cancellation arriving first, and a failure in
+    this frame — and none may abandon the task without retaining it, because
+    the task is the only thing that reaps the child.
+
+    A task that has already finished is not adopted: there is nothing left to
+    supervise, and its failure is retrieved and recorded rather than left for
+    the runtime to report at collection as a task whose exception was never
+    retrieved.
     """
     if task.done():
+        failure = _retired_failure(task)
+        if failure is not None:
+            _report_supervised_failure(bound, failure)
         return
     _report_teardown_handoff(bound)
     _adopt_teardown(task, bound)
@@ -311,10 +319,10 @@ async def _settle_teardown_bounded[T, ResultT: _AnyCommandResult](
         _abandon_running(task, bound)
         raise
     if waited.cancellation is not None:
+        # Retired before the cancellation propagates: a caller owed its
+        # cancellation cannot be handed the teardown's failure as well, but the
+        # failure still happened and must not disappear with the task.
         _abandon_running(task, bound)
-        failure = _retired_failure(task)
-        if failure is not None:
-            _report_supervised_failure(bound, failure)
         raise waited.cancellation
     if waited.handed_off or task.cancelled():
         # A cancelled task has no exception to read: ``exception()`` raises the
