@@ -48,9 +48,7 @@ _HELD_CHILD = (
 )
 
 
-async def _held_handle() -> tuple[
-    typ.Any, asyncio.Event, cabc.Callable[[], None]
-]:
+async def _held_handle() -> tuple[typ.Any, asyncio.Event, cabc.Callable[[], None]]:
     """Start the held child and return it with its release event and callback."""
     released = asyncio.Event()
 
@@ -247,11 +245,7 @@ def test_a_self_cancelled_stderr_consumer_names_stderr() -> None:
             await asyncio.sleep(0)
             raise asyncio.CancelledError
 
-        code = (
-            "import sys\n"
-            "sys.stderr.buffer.write(b'e')\n"
-            "sys.stderr.buffer.flush()\n"
-        )
+        code = "import sys\nsys.stderr.buffer.write(b'e')\nsys.stderr.buffer.flush()\n"
         async with await _PYTHON("-c", code).start_bytes() as handle:
             with pytest.raises(ConsumerCancelledError) as raised:
                 await asyncio.wait_for(
