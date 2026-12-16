@@ -61,6 +61,7 @@ def session_section(users_guide: str) -> str:
         "`subprocess.run(..., text=True)`",
         "`io.TextIOWrapper`",
         "`locale.getencoding()`",
+        "UTF-8 Mode",
         '`errors="strict"`',
         "`UnicodeDecodeError`",
     ],

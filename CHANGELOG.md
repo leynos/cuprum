@@ -94,11 +94,11 @@ _Applications upgrading from 0.2.0-beta3 should follow
 - **Stated capture-decoding defaults and the `subprocess` contrast:** the users'
   guide gains a "Decoding captured output" section stating that capture decodes
   as UTF-8 with `errors="replace"`, and contrasting that with
-  `subprocess.run(..., text=True)`, which uses `locale.getencoding()` and
-  `errors="strict"`. A caller migrating a call that relied on
-  `UnicodeDecodeError` now has a documented way to keep that contract, and an
-  executed example that observes all three outcomes. The migration section and
-  troubleshooting table point at it
+  `subprocess.run(..., text=True)`, which uses `locale.getencoding()` (or UTF-8
+  under UTF-8 Mode) with `errors="strict"`. A caller migrating a call that
+  relied on `UnicodeDecodeError` now has a documented way to keep that
+  contract, and an executed example that observes all three outcomes. The
+  migration section and troubleshooting table point at it
   ([#829](https://github.com/leynos/cuprum/issues/829)).
 
 - **A precise account of `EnvMode.REPLACE`:** "empty environment" is now

@@ -480,10 +480,10 @@ so a migration can check them deliberately rather than meet them in production.
 ### Capture decoding does not follow `subprocess`
 
 Cuprum decodes captured output as UTF-8 with `errors="replace"`; `subprocess`
-uses the locale encoding with `errors="strict"`. An undecodable byte therefore
-becomes `U+FFFD` under Cuprum where it raised `UnicodeDecodeError` under
-`subprocess`. A migrated call that relied on the exception restores the old
-contract by naming both settings:
+uses `locale.getencoding()` — or UTF-8 under UTF-8 Mode — with
+`errors="strict"`. An undecodable byte therefore becomes `U+FFFD` under Cuprum
+where it raised `UnicodeDecodeError` under `subprocess`. A migrated call that
+relied on the exception restores the old contract by naming both settings:
 `context=ExecutionContext(encoding="utf-8", errors="strict")`. A call that
 would rather keep the bytes uses `run_bytes()` or `run_bytes_sync()` instead.
 See [Decoding captured output](users-guide.md#decoding-captured-output) for the

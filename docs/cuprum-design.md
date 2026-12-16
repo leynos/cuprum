@@ -2087,9 +2087,10 @@ Implementation notes (current state):
   `ExecutionContext` defaults (`_DEFAULT_ENCODING`, `_DEFAULT_ERROR_HANDLING`),
   so a caller can name another codec or handler per run. The pair deliberately
   differs from `subprocess.run(..., text=True)`, which uses
-  `locale.getencoding()` and `errors="strict"`; a caller migrating a call that
-  relied on `UnicodeDecodeError` names the strict handler explicitly, and a
-  caller that needs the child's bytes uses byte mode instead.
+  `locale.getencoding()` (UTF-8 under UTF-8 Mode) and `errors="strict"`; a
+  caller migrating a call that relied on `UnicodeDecodeError` names the strict
+  handler explicitly, and a caller that needs the child's bytes uses byte mode
+  instead.
 - Environment overrides are supplied via an `ExecutionContext` and composed
   without mutating global state. The base they compose over depends on the
   active `EnvMode`: `INHERIT` and `OVERLAY` merge the overrides on top of

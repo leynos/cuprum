@@ -438,10 +438,11 @@ encoding is the locale's (`locale.getencoding()`, or UTF-8 under UTF-8 Mode)
 and whose error handler is `errors="strict"`. The two defaults therefore differ
 in three ways that a launcher migrating a call can observe:
 
-- **Encoding:** `subprocess` reads the locale's encoding, which is UTF-8 on a
-  UTF-8 host but need not be; Cuprum reads UTF-8 whatever the locale says. On a
-  host whose locale is Latin-1, the same Latin-1 bytes decode under
-  `subprocess` and become `U+FFFD` under Cuprum.
+- **Encoding:** `subprocess` uses UTF-8 when UTF-8 Mode is on and
+  `locale.getencoding()` otherwise, so it is locale-dependent only outside that
+  mode; Cuprum reads UTF-8 either way. On a host whose locale is Latin-1, with
+  UTF-8 Mode off, the same Latin-1 bytes decode under `subprocess` and become
+  `U+FFFD` under Cuprum.
 - **Error handler:** `"strict"` under `subprocess`, so an undecodable byte
   raises `UnicodeDecodeError`; `"replace"` under Cuprum, so the same byte
   becomes `U+FFFD` and the run returns a result.
@@ -1651,10 +1652,11 @@ overlay — while the mapping you pass is applied. The child may still add its
 own variables, and a platform interpreter does. See
 [Choose how a child environment is composed](#choose-how-a-child-environment-is-composed).
 
-The `text=True` row hides a second difference. `subprocess` decodes with the
-locale encoding and `errors="strict"`, so an undecodable byte raises
-`UnicodeDecodeError`; Cuprum decodes as UTF-8 with `errors="replace"`, so the
-same byte becomes `U+FFFD`. A migrated caller that relied on the exception names
+The `text=True` row hides a second difference. `subprocess` decodes with
+`locale.getencoding()` (or UTF-8 under UTF-8 Mode) and `errors="strict"`, so an
+undecodable byte raises `UnicodeDecodeError`; Cuprum decodes as UTF-8 with
+`errors="replace"`, so the same byte becomes `U+FFFD`. A migrated caller that
+relied on the exception names
 `ExecutionContext(encoding="utf-8", errors="strict")`; see
 [Decoding captured output](#decoding-captured-output).
 
@@ -4342,16 +4344,19 @@ is no way to have one without the other. `OWN_GROUP` is implemented by passing
 as well as a new process group; `INHERIT` does neither. A caller that needs the
 caller's session preserved — as `subprocess.run` leaves it — therefore cannot
 also ask Cuprum to reclaim descendants. Table 11 gives the two outcomes, and
-the choice is made once per run, before the child starts.
+the choice is made once per run, before the child starts. Its `INHERIT` column
+inherits the caller's position rather than granting one: a caller with no
+controlling terminal, or outside the terminal's foreground process group,
+passes that state on unchanged.
 
-| Behaviour                                   | `INHERIT` (default) | `OWN_GROUP`                 |
-| ------------------------------------------- | ------------------- | --------------------------- |
-| Child's session                             | The caller's        | A new one, led by the child |
-| Child's process group                       | The caller's        | A new one, led by the child |
-| `os.getsid(0) == os.getpid()` in the child  | False               | True                        |
-| Opens `/dev/tty` (a controlling terminal)   | Yes                 | No                          |
-| Terminal `SIGINT` and `SIGHUP` reach child  | Yes                 | No                          |
-| Teardown reclaims a descendant in the group | No                  | Yes                         |
+| Behaviour                                   | `INHERIT` (default)              | `OWN_GROUP`                 |
+| ------------------------------------------- | -------------------------------- | --------------------------- |
+| Child's session                             | The caller's                     | A new one, led by the child |
+| Child's process group                       | The caller's                     | A new one, led by the child |
+| `os.getsid(0) == os.getpid()` in the child  | False                            | True                        |
+| Opens `/dev/tty` (a controlling terminal)   | Only if the caller has one       | No                          |
+| Terminal `SIGINT` and `SIGHUP` reach child  | Only if the caller is foreground | No                          |
+| Teardown reclaims a descendant in the group | No                               | Yes                         |
 
 _Table 11: What `ProcessGroupPolicy` changes, beyond who teardown signals._
 

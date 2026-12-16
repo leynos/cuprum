@@ -140,7 +140,7 @@ class ExecutionContext:
     encoding:
         Character encoding used when decoding subprocess output. UTF-8 by
         default, unlike :func:`subprocess.run` with ``text=True``, which uses
-        the locale's.
+        the locale encoding unless UTF-8 Mode is on.
     errors:
         Decoding error handler. ``"replace"`` by default, unlike
         :func:`subprocess.run` with ``text=True``, whose strict handler raises.
