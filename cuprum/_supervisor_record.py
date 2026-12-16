@@ -240,7 +240,7 @@ class _SupervisorRecord:
             outcome = await self.settle_cleanup(final, read_final)
             self.report_cleanup(outcome)
         finally:
-            self.release()
+            self._control.close()
 
     @staticmethod
     def report_cleanup(outcome: _CleanupOutcome) -> None:
@@ -251,10 +251,6 @@ class _SupervisorRecord:
             outcome.final,
             outcome.supervisor_status,
         )
-
-    def release(self) -> None:
-        """Close the control socket this record reads from."""
-        self._control.close()
 
     async def next_record(self) -> _Record:
         """Read one record, converting channel and decode failures to ``None``."""
