@@ -1041,15 +1041,15 @@ differs; injected-double tests assert the double was actually called.
   `_settle_consumers` bound and the `run_sync()` hang are one pre-existing
   defect outside this policy's surface, recorded rather than half-fixed.
 - 2026-12-16: One rebuttal was wrong, and the reviewer's follow-up was right.
-  I had said the allowance tests retrieve their abandoned workers. They await
-  the outer coroutine, but `_reconcile_within_allowance` starts a separate
-  `settle` task that outlives that frame, and a double raising after release
-  left its `AssertionError` unretrieved. A probe reproduced it through the
-  loop's exception handler. Three cases now retain the settlement through a
-  patched `_start_settle` and assert it reached its own assertion. The lesson
-  is that "the test awaits something" is not evidence it awaits the task whose
-  outcome the case depends on.
-- 2026-12-16: I also posted replies naming commits (`37887e41b`,
+  An earlier reply claimed the allowance tests retrieve their abandoned
+  workers. They await the outer coroutine, but `_reconcile_within_allowance`
+  starts a separate `settle` task that outlives that frame, and a double
+  raising after release left its `AssertionError` unretrieved. A probe
+  reproduced it through the loop's exception handler. Three cases now retain
+  the settlement through a patched `_start_settle` and assert it reached its
+  own assertion. The lesson is that "the test awaits something" is not evidence
+  it awaits the task whose outcome the case depends on.
+- 2026-12-16: Replies named commits (`37887e41b`,
   `f885c50ef`) before pushing them, so CodeRabbit checked the old head and
   could not find the fixes it was asked to confirm. The dispositions were then
   re-posted against the head that actually contains them. Pushing before asking
@@ -1090,7 +1090,7 @@ differs; injected-double tests assert the double was actually called.
     during the wait.
   - The expiry event reported the narrowed wait rather than the run's
     allowance, which on the forced branch read as `0.0 s`.
-- 2026-12-16: Two gate slips of my own, both worth recording. The inline expiry
+- 2026-12-16: Two gate slips, both worth recording. The inline expiry
   re-decision dropped `_await_consumers_bounded` to a 9.84 code-health score,
   so it was extracted; and the one-line trim of `sh/execution.py` introduced
   the -ise spelling of "unrecognized" in a file the spelling gate checks. The
