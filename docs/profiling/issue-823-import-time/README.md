@@ -22,6 +22,11 @@ rather than trust them.
 - `head-vs-beta3-3.13.json`: beta3 against the published head, 30 interleaved
   samples on the same CPython 3.13.13, so this is the controlled comparison of
   the delivered change.
+- `base-vs-head-3.13.json`: the PR's comparison base (`main`) against the
+  head, 30 interleaved samples, the base-to-head comparison the coding plan
+  asked for.
+- `run-sync-base-vs-head-3.13.json`: the same base-to-head pair under the
+  one-shot `run_sync` workload.
 - `run-sync-3.13.json`, `run_sync_probe.py`, `run_sync_interleave.py`: the
   one-shot `run_sync` workload the issue is actually about — build a catalogue,
   make a command, run it — sampled 30 times per tree on CPython 3.13.13 and

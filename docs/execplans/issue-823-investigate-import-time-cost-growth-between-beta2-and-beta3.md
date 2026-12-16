@@ -227,6 +227,15 @@ itself, and `cuprum/__init__.py` imports it unconditionally, so every path
 through the package — including the command-run path — includes it. It is two
 modules out of the hundreds a command run loads, not an avoided cost.
 
+Against the PR's own comparison base rather than beta3, the same driver and
+sample count on CPython 3.13.13 give `main` 227 modules and the head 216, and
+the one-shot workload — catalogue, `sh.make`, `run_sync` — is unchanged within
+noise: import minimum 157.5 → 150.5 ms and workload minimum 12.36 → 12.28 ms,
+with every sample on both trees reporting a successful command. That is the
+comparison the coding plan's decision rule needs, and the change does not
+regress the path the issue is about. Raw records are `base-vs-head-3.13.json`
+and `run-sync-base-vs-head-3.13.json`.
+
 The two-module figure belongs to `import cuprum` with no subsequent access.
 Touching a name resolves it through `__getattr__`, which imports the module
 that defines it, so the cost depends on which name is reached. Measured by the
