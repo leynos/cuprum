@@ -378,12 +378,27 @@ path-selection semantics, not inode pinning or a sandbox.
       properties, proven Red against the old normalization)
 - [x] EP-M5: docs and migration updated (users' guide, design §5.1.2,
       CHANGELOG, beta3 migration notes; all new examples gated and passing)
-- [ ] EP-M6: full gates, CodeRabbit, draft PR, merge
+- [ ] EP-M6: full gates, CodeRabbit, draft PR, merge (in progress)
 
-Commit so far: `Keep explicit executable paths out of the PATH namespace`
-(checkpoint, `[skip ci]`). `python-lint`, `pylint-classic`, `spelling`,
-`markdownlint`, `ruff`, and the focused `pytest` modules are green; the full
-`make test`/`make typecheck`/`make nixie` gates and CodeRabbit review follow.
+Gate status at `ed4c9b6bf` (tree frozen for code):
+
+- `make check-fmt` — pass.
+- `make typecheck` — pass (`All checks passed!`).
+- `make lint` — `python-lint` fully pass (ruff, `interrogate` 100%, Pylint
+  10/10, Skylos, duplication); `rust-lint` did not finish because the host
+  volume drained to its last few hundred MB while Cargo compiled
+  Clippy/Rustdoc, so `rust-lint` and `github-actions-lint` are **unobserved**,
+  not passing. The Rust sources are untouched by this change, but the gate is
+  incomplete.
+- `make test` — the selector, all focused binding modules (277 passed), the
+  maturin build module (6 passed) and the new documentation examples pass; the
+  full composite was not completed on this host for the same disk reason.
+- `make markdownlint`, `make nixie` — pass.
+- Earlier full run also surfaced and fixed three test-only findings
+  (`765949d14`) and one wheel-snapshot entry.
+
+Outstanding for a host with free space: a clean `make lint` (Rust leaves) and a
+full `make test`, then CodeRabbit, the draft PR and merge.
 
 ## Surprises & discoveries
 
