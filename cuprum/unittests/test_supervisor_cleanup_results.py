@@ -25,6 +25,7 @@ from cuprum._supervisor_cleanup import (
     _Ledger,
     _reap,
 )
+from cuprum._supervisor_errors import _SupervisedStatusMissingError
 from cuprum._supervisor_failures import _raise_failure
 from cuprum._supervisor_process import terminate_supervised_process
 from cuprum._supervisor_protocol import _Failure, _Final, _Usage
@@ -295,4 +296,86 @@ def test_supervised_cleanup_outcomes_are_published_as_events() -> None:
     )
     assert incomplete.owns_group is False, (
         "supervised cleanup signals direct children, not a group"
+    )
+
+
+class _LateStatusErrorProcess:
+    """A process whose status error arrives after most of the allowance."""
+
+    pid = 4_000_007
+    returncode: int | None = None
+    observation = None
+    allowance_expired: bool = False
+
+    def __init__(self, delay_s: float) -> None:
+        """Wait *delay_s* before raising the missing-status error."""
+        self._delay_s = delay_s
+
+    @property
+    def cleanup_allowance(self) -> float:
+        """The run's full cleanup allowance."""
+        return 1.0
+
+    @property
+    def cleanup_task(self) -> None:
+        """No cleanup task: the settlement is reached through the wait."""
+        return None
+
+    def terminate(self) -> None:
+        """Accept the graceful request."""
+
+    def kill(self) -> None:
+        """Accept the forced request."""
+
+    def hard_kill(self) -> None:
+        """Accept the last-resort kill."""
+
+    def mark_cleanup(
+        self,
+        *,
+        incomplete: bool = False,
+        allowance_expired: bool = False,
+    ) -> None:
+        """Accept the cleanup marks."""
+
+    async def wait(self) -> int:
+        """Spend the delay, then report the status as missing."""
+        await asyncio.sleep(self._delay_s)
+        raise _SupervisedStatusMissingError
+
+
+def test_a_late_status_error_settles_on_the_remaining_allowance(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A settlement after a late status error draws on the run's remainder.
+
+    CodeRabbit's interleaving: the supervisor closes its channel late and stays
+    alive, so the graceful wait spends nearly the whole allowance before the
+    status error arrives. A settlement that then started a full second
+    allowance would run the teardown to about twice the documented bound.
+    """
+    monkeypatch.setattr(_supervisor_teardown, "_SUPERVISED_CLEANUP_ALLOWANCE_S", 0.3)
+    # The process spends most of the allowance before raising, leaving a small
+    # remainder that the settlement must respect.
+    process = _LateStatusErrorProcess(delay_s=0.28)
+    seen: list[float] = []
+
+    async def record_remaining(
+        _supervised: object,
+        *,
+        remaining: float | None = None,
+    ) -> None:
+        """Record what the settlement was given."""
+        seen.append(remaining if remaining is not None else -1.0)
+        await asyncio.sleep(0)
+
+    monkeypatch.setattr(_supervisor_teardown, "_settle_cleanup", record_remaining)
+    settled = asyncio.run(
+        terminate_supervised_process(typ.cast("_SupervisedView", process), 0.0)
+    )
+
+    assert not settled, "a missing status is not a settled teardown"
+    assert seen, "the late status error must reach the settlement"
+    assert 0.0 <= seen[0] < 0.3, (
+        f"the settlement must get the remainder, not a fresh allowance; got {seen[0]!r}"
     )

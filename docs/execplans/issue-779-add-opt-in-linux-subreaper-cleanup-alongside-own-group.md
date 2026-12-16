@@ -989,6 +989,17 @@ differs; injected-double tests assert the double was actually called.
   points, Linux-only marks on the spawn-config cases, and inert signal-handler
   doubles so `main()` cannot leave the pytest process on `SIG_DFL`. A direct
   contract test now covers the `_supervise.py` shim.
+- 2026-12-16: The settlement-allowance finding was first attempted too broadly.
+  Bounding both post-wait branches broke
+  `test_a_late_stdin_producer_times_out_when_cleanup_outlasts_it` (one failure
+  in three alone against six in six restored). CodeRabbit then supplied the
+  concrete interleaving — a supervisor that closes its channel late and stays
+  alive — and the narrow fix is sound: only the graceful wait's
+  `_SupervisedStatusMissingError` branch passes the remainder, because that is
+  the branch where time was spent. The post-timeout branch keeps the full
+  allowance, where the producer contract depends on it. A regression drives a
+  wait that raises the status error after 0.28s of a 0.3s allowance and asserts
+  the settlement receives the remainder; it fails without the bound.
 
 ## Outcomes & retrospective
 
