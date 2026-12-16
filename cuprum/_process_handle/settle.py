@@ -266,8 +266,8 @@ async def _await_bounded_pair(
     """Await the pair under *bound*, adopting it if this frame fails.
 
     The single place the deadline is taken. A failure here belongs to this
-    frame rather than the teardown, so the pair is adopted on the same terms an
-    expired bound uses before the error propagates.
+    frame, so the pair is adopted on an expired bound's terms before the error
+    propagates.
 
     Returns
     -------
@@ -292,16 +292,13 @@ def _raise_teardown_outcome(
 ) -> None:
     """Raise what the finished teardown owes, reading its outcome once.
 
-    A cancellation the caller absorbed outranks the task's own failure: it is a
-    request to stop, not a wait to finish. The failure the caller can no longer
-    be handed is recorded rather than abandoned. A handed-off pair owes nothing
-    further, and is not adopted a second time: ``_await_or_adopt`` already
-    retained it and reported the handoff when the bound expired.
-
-    A task that finished cancelled owes its cancellation. That is what the
-    unbounded path does — :func:`_arbitrate` re-raises it — and the bounded path
-    must arbitrate identically, or a caller that cancelled the pair would be
-    told the teardown succeeded.
+    A cancellation the caller absorbed outranks the task's failure: it is a
+    request to stop, not a wait to finish, and a failure the caller cannot be
+    handed is recorded rather than abandoned. A handed-off pair owes nothing
+    and is never adopted twice: ``_await_or_adopt`` already retained it. A
+    task that finished cancelled owes its cancellation, as the unbounded
+    path's ``_arbitrate`` re-raises it, so a caller that cancelled the pair is
+    not told the teardown succeeded.
     """
     if waited.cancellation is not None:
         if not waited.handed_off:
@@ -327,19 +324,16 @@ async def _settle_teardown_bounded[T, ResultT: _AnyCommandResult](
     """Settle the child, but return to the caller within *bound* seconds.
 
     The supervised work is :func:`_settle_teardown` itself, run in the task
-    this caller stops waiting for. Reusing it rather than restating its two
-    steps is what guarantees the bounded and unbounded paths arbitrate
-    identically: a cancellation still outranks an ordinary failure, a stop's
-    failure still outranks the settle's, and a block's own exception still
-    suppresses an ordinary teardown failure. One task and not two, because a
-    bound expiring between the stop and the settle would skip the settle — the
+    this caller stops waiting for. Reusing it is what guarantees the bounded
+    and unbounded paths arbitrate identically: cancellation outranks an
+    ordinary failure, a stop's failure outranks the settle's, and a block's
+    exception suppresses an ordinary teardown failure. One task and not two,
+    because a bound expiring between the steps would skip the settle — the
     half-owned state this module exists to prevent.
 
-    A teardown that outlives the bound is adopted and the caller is released
-    without an error of its own: the child is still reaped and no waiter is
-    leaked, but a failure discovered after the bound reaches an operator
-    through the handoff event and the log record rather than being raised into
-    a frame that has already returned.
+    A teardown that outlives the bound is adopted and the caller released: the
+    child is still reaped, but a later failure reaches an operator through the
+    handoff event and the log record, not the frame that already returned.
     """
     task: asyncio.Task[None] = asyncio.ensure_future(
         _settle_teardown(stop, settle, exc)
