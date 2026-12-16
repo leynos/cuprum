@@ -221,6 +221,8 @@ and the content boundary.
   separator.
 - [RFC 0003: Heterogeneous typed pipelines][rfc-0003] - proposed typed joins,
   ownership and settlement for local commands and host stages.
+- [RFC 0004: Typed stream, output and result contracts][rfc-0004] - proposed
+  v0.3.0 retention, conversion and settlement for commands and mixed pipelines.
 
 ## Planning and validation references
 
@@ -322,3 +324,4 @@ and the content boundary.
 [rfc-0001]: rfcs/rfc-0001-execution-interception.md
 [rfc-0002]: rfcs/rfc-0002-command-composition-helpers.md
 [rfc-0003]: rfcs/rfc-0003-heterogeneous-typed-pipelines.md
+[rfc-0004]: rfcs/rfc-0004-typed-stream-output-and-result-contracts.md

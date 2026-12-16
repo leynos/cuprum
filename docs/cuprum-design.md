@@ -821,11 +821,58 @@ The contract is deliberately narrow.
   union of the two result families reaches one `OutputStreams[str]` through
   `as_text`; no cast, `Any`, or widened field is required of the caller.
 
-The comprehensive stream, retention, storage, and outcome model is planned for
-v0.3.0 in [#835](https://github.com/leynos/cuprum/issues/835), coordinating with
-[#818](https://github.com/leynos/cuprum/issues/818). That design gives these
-views a coherent evolution path without making the limited v0.2.0 repair wait
-for heterogeneous pipeline execution.
+#### 6.1.5b Typed output and settlement (proposed)
+
+[RFC 0004][output-contract] proposes the following v0.3.0 boundary. Section
+6.1.5a remains the shipped inline contract. The accepted capture and
+owned-reader decisions remain in force. [Roadmap §18][output-plan] requires
+explicit decision records before changing those guarantees.
+
+A command produces ordered byte chunks per pipe. A single pump forwards
+mandatory data under credit, retains raw bytes under a separate policy and
+offers optional presentation independently. A bounded suffix is suitable for
+diagnostics even when parsing the entire output would fail. A spill changes the
+backing store for both text and byte consumers. Only an explicit read
+materializes it. Borrowers replay within the owning scope or transfer a file
+before exit.
+
+For example, inside an async function with a permitted `SafeCmd` named `cmd`,
+this proposed operation checks both execution and capture before parsing. The
+read enforces independent byte and character limits.
+
+```python
+from cuprum import output
+
+async with output.open_run(
+    cmd, stdout=output.full(), stderr=output.tail(max_bytes=4096)
+) as run:
+    report = await run.run()
+    stage = report.final
+    assert isinstance(stage, output.ProcessOutcome)
+    if not report.ok:
+        raise RuntimeError(report.failure_index)
+    projection = await stage.stdout.aread_text(max_bytes=128, max_chars=32)
+    count = int(projection.text)
+```
+
+[Heterogeneous composition][output-flow] uses the same stream facts. A
+`Source[bytes]` can feed a `Filter[bytes, str]` that frames strict UTF-8 lines.
+A parser can then produce records. A `Collector[Record, Summary]` closes the
+chain to `Flow[Summary]`. The [worked examples][output-cases] show the explicit
+inverse serializer and a command-only migration path. No pipe accepts Python
+objects directly.
+
+The terminal acknowledgement drives completion alongside both EOFs, reaping and
+task cleanup. A child exit cannot authorize truncating a mandatory queue. Keep
+the existing owned handle's release behaviour for observation. A
+`Settlement[Summary]` reports process and host dispositions separately. Only
+complete successful delivery publishes `Value(summary)`. A deadline raises with
+partial evidence even if diagnostics decode cleanly.
+
+[output-contract]: rfcs/rfc-0004-typed-stream-output-and-result-contracts.md
+[output-plan]: roadmap.md#18-typed-output-and-settlement
+[output-flow]: https://github.com/leynos/cuprum/pull/856
+[output-cases]: rfcs/rfc-0004-typed-stream-output-and-result-contracts.md#7-public-contract-examples
 
 #### 6.1.6 Byte-exact results
 
