@@ -1648,7 +1648,7 @@ Note the environment row: `subprocess` replaces the child's environment with
 `env=`, whereas Cuprum layers `ExecutionContext.env` over the parent's unless
 `EnvMode.REPLACE` (from `cuprum.context`) asks for a replacement. "Replacement"
 means nothing is _inherited_ — not the parent's environment and not an outer
-overlay — while the mapping you pass is applied. The child may still add its
+overlay — while the supplied mapping is applied. The child may still add its
 own variables, and a platform interpreter does. See
 [Choose how a child environment is composed](#choose-how-a-child-environment-is-composed).
 
@@ -1686,7 +1686,7 @@ upgrading from Cuprum 0.1 should also read the
 | `TimeoutExpired`                                            | Set an appropriate deadline; inspect the child for slow or blocked work.                                                             |
 | `ValueError` naming a redirected stream                     | See the rejected combinations in [Send a stream to a file](#send-a-stream-to-a-file-or-the-parent).                                  |
 | `StdinSourceError`                                          | The stdin producer failed; its own exception is chained as `__cause__`.                                                              |
-| `ConsumerCancelledError`                                    | An output consumer ended cancelled before end of stream; inspect `.stream`, and do not treat it as your own cancellation.            |
+| `ConsumerCancelledError`                                    | An output consumer ended cancelled before end of stream; inspect `.stream`, and do not treat it as caller cancellation.              |
 | `RedactionError`                                            | A redaction rule failed; nothing was exported unredacted. Check the rule it names.                                                   |
 | `RunningEventLoopError`                                     | A `*_sync()` method was called from a coroutine; await `run()` or `run_bytes()` there instead.                                       |
 | `LiveStreamError`                                           | A live byte reader's drain failed; the original error is chained as `__cause__`.                                                     |
