@@ -10,13 +10,28 @@ rather than trust them.
 
 ## Layout
 
-- `interpreter.txt`: the exact interpreter every timing sample ran on.
+- `interpreter.txt`: the interpreter the beta2/beta3 and beta3/candidate
+  interleaved samples ran on.
 - `beta2-vs-beta3.json`: the reported regression, measured interleaved.
 - `beta3-vs-candidate.json`: the delivered change, measured interleaved.
 - `candidate-statement-paths.json`: the delivered tree under one statement per
-  access path, so a bare import is not confused with a catalogue lookup.
+  access path, so a bare import is not confused with a catalogue lookup. **It
+  ran on a different interpreter from the two comparisons above** — CPython
+  3.15.2 free-threaded — though the driver and sample count are the same. Its
+  module counts are comparable with the other records; its timings are not.
+- `head-vs-beta3-3.13.json`: beta3 against the published head, 30 interleaved
+  samples on the same CPython 3.13.13, so this is the controlled comparison of
+  the delivered change.
+- `run-sync-3.13.json`, `run_sync_probe.py`, `run_sync_interleave.py`: the
+  one-shot `run_sync` workload the issue is actually about — build a catalogue,
+  make a command, run it — sampled 30 times per tree on CPython 3.13.13 and
+  interleaved by `run_sync_interleave.py`.
+- `attribution_probe.sh`: regenerates the attribution counts below from a
+  `git archive` of a release, so the empty-facade and mixin experiments can be
+  re-run rather than taken on trust.
 - `importtime-beta2.txt`, `importtime-beta3.txt`: `-X importtime` profiles.
-- `module-sets/`: the `cuprum.*` module set each statement reached.
+- `module-sets/`: the `cuprum.*` module set each statement reached, including
+  the `*-attribution-*` sets the probe writes.
 
 ## How the numbers were taken
 
@@ -35,3 +50,21 @@ biases each root equally. The host was loaded by other work throughout, so the
 absolute times are indicative and the module counts and the interleaved minimum
 are the comparable figures. The minimum is quoted rather than the median
 because contention can only make a run slower.
+
+## Attribution counts
+
+`attribution_probe.sh PYTHON TAG_OR_REF OUTPUT_DIR` imports `cuprum.sh` from an
+extracted tree under four conditions and writes each module set. On CPython
+3.13.13:
+
+| variant                          | beta2 | beta3 |
+| -------------------------------- | ----- | ----- |
+| as shipped                       | 159   | 221   |
+| emptied `cuprum/__init__.py`     | 148   | 209   |
+| mixin modules stubbed            | 148   | 206   |
+| mixin bases removed from SafeCmd | n/a   | 204   |
+
+The "183" figure the ExecPlan quotes for the realistic floor belongs to a
+combined experiment that also deferred `cuprum/sh/__init__.py` and
+`cuprum/sinks/__init__.py`; it is not reproducible from the mixin change alone,
+and the probe does not attempt it.

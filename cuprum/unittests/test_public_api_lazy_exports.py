@@ -53,6 +53,66 @@ def test_every_reexport_resolves_to_its_defining_object(name: str) -> None:
     )
 
 
+def test_first_access_to_every_export_matches_the_defining_object() -> None:
+    """First access to each export resolves correctly in a fresh interpreter.
+
+    The in-process identity test above imports the defining module first, which
+    binds its name on the package and would let a facade that resolved the wrong
+    object pass. This case reads every export in a fresh interpreter before
+    anything imports the defining modules, so it exercises the first-access path
+    itself: ``cuprum.<name> is <home>.<name>`` for the whole surface, in one
+    child process.
+    """
+    script = (
+        "import json\n"
+        "import cuprum\n"
+        "from cuprum._exports import HOME_BY_NAME\n"
+        "import importlib\n"
+        "mismatched = []\n"
+        "for name, home in HOME_BY_NAME.items():\n"
+        "    value = getattr(cuprum, name)\n"
+        "    module = importlib.import_module(home)\n"
+        "    if value is not getattr(module, name):\n"
+        "        mismatched.append(name)\n"
+        "print(json.dumps(mismatched))\n"
+    )
+
+    mismatched = typ.cast("list[str]", json.loads(_run_in_fresh_process(script)))
+
+    assert mismatched == [], (
+        "every export must be its defining module's object on first access in a "
+        f"fresh interpreter; mismatched: {mismatched}"
+    )
+
+
+def test_a_star_import_exposes_the_published_surface() -> None:
+    """``from cuprum import *`` binds exactly ``__all__``, resolved lazily.
+
+    A star import is the one operation that reads the whole surface at once, so
+    it is where a name declared in ``__all__`` but missing from the resolution
+    table would fail rather than merely look absent.
+    """
+    script = (
+        "import json\n"
+        "namespace = {}\n"
+        "exec('from cuprum import *', namespace)\n"
+        "import cuprum\n"
+        "missing = [n for n in cuprum.__all__ if n not in namespace]\n"
+        "extra = [n for n in namespace if not n.startswith('__')"
+        " and n not in cuprum.__all__]\n"
+        "print(json.dumps({'missing': missing, 'extra': extra}))\n"
+    )
+
+    result = typ.cast("dict[str, list[str]]", json.loads(_run_in_fresh_process(script)))
+
+    assert result["missing"] == [], (
+        f"a star import must bind every published name; missing: {result['missing']}"
+    )
+    assert result["extra"] == [], (
+        f"a star import must bind nothing else; extra: {result['extra']}"
+    )
+
+
 @pytest.mark.parametrize("name", sorted(SUBMODULES))
 def test_every_submodule_resolves_to_the_module_itself(name: str) -> None:
     """A published submodule resolves to the module the lazy branch imports.

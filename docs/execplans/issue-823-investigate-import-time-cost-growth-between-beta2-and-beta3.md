@@ -126,9 +126,15 @@ no wheel and no developer install can shadow the tree) and counting
   mixin bases (`_OwnedStart`, `_OwnedBytesStart`, `_DetachedLaunchEntryPoints`)
   and through ordinary internal imports (`_command_internals`,
   `_subprocess_execution`, `_streams`, `_pipeline_internals`,
-  `_process_lifecycle`, `_bounded_encoding`). Removing the mixins as an
-  experiment (a stub class) drops the count to **183**, which is the realistic
-  floor: beta2's own floor was **148**.
+  `_process_lifecycle`, `_bounded_encoding`). Beta2's own floor was **148**.
+
+  `attribution_probe.sh` in the evidence directory reproduces these counts and
+  isolates the mixins: stubbing the three mixin modules drops beta3 to **206**
+  and removing the bases from `SafeCmd` altogether to **204**. Deferring
+  `cuprum/sh/__init__.py` and `cuprum/sinks/__init__.py` as well as stubbing
+  the mixins took the count to **183**; that figure belongs to the combined
+  experiment, not to the mixins alone. Every intermediate count above 183 is
+  therefore ordinary internal imports, not the facade.
 - A separate, unrelated cross-family edge exists:
   `cuprum._process_handle_errors` imports `cuprum.byte_streams` purely for
   `StreamClosure`, and `cuprum._bounded_encoding` imports
@@ -223,8 +229,12 @@ modules out of the hundreds a command run loads, not an avoided cost.
 
 The two-module figure belongs to `import cuprum` with no subsequent access.
 Touching a name resolves it through `__getattr__`, which imports the module
-that defines it, so the cost depends on which name is reached. Measured on the
-same host with the same driver, 20 samples per statement:
+that defines it, so the cost depends on which name is reached. Measured by the
+same driver with 20 samples per statement, **on a different interpreter from
+the beta2/beta3 comparison above**: CPython 3.15.2 free-threaded, not the
+3.13.13 those interleaved runs used. The module counts are a property of the
+code and are comparable; the milliseconds are not, and none of these figures
+should be set beside a 3.13.13 timing:
 
 | statement (delivered tree)    | modules | min      | median   |
 | ----------------------------- | ------- | -------- | -------- |
@@ -234,7 +244,9 @@ same host with the same driver, 20 samples per statement:
 | `... import Program, ... sh`  | 216     | 176.2 ms | 189.9 ms |
 | `import cuprum.sh`            | 216     | 178.2 ms | 195.4 ms |
 
-The raw document is `candidate-statement-paths.json` beside the other evidence.
+The raw document is `candidate-statement-paths.json` beside the other evidence;
+it records the interpreter it ran on, which is the authority for the paragraph
+above.
 
 What did *not* move is the honest limit: the `sh` import is 210 modules against
 221 and its time is within noise of beta3. The regression the issue reported is
@@ -243,15 +255,21 @@ builds and runs a command still pays it. That is recorded here and in the
 developers' guide as the follow-up the profile justifies, not quietly claimed
 as fixed.
 
-The `sh` row of the table above reads 216 rather than 210 because it was taken
-later, after `main`'s head-bounded capture work (#825) added six modules to the
-run path: `cuprum._capture_bound`, `cuprum._capture_head_accumulator`,
+The `sh` row of the table above reads 216 rather than the 210 recorded in the
+3.13.13 interleaved comparison, and two things differ, not one. The tree is
+newer: `main`'s head-bounded capture work (#825) added six modules to the run
+path — `cuprum._capture_bound`, `cuprum._capture_head_accumulator`,
 `cuprum._capture_head_policy`, `cuprum._capture_outcome`,
-`cuprum.sh.output_views` and `cuprum.sh.partial_output_views`. Comparing the
-two module sets shows exactly those six added and none removed. The two counts
-are not a discrepancy to reconcile: each belongs to the tree it was measured
-on, and the conclusion — the run path dominates, the facade does not — holds on
-both.
+`cuprum.sh.output_views` and `cuprum.sh.partial_output_views` — and comparing
+the two module sets shows exactly those six added and none removed. The
+interpreter is also different: 210 came from CPython 3.13.13, 216 from 3.15.2
+free-threaded.
+
+Neither count is a discrepancy to reconcile, because the module count is a
+property of the import graph rather than of the interpreter, and the six-module
+delta is fully explained by the tree. The conclusion — the run path dominates,
+the facade does not — holds on both. The timings in the two tables are not
+comparable with each other, and this document does not compare them.
 
 Lessons:
 

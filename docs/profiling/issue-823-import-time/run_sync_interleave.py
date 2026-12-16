@@ -1,0 +1,104 @@
+"""Interleave fresh-process ``run_sync`` samples across two import roots.
+
+Each sample is a fresh interpreter, and the two roots alternate within every
+round, so a drifting host load biases each equally.
+
+Usage: ``run_sync_interleave.py PYTHON REPEAT ROOT_A ROOT_B OUTPUT_JSON``.
+Prints one summary line per root and writes the raw samples as JSON.
+"""
+
+import json
+import os
+import pathlib
+import statistics
+import subprocess  # ruff: ignore[suspicious-subprocess-import] - argv form, fixed probe
+import sys
+import typing as typ
+
+_PYTHON = sys.argv[1]
+_REPEAT = int(sys.argv[2])
+_ROOTS: dict[str, str] = {"a": sys.argv[3], "b": sys.argv[4]}
+_OUTPUT = sys.argv[5]
+_PROBE = str(pathlib.Path(__file__).resolve().parent / "run_sync_probe.py")
+_ENV = {
+    "PATH": os.defpath,
+    "PYTHONNOUSERSITE": "1",
+    "PYTHONDONTWRITEBYTECODE": "1",
+}
+
+
+def sample(root: str) -> dict[str, float]:
+    """Run one fresh-interpreter probe against *root*.
+
+    Returns
+    -------
+    dict[str, float]
+        The probe's ``import``, ``workload`` and ``modules`` fields.
+    """
+    completed = subprocess.run(  # ruff: ignore[subprocess-without-shell-equals-true] - argv form, fixed probe
+        [_PYTHON, "-P", "-S", _PROBE, root],
+        capture_output=True,
+        text=True,
+        env=_ENV,
+        cwd="/",
+        check=True,
+    )
+    fields = dict(part.split("=", 1) for part in completed.stdout.split())
+    return {
+        "import_ms": float(fields["import"]),
+        "workload_ms": float(fields["workload"]),
+        "modules": float(fields["modules"]),
+    }
+
+
+def summarize(
+    label: str, root: str, rows: list[dict[str, float]]
+) -> dict[str, typ.Any]:
+    """Build one measurement record and print its summary line.
+
+    Returns
+    -------
+    dict[str, typing.Any]
+        The record written to the JSON document.
+    """
+    imports = [row["import_ms"] for row in rows]
+    workloads = [row["workload_ms"] for row in rows]
+    modules = sorted({int(row["modules"]) for row in rows})
+    print(
+        f"{label:6} modules={modules} "
+        f"import min={min(imports):7.1f} med={statistics.median(imports):7.1f} "
+        f"workload min={min(workloads):7.2f} med={statistics.median(workloads):7.2f}"
+    )
+    return {
+        "label": label,
+        "root": root,
+        "modules": modules,
+        "samples": rows,
+        "import_min_ms": min(imports),
+        "import_median_ms": statistics.median(imports),
+        "workload_min_ms": min(workloads),
+        "workload_median_ms": statistics.median(workloads),
+    }
+
+
+def main() -> None:
+    """Sample both roots round by round and write the document."""
+    samples: dict[str, list[dict[str, float]]] = {name: [] for name in _ROOTS}
+    for _ in range(_REPEAT):
+        for name, root in _ROOTS.items():
+            samples[name].append(sample(root))
+
+    records = [summarize(name, _ROOTS[name], samples[name]) for name in _ROOTS]
+    document = {
+        "interpreter": sys.version,
+        "repeat": _REPEAT,
+        "workload": (
+            "ProgramCatalogue.from_programs + sh.make + python('-c','pass').run_sync()"
+        ),
+        "measurements": records,
+    }
+    pathlib.Path(_OUTPUT).write_text(json.dumps(document, indent=2), encoding="utf-8")
+    print(f"wrote {_OUTPUT}")
+
+
+main()
