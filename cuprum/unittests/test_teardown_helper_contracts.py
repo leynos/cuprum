@@ -32,7 +32,7 @@ def test_a_shielded_step_reports_its_value() -> None:
     """A step that finishes hands back its value and no failure."""
 
     async def value() -> int:
-        """Return a sentinel the case can recognise."""
+        """Return a sentinel the case can recognize."""
         await asyncio.sleep(0)
         return 7
 
