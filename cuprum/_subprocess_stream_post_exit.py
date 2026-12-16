@@ -354,17 +354,18 @@ def _late_io_after_drain(
     return _io_finished_late(execution, writer)
 
 
-async def _raise_if_io_finished_late(
+async def _finalize_captures_and_raise_if_io_finished_late(
     execution: _SubprocessExecution,
     writer: _WriterCompletion,
     drains: _DrainPair,
     captures: tuple[CaptureSink | None, CaptureSink | None],
 ) -> None:
-    """Raise the run timeout for late I/O after finalizing capture handles.
+    """Finalize capture handles, then raise the run timeout for late I/O.
 
-    A capture spill must be finalized before the timeout leaves this frame:
-    the normal finalization after a completed drain is unreachable once the
-    late-I/O check raises.
+    The name states both effects because the order matters: a capture spill
+    must be finalized before the timeout leaves this frame, since the normal
+    finalization after a completed drain is unreachable once the late-I/O
+    check raises.
     """
     if not _late_io_after_drain(execution, writer):
         return
@@ -385,9 +386,9 @@ _INCOMPLETE_CLEANUP_DRAIN_S = 2.0
 __all__ = [
     "_WriterCompletion",
     "_await_stdin_writer",
+    "_finalize_captures_and_raise_if_io_finished_late",
     "_io_finished_late",
     "_late_io_after_drain",
-    "_raise_if_io_finished_late",
     "_reported_timeout",
     "_settle_owned_group_before_draining",
     "_watch_writer_completion",

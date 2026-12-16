@@ -18,6 +18,7 @@ import pytest
 from cuprum._group_teardown import (
     GroupOutcomeEvent,
     GroupTeardownOutcome,
+    _PublishOutcome,
     publish_group_outcome,
 )
 from cuprum._shielded_cleanup import _run_shielded_step
@@ -176,11 +177,14 @@ def test_publish_group_outcome_emits_the_bounded_fields() -> None:
         settle_s=0.25,
     )
 
-    publish_group_outcome(
+    outcome = publish_group_outcome(
         typ.cast("_StageObservation", observation),
         event,
     )
 
+    assert outcome is _PublishOutcome.DELIVERED, (
+        f"a successful publish must say so; got {outcome!r}"
+    )
     assert emitted, "the outcome must be published"
     phase, details = emitted[0]
     assert phase == "group_teardown", (
@@ -193,15 +197,17 @@ def test_publish_group_outcome_emits_the_bounded_fields() -> None:
 
 
 def test_publish_group_outcome_suppresses_a_raising_hook() -> None:
-    """A hook that raises during teardown is swallowed, not propagated."""
+    """A hook that raises during teardown is swallowed and reported."""
+    called: list[bool] = []
 
     def emit(_phase: object, _details: object) -> None:
-        """Fail as an application hook might."""
+        """Record the call, then fail as an application hook might."""
+        called.append(True)
         raise RuntimeError
 
     observation = types.SimpleNamespace(emit=emit)
 
-    publish_group_outcome(
+    outcome = publish_group_outcome(
         typ.cast("_StageObservation", observation),
         GroupOutcomeEvent(
             pid=1,
@@ -211,10 +217,16 @@ def test_publish_group_outcome_suppresses_a_raising_hook() -> None:
         ),
     )
 
+    assert called, "the hook must have been called before it raised"
+    assert outcome is _PublishOutcome.HOOK_FAILED, (
+        "a raising hook must be reported, not left indistinguishable from a "
+        f"delivered event; got {outcome!r}"
+    )
+
 
 def test_publish_group_outcome_skips_an_absent_observation() -> None:
     """A route with no execution publishes nothing rather than inventing one."""
-    publish_group_outcome(
+    outcome = publish_group_outcome(
         None,
         GroupOutcomeEvent(
             pid=1,
@@ -222,6 +234,9 @@ def test_publish_group_outcome_skips_an_absent_observation() -> None:
             owns_group=False,
             outcome=GroupTeardownOutcome.UNSIGNALABLE,
         ),
+    )
+    assert outcome is _PublishOutcome.SKIPPED, (
+        f"an absent observation must report a skip; got {outcome!r}"
     )
 
 

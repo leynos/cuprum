@@ -584,7 +584,9 @@ def test_late_eof_after_in_budget_work_reports_success() -> None:
     The clock is controlled rather than waited on, so the EOF really is driven
     through the drain's own rounds instead of being restated as a comparison.
     """
-    from cuprum._subprocess_stream_post_exit import _raise_if_io_finished_late
+    from cuprum._subprocess_stream_post_exit import (
+        _finalize_captures_and_raise_if_io_finished_late,
+    )
 
     run = asyncio.run(_drain_to_a_late_eof())
     execution = _worked_execution(run.started, run.completed)
@@ -607,7 +609,7 @@ def test_late_eof_after_in_budget_work_reports_success() -> None:
     # The run's own final check, on the production path, must agree: a late
     # pipe is reported as a preserved success, not as a timeout.
     asyncio.run(
-        _raise_if_io_finished_late(
+        _finalize_captures_and_raise_if_io_finished_late(
             execution,
             run.stamped.writer,
             typ.cast("_DrainPair", None),

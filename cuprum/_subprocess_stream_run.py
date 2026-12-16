@@ -85,7 +85,7 @@ from cuprum._subprocess_stream_post_exit import (
     _await_stdin_writer as _await_stdin_writer,
 )
 from cuprum._subprocess_stream_post_exit import (
-    _raise_if_io_finished_late,
+    _finalize_captures_and_raise_if_io_finished_late,
     _watch_writer_completion,
 )
 from cuprum._subprocess_stream_post_exit import (
@@ -271,7 +271,7 @@ async def _collect_stream_output(
             _CollectionExpiry(preserve=preserve),
         )
         if drained is not None:
-            await _raise_if_io_finished_late(
+            await _finalize_captures_and_raise_if_io_finished_late(
                 execution,
                 writer,
                 drained,
@@ -284,7 +284,7 @@ async def _collect_stream_output(
             _settle_group_and_reconcile_consumers,
         )
         raise
-    await _raise_if_io_finished_late(
+    await _finalize_captures_and_raise_if_io_finished_late(
         execution,
         writer,
         (stdout_drain, stderr_drain),
