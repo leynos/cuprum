@@ -27,19 +27,19 @@ under a shield, and only then releases the claims and reports.
 from __future__ import annotations
 
 import asyncio
-import contextlib
-import functools
 import typing as typ
 
 from cuprum._byte_stream.claim import _claim_for_drain, _release_drain_claims
+from cuprum._byte_stream.supervisor import (
+    _contained,
+    _Supervisor,
+)
 from cuprum._process_lifecycle import _shielded_cleanup
 from cuprum._stream_consumer_errors import ConsumerCancelledError
 from cuprum.byte_streams import StreamClosure, StreamClosures
 from cuprum.echo_events import EchoStream
 
 if typ.TYPE_CHECKING:
-    import collections.abc as cabc
-
     from cuprum._byte_stream.reader import ByteStreamReader
     from cuprum._byte_stream.wiring import _ByteStreams
     from cuprum.byte_streams import ByteChunk, ByteConsumer
@@ -203,34 +203,6 @@ async def _consume(
             raise asyncio.CancelledError
 
 
-@contextlib.asynccontextmanager
-async def _contained(stream: EchoStream) -> cabc.AsyncIterator[None]:
-    """Turn a loop-escaping ``BaseException`` into a worker failure.
-
-    ``SystemExit`` and ``KeyboardInterrupt`` raised by a consumer do not become
-    a task result: asyncio re-raises them out of the event loop, so ``gather``
-    never returns, the sibling is never joined, and the error never surfaces at
-    ``await drain()``. Converting it to :class:`_EscapedError` keeps it inside
-    the supervisor; :meth:`_Supervisor.failure` unwraps it so the caller still
-    receives the consumer's own exception, unchanged.
-
-    Yields
-    ------
-    None
-        Nothing; the block runs with the containment in place.
-
-    Raises
-    ------
-    _EscapedError
-        If the block raises ``SystemExit`` or ``KeyboardInterrupt``, wrapping
-        the original as ``__cause__``.
-    """
-    try:
-        yield
-    except (SystemExit, KeyboardInterrupt) as escaped:
-        raise _EscapedError(stream, escaped) from escaped
-
-
 async def _deliver(
     consumer: ByteConsumer,
     chunk: ByteChunk,
@@ -272,145 +244,6 @@ def _task_cancellation_requested() -> bool:
     """
     task = asyncio.current_task()
     return task is not None and task.cancelling() > 0
-
-
-class _EscapedError(Exception):
-    """A loop-escaping exception a consumer raised, carried to the supervisor.
-
-    The original is the cause, and it is what :class:`_Supervisor` re-raises, so
-    a caller sees the consumer's own ``SystemExit`` or ``KeyboardInterrupt``
-    rather than a wrapper.
-    """
-
-    def __init__(self, stream: EchoStream, cause: BaseException) -> None:
-        """Record the stream and chain *cause*."""
-        super().__init__(f"consumer on {stream.value} raised {type(cause).__name__}")
-        self.stream = stream
-        self.__cause__ = cause
-
-
-class _Supervisor:
-    """The drain's workers, the outcome each recorded, and who ended the run.
-
-    A worker records its own ending *before* the supervisor cancels its
-    sibling, and the sibling's resulting cancellation is marked as the
-    supervisor's doing. Without both halves the caller is told the wrong story:
-    two cancelled tasks read alike, and the first of them — which may be the
-    innocent sibling — would be reported as the stream that failed.
-    """
-
-    __slots__ = ("_cancelled_by_us", "_endings", "tasks")
-
-    def __init__(self) -> None:
-        """Create an empty supervisor; ``register`` adds each worker."""
-        self.tasks: list[asyncio.Task[None]] = []
-        self._endings: dict[asyncio.Task[None], tuple[EchoStream, object]] = {}
-        self._cancelled_by_us: set[asyncio.Task[None]] = set()
-
-    def register(
-        self,
-        stream: EchoStream,
-        coroutine: cabc.Coroutine[object, object, None],
-    ) -> None:
-        """Create and track one worker, and attach its ending callback.
-
-        A task factory may raise while creating the task; the coroutine is
-        closed in that case so it does not warn, and workers already
-        registered stay tracked for the caller to join.
-
-        Parameters
-        ----------
-        stream : EchoStream
-            Which stream the worker consumes.
-        coroutine : collections.abc.Coroutine
-            The worker coroutine to schedule.
-
-        Raises
-        ------
-        BaseException
-            Whatever the task factory raised, after closing *coroutine*.
-        """  # ruff: ignore[docstring-extraneous-exception] - the factory's error propagates
-        try:
-            task = asyncio.ensure_future(coroutine)
-        except BaseException:
-            coroutine.close()
-            raise
-        self.tasks.append(task)
-        task.add_done_callback(functools.partial(self._notify, stream))
-
-    def _notify(self, stream: EchoStream, finished: asyncio.Task[None]) -> None:
-        """Record how *finished* ended, then cancel any running sibling."""
-        if finished not in self._cancelled_by_us:
-            self._endings[finished] = (stream, _ending_of(finished))
-        if finished.cancelled() or finished.exception() is not None:
-            self._cancel_others(finished)
-
-    def _cancel_others(self, finished: asyncio.Task[None]) -> None:
-        """Cancel every sibling still running, marking them as ours."""
-        for task in self.tasks:
-            if task is not finished and not task.done():
-                self._cancelled_by_us.add(task)
-                task.cancel()
-
-    def failure(self) -> BaseException | None:
-        """Return the failure to raise, or ``None`` for a clean drain.
-
-        A real exception outranks a cancellation, and among exceptions the
-        order is stdout then stderr. A worker the supervisor cancelled because
-        its sibling ended the run is not itself a failure.
-
-        Returns
-        -------
-        BaseException | None
-            The failure to raise, or ``None`` when both streams ended normally.
-        """
-        for task in self.tasks:
-            failure = _task_failure(task)
-            if failure is not None:
-                return failure
-        for task in self.tasks:
-            if task in self._endings and task.cancelled():
-                stream, _ = self._endings[task]
-                return ConsumerCancelledError(stream.value)
-        return None
-
-
-def _ending_of(task: asyncio.Task[None]) -> object:
-    """Return a worker's exception, a sentinel cancellation, or ``None``.
-
-    Returns
-    -------
-    object
-        The task's exception, :data:`_CANCELLED`, or ``None``.
-    """
-    if task.cancelled():
-        return _CANCELLED
-    return task.exception()
-
-
-def _task_failure(task: asyncio.Task[None]) -> BaseException | None:
-    """Return the failure one worker represents, or ``None``.
-
-    An ordinary exception is returned unchanged. A worker that ended cancelled
-    of its own accord becomes :class:`ConsumerCancelledError`, chained to the
-    cancellation. A loop-escaping exception is unwrapped so the caller sees the
-    consumer's own ``SystemExit`` or ``KeyboardInterrupt``.
-
-    Returns
-    -------
-    BaseException | None
-        The failure this worker represents, or ``None`` when it did not fail.
-    """
-    if task.cancelled():
-        return None
-    error = task.exception()
-    if isinstance(error, _EscapedError) and error.__cause__ is not None:
-        return error.__cause__
-    return error
-
-
-#: Marker for a worker that ended cancelled, distinct from a real exception.
-_CANCELLED = object()
 
 
 def _published_closure(reader: ByteStreamReader) -> StreamClosure:

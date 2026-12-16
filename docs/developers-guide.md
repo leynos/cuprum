@@ -4114,16 +4114,19 @@ is best-effort: a raising logging handler can drop it, but it never replaces
 the cancellation.
 
 `cuprum/_byte_stream/drain.py` owns `RunningBytesCommand.drain`: the concurrent
-read of both readers, its supervisor, and its failure classification.
-`cuprum/_byte_stream/claim.py` owns the ownership token. A reader is `FREE`
-between reads, `MANUAL` across one `__anext__` queue await, and `DRAIN` for a
-whole helper call. Acquisition checks both readers before mutating either, so
-it is all-or-nothing; keep it that way, because a refusal that left one reader
-claimed would strand it. The supervisor is explicit and not a `TaskGroup`:
-measured on CPython 3.15.2, a `TaskGroup` whose child raises `CancelledError`
-does not cancel its siblings and never exits. Preserve the done callback that
-cancels the sibling on an exception *or* a cancellation, and preserve the
-shielded join that runs before the claims are released.
+read of both readers and its failure classification.
+`cuprum/_byte_stream/supervisor.py` owns the worker supervisor — which ending
+each worker recorded, the sibling cancellation a failure causes, and the
+containment of a loop-escaping exception. `cuprum/_byte_stream/claim.py` owns
+the ownership token. A reader is `FREE` between reads, `MANUAL` across one
+`__anext__` queue await, and `DRAIN` for a whole helper call. Acquisition
+checks both readers before mutating either, so it is all-or-nothing; keep it
+that way, because a refusal that left one reader claimed would strand it. The
+supervisor is explicit and not a `TaskGroup`: measured on CPython 3.15.2, a
+`TaskGroup` whose child raises `CancelledError` does not cancel its siblings
+and never exits. Preserve the done callback that cancels the sibling on an
+exception *or* a cancellation, and preserve the shielded join that runs before
+the claims are released.
 
 Re-use policy: a new live-reader behaviour belongs in the queue or the drain
 tap, not in a second pipe reader; a new terminal state belongs in
