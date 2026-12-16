@@ -500,8 +500,8 @@ is in a different codec names that codec instead of `utf-8`:
 - `errors-strict-after`: the replacement edit, whose `command` stands for the
   caller's already-built command.
 
-**Before**, with `subprocess` decoding under the locale codec and a strict
-handler:
+**Before**, with an explicitly selected UTF-8 codec and `subprocess`'s default
+strict handler:
 
 <!-- illustrative-example: errors-strict-before -->
 ```python
@@ -512,9 +512,7 @@ run = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8")
 
 <!-- illustrative-example: errors-strict-after -->
 ```python
-run = command.run_sync(
-    context=ExecutionContext(encoding="utf-8", errors="strict")
-)
+run = command.run_sync(context=ExecutionContext(encoding="utf-8", errors="strict"))
 ```
 
 Naming UTF-8 unconditionally is not a drop-in replacement: a cp1252 child that

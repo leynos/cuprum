@@ -3,7 +3,8 @@
 ## Status
 
 Amended by addenda on 2026-10-03, 2026-10-11, 2026-10-21, 2026-10-22, and
-2026-12-16 (see [Amendments](#amendments)).
+2026-12-16; the records live in this ADR rather than in a separate amendment
+ADR (see [Amendments](#amendments)).
 
 Accepted on 2026-10-02. Cuprum adds `ProcessGroupPolicy` to `ExecutionContext`:
 `INHERIT` (the unchanged default) tears down only the direct child, while
