@@ -185,8 +185,18 @@ def _start_terminator(
         """Kill the child once the deadline, an overflow, or a pump failure hits."""
         while process.poll() is None:
             if should_kill():
-                context.killed_by_terminator = True
+                # The child can exit naturally between the poll above and this
+                # kill. Re-reading the status afterwards separates that case
+                # (a non-negative exit code, which stays the reported outcome)
+                # from a signal death, which the kill itself caused. A child
+                # that killed itself by signal in that window is
+                # indistinguishable from a watchdog kill, and reporting the
+                # timeout is honest there: it did not finish in time.
                 process.kill()
+                process.wait()
+                context.killed_by_terminator = (
+                    process.returncode is not None and process.returncode < 0
+                )
                 return
             time.sleep(SELECT_INTERVAL_S)
 
@@ -234,7 +244,9 @@ def invoke_child(
         :data:`MAX_CHILD_OUTPUT_BYTES`; the message names the stream, statement,
         and tree.
     TimeoutExpired
-        If the child outlives *timeout_s*, propagated from the wait.
+        If the terminator killed the child at the deadline. A child that some
+        other signal ended keeps its own failure instead, which is why the
+        guard records its decision rather than the caller re-deriving it.
     """  # ruff: ignore[docstring-extraneous-exception] - errors propagate from _interpret and the wait
     _require_finite_timeout(timeout_s)
     code = _CHILD_TEMPLATE.format(statement=statement)
@@ -297,8 +309,6 @@ def _interpret(
     ImportError
         If the child exited non-zero for its own reasons; its bounded stderr is
         included.
-    RuntimeError
-        If the pump itself failed, with the original failure as its cause.
     TimeoutExpired
         If the terminator killed the child at the deadline rather than for an
         overflow.
@@ -306,8 +316,11 @@ def _interpret(
         If either stream overflowed the byte ceiling.
     """
     if capture.failure is not None:
-        msg = f"the pump draining {context.statement!r} from {context.root} failed"
-        raise RuntimeError(msg) from capture.failure
+        # Re-raised as itself rather than wrapped: the pump's failure is the
+        # sample's failure, and a caller that wants to tell an unsupported
+        # platform from a broken pipe needs the original type. Re-raising keeps
+        # the traceback the pump captured on its own thread.
+        raise capture.failure
     if capture.overflow is not None:
         msg = f"importing {context.statement!r} from {context.root} {capture.overflow}"
         raise ValueError(msg)

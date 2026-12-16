@@ -139,7 +139,8 @@ def test_a_pump_failure_propagates_rather_than_masquerading(
 
     The pump runs on a thread, so an exception there is invisible to the caller
     unless it is recorded. Without that, an unsupported platform would look like
-    a parse failure or a timeout.
+    a parse failure or a timeout. The original type is what the caller sees, so
+    an unsupported platform stays distinguishable from a broken pipe.
     """
     root = suite_root(tmp_path, "tree", '"""Package."""\n')
 
@@ -150,7 +151,7 @@ def test_a_pump_failure_propagates_rather_than_masquerading(
 
     monkeypatch.setattr("benchmarks._import_time_readers._open_pipe_selector", refuse)
 
-    with pytest.raises(RuntimeError, match="the pump draining"):
+    with pytest.raises(child.PumpUnsupportedError, match="no pipe selector here"):
         bench.measure_once(root, "import cuprum", timeout_s=30.0)
 
 
