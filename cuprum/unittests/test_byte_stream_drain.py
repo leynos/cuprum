@@ -298,56 +298,57 @@ def test_drain_continues_a_partly_consumed_reader() -> None:
     assert err == b"err", f"stderr received {err!r}"
 
 
+#: A child that keeps stdout live and pauses before stderr, so a test can hold
+#: one consumer in flight while it attempts a conflicting one.
+_HELD_SHORT = (
+    "import sys, time\n"
+    "sys.stdout.buffer.write(b'out')\n"
+    "sys.stdout.buffer.flush()\n"
+    "time.sleep(0.5)\n"
+    "sys.stdout.buffer.write(b'more')\n"
+    "sys.stdout.buffer.flush()\n"
+    "sys.stderr.buffer.write(b'err')\n"
+    "sys.stderr.buffer.flush()\n"
+)
+
+
+async def _refused_while_held(
+    hold: cabc.Callable[[RunningBytesCommand], cabc.Awaitable[None]],
+) -> None:
+    """Start *hold*, prove a drain is refused, then release and drain again."""
+    async with await _start(_HELD_SHORT) as handle:
+        held = asyncio.ensure_future(hold(handle))
+        await asyncio.sleep(0.05)
+        with pytest.raises(StreamClaimedError) as raised:
+            await handle.drain(stderr=_discard)
+        assert raised.value.stream is not None, "the refusal must name a stream"
+        await asyncio.wait_for(held, _AWAIT_TIMEOUT_S)
+        await asyncio.wait_for(handle.drain(), _AWAIT_TIMEOUT_S)
+        result = await handle.wait()
+    assert result.ok, f"the child exited {result.exit_code}"
+
+
 def test_drain_refuses_a_reader_another_drain_owns() -> None:
     """Two overlapping drains are refused, and the refusal claims nothing."""
 
-    async def scenario() -> None:
-        """Start a drain on one stream, then race a second drain against it."""
-        code = (
-            "import sys, time\n"
-            "sys.stdout.buffer.write(b'out')\n"
-            "sys.stdout.buffer.flush()\n"
-            "time.sleep(0.5)\n"
-            "sys.stderr.buffer.write(b'err')\n"
-            "sys.stderr.buffer.flush()\n"
-        )
-        async with await _start(code) as handle:
-            first = asyncio.ensure_future(handle.drain(stdout=_discard))
-            await asyncio.sleep(0.05)
-            with pytest.raises(StreamClaimedError) as raised:
-                await handle.drain(stderr=_discard)
-            assert raised.value.stream is not None, "the refusal must name a stream"
-            await asyncio.wait_for(first, _AWAIT_TIMEOUT_S)
-            result = await handle.wait()
-        assert result.ok, f"the child exited {result.exit_code}"
+    async def holding_drain(handle: RunningBytesCommand) -> None:
+        """Hold a drain open on stdout while the test attempts another."""
+        await handle.drain(stdout=_discard)
 
-    asyncio.run(scenario())
+    asyncio.run(_refused_while_held(holding_drain))
 
 
 def test_drain_refuses_a_manual_read_in_flight() -> None:
     """A manual read awaiting the queue refuses a concurrent drain."""
 
-    async def scenario() -> None:
-        """Start a manual read that waits, then attempt a drain."""
-        code = (
-            "import sys, time\n"
-            "sys.stdout.buffer.write(b'out')\n"
-            "sys.stdout.buffer.flush()\n"
-            "time.sleep(0.4)\n"
-            "sys.stderr.buffer.write(b'err')\n"
-            "sys.stderr.buffer.flush()\n"
-        )
-        async with await _start(code) as handle:
-            manual = asyncio.ensure_future(anext(handle.stdout))
-            await asyncio.sleep(0)
-            with pytest.raises(StreamClaimedError):
-                await handle.drain()
-            await asyncio.wait_for(manual, _AWAIT_TIMEOUT_S)
-            await asyncio.wait_for(handle.drain(), _AWAIT_TIMEOUT_S)
-            result = await handle.wait()
-        assert result.ok, f"the child exited {result.exit_code}"
+    async def holding_read(handle: RunningBytesCommand) -> None:
+        """Hold a manual read awaiting the queue while the test drains."""
+        # The child writes once, so the first read returns; the second waits
+        # on the queue and keeps the manual claim alive.
+        await anext(handle.stdout)
+        await anext(handle.stdout)
 
-    asyncio.run(scenario())
+    asyncio.run(_refused_while_held(holding_read))
 
 
 def test_drain_propagates_a_consumer_failure_and_releases_the_sibling() -> None:
