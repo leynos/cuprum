@@ -112,13 +112,14 @@ no wheel and no developer install can shadow the tree) and counting
   avoid — is already inside the 221: `import cuprum.builders` pulls 214
   modules, and `cuprum.builders` is itself loaded by the bare import.
 - With an empty `__init__.py` (so the package facade imports nothing), an
-  `import cuprum.sh` still reaches **209** modules; only **12** modules are
-  attributable to `__init__.py`'s re-exports. That 12-module figure is the
-  saving on the `cuprum.sh` import path specifically: deferring the whole of
-  `cuprum/__init__.py` removes roughly 12 of the 221 modules a caller who also
-  imports `cuprum.sh` loads, not the 62 the issue attributes to it. On the bare
-  `import cuprum` path — no `cuprum.sh` — the saving is the entire closure, as
-  the Outcomes table records.
+  `import cuprum.sh` reaches **209** modules, against 221 with the facade in
+  place, so the facade currently contributes **12** modules to that path. The
+  same measurement on beta2 puts the facade's contribution there at 11 (159 −
+  148). The facade's contribution therefore *grew* by **1** module between
+  beta2 and beta3; it accounts for 1 of the 62 extra modules, not 12. The
+  12-module figure is the facade's current cost, and the saving on the
+  `cuprum.sh` path from deferring it. On the bare `import cuprum` path — no
+  `cuprum.sh` — the saving is the entire closure, as the Outcomes table records.
 - Deferring every heavy-family re-export in `cuprum/sh/__init__.py` *and*
   `cuprum/__init__.py`, with the `SafeCmd` mixins left intact, still reaches
   **209** modules. The heavy families enter through `cuprum.sh.safe_cmd`'s
@@ -225,8 +226,8 @@ Lessons:
 
 - The issue's hypothesis was wrong in a way only an import graph shows. A
   module-count delta says nothing about *which* eager import caused it; the
-  parent attribution proved the facade contributed ~12 of 62 and the run path
-  the rest.
+  parent attribution showed the facade's contribution grew by 1 module (11 →
+  12) while the run path accounts for the other 61 of the 62.
 - The first generator draft emitted single-element "tuples" as strings
   (`("PACKAGE_NAME")`), and a submodule published from its own namespace
   (`cuprum.builders.builders`) does not exist. Both were caught by the identity

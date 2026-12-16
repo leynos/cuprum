@@ -372,3 +372,23 @@ def test_measure_once_refuses_oversized_child_stderr(tmp_path: pth.Path) -> None
 
     with pytest.raises(ValueError, match=r"to stderr, over the .* bound"):
         bench.measure_once(root, "import cuprum", timeout_s=30.0)
+
+
+def test_continuous_writer_fails_on_overflow_not_timeout(tmp_path: pth.Path) -> None:
+    """A child that writes forever trips the ceiling, not the deadline.
+
+    A reader that only reports overflow at end-of-file would never reach it for
+    a continuous writer, and the sample would fail with ``TimeoutExpired`` at
+    the deadline instead of the documented ``ValueError``. The generous timeout
+    here makes that distinction observable.
+    """
+    root = _suite_root(
+        tmp_path,
+        "tree",
+        '"""Package."""\n\nimport sys\n\n'
+        "while True:\n"
+        "    sys.stdout.write('x' * 4096)\n",
+    )
+
+    with pytest.raises(ValueError, match=r"over the .* bound"):
+        bench.measure_once(root, "import cuprum", timeout_s=30.0)

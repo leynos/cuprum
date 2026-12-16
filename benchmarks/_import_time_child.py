@@ -1,16 +1,13 @@
 """Launching one import into a fresh child interpreter, with bounded I/O.
 
-The child prints a single measurement line on success and, on failure, a
-traceback on standard error. That is a few hundred bytes at most, so the parent
-reads both streams with a hard byte ceiling while the child runs: a module that
-prints in a loop during import is a broken tree, not a large result, and it must
-fail the sample rather than accumulate memory past the deadline. A deadline
-alone does not bound bytes, which is why the ceiling is enforced on the reader
-rather than after the child exits.
-
-Each read happens on its own thread against a pipe, so the two streams cannot
-deadlock each other when one fills. When either stream exceeds the ceiling the
-child is terminated and reaped before the error is raised.
+The child prints one measurement line on success and, on failure, a traceback
+on standard error: a few hundred bytes at most. The parent therefore reads both
+streams with a hard byte ceiling while the child runs, because a module that
+prints in a loop during import is a broken tree rather than a large result, and
+a deadline alone does not bound accumulated bytes. Each read runs on its own
+daemon thread against a pipe, so neither stream can deadlock the other when it
+fills; when either exceeds the ceiling the child is killed and reaped before the
+error is raised.
 """
 
 from __future__ import annotations
@@ -49,6 +46,12 @@ _READ_CHUNK_BYTES = 64 * 1024
 
 #: The number of whitespace-separated fields on the child's measurement line.
 _MEASUREMENT_FIELD_COUNT = 2
+
+#: How often the parent re-checks for a timeout or an overflow while waiting.
+_POLL_INTERVAL_S = 0.05
+
+#: How long cleanup may spend joining readers after the child is killed.
+_CLEANUP_BUDGET_S = 5.0
 
 #: The child's own measurement, printed on one line as ``import=<ms>
 #: modules=<n>``. Kept minimal so the child does no work the parent would have
@@ -108,18 +111,16 @@ class _StreamOverflowError(Exception):
         self.bytes_read = bytes_read
 
 
-def _read_bounded(stream: typ.IO[bytes], name: str, sink: list[bytes]) -> None:
-    """Read *stream* to EOF, recording an overflow on *sink*.
+def _read_bounded(stream: typ.IO[bytes], name: str, capture: _Capture) -> None:
+    """Read *stream* to EOF, signalling an overflow the moment it crosses.
 
-    The whole stream is still drained so the child cannot block on a full pipe,
-    but nothing past the ceiling is retained: once the running total exceeds
-    :data:`MAX_CHILD_OUTPUT_BYTES` the read loop keeps draining into a scratch
-    buffer and the first overflow is remembered for the caller.
-
-    Raises
-    ------
-    _StreamOverflowError
-        Once the stream is drained, if it exceeded the ceiling.
+    The stream is drained so the child cannot block on a full pipe, but nothing
+    past the ceiling is retained: once the running total exceeds
+    :data:`MAX_CHILD_OUTPUT_BYTES` the loop stops appending and keeps draining
+    into nothing. *on_overflow* is set as soon as the ceiling is crossed, not at
+    end-of-file, so the parent can stop a continuously-writing child without
+    waiting out the deadline. A drain that never reaches end-of-file simply
+    leaves the capture's overflow recorded and its event set.
     """
     total = 0
     overflowed = False
@@ -129,11 +130,13 @@ def _read_bounded(stream: typ.IO[bytes], name: str, sink: list[bytes]) -> None:
             break
         total += len(chunk)
         if total > MAX_CHILD_OUTPUT_BYTES:
-            overflowed = True
-        elif not overflowed:
-            sink[0] += chunk
-    if overflowed:
-        raise _StreamOverflowError(name, total)
+            if not overflowed:
+                overflowed = True
+                if capture.overflow is None:
+                    capture.overflow = _StreamOverflowError(name, total)
+                capture.overflowed.set()
+        else:
+            capture.sinks[name][0] += chunk
 
 
 @dc.dataclass(frozen=True, slots=True)
@@ -165,22 +168,31 @@ class _Capture:
         Per-stream one-element buffers the reader threads append to.
     overflow : _StreamOverflowError | None
         The first stream overflow, if either stream passed the ceiling.
+    overflowed : threading.Event
+        Set as soon as a stream passes the ceiling, so the parent can stop the
+        child without waiting for it to exit or for the full deadline.
     """
 
     sinks: dict[str, list[bytes]]
     overflow: _StreamOverflowError | None = None
+    overflowed: threading.Event = dc.field(default_factory=threading.Event)
 
 
 def _start_readers(
     process: subprocess.Popen[bytes],
 ) -> tuple[list[threading.Thread], _Capture]:
-    """Start one bounded reader per pipe and return the shared capture.
+    """Start one daemon reader per pipe and return the shared capture.
+
+    A daemon thread is used deliberately: if a descendant inherits a pipe and
+    outlives the direct child, the reader would otherwise block on a pipe that
+    never closes at end-of-file, and a non-daemon reader would keep the process
+    alive after :func:`invoke_child` returns.
 
     Returns
     -------
     tuple[list[threading.Thread], _Capture]
         The reader threads and the capture they fill; the capture's buffers are
-        complete only after the threads are joined.
+        complete only after the threads are joined (bounded by the caller).
 
     Raises
     ------
@@ -197,32 +209,50 @@ def _start_readers(
 
     def drain(stream: typ.IO[bytes], name: str) -> None:
         """Read one pipe, recording the first overflow for the caller."""
-        try:
-            _read_bounded(stream, name, capture.sinks[name])
-        except _StreamOverflowError as exc:
-            capture.overflow = capture.overflow or exc
+        _read_bounded(stream, name, capture)
 
     for stream, name in ((process.stdout, "stdout"), (process.stderr, "stderr")):
-        thread = threading.Thread(target=drain, args=(stream, name))
+        thread = threading.Thread(target=drain, args=(stream, name), daemon=True)
         thread.start()
         threads.append(thread)
     return threads, capture
 
 
-def _reap(process: subprocess.Popen[bytes], threads: list[threading.Thread]) -> None:
-    """Kill, wait for, and join a child and its readers."""
+def _join_bounded(threads: list[threading.Thread], budget_s: float) -> None:
+    """Join *threads*, never waiting longer than *budget_s* in total.
+
+    Daemon readers can outlive the direct child when a descendant holds a pipe
+    open; this bounds the harness's wait on them so a leaked descriptor cannot
+    pin the measurement. Any thread still running at the deadline is abandoned,
+    safe because every reader is a daemon.
+    """
+    deadline = time.monotonic() + max(budget_s, 0.0)
+    for thread in threads:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return
+        thread.join(remaining)
+
+
+def _kill_and_join(
+    process: subprocess.Popen[bytes],
+    threads: list[threading.Thread],
+    *,
+    budget_s: float,
+) -> None:
+    """Kill, wait for, and boundedly join a child and its readers."""
     process.kill()
     process.wait()
-    for thread in threads:
-        thread.join()
+    _join_bounded(threads, budget_s)
 
 
 def _wait_or_kill(
     process: subprocess.Popen[bytes],
     threads: list[threading.Thread],
+    capture: _Capture,
     context: _RunContext,
 ) -> int:
-    """Wait for the child, killing and reaping it on timeout.
+    """Wait for the child, stopping early on timeout or an output overflow.
 
     Returns
     -------
@@ -235,15 +265,22 @@ def _wait_or_kill(
         If the child outlives the context's timeout; the message names the
         root and statement.
     """
-    try:
-        return process.wait(timeout=context.timeout_s)
-    except subprocess.TimeoutExpired as exc:
-        _reap(process, threads)
-        msg = (
-            f"importing {context.statement!r} from {context.root} did not "
-            f"finish within {context.timeout_s:.0f}s"
-        )
-        raise subprocess.TimeoutExpired(str(msg), context.timeout_s) from exc
+    started = time.monotonic()
+    while True:
+        try:
+            return process.wait(timeout=_POLL_INTERVAL_S)
+        except subprocess.TimeoutExpired:
+            pass
+        if capture.overflowed.is_set():
+            _kill_and_join(process, threads, budget_s=_CLEANUP_BUDGET_S)
+            return process.returncode if process.returncode is not None else -1
+        if time.monotonic() - started >= context.timeout_s:
+            _kill_and_join(process, threads, budget_s=_CLEANUP_BUDGET_S)
+            msg = (
+                f"importing {context.statement!r} from {context.root} did not "
+                f"finish within {context.timeout_s:.0f}s"
+            )
+            raise subprocess.TimeoutExpired(str(msg), context.timeout_s)
 
 
 def invoke_child(
@@ -252,6 +289,17 @@ def invoke_child(
     timeout_s: float,
 ) -> tuple[float, int, float]:
     """Run one measurement in a fresh interpreter with bounded output.
+
+    Parameters
+    ----------
+    root : pathlib.Path
+        The import root, which must be absolute: the child runs with its working
+        directory at ``/``, so a relative root would name a different directory.
+        :func:`~benchmarks._import_time_sampling.measure_once` resolves it first.
+    statement : str
+        The import statement the child executes.
+    timeout_s : float
+        How long the child may run before it is killed, in seconds.
 
     Returns
     -------
@@ -281,9 +329,8 @@ def invoke_child(
         env=_child_env(root),
     ) as process:
         threads, capture = _start_readers(process)
-        returncode = _wait_or_kill(process, threads, context)
-        for thread in threads:
-            thread.join()
+        returncode = _wait_or_kill(process, threads, capture, context)
+        _join_bounded(threads, _CLEANUP_BUDGET_S)
     total_ms = time.perf_counter() * 1000.0 - started
     return _interpret(capture, returncode, context, total_ms)
 

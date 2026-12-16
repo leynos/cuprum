@@ -156,6 +156,12 @@ def _build_parser() -> argparse.ArgumentParser:
 def main(argv: cabc.Sequence[str] | None = None) -> int:
     """Run the command-line entry point.
 
+    Parameters
+    ----------
+    argv : collections.abc.Sequence[str] | None, default=None
+        The arguments to parse, excluding the program name; ``None`` reads
+        :data:`sys.argv`, which is what running the module does.
+
     Returns
     -------
     int

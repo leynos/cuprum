@@ -39,6 +39,11 @@ _SCALAR_KEYS: tuple[tuple[str, str], ...] = (
 def summarize(measurements: cabc.Iterable[ImportMeasurement]) -> str:
     """Render the measurements as an aligned table.
 
+    Parameters
+    ----------
+    measurements : collections.abc.Iterable[ImportMeasurement]
+        The measurements to render, one row each.
+
     Returns
     -------
     str
