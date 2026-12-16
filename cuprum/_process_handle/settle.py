@@ -314,7 +314,7 @@ def _raise_teardown_outcome(
         raise failure
 
 
-async def _settle_teardown_bounded[T, ResultT: _AnyCommandResult](
+async def _settle_teardown_bounded[T, ResultT](
     stop: cabc.Awaitable[T],
     settle: cabc.Callable[[], cabc.Awaitable[ResultT]],
     exc: BaseException | None,
