@@ -315,9 +315,9 @@ Override `__aexit__` in `cuprum/_byte_stream/handle.py`. When
 `self._run.execution.ctx.teardown_timeout` is `None`, call
 `super().__aexit__(exc_type, exc, traceback)` — the shared path, untouched.
 Otherwise call `_settle_teardown_bounded` with the handle's stop, its
-settlement, the block's exception, and the bound read from the context. Document
-the override in the class docstring: what the bound covers, what it does not,
-and that a late failure is reported rather than raised.
+settlement, the block's exception, and the bound read from the context.
+Document the override in the class docstring: what the bound covers, what it
+does not, and that a late failure is reported rather than raised.
 
 End state: the opt-in bound is reachable through the public API. Acceptance: a
 handle-level test shows the block exiting before the reap gate opens, and the
@@ -456,10 +456,10 @@ touched.
 - [x] Survey the teardown path, the shield helpers, the settlement record, and
       the byte settlement task.
 - [x] Draft this ExecPlan.
-- [ ] EP-M1: add and validate `ExecutionContext.teardown_timeout`.
-- [ ] EP-M2: add the supervisor module and `_settle_teardown_bounded`.
-- [ ] EP-M3: route `RunningBytesCommand.__aexit__` through the bound.
-- [ ] EP-M4: ADR, design, users' guide, migration guide, changelog, roadmap,
+- [x] EP-M1: add and validate `ExecutionContext.teardown_timeout`.
+- [x] EP-M2: add the supervisor module and `_settle_teardown_bounded`.
+- [x] EP-M3: route `RunningBytesCommand.__aexit__` through the bound.
+- [x] EP-M4: ADR, design, users' guide, migration guide, changelog, roadmap,
       indexes.
 - [ ] EP-M5: full gates, push, draft pull request.
 
@@ -500,6 +500,15 @@ touched.
 - Decision: record the decision in a new ADR-036 rather than amending
   ADR-032/ADR-033. Rationale: those ADRs are accepted and their decisions still
   hold; this adds a new option to one handle family and needs its own record.
+- Decision amended in implementation: the supervised body is
+  `_settle_teardown` itself, not a re-derived pair. The first implementation
+  extracted a `_run_teardown_pair` helper for both paths to share; reusing
+  `_settle_teardown` outright is simpler and makes the "identical arbitration"
+  claim structural rather than a matter of two bodies staying in step, so the
+  helper was removed and the unbounded path left untouched.
+- Decision: the handoff's `error_type` is `"TimeoutError"`, the category of the
+  overrun. It names what happened rather than an exception that was raised,
+  which matches how the `timeout` phase already uses the field.
 
 ## Outcomes & retrospective
 
