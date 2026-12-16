@@ -1029,6 +1029,18 @@ differs; injected-double tests assert the double was actually called.
   `SUPERVISE_DESCENDANTS` does not exist at all, so it is pre-existing library
   behaviour outside this policy's surface and this change does not ship a
   half-fix for it. It is recorded here rather than silently dropped.
+- 2026-12-16: Re-check the ten threads through the GitHub API and dispose of
+  each on its own evidence. Six were already fixed and only un-resolved in the
+  UI; they were answered with the code that fixes them rather than a repeated
+  claim. `_reclaim_supervisor`'s suppression, the forced-wait allowance, the
+  late-line worker, and the inherited-descriptor helper were real and are fixed
+  above. Three dispositions are rebuttals backed by measurement: the
+  pipe-window regression the reviewer asked for already exists and was timed at
+  ~0.45 s against a 2.0 s EOF window, the five "missing" layout rows belong to
+  modules that predate this branch and were never in that table, and the
+  allowance tests do retain and retrieve their abandoned workers. The
+  `_settle_consumers` bound and the `run_sync()` hang are one pre-existing
+  defect outside this policy's surface, recorded rather than half-fixed.
 
 ## Outcomes & retrospective
 
