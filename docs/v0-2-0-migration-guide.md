@@ -388,19 +388,19 @@ for the full toolchain requirements.
 
 ## Upgrading from 0.2.0-beta3
 
-The next prerelease changes one default, corrects one defect beta3 shipped,
-and adds one opt-in field whose name becomes a reserved builder keyword. All
-three are deliberate: a standalone command given no input used to inherit the
+The next prerelease changes one default, corrects one defect beta3 shipped, and
+adds one opt-in field whose name becomes a reserved builder keyword. All three
+are deliberate: a standalone command given no input used to inherit the
 parent's stdin and now reads end-of-file; an explicit relative executable path
 no longer falls back to `PATH`; and a live byte handle's teardown can be
 bounded. Audit the application against all three rows in Table 3 before
 upgrading.
 
-| Obligation         | Change                                                                                                       | Affects code that…                                                                                          |
-| ------------------ | ------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------- |
-| Required if called | [An explicit relative path never falls back to `PATH`](#an-explicit-relative-path-never-falls-back-to-path)  | binds `"./name"` (or another relative path) and relied on it being looked up on `PATH` when no `cwd` is set |
-| Required if called | [A live byte handle's teardown can be bounded](#a-live-byte-handles-teardown-can-be-bounded)                 | passes `teardown_timeout=` to a builder as a child flag                                                     |
-| Review if enabled  | [A command with no input reads end-of-file](#a-command-with-no-input-reads-end-of-file)                      | runs a command that reads its own stdin and relied on inheriting the parent's stream                        |
+| Obligation         | Change                                                                                                      | Affects code that…                                                                                          |
+| ------------------ | ----------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| Required if called | [An explicit relative path never falls back to `PATH`](#an-explicit-relative-path-never-falls-back-to-path) | binds `"./name"` (or another relative path) and relied on it being looked up on `PATH` when no `cwd` is set |
+| Required if called | [A live byte handle's teardown can be bounded](#a-live-byte-handles-teardown-can-be-bounded)                | passes `teardown_timeout=` to a builder as a child flag                                                     |
+| Review if enabled  | [A command with no input reads end-of-file](#a-command-with-no-input-reads-end-of-file)                     | runs a command that reads its own stdin and relied on inheriting the parent's stream                        |
 
 _Table 3: Upgrade checklist for applications using 0.2.0-beta3._
 

@@ -579,8 +579,8 @@ Remaining gap, stated rather than omitted: the bound covers the caller's wait
 only. A later `terminate()` or `kill()` on the same handle queues behind
 `stop_lock`, which the supervised stop still holds while it waits for an
 unbounded post-`SIGKILL` reap, so a second control call can stay blocked until
-the child exits. That wait pre-exists this change and is documented in the
-ADR rather than resolved here.
+the child exits. That wait pre-exists this change and is documented in the ADR
+rather than resolved here.
 
 ## Verification plan
 
@@ -644,15 +644,16 @@ is why this defers the reap instead of retrying the signal.
 
 The named examples are the primary methods, with one parametrized table for
 `ExecutionContext` validation. Review added a property layer beyond that
-proportionate baseline: `cuprum/unittests/test_byte_teardown_bound_properties.py`
-generates orderings of the stop's completion, the cancellation's arrival, and
-the bound's expiry, and asserts that the caller's wait never exceeds its bound
-and that settlement never runs twice. It is bounded — at most six yields and a
-50 ms bound per case — so no case can hang the suite, and it uses
-`asyncio.wait` rather than `asyncio.wait_for` precisely so a broken
-implementation fails on the observed timeout instead of stalling. Non-vacuity:
-removing the bound makes the property fail with the overflow sentinel, and the
-live orderings are real `asyncio` interleavings rather than a model.
+proportionate baseline:
+`cuprum/unittests/test_byte_teardown_bound_properties.py` generates orderings
+of the stop's completion, the cancellation's arrival, and the bound's expiry,
+and asserts that the caller's wait never exceeds its bound and that settlement
+never runs twice. It is bounded — at most six yields and a 50 ms bound per case
+— so no case can hang the suite, and it uses `asyncio.wait` rather than
+`asyncio.wait_for` precisely so a broken implementation fails on the observed
+timeout instead of stalling. Non-vacuity: removing the bound makes the property
+fail with the overflow sentinel, and the live orderings are real `asyncio`
+interleavings rather than a model.
 
 No formal verification is selected for this work. There is no non-trivial
 invariant over unbounded inputs to prove: the properties are lifecycle
