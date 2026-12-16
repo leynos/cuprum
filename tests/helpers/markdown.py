@@ -178,7 +178,7 @@ def _step_fence(
     return _fence_from_inside(opener, container, line)
 
 
-def _fenced_line_indexes(markdown: str) -> set[int]:
+def fenced_line_indexes(markdown: str) -> set[int]:
     """Return the indexes of the lines enclosed by fenced code blocks.
 
     A fence opens on a run of at least three backticks or tildes. Knowing which
@@ -254,7 +254,7 @@ def _next_heading_start(markdown: str, *, level: int, start: int) -> int | None:
         The offset of the heading, or ``None`` when the section runs to the end
         of the document.
     """
-    fenced = _fenced_line_indexes(markdown)
+    fenced = fenced_line_indexes(markdown)
     heading = re.compile(rf"^#{{1,{level}}}\s", re.MULTILINE)
     for match in heading.finditer(markdown, start):
         line_index = markdown.count("\n", 0, match.start())

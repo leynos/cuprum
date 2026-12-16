@@ -19,7 +19,11 @@ import re
 
 import pytest
 
-from tests.helpers import extract_markdown_subsection, read_users_guide
+from tests.helpers import (
+    extract_markdown_subsection,
+    fenced_line_indexes,
+    read_users_guide,
+)
 from tests.helpers.docs import assert_documents
 
 # Prose clauses are checked against normalized text: rewrapping a paragraph or
@@ -27,55 +31,25 @@ from tests.helpers.docs import assert_documents
 # what the guide says. Inline code keeps its exact form, because a renamed API
 # is exactly the drift these tests exist to catch — `start_new_session` must not
 # normalize to `startnewsession`.
-# A fence opens with at least three backticks or tildes, indented at most three
-# spaces, and closes with the same character repeated at least as many times. A
-# fenced-only clause must not satisfy a prose assertion, so every form
-# CommonMark accepts has to be stripped. Python's `re` cannot express "a closer
-# at least as long as its opener", hence the line scan.
-# A fence may also sit inside a block quote, whose `>` markers are stripped
-# before the fence rules apply. List items are already handled: an item's
-# content is indented no more than three spaces in the ordinary case.
-_QUOTE_PREFIX = re.compile(r"^(?: {0,3}> ?)+")
-_OPENER = re.compile(r"^ {0,3}(`{3,}|~{3,})")
-
-
-def _content(line: str) -> str:
-    """Return *line* with any block-quote prefix removed."""
-    return _QUOTE_PREFIX.sub("", line)
-
-
-def _closes(line: str, character: str, length: int) -> bool:
-    """Report whether *line* closes a fence of *character* at least *length* long.
-
-    CommonMark allows at most three spaces before a closing fence, and any
-    amount of trailing whitespace. Indentation is measured before the line is
-    stripped, or a four-space-indented run would close a block it cannot.
-    """
-    body = line.rstrip()
-    indent = len(body) - len(body.lstrip(" "))
-    if indent > 3:
-        return False
-    run = body[indent:]
-    return set(run) == {character} and len(run) >= length
+# The shared helper parses CommonMark fences: opener indentation, closer length,
+# and list-item containers. Reusing it keeps one parser in the repository rather
+# than a second, weaker one here. It does not strip block-quote markers, which
+# are transparent to fence rules, so that prefix goes first — measuring
+# indentation relative to the quote is what those rules call for anyway.
+_QUOTE_PREFIX = re.compile(r"^ {0,3}> ?", re.MULTILINE)
 
 
 def _strip_fences(text: str) -> str:
     """Return *text* with every fenced block replaced by a newline."""
-    kept: list[str] = []
-    opener: tuple[str, int] | None = None
-    for line in text.splitlines(keepends=True):
-        content = _content(line)
-        if opener is None:
-            match = _OPENER.match(content)
-            if match is None:
-                kept.append(line)
-            else:
-                fence = match.group(1)
-                opener = (fence[0], len(fence))
-                kept.append("\n")
-        elif _closes(content, *opener):
-            opener = None
-    return "".join(kept)
+    unquoted = _QUOTE_PREFIX.sub("", text)
+    fenced = fenced_line_indexes(unquoted)
+    if not fenced:
+        return unquoted
+    kept = [
+        "\n" if index in fenced else line
+        for index, line in enumerate(unquoted.split("\n"))
+    ]
+    return "\n".join(kept)
 
 
 _CODE = re.compile(r"(`[^`\n]+`)")
@@ -178,7 +152,8 @@ def test_normalized_prose_preserves_inline_identifiers() -> None:
         # A closing fence may be indented at most three spaces; four is content,
         # so the block stays open and the clause stays inside it.
         "~~~\n    ~~~\nUTF-8\n~~~\n",
-        # Containers: a block quote and a list item both carry fences.
+        # Containers: a block quote carries its own fence marker on each line,
+        # and a list item indents its fence to the item's content.
         "> ~~~text\n> UTF-8\n> ~~~",
         "> ```text\n> UTF-8\n> ```",
         "- item:\n\n  ```text\n  UTF-8\n  ```",
@@ -195,6 +170,11 @@ def test_fenced_only_clauses_do_not_satisfy_a_prose_assertion(
 def test_a_closed_fence_leaves_the_following_prose_visible() -> None:
     """Excluding a fence must not swallow what comes after it."""
     assert_prose("~~~\nUTF-8\n~~~\n\nCapture decodes as UTF-8.", "UTF-8")
+
+
+def test_a_closed_quote_fence_leaves_the_following_prose_visible() -> None:
+    """A quote's fence must not swallow the prose after the quote."""
+    assert_prose("> ~~~\n> UTF-8\n> ~~~\n\nCapture decodes as UTF-8.", "UTF-8")
 
 
 def test_a_three_space_indented_closer_closes_the_fence() -> None:

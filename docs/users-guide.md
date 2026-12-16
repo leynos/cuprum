@@ -1169,8 +1169,10 @@ That replacement is scoped to byte mode. `ExecutionContext.errors` keeps its
 meaning everywhere else: a text-mode run with `errors="strict"` still raises
 `UnicodeDecodeError` from line observation and from echo on undecodable bytes.
 A byte-exact run instead returns the child's own bytes for the caller to
-validate — the run cannot both promise bytes nobody decoded and let a decode
-decide its outcome.
+validate. The capture cannot both promise bytes nobody decoded and let a decode
+decide its outcome — though two narrow paths still decode, as
+[Decoding captured output](#decoding-captured-output) records: an encoded
+`StdinInput(text=...)` payload, and a bounded echo that truncates a line.
 
 For a pipeline, the same rule applies to each stage: only the final stage's
 stdout is captured, interior stdout feeds the next stage and is reported as
@@ -3468,11 +3470,13 @@ variable from the live `os.environ` and no outer overlay reaches it, and the
 mapping passed with the context is then applied. An empty mapping therefore
 does not guarantee an empty child environment, because the child can add
 variables itself before its own code runs. A platform interpreter is the case
-that matters: on glibc, CPython's legacy-locale coercion (PEP 538) sets
+that matters: on glibc, CPython's legacy-locale coercion (PEP 538) _may_ set
 `LC_CTYPE` to a UTF-8 locale such as `C.UTF-8` before running a program, so a
-Python child started under `REPLACE` reports a variable no overlay supplied.
-`UNSET` cannot remove it: the variable does not exist at spawn time, so there
-is nothing to unset. `PYTHONCOERCECLOCALE=0` stops that locale addition and
+Python child started under `REPLACE` can report a variable no overlay supplied.
+The coercion is conditional: it needs an available target locale, and an
+`LC_ALL=C` in the mapping, or `PYTHONCOERCECLOCALE=0`, prevents it. `UNSET`
+cannot remove it: the variable does not exist at spawn time, so there is
+nothing to unset. `PYTHONCOERCECLOCALE=0` stops that locale addition and
 nothing else — other child code can still export `PWD`, `SHLVL`, or anything of
 its own. Read the child's environment when it must contain only what was
 supplied, rather than assuming it equals the mapping.
