@@ -228,20 +228,16 @@ def _settled_operations(event: ExecEvent) -> tuple[_MetricOp, ...]:
 def _group_teardown_operations(event: ExecEvent) -> tuple[_MetricOp, ...]:
     """Return counter and duration ops for a ``group_teardown`` event.
 
-    The counter is labelled by the bounded outcome category so an operator can
+    The counter is labelled by the bounded outcome category, so an operator can
     separate a group this run could not signal from one it could not reap; the
-    pid is deliberately not a label, since it is unbounded across a process's
-    lifetime and would shatter one series into thousands.
-
-    The settle duration is observed only on the outcome that measured one. A
-    refused signal never reached a wait, and recording a zero for it would drag
-    every percentile toward a figure that was never taken.
+    pid is not a label, being unbounded across a process's lifetime. The settle
+    duration is observed only where it was measured: a refused signal never
+    reached a wait, so a zero would drag every percentile toward a non-reading.
 
     Returns
     -------
     tuple[_MetricOp, ...]
-        The bounded counter every teardown yields, plus the settle histogram
-        on the one outcome that measured a wait.
+        The bounded counter, plus the settle histogram where one was measured.
     """
     outcome = event.group_outcome
     if outcome is None:
@@ -249,19 +245,13 @@ def _group_teardown_operations(event: ExecEvent) -> tuple[_MetricOp, ...]:
         # without one is malformed, and the phase counter is still the right
         # answer rather than a KeyError from the metrics hook.
         return (_CounterOp("cuprum_group_teardowns_total", 1.0),)
+    labels = {"outcome": str(outcome)}
     operations: list[_MetricOp] = [
-        _CounterOp("cuprum_group_teardowns_total", 1.0, {"outcome": str(outcome)})
+        _CounterOp("cuprum_group_teardowns_total", 1.0, labels)
     ]
     if event.settle_s is not None:
-        # Labelled by outcome, like the counter beside it: the reading means
-        # different things for a settlement timeout and a supervised cleanup
-        # round, and an unlabelled histogram would mix the two distributions.
         operations.append(
-            _HistogramOp(
-                "cuprum_group_settle_seconds",
-                event.settle_s,
-                {"outcome": str(outcome)},
-            )
+            _HistogramOp("cuprum_group_settle_seconds", event.settle_s, labels)
         )
     return tuple(operations)
 

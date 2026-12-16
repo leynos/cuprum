@@ -39,12 +39,10 @@ class _SpillFinalize(abc.ABC):
 
     An abstract base rather than a plain mixin: ``_fail_storage`` is the seam
     every storage failure reports through, so a subclass that forgot it must
-    fail at construction rather than at the first failed write. ``__slots__``
-    keeps it from giving concrete subclasses an instance dictionary beside
-    their own declared slots.
+    fail at construction rather than at the first failed write. Slot
+    declarations belong to the concrete subclass, which owns the storage they
+    name; this base declares only the annotations its own methods read.
     """
-
-    __slots__ = ()
 
     _buffer: bytearray | None
     _failed: str | None
