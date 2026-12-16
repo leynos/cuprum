@@ -318,7 +318,8 @@ one responsibility each:
 | `cuprum/_supervisor_records.py`           | Record validation and rendering                                                                  |
 | `cuprum/_supervisor_channel.py`           | The async frame reader over the control socket                                                   |
 | `cuprum/_supervisor_control.py`           | The control-channel wait, its selector, and the incremental request decoder                      |
-| `cuprum/_supervisor_handshake.py`         | The bounded startup handshake and the reclaim of a supervisor that never started                 |
+| `cuprum/_supervisor_handshake.py`         | The bounded read of the supervisor's first record                                                |
+| `cuprum/_supervisor_reclaim.py`           | Stopping, reaping, and reporting a supervisor whose startup produced no command                  |
 | `cuprum/_supervisor_messages.py`          | The exit and final wire messages the supervisor sends                                            |
 | `cuprum/_supervisor_payload.py`           | The compound environment and resource-usage validators                                           |
 | `cuprum/_supervisor_validation.py`        | The scalar and list validators for every control record                                          |
