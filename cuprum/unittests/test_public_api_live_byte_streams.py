@@ -116,6 +116,31 @@ def test_live_annotations_resolve_at_runtime() -> None:
     )
 
 
+def test_the_consumer_alias_resolves_at_runtime() -> None:
+    """``ByteConsumer``'s value is reachable, so a caller can introspect it.
+
+    A ``type`` alias evaluates its right-hand side lazily, so a name the alias
+    body needs may live only in a ``typing.TYPE_CHECKING`` block. That keeps
+    ``get_type_hints`` working while breaking any caller that reads the alias's
+    value. Pinning the value catches the difference.
+    """
+    import collections.abc as cabc
+
+    value = c.ByteConsumer.__value__
+    assert typ.get_origin(value) is cabc.Callable, (
+        f"ByteConsumer must resolve to a Callable, got {value!r}"
+    )
+    parameters, result = typ.get_args(value)
+    # ``Callable[[X], R]`` flattens to ``([X], R)``; the inner list is the
+    # parameter list.
+    assert parameters == [c.ByteChunk], (
+        f"ByteConsumer must take one ByteChunk, got {parameters!r}"
+    )
+    assert typ.get_origin(result) is cabc.Awaitable, (
+        f"ByteConsumer must return an Awaitable, got {result!r}"
+    )
+
+
 def test_live_stream_error_reports_its_stream_and_closure() -> None:
     """The error carries the failed stream and the terminal status."""
     error = c.LiveStreamError(c.EchoStream.STDERR, cause=OSError("pipe"))
