@@ -8,8 +8,10 @@ with the [users' guide](users-guide.md) instead.
 Most of 0.2.0 is new, opt-in capability, but some changes need an edit before
 an existing application works again. The guide puts those first, then
 introduces the new features, so an upgrade can stop as soon as the application
-works and come back for the rest later. Every Python example here is executed
-by the project's test suite, so it runs as printed.
+works and come back for the rest later. Every `tested-example` fence here is
+executed by the project's test suite, so it runs as printed; a fence marked
+`illustrative-example` is published for reading and is not executed, and the
+surrounding prose says why.
 
 ## Before you upgrade
 
@@ -32,6 +34,12 @@ Then start from the release the application uses today:
 - **0.2.0-beta1:** read [Upgrading from 0.2.0-beta1](#upgrading-from-020-beta1),
   then continue with the beta2 section.
 - **0.2.0-beta2:** read [Upgrading from 0.2.0-beta2](#upgrading-from-020-beta2).
+
+Whichever release the application uses, a launcher that replaced
+`subprocess.run()` should also read
+[Migrate a caller](users-guide.md#migrate-a-caller) in the users' guide. The
+defaults it compares did not change in 0.2.0, so they are not upgrade steps,
+but they are what a migration silently relies on.
 
 Both checklists class each row by obligation. _Required if called_ means that
 code matching the row must be edited, because it now fails or does the wrong

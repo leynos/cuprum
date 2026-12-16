@@ -2082,13 +2082,24 @@ Implementation notes (current state):
   without child-resource accounting return `None` for all three resource
   fields. Pipeline-stage resource fields are always `None` because concurrent
   reaping cannot be attributed to individual stages.
-- Output streams are decoded as UTF-8 with replacement for undecodable bytes to
-  avoid runtime errors while keeping observability.
+- Output streams are decoded as UTF-8 with `errors="replace"` for undecodable
+  bytes to avoid runtime errors while keeping observability. Both are
+  `ExecutionContext` defaults (`_DEFAULT_ENCODING`, `_DEFAULT_ERROR_HANDLING`),
+  so a caller can name another codec or handler per run. The pair deliberately
+  differs from `subprocess.run(..., text=True)`, which uses
+  `locale.getencoding()` (UTF-8 under UTF-8 Mode) and `errors="strict"`; a
+  caller migrating a call that relied on `UnicodeDecodeError` names the strict
+  handler explicitly, and a caller that needs the child's bytes uses byte mode
+  instead.
 - Environment overrides are supplied via an `ExecutionContext` and composed
   without mutating global state. The base they compose over depends on the
   active `EnvMode`: `INHERIT` and `OVERLAY` merge the overrides on top of
   `os.environ`, while `REPLACE` starts from an empty environment and keeps only
-  what the overlays supply.
+  what the overlays supply. "Empty" is a statement about what Cuprum renders,
+  not a promise about what the child observes: the child's own start-up may add
+  variables, and CPython's PEP 538 locale coercion sets `LC_CTYPE` in a child
+  on a glibc host even when the rendered environment was empty. That variable
+  is outside the composition, so `UNSET` cannot remove it.
 - Cancellation sends `terminate`, waits 0.5s, and escalates to `kill` to ensure
   child processes are not left running.
 
@@ -5964,6 +5975,19 @@ bounds the wait. `OWN_GROUP` reaches descendants that remained in the group,
 retains both PGID-reuse windows described in
 [ADR-021](adrs/adr-0021-process-group-ownership.md), and remains unavailable on
 Windows.
+
+Ownership and session leadership are one decision in this release because
+`_ownership_spawn_kwargs` maps `OWN_GROUP` to `start_new_session=True` and to
+nothing else. The child therefore leads a new POSIX session and inherits no
+controlling terminal: `/dev/tty` and terminal signals are unavailable until it
+acquires one with `TIOCSCTTY`, and neither `SIGINT` (sent to the foreground
+process group) nor a hang-up's `SIGHUP` (sent to the session leader) reaches
+anything it owns. A descendant reclamation the caller wants without that
+detachment is not expressible through the policy; `setpgid(0, 0)` would create
+a group without a session, and is deliberately unused. The users' guide states
+the trade-off as a capability choice, and
+[ADR-021](adrs/adr-0021-process-group-ownership.md) records that the coupling
+was accepted with the option rather than reviewed as a separate decision.
 
 ### 13.11 Owned live byte-stream handle
 

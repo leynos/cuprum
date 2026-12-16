@@ -212,6 +212,62 @@ def test_an_indented_fence_inside_a_list_item_is_still_a_fence() -> None:
     )
 
 
+@pytest.mark.parametrize("fence", ["```", "~~~"])
+def test_a_fence_opening_on_the_list_marker_line_is_a_fence(fence: str) -> None:
+    """`- ```text` opens a fence, and its indented content stays inside it."""
+    document = (
+        "### Timeouts\n\n"
+        f"- {fence}python\n"
+        "  # An indented comment inside the item's fence.\n"
+        f"  {fence}\n"
+        "\n"
+        "After the example.\n"
+    )
+
+    section = extract_markdown_subsection(document, heading="Timeouts")
+
+    assert "After the example." in section, (
+        f"a fence opened on the list-marker line is still a fence; got {section!r}"
+    )
+
+
+def test_a_four_space_indented_list_marker_does_not_open_a_fence() -> None:
+    """A marker indented past its container is code, not a list item."""
+    document = "### Timeouts\n\n    - ```text\n### Later\n\nLater text.\n"
+
+    section = extract_markdown_subsection(document, heading="Timeouts")
+
+    assert "Later text." not in section, (
+        "a four-space-indented list marker is indented code, not a fence; "
+        f"got {section!r}"
+    )
+
+
+def test_a_list_marker_inside_a_fence_does_not_close_it() -> None:
+    """A literal `- ``` inside a fenced block is content, not a closer."""
+    document = (
+        "### Timeouts\n\n```text\n- ```\n### Not a heading\n```\n\nAfter the example.\n"
+    )
+
+    section = extract_markdown_subsection(document, heading="Timeouts")
+
+    assert "After the example." in section, (
+        f"a list marker before a fence run must not make it a closer; got {section!r}"
+    )
+
+
+def test_five_spaces_after_a_list_marker_do_not_open_a_fence() -> None:
+    """More than four columns after a marker is indented code, not a fence."""
+    document = "### Timeouts\n\n-     ```text\n\n### Later\n\nLater text.\n"
+
+    section = extract_markdown_subsection(document, heading="Timeouts")
+
+    assert "Later text." not in section, (
+        "indented code must not open a fence and swallow the next heading; "
+        f"got {section!r}"
+    )
+
+
 def test_a_missing_heading_is_reported_rather_than_returned_empty() -> None:
     """The failure a caller most needs to see is the heading it named wrongly."""
     with pytest.raises(AssertionError, match="missing subsection heading"):

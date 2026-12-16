@@ -90,6 +90,36 @@ _Applications upgrading from 0.2.0-beta3 should follow
   presence-only guarantee of `CapturedResult` and `require_captured()`,
   including bounded captures
   ([#820](https://github.com/leynos/cuprum/issues/820)).
+
+- **Stated capture-decoding defaults and the `subprocess` contrast:** the users'
+  guide gains a "Decoding captured output" section stating that capture decodes
+  as UTF-8 with `errors="replace"`, and contrasting that with
+  `subprocess.run(..., text=True)`, which uses `locale.getencoding()` (or UTF-8
+  under UTF-8 Mode) with `errors="strict"`. A caller migrating a call that
+  relied on `UnicodeDecodeError` now has a documented way to keep that
+  contract, and an executed example that observes all three outcomes. The
+  migration section and troubleshooting table point at it
+  ([#829](https://github.com/leynos/cuprum/issues/829)).
+
+- **A precise account of `EnvMode.REPLACE`:** "empty environment" is now
+  explained as _nothing inherited_ — no parent variable and no outer overlay,
+  with the supplied mapping then applied — rather than as an environment the
+  child starts with. The section states that a platform interpreter may add
+  variables of its own — CPython's PEP 538 coercion sets `LC_CTYPE` on glibc —
+  and that `UNSET` cannot remove a variable that does not exist at spawn time.
+  An executed example shows both halves
+  ([#829](https://github.com/leynos/cuprum/issues/829)).
+
+- **`OWN_GROUP` and terminal coupling stated as a choice:** a new
+  "Choose between descendant reclamation and the terminal" subsection records
+  that `ProcessGroupPolicy.OWN_GROUP` implies `start_new_session=True`, so the
+  child leads a new session and does not inherit the caller's controlling
+  terminal: `/dev/tty` and terminal `SIGINT` and `SIGHUP` are unavailable
+  unless it later acquires one. It gives both honest options for a launcher and
+  states that ownership without a new session is a separate capability this
+  release does not offer. An executed example reads `os.getsid(0)` under both
+  policies, and [ADR-021](docs/adrs/adr-0021-process-group-ownership.md) gains
+  an addendum ([#829](https://github.com/leynos/cuprum/issues/829)).
 <!-- markdownlint-disable-next-line MD024 -->
 ### Fixed
 
