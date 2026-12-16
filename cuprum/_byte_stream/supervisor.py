@@ -66,10 +66,10 @@ class _Supervisor:
 
     Examples
     --------
-    >>> supervisor = _Supervisor()
-    >>> supervisor.register(EchoStream.STDOUT, _idle())
-    >>> len(supervisor.tasks)
-    1
+    An empty supervisor has nothing to join and reports no failure:
+
+    >>> _Supervisor().failure() is None
+    True
     """
 
     __slots__ = ("_cancelled_by_us", "_endings", "tasks")
@@ -146,10 +146,6 @@ class _Supervisor:
             if ending is not None and ending[1] is _CANCELLED:
                 return ConsumerCancelledError(ending[0].value)
         return None
-
-
-async def _idle() -> None:
-    """Yield once; the doctest's stand-in worker."""
 
 
 def _ending_of(task: asyncio.Task[None]) -> object:
