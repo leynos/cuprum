@@ -432,3 +432,11 @@ def test_the_teardown_policy_carries_the_supervision_flag() -> None:
     assert policy.grace_period == pytest.approx(0.25), (
         "the policy must retain the context's cancel grace"
     )
+    per_index = policy.for_index(0)
+    assert per_index.supervised, (
+        "for_index must carry the supervision flag through; a dropped or "
+        "swapped flag would leave a supervised run torn down unsupervised"
+    )
+    assert not per_index.owns_group, (
+        "for_index must keep the ownership fact it was given"
+    )
