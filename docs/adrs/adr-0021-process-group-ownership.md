@@ -2,9 +2,10 @@
 
 ## Status
 
-Amended by addenda on 2026-10-03, 2026-10-11, 2026-10-21, 2026-10-22, and
-2026-12-16; the records live in this ADR rather than in a separate amendment
-ADR (see [Amendments](#amendments)).
+Amended by
+[ADR-036](adr-0036-session-leadership-inseparable-from-process-group-ownership.md)
+(2026-12-16). Addenda dated 2026-10-03, 2026-10-11, 2026-10-21, and 2026-10-22
+also amend this record in place (see [Amendments](#amendments)).
 
 Accepted on 2026-10-02. Cuprum adds `ProcessGroupPolicy` to `ExecutionContext`:
 `INHERIT` (the unchanged default) tears down only the direct child, while
@@ -233,8 +234,10 @@ addendum governs:
   reachable.
 - **2026-10-22** extends the settlement allowance to every owning run, not
   only pipelines.
-- **2026-12-16** records that session leadership is inseparable from ownership
-  in this release, and what that costs a caller that needs the terminal.
+- **2026-12-16** is recorded separately as
+  [ADR-036](adr-0036-session-leadership-inseparable-from-process-group-ownership.md):
+  session leadership is inseparable from ownership in this release, and that
+  is what it costs a caller that needs the terminal.
 
 ## Addendum (2026-10-03): settlement for an owning run is the group, not the child
 

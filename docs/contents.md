@@ -205,6 +205,10 @@ and the content boundary.
   decision to take one exclusive lock per worktree for every active project
   environment operation, covering direct Make gates and repository-owned
   workflow entrypoints.
+- [ADR-036: Session leadership is inseparable from process-group
+  ownership][adr-036] - accepted decision that `OWN_GROUP` changes the child's
+  session as well as its process group, amending ADR-021, and that owning a
+  group without a new session is a separate future capability.
 
 ## Requests for comments
 
@@ -300,6 +304,7 @@ and the content boundary.
 [adr-034]: adrs/adr-0034-default-standalone-command-stdin-to-end-of-file.md
 [execplan-777]: execplans/issue-777-audition-validated-integer-crates-at-the-buffersize-boundary.md
 [adr-035]: adrs/adr-0035-serialize-worktree-project-environment-access.md
+[adr-036]: adrs/adr-0036-session-leadership-inseparable-from-process-group-ownership.md
 [local-validation]: local-validation-of-github-actions-with-act-and-pytest.md
 [migration-020]: v0-2-0-migration-guide.md
 [rstest-bdd-guide]: rstest-bdd-users-guide.md

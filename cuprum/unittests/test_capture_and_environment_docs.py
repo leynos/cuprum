@@ -24,26 +24,46 @@ from tests.helpers.docs import assert_documents
 
 # Prose clauses are checked against normalized text: rewrapping a paragraph or
 # changing `_emphasis_` to `*emphasis*` must not fail a contract that is about
-# what the guide says. Identifiers keep their exact form, because a renamed API
-# is exactly the drift these tests exist to catch.
+# what the guide says. Inline code keeps its exact form, because a renamed API
+# is exactly the drift these tests exist to catch — `start_new_session` must not
+# normalize to `startnewsession`.
 _FENCE = re.compile(r"^```.*?^```", re.MULTILINE | re.DOTALL)
+_CODE = re.compile(r"(`[^`\n]+`)")
 _EMPHASIS = re.compile(r"(?<!\*)\*([^*\n]+)\*(?!\*)|(?<!_)_([^_\n]+)_(?!_)")
 _WHITESPACE = re.compile(r"\s+")
 
 
+def _strip_emphasis(segment: str) -> str:
+    """Remove Markdown emphasis markers from a prose segment."""
+    return _EMPHASIS.sub(lambda m: m.group(1) or m.group(2) or "", segment)
+
+
 def _normalized_prose(section: str) -> str:
-    """Return *section* with fences, emphasis markers, and wrapping removed."""
+    """Return *section* with fences, emphasis markers, and wrapping removed.
+
+    Inline code spans are set aside before emphasis is stripped, so an
+    identifier containing underscores survives unchanged. Fenced blocks are
+    dropped entirely: a clause satisfied only inside an example is not a
+    statement the surrounding prose makes.
+
+    Returns
+    -------
+    str
+        The section's prose, normalized for a substring comparison.
+    """
     prose = _FENCE.sub(" ", section)
-    prose = _EMPHASIS.sub(lambda m: m.group(1) or m.group(2) or "", prose)
+    parts = _CODE.split(prose)
+    # Every odd part is an inline code span and is left alone.
+    prose = "".join(
+        part if index % 2 else _strip_emphasis(part) for index, part in enumerate(parts)
+    )
     return _WHITESPACE.sub(" ", prose).strip()
 
 
 def assert_prose(section: str, term: str) -> None:
     """Assert *section* states *term*, ignoring wrapping and emphasis markers."""
     normalized = _normalized_prose(section)
-    wanted = _WHITESPACE.sub(
-        " ", _EMPHASIS.sub(lambda m: m.group(1) or m.group(2) or "", term)
-    ).strip()
+    wanted = _WHITESPACE.sub(" ", term).strip()
     if wanted not in normalized:
         msg = f"Missing documentation clause: {term!r}"
         raise AssertionError(msg)
@@ -78,6 +98,24 @@ def environment_section(users_guide: str) -> str:
 def session_section(users_guide: str) -> str:
     """Load the descendant-reclamation-versus-terminal section."""
     return extract_markdown_subsection(users_guide, heading=_SESSION_HEADING, level=4)
+
+
+def test_normalized_prose_preserves_inline_identifiers() -> None:
+    """Underscores inside inline code are identifier text, not emphasis."""
+    normalized = _normalized_prose("Set `start_new_session=True` and _then_ wrap.")
+    assert "`start_new_session=True`" in normalized, (
+        "an inline identifier must survive normalization unchanged"
+    )
+    assert "then wrap" in normalized, "prose emphasis must still be stripped"
+
+
+def test_assert_prose_accepts_emphasis_and_rejects_a_renamed_identifier() -> None:
+    """The contract tolerates markup changes and catches identifier drift."""
+    section = "Set `start_new_session=True` and _then_ wrap."
+    assert_prose(section, "`start_new_session=True`")
+    assert_prose(section.replace("_then_", "*then*"), "then wrap")
+    with pytest.raises(AssertionError, match="startnewsession"):
+        assert_prose(section, "`startnewsession=True`")
 
 
 @pytest.mark.parametrize(

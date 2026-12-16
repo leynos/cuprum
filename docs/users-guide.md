@@ -506,11 +506,13 @@ neither is a spawn-time check. An `encoding` naming no codec raises
 `LookupError` when it is resolved: before the child starts if a
 `StdinInput(text=...)` payload has to be encoded, and after the run if the only
 use is decoding captured output. An `errors` handler the registry does not know
-raises `LookupError` the first time it is consulted, which is during encoding
-or during decoding. A `StdinInput(text=...)` payload is encoded before the
-child starts, so an unknown handler fails there too, even though nothing is
-being decoded. A run that encodes nothing and whose output decodes cleanly may
-never consult the handler at all — except in development mode (`-X dev`), which
+raises `LookupError` the first time it is _consulted_, which only happens when
+an encoding or decoding error actually occurs. A `StdinInput(text=...)` payload
+is encoded before the child starts, so a character the codec cannot represent
+raises there — with the unknown handler named in the error — although nothing
+is being decoded. Text the codec can represent encodes cleanly and the child
+starts. A run that encodes nothing and whose output decodes cleanly therefore
+never consults the handler at all, except in development mode (`-X dev`), which
 checks it up front. Byte mode decodes no _capture_, so the bytes it returns
 cannot raise from either setting.
 
