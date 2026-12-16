@@ -2744,8 +2744,9 @@ the grace between `SIGTERM` and `SIGKILL` is bounded, but the reap that follows
 is not: a child the kernel is holding in uninterruptible sleep receives
 `SIGKILL` only when its kernel wait finishes, so the reaper waits that long
 too. On Windows both stop operations use `TerminateProcess` rather than sending
-`SIGTERM` and `SIGKILL`, so the grace window does not apply, but the wait for
-the child to be reaped is likewise unbounded.
+`SIGTERM` and `SIGKILL`: the first stop is already forced, so `cancel_grace` is
+a wait _after_ it rather than a delay before it, and the wait for the child to
+be reaped is likewise unbounded.
 
 A caller that owns one generation of a child at a time can bound its own part
 of that wait with `ExecutionContext.teardown_timeout`. The bound covers the

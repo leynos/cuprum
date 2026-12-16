@@ -153,6 +153,11 @@ def test_the_caller_wait_and_settlement_hold_for_every_ordering(
     assert settled == 1, f"settlement must run exactly once, ran {settled} times"
 
 
+#: A cancellation delivered this far into the budget leaves a renewed deadline
+#: outside the original bound plus the slack, so restarting the clock fails.
+_RENEWAL_S = 0.04
+
+
 @PROPERTY_SETTINGS
 @given(
     cancel_turns=st.integers(min_value=0, max_value=_MAX_TURNS),
@@ -168,6 +173,11 @@ def test_a_cancellation_never_lets_the_wait_exceed_the_bound(
     off. Whichever it is, the caller's own wait is still capped by the bound:
     a second clock reading taken after the cancellation is what would let it
     run past it, and this is the case that catches that.
+
+    The gate is released in a ``finally``: a regression this property has to
+    report makes the measured wait exceed its budget, and abandoning a stop
+    still parked on a closed gate would then hang the session's shutdown
+    instead of failing the case.
     """
     release = asyncio.Event()
 
@@ -194,20 +204,75 @@ def test_a_cancellation_never_lets_the_wait_exceed_the_bound(
                 ),
             )
         )
-        # Let the pair start before the cancellation, as the first property
-        # does; see the note there.
-        await asyncio.sleep(0)
-        await _turn(cancel_turns)
-        running.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await _await_within(running, bound + _SLACK_S)
-        elapsed = loop.time() - started
-        release.set()
-        await _turn(_MAX_TURNS)
-        return elapsed
+        try:
+            # Let the pair start before the cancellation, as the first property
+            # does; see the note there.
+            await asyncio.sleep(0)
+            await _turn(cancel_turns)
+            running.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await _await_within(running, bound + _SLACK_S)
+            return loop.time() - started
+        finally:
+            release.set()
+            await _turn(_MAX_TURNS)
 
     elapsed = asyncio.run(scenario())
 
     assert elapsed <= bound + _SLACK_S, (
         f"the caller waited {elapsed:.3f}s under a {bound:.3f}s bound"
+    )
+
+
+def test_a_cancellation_partway_through_the_budget_does_not_restart_it() -> None:
+    """A late cancellation cannot buy a second full bound.
+
+    The generated cases cancel within a handful of event-loop yields, which can
+    all land well inside one bound. This case removes that coincidence: the
+    cancellation arrives after a controlled fraction of the budget, so an
+    implementation that took a fresh deadline would run for roughly twice the
+    bound and land outside what the assertion permits. Its sibling above is the
+    early-cancellation control.
+    """
+    release = asyncio.Event()
+    bound = _MAX_BOUND
+
+    async def stop() -> None:
+        """Park until the test releases the pair."""
+        await release.wait()
+
+    async def settle() -> None:
+        """Nothing to do: this case is only about the caller's wait."""
+
+    async def scenario() -> float:
+        """Cancel one renewal's worth into the budget and time the wait."""
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        running = asyncio.ensure_future(
+            _settle_teardown_bounded(
+                stop(),
+                settle,
+                None,
+                bound=_TeardownBound(
+                    timeout=bound,
+                    observation=_stage_observation(),
+                    pid=None,
+                ),
+            )
+        )
+        try:
+            await asyncio.sleep(_RENEWAL_S)
+            running.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await _await_within(running, bound + _SLACK_S)
+            return loop.time() - started
+        finally:
+            release.set()
+            await _turn(_MAX_TURNS)
+
+    elapsed = asyncio.run(scenario())
+
+    assert elapsed <= bound + _SLACK_S, (
+        f"a late cancellation waited {elapsed:.3f}s under a {bound:.3f}s bound; "
+        "a renewed deadline would land near twice that"
     )
