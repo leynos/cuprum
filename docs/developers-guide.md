@@ -4834,14 +4834,85 @@ so an archive member cannot claim it, including through lexical normalization,
 resolved symlink aliases, and Windows case, trailing-character,
 alternate-stream, and short-name aliases.
 
-Transactional publication (backups, rollback, recovery manifests) and
-concurrent path containment are tracked as follow-up work in
-[#785](https://github.com/leynos/cuprum/issues/785) and
-[#787](https://github.com/leynos/cuprum/issues/787).
+Publication requires anchored directory operations: `dir_fd`, `O_DIRECTORY`, and
+`O_NOFOLLOW`. A platform without them — Windows among them — fails before
+creating the output directory, because CPython implements `dir_fd` only on
+POSIX. The Windows `LockFileEx` branch in `benchmarks/_artefact_lock.py`
+remains the lock's own contract for callers that hold it directly; artefact
+extraction itself is POSIX-only. A symlink the caller supplies as the
+destination is the caller's choice, so the path is resolved once before any
+containment check; a link loop is rejected. From that point the resolved output
+root must be symlink-free: the output root is created one component at a time
+below a verified parent, so a symlink swapped in before a `mkdir` is rejected
+rather than followed. The created root's descriptor is held across lock
+acquisition: the lock opens a fresh readable descriptor (`flock` requires one)
+and rejects it unless its identity matches the prepared root, so the locked
+root is the directory this extraction created rather than one that replaced it
+at the path. All existing destinations are preflighted before the first
+replacement, and each is checked again immediately before its rename; the
+pinned root is revalidated before every member-parent creation, and the
+member's parent is rewalked by path and compared with the descriptor about to
+receive the rename. Components are created and opened relative to their parent,
+symlinked components and non-regular destinations (symlinks, FIFOs, sockets,
+devices, and directories) are refused, and the final replacement uses `rename`
+with both directory descriptors. Staging cleanup removes only the entries the
+extraction created. The output root path is rewalked from the filesystem root
+without following links before each replacement. The lexical layout policy
+rejects escaping names, duplicate or case-insensitively colliding names,
+differing directory spellings, file-versus-directory prefix collisions, members
+that claim the reserved lock entry, and components Windows would fold through
+trailing dots or spaces, drive qualifiers, or alternate data streams, before
+any member is written.
+
+Content validation finishes before publication starts. A publication error can
+still leave earlier files replaced. Directory descriptors prevent symlink
+redirection, but they cannot prevent a verified directory from being moved
+after the last check or a file from being replaced after publication.
+
+#### Concurrency guarantee
+
+*Normative.* Publication is contained against a non-cooperating writer that
+replaces a path component with a symlink, substitutes a destination, or plants
+a special file, **as observed by the recheck that runs before each rename**.
+
+*Limit.* Each recheck and the operation it guards are separate system calls, so
+a writer acting in the interval after the last recheck can still land a member
+in a directory that has moved, or replace a leaf between the leaf check and the
+rename. Closing that interval needs a containment primitive the filesystem does
+not offer; the guarantee is therefore stated over changes the recheck can
+observe.
+
+*Excluded.* A writer that already has write access inside the private staging
+directory is outside the guarantee: POSIX cannot atomically create-and-open a
+directory, so a writer could race creation and the extractor's first `open`.
+
+#### Cleanup guarantee
+
+*Normative.* Cleanup removes only the entries this extraction created. A
+directory whose ownership cannot be established is left in place; an unlink
+failure after successful publication propagates rather than reporting success;
+on the failure path a cleanup error is attached as a note to the primary error.
+
+*Limit.* The identity comparison and the removal are separate calls, so cleanup
+does not guarantee the entry is still the same directory when it is removed; a
+writer that swaps in an empty directory between them can have that directory
+removed. Payload basenames are unlinked by name, so the unlink can remove
+whatever now carries the basename. Cleanup is best effort and staged files can
+remain after a cleanup that could not complete.
+
+#### Archive extraction contracts
+
+Transactional publication (backups, rollback, recovery manifests) is tracked as
+follow-up work in [#785](https://github.com/leynos/cuprum/issues/785).
 
 The [repository layout](repository-layout.md) records module ownership and path
-responsibilities for these components. The behavioural contracts that matter
-when changing extraction are:
+responsibilities for these components. Directory records are validated, not
+just header-checked: a directory record's payload is streamed through the same
+size, CRC, and expansion checks as a file payload and charged to the same
+budget, but it is discarded rather than written. A corrupt directory record
+therefore rejects the archive before any valid sibling is published.
+
+The behavioural contracts that matter when changing extraction are:
 
 - `ArchiveLimits` bounds each member, the whole archive, and the member count;
   `ExpansionBudget` charges those counters while the streaming reader runs.
@@ -4858,11 +4929,28 @@ when changing extraction are:
 - A genuine archive-level ZIP64 end record and locator are distinguished from
   locator-shaped central file comments. A verified locator signature inside a
   comment is neutralized before `ZipFile` reads the archive.
-- Member paths are contained under the output root, and the lock filename is
-  reserved on every platform.
-- Staged members are published only after every member validates.
-  Transactional backups and rollback are tracked in
+- Raw member names are validated before any output I/O: NULs, backslashes,
+  absolute paths, parent traversal, Windows-equivalent spellings, duplicate
+  names, differing directory spellings, file-versus-directory prefixes, and the
+  reserved lock entry are rejected.
+- Every descriptor walk uses `O_NOFOLLOW`; payload files are created
+  exclusively under generated basenames and recorded only after creation
+  succeeds; and cleanup removes only the recorded entries relative to the
+  pinned staging descriptor. The [repository layout](repository-layout.md)
+  names the modules that perform these operations.
+- Staged members are published only after every member validates, through
+  verified directory descriptors, after an all-target preflight. Transactional
+  backups and rollback are tracked in
   [#785](https://github.com/leynos/cuprum/issues/785).
+- `extract_artefact_archive` takes a `token_factory` (`TokenFactory`) that
+  supplies the generated staging and payload basenames. The only production
+  default is `secrets.token_hex`, supplied at the composition root; tests
+  inject a deterministic source instead of reading randomness a second way. The
+  returned value must be a single path component, and a member may not claim
+  the staging prefix `.artefact-` under any case folding.
+- The archive and artefact modules and their responsibilities are recorded in
+  the [repository layout](repository-layout.md).
+
 - `benchmarks/_github_http.py` — authenticated GitHub request construction,
   bounded response reads, retries, and cross-origin redirect policy for
   benchmark baseline discovery and downloads. `_load_bounded_response_bytes`
