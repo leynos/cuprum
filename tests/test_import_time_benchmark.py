@@ -17,29 +17,15 @@ from unittest import mock
 
 import pytest
 
-from benchmarks import _import_time_child as child
 from benchmarks import _import_time_reporting as reporting
 from benchmarks import _import_time_sampling as sampling
 from benchmarks import import_time_benchmark as bench
-
-
-def _suite_root(tmp_path: pth.Path, name: str, source: str) -> pth.Path:
-    """Create a minimal import root holding a ``cuprum`` package.
-
-    Returns
-    -------
-    pathlib.Path
-        The import root, suitable for ``PYTHONPATH``.
-    """
-    package = tmp_path / name / "cuprum"
-    package.mkdir(parents=True)
-    (package / "__init__.py").write_text(source, encoding="utf-8")
-    return package.parent
+from tests.helpers.import_time import suite_root
 
 
 def test_measure_once_reports_the_children_own_numbers(tmp_path: pth.Path) -> None:
     """A sample carries the statement time, module count, and process time."""
-    root = _suite_root(tmp_path, "tree", '"""Package."""\n\nVALUE = 1\n')
+    root = suite_root(tmp_path, "tree", '"""Package."""\n\nVALUE = 1\n')
 
     sample = bench.measure_once(root, "import cuprum")
 
@@ -56,7 +42,7 @@ def test_measure_once_counts_submodules_loaded_by_the_statement(
     tmp_path: pth.Path,
 ) -> None:
     """The module count reflects what the statement actually reached."""
-    root = _suite_root(
+    root = suite_root(
         tmp_path,
         "tree",
         '"""Package."""\n\nfrom cuprum import helper\n',
@@ -72,7 +58,7 @@ def test_measure_once_reports_an_import_failure_with_its_traceback(
     tmp_path: pth.Path,
 ) -> None:
     """A broken tree fails loudly instead of yielding a bogus sample."""
-    root = _suite_root(
+    root = suite_root(
         tmp_path, "tree", '"""Package."""\n\nraise RuntimeError("boom")\n'
     )
 
@@ -82,7 +68,7 @@ def test_measure_once_reports_an_import_failure_with_its_traceback(
 
 def test_measurement_rejects_an_unstable_module_count(tmp_path: pth.Path) -> None:
     """A tree whose module count varies between runs cannot be compared."""
-    root = _suite_root(tmp_path, "tree", '"""Package."""\n')
+    root = suite_root(tmp_path, "tree", '"""Package."""\n')
     first = bench.ImportSample("import cuprum", 1.0, 2.0, 1)
     second = bench.ImportSample("import cuprum", 1.0, 2.0, 2)
     measurement = bench.ImportMeasurement(
@@ -126,7 +112,7 @@ def test_measurement_summary_uses_min_and_median(tmp_path: pth.Path) -> None:
 
 def test_benchmark_tree_samples_every_statement(tmp_path: pth.Path) -> None:
     """One measurement is produced per statement, in the order requested."""
-    root = _suite_root(tmp_path, "tree", '"""Package."""\n')
+    root = suite_root(tmp_path, "tree", '"""Package."""\n')
     statements = ("import cuprum", "import cuprum")
 
     measurements = bench.benchmark_tree(root, statements, bench.SampleConfig(repeat=2))
@@ -141,7 +127,7 @@ def test_benchmark_tree_samples_every_statement(tmp_path: pth.Path) -> None:
 
 def test_benchmark_tree_rejects_a_non_positive_repeat(tmp_path: pth.Path) -> None:
     """A zero repeat is a caller error, not an empty measurement."""
-    root = _suite_root(tmp_path, "tree", '"""Package."""\n')
+    root = suite_root(tmp_path, "tree", '"""Package."""\n')
 
     with pytest.raises(ValueError, match="repeat must be at least 1"):
         bench.benchmark_tree(root, ("import cuprum",), bench.SampleConfig(repeat=0))
@@ -151,7 +137,7 @@ def test_benchmark_tree_accepts_a_relative_root(
     tmp_path: pth.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A relative root is resolved before the child, which runs from ``/``."""
-    _suite_root(tmp_path, "tree", '"""Package."""\n')
+    suite_root(tmp_path, "tree", '"""Package."""\n')
     monkeypatch.chdir(tmp_path)
 
     measurements = bench.benchmark_tree(
@@ -175,8 +161,8 @@ def test_compare_trees_interleaves_the_roots(tmp_path: pth.Path) -> None:
     root-major loop (baseline twice, then candidate twice) would pass a check
     on the returned labels alone, so the request order itself is what is pinned.
     """
-    baseline = _suite_root(tmp_path / "a", "baseline", '"""Package."""\n')
-    candidate = _suite_root(tmp_path / "b", "candidate", '"""Package."""\n')
+    baseline = suite_root(tmp_path / "a", "baseline", '"""Package."""\n')
+    candidate = suite_root(tmp_path / "b", "candidate", '"""Package."""\n')
     requested: list[str] = []
 
     def record(
@@ -203,7 +189,7 @@ def test_compare_trees_keeps_duplicate_statements_separate(
     tmp_path: pth.Path,
 ) -> None:
     """Two identical ``--statement`` values stay two measurements."""
-    root = _suite_root(tmp_path, "tree", '"""Package."""\n')
+    root = suite_root(tmp_path, "tree", '"""Package."""\n')
 
     measurements = bench.compare_trees(
         (root,), ("import cuprum", "import cuprum"), bench.SampleConfig(repeat=1)
@@ -230,7 +216,7 @@ def test_main_writes_the_document_and_prints_it(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """The CLI writes the JSON document it prints, samples included."""
-    root = _suite_root(tmp_path, "tree", '"""Package."""\n')
+    root = suite_root(tmp_path, "tree", '"""Package."""\n')
     output = tmp_path / "out" / "import-time.json"
 
     exit_code = bench.main([
@@ -262,7 +248,7 @@ def test_main_defaults_to_the_standard_statements(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """Omitting ``--statement`` measures the documented default set."""
-    root = _suite_root(
+    root = suite_root(
         tmp_path,
         "tree",
         '"""Package."""\n\nimport cuprum.sh\n\nProgram = cuprum.sh.Program\n'
@@ -297,29 +283,6 @@ def test_summarize_truncates_a_long_statement(tmp_path: pth.Path) -> None:
     assert "x" * 43 + "..." in table, "the truncation must be visible"
 
 
-def test_parse_child_stdout_takes_the_last_measurement_line() -> None:
-    """Child noise before the measurement line does not confuse the parser."""
-    stdout = "warning: something\nimport=12.5 modules=7\n"
-
-    import_ms, modules, total_ms = child._parse_stdout(
-        "import cuprum", stdout, total_ms=99.0
-    )
-
-    assert import_ms == pytest.approx(12.5), (
-        "the statement time must come from the measurement line"
-    )
-    assert modules == 7, "the module count must come from the measurement line"
-    assert total_ms == pytest.approx(99.0), (
-        "the whole-process time is the caller's, not the child's"
-    )
-
-
-def test_parse_child_stdout_rejects_unparsable_output() -> None:
-    """Missing output is a parser error, not a zero measurement."""
-    with pytest.raises(ValueError, match="cannot parse measurement"):
-        child._parse_stdout("import cuprum", "", total_ms=1.0)
-
-
 def test_typed_json_document_is_serializable(tmp_path: pth.Path) -> None:
     """The JSON renderer emits only standard types."""
     sample = bench.ImportSample("import cuprum", 1.5, 2.5, 3)
@@ -337,66 +300,10 @@ def test_typed_json_document_is_serializable(tmp_path: pth.Path) -> None:
     ], "nested samples must be plain mappings"
 
 
-def test_measure_once_honours_the_sample_deadline(tmp_path: pth.Path) -> None:
-    """A child that blocks in its own import is killed, not waited on."""
-    root = _suite_root(
-        tmp_path,
-        "tree",
-        '"""Package."""\n\nimport time\n\ntime.sleep(30)\n',
-    )
-
-    with pytest.raises(child.subprocess.TimeoutExpired, match=r"did not finish"):
-        bench.measure_once(root, "import cuprum", timeout_s=0.2)
-
-
-def test_measure_once_refuses_oversized_child_output(tmp_path: pth.Path) -> None:
-    """A child that floods a stream fails the sample rather than the host."""
-    root = _suite_root(
-        tmp_path,
-        "tree",
-        '"""Package."""\n\nimport sys\n\nsys.stdout.write(\'x\' * (1024 * 1024))\n',
-    )
-
-    with pytest.raises(ValueError, match=r"over the .* bound"):
-        bench.measure_once(root, "import cuprum", timeout_s=30.0)
-
-
-def test_measure_once_refuses_oversized_child_stderr(tmp_path: pth.Path) -> None:
-    """A flood on stderr fails the sample too, not just stdout."""
-    root = _suite_root(
-        tmp_path,
-        "tree",
-        '"""Package."""\n\nimport sys\n\nsys.stderr.write(\'y\' * (1024 * 1024))\n',
-    )
-
-    with pytest.raises(ValueError, match=r"to stderr, over the .* bound"):
-        bench.measure_once(root, "import cuprum", timeout_s=30.0)
-
-
-def test_continuous_writer_fails_on_overflow_not_timeout(tmp_path: pth.Path) -> None:
-    """A child that writes forever trips the ceiling, not the deadline.
-
-    A reader that only reports overflow at end-of-file would never reach it for
-    a continuous writer, and the sample would fail with ``TimeoutExpired`` at
-    the deadline instead of the documented ``ValueError``. The generous timeout
-    here makes that distinction observable.
-    """
-    root = _suite_root(
-        tmp_path,
-        "tree",
-        '"""Package."""\n\nimport sys\n\n'
-        "while True:\n"
-        "    sys.stdout.write('x' * 4096)\n",
-    )
-
-    with pytest.raises(ValueError, match=r"over the .* bound"):
-        bench.measure_once(root, "import cuprum", timeout_s=30.0)
-
-
 def test_compare_trees_disambiguates_same_named_roots(tmp_path: pth.Path) -> None:
     """Two roots whose directories share a name still get distinct labels."""
-    first = _suite_root(tmp_path / "a", "src", '"""Package."""\n')
-    second = _suite_root(tmp_path / "b", "src", '"""Package."""\n')
+    first = suite_root(tmp_path / "a", "src", '"""Package."""\n')
+    second = suite_root(tmp_path / "b", "src", '"""Package."""\n')
 
     measurements = bench.compare_trees(
         (first, second), ("import cuprum",), bench.SampleConfig(repeat=1)
@@ -451,7 +358,7 @@ def test_measure_once_resolves_a_relative_pycache_prefix(
     tmp_path: pth.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A relative prefix reaches the child as an absolute path."""
-    root = _suite_root(tmp_path, "tree", '"""Package."""\n')
+    root = suite_root(tmp_path, "tree", '"""Package."""\n')
     monkeypatch.chdir(tmp_path)
     seen: list[object] = []
 
