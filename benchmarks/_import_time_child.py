@@ -291,6 +291,44 @@ def _require_finite_timeout(timeout_s: float) -> None:
         raise ValueError(msg)
 
 
+def _capture_failure(
+    capture: Capture,
+    context: _RunContext,
+) -> BaseException | None:
+    """Return the failure the capture records, or ``None`` for a clean run.
+
+    Three conditions are checked in order of precedence, because more than one
+    can hold at once: a dead pump explains everything after it, an overflow is
+    the reason a stream was cut short, and only then does the watchdog's own
+    decision matter.
+
+    Whether the watchdog acted is read from *context* rather than inferred from
+    a negative return code: the drain can reach the deadline after a child that
+    some other signal ended, and that child's failure would then be misreported
+    as a timeout.
+
+    Returns
+    -------
+    BaseException | None
+        The recorded pump failure (re-raised as itself, so a caller can tell an
+        unsupported platform from a broken pipe), a ``ValueError`` for an
+        overflow, a ``TimeoutExpired`` for a watchdog kill, or ``None``.
+    """
+    if capture.failure is not None:
+        return capture.failure
+    if capture.overflow is not None:
+        return ValueError(
+            f"importing {context.statement!r} from {context.root} {capture.overflow}"
+        )
+    if context.killed_by_terminator:
+        return subprocess.TimeoutExpired(
+            f"importing {context.statement!r} from {context.root} did not "
+            f"finish within {context.timeout_s:.0f}s",
+            context.timeout_s,
+        )
+    return None
+
+
 def _interpret(
     capture: Capture,
     returncode: int,
@@ -309,31 +347,10 @@ def _interpret(
     ImportError
         If the child exited non-zero for its own reasons; its bounded stderr is
         included.
-    TimeoutExpired
-        If the terminator killed the child at the deadline rather than for an
-        overflow.
-    ValueError
-        If either stream overflowed the byte ceiling.
     """
-    if capture.failure is not None:
-        # Re-raised as itself rather than wrapped: the pump's failure is the
-        # sample's failure, and a caller that wants to tell an unsupported
-        # platform from a broken pipe needs the original type. Re-raising keeps
-        # the traceback the pump captured on its own thread.
-        raise capture.failure
-    if capture.overflow is not None:
-        msg = f"importing {context.statement!r} from {context.root} {capture.overflow}"
-        raise ValueError(msg)
-    # Whether the watchdog acted is recorded as it acted, not inferred here from
-    # a negative return code: the drain can reach the deadline after a child
-    # that some other signal ended, and that child's failure would then be
-    # misreported as a timeout.
-    if context.killed_by_terminator:
-        msg = (
-            f"importing {context.statement!r} from {context.root} did not "
-            f"finish within {context.timeout_s:.0f}s"
-        )
-        raise subprocess.TimeoutExpired(str(msg), context.timeout_s)
+    failure = _capture_failure(capture, context)
+    if failure is not None:
+        raise failure
     stderr = capture.sinks["stderr"][0].decode("utf-8", "replace")
     if returncode != 0:
         msg = (
