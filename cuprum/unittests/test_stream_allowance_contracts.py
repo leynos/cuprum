@@ -605,12 +605,12 @@ def test_a_proven_drain_expires_the_same_way_inside_or_before_a_wait() -> None:
     """
     from cuprum._subprocess_stream_wait import _await_consumers_bounded
 
-    async def run_case(*, expire_during_wait: bool) -> _CollectionExpiredError:
+    async def run_case(*, expired_at_entry: bool) -> _CollectionExpiredError:
         """Drain a reader that never finishes, expiring at entry or mid-wait."""
         loop = asyncio.get_running_loop()
-        # A 0.2 s run whose deadline is reached either before the first round
-        # or during its wait.
-        started_at = loop.time() - (0.2 if expire_during_wait else 0.0)
+        # A 0.2 s run whose deadline has either already passed when the drain
+        # begins, or is reached while the first round waits.
+        started_at = loop.time() - (0.2 if expired_at_entry else 0.0)
         execution = types.SimpleNamespace(
             timeout=0.2,
             started_at=started_at,
@@ -649,8 +649,8 @@ def test_a_proven_drain_expires_the_same_way_inside_or_before_a_wait() -> None:
             drain.cancel()
             await asyncio.gather(drain, return_exceptions=True)
 
-    at_entry = asyncio.run(run_case(expire_during_wait=False))
-    during_wait = asyncio.run(run_case(expire_during_wait=True))
+    at_entry = asyncio.run(run_case(expired_at_entry=True))
+    during_wait = asyncio.run(run_case(expired_at_entry=False))
 
     assert at_entry.preserve is during_wait.preserve, (
         "the expiry outcome must depend on the state at expiry, not on whether "

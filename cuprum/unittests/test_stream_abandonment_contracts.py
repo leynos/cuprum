@@ -201,11 +201,10 @@ def test_a_cancellation_during_release_still_propagates(
         parked.set()
         with pytest.raises(asyncio.CancelledError):
             await asyncio.wait_for(release, 5.0)
-        return release.cancelled() or release.done()
+        # Returning cancelled is the whole outcome: the wait above raises only
+        # for a cancelled task, so an extra check here would restate it.
 
-    assert asyncio.run(run_case()), (
-        "the cancellation must end the release rather than continue past it"
-    )
+    asyncio.run(run_case())
 
 
 def test_a_cancelled_production_reconcile_releases_the_run(
