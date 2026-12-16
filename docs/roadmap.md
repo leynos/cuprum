@@ -1629,3 +1629,67 @@ until the core establishes the resource costs in [RFC 0003][flow-rfc].
 [flow-865]: https://github.com/leynos/cuprum/issues/865
 [flow-contract]: https://github.com/leynos/cuprum/blob/59b161c22d49bfc207481e27ea096d1b99b5021e/docs/rfcs/rfc-0004-typed-stream-output-and-result-contracts.md
 [flow-output-plan]: https://github.com/leynos/cuprum/blob/59b161c22d49bfc207481e27ea096d1b99b5021e/docs/roadmap.md#18-typed-output-and-settlement
+
+## 18. Typed output and settlement
+
+For v0.3.0, let callers parse exact output, read partial diagnostics and trust
+a typed sink result. [RFC 0004][output-rfc] and [design §6.1.5b][output-design]
+propose separate capture and delivery contracts over one drain.
+[#835][output-issue] delivers the proposal only. [Section 17][output-peer]
+belongs to [#818][output-composition]. Agree shared signatures, credit, closure
+and outcome tags before either byte slice. Record accepted changes in new ADRs.
+Keep v0.2.0 independent.
+
+### 18.1. Parse one command without mistaking a tail for a result
+
+- [ ] 18.1.1. Add scoped inline output and outcomes ([#857][output-slice])
+  over [#820][output-views] and §14. Prove strict parsing, exact bytes and
+  partial timeout diagnostics with real children. Reject the design if zero
+  drops can masquerade as EOF or legacy result selection changes.
+
+### 18.2. Read the same data across storage and representation boundaries
+
+After 18.1.1, run these independently. Require their combined file and inline
+parity fixtures before the v0.3.0 release.
+
+- [ ] 18.2.1. Deliver scoped spill, transfer and bounded replay
+  ([#858][output-files]). Inject storage faults and cancellation. Require
+  readable verified prefixes, explicit overflow and no leaked handles.
+- [ ] 18.2.2. Deliver incremental projections ([#859][output-conversion]).
+  Check split marks, newlines and cut characters against the reference decode.
+  Agree the framing profile with [§17.1.3][output-joins]
+  ([#864][output-join-issue]) before exposing lines.
+
+### 18.3. Trust a summary only after delivery
+
+- [ ] 18.3.1. After [§17.1.3][output-joins], expose nominal record adapters and
+      collectors
+  ([#860][output-records]). Require typed summaries, invalid join rejection and
+  distinct empty, failed and abandoned reductions.
+- [ ] 18.3.2. Integrate taps and prove [joint acceptance][output-joint-tests]
+  ([#861][output-joint]) after 18.2.2 and 18.3.1. Hold the sink across child
+  exit, verify exact delivery and clean repeated cancellation, and publish
+  paired measurements. Repeat file cases after 18.2.1. Feed
+  [§17.1.4][output-qualify] ([#865][output-qualify-issue]) independently of
+  storage only if delivery credit, parity and baseline-derived tolerances hold.
+
+Each issue ships its public contract tests, users' guide examples and migration
+guidance. Keep arbitrary object storage and general tee outside the core until
+replay and resource accounting are demonstrated.
+
+[output-rfc]: rfcs/rfc-0004-typed-stream-output-and-result-contracts.md
+[output-design]: cuprum-design.md#615b-typed-output-and-settlement-proposed
+[output-issue]: https://github.com/leynos/cuprum/issues/835
+[output-peer]: https://github.com/leynos/cuprum/blob/419fa8050b59d9b49bfbf3f858effb3b1612cb63/docs/roadmap.md#17-heterogeneous-typed-pipelines
+[output-composition]: https://github.com/leynos/cuprum/issues/818
+[output-views]: https://github.com/leynos/cuprum/issues/820
+[output-slice]: https://github.com/leynos/cuprum/issues/857
+[output-files]: https://github.com/leynos/cuprum/issues/858
+[output-conversion]: https://github.com/leynos/cuprum/issues/859
+[output-records]: https://github.com/leynos/cuprum/issues/860
+[output-joint]: https://github.com/leynos/cuprum/issues/861
+[output-joint-tests]: rfcs/rfc-0004-typed-stream-output-and-result-contracts.md#joint-acceptance-scenarios
+[output-join-issue]: https://github.com/leynos/cuprum/issues/864
+[output-qualify-issue]: https://github.com/leynos/cuprum/issues/865
+[output-joins]: https://github.com/leynos/cuprum/blob/419fa8050b59d9b49bfbf3f858effb3b1612cb63/docs/roadmap.md#L1538-L1544
+[output-qualify]: https://github.com/leynos/cuprum/blob/419fa8050b59d9b49bfbf3f858effb3b1612cb63/docs/roadmap.md#L1545-L1560
