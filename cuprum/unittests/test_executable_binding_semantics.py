@@ -227,6 +227,35 @@ def test_a_foreign_drive_spelling_is_never_a_searchable_bare_name() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    "raw",
+    ["/", "//"],
+)
+def test_a_root_spelling_is_refused_as_a_directory(raw: str) -> None:
+    """A filesystem root names a directory, not an executable."""
+    with pytest.raises(InvalidExecutableBindingError) as exc_info:
+        executable_path(raw, allow_relative=True)
+    assert exc_info.value.reason is PathBindingRejection.DIRECTORY_ONLY, (
+        f"{raw!r} must be refused as a directory, got {exc_info.value.reason}"
+    )
+
+
+def test_a_unc_spelling_stays_an_explicit_path() -> None:
+    """A UNC path is explicit, so it is never a searchable bare name.
+
+    ``//server/share/tool.exe`` leads with a separator, so the operating system
+    treats it as a location rather than a name to look up; the stored value and
+    its resolution keep that leading separator.
+    """
+    raw = "//server/share/tool.exe"
+    binding = executable_binding(PROGRAM, raw, allow_relative=True)
+    assert binding.path == raw, "a UNC spelling is stored verbatim"
+    resolved = resolve_binding(binding, cwd=None)
+    assert resolved.startswith("//"), (
+        f"a UNC path must keep its leading separator, got {resolved!r}"
+    )
+
+
 def test_absolute_paths_stay_anchored_under_any_directory() -> None:
     """No working directory spelling displaces an absolute binding."""
     binding = executable_binding(PROGRAM, "/opt/tools/tool")
