@@ -7,12 +7,15 @@ spawn a real pipe-holding child, and record timeout-handler arguments.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import dataclasses as dc
 import sys
 import types
 import typing as typ
 
 if typ.TYPE_CHECKING:
+    import collections.abc as cabc
+
     from cuprum._subprocess_wait_types import _RunTaskOwnership
 
 from cuprum._line_callbacks import _LineActivity
@@ -84,9 +87,20 @@ async def _cancel_twice(reconciliation: asyncio.Task[typ.Any]) -> None:
         )
 
 
-async def _spawn_pipe_holder() -> asyncio.subprocess.Process:
-    """Start a real child whose output pipes stay open."""
-    return await asyncio.create_subprocess_exec(
+@contextlib.asynccontextmanager
+async def _spawn_pipe_holder() -> cabc.AsyncIterator[asyncio.subprocess.Process]:
+    """Yield a real child whose output pipes stay open, reaping it on exit.
+
+    The child is killed and awaited in the ``finally`` so a failed assertion in
+    the body still tears it down; a caller that had to remember its own
+    ``try``/``finally`` could strand a 30-second child on the first failure.
+
+    Yields
+    ------
+    asyncio.subprocess.Process
+        The running child, alive for the body of the ``async with``.
+    """
+    process = await asyncio.create_subprocess_exec(
         sys.executable,
         "-c",
         "import time; time.sleep(30)",
@@ -94,6 +108,12 @@ async def _spawn_pipe_holder() -> asyncio.subprocess.Process:
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
     )
+    try:
+        yield process
+    finally:
+        if process.returncode is None:
+            process.kill()
+            await process.wait()
 
 
 def _transport_is_closing(stream: asyncio.StreamReader | None) -> bool:
