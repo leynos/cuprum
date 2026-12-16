@@ -420,6 +420,15 @@ full `make test`, then CodeRabbit, the draft PR and merge.
 - Route-level witnesses with an explicit `cwd` pass even under the defect,
   because a supplied directory already anchored correctly. The no-`cwd` shape
   is the only one that exposes the substitution at every route.
+- CodeScene's delta flagged three issues this change introduced: `Bumpy Road`
+  in `resolve_binding` (nested conditionals), a Low Cohesion regression on
+  `test_public_api.py`, and Code Duplication across the route witnesses. Each
+  is fixed rather than suppressed — the resolver's branches became two focused
+  helpers, the public-API export test moved to its own
+  `test_public_api_executable_binding` module (following the existing
+  `test_public_api_*` split), and the four routes now share one bytes-based
+  assertion and two start helpers. CodeScene is not a required check, but the
+  findings were real.
 - The first full gate run surfaced three findings, all in the new tests rather
   than the production change: the wheel-layout snapshot had to list the new
   `cuprum/executable_intent.py` module (a wheel ships every imported module);
