@@ -384,29 +384,32 @@ Draft pull request: <https://github.com/leynos/cuprum/pull/870>. Pull-request
 CI on the final HEAD is the authoritative run; the empty commits carry no
 `[skip ci]` marker so each starts it.
 
-Gate status at `f83395db1`:
+Gate status at `673bb1e68`:
 
-- `make check-fmt` — pass.
+- `make check-fmt` — pass (re-verified after the mdtablefix fix).
 - `make typecheck` — pass (`All checks passed!`).
 - `make lint` — **pass (exit 0)**: `python-lint` (ruff, `interrogate` 100%,
   Pylint 10/10, Skylos, duplication), `rust-lint` (Rustdoc, Clippy, Whitaker,
-  spelling) and `github-actions-lint` all green. The earlier partial runs were
+  spelling) and `github-actions-lint` all green. Earlier partial runs were
   blocked only by host-disk and build-lock contention, since resolved.
-- `make test` — the selector, every focused binding module (277 passed), the
-  maturin build module (6 passed) and the new documentation examples pass; a
-  full local `make test` run is in progress on recovered disk.
+- `make test` — **pass**: every Python session (including the building-unit
+  session), the full Rust suite (312 tests) and doctests all green, zero `make`
+  errors. An earlier scrutineer run reported one failure in
+  `test_rust_formatter_toolchain`; that was a concurrency artifact — it globbed
+  another agent's live `rust/target/.cuprum-test-run.*` scratch tree, not
+  repository source — and it did not reproduce.
 - `make markdownlint`, `make nixie` — pass.
-- Pull-request CI: 17 checks green including `lint-test`, all five wheel builds
-  plus `verify-wheel-install`, both extension-gated suites,
-  `Modern stable Rust validation`, `POSIX process lifecycle`, and the Python
-  3.13/3.14/3.15 test jobs; only `coverage` was still running at the last
-  observation.
+- Pull-request CI on `673bb1e68`: **all 19 checks green**, including
+  `lint-test`, all five wheel builds plus `verify-wheel-install`, both
+  extension-gated suites, `Modern stable Rust validation`,
+  `POSIX process lifecycle`, `coverage`, `benchmark-ratchet`, and the Python
+  3.13/3.14/3.15 test jobs.
 - Earlier runs surfaced and fixed three test-only findings (`765949d14`), the
-  wheel-snapshot entry, and the three CodeScene findings (`5b2d74331`,
-  `386418c3f`).
+  wheel-snapshot entry, one mdtablefix drift in this ExecPlan (`957c2abff`),
+  and the three CodeScene findings (`5b2d74331`, `386418c3f`).
 
-Remaining: confirm the full local `make test` and CI `coverage`, obtain a
-CodeRabbit review or record its state, mark the PR ready and merge.
+Remaining: obtain a CodeRabbit review or record its state, mark the PR ready
+and merge.
 
 ## Surprises & discoveries
 
