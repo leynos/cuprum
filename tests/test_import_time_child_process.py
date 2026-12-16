@@ -145,12 +145,16 @@ def test_a_self_terminated_child_is_not_reported_as_a_timeout(
         "import subprocess\n"
         "import sys\n\n"
         "# The descendant inherits stdout, so the parent's drain sees no EOF.\n"
-        "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(2)'])\n"
+        "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(20)'])\n"
         "os.kill(os.getpid(), signal.SIGKILL)\n",
     )
 
+    # The deadline must outlast child start-up and the spawn, or a loaded host
+    # makes the terminator act first and the case tests the wrong branch; the
+    # descendant then holds the pipe well past it, which is what puts the clock
+    # beyond the deadline while the watchdog never acted.
     with pytest.raises(ImportError):
-        bench.measure_once(root, "import cuprum", timeout_s=0.3)
+        bench.measure_once(root, "import cuprum", timeout_s=3.0)
 
 
 def test_a_pump_failure_propagates_rather_than_masquerading(

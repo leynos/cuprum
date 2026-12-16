@@ -44,8 +44,14 @@ rather than trust them.
 
 Each release was extracted with `git archive <tag> cuprum` into a scratch
 directory, so no wheel and no developer editable install can shadow the tree
-under test, and compiled with `compileall` so the timing does not include
-first-run bytecode compilation. Samples were then taken with the command below.
+under test. Samples were then taken with the command below.
+
+The first sample of each run pays bytecode compilation. The driver creates a
+fresh `PYTHONPYCACHEPREFIX` per run, so a `compileall` against the extracted
+tree does not warm that cache, and only the later samples reuse the bytecode
+the first one wrote. The minimum is therefore the first warm sample, not a
+compilation-free one; the raw samples are retained so a reader can see the
+spread rather than infer it.
 
 ```bash
 uv run python -m benchmarks.import_time_benchmark --repeat 20 \
@@ -61,15 +67,20 @@ because contention can only make a run slower.
 ## Attribution counts
 
 `attribution_probe.sh PYTHON TAG_OR_REF OUTPUT_DIR` imports `cuprum.sh` from an
-extracted tree under four conditions and writes each module set. On CPython
-3.13.13:
+extracted tree and writes a module set per condition. The probe mutates one
+tree in place, so the rows are **cumulative**, not independent: each row keeps
+every intervention above it. On CPython 3.13.13:
 
-| variant                          | beta2 | beta3 |
-| -------------------------------- | ----- | ----- |
-| as shipped                       | 159   | 221   |
-| emptied `cuprum/__init__.py`     | 148   | 209   |
-| mixin modules stubbed            | 148   | 206   |
-| mixin bases removed from SafeCmd | n/a   | 204   |
+| condition                                          | beta2 | beta3 |
+| -------------------------------------------------- | ----- | ----- |
+| as shipped                                         | 159   | 221   |
+| + emptied `cuprum/__init__.py`                     | 148   | 209   |
+| + emptied facade, mixin modules stubbed            | 148   | 206   |
+| + emptied facade, mixin bases removed from SafeCmd | n/a   | 204   |
+
+So the 206 row measures stubbing the mixins *with the facade already empty*,
+and the 204 row retains both earlier changes. Neither isolates its own
+intervention against the shipped tree.
 
 The "183" figure the ExecPlan quotes for the realistic floor belongs to a
 combined experiment that also deferred `cuprum/sh/__init__.py` and

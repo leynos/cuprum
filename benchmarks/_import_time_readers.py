@@ -175,9 +175,12 @@ def pump_streams(
     names = {process.stdout.fileno(): "stdout", process.stderr.fileno(): "stderr"}
     try:
         selector = _open_pipe_selector()
-    except PumpUnsupportedError as exc:
-        # The child would block forever on a full pipe with nobody draining it,
-        # so it is killed here rather than left for the terminator's deadline.
+    except (PumpUnsupportedError, OSError) as exc:
+        # Selector construction itself can raise OSError (CPython allocates a
+        # polling descriptor), and an unsupported platform raises the typed
+        # error. Either way the child would block forever on a full pipe with
+        # nobody draining it, so it is killed here rather than left for the
+        # terminator's deadline.
         capture.failure = exc
         process.kill()
         return

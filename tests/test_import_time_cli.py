@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import sys
 import typing as typ
+from unittest import mock
 
 import pytest
 
@@ -182,7 +183,6 @@ def test_measurement_json_reports_an_unstable_count_without_losing_samples(
 def test_main_exits_non_zero_when_a_module_count_is_unstable(
     tmp_path: pth.Path,
     capsys: pytest.CaptureFixture[str],
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A non-deterministic tree exits 1 after still writing its samples.
 
@@ -200,19 +200,19 @@ def test_main_exits_non_zero_when_a_module_count_is_unstable(
     )
     root = suite_root(tmp_path, "tree", '"""Package."""\n')
     output = tmp_path / "out.json"
-    monkeypatch.setattr(bench, "benchmark_tree", lambda *_a, **_k: (unstable,))
 
-    exit_code = bench.main([
-        "--root",
-        str(root),
-        "--statement",
-        "import cuprum",
-        "--repeat",
-        "2",
-        "--output",
-        str(output),
-        "--json",
-    ])
+    with mock.patch.object(bench, "benchmark_tree", return_value=(unstable,)):
+        exit_code = bench.main([
+            "--root",
+            str(root),
+            "--statement",
+            "import cuprum",
+            "--repeat",
+            "2",
+            "--output",
+            str(output),
+            "--json",
+        ])
 
     assert exit_code == 1, f"an unstable count must exit 1, got {exit_code}"
     assert output.exists(), "the document must be written before the failure"

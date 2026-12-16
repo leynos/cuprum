@@ -17,7 +17,12 @@ import typing as typ
 
 _PYTHON = sys.argv[1]
 _REPEAT = int(sys.argv[2])
-_ROOTS: dict[str, str] = {"baseline": sys.argv[3], "candidate": sys.argv[4]}
+# Resolved here: the probe runs with its working directory at "/", so a
+# relative root such as "." would otherwise name a different directory.
+_ROOTS: dict[str, str] = {
+    "baseline": str(pathlib.Path(sys.argv[3]).resolve()),
+    "candidate": str(pathlib.Path(sys.argv[4]).resolve()),
+}
 _OUTPUT = sys.argv[5]
 _PROBE = str(pathlib.Path(__file__).resolve().parent / "run_sync_probe.py")
 #: How long one probe may run. A module that blocks during import would
@@ -70,12 +75,9 @@ def summarize(
     Returns
     -------
     dict[str, typing.Any]
-        The record written to the JSON document.
-
-    Raises
-    ------
-    ValueError
-        If no sample in *rows* succeeded, so no timing could be summarized.
+        The record written to the JSON document. A root with no successful
+        sample yields a record whose timing fields are ``None`` and whose raw
+        rows are preserved.
     """
     # A run whose command failed still reports a timing. Such a sample must not
     # reach the minimum or median, or a fast failure would read as a fast
@@ -83,8 +85,21 @@ def summarize(
     good = [row for row in rows if row["ok"]]
     failed = len(rows) - len(good)
     if not good:
-        msg = f"{label}: no successful samples out of {len(rows)}"
-        raise ValueError(msg)
+        # Still return a record: the raw rows are the evidence for why nothing
+        # succeeded, so the document must be written even for a total failure.
+        print(f"{label:6} ok=0/{len(rows)} (no successful samples)")
+        return {
+            "label": label,
+            "root": root,
+            "modules": [],
+            "samples": rows,
+            "samples_ok": 0,
+            "samples_failed": failed,
+            "import_min_ms": None,
+            "import_median_ms": None,
+            "workload_min_ms": None,
+            "workload_median_ms": None,
+        }
     imports = [row["import_ms"] for row in good]
     workloads = [row["workload_ms"] for row in good]
     modules = sorted({int(row["modules"]) for row in good})
@@ -127,6 +142,8 @@ def main() -> None:
     }
     pathlib.Path(_OUTPUT).write_text(json.dumps(document, indent=2), encoding="utf-8")
     print(f"wrote {_OUTPUT}")
+    if any(record["samples_ok"] == 0 for record in records):
+        raise SystemExit(1)
 
 
 main()

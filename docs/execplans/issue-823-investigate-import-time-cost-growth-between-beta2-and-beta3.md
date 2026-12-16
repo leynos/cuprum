@@ -109,8 +109,11 @@ no wheel and no developer install can shadow the tree) and counting
   modules are the transitive closure of `cuprum.sh`, not of
   `cuprum/__init__.py` alone.
 - The *entire* contract of `cuprum.builders` — the class the closure is meant to
-  avoid — is already inside the 221: `import cuprum.builders` pulls 214
-  modules, and `cuprum.builders` is itself loaded by the bare import.
+  avoid — is inside the same closure: on the shipped beta3 tree both
+  `import cuprum` and `import cuprum.builders` reach 221 modules, so importing
+  the builder adds nothing the bare import did not already load. An earlier
+  draft of this plan quoted 214 for the builder import; that figure does not
+  reproduce on the shipped tree and is removed rather than reconciled.
 - With an empty `__init__.py` (so the package facade imports nothing), an
   `import cuprum.sh` reaches **209** modules, against 221 with the facade in
   place, so the facade currently contributes **12** modules to that path. The

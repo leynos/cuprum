@@ -22,15 +22,16 @@ from cuprum import (  # ruff: ignore[module-import-not-at-top-of-file] - the pat
 )
 
 _IMPORT_MS = (time.perf_counter() - _STARTED_IMPORT) * 1000.0
-_MODULES = sum(
-    1 for name in sys.modules if name == "cuprum" or name.startswith("cuprum.")
-)
-
 _STARTED_WORKLOAD = time.perf_counter()
 _catalogue = ProgramCatalogue.from_programs(sys.executable, name="probe")
 _python = sh.make(Program(sys.executable), catalogue=_catalogue)
 _result = _python("-c", "pass").run_sync()
 _WORKLOAD_MS = (time.perf_counter() - _STARTED_WORKLOAD) * 1000.0
+# Counted after the run, so the field is the whole set the workload reached
+# rather than only what the import block loaded.
+_MODULES = sum(
+    1 for name in sys.modules if name == "cuprum" or name.startswith("cuprum.")
+)
 
 print(
     f"import={_IMPORT_MS:.6f} workload={_WORKLOAD_MS:.6f} "

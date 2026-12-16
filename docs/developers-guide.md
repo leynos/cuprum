@@ -12058,9 +12058,11 @@ The first row is the bare import and nothing else. Reaching a name resolves it
 through `__getattr__`, which imports the module that defines it, so the saving
 depends on which name is touched: `cuprum.Program` costs 3 modules and about 7
 ms, while `cuprum.ProgramCatalogue` costs 6 modules and about 19 ms because it
-pulls in `cuprum.catalogue`. The 2-module figure is therefore the floor a
-caller that imports the package without using it pays, not the cost of any
-particular use.
+pulls in `cuprum.catalogue`. Those two timings were taken on CPython 3.15.2
+free-threaded, not the 3.13.13 the table above uses, so compare the module
+counts with the table and not the milliseconds. The 2-module figure is
+therefore the floor a caller that imports the package without using it pays,
+not the cost of any particular use.
 
 The second row is the honest limit: importing `cuprum.sh` still loads the run
 path's own closure, so a one-shot caller that builds and runs a command does

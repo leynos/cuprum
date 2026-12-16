@@ -100,15 +100,19 @@ for line in (
     "from cuprum._process_handle.owned_start import _OwnedStart\n",
 ):
     if line not in text:
-        print(f"absent import: {line.strip()}", file=sys.stderr)
-        continue
+        msg = f"expected import missing: {line.strip()}"
+        raise SystemExit(msg)
     text = text.replace(line, "")
 rewritten = text.replace(
     "    _OwnedStart,\n    _OwnedBytesStart,\n    _DetachedLaunchEntryPoints,\n",
     "",
 )
 if rewritten == text:
-    print("class bases not rewritten", file=sys.stderr)
+    msg = (
+        "the SafeCmd bases did not match the expected literal, so the mixins "
+        "were not removed; refusing to record a misleading count"
+    )
+    raise SystemExit(msg)
 path.write_text(rewritten, encoding="utf-8")
 PY
 find "$out/cuprum" -name '__pycache__' -prune -exec rm -rf {} + 2>/dev/null || true
