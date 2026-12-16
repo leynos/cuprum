@@ -1323,3 +1323,4 @@ members = [
     "cuprum/_idle_diagnostic.py",
 ]
 reason = "Two best-effort diagnostic records share the warning-with-structured-extras shape but name different actions and fields: the shielded-cleanup record carries cuprum_action and cuprum_error_type, while the idle-diagnostic record reports a callback that returned a value. The overlap is the logging idiom, not one operation written twice; a shared emitter would need a mode flag over which action and fields to write, which is the generic utility the adoption boundary forbids."
+
