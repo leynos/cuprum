@@ -16,6 +16,7 @@ import pytest
 
 import benchmarks._archive_fs as archive_fs
 import benchmarks._archive_publication as publication
+import benchmarks._artefact_archive as artefact_archive
 from benchmarks._artefact_archive import extract_artefact_archive
 from cuprum.unittests._artefact_archive_support import (
     archive_limits as _limits,
@@ -94,6 +95,36 @@ def _plant_special_file(
         server.close()
         raise
     return server.close
+
+
+def _record_opens(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Record every name opened through ``os.open`` for the rest of the test.
+
+    A destination that is merely left unchanged may still have been opened,
+    which is the effect containment exists to prevent, so the assertion needs
+    the opened names rather than the surviving contents.
+
+    Returns
+    -------
+    list[str]
+        Names opened after this call, appended in call order.
+    """
+    opened: list[str] = []
+    real_open = os.open
+
+    def recording_open(
+        path: str | bytes,
+        flags: int,
+        mode: int = 0o777,
+        *,
+        dir_fd: int | None = None,
+    ) -> int:
+        """Record the opened name, then delegate to the real ``os.open``."""
+        opened.append(os.fsdecode(path))
+        return real_open(path, flags, mode, dir_fd=dir_fd)
+
+    monkeypatch.setattr(os, "open", recording_open)
+    return opened
 
 
 def _special_file_predicate(kind: str) -> cabc.Callable[[int], bool]:
@@ -238,23 +269,9 @@ def test_extract_rejects_device_destination_before_replacing_earlier_files(
             return mode
         return device_mode | 0o600
 
+    opened = _record_opens(monkeypatch)
     reached: list[str] = []
-    opened: list[str] = []
-    import benchmarks._artefact_archive as artefact_archive
-
     real_publish = artefact_archive.publish_staged_outputs
-    real_open = os.open
-
-    def recording_open(
-        path: str | bytes,
-        flags: int,
-        mode: int = 0o777,
-        *,
-        dir_fd: int | None = None,
-    ) -> int:
-        """Record every open by name, so a destination open is visible."""
-        opened.append(os.fsdecode(path))
-        return real_open(path, flags, mode, dir_fd=dir_fd)
 
     def recording_publish(
         outputs: cabc.Sequence[publication.StagedOutput],
@@ -266,7 +283,6 @@ def test_extract_rejects_device_destination_before_replacing_earlier_files(
         reached.append("publish")
         real_publish(outputs, target=target, on_retired=on_retired)
 
-    monkeypatch.setattr(os, "open", recording_open)
     monkeypatch.setattr(publication, "leaf_mode", device_leaf_mode)
     monkeypatch.setattr(
         artefact_archive,
