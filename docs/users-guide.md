@@ -428,13 +428,16 @@ Capture decodes each stream to text. The defaults are UTF-8 and
 `ExecutionContext(encoding=…, errors=…)` replaces either default for both
 streams, and the encoding also governs text supplied through
 `StdinInput(text=...)`. Byte mode (`run_bytes()` and `run_bytes_sync()`)
-applies no encoding to a captured stream at all, and its observer and echo
-views decode as replacement text regardless. Two paths still consult the
-context's settings, though. `StdinInput(text=...)` is encoded before the child
-starts, so a misconfigured handler raises there even under byte mode; and a
-_bounded_ echo that truncates a line decodes the retained prefix with the
-caller's handler, so an unknown `errors` value raises `LookupError` from the
-truncation path.
+applies no encoding to a captured stream at all. Its echo to a sink with a
+`buffer` writes the child's bytes straight through, and its echo to a text sink
+decodes as replacement text regardless. Two paths still consult the context's
+settings, though. `StdinInput(text=...)` is encoded before the child starts, so
+a misconfigured handler raises there even under byte mode; and a _bounded_ echo
+that truncates a line decodes the retained prefix with the caller's handler, so
+an unknown `errors` value raises `LookupError` from the truncation path. In
+text mode that same truncation decode obeys `errors="strict"`, so an oversized
+line carrying an undecodable byte raises `UnicodeDecodeError` rather than
+replacing it.
 
 This is not what `subprocess.run(..., text=True)` does. With no `encoding` and
 no `errors`, `subprocess` opens the streams through `io.TextIOWrapper`, whose

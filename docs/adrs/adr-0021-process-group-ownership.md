@@ -229,7 +229,8 @@ addendum governs:
 - **2026-10-11** moves the settlement rule into `_settlement_of`, defines the
   identifier guarantee as one-directional, states that the guarantee is a veto
   and not a licence, and covers the stream collection, the reporting channel,
-  the propagation account, and the ones-times allowance every owning run owes.
+  the propagation account, and the single settlement allowance every owning run
+  owes.
 - **2026-10-21** makes the deadline what makes a pipeline's settlement
   reachable.
 - **2026-10-22** extends the settlement allowance to every owning run, not
