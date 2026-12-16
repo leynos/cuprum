@@ -435,6 +435,15 @@ and merge.
   `test_public_api_*` split), and the four routes now share one bytes-based
   assertion and two start helpers. CodeScene is not a required check, but the
   findings were real.
+- CodeRabbit's review found seven minor issues (`11f7dbec5`). One was a real
+  production bug the earlier work missed: a drive-letter spelling with
+  `cwd="."` still composed to the bare `C:\tools\tool.exe`, which POSIX would
+  search for on `PATH`. `_anchor_at_cwd` now delegates to the fail-closed
+  anchoring and a regression test covers it. The rest were platform-correctness
+  fixes in the tests (compare anchored results as native paths; accept either
+  separator) and two documentation corrections. CI's `lint-test` then caught
+  `"artifact"` in this plan, which the spelling gate wants as `"artefact"`
+  (`6647b8724`).
 - The first full gate run surfaced three findings, all in the new tests rather
   than the production change: the wheel-layout snapshot had to list the new
   `cuprum/executable_intent.py` module (a wheel ships every imported module);
