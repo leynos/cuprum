@@ -284,3 +284,58 @@ def test_rollback_signature_failure_retains_backups(
     assert backup.read_text(encoding="utf-8") == "keep", (
         "the backup must remain recoverable after an inspection failure"
     )
+
+
+def test_rollback_restores_the_published_inode_not_the_backup_link(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: pth.Path,
+) -> None:
+    """Rollback restores a backup by an atomic rename, never in place.
+
+    Restoring must publish the backup's content under a new directory entry.
+    Unlinking the destination first and copying the backup into the vacated
+    name would leave a window in which the destination is absent, and would
+    mutate the destination's inode rather than replacing it.
+    """
+    output_dir = tmp_path / "output"
+    output_dir.mkdir()
+    existing = output_dir / "a.json"
+    existing.write_text("keep", encoding="utf-8")
+    original_inode = existing.stat().st_ino
+    renamed: list[tuple[str, str]] = []
+    real_replace = _real_replace_path
+
+    def record_restore(source: pth.Path, destination: pth.Path) -> None:
+        """Record each restore, then perform the real atomic rename."""
+        if ".restore" in source.name:
+            renamed.append((source.name, destination.name))
+        real_replace(source, destination)
+
+    patch_install(monkeypatch, fail_on("b.json"))
+    monkeypatch.setattr(
+        "benchmarks._archive_rollback._replace_path",
+        record_restore,
+    )
+
+    with pytest.raises(OSError, match="publication failed"):
+        extract_artefact_archive(
+            archive_bytes=_zip_bytes({
+                "a.json": b'{"new": true}',
+                "b.json": b'{"second": true}',
+            }),
+            output_dir=output_dir,
+            limits=_limits(),
+        )
+
+    assert renamed == [(renamed[0][0], "a.json")], (
+        "the restore must rename a restore temporary onto the destination"
+    )
+    assert ".restore" in renamed[0][0], (
+        "the source of the restore must be the restore temporary"
+    )
+    assert existing.read_text(encoding="utf-8") == "keep", (
+        "the destination must hold the backed-up content again"
+    )
+    assert existing.stat().st_ino != original_inode, (
+        "an atomic restore installs the backup's inode, not the destination's"
+    )
