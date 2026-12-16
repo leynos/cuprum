@@ -94,7 +94,7 @@ def _parse_process_group_policy(
 
     The parsing core behind :meth:`ExecutionContext.__post_init__`. It takes
     the raw value so a caller spelling the policy as a string gets the same
-    validation a member does, and an unrecognised spelling is rejected rather
+    validation a member does, and an unrecognized spelling is rejected rather
     than resolving to another policy.
 
     Returns

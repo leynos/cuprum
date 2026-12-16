@@ -113,7 +113,7 @@ def test_a_refused_signal_is_reported(
     )
 
 
-def test_a_group_signal_names_the_childs_own_group(
+def test_a_group_signal_names_the_child_own_group(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The owned-group route signals the child's pid as a group, not the child.
