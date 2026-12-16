@@ -91,6 +91,21 @@ def test_an_oversized_frame_is_refused() -> None:
         decoder.feed(header)
 
 
+def test_a_frame_at_exactly_the_limit_is_accepted() -> None:
+    """The bound is inclusive: a header declaring exactly it is not refused.
+
+    The oversized case above declares one byte more, so an off-by-one in the
+    comparison would reject the largest legal frame and no case would notice.
+    """
+    decoder = _FrameDecoder()
+    header = struct.pack("!I", _MAX_FRAME_BYTES)
+
+    assert decoder.feed(header) == [], (
+        "a header at exactly the bound must be accepted while its payload is "
+        "still outstanding"
+    )
+
+
 def test_the_spawn_request_round_trips() -> None:
     """The memfd payload decodes to the config the host wrote."""
     request = decode_spawn_request(_spawn_request_payload(_config()))
