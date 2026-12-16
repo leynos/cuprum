@@ -120,7 +120,14 @@ async def _reap_within_budget(
     delegate: asyncio.subprocess.Process,
     reader: _AsyncFrameReader | None,
 ) -> tuple[int | None, _ReclaimedRecords]:
-    """Reap the supervisor, collecting its records while it settles.
+    """Reap the supervisor and read its records under one shared budget.
+
+    The reap and the record reads are one operation with one deadline: the
+    reclaim is startup cleanup on a failure path, so letting each read start a
+    fresh timeout would let a channel that stays open extend the whole reclaim
+    past the bound the reclaim documents. Whatever has been recovered when the
+    shared budget expires is returned, and the caller reports the rest as
+    unproven.
 
     Returns
     -------
@@ -128,10 +135,22 @@ async def _reap_within_budget(
         The supervisor's status and the records it published, either of which
         may be missing.
     """
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + _RECLAIM_TIMEOUT_S
     status = await _reap_or_kill(delegate)
     if status is None or reader is None:
         return status, _ReclaimedRecords()
-    return status, await _drain_records(reader)
+    # The drain gets only what the reap left of the shared budget, so a channel
+    # that stays open cannot extend the reclaim past the bound it documents.
+    # A reaped supervisor keeps its status even when its records went unread.
+    # The reap may already have spent the whole budget; a negative remainder
+    # then expires at once, which is the intended "no time left to read" case.
+    remaining = max(0.0, deadline - loop.time())
+    try:
+        async with asyncio.timeout(remaining):
+            return status, await _drain_records(reader)
+    except TimeoutError:
+        return status, _ReclaimedRecords()
 
 
 async def _reap_or_kill(delegate: asyncio.subprocess.Process) -> int | None:
