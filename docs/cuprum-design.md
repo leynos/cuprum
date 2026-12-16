@@ -5976,7 +5976,7 @@ retains both PGID-reuse windows described in
 [ADR-021](adrs/adr-0021-process-group-ownership.md), and remains unavailable on
 Windows.
 
-Ownership and session leadership are one decision in this release, because
+Ownership and session leadership are one decision in this release because
 `_ownership_spawn_kwargs` maps `OWN_GROUP` to `start_new_session=True` and to
 nothing else. The child therefore leads a new POSIX session, which means it has
 no controlling terminal: it cannot open `/dev/tty`, and neither terminal signal

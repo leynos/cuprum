@@ -3426,16 +3426,16 @@ environment.
 
 "Empty" describes what the child _inherits_, not what it ends up with: no
 variable from the live `os.environ` and no outer overlay reaches it, and the
-mapping passed with the context is then applied. It does not mean the child
-starts with an empty environment either, because the child adds to it before
-its own code runs. A platform interpreter is the case that matters: on glibc,
-CPython's legacy-locale coercion (PEP 538) sets `LC_CTYPE` to a UTF-8 locale
-such as `C.UTF-8` in its own environment before running a program, so a Python
-child started under `REPLACE` reports a variable no overlay supplied. `UNSET`
-cannot remove it: the variable does not exist at spawn time, so there is
-nothing to unset. Disable the coercion in the child with
-`PYTHONCOERCECLOCALE=0` if the child must see only what was supplied, and read
-the child's environment rather than assuming it equals the mapping.
+mapping passed with the context is then applied. The child does not observe an
+empty environment either, because it adds variables of its own before its code
+runs. A platform interpreter is the case that matters: on glibc, CPython's
+legacy-locale coercion (PEP 538) sets `LC_CTYPE` to a UTF-8 locale such as
+`C.UTF-8` in its own environment before running a program, so a Python child
+started under `REPLACE` reports a variable no overlay supplied. `UNSET` cannot
+remove it: the variable does not exist at spawn time, so there is nothing to
+unset. Disable the coercion in the child with `PYTHONCOERCECLOCALE=0` if the
+child must see only what was supplied, and read the child's environment rather
+than assuming it equals the mapping.
 
 <!-- tested-example: env-modes -->
 
@@ -4394,8 +4394,8 @@ and prompt on it. What it loses is everything that addresses the terminal as
 _its_ controlling terminal, and any terminal-generated signal.
 
 The session change is observable directly. This example reads the child's
-session identifier under both policies. Off POSIX it checks only `INHERIT`,
-because `OWN_GROUP` is refused before a child starts there:
+session identifier under both policies. Off POSIX, it checks only `INHERIT`;
+`OWN_GROUP` is refused before a child starts there:
 
 <!-- tested-example: own-group-session-change -->
 

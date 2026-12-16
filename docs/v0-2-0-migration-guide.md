@@ -34,7 +34,7 @@ Then start from the release the application uses today:
 - **0.2.0-beta2:** read [Upgrading from 0.2.0-beta2](#upgrading-from-020-beta2).
 
 Whichever release the application uses, read
-[Defaults that differ from `subprocess`](#defaults-that-differ-from-subprocess)
+[the `subprocess` defaults a launcher inherits](#check-the-subprocess-defaults-a-launcher-inherits)
 if a launcher replaced `subprocess.run()`. Those defaults did not change in
 0.2.0, but they are the ones a migration silently relies on.
 
@@ -470,12 +470,20 @@ untouched: the first stage has always read `/dev/null`. See
 [A command with no input reads end-of-file](users-guide.md#a-command-with-no-input-reads-end-of-file)
 for the full contract.
 
-## Defaults that differ from `subprocess`
+## Check the `subprocess` defaults a launcher inherits
 
 A launcher moved from `subprocess` often expects the standard library's
-defaults to carry over. Three do not, and each was reported by a downstream
-adoption rather than found here. None is new in this release; they are recorded
-so a migration can check them deliberately rather than meet them in production.
+defaults to carry over. Three do not, so an upgrade should review each one even
+though none changed in 0.2.0. Table 4 classifies the three, and the subsections
+that follow say what to look for.
+
+| Obligation        | Default                                                                   | Affects code that…                                                   |
+| ----------------- | ------------------------------------------------------------------------- | -------------------------------------------------------------------- |
+| Review if enabled | [Capture decoding](#capture-decoding-does-not-follow-subprocess)          | replaced a `text=True` call and relies on `UnicodeDecodeError`       |
+| Review if enabled | [Replacement environment](#a-replacement-environment-is-not-an-empty-one) | sets `EnvMode.REPLACE` and expects the child to see only its mapping |
+| Review if enabled | [Group ownership](#process-group-ownership-costs-the-terminal)            | needs the caller's session, or prompts on the terminal               |
+
+_Table 4: `subprocess` defaults that differ, classified by obligation._
 
 ### Capture decoding does not follow `subprocess`
 
@@ -484,13 +492,28 @@ uses `locale.getencoding()` — or UTF-8 under UTF-8 Mode — with
 `errors="strict"`. An undecodable byte therefore becomes `U+FFFD` under Cuprum
 where it raised `UnicodeDecodeError` under `subprocess`. A migrated call that
 relied on the exception restores it by keeping the codec it had and naming
-`errors="strict"`: for UTF-8 output that is
-`context=ExecutionContext(encoding="utf-8", errors="strict")`, and a call whose
-output is in another codec names that one instead. Naming UTF-8
-unconditionally is not a drop-in replacement — a cp1252 child that decodes
-under `subprocess` would start raising. A call that would rather keep the bytes
-uses `run_bytes()` or `run_bytes_sync()` instead.
-See [Decoding captured output](users-guide.md#decoding-captured-output) for the
+`errors="strict"`. The pair below is the mechanical edit; a call whose output
+is in a different codec names that codec instead of `utf-8`:
+
+- `errors-strict`: a Before/After pair, whose `argv` and `command` stand for
+  the caller's own values rather than a runnable script.
+
+<!-- illustrative-example: errors-strict -->
+
+```python
+# Before: subprocess decodes with the locale codec and a strict handler.
+run = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8")
+
+# After: name the same codec and handler on the execution context.
+run = command.run_sync(
+    context=ExecutionContext(encoding="utf-8", errors="strict")
+)
+```
+
+Naming UTF-8 unconditionally is not a drop-in replacement: a cp1252 child that
+decodes under `subprocess` would start raising. A call that would rather keep
+the bytes uses `run_bytes()` or `run_bytes_sync()` instead. See
+[Decoding captured output](users-guide.md#decoding-captured-output) for the
 full comparison and an executed example of all three outcomes.
 
 ### A replacement environment is not an empty one

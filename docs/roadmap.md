@@ -24,7 +24,7 @@ done.
   - [x] State the session-leadership coupling as a capability choice, with the
     observable `os.getsid(0)` difference and the two honest options for a
     downstream launcher.
-  - [x] Gate each clause with a documentation contract test so a later rewrite
+  - [x] Gate each clause with a documentation contract test, so a later rewrite
     cannot silently drop it.
 - [x] Default standalone command stdin to end-of-file (issue `#819`): a
   standalone command that supplies neither a stdin source nor an explicit

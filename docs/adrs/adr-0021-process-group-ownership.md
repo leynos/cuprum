@@ -2,6 +2,9 @@
 
 ## Status
 
+Amended by addenda on 2026-10-03, 2026-10-11, 2026-10-21, 2026-10-22, and
+2026-12-16 (see [Amendments](#amendments)).
+
 Accepted on 2026-10-02. Cuprum adds `ProcessGroupPolicy` to `ExecutionContext`:
 `INHERIT` (the unchanged default) tears down only the direct child, while
 `OWN_GROUP` spawns the child as its own session and process-group leader on
@@ -212,6 +215,25 @@ need a supervisor, a control group, or a container.
   the spawn recorded rather than re-deriving it from the policy.
 - Windows callers cannot request the guarantee at all until a Job Object
   implementation exists.
+
+## Amendments
+
+The decision above is preserved as history. Dated addenda at the end of this
+record amend it, and where an addendum and the original decision disagree the
+addendum governs:
+
+- **2026-10-03** makes settlement for an owning run a property of the group
+  rather than of the direct child.
+- **2026-10-11** moves the settlement rule into `_settlement_of`, defines the
+  identifier guarantee as one-directional, states that the guarantee is a veto
+  and not a licence, and covers the stream collection, the reporting channel,
+  the propagation account, and the ones-times allowance every owning run owes.
+- **2026-10-21** makes the deadline what makes a pipeline's settlement
+  reachable.
+- **2026-10-22** extends the settlement allowance to every owning run, not
+  only pipelines.
+- **2026-12-16** records that session leadership is inseparable from ownership
+  in this release, and what that costs a caller that needs the terminal.
 
 ## Addendum (2026-10-03): settlement for an owning run is the group, not the child
 
@@ -665,8 +687,8 @@ Prompting is not itself a consequence of the session. `setsid` removes the
 controlling-terminal relationship; it does not close descriptors the child was
 given. A child whose standard streams are explicitly inherited with
 `StdioTarget.inherit()` can still use the caller's terminal and prompt on it.
-What it loses is the terminal *as its own controlling terminal*, and with that
-the terminal-generated signals above.
+What it loses is the terminal *as a controlling terminal*, and, with that, the
+terminal-generated signals above.
 
 This was accepted with the option rather than reviewed as its own decision. The
 alternatives are worse for the guarantee the option exists to give: a child
