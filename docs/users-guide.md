@@ -503,8 +503,15 @@ neither is a spawn-time check. An `encoding` naming no codec raises
 `StdinInput(text=...)` payload has to be encoded, and after the run if the only
 use is decoding captured output. An `errors` handler the registry does not know
 raises `LookupError` only when a decode actually fails, so a run whose output
-decodes cleanly never reports it. Byte mode decodes no capture, so it cannot
-raise from either setting.
+decodes cleanly never reports it. Byte mode decodes no _capture_, so the bytes
+it returns cannot raise from either setting.
+
+Echo is a view rather than a capture, and still consults the encoding. Its
+bounded form validates the codec before the first byte is read, so an unknown
+`encoding` raises `LookupError` whether the sink is text or binary. An
+unbounded echo needs a codec only for a text sink, so
+`max_echo_line_bytes=None` with a sink that has a `buffer` is the one
+combination that never looks it up.
 
 Both are configuration mistakes, so fix the context rather than the command. A
 setting that must be known-good before the child starts has to be checked by
@@ -1639,8 +1646,9 @@ _Table 5: Where each `subprocess` argument goes in Cuprum._
 Note the environment row: `subprocess` replaces the child's environment with
 `env=`, whereas Cuprum layers `ExecutionContext.env` over the parent's unless
 `EnvMode.REPLACE` (from `cuprum.context`) asks for a replacement. "Replacement"
-means no variable Cuprum or its caller supplied; the child may still add its
-own, and a platform interpreter does. See
+means nothing is _inherited_ — not the parent's environment and not an outer
+overlay — while the mapping you pass is applied. The child may still add its
+own variables, and a platform interpreter does. See
 [Choose how a child environment is composed](#choose-how-a-child-environment-is-composed).
 
 The `text=True` row hides a second difference. `subprocess` decodes with the
@@ -3410,15 +3418,16 @@ environment, applies only its mapping, and discards every outer overlay. Use the
 `UNSET` singleton as a value to remove a variable from a composed child
 environment.
 
-"Empty" here means no caller-supplied variable: neither the live `os.environ`
-nor any outer overlay reaches the child. It does not mean the child starts with
-an empty environment, because the child adds to it before its own code runs. A
-platform interpreter is the case that matters: on glibc, CPython's
-legacy-locale coercion (PEP 538) sets `LC_CTYPE` to a UTF-8 locale such as
-`C.UTF-8` in its own environment before running a program, so a Python child
-started under `REPLACE` reports that variable although Cuprum supplied nothing.
-`UNSET` cannot remove it: the variable does not exist at spawn time, so there
-is nothing to unset. Disable the coercion in the child with
+"Empty" describes what the child _inherits_, not what it ends up with: no
+variable from the live `os.environ` and no outer overlay reaches it, and the
+mapping passed with the context is then applied. It does not mean the child
+starts with an empty environment either, because the child adds to it before
+its own code runs. A platform interpreter is the case that matters: on glibc,
+CPython's legacy-locale coercion (PEP 538) sets `LC_CTYPE` to a UTF-8 locale
+such as `C.UTF-8` in its own environment before running a program, so a Python
+child started under `REPLACE` reports a variable no overlay supplied. `UNSET`
+cannot remove it: the variable does not exist at spawn time, so there is
+nothing to unset. Disable the coercion in the child with
 `PYTHONCOERCECLOCALE=0` if the child must see only what was supplied, and read
 the child's environment rather than assuming it equals the mapping.
 
@@ -4335,14 +4344,14 @@ caller's session preserved — as `subprocess.run` leaves it — therefore canno
 also ask Cuprum to reclaim descendants. Table 11 gives the two outcomes, and
 the choice is made once per run, before the child starts.
 
-| Behaviour                                    | `INHERIT` (default) | `OWN_GROUP`                 |
-| -------------------------------------------- | ------------------- | --------------------------- |
-| Child's session                              | The caller's        | A new one, led by the child |
-| Child's process group                        | The caller's        | A new one, led by the child |
-| `os.getsid(0) == os.getpid()` in the child   | False               | True                        |
-| Opens `/dev/tty`, or prompts on the terminal | Yes                 | No controlling terminal     |
-| Terminal `SIGINT` and `SIGHUP` reach child   | Yes                 | No                          |
-| Teardown reclaims a descendant in the group  | No                  | Yes                         |
+| Behaviour                                   | `INHERIT` (default) | `OWN_GROUP`                 |
+| ------------------------------------------- | ------------------- | --------------------------- |
+| Child's session                             | The caller's        | A new one, led by the child |
+| Child's process group                       | The caller's        | A new one, led by the child |
+| `os.getsid(0) == os.getpid()` in the child  | False               | True                        |
+| Opens `/dev/tty` (a controlling terminal)   | Yes                 | No                          |
+| Terminal `SIGINT` and `SIGHUP` reach child  | Yes                 | No                          |
+| Teardown reclaims a descendant in the group | No                  | Yes                         |
 
 _Table 11: What `ProcessGroupPolicy` changes, beyond who teardown signals._
 
@@ -4354,8 +4363,16 @@ is normally that group, so it receives the signal with the caller. Under
 terminal at all, so the signal never reaches it: the run can then be ended only
 through Cuprum's own teardown, or by the child's own deadline. An abrupt parent
 death can therefore leave an owning group running where `INHERIT` would have
-let the terminal end it. A child that needs a terminal — one that opens
-`/dev/tty`, or that prompts — cannot get one under `OWN_GROUP`.
+let the terminal end it.
+
+A child that asks for the controlling terminal — by opening `/dev/tty`, or by a
+job-control operation such as `tcsetpgrp` — cannot have one under `OWN_GROUP`.
+Prompts are a narrower case and do not follow from the session alone: `setsid`
+removes the controlling-terminal relationship, not the descriptors a child was
+given. A child whose stdin and stdout are explicitly inherited with
+`StdioTarget.inherit()` can still read from and write to the caller's terminal
+and prompt on it. What it loses is everything that addresses the terminal as
+_its_ controlling terminal, and any terminal-generated signal.
 
 The session change is observable directly. This example reads the child's
 session identifier under both policies. Off POSIX it checks only `INHERIT`,
@@ -4371,22 +4388,27 @@ from cuprum import ExecutionContext, ProcessGroupPolicy, Program, ProgramCatalog
 
 catalogue = ProgramCatalogue.from_programs(sys.executable, name="session-change")
 python = sh.make(Program(sys.executable), catalogue=catalogue)
-probe = (
-    "-c",
-    "import os; print(os.getsid(0) == os.getpid(), os.getpgrp() == os.getpid())",
-)
 
 if os.name != "posix":
-    assert python(*probe).run_sync().stdout == "False False\n", (
-        "INHERIT is the only policy off POSIX"
+    # os.getsid and os.getpgrp are Unix-only, so the POSIX probe cannot run
+    # here; OWN_GROUP is refused before a child starts, so INHERIT is the only
+    # policy and there is no session change to observe.
+    portable = "-c", "import sys; print(sys.stdin is not None)"
+    assert python(*portable).run_sync().stdout == "True\n", (
+        "a default run still works where process groups do not exist"
     )
 else:
-    inherited = python(*probe).run_sync()
-    owned = python(*probe).run_sync(
-        context=ExecutionContext(process_group=ProcessGroupPolicy.OWN_GROUP)
+    probe = (
+        "-c",
+        "import os; print(os.getsid(0) == os.getpid(), os.getpgrp() == os.getpid())",
     )
+    owned = ExecutionContext(process_group=ProcessGroupPolicy.OWN_GROUP)
+    inherited = python(*probe).run_sync()
+    owned_result = python(*probe).run_sync(context=owned)
     assert inherited.stdout == "False False\n", "INHERIT keeps the caller's session"
-    assert owned.stdout == "True True\n", "OWN_GROUP leads a new session and group"
+    assert owned_result.stdout == "True True\n", (
+        "OWN_GROUP leads a new session and group"
+    )
 ```
 
 **What a launcher should do.** Cuprum offers no policy that owns the group

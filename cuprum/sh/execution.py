@@ -55,10 +55,10 @@ class ProcessGroupPolicy(enum.StrEnum):
     open.
 
     The new session is inseparable from the ownership: the child has no
-    controlling terminal, so it cannot open ``/dev/tty`` or prompt, and
-    terminal-generated ``SIGINT`` and ``SIGHUP`` never reach it. No policy
-    owns a group without a session, so a caller needing that session keeps
-    ``INHERIT`` and forgoes reclamation.
+    controlling terminal, so it cannot open ``/dev/tty`` and terminal-generated
+    ``SIGINT`` and ``SIGHUP`` never reach it. An explicitly inherited stream
+    can still reach the caller's terminal. No policy owns a group without a
+    session, so a caller needing that session keeps ``INHERIT``.
 
     Ownership is bounded. A descendant that leaves the group deliberately —
     with ``setsid()`` or ``setpgid()`` — is outside it and outside the

@@ -491,8 +491,9 @@ full comparison and an executed example of all three outcomes.
 
 ### A replacement environment is not an empty one
 
-`EnvMode.REPLACE` means no variable reached the child from Cuprum or from an
-outer overlay. It does not mean the child observes an empty environment: a
+`EnvMode.REPLACE` means nothing is inherited from the live environment or from
+an outer overlay; the mapping passed with the context is applied on top of that
+empty base. It does not mean the child observes an empty environment: a
 platform interpreter can add variables before its own code runs, and CPython's
 PEP 538 locale coercion sets `LC_CTYPE` on a glibc host. `UNSET` cannot remove
 that variable, because it does not exist at spawn time. A caller that must see

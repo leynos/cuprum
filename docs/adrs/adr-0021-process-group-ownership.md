@@ -651,13 +651,19 @@ changes it.
 
 The consequences are properties of POSIX sessions rather than of the
 implementation. A session leader's session has no controlling terminal unless
-it acquires one, so a child under `OWN_GROUP` cannot open `/dev/tty` and cannot
-prompt on the terminal its caller is using. Terminal-generated `SIGINT` and
-`SIGHUP` are delivered to the foreground process group of the terminal's
-session, and an owning child is in a different session, so neither reaches it.
-An interactive tool, a job-control shell, or a child that expects a terminal
-cannot run correctly under the option, and no teardown behaviour compensates
-for that.
+it acquires one, so a child under `OWN_GROUP` cannot open `/dev/tty` and has no
+terminal of its own for job control. Terminal-generated `SIGINT` and `SIGHUP`
+are delivered to the foreground process group of the terminal's session, and an
+owning child is in a different session, so neither reaches it. An interactive
+tool, a job-control shell, or a child that expects a terminal cannot run
+correctly under the option, and no teardown behaviour compensates for that.
+
+Prompting is not itself a consequence of the session. `setsid` removes the
+controlling-terminal relationship; it does not close descriptors the child was
+given. A child whose standard streams are explicitly inherited with
+`StdioTarget.inherit()` can still use the caller's terminal and prompt on it.
+What it loses is the terminal *as its own controlling terminal*, and with that
+the terminal-generated signals above.
 
 This was accepted with the option rather than reviewed as its own decision. The
 alternatives are worse for the guarantee the option exists to give: a child

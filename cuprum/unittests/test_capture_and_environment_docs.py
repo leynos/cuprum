@@ -79,14 +79,31 @@ def test_decoding_section_names_both_failure_modes(decoding_section: str) -> Non
     assert_documents(decoding_section, "configuration mistakes")
 
 
+def test_decoding_section_keeps_byte_mode_separate_from_echo_views(
+    decoding_section: str,
+) -> None:
+    """Byte mode spares the capture, not an echo view that still decodes."""
+    assert_documents(decoding_section, "Byte mode decodes no _capture_")
+    assert_documents(decoding_section, "`max_echo_line_bytes=None`")
+    assert_documents(decoding_section, "`buffer`")
+
+
+def test_decoding_section_does_not_promise_an_exhaustive_codec_check(
+    decoding_section: str,
+) -> None:
+    """The settings are validated lazily, so the guide must not imply otherwise."""
+    assert_documents(decoding_section, "validated lazily")
+    assert_documents(decoding_section, "neither is a spawn-time check")
+
+
 @pytest.mark.parametrize(
     "term",
     [
-        "no caller-supplied variable",
+        "what the child _inherits_",
         "PEP 538",
         "`LC_CTYPE`",
         "`C.UTF-8`",
-        "`UNSET` cannot remove",
+        "cannot remove",
         "`PYTHONCOERCECLOCALE=0`",
     ],
 )
@@ -94,7 +111,7 @@ def test_environment_section_scopes_the_word_empty(
     environment_section: str,
     term: str,
 ) -> None:
-    """``REPLACE`` means no supplied variable, not an empty child environment."""
+    """``REPLACE`` means nothing inherited, not an empty child environment."""
     assert_documents(environment_section, term)
 
 
@@ -124,3 +141,12 @@ def test_session_section_offers_both_honest_options(session_section: str) -> Non
     """A launcher is told what each policy costs, not merely that one exists."""
     assert_documents(session_section, "keep `INHERIT`")
     assert_documents(session_section, "take `OWN_GROUP`")
+
+
+def test_session_section_separates_prompting_from_the_controlling_terminal(
+    session_section: str,
+) -> None:
+    """An inherited descriptor still prompts, so the guide must not claim otherwise."""
+    assert_documents(session_section, "`StdioTarget.inherit()`")
+    assert_documents(session_section, "do not follow from the session alone")
+    assert_documents(session_section, "`tcsetpgrp`")

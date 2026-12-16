@@ -102,11 +102,12 @@ _Applications upgrading from 0.2.0-beta3 should follow
   ([#829](https://github.com/leynos/cuprum/issues/829)).
 
 - **A precise account of `EnvMode.REPLACE`:** "empty environment" is now
-  explained as _no caller-supplied variable_, not as an environment the child
-  starts with. The section states that a platform interpreter may add variables
-  of its own — CPython's PEP 538 coercion sets `LC_CTYPE` on glibc — and that
-  `UNSET` cannot remove a variable that does not exist at spawn time. An
-  executed example shows both halves
+  explained as _nothing inherited_ — no parent variable and no outer overlay,
+  with the supplied mapping then applied — rather than as an environment the
+  child starts with. The section states that a platform interpreter may add
+  variables of its own — CPython's PEP 538 coercion sets `LC_CTYPE` on glibc —
+  and that `UNSET` cannot remove a variable that does not exist at spawn time.
+  An executed example shows both halves
   ([#829](https://github.com/leynos/cuprum/issues/829)).
 
 - **The `OWN_GROUP` and terminal coupling stated as a choice:** a new
