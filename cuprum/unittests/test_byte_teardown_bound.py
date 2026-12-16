@@ -344,6 +344,7 @@ def test_a_teardown_failure_inside_the_bound_reaches_the_caller() -> None:
     async def settle() -> None:
         """Record that the second step ran, as the contract requires."""
         nonlocal settled
+        await asyncio.sleep(0)
         settled += 1
 
     async def scenario() -> None:
@@ -384,6 +385,7 @@ def test_a_block_error_still_suppresses_a_teardown_failure_inside_the_bound() ->
     async def settle() -> None:
         """Record that the second step ran, despite the suppressed failure."""
         nonlocal settled
+        await asyncio.sleep(0)
         settled += 1
 
     async def scenario() -> None:
