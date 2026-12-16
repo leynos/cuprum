@@ -488,10 +488,35 @@ _caller's_ wait. When it expires, the stop, reap, and settlement continue under
 a task Cuprum retains, the overrun is reported on the `teardown_error` observe
 event with `operation="reap"`, and the block returns:
 
-```python
-from cuprum import ExecutionContext
+<!-- tested-example: migration-bounded-teardown -->
 
-context = ExecutionContext(cancel_grace=3.0, teardown_timeout=5.0)
+```python
+import asyncio
+import sys
+
+from cuprum import ExecutionContext, Program, ProgramCatalogue, sh
+
+catalogue = ProgramCatalogue.from_programs(
+    sys.executable, name="bounded-teardown"
+)
+python = sh.make(Program(sys.executable), catalogue=catalogue)
+CHILD = "import time; time.sleep(30)"
+
+
+async def reap_under(context: ExecutionContext) -> int:
+    """Leave the block and report what the settled run produced."""
+    async with await python("-c", CHILD).start_bytes(context=context) as handle:
+        assert handle.result is None, "nothing settles while the block runs"
+    return (await handle.wait()).exit_code
+
+
+default = asyncio.run(reap_under(ExecutionContext(cancel_grace=0.2)))
+bounded = asyncio.run(
+    reap_under(ExecutionContext(cancel_grace=0.2, teardown_timeout=5.0))
+)
+# Both forms reap the child; the bounded one only adds a ceiling on the wait.
+assert default in {-15, -9}, default
+assert bounded in {-15, -9}, bounded
 ```
 
 Nothing changes unless a caller sets it. `None` is the default and keeps the

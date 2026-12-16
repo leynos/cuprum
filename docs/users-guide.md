@@ -2745,33 +2745,51 @@ child the kernel is holding in uninterruptible sleep receives `SIGKILL` only
 when its kernel wait finishes, so the reaper waits that long too.
 
 A caller that owns one generation of a child at a time can bound its own part
-of that wait with `ExecutionContext.teardown_timeout`:
+of that wait with `ExecutionContext.teardown_timeout`. The example sets a
+ceiling generous enough for a cooperative child, so the block settles exactly
+as it would without the option:
+
+<!-- tested-example: bounded-teardown -->
 
 ```python
 import asyncio
+import sys
 
 from cuprum import ExecutionContext, Program, ProgramCatalogue, sh
 
 catalogue = ProgramCatalogue.from_programs(
-    "python", name="bounded-teardown"
+    sys.executable, name="bounded-teardown"
 )
-python = sh.make(Program("python"), catalogue=catalogue)
+python = sh.make(Program(sys.executable), catalogue=catalogue)
 
 
 async def run_one_generation() -> None:
-    """Start a child, then leave the block under a caller-facing bound."""
-    context = ExecutionContext(cancel_grace=1.0, teardown_timeout=2.0)
+    """Start a child, then leave the block under a caller-facing ceiling."""
+    context = ExecutionContext(cancel_grace=1.0, teardown_timeout=5.0)
     async with await python("-c", "import time; time.sleep(30)").start_bytes(
         context=context
     ) as handle:
-        handle.terminate  # the caller's own work goes here
-    # The block returns within about teardown_timeout, even if the child has
-    # not yet been reaped. Do not stop reading the handle: a later wait() still
-    # reports the supervised settlement.
+        assert handle.result is None, "nothing settles while the block runs"
+    # A cooperative child exits on SIGTERM well inside the ceiling, so the
+    # block waited for the reap and the outcome is already recorded.
+    result = await handle.wait()
+    assert result.exit_code in {-15, -9}, result.exit_code
 
 
 asyncio.run(run_one_generation())
 ```
+
+The pathological case it exists for cannot be published as a runnable example,
+because it needs a child the kernel holds in uninterruptible sleep:
+
+- `uninterruptible-child`:
+  a `D`-state child receives `SIGKILL` only when its kernel wait finishes, and
+  no unprivileged test can put a child into that state, so the handoff is
+  demonstrated by the gated child doubles in
+  `cuprum/unittests/test_byte_teardown_bound.py` rather than here. The shape is
+  the example above with a bound smaller than the reap: the block returns, the
+  overrun appears as the `reap` event, and `wait()` reports the settlement when
+  the child is finally reaped.
 
 When the bound expires, three things happen rather than one. The caller
 proceeds. The same stop, reap, and settlement keep running under a task Cuprum
