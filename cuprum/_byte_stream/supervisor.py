@@ -114,7 +114,13 @@ class _Supervisor:
     def _notify(self, stream: EchoStream, finished: asyncio.Task[None]) -> None:
         """Record how *finished* ended, then cancel any running sibling."""
         if finished not in self._cancelled_by_us:
-            self._endings[finished] = (stream, _ending_of(finished))
+            # ``exception()`` also retrieves the value, so a failure cannot be
+            # reported at collection; a cancelled worker has no exception, so
+            # it records the sentinel instead.
+            ending: object = (
+                _CANCELLED if finished.cancelled() else finished.exception()
+            )
+            self._endings[finished] = (stream, ending)
         if finished.cancelled() or finished.exception() is not None:
             self._cancel_others(finished)
 
@@ -146,19 +152,6 @@ class _Supervisor:
             if ending is not None and ending[1] is _CANCELLED:
                 return ConsumerCancelledError(ending[0].value)
         return None
-
-
-def _ending_of(task: asyncio.Task[None]) -> object:
-    """Return a worker's exception, a sentinel cancellation, or ``None``.
-
-    Returns
-    -------
-    object
-        The task's exception, :data:`_CANCELLED`, or ``None``.
-    """
-    if task.cancelled():
-        return _CANCELLED
-    return task.exception()
 
 
 def _task_failure(task: asyncio.Task[None]) -> BaseException | None:
