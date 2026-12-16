@@ -38,6 +38,7 @@ from cuprum.unittests._supervisor_review_support import (
     _SUPERVISOR_PID,
     _AsyncioDelegate,
     _ChattyChannelReader,
+    _EmptyChannelReader,
     _linux_only,
     _MalformedThenEndReader,
     _posix_only,
@@ -104,6 +105,69 @@ def test_a_reaped_supervisor_without_a_final_record_is_reported(
     assert f"pid={_SUPERVISOR_PID}" not in caplog.text, (
         "the supervisor's own pid must never be reported as the command's; "
         f"got {caplog.messages!r}"
+    )
+
+
+def test_a_recovered_started_record_reports_a_hung_up_handshake(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A timed-out handshake still reports the command the reclaim recovers.
+
+    ``command_existed`` records only what the *host* read, and a handshake
+    that times out or is cancelled never reads the started record — so the
+    flag stays false for a supervisor that had already created the command.
+    Suppressing the report on that flag alone therefore hid unproven cleanup
+    for exactly the case the reclaim exists to cover. A recovered command
+    identifier proves the command existed, so the missing final record must be
+    reported.
+    """
+    with caplog.at_level(logging.WARNING, logger="cuprum._supervised_cleanup"):
+        status = asyncio.run(
+            _reclaim_supervisor(
+                typ.cast("asyncio.subprocess.Process", _ReapedDelegate()),
+                context=_ReclaimContext(
+                    reader=typ.cast("_AsyncFrameReader", _StartedThenEndReader()),
+                    command_existed=False,
+                ),
+            )
+        )
+
+    assert status == 0, (
+        f"the reaped supervisor's own status must be reported; got {status!r}"
+    )
+    assert "cuprum.supervised_record_missing" in caplog.text, (
+        "a command recovered without a final record is unproven cleanup even "
+        f"when the host's handshake never returned; got {caplog.messages!r}"
+    )
+    assert f"pid={_COMMAND_PID}" in caplog.text, (
+        f"the report must name the recovered command; got {caplog.messages!r}"
+    )
+
+
+def test_a_pre_command_failure_reports_no_missing_record(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A failure before any command existed has no cleanup to call unproven.
+
+    This is the mirror of the case above: the flag is false *and* the reclaim
+    recovers no started record, which together say no subtree was ever created.
+    Reporting a missing record here would invent a command the supervisor never
+    started.
+    """
+    with caplog.at_level(logging.WARNING, logger="cuprum._supervised_cleanup"):
+        asyncio.run(
+            _reclaim_supervisor(
+                typ.cast("asyncio.subprocess.Process", _ReapedDelegate()),
+                context=_ReclaimContext(
+                    reader=typ.cast("_AsyncFrameReader", _EmptyChannelReader()),
+                    command_existed=False,
+                ),
+            )
+        )
+
+    assert "cuprum.supervised_record_missing" not in caplog.text, (
+        "a supervisor that never created a command must not report a missing "
+        f"record; got {caplog.messages!r}"
     )
 
 

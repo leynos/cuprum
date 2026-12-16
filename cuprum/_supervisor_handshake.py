@@ -58,9 +58,11 @@ def _request_termination(control: socket.socket) -> None:
 class _ReclaimContext:
     """The host-side facts a reclaim reports against.
 
-    ``command_existed`` is false when the supervisor failed before creating a
-    command, which is the one case whose missing records are not unproven
-    cleanup because there was no subtree to clean up.
+    ``command_existed`` is the host's own knowledge: it turns true only once
+    the handshake has read the supervisor's started record. The reclaim pairs it
+    with the records it recovers, because a handshake that timed out or was
+    cancelled leaves the flag false for a command the supervisor had in fact
+    created.
     """
 
     observation: _StageObservation | None = None
@@ -83,11 +85,11 @@ async def _reclaim_supervisor(
 
     *context* carries the host-side facts the report is written from: the
     observation it is emitted against, the channel its records are read from,
-    and whether a command ever existed. The records are the command's own
-    identifier and its final cleanup record, which is the only place the
-    supervisor names the survivors it left — so an absent record is
-    *reported* as unproven rather than silently passing, except when no
-    command ever existed to clean up.
+    and what the host already knew when it started. The records are the
+    command's own identifier and its final cleanup record, which is the only
+    place the supervisor names the survivors it left — so an absent record is
+    *reported* as unproven rather than silently passing, unless neither the
+    host nor the recovered records show that a command ever existed.
 
     Returns
     -------
@@ -115,12 +117,19 @@ def _report_reclaim(
 ) -> None:
     """Publish what the reclaim recovered, or that it recovered nothing.
 
-    A failure that never let a command exist has no subtree whose cleanup
-    could be unproven, so it is the one case that publishes no record.
+    Only a failure that never let a command exist publishes nothing, because
+    there is then no subtree whose cleanup could be unproven.
+
+    ``command_existed`` alone does not establish that. The host sets it only
+    once the handshake has read the started record, so a handshake that times
+    out or is cancelled leaves it false even when the supervisor had already
+    created the command — and the reclaim's own drain is exactly what recovers
+    the started record proving it did. A recovered command identifier therefore
+    overrides the flag: the missing final record is unproven cleanup either way.
     """
     if facts.reader is None:
         return
-    if not facts.command_existed and records.final is None:
+    if not facts.command_existed and records.command_pid is None:
         return
     report_supervised_final(
         facts.observation,
