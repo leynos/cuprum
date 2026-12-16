@@ -2676,11 +2676,12 @@ process. `wait_eof()` waits for this stream's terminal state and returns it;
 `at_eof` reports whether that state is `EOF`; `closure` reports the terminal
 state or `None` while the reader is live; `capacity_waiting` reports whether
 the drain is parked waiting for this reader to make room. `aclose()` closes one
-reader without stopping the child, the other stream, or the capture.
-`capacity_waiting` is diagnostic only: a full queue is not by itself proof of
-backpressure, because a read can end exactly at the bound, whereas the flag is
-true only while a `put` is parked with no space. It clears when the consumer
-frees space, not when the notified producer resumes.
+reader without stopping the child, the other stream, or the capture; it
+discards anything that reader had queued, and keeps a terminal state that was
+already published. `capacity_waiting` is diagnostic only: a full queue is not
+by itself proof of backpressure, because a read can end exactly at the bound,
+whereas the flag is true only while a `put` is parked with no space. It clears
+when the consumer frees space, not when the notified producer resumes.
 
 `StreamClosure` has four members:
 
@@ -2693,9 +2694,11 @@ frees space, not when the notified producer resumes.
 - `FAILED` — the drain or the supervisor failed. Iteration and `wait_eof()`
   raise `LiveStreamError`, chained to the original cause.
 
-Normal terminal states drain queued chunks before iteration stops. `FAILED`
-outranks pending chunks, so a protocol consumer sees the failure rather than a
-silently shortened stream.
+`EOF` and `TRUNCATED_BY_SETTLEMENT` drain queued chunks before iteration stops.
+`READER_CLOSED` discards them, as does closing the reader after another
+terminal state is published, which keeps that state — so read what is wanted
+before closing. `FAILED` outranks pending chunks, so a protocol consumer sees
+the failure rather than a silently shortened stream.
 
 A stream ends when every handle to its pipe is closed, not when the Python
 stream object is. `sys.stdout.close()` in a Python child leaves descriptor 1
@@ -4428,8 +4431,10 @@ before it was killed.
 Under `capture=True` those attributes are always strings, never `None`: a
 stream that produced nothing before the deadline reports the empty string.
 `TimeoutExpired.output` and `.stderr` remain `str | bytes | None`: they may be
-partial, are `None` when capture was disabled, and are bytes for byte-exact
-runs.
+partial and are bytes for byte-exact runs. As on a completed result, `None`
+means the stream was not captured, or a `FileBackedCapture` spilled it to a
+file: text mode never reads a spill back, while byte mode reads one back and
+reports `None` only when that read fails.
 
 Once the process has died, Cuprum gives its readers a brief, fixed window to
 observe end of file (EOF). A reader that is still waiting when the window

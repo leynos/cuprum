@@ -169,6 +169,25 @@ _Applications upgrading from 0.2.0-beta3 should follow
   bare-name lookup by binding `"name"` instead; see
   [Upgrading from 0.2.0-beta3](docs/v0-2-0-migration-guide.md#upgrading-from-020-beta3).
 
+- **Public docstrings no longer promise behaviour the code does not have:**
+  two claims were wrong, and both were reproduced verbatim by Sphinx-generated
+  references, so they reached readers who never opened the users' guide.
+  `ByteStreamReader` described iteration as draining queued chunks for `EOF`,
+  `READER_CLOSED`, and `TRUNCATED_BY_SETTLEMENT` alike, but `aclose()` discards
+  the queue: it publishes `READER_CLOSED` unless a closure was already
+  published, and either way anything still queued is gone. `StreamClosure`
+  repeated that claim, and its description is now amended in
+  [ADR-032](docs/adrs/adr-0032-owned-live-byte-streams.md).
+  `BytesCommandResult.stdout` described `None` as meaning only that capture was
+  disabled, while a spilled `FileBackedCapture` whose read-back fails also
+  reports `None`, with the `captures` records (`storage_failed`) the only way
+  to tell the two apart. `CommandResult.stdout`/`stderr`,
+  `PipelineResult.stdout`, `BytesPipelineResult.stdout`,
+  `TimeoutExpired.stdout`, and `StreamOutput.value` carried the same incomplete
+  description, and in text mode every spill reports `None` because no read-back
+  is attempted. The users' guide, design document, and live-reader unit test
+  are corrected with them ([#834](https://github.com/leynos/cuprum/issues/834)).
+
 ## [0.2.0-beta3] - 2026-12-13
 
 _Applications upgrading from 0.2.0-beta2 should follow

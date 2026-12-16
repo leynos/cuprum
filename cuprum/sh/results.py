@@ -73,9 +73,14 @@ class CommandResult:
     pid:
         Process identifier; ``-1`` when unavailable.
     stdout:
-        Captured standard output, or ``None`` when capture was disabled.
+        Captured standard output, or ``None`` when the stream was not captured
+        or a :class:`~cuprum.capture_policy.FileBackedCapture` spilled it to a
+        file. Text mode never reads a spill back, so every spilled stream
+        reports ``None``. The ``captures`` records tell the two apart: a spill
+        leaves a record whose ``storage`` is ``"file"``, while an uncaptured
+        stream leaves no record at all.
     stderr:
-        Captured standard error, or ``None`` when capture was disabled.
+        Captured standard error, with the same ``None`` meaning as ``stdout``.
     started_at:
         Wall-clock timestamp at which process execution started.
     duration:
@@ -329,8 +334,11 @@ class PipelineResult:
         Returns
         -------
         str | None
-            The final stage's captured standard output, or ``None`` when
-            capture was disabled.
+            The final stage's captured standard output, or ``None`` when that
+            stream was not captured or a
+            :class:`~cuprum.capture_policy.FileBackedCapture` spilled it to a
+            file. The final stage's ``captures`` records tell the two apart,
+            just as they do on a :class:`CommandResult`.
         """
         return self.final.stdout
 

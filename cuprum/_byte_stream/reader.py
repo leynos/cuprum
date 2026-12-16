@@ -27,13 +27,17 @@ class ByteStreamReader:
 
     Iterate the reader with ``async for`` to receive :class:`ByteChunk` values
     in per-stream order. Iteration ends normally for ``EOF``,
-    ``READER_CLOSED``, and ``TRUNCATED_BY_SETTLEMENT``, draining any queued
-    chunks first. A ``FAILED`` stream raises
+    ``READER_CLOSED``, and ``TRUNCATED_BY_SETTLEMENT``. ``EOF`` and
+    ``TRUNCATED_BY_SETTLEMENT`` drain the queued chunks first; ``READER_CLOSED``
+    does not, because closing discards them. A ``FAILED`` stream raises
     :class:`~cuprum.sh.LiveStreamError` instead, chained to the original cause.
 
     ``wait_eof()`` observes only this stream's end, which may arrive while the
     other stream and the child remain live. ``aclose()`` closes only this
-    reader; it does not stop the child, the other stream, or the capture.
+    reader, publishing ``READER_CLOSED`` unless a closure was already published,
+    and in either case discarding anything still queued — so read the chunks
+    wanted before closing. It does not stop the child, the other stream, or the
+    capture.
 
     The reader is not thread-safe and must be used from the event loop that
     runs the command. One consumer per reader is supported; a second concurrent
@@ -187,8 +191,9 @@ class ByteStreamReader:
         """Close this reader, releasing its queue and later live chunks.
 
         Idempotent, and safe after the stream has already ended: an existing
-        terminal state is never overwritten. The other stream and the child are
-        unaffected.
+        terminal state is never overwritten. Queued chunks are discarded in
+        either case, so a reader closed after ``EOF`` still keeps ``EOF`` but
+        yields nothing further. The other stream and the child are unaffected.
         """
         self._closed = True
         self._queue.close_reader()

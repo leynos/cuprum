@@ -244,8 +244,9 @@ class TimeoutExpired(TimeoutError):  # ruff: ignore[error-suffix-on-exception-na
         Returns
         -------
         str | bytes | None
-            Captured standard output, or ``None`` when no output was
-            captured before expiry.
+            Captured standard output, or ``None`` when the stream was not
+            captured or a :class:`~cuprum.capture_policy.FileBackedCapture`
+            spilled it to a file, exactly as on a completed result.
         """
         return self.output
 

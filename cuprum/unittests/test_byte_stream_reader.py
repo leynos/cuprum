@@ -107,7 +107,7 @@ def test_truncation_at_settlement_drains_queued_items_first() -> None:
         queue.finalize_settlement()
         chunks = [chunk async for chunk in reader]
         assert [chunk.data for chunk in chunks] == [b"kept"], (
-            "normal terminal states must drain queued items before stopping"
+            "truncation must drain the queued chunk before iteration stops"
         )
         assert reader.closure is StreamClosure.TRUNCATED_BY_SETTLEMENT, (
             f"expected truncation, got {reader.closure!r}"
@@ -166,17 +166,30 @@ def test_byte_chunk_rejects_values_the_contract_cannot_represent() -> None:
 
 
 def test_close_after_eof_keeps_the_clean_terminal_state() -> None:
-    """Closing a reader that already reached EOF does not rewrite history."""
+    """Closing a reader that already reached EOF does not rewrite history.
+
+    The published ``EOF`` survives, but the queue is still released: a close
+    discards anything still queued, whichever state the reader reports. That
+    is the distinction the class docstring draws between the states that drain
+    and the close that does not.
+    """
 
     async def scenario() -> None:
-        """Reach EOF, then close."""
+        """Reach EOF with a queued chunk, then close."""
         reader, queue = _reader()
+        await queue.put(b"unread")
         queue.note_eof()
         queue.complete()
         await reader.wait_eof()
         await reader.aclose()
         assert reader.closure is StreamClosure.EOF, (
             f"EOF must survive a later close, got {reader.closure!r}"
+        )
+        assert queue.buffered_bytes == 0, (
+            "a close must discard the queued chunk even after EOF"
+        )
+        assert [chunk async for chunk in reader] == [], (
+            "a reader closed after EOF must yield nothing further"
         )
 
     asyncio.run(scenario())

@@ -42,8 +42,12 @@ class BytesCommandResult:
     Attributes
     ----------
     stdout:
-        Captured bytes. ``b""`` means captured and empty; ``None`` means
-        capture was disabled.
+        Captured bytes. ``b""`` means captured and empty. ``None`` means the
+        stream was not captured, or a spilled
+        :class:`~cuprum.capture_policy.FileBackedCapture` could not be read
+        back. The ``captures`` records tell the two apart: a failed read-back
+        leaves a record whose ``storage_failed`` is set, while an uncaptured
+        stream leaves no record at all.
     stderr:
         Captured bytes, with the same ``b""``/``None`` distinction as
         ``stdout``.
@@ -53,7 +57,8 @@ class BytesCommandResult:
         has no text to point at, so these records are the only way it can
         report that a policy discarded bytes, that a stream spilled, or that a
         storage call failed: the payload alone cannot tell a complete capture
-        from a shortened one. Empty when the run captured nothing.
+        from a shortened one, nor an uncaptured stream from one whose spill
+        could not be read back. Empty when the run captured nothing.
 
     """
 
@@ -197,6 +202,9 @@ class BytesPipelineResult:
         -------
         bytes | None
             The final stage's captured standard output bytes, or ``None`` when
-            capture was disabled.
+            that stream was not captured or when its spilled
+            :class:`~cuprum.capture_policy.FileBackedCapture` could not be read
+            back. The final stage's ``captures`` records tell the two apart,
+            just as they do on a :class:`BytesCommandResult`.
         """
         return self.final.stdout
