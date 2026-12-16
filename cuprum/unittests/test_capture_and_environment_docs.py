@@ -32,7 +32,16 @@ from tests.helpers.docs import assert_documents
 # fenced-only clause must not satisfy a prose assertion, so every form
 # CommonMark accepts has to be stripped. Python's `re` cannot express "a closer
 # at least as long as its opener", hence the line scan.
+# A fence may also sit inside a block quote, whose `>` markers are stripped
+# before the fence rules apply. List items are already handled: an item's
+# content is indented no more than three spaces in the ordinary case.
+_QUOTE_PREFIX = re.compile(r"^(?: {0,3}> ?)+")
 _OPENER = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+
+
+def _content(line: str) -> str:
+    """Return *line* with any block-quote prefix removed."""
+    return _QUOTE_PREFIX.sub("", line)
 
 
 def _closes(line: str, character: str, length: int) -> bool:
@@ -55,15 +64,16 @@ def _strip_fences(text: str) -> str:
     kept: list[str] = []
     opener: tuple[str, int] | None = None
     for line in text.splitlines(keepends=True):
+        content = _content(line)
         if opener is None:
-            match = _OPENER.match(line)
+            match = _OPENER.match(content)
             if match is None:
                 kept.append(line)
             else:
                 fence = match.group(1)
                 opener = (fence[0], len(fence))
                 kept.append("\n")
-        elif _closes(line, *opener):
+        elif _closes(content, *opener):
             opener = None
     return "".join(kept)
 
@@ -168,6 +178,10 @@ def test_normalized_prose_preserves_inline_identifiers() -> None:
         # A closing fence may be indented at most three spaces; four is content,
         # so the block stays open and the clause stays inside it.
         "~~~\n    ~~~\nUTF-8\n~~~\n",
+        # Containers: a block quote and a list item both carry fences.
+        "> ~~~text\n> UTF-8\n> ~~~",
+        "> ```text\n> UTF-8\n> ```",
+        "- item:\n\n  ```text\n  UTF-8\n  ```",
     ],
 )
 def test_fenced_only_clauses_do_not_satisfy_a_prose_assertion(

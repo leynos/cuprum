@@ -429,11 +429,12 @@ Capture decodes each stream to text. The defaults are UTF-8 and
 streams, and the encoding also governs text supplied through
 `StdinInput(text=...)`. Byte mode (`run_bytes()` and `run_bytes_sync()`)
 applies no encoding to a captured stream at all, and its observer and echo
-views decode as replacement text regardless, so on the _captured_ side a
-misconfigured handler cannot end a run whose bytes are meant to arrive
-untouched. Input is a different matter: `StdinInput(text=...)` is still encoded
-with the context's `encoding` and `errors` before the child starts, so the same
-misconfiguration raises there even under byte mode.
+views decode as replacement text regardless. Two paths still consult the
+context's settings, though. `StdinInput(text=...)` is encoded before the child
+starts, so a misconfigured handler raises there even under byte mode; and a
+_bounded_ echo that truncates a line decodes the retained prefix with the
+caller's handler, so an unknown `errors` value raises `LookupError` from the
+truncation path.
 
 This is not what `subprocess.run(..., text=True)` does. With no `encoding` and
 no `errors`, `subprocess` opens the streams through `io.TextIOWrapper`, whose
@@ -538,10 +539,12 @@ cannot raise from either setting.
 
 Echo is a view rather than a capture, and still consults the encoding. Its
 bounded form validates the codec before the first byte is read, so an unknown
-`encoding` raises `LookupError` whether the sink is text or binary. An
-unbounded echo needs a codec only for a text sink, so
-`max_echo_line_bytes=None` with a sink that has a `buffer` is the one
-combination that never looks it up.
+`encoding` raises `LookupError` whether the sink is text or binary. A _known_
+codec can still be refused: bounded echo requires an ASCII-compatible,
+stateless encoding, so `encoding="utf-16"` raises `ValueError` and names
+`max_echo_line_bytes=None` as the alternative. An unbounded echo needs a codec
+only for a text sink, so `max_echo_line_bytes=None` with a sink that has a
+`buffer` is the one combination that never looks it up.
 
 Both are configuration mistakes, so fix the context rather than the command. A
 setting that must be known-good before the child starts has to be checked by
