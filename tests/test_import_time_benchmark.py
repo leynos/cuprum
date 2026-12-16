@@ -167,7 +167,9 @@ def test_benchmark_tree_accepts_a_relative_root(
     )
 
 
-def test_compare_trees_interleaves_the_roots(tmp_path: pth.Path) -> None:
+def test_compare_trees_interleaves_the_roots(
+    tmp_path: pth.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Comparison sampling alternates the roots within each round.
 
     The interleaving is what makes the comparison fair on a loaded host. A
@@ -183,14 +185,10 @@ def test_compare_trees_interleaves_the_roots(tmp_path: pth.Path) -> None:
         requested.append(root.name)
         return bench.ImportSample(statement, 1.0, 2.0, 1)
 
-    monkeypatch = pytest.MonkeyPatch()
     monkeypatch.setattr(sampling, "measure_once", record)
-    try:
-        measurements = bench.compare_trees(
-            (baseline, candidate), ("import cuprum",), bench.SampleConfig(repeat=2)
-        )
-    finally:
-        monkeypatch.undo()
+    measurements = bench.compare_trees(
+        (baseline, candidate), ("import cuprum",), bench.SampleConfig(repeat=2)
+    )
 
     assert requested == ["baseline", "candidate", "baseline", "candidate"], (
         f"each round must visit both roots before the next round, got {requested}"
@@ -392,3 +390,41 @@ def test_continuous_writer_fails_on_overflow_not_timeout(tmp_path: pth.Path) -> 
 
     with pytest.raises(ValueError, match=r"over the .* bound"):
         bench.measure_once(root, "import cuprum", timeout_s=30.0)
+
+
+def test_compare_trees_disambiguates_same_named_roots(tmp_path: pth.Path) -> None:
+    """Two roots whose directories share a name still get distinct labels."""
+    first = _suite_root(tmp_path / "a", "src", '"""Package."""\n')
+    second = _suite_root(tmp_path / "b", "src", '"""Package."""\n')
+
+    measurements = bench.compare_trees(
+        (first, second), ("import cuprum",), bench.SampleConfig(repeat=1)
+    )
+
+    labels = [m.label for m in measurements]
+    assert len(set(labels)) == 2, (
+        f"colliding root names must be qualified, got labels {labels}"
+    )
+    assert all(label.endswith("src") for label in labels), (
+        f"each qualified label must still name the root, got {labels}"
+    )
+
+
+def test_measurement_json_reports_an_unstable_count_without_losing_samples(
+    tmp_path: pth.Path,
+) -> None:
+    """An unstable module count is reported, not raised, when serializing."""
+    sample_a = bench.ImportSample("import cuprum", 1.0, 2.0, 41)
+    sample_b = bench.ImportSample("import cuprum", 1.0, 2.0, 42)
+    measurement = bench.ImportMeasurement(
+        label="tree",
+        root=str(tmp_path),
+        statement="import cuprum",
+        samples=(sample_a, sample_b),
+    )
+
+    rendered = reporting.measurement_to_json(measurement)
+
+    assert rendered["modules"] is None, "an unstable count must serialize as null"
+    assert "modules_error" in rendered, "the reason must be carried alongside"
+    assert len(rendered["samples"]) == 2, "the raw samples must be preserved"

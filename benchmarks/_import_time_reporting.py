@@ -36,6 +36,24 @@ _SCALAR_KEYS: tuple[tuple[str, str], ...] = (
 )
 
 
+def _stable_modules(measurement: ImportMeasurement) -> tuple[int | None, str | None]:
+    """Return the module count and, if it varied, the reason it did.
+
+    ``ImportMeasurement.modules`` raises when the samples disagree. That is a
+    broken tree worth reporting, but not a reason to discard the samples, so the
+    renderers call this instead and show an unknown count rather than aborting.
+
+    Returns
+    -------
+    tuple[int | None, str | None]
+        The count when it is stable, else ``None`` and a short description.
+    """
+    try:
+        return measurement.modules, None
+    except ValueError as exc:
+        return None, str(exc)
+
+
 def summarize(measurements: cabc.Iterable[ImportMeasurement]) -> str:
     """Render the measurements as an aligned table.
 
@@ -73,10 +91,12 @@ def _summary_row(measurement: ImportMeasurement) -> str:
     statement = measurement.statement
     if len(statement) > _STATEMENT_COLUMN_WIDTH:
         statement = statement[: _STATEMENT_COLUMN_WIDTH - 3] + "..."
+    modules, _ = _stable_modules(measurement)
+    modules_cell = "?" if modules is None else str(modules)
     return (
         f"{measurement.label:<{_TREE_COLUMN_WIDTH}}  "
         f"{statement:<{_STATEMENT_COLUMN_WIDTH}}  "
-        f"{measurement.modules:>{_MODULES_COLUMN_WIDTH}}  "
+        f"{modules_cell:>{_MODULES_COLUMN_WIDTH}}  "
         f"{measurement.min_import_ms:>{_MIN_COLUMN_WIDTH}.1f}  "
         f"{measurement.median_import_ms:>{_MEDIAN_COLUMN_WIDTH}.1f}  "
         f"{measurement.min_total_ms:>{_TOTAL_COLUMN_WIDTH}.1f}"
@@ -92,8 +112,14 @@ def measurement_to_json(measurement: ImportMeasurement) -> dict[str, typ.Any]:
         The measurement's summary values plus every raw sample.
     """
     document: dict[str, typ.Any] = {
-        key: getattr(measurement, attribute) for key, attribute in _SCALAR_KEYS
+        key: getattr(measurement, attribute)
+        for key, attribute in _SCALAR_KEYS
+        if attribute != "modules"
     }
+    modules, modules_error = _stable_modules(measurement)
+    document["modules"] = modules
+    if modules_error is not None:
+        document["modules_error"] = modules_error
     document["samples"] = [
         {
             "import_ms": sample.import_ms,

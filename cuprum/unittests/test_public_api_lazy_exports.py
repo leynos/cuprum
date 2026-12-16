@@ -20,6 +20,9 @@ from __future__ import annotations
 import ast
 import importlib
 import json
+import pathlib
+import subprocess  # ruff: ignore[suspicious-subprocess-import] - children run fixed literal scripts
+import sys
 import typing as typ
 
 import pytest
@@ -179,16 +182,47 @@ def test_bare_import_does_not_load_the_command_facade() -> None:
     rather than as a duration: a fresh interpreter that only does ``import
     cuprum`` must not have pulled the command facade into ``sys.modules``.
     """
-    import subprocess  # ruff: ignore[suspicious-subprocess-import] - the child code is a fixed literal
-    import sys
-
-    script = (
+    stdout = _run_in_fresh_process(
         "import sys\n"
         "import cuprum\n"
         "loaded = 'cuprum.sh' in sys.modules\n"
         "print(loaded)\n"
     )
 
+    assert stdout == "False", (
+        f"a bare `import cuprum` must not import cuprum.sh, got {stdout!r}"
+    )
+
+
+def _package_root() -> pathlib.Path:
+    """Return the directory that contains the `cuprum` package.
+
+    Returns
+    -------
+    pathlib.Path
+        The import root of this checkout.
+    """
+    return pathlib.Path(cuprum.__file__).resolve().parent.parent
+
+
+def _run_in_fresh_process(script: str) -> str:
+    """Run *script* in a fresh interpreter and return its stripped stdout.
+
+    Every fresh-process check shares the same isolated invocation: ``-P`` keeps
+    the current directory off the path, ``PYTHONPATH`` points at this checkout,
+    and only a minimal ``PATH`` is set. Pass a fixed literal script; one printed
+    line comes back.
+
+    Parameters
+    ----------
+    script : str
+        A fixed, self-contained Python program.
+
+    Returns
+    -------
+    str
+        The child's standard output, stripped of the trailing newline.
+    """
     completed = subprocess.run(  # ruff: ignore[subprocess-without-shell-equals-true] - argv form; the child code is a fixed literal
         [sys.executable, "-P", "-c", script],
         capture_output=True,
@@ -196,24 +230,7 @@ def test_bare_import_does_not_load_the_command_facade() -> None:
         check=True,
         env={"PYTHONPATH": str(_package_root()), "PATH": "/usr/bin:/bin"},
     )
-
-    assert completed.stdout.strip() == "False", (
-        "a bare `import cuprum` must not import cuprum.sh, got "
-        f"{completed.stdout.strip()!r}"
-    )
-
-
-def _package_root() -> object:
-    """Return the directory that contains the `cuprum` package.
-
-    Returns
-    -------
-    object
-        A `pathlib.Path` to the import root of this checkout.
-    """
-    import pathlib
-
-    return pathlib.Path(cuprum.__file__).resolve().parent.parent
+    return completed.stdout.strip()
 
 
 def _missing_from_dir_in_fresh_process() -> list[str]:
@@ -224,23 +241,13 @@ def _missing_from_dir_in_fresh_process() -> list[str]:
     list[str]
         The missing names, empty when ``dir`` advertises the whole surface.
     """
-    import subprocess  # ruff: ignore[suspicious-subprocess-import] - the child code is a fixed literal
-    import sys
-
-    script = (
+    stdout = _run_in_fresh_process(
         "import json\n"
         "import cuprum\n"
         "missing = [n for n in cuprum.__all__ if n not in dir(cuprum)]\n"
         "print(json.dumps(missing))\n"
     )
-    completed = subprocess.run(  # ruff: ignore[subprocess-without-shell-equals-true] - argv form; the child code is a fixed literal
-        [sys.executable, "-P", "-c", script],
-        capture_output=True,
-        text=True,
-        check=True,
-        env={"PYTHONPATH": str(_package_root()), "PATH": "/usr/bin:/bin"},
-    )
-    return typ.cast("list[str]", json.loads(completed.stdout))
+    return typ.cast("list[str]", json.loads(stdout))
 
 
 def _submodule_identity_in_fresh_process(name: str) -> bool:
@@ -251,19 +258,9 @@ def _submodule_identity_in_fresh_process(name: str) -> bool:
     bool
         ``True`` when the first attribute access yields the module itself.
     """
-    import subprocess  # ruff: ignore[suspicious-subprocess-import] - the child code is a fixed literal
-    import sys
-
-    script = (
+    stdout = _run_in_fresh_process(
         "import cuprum\n"
         f"value = cuprum.{name}\n"
         f"print(value.__name__ == 'cuprum.{name}')\n"
     )
-    completed = subprocess.run(  # ruff: ignore[subprocess-without-shell-equals-true] - argv form; the child code is a fixed literal
-        [sys.executable, "-P", "-c", script],
-        capture_output=True,
-        text=True,
-        check=True,
-        env={"PYTHONPATH": str(_package_root()), "PATH": "/usr/bin:/bin"},
-    )
-    return completed.stdout.strip() == "True"
+    return stdout == "True"

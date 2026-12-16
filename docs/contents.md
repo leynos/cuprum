@@ -274,6 +274,10 @@ and the content boundary.
 - [5.2.2 observe-hook-dispatch profile evidence](profiling/5-2-2-observe-hook-dispatch/README.md)
   - the six matched captures, the ABBA unprofiled pairs, and the census,
   classifier, and worker result documents the report's numbers come from.
+- [Issue 823 import-time evidence](profiling/issue-823-import-time/README.md) -
+  the interleaved beta2/beta3 and beta3/candidate sample records, the
+  `-X importtime` profiles, and the per-tree module sets the attribution rests
+  on.
 - [Rust boundary verification and unsafe inventory][rust-boundary-verification]
   - unsafe inventory, crate contracts, verifier evidence, and trusted
   assumptions for the native stream boundaries.

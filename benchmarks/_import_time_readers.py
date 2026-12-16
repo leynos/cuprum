@@ -18,6 +18,7 @@ import typing as typ
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
+    import io
     import subprocess
 
 __all__ = [
@@ -86,15 +87,22 @@ class Capture:
     overflowed: threading.Event = dc.field(default_factory=threading.Event)
 
 
-def _iter_chunks(stream: typ.IO[bytes]) -> cabc.Iterator[bytes]:
+def _iter_chunks(stream: io.BufferedReader) -> cabc.Iterator[bytes]:
     """Yield non-empty chunks from *stream* until end-of-file.
+
+    ``read1`` is used rather than ``read``: ``BufferedReader.read(n)`` blocks
+    until it has ``n`` bytes or reaches end-of-file, so a descendant that keeps
+    the pipe open would leave the measurement line stranded in the buffer.
+    ``read1`` returns as soon as any data is available, so a line the child
+    already wrote is captured even when the pipe never closes, and the ceiling
+    is checked without waiting for a full chunk.
 
     Yields
     ------
     bytes
         Each chunk read, never empty; an empty read ends the iteration.
     """
-    while chunk := stream.read(_READ_CHUNK_BYTES):
+    while chunk := stream.read1(_READ_CHUNK_BYTES):
         yield chunk
 
 
@@ -105,7 +113,7 @@ def _record_overflow(capture: Capture, name: str, total: int) -> None:
     capture.overflowed.set()
 
 
-def read_bounded(stream: typ.IO[bytes], name: str, capture: Capture) -> None:
+def read_bounded(stream: io.BufferedReader, name: str, capture: Capture) -> None:
     """Read *stream* to EOF, signalling an overflow the moment it crosses.
 
     The stream is drained so the child cannot block on a full pipe, but nothing

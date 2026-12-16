@@ -13,6 +13,7 @@ interleaved round by round so a drifting load biases each equally.
 
 from __future__ import annotations
 
+import collections
 import dataclasses as dc
 import typing as typ
 
@@ -190,10 +191,11 @@ def compare_trees(
     """
     _require_positive(config.repeat)
     resolved_roots = [_resolve_root(root) for root in roots]
+    labels = _distinct_labels(resolved_roots)
     samples = _interleaved_samples(resolved_roots, statements, config)
     return tuple(
         ImportMeasurement(
-            label=root.name,
+            label=labels[root_index],
             root=str(root),
             statement=statements[statement_index],
             samples=tuple(samples[root_index, statement_index]),
@@ -201,6 +203,33 @@ def compare_trees(
         for root_index, root in enumerate(resolved_roots)
         for statement_index in range(len(statements))
     )
+
+
+def _distinct_labels(roots: cabc.Sequence[pth.Path]) -> list[str]:
+    """Give each root a table label that is unique within this comparison.
+
+    A root's directory name is the readable default, but two roots can share it
+    (two ``git archive`` extractions of ``src``, say), and the summary table
+    shows only the label. When names collide, each colliding root is qualified
+    by its parent directory so the rows stay tellable apart.
+
+    Returns
+    -------
+    list[str]
+        One label per root, in order, unique within the list.
+    """
+    names = [root.name for root in roots]
+    counts = collections.Counter(names)
+    labels = []
+    for root, name in zip(roots, names, strict=True):
+        if counts[name] > 1:
+            labels.append(f"{root.parent.name}/{name}")
+        else:
+            labels.append(name)
+    # A pathological collision of qualified labels falls back to the full path.
+    if len(set(labels)) != len(labels):
+        labels = [str(root) for root in roots]
+    return labels
 
 
 def _interleaved_samples(

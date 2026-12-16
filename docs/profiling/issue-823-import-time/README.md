@@ -20,14 +20,14 @@ recalculate the figures rather than trust them.
 Each release was extracted with `git archive <tag> cuprum` into a scratch
 directory, so no wheel and no developer editable install can shadow the tree
 under test, and compiled with `compileall` so the timing does not include
-first-run bytecode compilation. Samples were then taken with
+first-run bytecode compilation. Samples were then taken with the command below.
 
 ```bash
 uv run python benchmarks/import_time_benchmark.py --repeat 20 \
   --compare <beta2-root> --compare <beta3-root>
 ```
 
-which interleaves every sample between the roots, so a drifting host load
+The command interleaves every sample between the roots, so a drifting host load
 biases each root equally. The host was loaded by other work throughout, so the
 absolute times are indicative and the module counts and the interleaved minimum
 are the comparable figures. The minimum is quoted rather than the median
