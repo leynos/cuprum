@@ -269,6 +269,11 @@ needed no budget increase, and the split-module style there is reused here.
   `collections.abc` only under `TYPE_CHECKING` kept `get_type_hints` working
   while `ByteConsumer.__value__` raised `NameError`. The import is now a
   runtime one, matching `EchoStream`, and a test pins the alias's value.
+- Several agents share this worktree. A full `make test` run failed once on
+  `tests/test_ci_pytest_session_evidence.py::test_a_run_that_does_not_ask_for_evidence_writes_nothing`
+  with `No module named pytest`: another agent's `uv sync --clear` rebuilt
+  `.venv` mid-run. The test passes alone, and the earlier full run passed 6433
+  tests. Concurrent gate runs in one worktree are the cause, not this change.
 - CodeRabbit's review allowance is shared per commenting account and can be
   exhausted mid-assignment. The retry follows the task's rate-limit rule: a
   `vsleep` of a random 45 to 90 minutes, then one new request. A rate limit is
