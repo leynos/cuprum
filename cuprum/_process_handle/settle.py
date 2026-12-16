@@ -14,13 +14,11 @@ The functions take the stop as an awaitable and the settle as a factory rather
 than a handle, so the weighing can be exercised without constructing a run.
 
 ``_settle_teardown_bounded`` is the same pair under a caller-facing ceiling. A
-reap has no natural bound — a child the kernel is holding in uninterruptible
-sleep keeps its reaper waiting — so an opted-in caller can name how long it is
-willing to wait. The pair still runs to completion; only the caller's await of
-it is bounded, and the surplus continues under
-:mod:`cuprum._teardown_supervisor`. The bound is taken as one absolute deadline
-rather than per step, because two clock readings would let the budget be
-renewed by a cancellation arriving between them.
+reap has no natural bound — a child the kernel holds in uninterruptible sleep
+keeps its reaper waiting — so an opted-in caller can say how long it will wait.
+Only that await is bounded; the surplus continues under
+:mod:`cuprum._teardown_supervisor`. The bound is one absolute deadline rather
+than one per step, so an arriving cancellation cannot renew it.
 """
 
 from __future__ import annotations
@@ -173,13 +171,11 @@ async def _settle_teardown[T, ResultT: _AnyCommandResult](
 class _TeardownWait:
     """How waiting for a bounded teardown ended, for the caller to act on.
 
-    Three outcomes and they are not interchangeable. ``handed_off`` means the
-    bound expired and the task is now supervised, so the caller owes nothing
-    further. Otherwise the task finished, and the caller must read its outcome
-    exactly as the unbounded path would. ``cancellation`` is carried in both
-    cases because a cancellation the caller absorbed while waiting outranks
-    whatever the task produced — it is a request that the task stop, not a
-    failure to report.
+    ``handed_off`` means the bound expired and the task is supervised, so the
+    caller owes nothing further; otherwise the task finished and the caller
+    reads its outcome as the unbounded path would. ``cancellation`` travels
+    either way, because it outranks whatever the task produced — a request to
+    stop, not a failure to report.
     """
 
     cancellation: asyncio.CancelledError | None
@@ -193,17 +189,11 @@ async def _await_or_adopt(
 ) -> _TeardownWait:
     """Wait for *task* until *deadline*, adopting it if the clock runs out.
 
-    ``asyncio.wait`` is what makes this a supervision rather than a
-    cancellation. It returns the pending set without touching the task, so a
-    caller's cancellation never reaches the teardown the task is driving, and
-    the loop below re-enters instead of unwinding. That is the shield
-    :func:`~cuprum._process_lifecycle._settle_shielded` gives, with one
-    addition: a clock. The deadline is absolute and taken once by the caller,
-    so a cancellation that arrives and resumes cannot renew the budget.
-
-    Two things end the wait. The task finishes, and the caller reads its
-    outcome. Or the clock runs out, and the task is adopted and the handoff
-    reported before the caller is released.
+    ``asyncio.wait`` returns the pending set without touching the task, so a
+    caller's cancellation never reaches the teardown it drives; the loop
+    re-enters instead of unwinding. That is the shield
+    :func:`~cuprum._process_lifecycle._settle_shielded` gives, plus a clock
+    taken once, so a cancellation cannot renew the budget.
 
     Returns
     -------
@@ -235,11 +225,10 @@ async def _await_or_adopt(
 def _retired_failure(task: asyncio.Task[None]) -> BaseException | None:
     """Return the failure a finished task carries, retrieving it either way.
 
-    Reading ``exception()`` is also what stops a failed task being reported at
-    garbage collection as one whose exception was never retrieved. A task that
-    is still running has no outcome to read yet and is supervised instead, and
-    a cancelled task has none — ``exception()`` raises the cancellation it
-    ended with — so only a task that finished some other way is asked.
+    Reading ``exception()`` also stops a failed task being reported at garbage
+    collection as one whose exception was never retrieved. A running task has
+    no outcome yet, and a cancelled one has none — ``exception()`` raises the
+    cancellation — so only a task finished another way is asked.
 
     Returns
     -------
@@ -255,15 +244,11 @@ def _retired_failure(task: asyncio.Task[None]) -> BaseException | None:
 def _abandon_running(task: asyncio.Task[None], bound: _TeardownBound) -> None:
     """Hand a teardown past its caller to the supervisor, or retire its failure.
 
-    The single place a caller stops waiting for the pair. Every route reaches
-    it — the bound expiring, a cancellation arriving first, and a failure in
-    this frame — and none may abandon the task without retaining it, because
-    the task is the only thing that reaps the child.
-
-    A task that has already finished is not adopted: there is nothing left to
-    supervise, and its failure is retrieved and recorded rather than left for
-    the runtime to report at collection as a task whose exception was never
-    retrieved.
+    The single place a caller stops waiting for the pair. None of its routes
+    may abandon the task, because the task is the only thing that reaps the
+    child; and a task that already finished is not adopted but has its failure
+    retrieved and recorded, rather than left for the runtime to report at
+    collection as one whose exception was never retrieved.
     """
     if task.done():
         failure = _retired_failure(task)
@@ -272,6 +257,58 @@ def _abandon_running(task: asyncio.Task[None], bound: _TeardownBound) -> None:
         return
     _report_teardown_handoff(bound)
     _adopt_teardown(task, bound)
+
+
+async def _await_bounded_pair(
+    task: asyncio.Task[None],
+    bound: _TeardownBound,
+) -> _TeardownWait:
+    """Await the pair under *bound*, adopting it if this frame fails.
+
+    The single place the deadline is taken. A failure here belongs to this
+    frame rather than the teardown, so the pair is adopted on the same terms an
+    expired bound uses before the error propagates.
+
+    Returns
+    -------
+    _TeardownWait
+        Whether the pair was handed off, and the first cancellation absorbed.
+    """
+    try:
+        return await _await_or_adopt(
+            task,
+            bound,
+            asyncio.get_running_loop().time() + bound.timeout,
+        )
+    except BaseException:
+        _abandon_running(task, bound)
+        raise
+
+
+def _raise_teardown_outcome(
+    task: asyncio.Task[None],
+    waited: _TeardownWait,
+    bound: _TeardownBound,
+) -> None:
+    """Raise what the finished teardown owes, reading its outcome once.
+
+    A cancellation the caller absorbed outranks the task's own failure: it is a
+    request to stop, not a wait to finish. The pair is still adopted on an
+    expired bound's terms, and a failure the caller can no longer be handed is
+    recorded rather than abandoned. A handed-off or cancelled pair owes
+    nothing.
+    """
+    if waited.cancellation is not None:
+        # Retired before the cancellation propagates: a caller owed its
+        # cancellation cannot be handed the teardown's failure as well, but the
+        # failure still happened and must not disappear with the task.
+        _abandon_running(task, bound)
+        raise waited.cancellation
+    if waited.handed_off or task.cancelled():
+        return
+    failure = task.exception()
+    if failure is not None:
+        raise failure
 
 
 async def _settle_teardown_bounded[T, ResultT: _AnyCommandResult](
@@ -293,45 +330,16 @@ async def _settle_teardown_bounded[T, ResultT: _AnyCommandResult](
     half-owned state this module exists to prevent.
 
     A teardown that outlives the bound is adopted and the caller is released
-    without an error of its own. That is the documented trade: the child is
-    still reaped and no waiter is leaked, but a failure discovered after the
-    bound reaches an operator through the handoff event and the log record
-    rather than being raised into a frame that has already returned.
-
-    A cancellation the caller absorbed while waiting is raised before the
-    handoff is considered, because it is a request that this task stop rather
-    than a wait to be finished. The pair is then adopted exactly as an expired
-    bound would adopt it, and a failure the caller can no longer be handed is
-    recorded instead of abandoned.
+    without an error of its own: the child is still reaped and no waiter is
+    leaked, but a failure discovered after the bound reaches an operator
+    through the handoff event and the log record rather than being raised into
+    a frame that has already returned.
     """
     task: asyncio.Task[None] = asyncio.ensure_future(
         _settle_teardown(stop, settle, exc)
     )
-    try:
-        waited = await _await_or_adopt(
-            task,
-            bound,
-            asyncio.get_running_loop().time() + bound.timeout,
-        )
-    except BaseException:
-        # A failure here is this frame's, not the teardown's, so the pair must
-        # still finish on the same terms the bound uses.
-        _abandon_running(task, bound)
-        raise
-    if waited.cancellation is not None:
-        # Retired before the cancellation propagates: a caller owed its
-        # cancellation cannot be handed the teardown's failure as well, but the
-        # failure still happened and must not disappear with the task.
-        _abandon_running(task, bound)
-        raise waited.cancellation
-    if waited.handed_off or task.cancelled():
-        # A cancelled task has no exception to read: ``exception()`` raises the
-        # cancellation it ended with. Nothing here cancels the pair, so that
-        # state means the loop is shutting down under it.
-        return
-    failure = task.exception()
-    if failure is not None:
-        raise failure
+    waited = await _await_bounded_pair(task, bound)
+    _raise_teardown_outcome(task, waited, bound)
 
 
 def _arbitrate[U, V](
@@ -357,8 +365,8 @@ def _arbitrate[U, V](
     suppression without one — the flag could say "suppress" while the caller
     had nothing to suppress for.
 
-    The failure is not returned. Every caller either raises it or leaves it to
-    the caller above, and a returned exception invites one to be dropped.
+    The failure is not returned: every caller raises it or leaves it to the
+    caller above, and a returned exception invites one to be dropped.
     """
     cancellation = stop_step.cancellation or settle_step.cancellation
     failure = (
