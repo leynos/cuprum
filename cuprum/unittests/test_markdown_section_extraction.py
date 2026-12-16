@@ -231,6 +231,18 @@ def test_a_fence_opening_on_the_list_marker_line_is_a_fence(fence: str) -> None:
     )
 
 
+def test_a_four_space_indented_list_marker_does_not_open_a_fence() -> None:
+    """A marker indented past its container is code, not a list item."""
+    document = "### Timeouts\n\n    - ```text\n### Later\n\nLater text.\n"
+
+    section = extract_markdown_subsection(document, heading="Timeouts")
+
+    assert "Later text." not in section, (
+        "a four-space-indented list marker is indented code, not a fence; "
+        f"got {section!r}"
+    )
+
+
 def test_a_list_marker_inside_a_fence_does_not_close_it() -> None:
     """A literal `- ``` inside a fenced block is content, not a closer."""
     document = (

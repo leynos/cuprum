@@ -40,15 +40,35 @@ _QUOTE_PREFIX = re.compile(r"^ {0,3}> ?", re.MULTILINE)
 
 
 def _strip_fences(text: str) -> str:
-    """Return *text* with every fenced block replaced by a newline."""
-    unquoted = _QUOTE_PREFIX.sub("", text)
-    fenced = fenced_line_indexes(unquoted)
-    if not fenced:
-        return unquoted
-    kept = [
-        "\n" if index in fenced else line
-        for index, line in enumerate(unquoted.split("\n"))
-    ]
+    """Return *text* with every fenced block replaced by a newline.
+
+    Block-quote markers are removed first, because fence rules are relative to
+    the quote. That loses one thing the scanner needs: a fence inside a quote
+    ends where the quote does, even with no closer. So the scan runs per quote
+    run — each contiguous stretch of quoted or unquoted lines — and an unclosed
+    fence cannot reach past the end of its own run.
+
+    Returns
+    -------
+    str
+        The text with fenced lines replaced by blank lines.
+    """
+    line_quote = [line.lstrip().startswith(">") for line in text.split("\n")]
+    unquoted = _QUOTE_PREFIX.sub("", text).split("\n")
+    kept: list[str] = []
+    start = 0
+    while start < len(line_quote):
+        run_quote = line_quote[start]
+        end = start
+        while end < len(line_quote) and line_quote[end] == run_quote:
+            end += 1
+        chunk = "\n".join(unquoted[start:end])
+        fenced = fenced_line_indexes(chunk)
+        kept.extend(
+            "\n" if index in fenced else line
+            for index, line in enumerate(unquoted[start:end])
+        )
+        start = end
     return "\n".join(kept)
 
 
@@ -173,6 +193,11 @@ def test_fenced_only_clauses_do_not_satisfy_a_prose_assertion(
 def test_a_closed_fence_leaves_the_following_prose_visible() -> None:
     """Excluding a fence must not swallow what comes after it."""
     assert_prose("~~~\nUTF-8\n~~~\n\nCapture decodes as UTF-8.", "UTF-8")
+
+
+def test_an_unclosed_quote_fence_ends_with_its_quote() -> None:
+    """A fence inside a quote cannot outlive the quote that contains it."""
+    assert_prose("> ~~~\n> example\n\nCapture decodes as UTF-8.", "UTF-8")
 
 
 def test_a_closed_quote_fence_leaves_the_following_prose_visible() -> None:

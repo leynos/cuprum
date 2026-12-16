@@ -123,6 +123,23 @@ def _opens_fence(container: int, line: str) -> re.Match[str] | None:
     return None if _leading_indent(line) > container + _MAX_OPENER_OFFSET else match
 
 
+def _opens_list_item(container: int, line: str) -> re.Match[str] | None:
+    """Return the list-item match for *line* when it may start an item here.
+
+    A marker indented past the current container is indented code rather than a
+    list item, and nothing inside it is a fence at this level.
+
+    Returns
+    -------
+    re.Match of str or None
+        The list-item match, or ``None`` when *line* does not start an item.
+    """
+    match = _LIST_ITEM.match(line)
+    if match is None:
+        return None
+    return None if _leading_indent(line) > container + _MAX_OPENER_OFFSET else match
+
+
 def _fence_from_outside(
     containers: list[int],
     line: str,
@@ -144,17 +161,18 @@ def _fence_from_outside(
     # then interpreted within the item. Removal happens only here: a closing
     # fence never carries a list marker, so `_fence_from_inside` must see the
     # line as written.
-    content = _content_indent(line)
-    marker = _LIST_ITEM.match(line) if content is not None else None
-    if content is not None and marker is not None:
+    marker = _opens_list_item(container, line)
+    if marker is None:
+        match = _opens_fence(container, line)
+    else:
+        content = _content_indent(line) or 0
         containers.append(content)
-        container = content
         # More than four columns after the marker means the item begins with
         # indented code, so the line is not a fence at all.
         opens = _columns(marker.group(3)) <= _SPACES_THAT_SET_CONTENT
         match = _FENCE.match(_after_list_marker(line)) if opens else None
-    else:
-        match = _opens_fence(container, line)
+        if match is not None:
+            container = content
     if match is None:
         return None, False
     run, rest = match.group(2), match.group(3)
