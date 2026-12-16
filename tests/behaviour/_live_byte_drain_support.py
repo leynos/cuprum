@@ -1,0 +1,259 @@
+"""Child builders and stories for the concurrent live-byte drain scenarios.
+
+The BDD module keeps the ``Given``/``When``/``Then`` bindings and the
+``@scenario`` declarations; the stories they drive live here, so neither module
+nears the 400-line limit. A story runs inside one ``asyncio.run`` because a
+handle binds asyncio primitives to the loop that spawned it, and returns an
+immutable observation the steps assert.
+
+The payload is larger than the whole unread slack — the live queue, asyncio's
+transport buffer, and the operating system's pipe — so a child that fills
+stderr first provably cannot progress until stderr is being read. The
+supervised sequential control in
+``cuprum/unittests/test_live_byte_drain_scenarios.py`` proves that fact on the
+host the suite runs on.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import dataclasses as dc
+import sys
+import typing as typ
+
+from cuprum import (
+    ExecutionContext,
+    Program,
+    ProgramCatalogue,
+    StdinStream,
+    StreamClaimedError,
+    StreamClosure,
+    sh,
+)
+
+if typ.TYPE_CHECKING:
+    import collections.abc as cabc
+
+    from cuprum import ByteChunk, BytesCommandResult, RunningBytesCommand
+
+__all__ = [
+    "AWAIT_TIMEOUT_S",
+    "PAYLOAD",
+    "Child",
+    "Observation",
+    "child_both_short",
+    "child_held",
+    "child_stderr_first",
+    "closed_then_drained",
+    "competing_drains",
+    "drain_both",
+    "drain_held_while_observing",
+    "drain_stdout_only",
+]
+
+_CATALOGUE = ProgramCatalogue.from_programs(sys.executable, name="drain-bdd")
+_PYTHON = sh.make(Program(sys.executable), catalogue=_CATALOGUE)
+
+#: The concurrent-drain payload. See the module docstring for why it is large.
+PAYLOAD = 8 * 1024 * 1024
+#: The bound every scenario applies, so the queue is a small part of the slack.
+_BOUND = 1024
+#: The bound each scenario applies to its own awaits.
+AWAIT_TIMEOUT_S = 30.0
+
+_STDERR_FIRST = (
+    "import sys\n"
+    f"sys.stderr.write('e' * {PAYLOAD})\n"
+    "sys.stderr.flush()\n"
+    "sys.stdout.write('done')\n"
+    "sys.stdout.flush()\n"
+)
+
+_HELD = (
+    "import sys\n"
+    "sys.stdout.buffer.write(b'o')\n"
+    "sys.stdout.buffer.flush()\n"
+    "sys.stderr.buffer.write(b'e')\n"
+    "sys.stderr.buffer.flush()\n"
+    "sys.stdin.buffer.read()\n"
+)
+
+_BOTH_SHORT = (
+    "import sys\n"
+    "sys.stdout.buffer.write(b'out')\n"
+    "sys.stdout.buffer.flush()\n"
+    "sys.stderr.buffer.write(b'err')\n"
+    "sys.stderr.buffer.flush()\n"
+)
+
+
+@dc.dataclass(frozen=True, slots=True)
+class Child:
+    """The child one scenario runs."""
+
+    code: str
+
+
+@dc.dataclass(slots=True)
+class Observation:
+    """What one drain story observed, in the order the steps assert it."""
+
+    out: bytes = b""
+    err: bytes = b""
+    stdout_closure: StreamClosure | None = None
+    stderr_closure: StreamClosure | None = None
+    result: BytesCommandResult | None = None
+    settled_at_drain: bool = False
+    drain_was_pending: bool = False
+    refusal: BaseException | None = None
+    first_clean: bool = False
+
+
+def child_stderr_first() -> Child:
+    """Return the child that fills stderr before writing stdout."""
+    return Child(_STDERR_FIRST)
+
+
+def child_held() -> Child:
+    """Return the child that stays live on its own stdin."""
+    return Child(_HELD)
+
+
+def child_both_short() -> Child:
+    """Return the child that writes both streams and exits at once."""
+    return Child(_BOTH_SHORT)
+
+
+def _consumer_into(sink: bytearray) -> cabc.Callable[[ByteChunk], cabc.Awaitable[None]]:
+    """Build a consumer that records each chunk's payload into *sink*."""
+
+    async def consumer(chunk: ByteChunk) -> None:
+        """Record one chunk, yielding so the sibling task can progress."""
+        await asyncio.sleep(0)
+        sink.extend(chunk.data)
+
+    return consumer
+
+
+def _stdin_source(released: asyncio.Event) -> StdinStream:
+    """Build a producer that closes the child's stdin once *released* is set."""
+
+    async def produce() -> cabc.AsyncIterator[bytes]:
+        """Hold the child's stdin open until the story releases it."""
+        await released.wait()
+        for _ in ():
+            yield b""
+
+    return StdinStream(produce())
+
+
+async def _held_handle(
+    child: Child,
+    released: asyncio.Event,
+) -> RunningBytesCommand:
+    """Start *child* with a stdin source the caller releases."""
+    return await _PYTHON("-c", child.code).start_bytes(
+        stdin=_stdin_source(released),
+        context=ExecutionContext(cancel_grace=0.2),
+    )
+
+
+async def drain_both(child: Child) -> Observation:
+    """Drain both streams with one consumer each, then settle."""
+    out = bytearray()
+    err = bytearray()
+    observation = Observation()
+    handle = await _PYTHON("-c", child.code).start_bytes(max_buffered_bytes=_BOUND)
+    async with handle:
+        closures = await asyncio.wait_for(
+            handle.drain(stdout=_consumer_into(out), stderr=_consumer_into(err)),
+            AWAIT_TIMEOUT_S,
+        )
+        observation.result = await handle.wait(timeout=AWAIT_TIMEOUT_S)
+    observation.out = bytes(out)
+    observation.err = bytes(err)
+    observation.stdout_closure = closures.stdout
+    observation.stderr_closure = closures.stderr
+    return observation
+
+
+async def drain_stdout_only(child: Child) -> Observation:
+    """Deliver stdout only, leaving stderr to be consumed and discarded."""
+    out = bytearray()
+    observation = Observation()
+    handle = await _PYTHON("-c", child.code).start_bytes(max_buffered_bytes=_BOUND)
+    async with handle:
+        closures = await asyncio.wait_for(
+            handle.drain(stdout=_consumer_into(out)),
+            AWAIT_TIMEOUT_S,
+        )
+        observation.result = await handle.wait(timeout=AWAIT_TIMEOUT_S)
+    observation.out = bytes(out)
+    observation.stdout_closure = closures.stdout
+    observation.stderr_closure = closures.stderr
+    return observation
+
+
+async def drain_held_while_observing(child: Child) -> Observation:
+    """Start a drain on a held child, record its state, then release and finish."""
+    released = asyncio.Event()
+    observation = Observation()
+    handle = await _held_handle(child, released)
+    try:
+        running = asyncio.ensure_future(
+            handle.drain(stdout=_consumer_into(bytearray()))
+        )
+        await asyncio.sleep(0.05)
+        observation.settled_at_drain = handle.result is not None
+        observation.drain_was_pending = not running.done()
+        released.set()
+        closures = await asyncio.wait_for(running, AWAIT_TIMEOUT_S)
+        await asyncio.wait_for(handle.wait(timeout=AWAIT_TIMEOUT_S), AWAIT_TIMEOUT_S)
+    finally:
+        released.set()
+        await handle.terminate()
+    observation.stdout_closure = closures.stdout
+    observation.stderr_closure = closures.stderr
+    observation.first_clean = closures.both_ended_cleanly()
+    return observation
+
+
+async def competing_drains(child: Child) -> Observation:
+    """Start a drain, then attempt a second while the first owns the readers."""
+    released = asyncio.Event()
+    observation = Observation()
+    handle = await _held_handle(child, released)
+    try:
+        first = asyncio.ensure_future(handle.drain(stdout=_consumer_into(bytearray())))
+        await asyncio.sleep(0.05)
+        try:
+            await handle.drain()
+        except StreamClaimedError as error:
+            observation.refusal = error
+        released.set()
+        closures = await asyncio.wait_for(first, AWAIT_TIMEOUT_S)
+        await asyncio.wait_for(handle.wait(timeout=AWAIT_TIMEOUT_S), AWAIT_TIMEOUT_S)
+    finally:
+        released.set()
+        await handle.terminate()
+    observation.stdout_closure = closures.stdout
+    observation.stderr_closure = closures.stderr
+    observation.first_clean = closures.both_ended_cleanly()
+    return observation
+
+
+async def closed_then_drained(child: Child) -> Observation:
+    """Close stdout before draining both streams."""
+    err = bytearray()
+    observation = Observation()
+    async with await _PYTHON("-c", child.code).start_bytes() as handle:
+        await handle.stdout.aclose()
+        closures = await asyncio.wait_for(
+            handle.drain(stderr=_consumer_into(err)),
+            AWAIT_TIMEOUT_S,
+        )
+        observation.result = await handle.wait(timeout=AWAIT_TIMEOUT_S)
+    observation.err = bytes(err)
+    observation.stdout_closure = closures.stdout
+    observation.stderr_closure = closures.stderr
+    return observation
