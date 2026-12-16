@@ -3329,16 +3329,119 @@ say — is rejected with `TypeError` naming the type supplied, rather than being
 stored as a resolver that only fails much later, at spawn time, against a
 resolver the caller never supplied.
 
-A relative binding needs a directory to be meaningful, and which directory it
-gets depends on the execution. When `ExecutionContext.cwd` is set, the binding
-is anchored there and `resolved_path` reports the anchored file. When no
-directory is supplied, the binding is passed through unchanged and the platform
-resolves it: a bare name is looked up on `PATH`, and a relative path with a
-separator is taken as relative to the process's own directory. The bound
+A binding selects its executable in one of two namespaces, and the spelling the
+caller writes chooses which. An **explicit path** — anything with a directory
+component, such as `./tool` or `bin/tool`, or an absolute path — names a file
+that is executed directly and is **never** looked up on `PATH`. A **bare name**
+like `tool` is an intentional platform lookup, and with no execution directory
+it may be found on `PATH`.
+
+The distinction is preserved through validation and normalization. A relative
+`"./tool"` keeps its `./`; only redundant separators and `.` segments are
+collapsed. So `executable_path("./tool", allow_relative=True)` returns
+`"./tool"`, and it still means an explicit path when it is reused to build
+another binding. Rejected as a _directory spelling_, rather than collapsed to a
+searchable bare name, are `"."`, `"./"` and a trailing separator such as
+`"tool/"`, because running a directory or searching for `tool` is not what the
+caller meant.
+
+Which directory an explicit relative path is anchored at depends on the
+execution. When `ExecutionContext.cwd` is set, the path is anchored there once
+and `resolved_path` reports the anchored file. When no directory is supplied,
+the explicit path is passed through with its separator intact, so the child
+resolves it against the directory it inherits and never on `PATH`. The bound
 directory is also the one the event reports, so `ExecEvent.cwd` (and its
 `cuprum_cwd` and `cuprum.cwd` projections) carries the directory the caller
-configured, normalized as a `Path`, not an anchored form. Prefer an absolute
-binding when the same file must run regardless of where the execution starts.
+configured, normalized as a `Path`, not an anchored form.
+
+Placing a file named `tool` in the working directory and a _different_ one on
+`PATH` is the arrangement the semantics above protect against. The example
+below binds `./tool` and checks that the working-directory file is the one that
+ran, that its absolute path is reported, and that changing `PATH` does not
+change the selection:
+
+<!-- tested-example: executable-binding-explicit-path -->
+
+```python
+import os
+import stat
+import tempfile
+from pathlib import Path
+
+from cuprum import (
+    ExecutionContext,
+    Program,
+    ProgramCatalogue,
+    RunOutputOptions,
+    ScopeConfig,
+    bind_executable,
+    scoped,
+    sh,
+)
+
+SCRIPT = "#!/bin/sh\nprintf '%s\\n' \"$0\"\n"
+
+
+def _write_tool(directory: Path) -> Path:
+    """Create an executable named *tool* that prints its own path."""
+    tool = directory / "tool"
+    tool.write_text(SCRIPT, encoding="utf-8")
+    tool.chmod(tool.stat().st_mode | stat.S_IXUSR)
+    return tool
+
+
+TOOL = Program("tool")
+catalogue = ProgramCatalogue.from_programs(TOOL, name="explicit-path")
+
+with tempfile.TemporaryDirectory() as scratch:
+    workdir = Path(scratch, "work")
+    pathdir = Path(scratch, "path")
+    workdir.mkdir()
+    pathdir.mkdir()
+    local = _write_tool(workdir)
+    # A same-named decoy earlier on PATH would win if "./tool" became a lookup.
+    _write_tool(pathdir)
+
+    context = ExecutionContext(
+        cwd=str(workdir),
+        env={"PATH": os.pathsep.join([str(pathdir), os.environ["PATH"]])},
+    )
+    with (
+        scoped(ScopeConfig(allowlist=frozenset([TOOL]))),
+        bind_executable(TOOL, "./tool", allow_relative=True),
+    ):
+        result = sh.make(TOOL, catalogue=catalogue)().run_sync(
+            output=RunOutputOptions(capture=True, echo=False),
+            context=context,
+        )
+
+    assert result.resolved_path == str(local), "the explicit path was anchored"
+    assert (result.stdout or "").strip() == str(local), "the local file ran"
+```
+
+An intentional bare name stays a lookup, and an explicit `cwd` anchors a bare
+name under it rather than leaving it to `PATH`:
+
+<!-- tested-example: executable-binding-bare-name -->
+
+```python
+from cuprum import Program
+from cuprum.executable_binding import executable_binding
+
+TOOL = Program("tool")
+
+absolute = executable_binding(TOOL, "/opt/tools/tool")
+assert absolute.path == "/opt/tools/tool", "an absolute path is stored as written"
+
+bare = executable_binding(TOOL, "tool", allow_relative=True)
+assert bare.path == "tool", "a bare name stays a name, for the platform to find"
+
+explicit = executable_binding(TOOL, "./tool", allow_relative=True)
+assert explicit.path == "./tool", "an explicit path keeps its directory marker"
+```
+
+Prefer an absolute binding when the same file must run regardless of where the
+execution starts.
 
 A resolver must return a `str`. Returning anything else is rejected, because
 `None` is reserved to mean "no binding"; a resolver returning it silently runs
@@ -3380,14 +3483,75 @@ with (
     assert (result.stdout or "").strip() == sys.executable, "the child agrees"
 ```
 
-Path validation is advisory, not a guarantee. Construction rejects an empty
-path, a relative path unless `allow_relative=True`, and a path containing NUL or
-`..` segments, raising `InvalidExecutableBindingError` (a `ValueError`, from
-`cuprum.executable_binding`) that names the program and the path. The file may
-still be replaced between that check and the `exec`. Keeping the bound path
+Path validation is advisory, not a guarantee, and it is also purely syntactic.
+Construction rejects an empty path, a relative path unless
+`allow_relative=True`, a path containing NUL or `..` segments, and a directory
+spelling such as `"."` or `"tool/"`, raising `InvalidExecutableBindingError`,
+which names the program, quotes the path, and carries a classified `reason`; its
+`path` keeps the exact original spelling. The exception is a `ValueError`, and
+it is importable from `cuprum`, from `cuprum.executable_binding`, and from
+`cuprum.executable_paths`, all the same object. Construction never consults the
+filesystem, so a binding may be registered before the file it names exists; the
+file is only required when a command actually executes. The file may still be
+replaced between the advisory check and the `exec`. Keeping the bound path
 unwritable to the executing user, and read-only where binaries must not change,
 is the operator's responsibility; see
 [§5.1.2 of the design document](cuprum-design.md#512-executable-bindings).
+
+Which failure a caller sees depends on _when_ it happens, and the timing is
+part of the contract:
+
+- **Registration** — `bind_executable(...)` and `executable_binding(...)`
+  validate the spelling immediately and raise `InvalidExecutableBindingError`
+  for a bad one. A misspelt binding therefore fails where it is written, not
+  when a command later runs.
+- **Execution, resolution** — a lazy resolver runs once per execution at spawn
+  time; whatever it raises, or a non-`str` result, is reported as
+  `ExecutableResolutionError` naming the logical program and chaining the
+  original exception as `__cause__`.
+- **Execution, launch** — an explicit target that is absent, is a directory, or
+  is not executable fails through the operating system's own launch error
+  (`FileNotFoundError` or `PermissionError`), with no fallback to the
+  catalogued name or to a same-named executable elsewhere.
+
+Binding selection happens at execution, not at build: a command built before a
+scope is entered still picks up the binding when it runs inside that scope, and
+a nested scope overrides and then restores the outer binding. Catching the
+registration failure before starting a cooperating child stops a failed binding
+from stranding a consumer that waits for a process that never began:
+
+<!-- tested-example: executable-binding-registration-timing -->
+
+```python
+from cuprum import InvalidExecutableBindingError, Program, bind_executable
+
+TOOL = Program("tool")
+started: list[str] = []
+
+try:
+    with bind_executable(TOOL, "bin/tool"):
+        started.append("publisher")  # never reached: no allow_relative
+except InvalidExecutableBindingError:
+    started.append("refused")
+
+assert started == ["refused"], "a refused binding must not start a publisher"
+```
+
+A path-like object may already have discarded its spelling — `Path("./tool")`
+typically exposes `"tool"` through `os.fspath`. Cuprum cannot recover a marker
+the object dropped, so such a value is an intentional bare name at this
+boundary. Pass `"./tool"` as a `str` (or an absolute path) to request
+local-path intent explicitly, and because normalizing an input twice cannot
+restore a lost directory marker, do so at the point the value is created.
+
+Separator handling is host-native rather than a blanket replacement. On POSIX a
+backslash is an ordinary filename character, so a spelling that uses only
+backslashes and has no drive-letter prefix — including a backslash UNC such as
+`\\server\share` — is a single bare name on this host, exactly as the
+filesystem would treat it. It is then anchored against the working directory
+rather than handed to `PATH`, so it fails closed. A forward-slash UNC
+(`//server/share/tool`), a drive-letter spelling, and a POSIX absolute path are
+all explicit paths and never become lookups.
 
 A program can also fail to reach the point of starting a child for two reasons
 that have nothing to do with a binding: the catalogue does not list it, or the

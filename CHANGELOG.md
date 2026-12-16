@@ -136,6 +136,25 @@ _Applications upgrading from 0.2.0-beta3 should follow
   before the start is sampled — the catalogue checks and before hooks — remains
   outside the budget.
 
+- **An explicit relative executable path can no longer become a `PATH`
+  lookup:** `bind_executable(PROG, "./tool", allow_relative=True)` was
+  documented as selecting `./tool` in the run's working directory, but
+  normalization turned `"./tool"` into the bare name `"tool"`, which the
+  operating system resolved on `PATH`. With no execution directory it could
+  therefore run a different, `PATH`-installed executable of the same name. The
+  explicit-path/bare-name distinction now survives normalization and resolution:
+  `executable_path("./tool", allow_relative=True)` returns `"./tool"`, an
+  explicit relative path is anchored at the execution directory (or resolved
+  against the inherited one, never `PATH`) and an absent, directory, or
+  non-executable target fails through the ordinary launch error with no
+  fallback. Directory spellings (`"."`, `"tool/"`) are refused rather than
+  collapsed to a searchable name, and `InvalidExecutableBindingError` is now
+  exported from the package root beside `bind_executable`
+  ([#831](https://github.com/leynos/cuprum/issues/831)). Applications that
+  relied on `"./name"` falling back to `PATH` must opt into an intentional
+  bare-name lookup by binding `"name"` instead; see
+  [Upgrading from 0.2.0-beta3](docs/v0-2-0-migration-guide.md#upgrading-from-020-beta3).
+
 ## [0.2.0-beta3] - 2026-12-13
 
 _Applications upgrading from 0.2.0-beta2 should follow

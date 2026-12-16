@@ -82,6 +82,7 @@ from cuprum.echo_events import (
 from cuprum.echo_observation import EchoHookRegistration, observe_echo
 from cuprum.events import ExecEvent, ExecHook
 from cuprum.executable_binding import ExecutableResolutionError
+from cuprum.executable_paths import InvalidExecutableBindingError
 from cuprum.exit_status_guard import install_exit_status_guard
 from cuprum.line_stream_events import (
     LineStreamEvent,
@@ -212,6 +213,7 @@ __all__ = [
     "HeadBoundedCapture",
     "HookRegistration",
     "IOOptions",
+    "InvalidExecutableBindingError",
     "LineEvent",
     "LineHook",
     "LineStream",

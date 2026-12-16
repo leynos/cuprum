@@ -388,14 +388,16 @@ for the full toolchain requirements.
 
 ## Upgrading from 0.2.0-beta3
 
-The next prerelease changes one default that beta3 shipped, and the change is
-deliberate: a standalone command given no input used to inherit the parent's
-stdin and now reads end-of-file. Audit the application against the single row
-in Table 3 before upgrading.
+The next prerelease changes one default and corrects one defect that beta3
+shipped, and both changes are deliberate: a standalone command given no input
+used to inherit the parent's stdin and now reads end-of-file, and an explicit
+relative executable path no longer falls back to `PATH`. Audit the application
+against both rows in Table 3 before upgrading.
 
-| Obligation        | Change                                                                                  | Affects code that…                                                                   |
-| ----------------- | --------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
-| Review if enabled | [A command with no input reads end-of-file](#a-command-with-no-input-reads-end-of-file) | runs a command that reads its own stdin and relied on inheriting the parent's stream |
+| Obligation         | Change                                                                                                      | Affects code that…                                                                                          |
+| ------------------ | ----------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| Required if called | [An explicit relative path never falls back to `PATH`](#an-explicit-relative-path-never-falls-back-to-path) | binds `"./name"` (or another relative path) and relied on it being looked up on `PATH` when no `cwd` is set |
+| Review if enabled  | [A command with no input reads end-of-file](#a-command-with-no-input-reads-end-of-file)                     | runs a command that reads its own stdin and relied on inheriting the parent's stream                        |
 
 _Table 3: Upgrade checklist for applications using 0.2.0-beta3._
 
@@ -1854,6 +1856,111 @@ caller's own timeout or cancellation.
 well as from `cuprum.capture_policy`. The full field list of a capture record
 is in
 [Reading a stream's capture metadata](users-guide.md#reading-a-streams-capture-metadata).
+
+### An explicit relative path never falls back to PATH
+
+In beta3, `bind_executable(PROG, "./tool", allow_relative=True)` was documented
+as selecting the file `./tool` in the run's working directory. In fact it
+normalized `"./tool"` to the bare name `"tool"`, which the operating system
+resolved on `PATH`. With no execution directory supplied, the run could
+therefore start a _different_, `PATH`-installed executable with the same name.
+The working-directory file was never run. A library whose purpose includes
+explicit, safe command construction and deliberate executable substitution must
+not change which executable a binding selects by accident.
+
+An explicit relative path now either selects the file at that path or fails. It
+is anchored at the execution directory when `ExecutionContext.cwd` is set, and
+otherwise resolved against the inherited working directory — never on `PATH`.
+An absent, directory, or non-executable target fails through the ordinary
+launch error (`FileNotFoundError` or `PermissionError`) with no fallback to the
+catalogued name or to a same-named executable elsewhere. The example plants a
+same-named decoy earlier on `PATH` and shows the local file is the one that
+runs. It writes a POSIX shell script as the executable, which is what the
+example's own test does; a Windows deployment supplies an `.exe` or a
+`sys.executable`-based script instead, with the same binding and assertions:
+
+<!-- tested-example: migration-explicit-relative-path -->
+
+```python
+import os
+import stat
+import sys
+import tempfile
+from pathlib import Path
+
+from cuprum import (
+    ExecutionContext,
+    Program,
+    ProgramCatalogue,
+    RunOutputOptions,
+    ScopeConfig,
+    bind_executable,
+    scoped,
+    sh,
+)
+
+SCRIPT = "#!/bin/sh\nprintf '%s\\n' \"$0\"\n"
+
+
+def _write_tool(directory: Path) -> Path:
+    tool = directory / "tool"
+    tool.write_text(SCRIPT, encoding="utf-8")
+    tool.chmod(tool.stat().st_mode | stat.S_IXUSR)
+    return tool
+
+
+TOOL = Program("tool")
+catalogue = ProgramCatalogue.from_programs(TOOL, name="explicit-relative-path")
+
+with tempfile.TemporaryDirectory() as scratch:
+    workdir = Path(scratch, "work")
+    pathdir = Path(scratch, "path")
+    workdir.mkdir()
+    pathdir.mkdir()
+    local = _write_tool(workdir)
+    _write_tool(pathdir)
+    context = ExecutionContext(
+        cwd=str(workdir),
+        env={"PATH": os.pathsep.join([str(pathdir), os.environ["PATH"]])},
+    )
+    with (
+        scoped(ScopeConfig(allowlist=frozenset([TOOL]))),
+        bind_executable(TOOL, "./tool", allow_relative=True),
+    ):
+        result = sh.make(TOOL, catalogue=catalogue)().run_sync(
+            output=RunOutputOptions(capture=True, echo=False),
+            context=context,
+        )
+
+    assert result.resolved_path == str(local), "the local explicit path was run"
+    assert (result.stdout or "").strip() == str(local), "the PATH decoy did not run"
+```
+
+If the application relied on the old behaviour — spelling `"./name"` and
+expecting the platform to find `name` on `PATH` — opt into an intentional
+bare-name lookup by binding `"name"` (no separator) instead.
+
+Two related changes make the distinction usable:
+
+- Directory spellings are refused rather than collapsed to a searchable name.
+  `"."`, `"./"`, and a trailing separator such as `"tool/"` raise
+  `InvalidExecutableBindingError` with the classified reason `DIRECTORY_ONLY` or
+  `TRAILING_SEPARATOR`, because the old normalization ran `"tool/"` as
+  `"tool"` — the same substitution by another spelling.
+- `InvalidExecutableBindingError` is exported from the package root, beside
+  `bind_executable`, so an adapter that catches the registration failure needs
+  one import. It remains importable from `cuprum.executable_binding` and
+  `cuprum.executable_paths` as the same object, still subclasses `ValueError`,
+  and keeps its `program`, `path`, and `reason` attributes with the original
+  spelling.
+
+Constructor validation is unchanged in timing: it is syntactic and happens at
+registration, so a binding may still be created before the file exists. A
+path-like value such as `Path("./tool")` already exposes `"tool"` through
+`os.fspath` and is therefore an intentional bare name; pass the `"./tool"`
+`str` (or an absolute path) to request local-path intent. The advisory
+filesystem check and its limits are unchanged — this change establishes
+path-selection semantics, not inode pinning.
 
 ## For contributors: benchmark and profiling changes
 
