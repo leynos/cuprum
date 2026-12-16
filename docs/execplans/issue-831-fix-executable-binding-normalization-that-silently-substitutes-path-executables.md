@@ -402,6 +402,16 @@ Commit so far: `Keep explicit executable paths out of the PATH namespace`
 - Route-level witnesses with an explicit `cwd` pass even under the defect,
   because a supplied directory already anchored correctly. The no-`cwd` shape
   is the only one that exposes the substitution at every route.
+- The first full gate run surfaced three findings, all in the new tests rather
+  than the production change: the wheel-layout snapshot had to list the new
+  `cuprum/executable_intent.py` module (a wheel ships every imported module);
+  `interrogate` requires a docstring on each nested async helper; and `ty`
+  wanted `BytesCommandResult` for the byte-handle route plus `None`-guarded
+  `stdout` accesses. Each was fixed in `765949d14`.
+- The host volume reached 0 bytes free during the first gate run, which
+  halted it and left the wheel-snapshot failure's cause ambiguous until a
+  re-run on recovered space proved it was the missing module and not an
+  out-of-disk artefact.
 
 ## Decision log
 
