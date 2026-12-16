@@ -223,6 +223,7 @@ PYTEST_TARGETS ?= cuprum/unittests/test_*.py \
   tests/test_distribution_build.py \
   tests/test_import_time_benchmark.py \
   tests/test_import_time_child_process.py \
+  tests/test_import_time_cli.py \
   tests/test_macos_lifecycle_manifest.py \
   tests/test_native_sdist.py \
   tests/test_native_pipeline_hand_off_support.py \

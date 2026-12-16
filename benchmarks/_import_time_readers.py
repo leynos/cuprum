@@ -5,7 +5,7 @@ failure, so both pipes are drained against a hard byte ceiling while the child
 runs: a module that prints in a loop during import is a broken tree rather than
 a large result, and a deadline alone does not bound accumulated bytes.
 
-Both pipes are pumped by one selector loop on the parent thread rather than a
+Both pipes are pumped by one selector loop on a dedicated thread rather than a
 reader thread per stream. A thread parked in ``read`` cannot be woken when a
 descendant inherits a pipe and keeps it open, and closing the pipe underneath it
 can then block; a selector loop with a per-iteration timeout re-checks the
@@ -13,6 +13,11 @@ deadline and the overflow signal every few tens of milliseconds, so it never
 parks indefinitely and the process's own ``close`` never waits on a reader. The
 loop ends at end-of-file on both pipes, at the deadline, or as soon as either
 stream passes the ceiling.
+
+The selector watches *pipes*, which only a POSIX ``select`` accepts: the
+Windows default selector handles sockets and rejects a pipe at registration.
+The benchmark is therefore POSIX-only and says so, rather than failing
+obscurely inside the pump thread.
 """
 
 from __future__ import annotations
@@ -30,6 +35,7 @@ __all__ = [
     "MAX_CHILD_OUTPUT_BYTES",
     "SELECT_INTERVAL_S",
     "Capture",
+    "PumpUnsupportedError",
     "StreamOverflowError",
     "pump_streams",
 ]
@@ -70,6 +76,16 @@ class StreamOverflowError(Exception):
         self.bytes_read = bytes_read
 
 
+class PumpUnsupportedError(RuntimeError):
+    """Raised when this platform cannot pump the child's pipes.
+
+    A selector can watch a pipe only where ``select`` accepts one, which is
+    POSIX; the Windows default selector handles sockets and rejects a pipe at
+    registration. The benchmark therefore reports the platform rather than
+    failing obscurely inside the pump thread.
+    """
+
+
 @dc.dataclass(slots=True)
 class Capture:
     """The shared state one bounded child run fills.
@@ -82,11 +98,16 @@ class Capture:
         The first stream overflow, if either stream passed the ceiling.
     totals : dict[str, int]
         Per-stream byte totals for the ceiling check.
+    failure : BaseException | None
+        Why the pump stopped abnormally, if it did. The pump runs on its own
+        thread, so an exception there would otherwise vanish and the caller
+        would misreport a dead pump as a parse failure or a timeout.
     """
 
     sinks: dict[str, list[bytes]]
     overflow: StreamOverflowError | None = None
     totals: dict[str, int] = dc.field(default_factory=dict)
+    failure: BaseException | None = None
 
 
 def _account(capture: Capture, name: str, chunk: bytes) -> None:
@@ -139,24 +160,72 @@ def pump_streams(
         The ``time.monotonic`` reading after which pumping stops. A descendant
         that inherits a pipe and keeps it open is bounded by this.
 
-    Raises
-    ------
-    RuntimeError
-        If a pipe is unexpectedly absent (it cannot be for ``PIPE``).
+    Notes
+    -----
+    Abnormal failures are recorded in ``capture.failure`` rather than raised.
+    The pump runs on its own thread, where a raised exception would only reach
+    the thread's excepthook; the caller propagates the recorded failure after
+    the join, so the reason survives and nothing is reported against the wrong
+    thread.
     """
     if process.stdout is None or process.stderr is None:  # pragma: no cover
+        capture.failure = RuntimeError("child stdio was not a pipe")
         process.kill()
-        process.wait()
-        msg = "child stdio was not a pipe"
-        raise RuntimeError(msg)
+        return
     names = {process.stdout.fileno(): "stdout", process.stderr.fileno(): "stderr"}
-    selector = selectors.DefaultSelector()
-    for fd in names:
-        selector.register(fd, selectors.EVENT_READ)
     try:
+        selector = _open_pipe_selector()
+    except PumpUnsupportedError as exc:
+        # The child would block forever on a full pipe with nobody draining it,
+        # so it is killed here rather than left for the terminator's deadline.
+        capture.failure = exc
+        process.kill()
+        return
+    try:
+        for fd in names:
+            selector.register(fd, selectors.EVENT_READ)
         _pump_loop(selector, names, capture, deadline)
+    except Exception as exc:  # ruff: ignore[blind-except] - recorded, then re-raised from the caller's thread
+        # Recorded, not raised: the caller re-raises it from its own thread, so
+        # the reason reaches the sample's failure instead of a thread excepthook.
+        capture.failure = exc
     finally:
         selector.close()
+
+
+def _open_pipe_selector(os_name: str | None = None) -> selectors.BaseSelector:
+    """Open the default selector, refusing a platform that cannot watch pipes.
+
+    The check is on the platform, not on the selector class: CPython defines
+    ``SelectSelector`` everywhere, because it wraps ``select.select``, which
+    exists on Windows for *sockets*. Only POSIX ``select`` accepts a pipe, so a
+    class check would pass on a platform where the pump then fails at
+    ``register``.
+
+    Parameters
+    ----------
+    os_name : str | None, default=None
+        The platform to check, defaulting to :data:`os.name`. Taking it as an
+        argument lets a test exercise the refusal without mutating the process.
+
+    Returns
+    -------
+    selectors.BaseSelector
+        A selector registered for file descriptors.
+
+    Raises
+    ------
+    PumpUnsupportedError
+        If *os_name* is not ``posix``.
+    """
+    platform = os.name if os_name is None else os_name
+    if platform != "posix":
+        msg = (
+            "the import benchmark drains child pipes with selectors, which "
+            f"watches pipes on POSIX only; {platform!r} is not supported"
+        )
+        raise PumpUnsupportedError(msg)
+    return selectors.DefaultSelector()
 
 
 def _pump_loop(

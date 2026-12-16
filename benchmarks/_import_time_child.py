@@ -13,6 +13,7 @@ capture into a measurement or a typed failure.
 from __future__ import annotations
 
 import dataclasses as dc
+import math
 import os
 import subprocess  # ruff: ignore[suspicious-subprocess-import] - the child runs argv-built, locally generated code
 import sys
@@ -24,6 +25,7 @@ from benchmarks._import_time_readers import (
     MAX_CHILD_OUTPUT_BYTES,
     SELECT_INTERVAL_S,
     Capture,
+    PumpUnsupportedError,
     pump_streams,
 )
 
@@ -33,6 +35,7 @@ if typ.TYPE_CHECKING:
 __all__ = [
     "DEFAULT_SAMPLE_TIMEOUT_S",
     "MAX_CHILD_OUTPUT_BYTES",
+    "PumpUnsupportedError",
     "invoke_child",
 ]
 
@@ -47,10 +50,18 @@ _MEASUREMENT_FIELD_COUNT = 2
 #: The child's own measurement, printed on one line as ``import=<ms>
 #: modules=<n>``. Kept minimal so the child does no work the parent would have
 #: to subtract.
+#:
+#: The root arrives as ``sys.argv[1]`` and is inserted at the front of
+#: ``sys.path``, not handed over in ``PYTHONPATH``: that variable is a
+#: path-separated list, so a legitimate directory name containing the separator
+#: (``/tmp/beta:3``) would split into two different search entries and measure
+#: the wrong tree. The insertion happens before the timer starts, so it is not
+#: part of the statement time.
 _CHILD_TEMPLATE = """\
 import sys
 import time
 
+sys.path.insert(0, sys.argv[1])
 _started = time.perf_counter()
 {statement}
 _elapsed_ms = (time.perf_counter() - _started) * 1000.0
@@ -61,9 +72,9 @@ print(f"import={{_elapsed_ms:.6f}} modules={{_modules}}")
 """
 
 
-@dc.dataclass(frozen=True, slots=True)
+@dc.dataclass(slots=True)
 class _RunContext:
-    """The inputs a child run needs to report itself.
+    """The inputs and observations a child run needs to report itself.
 
     Attributes
     ----------
@@ -75,25 +86,37 @@ class _RunContext:
         How long the child may run.
     deadline : float
         The ``time.monotonic`` reading at which the terminator kills the child.
+    killed_by_terminator : bool
+        Whether the terminator itself killed the child, set by
+        :func:`_start_terminator`. This is recorded rather than inferred: a
+        negative return code means *some* signal ended the child, and combining
+        that with a deadline reached during the drain afterwards would report a
+        timeout for a child that genuinely failed on its own.
     """
 
     statement: str
     root: pth.Path
     timeout_s: float
     deadline: float
+    killed_by_terminator: bool = False
 
 
-def _child_env(root: pth.Path, pycache_dir: pth.Path | None) -> dict[str, str]:
+def _child_env(pycache_dir: pth.Path | None) -> dict[str, str]:
     """Build the child environment for one isolated measurement.
 
-    An editable install on the developer's machine would otherwise win over the
-    tree under test. ``PYTHONPYCACHEPREFIX`` sends bytecode to *pycache_dir*
-    rather than the tree, so an unpacked archive is never littered yet the
-    second and later samples run warm: the minimum of the samples is then the
-    import time, not the source-compilation time the first sample pays.
+    The environment is cleared rather than inherited, so nothing a developer
+    exported can change what the sample measures: no ``PYTHONPATH`` entry can
+    shadow the tree, and no startup file can leak in. The import root does not
+    travel here at all — it is a child argument, because ``PYTHONPATH`` splits
+    on the platform's path separator and a root containing one would be read as
+    two directories.
 
-    When *pycache_dir* is ``None`` the child writes no bytecode at all, which
-    keeps an archive tree clean at the cost of recompiling every sample.
+    ``PYTHONPYCACHEPREFIX`` sends bytecode to *pycache_dir* rather than the
+    tree, so an unpacked archive is never littered yet the second and later
+    samples run warm: the minimum of the samples is then the import time, not
+    the source-compilation time the first sample pays. When *pycache_dir* is
+    ``None`` the child writes no bytecode at all, which keeps an archive tree
+    clean at the cost of recompiling every sample.
 
     Returns
     -------
@@ -101,7 +124,6 @@ def _child_env(root: pth.Path, pycache_dir: pth.Path | None) -> dict[str, str]:
         The environment mapping for the child process.
     """
     env = {
-        "PYTHONPATH": str(root),
         "PATH": os.defpath,
         "PYTHONNOUSERSITE": "1",
     }
@@ -139,20 +161,31 @@ def _pump_into(
 def _start_terminator(
     process: subprocess.Popen[bytes],
     capture: Capture,
-    deadline: float,
+    context: _RunContext,
 ) -> None:
     """Kill the child at the deadline or as soon as a stream overflows.
 
     Runs on a daemon thread so the caller can block on a plain ``wait()`` with no
-    poll latency. The child is killed when the deadline passes or the pump
-    records an overflow; the caller then sees a plain exit status and decides
-    which failure to report from the capture and the deadline it re-checks.
+    poll latency. When the guard acts it records that in *context*, so the
+    caller can tell a watchdog kill from a child that died on its own.
+
+    The guard also acts on a pump failure: a pump that died is not draining the
+    pipes, so the child would block on a full pipe until the deadline.
     """
 
+    def should_kill() -> bool:
+        """Report whether the child must be killed now."""
+        return (
+            capture.overflow is not None
+            or capture.failure is not None
+            or time.monotonic() >= context.deadline
+        )
+
     def guard() -> None:
-        """Kill the child once the deadline passes or an overflow is recorded."""
+        """Kill the child once the deadline, an overflow, or a pump failure hits."""
         while process.poll() is None:
-            if capture.overflow is not None or time.monotonic() >= deadline:
+            if should_kill():
+                context.killed_by_terminator = True
                 process.kill()
                 return
             time.sleep(SELECT_INTERVAL_S)
@@ -194,12 +227,16 @@ def invoke_child(
     ImportError
         If the statement fails; the child's (bounded) stderr is included so a
         broken tree reports its own traceback rather than a parse failure here.
+    PumpUnsupportedError
+        If this platform cannot pump the child's pipes.
     ValueError
-        If either stream exceeds :data:`MAX_CHILD_OUTPUT_BYTES`; the message
-        names the stream, statement, and tree.
+        If *timeout_s* is not finite and positive, or either stream exceeds
+        :data:`MAX_CHILD_OUTPUT_BYTES`; the message names the stream, statement,
+        and tree.
     TimeoutExpired
         If the child outlives *timeout_s*, propagated from the wait.
     """  # ruff: ignore[docstring-extraneous-exception] - errors propagate from _interpret and the wait
+    _require_finite_timeout(timeout_s)
     code = _CHILD_TEMPLATE.format(statement=statement)
     started = time.perf_counter() * 1000.0
     capture = Capture(sinks={"stdout": [b""], "stderr": [b""]})
@@ -208,20 +245,38 @@ def invoke_child(
         statement=statement, root=root, timeout_s=timeout_s, deadline=deadline
     )
     with subprocess.Popen(  # ruff: ignore[subprocess-without-shell-equals-true] - argv form; the child code is generated here, not caller input
-        [sys.executable, "-P", "-S", "-c", code],
+        [sys.executable, "-P", "-S", "-c", code, str(root)],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         cwd=os.sep,
-        env=_child_env(root, pycache_dir),
+        env=_child_env(pycache_dir),
     ) as process:
         pump = _pump_into(process, capture, deadline)
-        _start_terminator(process, capture, deadline)
+        _start_terminator(process, capture, context)
         returncode = process.wait()
         # Stamp the total at child exit, before the drain and join below, so it
         # is the process lifetime rather than "exit plus drain".
         total_ms = time.perf_counter() * 1000.0 - started
         pump.join(timeout_s + SELECT_INTERVAL_S)
     return _interpret(capture, returncode, context, total_ms)
+
+
+def _require_finite_timeout(timeout_s: float) -> None:
+    """Refuse a timeout that would leave the child unbounded.
+
+    :class:`~benchmarks._import_time_sampling.SampleConfig` validates its own
+    timeout, but :func:`~benchmarks._import_time_sampling.measure_once` calls
+    here directly and the command line can deliver ``float('inf')``. Validating
+    at the launch boundary covers both routes.
+
+    Raises
+    ------
+    ValueError
+        If *timeout_s* is not finite and greater than zero.
+    """
+    if not math.isfinite(timeout_s) or timeout_s <= 0:
+        msg = f"timeout_s must be finite and positive, got {timeout_s!r}"
+        raise ValueError(msg)
 
 
 def _interpret(
@@ -242,19 +297,25 @@ def _interpret(
     ImportError
         If the child exited non-zero for its own reasons; its bounded stderr is
         included.
+    RuntimeError
+        If the pump itself failed, with the original failure as its cause.
     TimeoutExpired
         If the terminator killed the child at the deadline rather than for an
         overflow.
     ValueError
         If either stream overflowed the byte ceiling.
     """
+    if capture.failure is not None:
+        msg = f"the pump draining {context.statement!r} from {context.root} failed"
+        raise RuntimeError(msg) from capture.failure
     if capture.overflow is not None:
         msg = f"importing {context.statement!r} from {context.root} {capture.overflow}"
         raise ValueError(msg)
-    # A kill at the deadline shows up as a signal status; the pump records no
-    # overflow in that case, so the timeout is distinguishable from a real exit.
-    was_killed_at_deadline = returncode < 0 and time.monotonic() >= context.deadline
-    if was_killed_at_deadline:
+    # Whether the watchdog acted is recorded as it acted, not inferred here from
+    # a negative return code: the drain can reach the deadline after a child
+    # that some other signal ended, and that child's failure would then be
+    # misreported as a timeout.
+    if context.killed_by_terminator:
         msg = (
             f"importing {context.statement!r} from {context.root} did not "
             f"finish within {context.timeout_s:.0f}s"

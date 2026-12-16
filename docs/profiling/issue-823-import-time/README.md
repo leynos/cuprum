@@ -12,6 +12,8 @@ recalculate the figures rather than trust them.
 - `interpreter.txt`: the exact interpreter every timing sample ran on.
 - `beta2-vs-beta3.json`: the reported regression, measured interleaved.
 - `beta3-vs-candidate.json`: the delivered change, measured interleaved.
+- `candidate-statement-paths.json`: the delivered tree under one statement per
+  access path, so a bare import is not confused with a catalogue lookup.
 - `importtime-beta2.txt`, `importtime-beta3.txt`: `-X importtime` profiles.
 - `module-sets/`: the `cuprum.*` module set each statement reached.
 

@@ -12034,6 +12034,14 @@ scoped to the facade. On CPython 3.13, interleaved on the same host:
 | `import cuprum`                                    | 221           | 2                 | 183.8 ms  | 6.5 ms        |
 | `from cuprum import Program, ProgramCatalogue, sh` | 221           | 210               | 164.2 ms  | 156.6 ms      |
 
+The first row is the bare import and nothing else. Reaching a name resolves it
+through `__getattr__`, which imports the module that defines it, so the saving
+depends on which name is touched: `cuprum.Program` costs 3 modules and about 7
+ms, while `cuprum.ProgramCatalogue` costs 6 modules and about 19 ms because it
+pulls in `cuprum.catalogue`. The 2-module figure is therefore the floor a
+caller that imports the package without using it pays, not the cost of any
+particular use.
+
 The second row is the honest limit: importing `cuprum.sh` still loads the run
 path's own closure, so a one-shot caller that builds and runs a command does
 not benefit. The growth between beta2 and beta3 is in that closure — 148
@@ -12043,6 +12051,7 @@ and the ordinary internal imports listed in
 [the issue's ExecPlan](execplans/issue-823-investigate-import-time-cost-growth-between-beta2-and-beta3.md)),
 not deferring the facade. `benchmarks/import_time_benchmark.py` measures the
 before/after reproducibly; the raw records are under
-`docs/profiling/issue-823-import-time/`.
+`docs/profiling/issue-823-import-time/`, including
+`candidate-statement-paths.json`, which holds one sample set per access path.
 
 [issue-823]: https://github.com/leynos/cuprum/issues/823

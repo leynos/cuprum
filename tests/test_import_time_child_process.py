@@ -8,16 +8,27 @@ captured line, and the typed failure each broken tree produces.
 
 from __future__ import annotations
 
+import sys
 import typing as typ
 
 import pytest
 
 from benchmarks import _import_time_child as child
+from benchmarks import _import_time_readers as readers
 from benchmarks import import_time_benchmark as bench
 from tests.helpers.import_time import suite_root
 
 if typ.TYPE_CHECKING:
     import pathlib as pth
+
+# Every case here launches a real child whose pipes the parent drains with
+# `selectors`, which watches pipes on POSIX only. `pump_streams` refuses the
+# unsupported platform explicitly, and these cases would exercise that refusal
+# rather than the behaviour they name.
+pytestmark = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="The benchmark drains child pipes with POSIX selectors.",
+)
 
 
 def test_parse_child_stdout_takes_the_last_measurement_line() -> None:
@@ -76,6 +87,70 @@ def test_measure_once_refuses_oversized_child_stderr(tmp_path: pth.Path) -> None
     )
 
     with pytest.raises(ValueError, match=r"to stderr, over the .* bound"):
+        bench.measure_once(root, "import cuprum", timeout_s=30.0)
+
+
+def test_the_pump_refuses_a_platform_without_pipe_selectors() -> None:
+    """A non-POSIX platform is refused by name, not left to fail later.
+
+    The refusal is driven through the injected platform so the case is
+    testable: CPython defines ``SelectSelector`` on every platform, so the
+    class alone cannot say whether a pipe can be watched.
+    """
+    with pytest.raises(child.PumpUnsupportedError, match="'nt' is not supported"):
+        readers._open_pipe_selector(os_name="nt")
+
+
+def test_a_self_terminated_child_is_not_reported_as_a_timeout(
+    tmp_path: pth.Path,
+) -> None:
+    """A signal exit the watchdog did not cause keeps its own failure.
+
+    The terminator's decision is recorded as it acts. Inferring a timeout from
+    "negative return code and the deadline has passed" misreports a child that
+    ended itself with a signal, because the drain can reach the deadline after
+    the child is already gone.
+
+    That is arranged here: the child leaves a descendant holding its stdout
+    open and then kills itself. The pump cannot reach end-of-file until the
+    deadline, so the clock has passed it while the watchdog never acted.
+    """
+    root = suite_root(
+        tmp_path,
+        "tree",
+        '"""Package."""\n\n'
+        "import os\n"
+        "import signal\n"
+        "import subprocess\n"
+        "import sys\n\n"
+        "# The descendant inherits stdout, so the parent's drain sees no EOF.\n"
+        "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(2)'])\n"
+        "os.kill(os.getpid(), signal.SIGKILL)\n",
+    )
+
+    with pytest.raises(ImportError):
+        bench.measure_once(root, "import cuprum", timeout_s=0.3)
+
+
+def test_a_pump_failure_propagates_rather_than_masquerading(
+    tmp_path: pth.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A pump that cannot watch pipes fails the sample with its own reason.
+
+    The pump runs on a thread, so an exception there is invisible to the caller
+    unless it is recorded. Without that, an unsupported platform would look like
+    a parse failure or a timeout.
+    """
+    root = suite_root(tmp_path, "tree", '"""Package."""\n')
+
+    def refuse() -> typ.NoReturn:
+        """Stand in for a selector that cannot watch pipes."""
+        reason = "no pipe selector here"
+        raise child.PumpUnsupportedError(reason)
+
+    monkeypatch.setattr("benchmarks._import_time_readers._open_pipe_selector", refuse)
+
+    with pytest.raises(RuntimeError, match="the pump draining"):
         bench.measure_once(root, "import cuprum", timeout_s=30.0)
 
 

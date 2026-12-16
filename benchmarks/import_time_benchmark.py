@@ -19,14 +19,14 @@ Measure the default entry points of the working tree:
 
 .. code-block:: shell
 
-    uv run python benchmarks/import_time_benchmark.py --repeat 20 \\
+    uv run python benchmarks/import_time_benchmark.py --repeat 20 \
       --output dist/benchmarks/import-time.json
 
 Compare a candidate tree against a baseline tree, interleaving their runs:
 
 .. code-block:: shell
 
-    uv run python benchmarks/import_time_benchmark.py --repeat 30 \\
+    uv run python benchmarks/import_time_benchmark.py --repeat 30 \
       --compare /tmp/trees/beta2 --compare /tmp/trees/beta3
 
 The ``--compare`` values are import roots: a directory that *contains* the

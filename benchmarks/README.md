@@ -184,6 +184,13 @@ median sample beside the number of `cuprum.*` modules the statement loaded; the
 minimum is the figure to quote on a loaded host, because contention can only
 make a run slower.
 
+The import root reaches the child as an argument inserted into `sys.path`, not
+through `PYTHONPATH`: that variable is a path-separated list, so a legitimate
+directory name containing the separator would silently measure a different
+tree. The harness drains the child's pipes with `selectors`, which watches
+pipes on POSIX only, so it is POSIX-only and refuses other platforms with
+`PumpUnsupportedError`.
+
 Measure the default entry points of the working tree:
 
 ```bash

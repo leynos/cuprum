@@ -175,7 +175,10 @@ between roots on one pinned CPython 3.13.13:
 
 Two facts decide it. First, a bare `import cuprum` collapses to a couple of
 modules and single-digit milliseconds under a lazy `__init__`, so the change is
-real for a caller that only reaches the catalogue. Second, the
+real for a caller that imports the package and touches nothing. It is *not* a
+claim about a caller that reaches the catalogue: resolving `ProgramCatalogue`
+runs `__getattr__`, which imports `cuprum.catalogue`, so that path still pays
+for the catalogue's own closure. Second, the
 `from cuprum import Program, ProgramCatalogue, sh` shape — the one every
 one-shot command shim and the README's own example write — still loads the whole
 `cuprum.sh` closure, 183 modules, and its measured time is indistinguishable
@@ -184,13 +187,14 @@ the package facade.
 
 - D4 (2026-12-14): implement the lazy `cuprum/__init__.py` (issue Task 2). It is
   the change the issue asked for, it is compatible (every name still resolves
-  by identity), and it removes the facade's ~12-module contribution plus the
-  catalogue-only path's entire cost. It is *not* claimed to fix the one-shot
-  `run_sync` path, whose cost is the `cuprum.sh` closure; the plan records that
-  cost as the primary finding and proposes it as follow-up work rather than
-  attempting a risky restructuring of the run-path import graph under this
-  issue's scope tolerance (C1 — the deliverable, not the profiled family, is
-  what the issue's third task scopes).
+  by identity), and it removes the facade's ~12-module contribution and the
+  cost of importing the package without touching it. It is *not* claimed to fix
+  the one-shot `run_sync` path, whose cost is the `cuprum.sh` closure, nor the
+  catalogue-access path, which imports `cuprum.catalogue` on first access; the
+  plan records that cost as the primary finding and proposes it as follow-up
+  work rather than attempting a risky restructuring of the run-path import
+  graph under this issue's scope tolerance (C1 — the deliverable, not the
+  profiled family, is what the issue's third task scopes).
 - D5 (2026-12-14): the lazy facade caches each resolved object in the module
   globals and raises `AttributeError` for an unknown name, so
   `from cuprum import X`, `cuprum.X`, `dir(cuprum)` and `help(cuprum)` keep
@@ -212,8 +216,25 @@ same host, on the same pinned CPython 3.13.13:
 
 The delivered bare import loads two modules rather than the prototype's one
 because the export table, `cuprum/_exports.py`, is a real module that must be
-imported to know the mapping. That is the irreducible cost of the facade itself
-and it is not on the command-run path.
+imported to know the mapping. That is the irreducible cost of the facade
+itself, and `cuprum/__init__.py` imports it unconditionally, so every path
+through the package — including the command-run path — includes it. It is two
+modules out of the hundreds a command run loads, not an avoided cost.
+
+The two-module figure belongs to `import cuprum` with no subsequent access.
+Touching a name resolves it through `__getattr__`, which imports the module
+that defines it, so the cost depends on which name is reached. Measured on the
+same host with the same driver, 20 samples per statement:
+
+| statement (delivered tree)    | modules | min      | median   |
+| ----------------------------- | ------- | -------- | -------- |
+| `import cuprum`               | 2       | 6.6 ms   | 7.4 ms   |
+| `from cuprum import Program`  | 3       | 6.6 ms   | 7.4 ms   |
+| `... import ProgramCatalogue` | 6       | 19.2 ms  | 22.6 ms  |
+| `... import Program, ... sh`  | 216     | 176.2 ms | 189.9 ms |
+| `import cuprum.sh`            | 216     | 178.2 ms | 195.4 ms |
+
+The raw document is `candidate-statement-paths.json` beside the other evidence.
 
 What did *not* move is the honest limit: the `sh` import is 210 modules against
 221 and its time is within noise of beta3. The regression the issue reported is
@@ -221,6 +242,16 @@ in `cuprum.sh`'s run path, not in `__init__.py`, so a one-shot caller that
 builds and runs a command still pays it. That is recorded here and in the
 developers' guide as the follow-up the profile justifies, not quietly claimed
 as fixed.
+
+The `sh` row of the table above reads 216 rather than 210 because it was taken
+later, after `main`'s head-bounded capture work (#825) added six modules to the
+run path: `cuprum._capture_bound`, `cuprum._capture_head_accumulator`,
+`cuprum._capture_head_policy`, `cuprum._capture_outcome`,
+`cuprum.sh.output_views` and `cuprum.sh.partial_output_views`. Comparing the two
+module sets shows exactly those six added and none removed. The two counts are
+not a discrepancy to reconcile: each belongs to the tree it was measured on,
+and the conclusion — the run path dominates, the facade does not — holds on
+both.
 
 Lessons:
 
