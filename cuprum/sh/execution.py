@@ -149,9 +149,8 @@ class ExecutionContext:
         Environment policy applied when rendering ``env``.
     process_group:
         Teardown ownership of the child's group; see
-        :class:`ProcessGroupPolicy` for what each member does. A member may be
-        given as the enum or as its string spelling, which ``__post_init__``
-        resolves and rejects if it names none.
+        :class:`ProcessGroupPolicy`. A member may be given as the enum or as
+        its string spelling, which ``__post_init__`` resolves and rejects.
     teardown_timeout:
         Optional bound, in seconds, on the caller's wait for a live byte
         handle's ``async with`` teardown; ``None`` waits however long it takes.
@@ -191,7 +190,8 @@ class ExecutionContext:
             self, "process_group", _parse_process_group_policy(self.process_group)
         )
         cleanup_grace = _validate_timeout(
-            self.native_pump_cleanup_grace, "ExecutionContext cleanup grace"
+            self.native_pump_cleanup_grace,
+            "ExecutionContext native_pump_cleanup_grace",
         )
         if cleanup_grace is None:
             msg = "ExecutionContext native_pump_cleanup_grace must not be None"
