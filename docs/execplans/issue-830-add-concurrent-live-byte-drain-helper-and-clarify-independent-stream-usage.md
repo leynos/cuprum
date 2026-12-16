@@ -172,6 +172,16 @@ needed no budget increase, and the split-module style there is reused here.
   migration, roadmap, and contents updates. Every published example executes in
   the documentation gate.
 - [ ] Milestone 4: commit gates, CodeRabbit review, draft pull request, merge.
+  - [x] (2026-12-16) `make fmt`, `make check-fmt`, `make typecheck`, `make
+    markdownlint`/spelling, `make skylos`, and the documentation-example gate
+    pass.
+  - [x] (2026-12-16) `make lint`'s Pylint pass found the BDD module at 432
+    lines, over the 400 ceiling; the module was split.
+  - [x] (2026-12-16) `make test`'s only failure is
+    `test_a_case_variant_of_an_accepted_file_is_rejected`, a pre-existing
+    Hypothesis `filter_too_much` health check in a module this change does not
+    touch; it passes alone, including under the failing seed.
+  - [ ] Re-run the full `make test` after the module split.
 
 ## Surprises & discoveries
 
@@ -244,6 +254,14 @@ needed no budget increase, and the split-module style there is reused here.
   mutated in one loop, so a refusal on the second reader left the first
   claimed. The stateful model caught it, and a seeded mutant confirms the model
   rejects the non-atomic version.
+- A `type` alias evaluates its right-hand side lazily, so importing
+  `collections.abc` only under `TYPE_CHECKING` kept `get_type_hints` working
+  while `ByteConsumer.__value__` raised `NameError`. The import is now a
+  runtime one, matching `EchoStream`, and a test pins the alias's value.
+- The behaviour suite's 400-line Pylint limit applies to `tests/behaviour`
+  through `PYLINT_STRICT_TARGETS`; the `--disable=too-many-lines` invocation
+  covers only `PYLINT_TEST_TARGETS`. A new behaviour module there must stay
+  inside the limit or move its support code beside it.
 
 ## Outcomes & retrospective
 
