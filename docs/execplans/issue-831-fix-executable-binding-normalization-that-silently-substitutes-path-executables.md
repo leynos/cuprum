@@ -380,8 +380,8 @@ path-selection semantics, not inode pinning or a sandbox.
       CHANGELOG, beta3 migration notes; all new examples gated and passing)
 - [ ] EP-M6: full gates, CodeRabbit, draft PR, merge (in progress)
 
-Draft pull request: <https://github.com/leynos/cuprum/pull/870>. Pull-request CI
-on the final HEAD is the authoritative run; the empty commits carry no
+Draft pull request: <https://github.com/leynos/cuprum/pull/870>. Pull-request
+CI on the final HEAD is the authoritative run; the empty commits carry no
 `[skip ci]` marker so each starts it.
 
 Gate status at `f83395db1`:
@@ -397,9 +397,10 @@ Gate status at `f83395db1`:
   full local `make test` run is in progress on recovered disk.
 - `make markdownlint`, `make nixie` — pass.
 - Pull-request CI: 17 checks green including `lint-test`, all five wheel builds
-  plus `verify-wheel-install`, both extension-gated suites, `Modern stable Rust
-  validation`, `POSIX process lifecycle`, and the Python 3.13/3.14/3.15 test
-  jobs; only `coverage` was still running at the last observation.
+  plus `verify-wheel-install`, both extension-gated suites,
+  `Modern stable Rust validation`, `POSIX process lifecycle`, and the Python
+  3.13/3.14/3.15 test jobs; only `coverage` was still running at the last
+  observation.
 - Earlier runs surfaced and fixed three test-only findings (`765949d14`), the
   wheel-snapshot entry, and the three CodeScene findings (`5b2d74331`,
   `386418c3f`).
