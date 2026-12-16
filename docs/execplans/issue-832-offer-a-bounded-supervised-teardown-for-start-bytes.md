@@ -5,7 +5,7 @@ This ExecPlan (execution plan) is a living document. The sections `Constraints`,
 `Outcomes & retrospective`, `Conformance basis`, and `Verification plan` must
 be kept up to date as work proceeds.
 
-Status: IN PROGRESS
+Status: COMPLETE
 
 ## Purpose / big picture
 
@@ -551,10 +551,36 @@ touched.
 
 ## Outcomes & retrospective
 
-Not yet complete. On completion this section will state which acceptance checks
-passed, what the measured gate results were, and what the implementation taught
-about the teardown contract. Anything left undone will be stated as an explicit
-remaining gap rather than omitted.
+Delivered. `ExecutionContext.teardown_timeout` bounds the caller's wait for a
+live byte handle's `async with` teardown; when it expires the same stop, reap,
+and settlement continue under a task `cuprum/_teardown_supervisor.py` retains
+and reports on the `teardown_error` event with `operation="reap"`. With the
+field unset, `RunningBytesCommand.__aexit__` delegates to the shared base and
+nothing new runs.
+
+The acceptance checks that carried the design were the ordering examples and
+the property layer, not the volume counts: the default-path example and its
+bounded counterpart distinguish supervision from cancellation, and the
+post-handoff `settled` assertion is what proves settlement was not skipped.
+Both mutation checks — swallowing the failure, and removing the bound — failed
+the suite for the intended reason.
+
+Two lessons are worth carrying forward, both from the rebase onto `main`:
+
+- A long-lived branch can lose its ADR number. `main` accepted ADR-036 while
+  this branch was open, so this record became ADR-037. The renumbering was
+  mechanical because every reference pointed at the filename, not the number.
+- The 400-line ceiling is a merge hazard, not just a per-commit one. Two
+  branches can each pass the gate and still exceed it once their additions to
+  the same module combine; `cuprum/sh/execution.py` went to 411 lines on the
+  merge. Trimming prose is the fix, and it must not drop a contract clause.
+
+Remaining gap, stated rather than omitted: the bound covers the caller's wait
+only. A later `terminate()` or `kill()` on the same handle queues behind
+`stop_lock`, which the supervised stop still holds while it waits for an
+unbounded post-`SIGKILL` reap, so a second control call can stay blocked until
+the child exits. That wait pre-exists this change and is documented in the
+ADR rather than resolved here.
 
 ## Verification plan
 
@@ -616,16 +642,22 @@ closes the loop; and a `SIGKILL` aimed at a process in uninterruptible sleep is
 delivered when that kernel wait completes. The last is the issue's premise and
 is why this defers the reap instead of retrying the signal.
 
-A finite contract, so named examples and one parametrized validation table are
-the proportionate methods; no property test, model check, or proof is planned,
-because the behaviour turns on ordering between a small number of explicitly
-gated steps rather than on an input domain. The `ExecutionContext` validation
-table is parameterized over its accepted and rejected values, which is the
-whole of that boundary.
+The named examples are the primary methods, with one parametrized table for
+`ExecutionContext` validation. Review added a property layer beyond that
+proportionate baseline: `cuprum/unittests/test_byte_teardown_bound_properties.py`
+generates orderings of the stop's completion, the cancellation's arrival, and
+the bound's expiry, and asserts that the caller's wait never exceeds its bound
+and that settlement never runs twice. It is bounded — at most six yields and a
+50 ms bound per case — so no case can hang the suite, and it uses
+`asyncio.wait` rather than `asyncio.wait_for` precisely so a broken
+implementation fails on the observed timeout instead of stalling. Non-vacuity:
+removing the bound makes the property fail with the overflow sentinel, and the
+live orderings are real `asyncio` interleavings rather than a model.
 
 No formal verification is selected for this work. There is no non-trivial
 invariant over unbounded inputs to prove: the properties are lifecycle
-orderings, and the gated examples above observe them directly.
+orderings over bounded interleavings, and both the gated examples and the
+property layer observe them directly.
 
 ## Revision note
 
