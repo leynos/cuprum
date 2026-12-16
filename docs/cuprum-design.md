@@ -366,7 +366,10 @@ name, so the child resolves it against its inherited directory and never on
 directory, and otherwise handed to the platform, including on `PATH`. A foreign
 drive-letter spelling on a POSIX host carries no POSIX separator, so it is
 anchored against the working directory rather than passed through, which makes
-the lookup fail closed instead of finding an unrelated executable.
+the lookup fail closed instead of finding an unrelated executable. A `cwd` of
+`"."` would compose an explicit path down to a bare name the same way; the
+helper keeps the explicit spelling instead, so the invariant holds even off the
+execution path, which always supplies an absolute anchor.
 
 The pure resolver is deliberately not made absolute for a relative execution
 directory: its documented contract is a verbatim join, the execution path
