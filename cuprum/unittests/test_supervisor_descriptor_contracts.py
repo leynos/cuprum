@@ -22,11 +22,11 @@ if typ.TYPE_CHECKING:
     from cuprum._supervisor_channel import _AsyncFrameReader
 
 from cuprum._supervisor_fds import above_standard
-from cuprum._supervisor_handshake import _ReclaimContext
 from cuprum._supervisor_process import (
     _SupervisedProcess,
 )
 from cuprum._supervisor_protocol import _FrameDecoder
+from cuprum._supervisor_reclaim import _ReclaimContext
 from cuprum._supervisor_spawn import (
     _reclaim_supervisor,
     _start_supervisor,
@@ -87,9 +87,9 @@ def test_an_unreapable_supervisor_is_reported(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """A supervisor that survives SIGKILL leaves a visible warning."""
-    monkeypatch.setattr("cuprum._supervisor_handshake._RECLAIM_TIMEOUT_S", 0.01)
+    monkeypatch.setattr("cuprum._supervisor_reclaim._RECLAIM_TIMEOUT_S", 0.01)
 
-    with caplog.at_level(logging.WARNING, logger="cuprum._supervisor_handshake"):
+    with caplog.at_level(logging.WARNING, logger="cuprum._supervisor_reclaim"):
         status = asyncio.run(
             _reclaim_supervisor(
                 typ.cast(
@@ -242,7 +242,7 @@ def test_records_recovered_before_the_deadline_still_report_cleanup(
     evidence a command existed; discarding it on timeout would suppress the
     missing-final report for a supervisor that really did create one.
     """
-    monkeypatch.setattr("cuprum._supervisor_handshake._RECLAIM_TIMEOUT_S", 0.3)
+    monkeypatch.setattr("cuprum._supervisor_reclaim._RECLAIM_TIMEOUT_S", 0.3)
 
     with caplog.at_level(logging.WARNING, logger="cuprum._supervised_cleanup"):
         status = asyncio.run(
@@ -278,7 +278,7 @@ def test_a_never_ending_channel_cannot_extend_the_reclaim_budget(
     allowed to, so the reclaim must return once its one shared budget has
     elapsed, keeping the reaped status and whatever it had already read.
     """
-    monkeypatch.setattr("cuprum._supervisor_handshake._RECLAIM_TIMEOUT_S", 0.3)
+    monkeypatch.setattr("cuprum._supervisor_reclaim._RECLAIM_TIMEOUT_S", 0.3)
 
     started = time.monotonic()
     status = asyncio.run(
