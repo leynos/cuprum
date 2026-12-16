@@ -84,12 +84,17 @@ def test_sigkill_uses_the_forced_method() -> None:
     assert not process.terminated, "SIGKILL must not use the graceful method"
 
 
-def test_an_absent_target_is_silent() -> None:
+def test_an_absent_target_is_silent(caplog: pytest.LogCaptureFixture) -> None:
     """A target that vanished before the signal is tolerated without a record."""
     process = _RecordingProcess(ProcessLookupError())
 
-    assert not _deliver(process, signal_number=signal.SIGTERM), (
-        "an absent target must report that nothing was delivered"
+    with caplog.at_level(logging.WARNING):
+        delivered = _deliver(process, signal_number=signal.SIGTERM)
+
+    assert not delivered, "an absent target must report that nothing was delivered"
+    assert "cuprum.teardown_signal_failed" not in caplog.text, (
+        "an absent target is the tolerated race, so it must emit no record; "
+        f"got {caplog.messages!r}"
     )
 
 

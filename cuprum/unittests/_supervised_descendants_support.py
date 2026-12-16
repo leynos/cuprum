@@ -326,10 +326,41 @@ def _reap_on_failure(pid_file: Path, *, context: str) -> cabc.Iterator[None]:
         os_kill_and_wait(pid_file, context=context)
 
 
+@contextlib.asynccontextmanager
+async def _reap_on_failure_async(
+    pid_file: Path,
+    *,
+    context: str,
+) -> cabc.AsyncIterator[None]:
+    """Give an async case the same fallback reap as the sync helper.
+
+    A case already running a loop cannot use the synchronous helper: its
+    fallback reaps through ``asyncio.run``, which refuses to nest.
+    """
+    try:
+        yield
+    finally:
+        # File IO goes to a thread: this runs on the case's own event loop,
+        # and a blocking read here would stall the loop the reap is settling.
+        contents = await asyncio.to_thread(
+            lambda: pid_file.read_text(encoding="utf-8") if pid_file.exists() else ""
+        )
+        if contents:
+            pid = int(contents)
+            running = await asyncio.to_thread(
+                lambda: observe_exit(pid) is ExitObservation.RUNNING
+            )
+            if running:
+                with contextlib.suppress(ProcessLookupError):
+                    os.kill(pid, signal.SIGKILL)
+            await wait_dead(pid, context=context)
+
+
 __all__ = [
     "_TreeRun",
     "_linux_only",
     "_reap_on_failure",
+    "_reap_on_failure_async",
     "assert_running",
     "captured_text",
     "os_kill_and_wait",

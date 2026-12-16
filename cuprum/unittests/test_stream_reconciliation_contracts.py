@@ -25,11 +25,11 @@ from cuprum._capture_accumulators import build_accumulator
 from cuprum._capture_decode import _DecodeSettings
 from cuprum._stream_drain_finish import _CapturedDrain
 from cuprum._subprocess_stream_deadline import (
+    _cancel_and_collect_settled_payloads,
     _CollectionContext,
     _CollectionExpiredError,
     _CollectionExpiry,
     _reconcile_collection_timeout,
-    _settled_consumer_payloads,
 )
 from cuprum._subprocess_stream_post_exit import _WriterCompletion
 from cuprum._subprocess_stream_run import (
@@ -215,18 +215,21 @@ def test_the_production_reconcile_settles_readers_on_twice_cancellation() -> Non
                 readers_cancelling=readers_cancelling,
                 released=released,
             )
+            # Asserted before the teardown gather: the gather settles the
+            # readers itself, so checking after it would pass for a reconcile
+            # that returned before they settled.
+            assert all(consumer.done() for consumer in consumers), (
+                "every run-owned reader must be settled at return"
+            )
+            assert all(consumer.cancelled() for consumer in consumers), (
+                "the readers must be cancelled, not left running"
+            )
+            assert closed, "the output transports must be released at return"
         finally:
             # A failed assertion must not strand a parked reader past the case.
             released.set()
             reconciliation.cancel()
             await asyncio.gather(reconciliation, *consumers, return_exceptions=True)
-        assert all(consumer.done() for consumer in consumers), (
-            "every run-owned reader must be settled at return"
-        )
-        assert all(consumer.cancelled() for consumer in consumers), (
-            "the readers must be cancelled, not left running"
-        )
-        assert closed, "the output transports must be released at return"
 
     asyncio.run(run_case())
 
@@ -283,7 +286,7 @@ def test_an_expired_reconciliation_reports_settled_capture(
 
     monkeypatch.setattr("cuprum._subprocess_stream_deadline._reconcile_bounded", expire)
     # The recovery module owns `_drain_context`'s binding for the settled-payload
-    # read, so this is the one its `_settled_consumer_payloads` resolves.
+    # read, so this is the one its `_cancel_and_collect_settled_payloads` resolves.
     monkeypatch.setattr(
         "cuprum._subprocess_stream_recovery._drain_context",
         lambda *_args, **_kwargs: types.SimpleNamespace(
@@ -406,7 +409,7 @@ def test_a_failed_stream_does_not_hide_its_neighbours_capture() -> None:
             tasks=_owned_tasks((stdout_task, stderr_task)),
             pid=None,
         )
-        return _settled_consumer_payloads(ctx)
+        return _cancel_and_collect_settled_payloads(ctx)
 
     stdout_text, stderr_text = asyncio.run(run_case())
 
@@ -477,7 +480,7 @@ async def _read_settled_task(
     """Read the settled payloads in a task, as the expiry route does."""
     # Yield once so the task is observably a task, not an inline call.
     await asyncio.sleep(0)
-    return _settled_consumer_payloads(ctx)
+    return _cancel_and_collect_settled_payloads(ctx)
 
 
 async def _release_parked(

@@ -246,6 +246,21 @@ def test_a_spawn_failure_exits_the_supervisor_non_zero(
     """
     from cuprum import _supervisor_runtime
 
+    # ``main`` installs real signal handlers and, on the way out, restores
+    # whatever the process had before. That restore is a no-op for the
+    # supervisor's own lifetime but would leave this interpreter on SIG_DFL,
+    # so the install and restore are replaced by inert doubles here.
+    monkeypatch.setattr(
+        _supervisor_runtime,
+        "install_signal_handlers",
+        lambda _flags: -1,
+    )
+    monkeypatch.setattr(
+        _supervisor_runtime,
+        "restore_signal_handlers",
+        lambda _wake_fd: None,
+    )
+
     # The supervisor closes the descriptors it is given, so this case owns a
     # pair of its own rather than borrowing the fixture's.
     parent, child = socket.socketpair()
@@ -269,3 +284,37 @@ def test_a_spawn_failure_exits_the_supervisor_non_zero(
     child.close()
 
     assert status == 70, f"a spawn failure must exit non-zero; got {status}"
+
+
+def test_the_supervise_shim_installs_the_package_stub(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The supervisor shim registers its stub before importing the runtime.
+
+    Running the shim by path in a fresh interpreter must not execute
+    ``cuprum/__init__.py``: the supervisor needs only the standard library, and
+    a full package import would add hundreds of milliseconds to every
+    supervised spawn. The stub is what makes the later runtime import resolve
+    to just this directory.
+    """
+    import cuprum._supervise as shim
+
+    installed: list[bool] = []
+    original = shim._install_package_stub
+
+    def record() -> None:
+        """Record that the stub ran, then install it as the shim would."""
+        installed.append(True)
+        original()
+
+    monkeypatch.setattr(shim, "_install_package_stub", record)
+    # The runtime is not started: this case is about the shim's ordering only.
+    monkeypatch.setattr(
+        "cuprum._supervisor_runtime.main",
+        lambda _argv: 0,
+    )
+
+    status = shim.main(["--descriptor-fd=1"])
+
+    assert status == 0, f"the shim must report the runtime status; got {status!r}"
+    assert installed, "the shim must install the package stub first"

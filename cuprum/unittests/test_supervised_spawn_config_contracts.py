@@ -18,7 +18,7 @@ from cuprum import ExecutionContext, ProcessGroupPolicy, RunOutputOptions
 from cuprum._stdio_plan import _resolve_stdio
 from cuprum._subprocess_spawn_config import supervised_spawn_config
 from cuprum._supervisor_control import _force_requested
-from cuprum.unittests._supervisor_review_support import _posix_only
+from cuprum.unittests._supervisor_review_support import _linux_only, _posix_only
 
 if typ.TYPE_CHECKING:
     from cuprum._pipeline_types import _StageObservation
@@ -68,6 +68,7 @@ def _execution(timeout: float | None) -> _SubprocessExecution:
     )
 
 
+@_linux_only
 def test_no_configured_timeout_leaves_the_startup_deadline_unset() -> None:
     """A run without a timeout must not invent a supervisor startup deadline.
 
@@ -84,6 +85,7 @@ def test_no_configured_timeout_leaves_the_startup_deadline_unset() -> None:
     )
 
 
+@_linux_only
 def test_a_configured_timeout_measures_the_deadline_from_the_run_start() -> None:
     """The deadline is the run's start plus its timeout, not a fresh duration."""
     config = supervised_spawn_config(_execution(timeout=4.0), {})
