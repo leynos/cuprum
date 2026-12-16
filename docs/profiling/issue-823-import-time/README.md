@@ -1,11 +1,12 @@
 # Issue 823 import-time evidence
 
-Raw measurement records and profiles for
-[issue 823](https://github.com/leynos/cuprum/issues/823). The analysis and the
-decision they support are in
-[the ExecPlan](../../execplans/issue-823-investigate-import-time-cost-growth-between-beta2-and-beta3.md);
-this directory holds the data that argument rests on, so a reader can
-recalculate the figures rather than trust them.
+Raw measurement records and profiles for [issue 823][issue-823]. The analysis
+and the decision they support are in [the ExecPlan][execplan]; this directory
+holds the data that argument rests on, so a reader can recalculate the figures
+rather than trust them.
+
+[issue-823]: https://github.com/leynos/cuprum/issues/823
+[execplan]: ../../execplans/issue-823-investigate-import-time-cost-growth-between-beta2-and-beta3.md
 
 ## Layout
 

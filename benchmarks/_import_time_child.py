@@ -185,18 +185,14 @@ def _start_terminator(
         """Kill the child once the deadline, an overflow, or a pump failure hits."""
         while process.poll() is None:
             if should_kill():
-                # The child can exit naturally between the poll above and this
-                # kill. Re-reading the status afterwards separates that case
-                # (a non-negative exit code, which stays the reported outcome)
-                # from a signal death, which the kill itself caused. A child
-                # that killed itself by signal in that window is
-                # indistinguishable from a watchdog kill, and reporting the
-                # timeout is honest there: it did not finish in time.
+                # Record the decision, then kill; never wait here. The caller is
+                # already blocked in ``wait()``, and two threads waiting on one
+                # ``Popen`` is unsupported: the guard's re-read of ``returncode``
+                # can still see ``None`` after its own ``wait()`` returns, which
+                # would drop the record and misreport a watchdog kill as an
+                # import failure.
+                context.killed_by_terminator = True
                 process.kill()
-                process.wait()
-                context.killed_by_terminator = (
-                    process.returncode is not None and process.returncode < 0
-                )
                 return
             time.sleep(SELECT_INTERVAL_S)
 

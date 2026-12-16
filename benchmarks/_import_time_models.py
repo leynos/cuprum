@@ -58,27 +58,56 @@ class ImportMeasurement:
 
     @property
     def min_import_ms(self) -> float:
-        """Fastest statement time observed."""
+        """Fastest statement time observed.
+
+        Returns
+        -------
+        float
+            The smallest ``import_ms`` across the samples, in milliseconds.
+        """
         return min(sample.import_ms for sample in self.samples)
 
     @property
     def median_import_ms(self) -> float:
-        """Median statement time observed."""
+        """Median statement time observed.
+
+        Returns
+        -------
+        float
+            The median ``import_ms`` across the samples, in milliseconds.
+        """
         return statistics.median(sample.import_ms for sample in self.samples)
 
     @property
     def min_total_ms(self) -> float:
-        """Fastest whole-process time observed."""
+        """Fastest whole-process time observed.
+
+        Returns
+        -------
+        float
+            The smallest ``total_ms`` across the samples, in milliseconds.
+        """
         return min(sample.total_ms for sample in self.samples)
 
     @property
     def median_total_ms(self) -> float:
-        """Median whole-process time observed."""
+        """Median whole-process time observed.
+
+        Returns
+        -------
+        float
+            The median ``total_ms`` across the samples, in milliseconds.
+        """
         return statistics.median(sample.total_ms for sample in self.samples)
 
     @property
     def modules(self) -> int:
         """Module count observed, which is identical across samples.
+
+        Returns
+        -------
+        int
+            The ``cuprum.*`` module count every sample reported.
 
         Raises
         ------
