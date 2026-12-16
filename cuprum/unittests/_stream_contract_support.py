@@ -20,11 +20,13 @@ from cuprum._stream_transport import _stream_transport
 
 
 def _empty_tasks() -> _RunTaskOwnership:
-    """Return task ownership with no consumers and no stdin writer."""
-    return typ.cast(
-        "_RunTaskOwnership",
-        types.SimpleNamespace(consumers=(None, None), stdin_task=None),
-    )
+    """Return task ownership with no consumers and no stdin writer.
+
+    Built through :func:`_owned_tasks` rather than a second stand-in, so every
+    field the ownership record carries is present: the abandonment paths read
+    more than the two this helper used to declare.
+    """
+    return _owned_tasks((None, None))
 
 
 def _active_activity() -> _LineActivity:
@@ -60,7 +62,7 @@ def _owned_tasks(
             stdin_log=stdin_log,
             idle=None,
             captures=captures,
-            discard_on_cancel=None,
+            discard_on_cancel=asyncio.Event(),
             relay_diagnostics=(),
         ),
     )
