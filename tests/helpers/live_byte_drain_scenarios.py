@@ -30,6 +30,8 @@ from tests.helpers.live_byte_support import (
 )
 
 if typ.TYPE_CHECKING:
+    import collections.abc as cabc
+
     from cuprum.byte_streams import ByteChunk
 
 __all__ = [
@@ -78,6 +80,17 @@ def _require_clean(stdout: StreamClosure, stderr: StreamClosure) -> None:
     _require(stderr is StreamClosure.EOF, f"stderr ended as {stderr!r}")
 
 
+def _collector(sink: bytearray) -> cabc.Callable[[ByteChunk], cabc.Awaitable[None]]:
+    """Build a consumer that records chunk payloads into *sink*."""
+
+    async def collect(chunk: ByteChunk) -> None:
+        """Record one chunk, yielding so the sibling can progress."""
+        await asyncio.sleep(0)
+        sink.extend(chunk.data)
+
+    return collect
+
+
 async def _drain(
     code: str,
     *,
@@ -87,22 +100,11 @@ async def _drain(
     """Drain *code* under the requested consumers and return what was observed."""
     out = bytearray()
     err = bytearray()
-
-    async def take_out(chunk: ByteChunk) -> None:
-        """Record one stdout chunk."""
-        await asyncio.sleep(0)
-        out.extend(chunk.data)
-
-    async def take_err(chunk: ByteChunk) -> None:
-        """Record one stderr chunk."""
-        await asyncio.sleep(0)
-        err.extend(chunk.data)
-
     handle = await _PYTHON("-c", code).start_bytes(max_buffered_bytes=_BOUND)
     closures = await asyncio.wait_for(
         handle.drain(
-            stdout=take_out if want_stdout else None,
-            stderr=take_err if want_stderr else None,
+            stdout=_collector(out) if want_stdout else None,
+            stderr=_collector(err) if want_stderr else None,
         ),
         _HANDLE_DEADLINE_S,
     )
@@ -111,50 +113,46 @@ async def _drain(
     return bytes(out), len(err), closures.stdout, closures.stderr
 
 
-async def drain_both_consumers() -> None:
-    """Drain the stderr-first child into two consumers."""
+async def _drained(
+    code: str,
+    *,
+    want_stdout: bool,
+    want_stderr: bool,
+) -> tuple[bytes, int]:
+    """Drain *code* and require both streams to reach a clean end."""
     out, err_len, out_closure, err_closure = await _drain(
-        _STDERR_FIRST,
-        want_stdout=True,
-        want_stderr=True,
+        code,
+        want_stdout=want_stdout,
+        want_stderr=want_stderr,
     )
     _require_clean(out_closure, err_closure)
+    return out, err_len
+
+
+async def drain_both_consumers() -> None:
+    """Drain the stderr-first child into two consumers."""
+    out, err_len = await _drained(_STDERR_FIRST, want_stdout=True, want_stderr=True)
     _require(out == b"done", f"stdout consumer received {out!r}")
     _require(err_len == _PAYLOAD, f"stderr consumer received {err_len} bytes")
 
 
 async def drain_stdout_first_child() -> None:
     """Drain the symmetric child, which fills stdout before stderr."""
-    out, err_len, out_closure, err_closure = await _drain(
-        _STDOUT_FIRST,
-        want_stdout=True,
-        want_stderr=True,
-    )
-    _require_clean(out_closure, err_closure)
+    out, err_len = await _drained(_STDOUT_FIRST, want_stdout=True, want_stderr=True)
     _require(len(out) == _PAYLOAD, f"stdout consumer received {len(out)} bytes")
     _require(err_len == len(b"done"), f"stderr consumer received {err_len} bytes")
 
 
 async def drain_one_consumer() -> None:
     """Deliver stdout to a consumer while stderr is consumed and discarded."""
-    out, err_len, out_closure, err_closure = await _drain(
-        _STDERR_FIRST,
-        want_stdout=True,
-        want_stderr=False,
-    )
-    _require_clean(out_closure, err_closure)
+    out, err_len = await _drained(_STDERR_FIRST, want_stdout=True, want_stderr=False)
     _require(out == b"done", f"stdout consumer received {out!r}")
     _require(not err_len, "an omitted stderr consumer must receive nothing")
 
 
 async def drain_omitted_consumers() -> None:
     """Consume and discard both streams, proving the helper still progresses."""
-    out, err_len, out_closure, err_closure = await _drain(
-        _STDERR_FIRST,
-        want_stdout=False,
-        want_stderr=False,
-    )
-    _require_clean(out_closure, err_closure)
+    out, err_len = await _drained(_STDERR_FIRST, want_stdout=False, want_stderr=False)
     _require(not out and not err_len, "omitted consumers must receive nothing")
 
 

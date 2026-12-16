@@ -40,7 +40,7 @@ if typ.TYPE_CHECKING:
 
     from cuprum._byte_stream.reader import ByteStreamReader
     from cuprum._byte_stream.wiring import _ByteStreams
-    from cuprum.byte_streams import ByteConsumer
+    from cuprum.byte_streams import ByteChunk, ByteConsumer
 
 __all__ = ["drain_streams"]
 
@@ -200,12 +200,33 @@ async def _consume(
         except StopAsyncIteration:
             return
         if consumer is not None:
-            try:
-                await consumer(chunk)
-            except asyncio.CancelledError as cancelled:
-                if _task_cancellation_requested():
-                    raise
-                raise ConsumerCancelledError(reader.stream.value) from cancelled
+            await _deliver(consumer, chunk, reader.stream)
+
+
+async def _deliver(
+    consumer: ByteConsumer,
+    chunk: ByteChunk,
+    stream: EchoStream,
+) -> None:
+    """Await one consumer call, translating a self-cancellation.
+
+    A consumer's own ``CancelledError`` is reported as
+    :class:`ConsumerCancelledError`; a cancellation delivered to this task —
+    from the caller or from the sibling that failed — is re-raised unchanged.
+
+    Raises
+    ------
+    ConsumerCancelledError
+        When the consumer raised ``CancelledError`` on its own.
+    CancelledError
+        When this task was itself cancelled.
+    """
+    try:
+        await consumer(chunk)
+    except asyncio.CancelledError as cancelled:
+        if _task_cancellation_requested():
+            raise
+        raise ConsumerCancelledError(stream.value) from cancelled
 
 
 def _task_cancellation_requested() -> bool:
@@ -240,9 +261,21 @@ def _first_failure(tasks: list[asyncio.Task[None]]) -> BaseException | None:
     BaseException | None
         The failure to raise, or ``None`` for a clean drain.
     """
+    return _first_exception(tasks) or _first_cancellation(tasks)
+
+
+def _first_exception(tasks: list[asyncio.Task[None]]) -> BaseException | None:
+    """Return the first task's real exception, stdout then stderr."""
     for task in tasks:
         if not task.cancelled() and task.exception() is not None:
             return task.exception()
+    return None
+
+
+def _first_cancellation(
+    tasks: list[asyncio.Task[None]],
+) -> ConsumerCancelledError | None:
+    """Return the first cancelled consumer's error, stdout then stderr."""
     for index, task in enumerate(tasks):
         if task.cancelled():
             return ConsumerCancelledError(_STREAM_NAMES[index].value)
