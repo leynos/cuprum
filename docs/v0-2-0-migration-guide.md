@@ -423,7 +423,7 @@ See
 `ProcessGroupPolicy.OWN_GROUP` spawns the child with `start_new_session=True`,
 so it leads a new session and cannot open `/dev/tty` or receive terminal
 `SIGINT` and `SIGHUP`. A launcher that must preserve the caller's session keeps
-`INHERIT` and foregoes descendant reclamation. See
+`INHERIT` and forgoes descendant reclamation. See
 [Choose between descendant reclamation and the terminal](users-guide.md#choose-between-descendant-reclamation-and-the-terminal).
 
 ### A command with no input reads end-of-file

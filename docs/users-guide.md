@@ -3458,19 +3458,33 @@ python = sh.make(Program(sys.executable), catalogue=catalogue)
 show = "-c", "import os; print(' '.join(sorted(os.environ)))"
 os.environ["CUPRUM_PARENT_ONLY"] = "leaked"
 
-replacement = ExecutionContext(env={"CUPRUM_CHILD": "1"}, env_mode=EnvMode.REPLACE)
-child_keys = python(*show).run_sync(context=replacement).stdout.split()
-assert "CUPRUM_PARENT_ONLY" not in child_keys, "REPLACE keeps the parent out"
-assert "CUPRUM_CHILD" in child_keys, "REPLACE keeps the supplied mapping"
 
-# With the coercion disabled, the child sees the supplied mapping and nothing
-# else. Without it, an interpreter-added variable such as LC_CTYPE would also
-# be present, and no UNSET could remove it.
-quiet = {"PYTHONCOERCECLOCALE": "0", "LC_ALL": "C.UTF-8", **replacement.env}
-quiet_ctx = ExecutionContext(env=quiet, env_mode=EnvMode.REPLACE)
-assert python(*show).run_sync(context=quiet_ctx).stdout.split() == sorted(quiet), (
-    "a coercion-free interpreter sees only the supplied mapping"
+def child_keys(overlay: dict[str, str]) -> list[str]:
+    context = ExecutionContext(env=overlay, env_mode=EnvMode.REPLACE)
+    return python(*show).run_sync(context=context).stdout.split()
+
+
+# REPLACE keeps the parent's variables out and the supplied mapping in.
+supplied = {"CUPRUM_CHILD": "1"}
+keys = child_keys(supplied)
+assert "CUPRUM_PARENT_ONLY" not in keys, "REPLACE keeps the parent out"
+assert "CUPRUM_CHILD" in keys, "REPLACE keeps the supplied mapping"
+
+# Disabling the interpreter's locale coercion leaves only the supplied mapping.
+quiet = child_keys({**supplied, "PYTHONCOERCECLOCALE": "0"})
+assert set(quiet) == {*supplied, "PYTHONCOERCECLOCALE"}, (
+    "a coercion-free interpreter sees only what was supplied"
 )
+
+# Where the interpreter did coerce, the variable it added is outside the
+# mapping, so UNSET for it has nothing to remove.
+added = set(keys) - set(quiet)
+if "LC_CTYPE" in added:
+    assert "LC_CTYPE" not in supplied, "the interpreter, not the caller, added it"
+    assert "LC_CTYPE" in child_keys({**supplied, "LC_CTYPE": UNSET}), (
+        "UNSET cannot remove a variable that does not exist at spawn time"
+    )
+
 del os.environ["CUPRUM_PARENT_ONLY"]
 ```
 
@@ -4345,8 +4359,8 @@ let the terminal end it. A child that needs a terminal — one that opens
 `/dev/tty`, or that prompts — cannot get one under `OWN_GROUP`.
 
 The session change is observable directly. This example reads the child's
-session identifier under both policies; it is empty where POSIX sessions do not
-exist, because `OWN_GROUP` is refused there:
+session identifier under both policies. Off POSIX it checks only `INHERIT`,
+because `OWN_GROUP` is refused before a child starts there:
 
 <!-- tested-example: own-group-session-change -->
 

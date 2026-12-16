@@ -671,7 +671,7 @@ decision record, not a relaxation of this one.
 
 Until such a decision exists, the coupling is documented rather than hidden.
 The users' guide states it as a choice a launcher has to make — keep `INHERIT`
-and forego reclamation, or take `OWN_GROUP` and lose the terminal — and says
+and forgo reclamation, or take `OWN_GROUP` and lose the terminal — and says
 plainly that a caller needing both has to obtain the reclamation from a
 supervisor, a control group, or a container. A future change that separates the
 two is a change to this ADR, and a downstream should not infer from the
