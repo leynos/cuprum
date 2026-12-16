@@ -59,27 +59,22 @@ class ProcessGroupPolicy(enum.StrEnum):
     terminal with ``TIOCSCTTY``; an inherited stream still reaches the caller's,
     and a caller needing that session keeps ``INHERIT``.
 
-    Ownership is bounded. A descendant that leaves the group deliberately —
-    with ``setsid()`` or ``setpgid()`` — is outside it and outside the
-    guarantee, as are the run's ancestors, its siblings, and any process that
-    predates the spawn.
+    Ownership is bounded: a descendant that leaves the group deliberately, with
+    ``setsid()`` or ``setpgid()``, is outside the guarantee, as are the run's
+    ancestors, its siblings, and any process predating the spawn.
 
-    ``SUPERVISE_DESCENDANTS`` gives the run a dedicated Linux supervisor that
-    is the child subreaper of the command it starts. When a descendant's parent
-    exits, the supervisor adopts it even if it changed its session or process
-    group, so teardown on a timeout or cancellation stops and reaps the whole
-    descendant subtree, including a worker that called ``setsid()``. Surviving
-    descendants are stopped on ordinary exit too, so a process that must
-    outlive its launcher belongs on ``launch_detached()``. The supervisor
-    signals only its own unreaped children, so a recycled identifier cannot be
-    signalled. Cleanup is bounded, not absolute: a descendant still in
-    uninterruptible sleep when the forced window ends survives, and is
-    reported as incomplete cleanup. A descendant a tracer reparents leaves the
-    subtree the supervisor scans, so it is outside the guarantee and can
-    survive unreported. It is not a sandbox: a process outside the subtree is
-    out of reach. The policy is Linux-only and available only through
-    ``run()`` / ``run_sync()`` and their byte counterparts; other entry points
-    reject it.
+    ``SUPERVISE_DESCENDANTS`` gives the run a dedicated Linux child-subreaper
+    supervisor. When a descendant's parent exits, the supervisor adopts it even
+    if it changed session or group, so teardown on timeout or cancellation
+    stops and reaps the whole subtree, including a worker that called
+    ``setsid()``. Survivors are stopped on ordinary exit too, so a
+    process that must outlive its launcher belongs on ``launch_detached()``.
+    Only the supervisor's own unreaped children are signalled, so a recycled
+    identifier cannot be. Cleanup is bounded, not absolute: a descendant in
+    uninterruptible sleep when the forced window ends survives and is reported
+    as incomplete, and one a tracer reparents leaves the scanned subtree. It is
+    not a sandbox. The policy is Linux-only, and only ``run()`` /
+    ``run_sync()`` and their byte counterparts accept it.
 
     ``OWN_GROUP`` is rejected with a :class:`ValueError` at spawn on Windows,
     which has no POSIX process group and no way to assign a Job Object
@@ -97,10 +92,10 @@ def _parse_process_group_policy(
 ) -> ProcessGroupPolicy:
     """Coerce a raw policy value to a :class:`ProcessGroupPolicy` member.
 
-    The pure parsing core behind :meth:`ExecutionContext.__post_init__`. It
-    takes the raw value directly so a caller spelling the policy as a string
-    gets the same validation a member does, and an unrecognized spelling is
-    rejected here rather than silently resolving to a different policy.
+    The parsing core behind :meth:`ExecutionContext.__post_init__`. It takes
+    the raw value so a caller spelling the policy as a string gets the same
+    validation a member does, and an unrecognised spelling is rejected rather
+    than resolving to another policy.
 
     Returns
     -------
@@ -146,9 +141,9 @@ class ExecutionContext:
         with ``put_nowait``; a separate task on that loop still competes with
         the parent's reads.
     encoding:
-        Character encoding used when decoding subprocess output. UTF-8 by
-        default, unlike :func:`subprocess.run` with ``text=True``, which uses
-        the locale's unless UTF-8 Mode is on.
+        Character encoding for decoding output. UTF-8 by default, unlike
+        :func:`subprocess.run` with ``text=True``, which uses the locale's
+        unless UTF-8 Mode is on.
     errors:
         Decoding error handler. ``"replace"`` by default, unlike
         :func:`subprocess.run` with ``text=True``, whose strict handler raises.
@@ -171,7 +166,6 @@ class ExecutionContext:
         ``operation="reap"``: the child is still reaped and no waiter leaks, but
         only the caller's wait is bounded, not the child or ``cancel_grace``;
         ``start()`` ignores it.
-
     """
 
     env: _EnvMapping = None
@@ -312,15 +306,15 @@ class StdinInput:
 class StdinSourceError(Exception):
     """Raised when a streaming stdin producer or its encoder fails.
 
-    A caller who supplies a :class:`StdinStream` sees failures from three
-    sources wrapped in this type: the producer raising while being pulled, the
-    producer yielding a value that is neither ``str`` nor ``bytes``, and the
-    incremental encoder rejecting a ``str`` chunk. The original exception is
-    chained as ``__cause__``, so the caller can still inspect it.
+    A caller who supplies a :class:`StdinStream` sees three failures wrapped in
+    this type: the producer raising while pulled, the producer yielding a value
+    that is neither ``str`` nor ``bytes``, and the incremental encoder rejecting
+    a ``str`` chunk. The original exception is chained as ``__cause__``, so the
+    caller can still inspect it.
 
-    The child is terminated before this is raised, and the run's stdin
-    writer and pipe are finalized, so catching this type is enough to know
-    that no writer outlives the run. Cancellation is *not* wrapped: an
+    The child is terminated before this is raised, and the run's stdin writer
+    and pipe are finalized, so catching this type is enough to know that no
+    writer outlives the run. Cancellation is *not* wrapped:
     ``asyncio.CancelledError`` propagates unchanged, because it is a
     control-flow signal rather than a source failure.
     """
@@ -356,24 +350,23 @@ class StdinStream:
     cancellation -- it closes the child's pipe and then calls the iterator's
     ``aclose()`` when the producer provides one. That order is deliberate: the
     pipe is cuprum's own resource and the child's EOF depends on the close
-    reaching it, so releasing it first means a caller's cleanup, however slow,
-    cannot hold the child's input open.
+    reaching it, so releasing it first means a slow caller cleanup cannot hold
+    the child's input open.
 
     Both steps are bounded. Closing the pipe gives a graceful shutdown a short
-    window and then releases the transport unconditionally, because a writer
-    whose grandchild holds the read end open would otherwise wait forever.
-    The producer's ``aclose()`` gets the same window: a finalizer that suspends
-    longer than that is *cancelled*, not waited out, and one that absorbs
-    cancellation keeps working in the background. So cuprum bounds its own
-    wait rather than promising that a caller's cleanup has completed. A caller
-    therefore does not need to finalize their own generator; a caller must not
-    yield from a generator that something else is concurrently driving.
+    window, then releases the transport unconditionally: a writer whose
+    grandchild holds the read end open would otherwise wait forever. The
+    producer's ``aclose()`` gets the same window: a finalizer that suspends
+    longer is *cancelled*, not waited out, and one that absorbs cancellation
+    keeps working in the background. Cuprum therefore bounds its own wait
+    rather than promising a caller's cleanup completed. A caller need not
+    finalize their own generator, but must not yield from one something else is
+    concurrently driving.
 
-    A child that closes its stdin early (``head`` is the canonical example)
-    is normal rather than an error: the resulting ``BrokenPipeError`` is
-    recorded as a ``stdin_error`` observation and the run continues to its
-    exit code. Only producer and encoder failures raise
-    :class:`StdinSourceError`.
+    A child that closes its stdin early (``head`` is the canonical example) is
+    normal rather than an error: the resulting ``BrokenPipeError`` is recorded
+    as a ``stdin_error`` observation and the run continues to its exit code.
+    Only producer and encoder failures raise :class:`StdinSourceError`.
     """
 
     chunks: cabc.AsyncIterable[str | bytes] | cabc.AsyncIterator[str | bytes]
@@ -388,17 +381,17 @@ def _resolve_stdin_source(
 
     A payload resolves here, exactly as it always has, so the encoding error
     surfaces when the coroutine executes — before the spawn, and in the
-    caller's own frame rather than from inside the writer task. It is not
-    raised by the *call* to ``run()``, which only builds the coroutine. A
-    stream stays unresolved: pulling it is the writer's job, and pulling it
-    earlier would defeat the bound.
+    caller's own frame rather than inside the writer task. It is not raised by
+    the *call* to ``run()``, which only builds the coroutine. A stream stays
+    unresolved: pulling it is the writer's job, and pulling it earlier would
+    defeat the bound.
 
     Parameters
     ----------
     stdin : StdinSource | None
-        The caller's argument, or ``None`` when no source was supplied. How a
+        The caller's argument, or ``None`` when none was supplied. How a
         ``None`` resolves — end-of-file, an explicit pipe, or inheritance — is
-        decided against the options, in
+        decided against the options in
         :func:`~cuprum._stdio_plan._resolve_stdin_plan`.
     ctx : ExecutionContext
         The context whose encoding and error handling resolve a ``text``
