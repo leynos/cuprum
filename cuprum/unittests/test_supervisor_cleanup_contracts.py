@@ -31,12 +31,14 @@ from cuprum._supervisor_process import (
     _SupervisedProcess,
     terminate_supervised_process,
 )
+from cuprum.unittests._supervisor_cleanup_support import (
+    _Clock,
+    _FakeTree,
+)
 from cuprum.unittests._supervisor_review_support import (
     _COMMAND_PID,
     _WORKER_PID,
     _AsyncioDelegate,
-    _Clock,
-    _FakeTree,
     _MissingStatusProcess,
     _posix_only,
 )

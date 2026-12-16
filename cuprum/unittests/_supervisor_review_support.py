@@ -7,10 +7,8 @@ contract modules exercise one seam each without copying the doubles.
 from __future__ import annotations
 
 import asyncio
-import dataclasses as dc
 import signal
 import sys
-import types
 import typing as typ
 
 import pytest
@@ -36,57 +34,6 @@ _posix_only = pytest.mark.skipif(
     not hasattr(signal, "SIGKILL"),
     reason="the supervisor control mechanics need POSIX signals",
 )
-
-
-class _Clock:
-    """A monotonic substitute advanced only when cleanup sleeps."""
-
-    def __init__(self) -> None:
-        """Start at zero."""
-        self.now = 0.0
-
-    def __call__(self) -> float:
-        """Return the current reading."""
-        return self.now
-
-    def sleep(self, _seconds: float) -> None:
-        """Advance by a fixed step so the grace window is reached quickly."""
-        self.now += 0.3
-
-
-@dc.dataclass(slots=True)
-class _FakeTree:
-    """A child table whose exits and signals the test controls."""
-
-    live: set[int]
-    statuses: dict[int, int]
-    graceful: dict[int, bool]
-    kills: list[tuple[int, int]] = dc.field(default_factory=list)
-
-    def wait4(self, _pid: int, _options: int) -> tuple[int, int, object]:
-        """Return one exited child, then zero, then ``ECHILD``."""
-        if self.statuses:
-            child = next(iter(self.statuses))
-            return child, self.statuses.pop(child), self._usage()
-        if self.live:
-            return 0, 0, self._usage()
-        raise ChildProcessError
-
-    def scan(self) -> tuple[int, ...]:
-        """Return the live direct children."""
-        return tuple(self.live)
-
-    def kill(self, pid: int, number: int) -> None:
-        """Record a signal and remove a child it can end."""
-        self.kills.append((pid, number))
-        if number == signal.SIGKILL or self.graceful.get(pid, True):
-            self.live.discard(pid)
-            self.statuses[pid] = signal.SIGKILL
-
-    @staticmethod
-    def _usage() -> object:
-        """Return a ``wait4`` usage record."""
-        return types.SimpleNamespace(ru_maxrss=10, ru_utime=0.1, ru_stime=0.2)
 
 
 class _Transport:
