@@ -6246,7 +6246,7 @@ only when its kernel wait finishes, so no bound on the child exists to apply.
 What can be bounded is the caller's part of the wait, and
 `ExecutionContext.teardown_timeout` does exactly that for a live byte handle.
 The decision and its alternatives are recorded in
-[ADR-036](adrs/adr-0036-bound-a-live-byte-handles-teardown-for-its-caller.md).
+[ADR-037](adrs/adr-0037-bound-a-live-byte-handles-teardown-for-its-caller.md).
 
 The bounded path is `_settle_teardown_bounded` in
 `cuprum/_process_handle/settle.py`. It runs `_settle_teardown` — the same two

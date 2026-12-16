@@ -1,4 +1,4 @@
-# Architectural decision record (ADR) 036: Bound a live byte handle's teardown for its caller
+# Architectural decision record (ADR) 037: Bound a live byte handle's teardown for its caller
 
 ## Status
 

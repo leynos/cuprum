@@ -87,7 +87,7 @@ appears at all.
 Trace chain:
 
 ```plaintext
-ISSUE-832 -> ADR-036 -> EP-M1..EP-M5 -> cuprum/unittests/test_byte_teardown_bound.py
+ISSUE-832 -> ADR-037 -> EP-M1..EP-M5 -> cuprum/unittests/test_byte_teardown_bound.py
 ```
 
 ## Context and orientation
@@ -328,7 +328,7 @@ supervised task settling after it does.
 ### EP-M4: documentation
 
 - New ADR
-  `docs/adrs/adr-0036-bound-the-caller-facing-teardown-of-a-live-byte-handle.md`
+  `docs/adrs/adr-0037-bound-a-live-byte-handles-teardown-for-its-caller.md`
   following the repository ADR template: status, date, context, drivers,
   options considered (abandon the reap; cancel the settlement; bound at the
   handle; bound the child), decision outcome, migration, risks, rationale.
@@ -344,7 +344,7 @@ supervised task settling after it does.
 - `docs/roadmap.md`: an `## Unreleased` entry with sub-tasks, pointing at the
   ADR.
 - `docs/cuprum-design.md`: a subsection in the teardown/settlement area
-  recording the decision and referencing ADR-036.
+  recording the decision and referencing ADR-037.
 - `docs/developers-guide.md` and `docs/repository-layout.md`: the new module's
   responsibility and the supervision convention.
 - `docs/contents.md`: index the ADR and this ExecPlan.
@@ -515,7 +515,7 @@ touched.
 - Decision: bound the caller at the byte handle's `__aexit__`, not in the
   shared base class. Rationale: the issue and its coding plan scope the feature
   to `start_bytes()`, and `RunningCommand`'s published teardown is wait-through
-  cleanup. Recorded in ADR-036.
+  cleanup. Recorded in ADR-037.
 - Decision: carry the bound on `ExecutionContext`, appended last. Rationale:
   the context already carries the two other cleanup bounds, and appending
   avoids rebinding a positional slot.
@@ -532,7 +532,7 @@ touched.
   the metric should count bounded-teardown overruns once per teardown; a late
   failure is diagnostic detail, and the `settled` event already reports how the
   run ended.
-- Decision: record the decision in a new ADR-036 rather than amending
+- Decision: record the decision in a new ADR-037 rather than amending
   ADR-032/ADR-033. Rationale: those ADRs are accepted and their decisions still
   hold; this adds a new option to one handle family and needs its own record.
 - Decision amended in implementation: the supervised body is
@@ -544,6 +544,10 @@ touched.
 - Decision: the handoff's `error_type` is `"TimeoutError"`, the category of the
   overrun. It names what happened rather than an exception that was raised,
   which matches how the `timeout` phase already uses the field.
+- Decision: the ADR is numbered 037, not 036. Rationale: `main` accepted its own
+  ADR-036 (session leadership is inseparable from process-group ownership)
+  while this branch was open, so the number this plan originally claimed was
+  taken. The record was renamed and every reference retargeted.
 
 ## Outcomes & retrospective
 
