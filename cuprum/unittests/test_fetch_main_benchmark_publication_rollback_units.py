@@ -1,4 +1,9 @@
-"""Unit tests for the rollback phase of artefact publication.
+"""Rollback tests for benchmark artefact publication.
+
+Most cases exercise :mod:`benchmarks._archive_rollback` directly, which keeps
+each ownership decision observable without staging a whole extraction. The
+final case drives the whole extractor, because it is the regression guard for
+both destructive paths at the level a caller can actually observe.
 
 These cases exercise :mod:`benchmarks._archive_rollback` directly: ownership
 rechecks before each destructive step, the atomic restore that installs the
@@ -298,4 +303,53 @@ def test_published_destination_is_owned_by_its_staged_signature(
     )
     assert _file_signature(destination) != record.expected[destination], (
         "the signature recorded before publication must no longer match"
+    )
+
+
+@pytest.mark.parametrize("with_backup", [True, False], ids=["restore", "unlink"])
+def test_rollback_recheck_guards_both_destructive_paths(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: pth.Path,
+    *,
+    with_backup: bool,
+) -> None:
+    """A writer that takes a destination mid-rollback keeps its file.
+
+    This is the extraction-level guard for both destructive paths: a restore
+    and an unlink each recheck ownership immediately before acting. Removing
+    either recheck makes this test fail, because rollback would then overwrite
+    or remove the writer's file and report the destination settled.
+    """
+    destination, published = _write_a_and_signature(tmp_path)
+    backup = tmp_path / "backup.json"
+    backup.write_text("original", encoding="utf-8")
+    state = _RollbackState()
+    real = _still_owned
+
+    def writer_takes_the_path(
+        path: pth.Path,
+        signature: _FileSignature | None,
+        rollback_state: _RollbackState,
+    ) -> bool:
+        """Replace the destination, then classify what is actually there."""
+        destination.write_text("foreign", encoding="utf-8")
+        return real(path, signature, rollback_state)
+
+    monkeypatch.setattr(
+        "benchmarks._archive_rollback._still_owned",
+        writer_takes_the_path,
+    )
+
+    _rollback_outputs(
+        {destination: published},
+        {},
+        {destination: backup} if with_backup else {},
+        state,
+    )
+
+    assert destination.read_text(encoding="utf-8") == "foreign", (
+        "rollback must leave the writer's file in place"
+    )
+    assert destination in state.failed, (
+        "the destination must be reported unresolved, not silently settled"
     )
