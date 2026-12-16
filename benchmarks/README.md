@@ -187,7 +187,7 @@ make a run slower.
 Measure the default entry points of the working tree:
 
 ```bash
-uv run python benchmarks/import_time_benchmark.py --repeat 20 \
+uv run python -m benchmarks.import_time_benchmark --repeat 20 \
   --output dist/benchmarks/import-time.json
 ```
 
@@ -195,7 +195,7 @@ Compare two import roots — directories that *contain* a `cuprum` package, such
 as two `git archive` extractions of different revisions:
 
 ```bash
-uv run python benchmarks/import_time_benchmark.py --repeat 30 \
+uv run python -m benchmarks.import_time_benchmark --repeat 30 \
   --compare /tmp/trees/beta2 --compare /tmp/trees/beta3
 ```
 

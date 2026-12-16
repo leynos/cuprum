@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import collections
 import dataclasses as dc
+import math
 import typing as typ
 
 from benchmarks._import_time_child import DEFAULT_SAMPLE_TIMEOUT_S, invoke_child
@@ -65,6 +66,26 @@ class SampleConfig:
     timeout_s: float = DEFAULT_SAMPLE_TIMEOUT_S
     pycache_prefix: pth.Path | None = None
 
+    def __post_init__(self) -> None:
+        """Reject a non-positive repeat or a non-finite, non-positive timeout.
+
+        The timeout bounds every child; ``inf`` (which ``float`` accepts from the
+        command line) or a non-positive value would leave a child unbounded or
+        instantly killed, so both are refused at construction.
+
+        Raises
+        ------
+        ValueError
+            If *repeat* is not positive, or *timeout_s* is not finite and
+            greater than zero.
+        """
+        if self.repeat < 1:
+            msg = f"repeat must be at least 1, got {self.repeat}"
+            raise ValueError(msg)
+        if not math.isfinite(self.timeout_s) or self.timeout_s <= 0:
+            msg = f"timeout_s must be finite and positive, got {self.timeout_s!r}"
+            raise ValueError(msg)
+
 
 def _resolve_root(root: pth.Path) -> pth.Path:
     """Resolve *root* to an absolute path before it reaches the child.
@@ -109,7 +130,7 @@ def measure_once(
     """
     resolved = _resolve_root(root)
     import_ms, modules, total_ms = invoke_child(
-        resolved, statement, timeout_s, pycache_prefix
+        resolved, statement, timeout_s, _resolve_pycache(pycache_prefix)
     )
     return ImportSample(
         statement=statement,
@@ -119,17 +140,19 @@ def measure_once(
     )
 
 
-def _require_positive(repeat: int) -> None:
-    """Refuse a non-positive repeat count.
+def _resolve_pycache(prefix: pth.Path | None) -> pth.Path | None:
+    """Resolve a bytecode-cache prefix before it reaches the child.
 
-    Raises
-    ------
-    ValueError
-        If *repeat* is not positive.
+    The child runs from ``/``, so a relative prefix would resolve against ``/``
+    rather than the caller's directory. ``None`` stays ``None`` so the child
+    writes no bytecode.
+
+    Returns
+    -------
+    pathlib.Path | None
+        The absolute prefix, or ``None``.
     """
-    if repeat < 1:
-        msg = f"repeat must be at least 1, got {repeat}"
-        raise ValueError(msg)
+    return None if prefix is None else prefix.expanduser().resolve()
 
 
 def benchmark_tree(
@@ -156,7 +179,6 @@ def benchmark_tree(
     tuple[ImportMeasurement, ...]
         One measurement per statement, in the order requested.
     """
-    _require_positive(config.repeat)
     resolved = _resolve_root(root)
     report_label = label or resolved.name
     return tuple(
@@ -166,7 +188,10 @@ def benchmark_tree(
             statement=statement,
             samples=tuple(
                 measure_once(
-                    resolved, statement, config.timeout_s, config.pycache_prefix
+                    resolved,
+                    statement,
+                    config.timeout_s,
+                    _resolve_pycache(config.pycache_prefix),
                 )
                 for _ in range(config.repeat)
             ),
@@ -202,7 +227,6 @@ def compare_trees(
         One measurement per root and statement occurrence, with the samples
         already interleaved.
     """
-    _require_positive(config.repeat)
     resolved_roots = [_resolve_root(root) for root in roots]
     labels = _distinct_labels(resolved_roots)
     samples = _interleaved_samples(resolved_roots, statements, config)
@@ -271,7 +295,10 @@ def _interleaved_samples(
             for statement_index, statement in enumerate(statements):
                 samples[root_index, statement_index].append(
                     measure_once(
-                        root, statement, config.timeout_s, config.pycache_prefix
+                        root,
+                        statement,
+                        config.timeout_s,
+                        _resolve_pycache(config.pycache_prefix),
                     )
                 )
     return samples

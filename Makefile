@@ -1020,7 +1020,7 @@ benchmark-e2e: build uv ## Run hyperfine end-to-end throughput benchmark
 IMPORT_TIME_REPEAT ?= 20
 benchmark-import: build uv ## Measure fresh-process import-time cost
 	mkdir -p dist/benchmarks
-	$(UV_RUN_ENV) $(GUARDED_UV) run python benchmarks/import_time_benchmark.py \
+	$(UV_RUN_ENV) $(GUARDED_UV) run python -m benchmarks.import_time_benchmark \
 	  --repeat $(IMPORT_TIME_REPEAT) \
 	  --output dist/benchmarks/import-time.json
 

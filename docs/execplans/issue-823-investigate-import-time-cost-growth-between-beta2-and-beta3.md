@@ -248,7 +248,7 @@ Pending; to be filled from the final gate run.
 - The driver, interleaved on a pinned interpreter:
 
   ```shell
-  uv run python benchmarks/import_time_benchmark.py --repeat 30 \
+  uv run python -m benchmarks.import_time_benchmark --repeat 30 \
     --compare <beta2-root> --compare <beta3-root>
   ```
 

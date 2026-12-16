@@ -429,3 +429,41 @@ def test_measurement_json_reports_an_unstable_count_without_losing_samples(
     assert rendered["modules"] is None, "an unstable count must serialize as null"
     assert "modules_error" in rendered, "the reason must be carried alongside"
     assert len(rendered["samples"]) == 2, "the raw samples must be preserved"
+
+
+def test_sample_config_rejects_a_non_finite_or_non_positive_timeout() -> None:
+    """An infinite or non-positive timeout would leave a child unbounded."""
+    for bad in (float("inf"), 0.0, -1.0):
+        with pytest.raises(ValueError, match="finite and positive"):
+            bench.SampleConfig(timeout_s=bad)
+
+
+def test_sample_config_accepts_a_finite_positive_timeout() -> None:
+    """An ordinary finite timeout stays valid."""
+    config = bench.SampleConfig(timeout_s=5.0)
+
+    assert config.timeout_s == pytest.approx(5.0), (
+        "a finite positive timeout must be preserved"
+    )
+
+
+def test_measure_once_resolves_a_relative_pycache_prefix(
+    tmp_path: pth.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A relative prefix reaches the child as an absolute path."""
+    root = _suite_root(tmp_path, "tree", '"""Package."""\n')
+    monkeypatch.chdir(tmp_path)
+    seen: list[object] = []
+
+    def record(_root: pth.Path, _stmt: str, _to: float, pycache: object) -> object:
+        """Capture the resolved prefix and fake a raw measurement tuple."""
+        seen.append(pycache)
+        return (1.0, 1, 2.0)
+
+    with mock.patch.object(sampling, "invoke_child", record):
+        sampling.measure_once(root, "import cuprum", pycache_prefix=pth.Path("cache"))
+
+    assert seen, "the child must have been invoked once"
+    assert pth.Path(str(seen[0])).is_absolute(), (
+        f"a relative prefix must be resolved before the child, got {seen!r}"
+    )

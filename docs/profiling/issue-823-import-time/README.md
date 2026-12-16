@@ -23,7 +23,7 @@ under test, and compiled with `compileall` so the timing does not include
 first-run bytecode compilation. Samples were then taken with the command below.
 
 ```bash
-uv run python benchmarks/import_time_benchmark.py --repeat 20 \
+uv run python -m benchmarks.import_time_benchmark --repeat 20 \
   --compare <beta2-root> --compare <beta3-root>
 ```
 
