@@ -204,6 +204,7 @@
       'cuprum/_supervisor_pipes.py',
       'cuprum/_supervisor_process.py',
       'cuprum/_supervisor_protocol.py',
+      'cuprum/_supervisor_reclaim.py',
       'cuprum/_supervisor_record.py',
       'cuprum/_supervisor_records.py',
       'cuprum/_supervisor_runtime.py',
