@@ -43,8 +43,14 @@ class ConsumerCancelledError(Exception):
     :class:`asyncio.CancelledError`, so the caller can tell an output consumer
     that stopped — a callback that raised ``CancelledError``, or a consumer
     task cancelled from outside — from a cancellation the caller itself
-    requested. The child has been terminated and reaped by the time this
-    reaches the caller.
+    requested.
+
+    The cleanup guarantee depends on the entry point. A command or pipeline run
+    raises this only after it has terminated and reaped the child, so the
+    child is gone by the time the caller sees the error. A live byte handle's
+    ``drain()`` raises it after stopping only its own two workers: it never
+    settles the run, so the child may still be live and cleanup remains the
+    handle owner's, exactly as it does for any other ``drain()`` failure.
 
     Attributes
     ----------
