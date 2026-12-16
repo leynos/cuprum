@@ -36,6 +36,9 @@ from cuprum.unittests._signal_statuses import _KILLED
 from cuprum.unittests._stream_drain_support import captured
 from tests.helpers.catalogue import python_builder
 
+if typ.TYPE_CHECKING:
+    from cuprum._stream_drain_finish import _CapturedDrain
+
 __all__ = [
     "_EventRecorder",
     "_GatedProcess",
@@ -169,7 +172,7 @@ class _HandleConfig:
 _UNVARIED = _HandleConfig()
 
 
-async def _consumer(delay: float = 0.0) -> object:
+async def _consumer(delay: float = 0.0) -> _CapturedDrain:
     """Stand in for a consumer that has already drained its pipe."""
     await asyncio.sleep(max(0, delay))
     return captured(b"")
