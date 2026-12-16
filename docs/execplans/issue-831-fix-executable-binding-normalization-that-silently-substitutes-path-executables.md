@@ -45,11 +45,9 @@ file is removed, the run fails and the PATH executable never starts.
   Pylint) and ADR-0027 (compile contracts) are background constraints, not
   changed by this work.
 
-Trace:
-`#831-REQ-table -> EP-M1 (representation) -> EP-M2 (spawn) ->
-test_executable_binding_substitution`;
-`#831-REQ-export -> EP-M3 ->
-test_public_api::test_invalid_binding_error_is_exported`.
+Trace: `#831-REQ-table` through EP-M1 and EP-M2 to
+`test_executable_binding_substitution`; and `#831-REQ-export` through EP-M3 to
+the public-API export test.
 
 ## Context and orientation
 
@@ -184,9 +182,9 @@ issue. Acceptance: the document exists, the issue comment carries the link.
    - `executable_path("./tool", allow_relative=True) == "./tool"`.
    - `executable_path("bin/./tool", allow_relative=True) == "bin/tool"`.
    - `executable_path("tool", allow_relative=True) == "tool"`.
-   - reusing `executable_path("./tool", ...)` in `executable_binding(PROG, …,
-     allow_relative=True)` keeps `"./tool"`, and `resolve_binding(…, cwd=None)`
-     is absolute and names the local file.
+   - reusing the value `executable_path("./tool", ...)` returns keeps `"./tool"`
+     when it builds another binding, and the binding resolves to a spelling
+     that names the local file.
    - `"tool/"`, `"."`, `"./"` are refused with a classified reason.
    Confirm they fail for the intended reason.
 2. Extend `PathBindingRejection` with the new categories
@@ -230,11 +228,11 @@ issue. Acceptance: the document exists, the issue comment carries the link.
 
 ### EP-M3 — Package-root exception re-export (Red first)
 
-1. Fail a test in `cuprum/unittests/test_public_api.py` asserting
-   `cuprum.InvalidExecutableBindingError is
-   cuprum.executable_paths.InvalidExecutableBindingError`,
-   catchable as `ValueError`, with the structured `program`/`path`/`reason`
-   attributes and verbatim spelling preserved, and present in `cuprum.__all__`.
+1. Fail a test in `cuprum/unittests/test_public_api.py` asserting that the
+   package-root `InvalidExecutableBindingError` is the same object as the one in
+   `cuprum.executable_paths`, catchable as `ValueError`, with the structured
+   `program`, `path`, and `reason` attributes and verbatim spelling preserved,
+   and present in `cuprum.__all__`.
 2. Add the import and `__all__` entry in `cuprum/__init__.py`. No second class,
    no change to the feature-module import or its `ValueError` base.
 3. Green; run `make test-public`/the public-API module and `make lint`.

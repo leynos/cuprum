@@ -351,7 +351,7 @@ The invariant is established where the intent is still legible — in the raw
 string, before any lossy `pathlib` normalization, since
 `PurePath("./tool").as_posix()` is `"tool"`.
 `executable_path("./tool", allow_relative=True)` therefore returns `"./tool"`,
-and `_normalize_preserving_ intent` in `cuprum.executable_intent` re-attaches a
+and the intent-preserving normalizer in `cuprum.executable_intent` re-attaches a
 `./` prefix to any explicit relative path whose normalized form lost its
 directory component. A bare name is left bare. Directory spellings — `"."`,
 `"./"`, and a trailing separator such as `"tool/"` — are refused with a
