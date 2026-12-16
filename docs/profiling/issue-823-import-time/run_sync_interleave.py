@@ -122,15 +122,32 @@ def summarize(
     }
 
 
-def main() -> None:
-    """Sample both roots round by round and write the document."""
+def _collect() -> dict[str, list[dict[str, typ.Any]]]:
+    """Sample every root round by round, returning the rows per root.
+
+    Returns
+    -------
+    dict[str, list[dict[str, typing.Any]]]
+        The raw samples for each root label.
+    """
     samples: dict[str, list[dict[str, typ.Any]]] = {name: [] for name in _ROOTS}
     for _ in range(_REPEAT):
         for name, root in _ROOTS.items():
             samples[name].append(sample(root))
+    return samples
 
-    records = [summarize(name, _ROOTS[name], samples[name]) for name in _ROOTS]
-    document = {
+
+def _document(
+    samples: dict[str, list[dict[str, typ.Any]]], records: list[dict[str, typ.Any]]
+) -> dict[str, typ.Any]:
+    """Assemble the JSON document from the samples and their summaries.
+
+    Returns
+    -------
+    dict[str, typing.Any]
+        The document written to ``_OUTPUT``.
+    """
+    return {
         "interpreter": sorted({
             row["interpreter"] for rows in samples.values() for row in rows
         }),
@@ -140,6 +157,13 @@ def main() -> None:
         ),
         "measurements": records,
     }
+
+
+def main() -> None:
+    """Sample both roots round by round and write the document."""
+    samples = _collect()
+    records = [summarize(name, _ROOTS[name], samples[name]) for name in _ROOTS]
+    document = _document(samples, records)
     pathlib.Path(_OUTPUT).write_text(json.dumps(document, indent=2), encoding="utf-8")
     print(f"wrote {_OUTPUT}")
     if any(record["samples_ok"] == 0 for record in records):
