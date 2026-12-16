@@ -1642,7 +1642,8 @@ parity fixtures before the v0.3.0 release.
   readable verified prefixes, explicit overflow and no leaked handles.
 - [ ] 18.2.2. Deliver incremental projections ([#859][output-conversion]).
   Check split marks, newlines and cut characters against the reference decode.
-  Agree the framing profile with §17.1.3 before exposing lines.
+  Agree the framing profile with [§17.1.3][output-joins]
+  ([#864][output-join-issue]) before exposing lines.
 
 ### 18.3. Trust a summary only after delivery
 
@@ -1654,8 +1655,8 @@ parity fixtures before the v0.3.0 release.
   ([#861][output-joint]) after 18.2.2 and 18.3.1. Hold the sink across child
   exit, verify exact delivery and clean repeated cancellation, and publish
   paired measurements. Repeat file cases after 18.2.1. Feed
-  [§17.1.4][output-qualify] independently of storage only if delivery credit,
-  parity and baseline-derived tolerances hold.
+  [§17.1.4][output-qualify] ([#865][output-qualify-issue]) independently of
+  storage only if delivery credit, parity and baseline-derived tolerances hold.
 
 Each issue ships its public contract tests, users' guide examples and migration
 guidance. Keep arbitrary object storage and general tee outside the core until
@@ -1664,7 +1665,7 @@ replay and resource accounting are demonstrated.
 [output-rfc]: rfcs/rfc-0004-typed-stream-output-and-result-contracts.md
 [output-design]: cuprum-design.md#615b-typed-output-and-settlement-proposed
 [output-issue]: https://github.com/leynos/cuprum/issues/835
-[output-peer]: https://github.com/leynos/cuprum/pull/856
+[output-peer]: https://github.com/leynos/cuprum/blob/419fa8050b59d9b49bfbf3f858effb3b1612cb63/docs/roadmap.md#17-heterogeneous-typed-pipelines
 [output-composition]: https://github.com/leynos/cuprum/issues/818
 [output-views]: https://github.com/leynos/cuprum/issues/820
 [output-slice]: https://github.com/leynos/cuprum/issues/857
@@ -1673,5 +1674,7 @@ replay and resource accounting are demonstrated.
 [output-records]: https://github.com/leynos/cuprum/issues/860
 [output-joint]: https://github.com/leynos/cuprum/issues/861
 [output-joint-tests]: rfcs/rfc-0004-typed-stream-output-and-result-contracts.md#joint-acceptance-scenarios
-[output-joins]: https://github.com/leynos/cuprum/issues/864
-[output-qualify]: https://github.com/leynos/cuprum/issues/865
+[output-join-issue]: https://github.com/leynos/cuprum/issues/864
+[output-qualify-issue]: https://github.com/leynos/cuprum/issues/865
+[output-joins]: https://github.com/leynos/cuprum/blob/419fa8050b59d9b49bfbf3f858effb3b1612cb63/docs/roadmap.md#L1538-L1544
+[output-qualify]: https://github.com/leynos/cuprum/blob/419fa8050b59d9b49bfbf3f858effb3b1612cb63/docs/roadmap.md#L1545-L1560

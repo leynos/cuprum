@@ -586,10 +586,10 @@ shared conversion fixtures before promoting the integrated API.
 [issue]: https://github.com/leynos/cuprum/issues/835
 [design]: ../cuprum-design.md#615b-typed-output-and-settlement-proposed
 [plan]: ../roadmap.md#18-typed-output-and-settlement
-[flow]: https://github.com/leynos/cuprum/blob/78acae5a0c22f0e6716ffa4d6be295878d7046e9/docs/rfcs/rfc-0003-heterogeneous-typed-pipelines.md
+[flow]: https://github.com/leynos/cuprum/blob/419fa8050b59d9b49bfbf3f858effb3b1612cb63/docs/rfcs/rfc-0003-heterogeneous-typed-pipelines.md
 [composition]: https://github.com/leynos/cuprum/issues/818
-[mixed]: https://github.com/leynos/cuprum/blob/78acae5a0c22f0e6716ffa4d6be295878d7046e9/docs/cuprum-design.md#822-heterogeneous-typed-pipelines-proposed
-[other-plan]: https://github.com/leynos/cuprum/blob/78acae5a0c22f0e6716ffa4d6be295878d7046e9/docs/roadmap.md#17-heterogeneous-typed-pipelines
+[mixed]: https://github.com/leynos/cuprum/blob/419fa8050b59d9b49bfbf3f858effb3b1612cb63/docs/cuprum-design.md#822-heterogeneous-typed-pipelines-proposed
+[other-plan]: https://github.com/leynos/cuprum/blob/419fa8050b59d9b49bfbf3f858effb3b1612cb63/docs/roadmap.md#17-heterogeneous-typed-pipelines
 [adapter]: https://github.com/leynos/beatcue/blob/06ceb6ceb40ae2fbf6121c24a4b03efb19977084/beatcue/adapters/outbound/commands_cuprum.py
 [consumer]: https://github.com/leynos/beatcue/blob/06ceb6ceb40ae2fbf6121c24a4b03efb19977084/beatcue/adapters/outbound/media_ffmpeg_audio.py
 [views]: https://github.com/leynos/cuprum/issues/820
