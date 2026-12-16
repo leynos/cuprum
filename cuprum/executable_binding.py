@@ -287,27 +287,19 @@ def resolve_binding(binding: ExecutableBinding, *, cwd: str | None) -> str:
     """Evaluate *binding* into the executable string to run.
 
     A resolver is called once and its result is used verbatim. A static path is
-    classified by the namespace it names:
+    resolved by the namespace it names, so executable selection never changes
+    just because a same-named file exists elsewhere:
 
-    - An **absolute** path is returned unchanged; a working directory never
-      displaces it.
-    - An **explicit relative** path (one carrying a directory component) is
-      anchored at ``cwd`` when supplied, and otherwise returned verbatim: its
-      separator is what stops the operating system from treating it as a bare
-      name, so the child resolves it against its inherited directory and never
-      on ``PATH``. That is what keeps an explicit ``"./tool"`` from becoming a
-      lookup for a different ``tool``.
-    - A **bare name** (``"tool"``) is an intentional lookup: anchored at ``cwd``
-      when supplied, and otherwise returned unchanged so the platform resolves
-      it, including on ``PATH``.
+    - An **absolute** path is returned unchanged; a directory never displaces it.
+    - An **explicit relative** path (one carrying a separator) is anchored at
+      ``cwd`` when supplied, and otherwise returned verbatim: its separator
+      stops the operating system treating it as a bare name, so the child
+      resolves it locally and never on ``PATH``.
+    - A **bare name** (``"tool"``) is an intentional lookup, anchored at ``cwd``
+      when supplied and otherwise left to the platform, including on ``PATH``.
 
-    The one foreign spelling without a host separator — a Windows drive-letter
-    path on a POSIX host — is anchored against the working directory instead of
-    being passed through, so it fails closed rather than becoming a searchable
-    bare name. Likewise a ``cwd`` of ``"."`` would compose an explicit path down
-    to a bare name; the helper keeps the explicit spelling instead, so the
-    invariant holds even off the execution path, which always supplies an
-    absolute anchor.
+    A foreign drive-letter spelling on POSIX, and a ``cwd`` of ``"."``, are both
+    handled so an explicit path never degrades to a bare name.
 
     Parameters
     ----------
@@ -353,19 +345,15 @@ def resolve_binding(binding: ExecutableBinding, *, cwd: str | None) -> str:
 
 
 def _anchor_at_cwd(stored: str, resolved: Path, cwd: str) -> str:
-    """Compose an explicit path with *cwd*, never reducing it to a bare name.
+    """Compose with *cwd*, keeping an explicit path from becoming a bare name.
 
-    A ``"."``-like directory composes ``"./tool"`` to the bare ``"tool"``, which
-    the platform would then search for on ``PATH``. The execution boundary
-    always passes an absolute anchor, so this is only reachable through a direct
-    call — but the invariant belongs to the helper too: an explicit path never
-    resolves to a bare name.
+    A ``"."``-like directory would compose ``"./tool"`` to ``"tool"``, which the
+    platform then searches for on ``PATH``; the stored spelling is kept instead.
 
     Returns
     -------
     str
-        The composed path, or the stored spelling when composing would drop the
-        explicit marker.
+        The composed path, or the stored spelling to preserve the marker.
     """
     composed = str(Path(cwd) / resolved)
     if names_explicit_path(stored) and not carries_host_separator(composed):
@@ -374,21 +362,15 @@ def _anchor_at_cwd(stored: str, resolved: Path, cwd: str) -> str:
 
 
 def _anchor_explicit_without_cwd(stored: str, resolved: Path) -> str:
-    """Resolve an explicit relative path with no directory, keeping it explicit.
+    """Return an explicit path verbatim, or anchor a separator-less drive spelling.
 
-    A spelling that already carries a separator is returned verbatim: the child
-    resolves it against its inherited directory and never consults ``PATH``, and
-    round-tripping it through ``Path`` would strip a leading ``./`` and turn it
-    back into a bare name. A drive-letter spelling on a POSIX host carries no
-    POSIX separator, so it is anchored against the working directory instead,
-    which makes the lookup fail closed rather than finding an unrelated
-    executable.
+    A separator keeps the child resolving locally rather than on ``PATH``; a
+    foreign drive spelling has none, so it is anchored to fail closed.
 
     Returns
     -------
     str
-        The verbatim stored spelling, or an anchored path for a foreign
-        separator-less drive spelling.
+        The verbatim spelling, or an anchored path for a drive spelling.
     """
     if carries_host_separator(stored):
         return stored
