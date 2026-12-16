@@ -29,8 +29,14 @@ from cuprum.unittests.strategies import PROPERTY_SETTINGS
 #: Bounds the generated timings stay under, so no case can hang the suite.
 _MAX_TURNS = 6
 _MAX_BOUND = 0.05
-#: Slack allowed on top of the bound for scheduling, not for a renewed budget.
-_SLACK_S = 0.25
+#: Slack allowed on top of the bound for scheduling. It is deliberately smaller
+#: than the largest generated bound, so an implementation that restarts the
+#: budget after a cancellation lands outside the window this permits.
+_SLACK_S = 0.02
+#: How long a completed ordering is given to reach settlement, so a broken
+#: implementation fails rather than hangs. Generous against the bound and
+#: turns, small enough that 50 cases of a broken one stay under a minute.
+_SETTLE_BUDGET_S = 0.5
 #: Raised when the caller's wait ran past its bound; caught by the case.
 _OVER_BOUND = "caller wait exceeded the bound plus slack"
 
@@ -91,16 +97,18 @@ def test_the_caller_wait_and_settlement_hold_for_every_ordering(
     would leave settlement at zero, and always waiting would exceed the bound.
     """
     settled = 0
+    settled_once = asyncio.Event()
 
     async def stop() -> None:
         """Complete after *stop_turns* yields, like a real cooperative stop."""
         await _turn(stop_turns)
 
     async def settle() -> None:
-        """Count each time the second step runs."""
+        """Count each time the second step runs, and signal the first."""
         nonlocal settled
         await asyncio.sleep(0)
         settled += 1
+        settled_once.set()
 
     async def scenario() -> float | None:
         """Run one ordering and report the caller's elapsed wait, if cancelled."""
@@ -127,20 +135,22 @@ def test_the_caller_wait_and_settlement_hold_for_every_ordering(
             running.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await _await_within(running, bound + _SLACK_S)
-        # Let a supervised pair finish so the case does not leak a task.
-        await _turn(_MAX_TURNS)
+        # Wait for the shared settlement to report its end rather than for a
+        # fixed number of turns. The stop here always finishes, so every
+        # ordering reaches settlement; a budget keeps a broken implementation
+        # that never settles failing the case instead of hanging it.
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(settled_once.wait(), timeout=_SETTLE_BUDGET_S)
         return None if not should_cancel else loop.time() - started
 
     asyncio.run(scenario())
 
-    # Settlement must never run twice — that is the invariant a broken
-    # arbitration would break by resuming the pair after a handoff. Whether it
-    # runs at all depends on the generated ordering: a bound that expires (or a
-    # cancellation that lands) before the stop finishes releases the caller
-    # first, and the supervised pair may not have settled by the time the case
-    # ends. The named examples assert the completed case exactly; this property
-    # asserts the bound that must hold in every ordering.
-    assert settled <= 1, f"settlement must never run twice, ran {settled} times"
+    # Settlement runs exactly once per teardown: never twice, which a broken
+    # arbitration would cause by resuming the pair after a handoff, and never
+    # zero times, which an implementation that skips it would cause. The stop
+    # always completes, so zero is a real failure here rather than an ordering
+    # that had not finished by the time the case ended.
+    assert settled == 1, f"settlement must run exactly once, ran {settled} times"
 
 
 @PROPERTY_SETTINGS

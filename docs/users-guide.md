@@ -2811,19 +2811,30 @@ block. That is why the option is opt-in. With the field left `None` — the
 default — the block waits for the teardown and raises its failure exactly as
 before, and `RunningCommand` (`start()`) ignores the field entirely.
 
-The bound is the caller's alone. It does not shorten `cancel_grace`: the
-`SIGKILL` is still sent after the grace, however small the bound, and a child
-that does not act on it keeps running. It does not bound the child, and it does
-not replace `wait(timeout=...)`, which bounds one caller's wait for the
-outcome. A cancellation a caller absorbed while waiting still reaches it, so an
-enclosing timeout or task group sees the request it made.
+The bound is the caller's alone. It does not shorten `cancel_grace`: if the
+child is still unsettled when the grace expires, the `SIGKILL` is sent after it
+however small the bound, and a child that does not act on that signal keeps
+running. On POSIX those are `SIGTERM` then `SIGKILL`; on Windows both stop
+operations use `TerminateProcess`, so the grace elapsing is what decides
+escalation there too. It does not bound the child, and it does not replace
+`wait(timeout=...)`, which bounds one caller's wait for the outcome. A
+cancellation a caller absorbed while waiting still reaches it, so an enclosing
+timeout or task group sees the request it made.
 
-One limitation is worth stating plainly. The supervised task is retained by the
-running event loop, so a teardown still in progress when `asyncio.run()` closes
-the loop is cancelled by the runner. That is the same state a cancelled caller
-would have produced before this option existed, and the log channel records it
-as `teardown_abandoned` rather than reporting a success. A program that must
-guarantee the reap should await the handle's `wait()` before its loop ends.
+Two limitations are worth stating plainly. First, the bound is the caller's
+only: `asyncio.run()` cancels every task still pending when it closes the loop
+and then _waits_ for those cancellations, and a cancelled supervised task
+re-enters its own shielded, unbounded wait, so **program shutdown can block
+until the child is reaped**. A log record names an abandoned teardown only if
+the task reaches completion, which a reap that never finishes does not. This
+wait already exists on the default path — a caller that awaited teardown
+indefinitely has the same exposure — and the bound does not remove it. A
+program that must guarantee the reap should await the handle's `wait()` before
+its loop ends.
+
+Second, a later `terminate()` or `kill()` on the same handle queues behind the
+stop lock, which the supervised stop still holds while it waits for that
+unbounded reap, so a second control call can stay blocked even with a bound set.
 
 A `StdinStream` producer that fails while the handle is merely held also
 requests an immediate stop, so the child cannot stay blocked on input nobody

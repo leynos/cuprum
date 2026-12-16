@@ -524,16 +524,16 @@ assert bounded in expected, bounded
 
 A run that never sets the field keeps the wait-through-cleanup contract: `None`
 is the default, `RunningCommand` (`start()`) ignores the field entirely, and
-the escalation to `SIGKILL` still happens after `cancel_grace` however small
-the bound is. One compatibility change does apply even to a caller that never
-sets it, and it is listed in Table 3: because the field is an
-`ExecutionContext` field, it joins the builder's reserved keywords, so a call
-that passes `teardown_timeout=` to a builder as a child flag now raises
-`TypeError` instead of rendering `--teardown-timeout=...`. Pass the flag
-positionally instead. The one behaviour to know before opting in is the trade:
-a teardown failure discovered after the handoff is reported on the
-`teardown_error` event and the `cuprum.lifecycle` log record rather than being
-raised from the block. See
+the escalation to `SIGKILL` still happens if the child is unsettled when
+`cancel_grace` expires, however small the bound is. One compatibility change
+does apply even to a caller that never sets it, and it is listed in Table 3:
+because the field is an `ExecutionContext` field, it joins the builder's
+reserved keywords, so a call that passes `teardown_timeout=` to a builder as a
+child flag now raises `TypeError` instead of rendering
+`--teardown-timeout=...`. Pass the flag positionally instead. The one behaviour
+to know before opting in is the trade: a teardown failure discovered after the
+handoff is reported on the `teardown_error` event and the `cuprum.lifecycle`
+log record rather than being raised from the block. See
 [Bound the teardown's wait for a live byte handle](users-guide.md#bound-the-teardowns-wait-for-a-live-byte-handle)
 for the full contract.
 

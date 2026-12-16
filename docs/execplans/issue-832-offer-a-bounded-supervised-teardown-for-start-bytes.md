@@ -65,14 +65,10 @@ appears at all.
 
 - Governing issue: [#832](https://github.com/leynos/cuprum/issues/832), whose
   body carries the coding plan this document elaborates (Tasks 1–3).
-- Accepted decisions the work must respect:
-  [ADR-032](https://github.com/leynos/cuprum/blob/main/docs/adrs/adr-0032-owned-live-byte-streams.md)
-  (owned live byte streams and the settlement contract),
-  [ADR-033](https://github.com/leynos/cuprum/blob/main/docs/adrs/adr-0033-owned-handle-lifetime-budget.md)
-  (a caller-owned bound on lifetime, added by composition rather than runtime
-  machinery), and
-  [ADR-021](https://github.com/leynos/cuprum/blob/main/docs/adrs/adr-0021-process-group-ownership.md)
-  (what a teardown signals).
+- Accepted decisions the work must respect: [ADR-032][adr-032-gh] (owned live
+  byte streams and the settlement contract), [ADR-033][adr-033-gh] (a
+  caller-owned bound on lifetime, added by composition rather than runtime
+  machinery), and [ADR-021][adr-021-gh] (what a teardown signals).
 - `AGENTS.md`, "Architecture and operational boundaries": for streams,
   subprocesses, retries and background tasks, define size limits, deadlines,
   ownership, cancellation and cleanup; a timeout does not bound accumulated
@@ -680,3 +676,7 @@ property layer observe them directly.
   the teardown, settlement, observation, and documentation surfaces. It records
   the design carried in issue #832's coding plan and the decisions above; the
   remaining work is EP-M1 through EP-M5.
+
+[adr-021-gh]: https://github.com/leynos/cuprum/blob/main/docs/adrs/adr-0021-process-group-ownership.md
+[adr-032-gh]: https://github.com/leynos/cuprum/blob/main/docs/adrs/adr-0032-owned-live-byte-streams.md
+[adr-033-gh]: https://github.com/leynos/cuprum/blob/main/docs/adrs/adr-0033-owned-handle-lifetime-budget.md

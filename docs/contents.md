@@ -247,9 +247,8 @@ and the content boundary.
     - implementation and validation for roadmap item 5.2.2. The per-line
       `inspect.isawaitable` call is removed, with the evidence under
       `profiling/5-2-2-observe-hook-dispatch/`.
-  - [Bounded teardown plan](execplans/issue-832-offer-a-bounded-supervised-teardown-for-start-bytes.md)
-    - implementation and validation for issue #832's opt-in, caller-facing
-      bound on a live byte handle's teardown.
+  - [Bounded teardown plan][execplan-832] - implementation and validation for
+    issue #832's opt-in, caller-facing bound on a live byte handle's teardown.
 - [Tee hot-path profiling baseline (2026-06-12)][tee-baseline] - measured
   hotspot verdicts from the tee profiling harness, gating ADR-002 Phase 2.
 - [Tee hot-path read-size sweep (2026-08-29)][tee-read-size-sweep] - the
@@ -310,6 +309,7 @@ and the content boundary.
 [adr-033]: adrs/adr-0033-owned-handle-lifetime-budget.md
 [adr-034]: adrs/adr-0034-default-standalone-command-stdin-to-end-of-file.md
 [execplan-777]: execplans/issue-777-audition-validated-integer-crates-at-the-buffersize-boundary.md
+[execplan-832]: execplans/issue-832-offer-a-bounded-supervised-teardown-for-start-bytes.md
 [adr-035]: adrs/adr-0035-serialize-worktree-project-environment-access.md
 [adr-036]: adrs/adr-0036-session-leadership-inseparable-from-process-group-ownership.md
 [adr-037]: adrs/adr-0037-bound-a-live-byte-handles-teardown-for-its-caller.md
