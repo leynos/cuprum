@@ -294,6 +294,16 @@ Lessons:
   exactly the published set, and `from ... import sh as sh` re-declared inside
   it made every fixture's inference collapse to `Unknown`. The typecheck gate
   caught it; a presence-only runtime test would not have.
+- Replaying this branch onto a `main` that adds a public name is not a
+  mechanical rebase: the conflict is structural, not textual. `main` added
+  `InvalidExecutableBindingError` as an eager import plus an `__all__` entry,
+  while this branch had replaced that whole block with a lazy table. Taking
+  either side wholesale is wrong — the eager side reintroduces the cost this
+  issue removes, and the lazy side silently drops a name `main` publishes. The
+  resolution is to keep the lazy facade and add the name to
+  `cuprum/_exports.py`, the `TYPE_CHECKING` block and `__all__`; the export
+  contract tests then prove the three agree. Every later rebase onto a `main`
+  that touches `cuprum/__init__.py` needs the same three-place addition.
 
 ## Conformance basis
 
