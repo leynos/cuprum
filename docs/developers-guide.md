@@ -3090,7 +3090,7 @@ reclaims a descendant which leaves the command's session or group. It applies
 to collected `run()`, `run_sync()`, and their byte counterparts; `lines()`,
 pipelines, owned handles, and detached launch reject it before any spawn. The
 decision and its alternatives are recorded in
-[ADR-037](adrs/adr-0037-opt-in-supervised-descendants.md), and the public
+[ADR-038](adrs/adr-0038-opt-in-supervised-descendants.md), and the public
 behaviour is described in the design document's
 [Supervised descendants](cuprum-design.md#supervised-descendants) section.
 
