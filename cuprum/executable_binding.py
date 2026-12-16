@@ -43,6 +43,10 @@ import dataclasses as dc
 import os
 from pathlib import Path
 
+from cuprum.executable_intent import (
+    carries_host_separator,
+    names_explicit_path,
+)
 from cuprum.executable_paths import (
     ExecutablePath,
     InvalidExecutableBindingError,
@@ -282,11 +286,19 @@ def _checked_resolver_result(result: object) -> str:
 def resolve_binding(binding: ExecutableBinding, *, cwd: str | None) -> str:
     """Evaluate *binding* into the executable string to run.
 
-    A resolver is called once and its result is used verbatim. A path binding is
-    returned as-is when it is already absolute; a relative path binding is
-    anchored at ``cwd`` when one is supplied, and returned unchanged otherwise,
-    leaving the platform to resolve it — against ``PATH`` for a bare name, or
-    relative to the process's own working directory otherwise.
+    A resolver is called once and its result is used verbatim. A static path is
+    classified by the namespace it names:
+
+    - An **absolute** path is returned unchanged; a working directory never
+      displaces it.
+    - An **explicit relative** path (one carrying a directory component) is
+      anchored at ``cwd`` when supplied and at the process's own directory when
+      not, and the result is absolute. The operating system therefore executes
+      that exact file and never consults ``PATH``, which is what stops an
+      explicit ``"./tool"`` from becoming a lookup for a different ``tool``.
+    - A **bare name** (``"tool"``) is an intentional lookup: anchored at ``cwd``
+      when supplied, and otherwise returned unchanged so the platform resolves
+      it, including on ``PATH``.
 
     Parameters
     ----------
@@ -307,13 +319,39 @@ def resolve_binding(binding: ExecutableBinding, *, cwd: str | None) -> str:
     ...     cwd="/srv/project",
     ... )
     '/srv/project/bin/tool'
+    >>> resolve_binding(
+    ...     executable_binding("tool", "./tool", allow_relative=True),
+    ...     cwd="/srv/project",
+    ... )
+    '/srv/project/tool'
+    >>> resolve_binding(
+    ...     executable_binding("tool", "./tool", allow_relative=True),
+    ...     cwd=None,
+    ... )
+    './tool'
     """
     if binding.resolver is not None:
         return _checked_resolver_result(binding.resolver())
-    resolved = Path(str(binding.path))
-    if cwd is None or resolved.is_absolute():
+    stored = str(binding.path)
+    resolved = Path(stored)
+    if resolved.is_absolute():
         return str(resolved)
-    return str(Path(cwd) / resolved)
+    if cwd is not None:
+        return str(Path(cwd) / resolved)
+    if names_explicit_path(stored):
+        # An explicit relative path already carries a separator, so the child
+        # resolves it against its inherited directory and never consults
+        # ``PATH``. Returning the stored spelling verbatim keeps that meaning;
+        # round-tripping it through ``Path`` would strip a leading ``./`` and
+        # turn it back into a bare name.
+        if carries_host_separator(stored):
+            return stored
+        # A drive-letter spelling on a POSIX host is explicit but carries no
+        # host separator, so leaving it verbatim would make the platform treat
+        # it as a searchable bare name. Anchoring it here makes the lookup
+        # fail closed instead of silently finding some other executable.
+        return str(Path.cwd() / resolved)
+    return str(resolved)
 
 
 __all__ = [

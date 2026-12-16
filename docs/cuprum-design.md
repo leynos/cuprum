@@ -335,20 +335,62 @@ would be a discovery cost with no behavioural payoff. Importing all three from
 The definition remains in `cuprum.executable_binding`, which stays importable,
 so neither import path loses identity.
 
+##### Path intent and the resolution namespace
+
+An executable string is selected in one of two namespaces, and the spelling
+chooses which. An **explicit path** — anything carrying a directory component
+(`./tool`, `bin/tool`) or an absolute path — names a file the operating system
+executes directly; it is never looked up on `PATH`. A **bare name** (`tool`) is
+an intentional platform lookup. This distinction is an invariant of the
+feature, not an incidental detail: a binding is an intentional mapping from a
+logical catalogue identity to an executable, so accidental substitution by a
+same-named `PATH` executable is as unacceptable as the resolver-returns-`None`
+substitution the module already refuses.
+
+The invariant is established where the intent is still legible — in the raw
+string, before any lossy `pathlib` normalization, since
+`PurePath("./tool").as_posix()` is `"tool"`.
+`executable_path("./tool", allow_relative=True)` therefore returns `"./tool"`,
+and `_normalize_preserving_ intent` in `cuprum.executable_intent` re-attaches a
+`./` prefix to any explicit relative path whose normalized form lost its
+directory component. A bare name is left bare. Directory spellings — `"."`,
+`"./"`, and a trailing separator such as `"tool/"` — are refused with a
+classified rejection rather than collapsed to a searchable bare name.
+
+`resolve_binding` then preserves the namespace at the spawn boundary. An
+absolute path is returned unchanged. An explicit relative path is anchored at
+the execution directory when one is supplied, and otherwise returned verbatim:
+its separator is what stops the operating system from treating it as a bare
+name, so the child resolves it against its inherited directory and never on
+`PATH`. A bare name keeps its existing contract — anchored at a supplied
+directory, and otherwise handed to the platform, including on `PATH`. A foreign
+drive-letter spelling on a POSIX host carries no POSIX separator, so it is
+anchored against the working directory rather than passed through, which makes
+the lookup fail closed instead of finding an unrelated executable.
+
+The pure resolver is deliberately not made absolute for a relative execution
+directory: its documented contract is a verbatim join, the execution path
+already supplies an absolute `_execution_cwd`, and splitting the two keeps the
+single-anchoring guarantee falsifiable on its own. A path-like input is defined
+by the representation it actually exposes through `os.fspath`; `Path("./tool")`
+has already discarded the marker, so it is an intentional bare name at this
+boundary, and a caller requests local-path intent by passing the `"./tool"`
+`str` or an absolute path.
+
 ##### Resolution and its limits
 
 Validation of an `ExecutablePath` is **advisory**. Construction is purely
 syntactic: it checks the shape of the string (it is non-empty, absolute unless
-`allow_relative=True`, and carries no NUL or `..` segment) and consults the
-filesystem not at all, so a path may be validated and bound before the file it
-names exists. The optional filesystem probe is separate and opt-in: callers
-that want an early warning invoke `advisory_path_rejection`, which reports an
-obviously unusable path via an existence check, a regular-file test, and an
-`os.access` execute-bit probe. That probe is itself partial, skipping bare
-names (whose `PATH` resolution Cuprum does not replicate) and the whole check
-on Windows, where the execute bit is not part of a file's identity. No step,
-alone or combined with the other, guarantees that the file executed later is
-the file inspected:
+`allow_relative=True`, carries no NUL or `..` segment, and names a file rather
+than a directory) and consults the filesystem not at all, so a path may be
+validated and bound before the file it names exists. The optional filesystem
+probe is separate and opt-in: callers that want an early warning invoke
+`advisory_path_rejection`, which reports an obviously unusable path via an
+existence check, a regular-file test, and an `os.access` execute-bit probe.
+That probe is itself partial, skipping bare names (whose `PATH` resolution
+Cuprum does not replicate) and the whole check on Windows, where the execute
+bit is not part of a file's identity. No step, alone or combined with the
+other, guarantees that the file executed later is the file inspected:
 
 - the path may be replaced, renamed, or re-pointed by a symlink between the
   check and the `exec`, a time-of-check-to-time-of-use (TOCTOU) window that no

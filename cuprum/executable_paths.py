@@ -22,10 +22,18 @@ from __future__ import annotations
 
 import enum
 import os
-import re
 import typing as typ
 from pathlib import Path, PurePath, PureWindowsPath
 
+from cuprum.executable_intent import (
+    ends_with_separator as _ends_with_separator,
+)
+from cuprum.executable_intent import (
+    is_windows_absolute as _is_windows_absolute,
+)
+from cuprum.executable_intent import (
+    normalize_preserving_intent as _normalize_preserving_intent,
+)
 from cuprum.program import (  # ruff: ignore[typing-only-first-party-import] - public annotations must resolve at runtime,
     Program,
 )
@@ -35,9 +43,14 @@ ExecutablePath = typ.NewType("ExecutablePath", str)
 
 The string is not necessarily absolute; whether an absolute path is required is
 decided by :func:`executable_path`'s ``allow_relative`` flag, not by the type.
+What the type does preserve is the difference between an *explicit path* and an
+*intentional bare name*: a caller who spells ``"./tool"`` or ``"bin/tool"``
+keeps a directory component through normalization, and a caller who spells
+``"tool"`` keeps a bare name. Executable selection treats those two as
+different namespaces — a path is anchored at the execution directory, a bare
+name may be looked up on ``PATH`` — so erasing the distinction here would
+change which file runs.
 """
-
-_WINDOWS_ABS_PATTERN = re.compile(r"^[A-Za-z]:[\\/]")
 
 
 class PathBindingRejection(enum.Enum):
@@ -52,6 +65,8 @@ class PathBindingRejection(enum.Enum):
     EMPTY = "ExecutablePath cannot be empty"
     NUL = "ExecutablePath cannot contain NUL characters"
     PARENT_SEGMENT = "ExecutablePath cannot contain '..' segments"
+    DIRECTORY_ONLY = "ExecutablePath must name a file, not a directory"
+    TRAILING_SEPARATOR = "ExecutablePath cannot end with a separator"
     NOT_ABSOLUTE = "ExecutablePath requires an absolute path by default"
     NOT_FOUND = "ExecutablePath does not exist"
     NOT_EXECUTABLE = "ExecutablePath is not executable"
@@ -133,7 +148,7 @@ def classify_executable_path(
     >>> classify_executable_path(r"C:\tools\..\evil.exe", allow_relative=False)
     <PathBindingRejection.PARENT_SEGMENT: "ExecutablePath cannot contain '..' segments">
     """
-    is_windows = bool(_WINDOWS_ABS_PATTERN.match(raw_value))
+    is_windows = _is_windows_absolute(raw_value)
     # A drive-letter path is parsed with the Windows flavour even on a POSIX
     # host. ``PurePath`` there is a ``PurePosixPath``, so backslashes are
     # ordinary name characters: the ``..`` between them would never appear as
@@ -142,14 +157,26 @@ def classify_executable_path(
     # rejection below sees the same segments the Windows loader would.
     path = PureWindowsPath(raw_value) if is_windows else PurePath(raw_value)
     is_absolute = is_windows or path.is_absolute()
-    if not raw_value:
-        return PathBindingRejection.EMPTY
-    if "\x00" in raw_value:
-        return PathBindingRejection.NUL
-    if ".." in path.parts:
-        return PathBindingRejection.PARENT_SEGMENT
-    if not allow_relative and not is_absolute:
-        return PathBindingRejection.NOT_ABSOLUTE
+    # Directory spellings are refused before the absolute check, because
+    # collapsing ``"tool/"`` to ``"tool"`` would turn a directory reference
+    # into a searchable bare name — a different executable. The dot-only and
+    # root forms normalize to a single directory, and a trailing separator
+    # names one explicitly; both are executable-selection errors under either
+    # ``allow_relative`` policy.
+    syntactic = (
+        (not raw_value, PathBindingRejection.EMPTY),
+        ("\x00" in raw_value, PathBindingRejection.NUL),
+        (".." in path.parts, PathBindingRejection.PARENT_SEGMENT),
+        (path.as_posix() in {".", "/", "//"}, PathBindingRejection.DIRECTORY_ONLY),
+        (_ends_with_separator(raw_value), PathBindingRejection.TRAILING_SEPARATOR),
+        (
+            not allow_relative and not is_absolute,
+            PathBindingRejection.NOT_ABSOLUTE,
+        ),
+    )
+    for failed, rejection in syntactic:
+        if failed:
+            return rejection
     return None
 
 
@@ -178,15 +205,18 @@ def executable_path(
     Returns
     -------
     ExecutablePath
-        The normalized path.
+        The normalized path. Normalization simplifies redundant separators and
+        ``.`` segments but preserves the distinction between an explicit path
+        and an intentional bare name: ``"./tool"`` stays ``"./tool"``, while a
+        bare ``"tool"`` stays ``"tool"``.
 
     Raises
     ------
     InvalidExecutableBindingError
-        The path is empty, contains a NUL byte or a ``..`` segment, or is
-        relative while ``allow_relative`` is False. The error carries the
-        classified reason and a ``program`` of ``None``, because no logical
-        identity was supplied.
+        The path is empty, contains a NUL byte or a ``..`` segment, names a
+        directory, or is relative while ``allow_relative`` is False. The error
+        carries the classified reason and a ``program`` of ``None``, because no
+        logical identity was supplied.
 
     Examples
     --------
@@ -194,12 +224,16 @@ def executable_path(
     '/opt/tools/tool'
     >>> executable_path("bin/tool", allow_relative=True)
     'bin/tool'
+    >>> executable_path("./tool", allow_relative=True)
+    './tool'
+    >>> executable_path("tool", allow_relative=True)
+    'tool'
     """
     raw_value = coerce_path_string(value)
     rejection = classify_executable_path(raw_value, allow_relative=allow_relative)
     if rejection is not None:
         raise InvalidExecutableBindingError(None, raw_value, rejection)
-    return ExecutablePath(PurePath(raw_value).as_posix())
+    return ExecutablePath(_normalize_preserving_intent(raw_value))
 
 
 def coerce_path_string(value: str | os.PathLike[str]) -> str:
