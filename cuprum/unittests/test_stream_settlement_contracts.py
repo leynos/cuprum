@@ -24,8 +24,8 @@ from cuprum._subprocess_stream_deadline import (
     _DrainState,
 )
 from cuprum._subprocess_stream_post_exit import (
+    _finalize_captures_and_raise_if_io_finished_late,
     _late_io_after_drain,
-    _raise_if_io_finished_late,
     _WriterCompletion,
 )
 from cuprum._subprocess_timeout import _SubprocessTimeoutError
@@ -295,7 +295,7 @@ def test_late_io_finalizes_captures_before_raising(
 
     with pytest.raises(_SubprocessTimeoutError):
         asyncio.run(
-            _raise_if_io_finished_late(
+            _finalize_captures_and_raise_if_io_finished_late(
                 typ.cast("_SubprocessExecution", execution),
                 _WriterCompletion(finished_at=0.0),
                 typ.cast("_DrainPair", drains),
