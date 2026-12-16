@@ -20,9 +20,9 @@ boundary rather than the child's write boundary.
 
 from __future__ import annotations
 
+import collections.abc as cabc
 import dataclasses as dc
 import enum
-import typing as typ
 
 # ``EchoStream`` is a public field annotation and is named by the class
 # docstring's example, so it must remain a runtime name: doctests and
@@ -30,9 +30,6 @@ import typing as typ
 from cuprum.echo_events import (
     EchoStream,  # ruff: ignore[typing-only-first-party-import] - public annotation and doctest resolve at runtime
 )
-
-if typ.TYPE_CHECKING:
-    import collections.abc as cabc
 
 __all__ = ["ByteChunk", "ByteConsumer", "StreamClosure", "StreamClosures"]
 
