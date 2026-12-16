@@ -167,7 +167,7 @@ def test_a_cancellation_during_release_still_propagates(
 ) -> None:
     """A release that is cancelled must not swallow the caller's cancellation."""
 
-    async def run_case() -> bool:
+    async def run_case() -> None:
         """Cancel the release while its capture close is parked."""
         releasing = asyncio.Event()
         parked = asyncio.Event()

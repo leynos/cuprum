@@ -37,6 +37,11 @@ from cuprum._subprocess_stream_post_exit import (
 from cuprum._subprocess_stream_recovery import _cancel_and_collect_settled_payloads
 from cuprum._subprocess_stream_settlement import _reconcile_bounded
 from cuprum._subprocess_timeout import _handle_stream_timeout
+from cuprum._subprocess_wait_types import (
+    _CollectionContext,
+    _CollectionExpiredError,
+    _CollectionExpiry,
+)
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
@@ -48,39 +53,6 @@ if typ.TYPE_CHECKING:
         _DrainPair,
         _RunTaskOwnership,
     )
-
-
-@dc.dataclass(frozen=True, slots=True)
-class _CollectionContext:
-    """The run state one streamed post-exit collection reconciles.
-
-    *activity* is the run's mutable line tracker, carried here rather than on
-    the frozen execution configuration: it changes as callbacks start and end,
-    and a bundle that every stage reads for its settings is the wrong place for
-    state that moves.
-    """
-
-    process: asyncio.subprocess.Process
-    execution: _SubprocessExecution
-    tasks: _RunTaskOwnership
-    pid: int | None
-    activity: _LineActivity | None = None
-
-
-class _CollectionExpiredError(TimeoutError):
-    """The post-exit collection's own bound expired."""
-
-    def __init__(self, *, preserve: bool) -> None:
-        """Record whether expiry preserves the command's result."""
-        super().__init__("the post-exit collection bound expired")
-        self.preserve = preserve
-
-
-@dc.dataclass(frozen=True, slots=True)
-class _CollectionExpiry:
-    """The expiry facts the collection timeout handler decides from."""
-
-    preserve: bool
 
 
 class _IdleActivity(typ.Protocol):
@@ -170,14 +142,13 @@ async def _reconcile_collection_timeout(
 def _work_active(
     execution: _SubprocessExecution,
     tasks: _RunTaskOwnership,
-    activity: _LineActivity | None = None,
+    state: _DrainState | None = None,
 ) -> bool:
     """Return whether line or stdin work is running right now.
 
-    *activity* is the run's line tracker. It is passed in rather than read from
-    the execution configuration, whose bundle is frozen: a record of what
-    callbacks are doing changes many times per run and does not belong on a
-    configuration every stage reads for its settings.
+    The tracker comes from *state* when the drain has one, so the per-run record
+    the callbacks update is the one read; the frozen execution bundle is the
+    fallback for a caller outside the drain.
 
     Returns
     -------
@@ -188,9 +159,9 @@ def _work_active(
         return True
     if getattr(execution, "on_line", None) is None:
         return False
-    tracker = (
-        activity if activity is not None else getattr(execution, "line_activity", None)
-    )
+    tracker = state.activity if state is not None else None
+    if tracker is None:
+        tracker = getattr(execution, "line_activity", None)
     return tracker is not None and tracker.in_flight > 0
 
 
@@ -275,7 +246,6 @@ def _work_deadline_for_drain(
 def _eof_bound(
     execution: _SubprocessExecution,
     state: _DrainState,
-    activity: _LineActivity | None = None,
 ) -> tuple[float, bool]:
     """Return the pipe-window budget and whether it preserves the result.
 
@@ -299,9 +269,9 @@ def _eof_bound(
         The seconds left in the pipe window, and whether an expiry now would
         preserve the command's result.
     """
-    tracker = (
-        activity if activity is not None else getattr(execution, "line_activity", None)
-    )
+    tracker = state.activity
+    if tracker is None:
+        tracker = getattr(execution, "line_activity", None)
     completed = getattr(tracker, "last_completed", None)
     started = state.settled_since
     if started is None:
@@ -330,11 +300,8 @@ def _drain_bound(
     execution: _SubprocessExecution,
     tasks: _RunTaskOwnership,
     state: _DrainState,
-    activity: _LineActivity | None = None,
 ) -> tuple[float | None, bool]:
     """Return one wait's bound and whether it preserves the result.
-
-    *activity* is the run's line tracker; see :func:`_work_active`.
 
     Returns
     -------
@@ -346,24 +313,24 @@ def _drain_bound(
         state.preserve = False
         remaining = _deadline_for_collection(execution)
         if _supervised_deadline_expired(execution, remaining):
-            if _work_active(execution, tasks, state.activity) or _io_finished_late(
+            if _work_active(execution, tasks, state) or _io_finished_late(
                 execution,
                 state.writer,
             ):
                 return 0.0, False
             if state.settled_since is None:
                 state.settled_since = state.clock()
-            bound, preserves = _eof_bound(execution, state, activity)
+            bound, preserves = _eof_bound(execution, state)
             state.preserve = preserves
             return bound, preserves
         return remaining, False
-    if _work_active(execution, tasks, state.activity):
+    if _work_active(execution, tasks, state):
         state.settled_since = None
         state.preserve = False
         return _work_remaining(execution, state.work_started, state.clock), False
     if state.settled_since is None:
         state.settled_since = state.clock()
-    bound, preserves = _eof_bound(execution, state, activity)
+    bound, preserves = _eof_bound(execution, state)
     state.preserve = preserves
     return bound, preserves
 
@@ -398,7 +365,7 @@ def _continue_after_wait(
     now: float,
 ) -> None:
     """Return to the wait, or raise when the current window has expired."""
-    if _work_active(execution, tasks, state.activity):
+    if _work_active(execution, tasks, state):
         _continue_active_work(execution, state)
         return
     if _line_work_is_late(execution, state):
