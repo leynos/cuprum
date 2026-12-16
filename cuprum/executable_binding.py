@@ -304,7 +304,10 @@ def resolve_binding(binding: ExecutableBinding, *, cwd: str | None) -> str:
     The one foreign spelling without a host separator — a Windows drive-letter
     path on a POSIX host — is anchored against the working directory instead of
     being passed through, so it fails closed rather than becoming a searchable
-    bare name.
+    bare name. Likewise a ``cwd`` of ``"."`` would compose an explicit path down
+    to a bare name; the helper keeps the explicit spelling instead, so the
+    invariant holds even off the execution path, which always supplies an
+    absolute anchor.
 
     Parameters
     ----------
@@ -343,7 +346,15 @@ def resolve_binding(binding: ExecutableBinding, *, cwd: str | None) -> str:
     if resolved.is_absolute():
         return str(resolved)
     if cwd is not None:
-        return str(Path(cwd) / resolved)
+        composed = str(Path(cwd) / resolved)
+        # A ``"."``-like directory composes ``"./tool"`` to the bare ``"tool"``,
+        # which the platform would then search for on ``PATH``. The execution
+        # boundary always passes an absolute anchor, so this is only reachable
+        # through a direct call — but the invariant belongs to the helper too:
+        # an explicit path never resolves to a bare name.
+        if names_explicit_path(stored) and not carries_host_separator(composed):
+            return stored
+        return composed
     if names_explicit_path(stored):
         # An explicit relative path already carries a separator, so the child
         # resolves it against its inherited directory and never consults

@@ -68,8 +68,11 @@ _native_windows = pytest.mark.skipif(
         # the pure helper does not know the process directory, so it joins.
         ("./tool", "work", "work/tool"),
         ("bin/tool", "work", "work/bin/tool"),
-        # A relative ``cwd`` of ``"."`` anchors at the process's own directory.
-        ("./tool", ".", "tool"),
+        # A relative ``cwd`` of ``"."`` would compose to the bare ``"tool"`` if
+        # the join were taken blindly; an explicit path must keep a separator,
+        # so it falls back to its own explicit spelling.
+        ("./tool", ".", "./tool"),
+        ("bin/tool", ".", "bin/tool"),
         # Intentional bare name: unchanged without a directory, anchored with
         # one, under either spelling of the directory.
         ("tool", None, "tool"),
@@ -108,6 +111,24 @@ def test_an_explicit_relative_path_never_reads_as_a_bare_name() -> None:
     bare = executable_binding(PROGRAM, "tool", allow_relative=True)
     assert resolve_binding(bare, cwd=None) == "tool", (
         "a bare name must stay bare so the platform can look it up"
+    )
+
+
+def test_a_dot_directory_never_composes_an_explicit_path_to_a_bare_name() -> None:
+    """A ``"."`` directory must not strip an explicit path down to a bare name.
+
+    ``Path(".") / "./tool"`` is ``"tool"``, which the platform would resolve on
+    ``PATH`` — the same substitution the defect produced, reached through the
+    pure helper rather than the execution path. The explicit spelling is kept
+    instead, so the result still carries a separator.
+    """
+    binding = executable_binding(PROGRAM, "./tool", allow_relative=True)
+    resolved = resolve_binding(binding, cwd=".")
+    assert os.sep in resolved, (
+        f"a dot directory must not yield the bare name {resolved!r}"
+    )
+    assert resolved == "./tool", (
+        f"an explicit path must keep its separator, got {resolved!r}"
     )
 
 
