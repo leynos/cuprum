@@ -28,13 +28,19 @@ from cuprum import (
     StdinStream,
     StreamClaimedError,
     StreamClosure,
+    StreamClosures,
     sh,
 )
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
-    from cuprum import ByteChunk, BytesCommandResult, RunningBytesCommand
+    from cuprum import (
+        ByteChunk,
+        ByteConsumer,
+        BytesCommandResult,
+        RunningBytesCommand,
+    )
 
 __all__ = [
     "AWAIT_TIMEOUT_S",
@@ -158,6 +164,36 @@ async def _held_handle(
     )
 
 
+def _record_closures(
+    observation: Observation,
+    closures: StreamClosures,
+) -> None:
+    """Copy *closures* and the clean-end predicate onto *observation*."""
+    observation.stdout_closure = closures.stdout
+    observation.stderr_closure = closures.stderr
+    observation.first_clean = closures.both_ended_cleanly()
+
+
+async def _drain_started_child(
+    child: Child,
+    *,
+    sink: bytearray,
+    consumer: cabc.Callable[[bytearray], ByteConsumer] = _consumer_into,
+) -> Observation:
+    """Start *child*, drain one stream into *sink*, and settle it."""
+    observation = Observation()
+    handle = await _PYTHON("-c", child.code).start_bytes(max_buffered_bytes=_BOUND)
+    async with handle:
+        closures = await asyncio.wait_for(
+            handle.drain(stdout=consumer(sink)),
+            AWAIT_TIMEOUT_S,
+        )
+        observation.result = await handle.wait(timeout=AWAIT_TIMEOUT_S)
+    observation.out = bytes(sink)
+    _record_closures(observation, closures)
+    return observation
+
+
 async def drain_both(child: Child) -> Observation:
     """Drain both streams with one consumer each, then settle."""
     out = bytearray()
@@ -172,26 +208,30 @@ async def drain_both(child: Child) -> Observation:
         observation.result = await handle.wait(timeout=AWAIT_TIMEOUT_S)
     observation.out = bytes(out)
     observation.err = bytes(err)
-    observation.stdout_closure = closures.stdout
-    observation.stderr_closure = closures.stderr
+    _record_closures(observation, closures)
     return observation
 
 
 async def drain_stdout_only(child: Child) -> Observation:
     """Deliver stdout only, leaving stderr to be consumed and discarded."""
-    out = bytearray()
-    observation = Observation()
-    handle = await _PYTHON("-c", child.code).start_bytes(max_buffered_bytes=_BOUND)
-    async with handle:
-        closures = await asyncio.wait_for(
-            handle.drain(stdout=_consumer_into(out)),
-            AWAIT_TIMEOUT_S,
-        )
-        observation.result = await handle.wait(timeout=AWAIT_TIMEOUT_S)
-    observation.out = bytes(out)
-    observation.stdout_closure = closures.stdout
-    observation.stderr_closure = closures.stderr
-    return observation
+    return await _drain_started_child(child, sink=bytearray())
+
+
+async def _finish_held(
+    handle: RunningBytesCommand,
+    observation: Observation,
+    running: asyncio.Future[StreamClosures],
+    released: asyncio.Event,
+) -> None:
+    """Release *handle*, join *running*, and record the closures on *observation*."""
+    released.set()
+    try:
+        closures = await asyncio.wait_for(running, AWAIT_TIMEOUT_S)
+        await asyncio.wait_for(handle.wait(timeout=AWAIT_TIMEOUT_S), AWAIT_TIMEOUT_S)
+    finally:
+        released.set()
+        await handle.terminate()
+    _record_closures(observation, closures)
 
 
 async def drain_held_while_observing(child: Child) -> Observation:
@@ -199,22 +239,11 @@ async def drain_held_while_observing(child: Child) -> Observation:
     released = asyncio.Event()
     observation = Observation()
     handle = await _held_handle(child, released)
-    try:
-        running = asyncio.ensure_future(
-            handle.drain(stdout=_consumer_into(bytearray()))
-        )
-        await asyncio.sleep(0.05)
-        observation.settled_at_drain = handle.result is not None
-        observation.drain_was_pending = not running.done()
-        released.set()
-        closures = await asyncio.wait_for(running, AWAIT_TIMEOUT_S)
-        await asyncio.wait_for(handle.wait(timeout=AWAIT_TIMEOUT_S), AWAIT_TIMEOUT_S)
-    finally:
-        released.set()
-        await handle.terminate()
-    observation.stdout_closure = closures.stdout
-    observation.stderr_closure = closures.stderr
-    observation.first_clean = closures.both_ended_cleanly()
+    running = asyncio.ensure_future(handle.drain(stdout=_consumer_into(bytearray())))
+    await asyncio.sleep(0.05)
+    observation.settled_at_drain = handle.result is not None
+    observation.drain_was_pending = not running.done()
+    await _finish_held(handle, observation, running, released)
     return observation
 
 
@@ -223,22 +252,13 @@ async def competing_drains(child: Child) -> Observation:
     released = asyncio.Event()
     observation = Observation()
     handle = await _held_handle(child, released)
+    first = asyncio.ensure_future(handle.drain(stdout=_consumer_into(bytearray())))
+    await asyncio.sleep(0.05)
     try:
-        first = asyncio.ensure_future(handle.drain(stdout=_consumer_into(bytearray())))
-        await asyncio.sleep(0.05)
-        try:
-            await handle.drain()
-        except StreamClaimedError as error:
-            observation.refusal = error
-        released.set()
-        closures = await asyncio.wait_for(first, AWAIT_TIMEOUT_S)
-        await asyncio.wait_for(handle.wait(timeout=AWAIT_TIMEOUT_S), AWAIT_TIMEOUT_S)
-    finally:
-        released.set()
-        await handle.terminate()
-    observation.stdout_closure = closures.stdout
-    observation.stderr_closure = closures.stderr
-    observation.first_clean = closures.both_ended_cleanly()
+        await handle.drain()
+    except StreamClaimedError as error:
+        observation.refusal = error
+    await _finish_held(handle, observation, first, released)
     return observation
 
 
@@ -254,6 +274,5 @@ async def closed_then_drained(child: Child) -> Observation:
         )
         observation.result = await handle.wait(timeout=AWAIT_TIMEOUT_S)
     observation.err = bytes(err)
-    observation.stdout_closure = closures.stdout
-    observation.stderr_closure = closures.stderr
+    _record_closures(observation, closures)
     return observation

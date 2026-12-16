@@ -132,40 +132,26 @@ class RunningBytesCommand(_OwnedCommandHandle["BytesCommandResult"]):
     ) -> StreamClosures:
         """Consume both live streams concurrently, then report how each ended.
 
-        This is the supported way to observe both streams while the child is
-        still running. Reading ``handle.stdout`` to end-of-stream and then
-        ``handle.stderr`` deadlocks a child that filled stderr first, because
-        the live queue applies backpressure rather than dropping bytes. Here
-        both readers are serviced at once, so neither stream can hold the child
-        still for the other.
+        Reading one stream to end-of-stream before the other deadlocks a child
+        that filled the unread stream first, because the live queue applies
+        backpressure rather than dropping bytes. This services both readers at
+        once. Per-stream order is preserved, each consumer is awaited before
+        the next chunk on its stream, and there is no cross-stream order.
 
-        Each consumer is awaited before the next chunk is taken on its stream,
-        so per-stream order is preserved and a slow consumer simply applies
-        its own backpressure. There is no cross-stream order: the two readers
-        are independent, and a chunk boundary is the parent's read boundary.
+        The helper does not settle the run: it does not call ``wait()``, close
+        stdin, signal the child, or release the live queues. A clean drain means
+        both streams reached their own end, not that the child has exited. Call
+        :meth:`wait` afterwards, and drain before it when complete live
+        delivery matters, since a ``wait()`` that starts first settles the run
+        and may truncate the drain.
 
-        The helper does not settle the run. It does not call ``wait()``, close
-        stdin, signal the child, or release the live queues, so a clean drain
-        means both streams reached their own end — not that the child has
-        exited. Call :meth:`wait` afterwards for the byte result. Starting a
-        ``wait()`` *before* or *during* a drain is a settlement, and can
-        truncate live delivery; when complete live delivery matters, drain
-        first.
-
-        An omitted consumer discards that stream's chunks. Discarding changes
-        nothing else: capture, echo, and their policies are unaffected, and a
-        bounded live queue does not bound a full capture or any memory a
-        caller's own callback retains.
-
-        Exactly one consumer may own a reader at a time. A drain refuses a
-        reader already owned by another drain or by a manual read that is in
-        flight, and acquires both readers or neither. A manual loop that has
-        finished releases its reader, so reading one stream by hand and then
-        handing both to ``drain()`` is supported; a manual iterator that is
-        merely idle is not identifiable, so leaving one open across a drain is
-        a caller error rather than a supported pattern. ``terminate()``,
-        ``kill()``, and the context exit remain available during a drain and
-        release the queues as they always do, which may truncate it.
+        An omitted consumer discards that stream's chunks without changing
+        capture, echo, or their policies. Exactly one consumer may own a reader
+        at a time: a drain refuses a reader another drain owns or a manual read
+        is awaiting, and acquires both readers or neither. A finished manual
+        loop releases its reader, so reading a stream by hand and then draining
+        is supported; an idle manual iterator is not identifiable and must not
+        be left open across a drain.
 
         Parameters
         ----------
@@ -180,10 +166,10 @@ class RunningBytesCommand(_OwnedCommandHandle["BytesCommandResult"]):
         StreamClosures
             Each stream's actual terminal closure. ``EOF`` means that stream
             delivered everything the drain received; ``READER_CLOSED`` and
-            ``TRUNCATED_BY_SETTLEMENT`` mean it did not. A reader that had
-            already ended or been closed reports the closure it reached
-            earlier, so these values describe the readers, not proof that this
-            call delivered every historical byte.
+            ``TRUNCATED_BY_SETTLEMENT`` mean it did not. A reader already ended
+            or closed reports its earlier closure, so these values describe the
+            readers, not proof that this call delivered every historical
+            byte.
 
         Raises
         ------
@@ -196,24 +182,15 @@ class RunningBytesCommand(_OwnedCommandHandle["BytesCommandResult"]):
         ConsumerCancelledError
             If a consumer ended cancelled while the caller was not cancelled.
         BaseException
-            Whatever a consumer raised, unchanged. A cancellation of the
-            calling task propagates as ``asyncio.CancelledError`` once both
-            helper tasks have stopped. Already-delivered chunks cannot be
-            replayed, and the caller remains responsible for continuing
-            consumption, closing the readers, or stopping the child.
+            Whatever a consumer raised, unchanged. Cancelling the calling task
+            propagates as ``asyncio.CancelledError`` once both helper tasks
+            have stopped. Delivered chunks cannot be replayed, so the caller
+            still owns continuing consumption or stopping the child.
 
         Examples
         --------
-        Consume both streams and check that neither was truncated:
-
         >>> closures = await handle.drain(stdout=collect, stderr=collect)
         >>> assert closures.both_ended_cleanly()
-
-        Discard a stream the protocol does not use, so it cannot block the
-        child:
-
-        >>> closures = await handle.drain(stdout=collect)
-        >>> result = await handle.wait()
         """  # ruff: ignore[docstring-extraneous-exception] - failures propagate from a reader or a consumer
         return await drain_streams(self._streams, stdout=stdout, stderr=stderr)
 
