@@ -25,6 +25,11 @@ def _empty_tasks() -> _RunTaskOwnership:
     Built through :func:`_owned_tasks` rather than a second stand-in, so every
     field the ownership record carries is present: the abandonment paths read
     more than the two this helper used to declare.
+
+    Returns
+    -------
+    _RunTaskOwnership
+        Ownership with both consumer slots and the writer empty.
     """
     return _owned_tasks((None, None))
 
