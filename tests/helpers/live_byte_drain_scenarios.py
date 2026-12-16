@@ -1,0 +1,211 @@
+"""Scripted real-child scenarios for the concurrent live-byte drain helper.
+
+The failure these cover is the one Ishiban reported: a child that writes more
+than the queue bound to stderr before it writes stdout, read in the guide's old
+order, blocks for ever because nobody is servicing stderr. A small
+``max_buffered_bytes`` makes the child's progress causally dependent on both
+streams being read, so a sequential reader cannot pass by luck or timing.
+
+Each scenario runs in its own interpreter under
+:mod:`tests.helpers.supervised_scenario`, so the sequential-reader negative
+control is killed at a hard deadline rather than abandoned. A scenario proves
+success by returning; :func:`sequential_reader_blocks` is the exception, and the
+calling test asserts that the supervisor had to kill it.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import typing as typ
+
+from cuprum import StreamClosure
+from tests.helpers.live_byte_support import (
+    HANDLE_DEADLINE_S as _HANDLE_DEADLINE_S,
+)
+from tests.helpers.live_byte_support import (
+    PYTHON as _PYTHON,
+)
+from tests.helpers.live_byte_support import (
+    require as _require,
+)
+
+if typ.TYPE_CHECKING:
+    from cuprum.byte_streams import ByteChunk
+
+__all__ = [
+    "drain_both_consumers",
+    "drain_omitted_consumers",
+    "drain_one_consumer",
+    "drain_stdout_first_child",
+    "drain_with_full_capture",
+    "sequential_reader_blocks",
+]
+
+# The live queue's bound. The child's progress does *not* depend on it alone:
+# a blocked live queue stops the drain, and the unread slack that remains is the
+# asyncio transport buffer plus the operating system's pipe.
+_BOUND = 1024
+
+# The payload must exceed that whole chain, not just the queue. Measured on this
+# host: a 128 KiB stderr payload still completes a sequential read (the slack
+# absorbs it), while 8 MiB provably does not. The payload is an axiom of *this
+# host*, so the sequential-reader control below is what proves it for the host
+# the suite runs on, rather than trusting the number.
+_PAYLOAD = 8 * 1024 * 1024
+
+# The Ishiban shape: fill stderr, then write four bytes to stdout.
+_STDERR_FIRST = (
+    "import sys\n"
+    f"sys.stderr.write('e' * {_PAYLOAD})\n"
+    "sys.stderr.flush()\n"
+    "sys.stdout.write('done')\n"
+    "sys.stdout.flush()\n"
+)
+
+# The mirror image: fill stdout, then write four bytes to stderr.
+_STDOUT_FIRST = (
+    "import sys\n"
+    f"sys.stdout.write('o' * {_PAYLOAD})\n"
+    "sys.stdout.flush()\n"
+    "sys.stderr.write('done')\n"
+    "sys.stderr.flush()\n"
+)
+
+
+def _require_clean(stdout: StreamClosure, stderr: StreamClosure) -> None:
+    """Fail unless both streams reached a clean end."""
+    _require(stdout is StreamClosure.EOF, f"stdout ended as {stdout!r}")
+    _require(stderr is StreamClosure.EOF, f"stderr ended as {stderr!r}")
+
+
+async def _drain(
+    code: str,
+    *,
+    want_stdout: bool,
+    want_stderr: bool,
+) -> tuple[bytes, int, StreamClosure, StreamClosure]:
+    """Drain *code* under the requested consumers and return what was observed."""
+    out = bytearray()
+    err = bytearray()
+
+    async def take_out(chunk: ByteChunk) -> None:
+        """Record one stdout chunk."""
+        await asyncio.sleep(0)
+        out.extend(chunk.data)
+
+    async def take_err(chunk: ByteChunk) -> None:
+        """Record one stderr chunk."""
+        await asyncio.sleep(0)
+        err.extend(chunk.data)
+
+    handle = await _PYTHON("-c", code).start_bytes(max_buffered_bytes=_BOUND)
+    closures = await asyncio.wait_for(
+        handle.drain(
+            stdout=take_out if want_stdout else None,
+            stderr=take_err if want_stderr else None,
+        ),
+        _HANDLE_DEADLINE_S,
+    )
+    result = await handle.wait(timeout=_HANDLE_DEADLINE_S)
+    _require(result.ok, f"the child exited {result.exit_code}")
+    return bytes(out), len(err), closures.stdout, closures.stderr
+
+
+async def drain_both_consumers() -> None:
+    """Drain the stderr-first child into two consumers."""
+    out, err_len, out_closure, err_closure = await _drain(
+        _STDERR_FIRST,
+        want_stdout=True,
+        want_stderr=True,
+    )
+    _require_clean(out_closure, err_closure)
+    _require(out == b"done", f"stdout consumer received {out!r}")
+    _require(err_len == _PAYLOAD, f"stderr consumer received {err_len} bytes")
+
+
+async def drain_stdout_first_child() -> None:
+    """Drain the symmetric child, which fills stdout before stderr."""
+    out, err_len, out_closure, err_closure = await _drain(
+        _STDOUT_FIRST,
+        want_stdout=True,
+        want_stderr=True,
+    )
+    _require_clean(out_closure, err_closure)
+    _require(len(out) == _PAYLOAD, f"stdout consumer received {len(out)} bytes")
+    _require(err_len == len(b"done"), f"stderr consumer received {err_len} bytes")
+
+
+async def drain_one_consumer() -> None:
+    """Deliver stdout to a consumer while stderr is consumed and discarded."""
+    out, err_len, out_closure, err_closure = await _drain(
+        _STDERR_FIRST,
+        want_stdout=True,
+        want_stderr=False,
+    )
+    _require_clean(out_closure, err_closure)
+    _require(out == b"done", f"stdout consumer received {out!r}")
+    _require(not err_len, "an omitted stderr consumer must receive nothing")
+
+
+async def drain_omitted_consumers() -> None:
+    """Consume and discard both streams, proving the helper still progresses."""
+    out, err_len, out_closure, err_closure = await _drain(
+        _STDERR_FIRST,
+        want_stdout=False,
+        want_stderr=False,
+    )
+    _require_clean(out_closure, err_closure)
+    _require(not out and not err_len, "omitted consumers must receive nothing")
+
+
+async def drain_with_full_capture() -> None:
+    """Drain with no live consumers while a full capture retains everything.
+
+    The live queue and the capture are independent. Discarding a live chunk by
+    omitting a consumer must not shorten the capture, and a full capture must
+    not let a stalled consumer hold the child.
+    """
+    handle = await _PYTHON("-c", _STDERR_FIRST).start_bytes(max_buffered_bytes=_BOUND)
+    closures = await asyncio.wait_for(
+        handle.drain(),
+        _HANDLE_DEADLINE_S,
+    )
+    result = await handle.wait(timeout=_HANDLE_DEADLINE_S)
+    _require_clean(closures.stdout, closures.stderr)
+    _require(result.ok, f"the child exited {result.exit_code}")
+    _require(
+        result.stderr is not None and len(result.stderr) == _PAYLOAD,
+        "a full capture must retain every byte even with no live consumer",
+    )
+    _require(
+        result.stdout == b"done",
+        f"a full capture must retain the stdout bytes, got {result.stdout!r}",
+    )
+
+
+async def sequential_reader_blocks() -> None:
+    """Negative control: the guide's old order cannot finish this child.
+
+    This scenario reads stdout to end-of-stream and only then reads stderr,
+    exactly as the pre-change example did. It is expected *not* to complete:
+    the supervisor's deadline kills it, and the calling test asserts that. It
+    is the evidence that the bound and payload really do make the child depend
+    on both streams, without which the concurrent scenarios would prove
+    nothing.
+
+    Raises
+    ------
+    RuntimeError
+        If the sequential read completed, which would make the control vacuous.
+    """
+    handle = await _PYTHON("-c", _STDERR_FIRST).start_bytes(max_buffered_bytes=_BOUND)
+    async for _chunk in handle.stdout:
+        pass
+    async for _chunk in handle.stderr:
+        pass
+    await handle.wait(timeout=_HANDLE_DEADLINE_S)
+    message = (
+        "the sequential reader completed; the bound no longer makes the child "
+        "depend on both streams, so the concurrent cases prove nothing"
+    )
+    raise RuntimeError(message)

@@ -1,0 +1,489 @@
+# Add a concurrent live-byte drain helper and clarify independent stream usage
+
+This ExecPlan (execution plan) is a living document. The sections `Constraints`,
+`Tolerances`, `Risks`, `Progress`, `Surprises & discoveries`, `Decision log`,
+`Outcomes & retrospective`, `Conformance basis`, and `Verification plan` must
+be kept up to date as work proceeds.
+
+Status: IN PROGRESS
+
+Branch: `issue-830-add-concurrent-live-byte-drain-helper-and-clarify-independent-stream-usage`
+
+Roadmap item: the `0.2.0` live-byte-streams item in `docs/roadmap.md`.
+
+## Purpose / big picture
+
+`SafeCmd.start_bytes()` returns a `RunningBytesCommand` whose `stdout` and
+`stderr` are independent `ByteStreamReader`s. Each reader is lossless while it
+is live: its queue waits for capacity rather than dropping a byte, so a
+consumer that stops reading applies backpressure all the way to the child.
+
+That losslessness is a deadlock hazard for the most natural way to read the
+documented example. A child that writes more than one pipe buffer to stderr
+before it writes anything to stdout cannot make progress until somebody reads
+stderr, and the parent is waiting for stdout to reach end-of-stream. The
+current users' guide shows exactly that shape and then warns, in prose, to read
+concurrently. An adopter who copies the example gets a silent hang rather than
+an error; that is what
+[leynos/ishiban#117](https://github.com/leynos/ishiban/issues/117) reported
+against `cuprum==0.2.0b3`.
+
+After this change a caller can hand both consumers to the handle and get the
+concurrency choreography the library already understands:
+
+```python
+async with await python("-c", CHILD).start_bytes() as handle:
+    closures = await handle.drain(stdout=consume_stdout, stderr=consume_stderr)
+    result = await handle.wait()
+assert closures.stdout is StreamClosure.EOF
+```
+
+The independent readers remain public and remain the right tool for a caller
+that deliberately interleaves reads with stdin, a barrier, or an early close of
+one stream; the guide gains a section that explains why they exist. Bounded
+capture gains a fail-closed example, because a truncated capture is not a
+complete one.
+
+Nothing about the existing `start_bytes()`, reader, or `wait()` signatures
+changes. The work is additive at the API and corrective in the documentation.
+
+## Constraints
+
+- Public surface. `SafeCmd.start_bytes()`, `ByteStreamReader`, `ByteChunk`,
+  `StreamClosure`, `LiveStreamError`, and `RunningBytesCommand.wait` keep their
+  current signatures, semantics, and object identity. `drain()` is the only new
+  handle method; the only new public names are the drain's result record, its
+  consumer type alias, and its conflict error.
+- `drain()` must not settle. It must not call `wait()`, close stdin, signal the
+  child, or start settlement. Under ADR-032 settlement releases the live
+  queues before waiting for the child, so a concurrent `wait()` truncates live
+  delivery; the helper must leave that decision to the caller.
+- One owner per reader. `drain()` must consume the existing `ByteStreamReader`
+  objects and their queues. No second pipe read, no second buffer, no new
+  capture or settlement path, and no new dependency.
+- The live queue's semantics are unchanged: lossless while live, explicit
+  truncation after settlement, `FAILED` outranking pending items.
+- Rust sources under `rust/` are untouched. No Loom or Kani obligation arises.
+- Repository limits apply: no production file above 400 lines (`AGENTS.md`),
+  no `expect`/`unwrap` in production code, NumPy-style docstrings on public
+  APIs, en-GB-oxendict spelling, Markdown wrapped at 80 columns, and every
+  changed gate green before each commit.
+- `docs/adrs/adr-0032-owned-live-byte-streams.md` is amended, never rewritten:
+  the original rationale and the 2026-12-06 amendment stay, and the new
+  amendment is appended.
+- Completed ExecPlans are historical. This plan is the only ExecPlan this
+  change edits.
+- Implementation proceeds under the user's standing instruction for this task
+  (implement, gate, review, push, open a draft pull request, and merge at
+  equilibrium).
+
+## Tolerances (exception triggers)
+
+Comparison base is `git merge-base HEAD origin/main`. ExecPlan files are
+excluded from every count, including this one. Counts are net lines
+(additions minus deletions) per category, enforced independently.
+
+- Files: more than 24 non-ExecPlan files changed, stop and escalate.
+- Code: more than 900 net lines across `cuprum/**` and `tests/**`, stop and
+  escalate. The survey below found roughly 600 lines of production change
+  (much of it docstring) and 700 of test and fixture code, so the budget is
+  set at the sum with contingency.
+- Configuration: more than 25 net lines across `pyproject.toml`,
+  `.yamllint*`, and `.github/**`, stop and escalate. No configuration change is
+  expected.
+- Documentation: more than 700 net lines across `docs/**` and `CHANGELOG.md`,
+  excluding ExecPlans, stop and escalate.
+- Interface: any public API change beyond `RunningBytesCommand.drain`, the
+  drain result record, the consumer alias, and the conflict error, stop and
+  escalate.
+- Dependencies: any new runtime or development dependency, stop and escalate.
+- Architecture: touching the queue's capacity policy, the drain fan-out, the
+  settlement release point, or the owned-handle base's teardown, stop and
+  escalate.
+- Iterations: three failed attempts at the same gate, stop and escalate.
+- Ambiguity: if a required call shape cannot be expressed without widening an
+  existing public signature, stop and present options.
+
+No comparable ExecPlan history exists for a live-byte documentation change of
+this size; the closest precedent, the bounded-teardown plan for issue `#832`
+(`docs/execplans/issue-832-offer-a-bounded-supervised-teardown-for-start-bytes.md`),
+needed no budget increase, and the split-module style there is reused here.
+
+## Risks
+
+- Risk: a `drain()` that supervises its own tasks can hang when one consumer
+  raises `asyncio.CancelledError`, because `asyncio.TaskGroup` does not cancel
+  siblings for a cancelled child and `asyncio.wait(FIRST_EXCEPTION)` ignores
+  cancelled futures. Severity: high. Likelihood: high if `TaskGroup` is used
+  naively. Mitigation: a measured probe (see `Surprises & discoveries`) and an
+  explicit done-callback supervisor that cancels the sibling on either an
+  exception or a cancellation, then joins both tasks before releasing claims.
+- Risk: refusing a conflicting consumption could break an existing caller that
+  interleaves a manual loop with something else. Severity: medium. Likelihood:
+  low. Mitigation: claims are held only while a read is *in flight*, so every
+  existing sequential pattern still works; only genuine overlap is refused, and
+  the refusal is a new error type a caller can catch.
+- Risk: the published examples run in the documentation gate as subprocesses
+  with no timeout of their own. A new example that hangs would fail the gate
+  slowly and confusingly. Severity: medium. Likelihood: medium. Mitigation:
+  every new example bounds itself with `asyncio.wait_for` and uses payloads of
+  a few kilobytes.
+- Risk: the guide's fail-closed capture example could assert something that
+  only holds for one storage backend. Severity: medium. Likelihood: medium.
+  Mitigation: the example asserts the requirement (a capture record exists and
+  is not truncated) through the documented `captures` contract, and the text
+  distinguishes capture truncation from live-reader closure.
+- Risk: line ceilings. `tests/helpers/live_byte_scenarios.py` is at 379 lines
+  of a 400-line limit, and `cuprum/_byte_stream/handle.py` at 232. Severity:
+  low. Likelihood: medium. Mitigation: new drain logic lives in a new module
+  and new scenarios in a new helper module; the scenario registry grows by a
+  handful of lines, and the plan splits that module if it crosses the limit.
+
+## Progress
+
+- [x] (2026-12-16) Renamed the branch, published it, and renamed the Lody
+  session.
+- [x] (2026-12-16) Linked the Lody session on issue #830.
+- [x] (2026-12-16) Surveyed the byte-stream package, facades, ADR-032, the
+  design and developer guides, the users' guide, the changelog, and the test
+  and supervisor harnesses.
+- [x] (2026-12-16) Measured the cancellation semantics the supervisor design
+  depends on.
+- [x] (2026-12-16) Wrote this plan.
+- [ ] Milestone 1: public vocabulary, claims, and the drain helper.
+- [ ] Milestone 2: unit, property, and real-child regression coverage.
+- [ ] Milestone 3: users' guide, ADR-032 amendment, design and developer
+  guides, changelog, migration note, roadmap.
+- [ ] Milestone 4: commit gates, CodeRabbit review, draft pull request, merge.
+
+## Surprises & discoveries
+
+- `asyncio.TaskGroup` does not cancel siblings when a child raises
+  `asyncio.CancelledError`. Measured on CPython 3.15.2 free-threaded: a group
+  with one task that raises `CancelledError` and one that awaits an event never
+  exits, and an outer `asyncio.wait_for` reports `TimeoutError` after the
+  bound. `TaskGroup` is therefore the wrong primitive for the "consumer raises
+  cancellation" contract the issue names, whatever its structured-concurrency
+  merits elsewhere.
+- `asyncio.wait(..., return_when=FIRST_EXCEPTION)` treats a cancelled future as
+  uninteresting (`not f.cancelled() and f.exception() is not None`), so it also
+  cannot notice a self-cancelled consumer.
+- The live-byte readers can only establish whether a manual read is *in
+  flight*. `ByteStreamReader` has no "iteration is closed" marker for a loop
+  that has simply stopped asking, so the plan refuses detectable overlap and
+  documents the rest, exactly as the issue requires.
+- The `#832` precedent is
+  `docs/execplans/issue-832-offer-a-bounded-supervised-teardown-for-start-bytes.md`,
+  registered in `docs/contents.md` as `execplan-832`; it needed no budget
+  increase, which is why this plan's budgets are set from a real survey rather
+  than a guess.
+
+## Decision log
+
+- Decision: add `RunningBytesCommand.drain()` rather than a module-level
+  function or a new reader method. Rationale: the choreography is
+  `handle`-scoped, the handle already owns both readers, and a module function
+  would need the private stream bundle. The issue's required call shape is a
+  handle method.
+- Decision: put the result record and the consumer alias in
+  `cuprum/byte_streams.py` as `StreamClosures` and `ByteConsumer`, and the
+  conflict error in `cuprum/_process_handle_errors.py` as
+  `StreamClaimedError`. Rationale: that module already owns the public
+  vocabulary for live bytes, and the errors module is the leaf both facades
+  re-export from. `StreamClosures` follows the existing `OutputStreams`
+  precedent for a named pair.
+- Decision: supervise the two drain tasks with explicit tasks plus a done
+  callback that cancels the sibling on an exception *or* a cancellation, then
+  join both, rather than with `asyncio.TaskGroup`. Rationale: measured above.
+  The callback choice is justified by the same non-vacuity test the issue sets:
+  a failing or cancelled consumer must not leave a sibling blocked.
+- Decision: a helper-owned consumer that ends cancelled while the caller was
+  not cancelled is reported as `ConsumerCancelledError` naming its stream, with
+  the original `CancelledError` chained. Rationale: the repository already made
+  this exact distinction for output consumers, so a caller's enclosing
+  `asyncio.timeout` cannot mistake a consumer's ending for its own expiry.
+  The caller's own cancellation still propagates as `CancelledError`.
+- Decision: `drain()` takes no `timeout` parameter. Rationale: the issue asks
+  for one elapsed-time budget rather than a second clock, and
+  `wait(timeout=...)` is wait-relative by contract. The supported recipe is an
+  outer `asyncio.timeout()` around the owned context, which the guide will
+  publish; the helper reuses the existing machinery exactly.
+- Decision: a `FizzBee` model is not used; `command -v fizzbee` fails on this
+  host. A Hypothesis `RuleBasedStateMachine` over the claim gate is the
+  justified equivalent, and Loom and Kani are recorded as non-applicable
+  because no Rust concurrency or accounting kernel changes.
+- Decision: amend ADR-032 in place with a dated amendment rather than
+  publishing a new ADR. Rationale: the issue directs an amendment, and the
+  decision refines ADR-032's own subject rather than replacing it.
+
+## Outcomes & retrospective
+
+Not yet complete.
+
+## Conformance basis
+
+- Upstream requirement: issue `#830`, "Add concurrent live-byte drain helper
+  and clarify independent stream usage", target `0.2.0-beta4`.
+- Governing decisions: ADR-032 (owned live byte streams, including its
+  2026-12-06 observability amendment), ADR-037 (bounded teardown, untouched),
+  ADR-033 (lifetime budget recipe, untouched).
+- Related but not required: issue `#818` (heterogeneous typed sources),
+  `#835` (unified output contracts), `#821` and `#826` (deadline and bounded
+  presentation redesign), `#836` (timeout documentation harmonization),
+  `#820` (typed output access, already landed).
+- Trace chain: `#830 drain contract` → `ADR-032 amendment` → `EP-M1` (helper),
+  `EP-M2` (regression evidence), `EP-M3` (documentation) → tests named below.
+
+## Context and orientation
+
+The live byte path is a package of small modules, each with one owner:
+
+- `cuprum/byte_streams.py` — public vocabulary: `ByteChunk`, `StreamClosure`.
+- `cuprum/_byte_stream/byte_queue.py` — the lossless byte-bounded queue and its
+  terminal state.
+- `cuprum/_byte_stream/reader.py` — `ByteStreamReader`, the iterator, closure,
+  and capacity surface over one queue.
+- `cuprum/_byte_stream/wiring.py` — builds both queues, both readers, the taps,
+  and the settlement transitions.
+- `cuprum/_byte_stream/handle.py` — `RunningBytesCommand`, the owned handle.
+- `cuprum/_byte_stream/settlement.py` — bytes result assembly and the
+  settlement release point.
+- `cuprum/_process_handle/base.py` — the lifecycle both handles share.
+- `cuprum/_process_handle_errors.py` — `LiveStreamError` and the signal
+  refusals, re-exported by both facades.
+
+Tests are split by responsibility: `cuprum/unittests/test_byte_queue.py` and
+`test_byte_stream_reader.py` drive the queue and reader directly;
+`cuprum/unittests/test_live_byte_stream*.py` and the supervised scenario modules
+under `tests/helpers/` exercise real children, with
+`tests/helpers/supervised_scenario.py` running each scenario in its own session
+under a hard deadline. Behavioural scenarios live in `tests/features/` and
+`tests/behaviour/`. Published documentation examples are extracted and executed
+by `tests/behaviour/test_documentation_examples_behaviour.py` through
+`tests/behaviour/_documentation_examples_support.py`; any fenced block marked
+`<!-- tested-example: name -->` must contain an executable `assert`.
+
+The public facades are `cuprum/__init__.py` and `cuprum/sh/__init__.py`; both
+declare `__all__`, and `cuprum/unittests/test_public_api_live_byte_streams.py`
+pins identity, not mere presence, for every live-byte name.
+
+## Milestone 1: public vocabulary, claims, and the drain helper
+
+End state: `await handle.drain()` and its three consumer variants work against
+a real child, refuse a conflicting consumption, and report each stream's actual
+terminal closure. Everything else in the library is unchanged.
+
+Files and content:
+
+- `cuprum/byte_streams.py`: add
+  `type ByteConsumer = cabc.Callable[[ByteChunk], cabc.Awaitable[None]]` and a
+  frozen, slotted `StreamClosures` dataclass with `stdout: StreamClosure` and
+  `stderr: StreamClosure`, plus a NumPy-style docstring and an executable
+  example. Extend `__all__`.
+- `cuprum/_byte_stream/claim.py` (new, small): the `_StreamClaim` enum
+  (`FREE`, `MANUAL`, `DRAIN`) and `_claim_for_drain(readers)` /
+  `_release_drain_claims(readers)` pair. The acquire helper refuses on any
+  reader already claimed and mutates nothing when it refuses, which is atomic
+  because it runs synchronously on one event loop.
+- `cuprum/_byte_stream/reader.py`: hold a `_claim` slot; `__anext__` takes the
+  manual claim for the duration of the queue read and refuses with
+  `StreamClaimedError` when the helper owns the reader. `aclose()` is unchanged
+  and does not need a claim.
+- `cuprum/_byte_stream/drain.py` (new): `drain_streams(streams, *, stdout,
+  stderr) -> StreamClosures` and its `_consume` and supervisor helpers. The
+  supervisor creates one task per stream, attaches a done callback that cancels
+  the sibling on an exception or a cancellation, awaits both, then classifies:
+  a consumer exception propagates unchanged with its cause; a self-cancelled
+  consumer raises `ConsumerCancelledError` naming its stream with the original
+  `CancelledError` chained, stdout first; a `LiveStreamError` from a reader
+  propagates as itself. Claims are released in a `finally` after both tasks
+  have stopped.
+- `cuprum/_byte_stream/handle.py`: add `drain(*, stdout=None, stderr=None)`
+  delegating to `drain_streams`, with a docstring stating the delivery,
+  ownership, cancellation, and deadline contract.
+- `cuprum/_process_handle_errors.py`: add `StreamClaimedError(RuntimeError)`
+  carrying `stream: EchoStream`.
+- `cuprum/__init__.py` and `cuprum/sh/__init__.py`: export `ByteConsumer`,
+  `StreamClosures`, and `StreamClaimedError`.
+
+Acceptance evidence:
+
+1. `uv run pytest cuprum/unittests/test_byte_stream_drain.py -v` passes.
+2. A four-row table (`drain()`, `drain(stdout=c)`, `drain(stderr=c)`, both)
+   delivers exactly the child's bytes and reports `EOF` twice.
+3. `drain()` never settles: `handle.result is None` while it runs, and the
+   child is still live at a barrier the scenario establishes.
+4. Conflicting consumption raises `StreamClaimedError` naming the stream and
+   leaves the other reader unclaimed.
+5. `uv run pytest cuprum/unittests/test_public_api_live_byte_streams.py
+   cuprum/unittests/typing_fixtures -v` passes after the fixture is extended.
+
+Red stage: write the failing tests first — the table above and the claim
+refusals — and confirm they fail with `AttributeError`/`ImportError` before
+adding the implementation.
+
+## Milestone 2: unit, property, and real-child regression coverage
+
+End state: the Ishiban failure is a real-child regression that fails before the
+helper exists, and every contract the issue names has deterministic evidence.
+
+Files and content:
+
+- `cuprum/unittests/test_byte_stream_drain.py`: the unit table above plus
+  already-ended and partly consumed readers, per-stream order across many
+  chunks, exact bytes including malformed UTF-8, a slow cooperative consumer,
+  omitted consumers not affecting capture, and no unbounded retention (queued
+  bytes return to zero between callbacks).
+- `tests/helpers/live_byte_drain_scenarios.py` (new): real-child scenarios with
+  a deliberately small `max_buffered_bytes` and causal coordination — stderr
+  larger than the queue before stdout begins, the symmetric stdout-first case,
+  both omitted, one consumer, and a large simultaneous pair. Registered in the
+  shared `_SCENARIOS` map in `tests/helpers/live_byte_scenarios.py`.
+- `cuprum/unittests/test_live_byte_drain_scenarios.py` (new): parametrizes the
+  scenario names through `run_scenario`, which owns the watchdog and cleanup.
+- `cuprum/unittests/test_live_byte_drain_cancellation.py`: consumer exception,
+  consumer self-cancellation, caller cancellation, cancellation while
+  backpressured, repeated cancellation, and concurrent `wait()`/`terminate()`
+  while a drain is in flight. Assert sibling reclamation, claim release, and
+  cause preservation.
+- `cuprum/unittests/test_byte_stream_claim_stateful.py`: a Hypothesis
+  `RuleBasedStateMachine` over manual reads, drain start and end, and close,
+  asserting the invariants in the verification plan.
+- `tests/features/live_byte_drain.feature` and
+  `tests/behaviour/test_live_byte_drain_behaviour.py`: four Gherkin scenarios —
+  the safe default, the one-consumer shape, closure inspection, and the
+  conflict refusal.
+- `cuprum/unittests/typing_fixtures/live_byte_streams_valid.py`: extend with
+  `typ.assert_type` checks for the drain result, both consumer parameters, and
+  the discarded-default overload-free signature.
+
+Acceptance evidence: `make test` passes, and the stderr-first scenario exits
+zero only with the helper; before Milestone 1 it times out under the
+supervisor's watch, which is the red state recorded in `Progress`.
+
+## Milestone 3: documentation
+
+End state: the guide teaches the safe helper first, explains the deadlock
+mechanism and why independent readers exist, and the bounded-capture section
+shows a fail-closed check.
+
+Files and content:
+
+- `docs/users-guide.md`, in "Consume output from a running child as bytes":
+  rewrite the lead example to use `drain()`, add the one-consumer example, add
+  the causal explanation (independent OS streams, finite pipe and queue
+  capacity, intentional backpressure, the child that fills one stream first),
+  add the API-choice table (`run_bytes`, `start_bytes` + `wait`, `start_bytes`
+  + `drain`), state that `wait()` is settlement rather than a lossless drain,
+  add explicit closure checking, the deadline and cancellation recipe, and the
+  capture-policy choice. Add a subsection, "Why the independent readers
+  remain", with an interactive example and a low-level concurrent example that
+  uses `asyncio.gather`, the early-close limit, per-stream ordering, and the
+  handoff to `drain()`.
+- `docs/users-guide.md`, in "Bounded capture": add a fail-closed example that
+  establishes the record exists and is not truncated, and distinguish capture
+  truncation, missing capture, and live-reader closure.
+- `docs/adrs/adr-0032-owned-live-byte-streams.md`: append
+  `### Amendment (2026-12-16): a handle-level concurrent drain`, recording the
+  decision, the ownership and cancellation rules, and the rejected alternative
+  of publishing a corrected `asyncio.gather` example only.
+- `docs/cuprum-design.md` section 13.11: a new subsection on the drain helper,
+  its claims, its supervisor, and its module boundary.
+- `docs/developers-guide.md`: extend the live-byte re-use policy with where a
+  new drain behaviour belongs.
+- `docs/repository-layout.md`: add `cuprum/_byte_stream/drain.py` and
+  `claim.py` to the live-byte seams.
+- `CHANGELOG.md` under `[0.2.0-beta4]`: an `Added` entry for `drain()` and a
+  `Fixed` entry for the misleading guide example.
+- `docs/v0-2-0-migration-guide.md`, under "Upgrading from 0.2.0-beta3": a short
+  subsection stating the helper is additive and that the previous example
+  could hang.
+- `docs/roadmap.md`: record the completed item under the `0.2.0-beta4`
+  section.
+- `docs/contents.md`: register this ExecPlan.
+
+Acceptance evidence: `uv run pytest
+tests/behaviour/test_documentation_examples_behaviour.py -v` executes every new
+example, `make markdownlint`, `make spelling`, and `make fmt` pass, and the
+guide contains no example that reads one stream to end-of-stream before the
+other without a stated precondition.
+
+## Milestone 4: gates, review, and delivery
+
+Run, in order, `make fmt`, `make check-fmt`, `make lint`, `make typecheck`,
+then `make test`, each teeing to a `/tmp` log. Then `coderabbit review --agent`,
+resolve every finding, and push. Open a draft pull request titled with `(#830)`
+and `Closes #830`, then make it ready at equilibrium and merge once required
+checks are green.
+
+## Verification plan
+
+Obligations, with the method that discharges each:
+
+1. Concurrency of delivery. Invariant: with both consumers supplied, no
+   consumer is awaited while the other stream has a chunk waiting and its
+   producer is parked. Method: the real-child scenarios, which use a queue
+   bound small enough that the child cannot complete without both streams
+   being serviced. Non-vacuity: the scenario's own red state — the same child
+   under the sequential order hangs — is executed as a negative control and
+   must time out under the supervisor before the helper lands.
+2. Per-stream order and exact bytes. Invariant: the bytes delivered to a
+   consumer, concatenated, equal the child's bytes for that stream, in order.
+   Method: the deterministic unit table with many chunks plus a Hypothesis
+   property over chunk lists, reusing the `test_byte_queue.py` style.
+   Non-vacuity: payloads include a chunk larger than the bound and malformed
+   UTF-8, so the split path and the untouched-bytes path are both reached.
+3. Exclusive ownership. Invariants: at most one helper owns a reader; a helper
+   claim and a manual in-flight read never coexist; both claims are acquired or
+   neither; a claim is released exactly once on every exit path including
+   cancellation. Method: the stateful claim machine plus the deterministic
+   refusal cases. Non-vacuity: the machine's rules include the refusing
+   transitions and the model asserts they are reachable, and a seeded fault
+   (releasing after refusing, or releasing twice) is rejected by the model.
+4. Sibling reclamation. Invariant: when one drain task ends with an exception
+   or a cancellation, the other ends before `drain()` returns. Method:
+   deterministic unit cases with event-driven consumers, and the cancellation
+   module. Non-vacuity: the case fails against a `TaskGroup`-based
+   implementation, which was measured to hang.
+5. Cause preservation. Invariant: the raised error is the consumer's own
+   exception, or `ConsumerCancelledError` chained to the `CancelledError`, or
+   the reader's `LiveStreamError` with its cause. Method: identity assertions
+   on `__cause__` in the unit cases.
+6. No settlement side effect. Invariant: `drain()` leaves `handle.result`
+   `None`, leaves stdin open, and signals nothing. Method: a real-child
+   scenario with a barrier after the drain, plus a `wait()` issued afterwards
+   that reports the unchanged outcome.
+7. No new unbounded retention. Invariant: `buffered_bytes` returns to zero
+   between callbacks and no payload is accumulated by the helper. Method: the
+   unit cases assert the reader's counter after each callback and assert that
+   the helper holds no reference to delivered chunks.
+8. Documentation accuracy. Invariant: every published example executes and its
+   assertions hold. Method: the documentation gate.
+
+Axioms relied on, each treated as an external contract: CPython's `asyncio`
+cancellation semantics for tasks, gather, and wait; the operating system's pipe
+capacity being finite; and the existing queue, reader, and settlement contracts
+in ADR-032. Loom and Kani do not apply because no Rust code changes; FizzBee is
+unavailable on this host (`command -v fizzbee` exits 1), so the claim model is
+its documented equivalent.
+
+## Idempotence and recovery
+
+Every step is re-runnable. `make fmt` may rewrite files; re-run the gates
+afterwards. The scenario supervisor creates and removes its own marker
+directory, and a scenario that is killed leaves no child because it runs in its
+own session. If a gate fails, the failing log is under `/tmp` and the fix is
+applied before re-running that gate only.
+
+## Artefacts and notes
+
+The Ishiban reproduction, adapted for the regression, is a child that writes
+`e * 1_000_000` to stderr, flushes, then writes four bytes to stdout. Under
+`max_buffered_bytes=1024` the child cannot finish until stderr is being read,
+so any implementation that reads one stream to end-of-stream first fails the
+scenario by timing out under the supervisor rather than by asserting.
+
+## Revision note
+
+- 2026-12-16: initial draft, written after the repository survey and the
+  cancellation probes. No revisions yet.
