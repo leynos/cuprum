@@ -86,3 +86,34 @@ def _classify_ownership(
     if current == previous:
         return "unchanged"
     return "foreign" if has_backup else "absent"
+
+
+def _discard_restore_temporary(
+    temporary: pth.Path,
+    state: _RollbackState,
+) -> None:
+    """Remove a restore temporary this run created, recording a failure."""
+    try:
+        temporary.unlink(missing_ok=True)
+    except OSError:
+        _retry_restore_temporary(temporary, state)
+    else:
+        return
+
+
+def _retry_restore_temporary(
+    temporary: pth.Path,
+    state: _RollbackState,
+) -> None:
+    """Clear the read-only flag and retry, recording a named failure."""
+    try:
+        temporary.chmod(0o600)
+        temporary.unlink(missing_ok=True)
+    except OSError as exc:
+        # The path is what the operator needs: an unlink error need not carry
+        # a filename, and this temporary is not in `prepared`, so nothing else
+        # would name it in the recovery report.
+        msg = f"cannot remove restore temporary {temporary}"
+        failure = OSError(msg)
+        failure.__cause__ = exc
+        state.failures.append(failure)

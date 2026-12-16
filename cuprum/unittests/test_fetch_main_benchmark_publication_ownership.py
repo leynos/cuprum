@@ -547,3 +547,40 @@ def test_rollback_reports_a_destination_a_writer_took_mid_operation(
         "nothing was restored over the foreign file"
     )
     assert state.failures, "the lost ownership must be recorded as a failure"
+
+
+def test_unremovable_restore_temporary_is_named_in_the_report(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: pth.Path,
+) -> None:
+    """A restore temporary that survives cleanup is named, not just counted."""
+    destination, published = _write_a_and_signature(tmp_path)
+    backup = tmp_path / "backup.json"
+    backup.write_text("original", encoding="utf-8")
+    state = _RollbackState()
+    real_unlink = pth.Path.unlink
+
+    def refuse_restore_temp(
+        self: pth.Path,
+        *,
+        missing_ok: bool = False,
+    ) -> None:
+        """Refuse to remove any restore temporary, and chmod cannot help."""
+        if ".restore" in self.name:
+            msg = "temporary is busy"
+            raise OSError(msg)
+        real_unlink(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(pth.Path, "unlink", refuse_restore_temp)
+    monkeypatch.setattr(
+        "benchmarks._archive_publication._still_owned",
+        lambda *_args, **_kwargs: False,
+    )
+
+    _restore_backup(destination, backup, published, state)
+
+    messages = [str(failure) for failure in state.failures]
+    assert any(".restore" in message for message in messages), (
+        "the leftover restore temporary's path must appear in the report; "
+        f"found {messages!r}"
+    )

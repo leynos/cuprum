@@ -25,6 +25,7 @@ from benchmarks._archive_cleanup import (
 from benchmarks._archive_manifests import write_backup_manifest
 from benchmarks._archive_ownership import (
     _classify_ownership,
+    _discard_restore_temporary,
     _still_owned,
 )
 from benchmarks._archive_preparation import (
@@ -107,21 +108,6 @@ def _restore_backup(
     finally:
         if created:
             _discard_restore_temporary(temporary, state)
-
-
-def _discard_restore_temporary(
-    temporary: pth.Path,
-    state: _RollbackState,
-) -> None:
-    """Remove a restore temporary this run created, recording a failure."""
-    try:
-        temporary.unlink(missing_ok=True)
-    except OSError:
-        try:
-            temporary.chmod(0o600)
-            temporary.unlink(missing_ok=True)
-        except OSError as exc:
-            state.failures.append(exc)
 
 
 def _undo_owned_output(
