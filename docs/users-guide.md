@@ -1692,31 +1692,31 @@ upgrading from Cuprum 0.1 should also read the
 
 ## Troubleshoot a run
 
-| Symptom                                                     | Check                                                                                                                                |
-| ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| `ImportError` or `AttributeError` for a name in this guide  | An older Cuprum may be installed; see [Install Cuprum](#install-cuprum).                                                             |
-| `UnknownProgramError`                                       | Register the exact program in the builder's catalogue, or in the active `scoped(catalogue=...)`.                                     |
-| `ForbiddenProgramError`                                     | Inspect the active scope and parent allowlist; see [Two enforcement points](#two-enforcement-points).                                |
-| `TypeError` while building a command                        | The message names the problem: an unsupported value type, `None`, or a reserved execution option.                                    |
-| `FileNotFoundError`                                         | Confirm the executable path or inherited `PATH`.                                                                                     |
-| `ExecutableResolutionError`                                 | An executable-binding resolver failed; its own exception is chained as `__cause__`. Import it from `cuprum`.                         |
-| `TimeoutExpired`                                            | Set an appropriate deadline; inspect the child for slow or blocked work.                                                             |
-| `ValueError` naming a redirected stream                     | See the rejected combinations in [Send a stream to a file](#send-a-stream-to-a-file-or-the-parent).                                  |
-| `StdinSourceError`                                          | The stdin producer failed; its own exception is chained as `__cause__`.                                                              |
-| `ConsumerCancelledError`                                    | An output consumer ended cancelled before end of stream; inspect `.stream`, and do not treat it as caller cancellation.              |
-| `RedactionError`                                            | A redaction rule failed; nothing was exported unredacted. Check the rule it names.                                                   |
-| `RunningEventLoopError`                                     | A `*_sync()` method was called from a coroutine; await `run()` or `run_bytes()` there instead.                                       |
-| `LiveStreamError`                                           | A live byte reader's drain failed; the original error is chained as `__cause__`.                                                     |
-| `SignalAfterExitError`                                      | The child has already exited; treat the recorded outcome as the command's ending.                                                    |
-| `UnsupportedSignalError`                                    | Use `terminate()` or `kill()`, which use the platform's own signals.                                                                 |
-| Non-zero `exit_code`                                        | Use captured stderr and the tool's documented exit codes.                                                                            |
-| No visible output                                           | Capture is silent by default; pass `RunOutputOptions(echo=True)` or read `result.stdout`.                                            |
-| No heartbeat                                                | Supply a positive `idle_after`; output activity resets its clock.                                                                    |
-| Descendant processes outlive a timeout                      | Opt in to [process-group ownership](#reclaim-a-descendant-with-process-group-ownership) on POSIX.                                    |
-| Child cannot open `/dev/tty`, or misses a terminal `SIGINT` | It runs under `OWN_GROUP`, which leads a new session; see [the trade-off](#choose-between-descendant-reclamation-and-the-terminal).  |
-| An undecodable byte became `U+FFFD` rather than raising     | Capture replaces by default; see [Decoding captured output](#decoding-captured-output).                                              |
-| A replacement child still sees `LC_CTYPE`                   | The interpreter added it at start-up; see [Choose how a child environment is composed](#choose-how-a-child-environment-is-composed). |
-| No native speed-up                                          | The optional extension may be unavailable or this operation may use Python.                                                          |
+| Symptom                                                     | Check                                                                                                                                                                           |
+| ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ImportError` or `AttributeError` for a name in this guide  | An older Cuprum may be installed; see [Install Cuprum](#install-cuprum).                                                                                                        |
+| `UnknownProgramError`                                       | Register the exact program in the builder's catalogue, or in the active `scoped(catalogue=...)`.                                                                                |
+| `ForbiddenProgramError`                                     | Inspect the active scope and parent allowlist; see [Two enforcement points](#two-enforcement-points).                                                                           |
+| `TypeError` while building a command                        | The message names the problem: an unsupported value type, `None`, or a reserved execution option.                                                                               |
+| `FileNotFoundError`                                         | Confirm the executable path or inherited `PATH`.                                                                                                                                |
+| `ExecutableResolutionError`                                 | An executable-binding resolver failed; its own exception is chained as `__cause__`. Import it from `cuprum`.                                                                    |
+| `TimeoutExpired`                                            | Set an appropriate deadline; inspect the child for slow or blocked work.                                                                                                        |
+| `ValueError` naming a redirected stream                     | See the rejected combinations in [Send a stream to a file](#send-a-stream-to-a-file-or-the-parent).                                                                             |
+| `StdinSourceError`                                          | The stdin producer failed; its own exception is chained as `__cause__`.                                                                                                         |
+| `ConsumerCancelledError`                                    | An output consumer ended cancelled before end of stream; inspect `.stream`, and do not treat it as caller cancellation.                                                         |
+| `RedactionError`                                            | A redaction rule failed; nothing was exported unredacted. Check the rule it names.                                                                                              |
+| `RunningEventLoopError`                                     | A `*_sync()` method was called from a coroutine; await `run()` or `run_bytes()` there instead.                                                                                  |
+| `LiveStreamError`                                           | A live byte reader's drain failed; the original error is chained as `__cause__`.                                                                                                |
+| `SignalAfterExitError`                                      | The child has already exited; treat the recorded outcome as the command's ending.                                                                                               |
+| `UnsupportedSignalError`                                    | Use `terminate()` or `kill()`, which use the platform's own signals.                                                                                                            |
+| Non-zero `exit_code`                                        | Use captured stderr and the tool's documented exit codes.                                                                                                                       |
+| No visible output                                           | Capture is silent by default; pass `RunOutputOptions(echo=True)` or read `result.stdout`.                                                                                       |
+| No heartbeat                                                | Supply a positive `idle_after`; output activity resets its clock.                                                                                                               |
+| Descendant processes outlive a timeout                      | Opt in to [process-group ownership](#reclaim-a-descendant-with-process-group-ownership) on POSIX.                                                                               |
+| Child cannot open `/dev/tty`, or misses a terminal `SIGINT` | It runs under `OWN_GROUP`, which leads a new session — or the caller has no controlling terminal; see [the trade-off](#choose-between-descendant-reclamation-and-the-terminal). |
+| An undecodable byte became `U+FFFD` rather than raising     | Capture replaces by default; see [Decoding captured output](#decoding-captured-output).                                                                                         |
+| A replacement child still sees `LC_CTYPE`                   | The interpreter added it at start-up; see [Choose how a child environment is composed](#choose-how-a-child-environment-is-composed).                                            |
+| No native speed-up                                          | The optional extension may be unavailable or this operation may use Python.                                                                                                     |
 
 _Table 6: First checks for common execution outcomes._
 
@@ -3532,7 +3532,9 @@ finally:
 ```
 
 The last case shows a replacement policy discarding the inherited
-`CUPRUM_KEEP`, while `os.environ` itself is never mutated.
+`CUPRUM_KEEP`. Cuprum never mutates `os.environ`; the examples set a variable
+to demonstrate inheritance and restore it afterwards, including when an
+assertion fails.
 
 Precedence, from lowest to highest, is:
 
@@ -4410,10 +4412,12 @@ leader that ignores the hang-up leaves the group unsignalled as well, which is
 again the leader's behaviour rather than a property of the policy.
 
 Under `OWN_GROUP` the child is in a different session, which inherits no
-controlling terminal, so neither signal reaches it: the run can then be ended
-only through Cuprum's own teardown, or by the child's own deadline. An abrupt
-parent death can therefore leave an owning group running where `INHERIT` would
-have let the terminal end it.
+controlling terminal, so neither terminal signal reaches it. The run still ends
+normally when the child exits, and anything that can signal the child's process
+group directly still can; what is lost is the terminal as a way to end it,
+which leaves Cuprum's own teardown and the child's deadline as the
+terminal-free paths. An abrupt parent death can therefore leave an owning group
+running where `INHERIT` would have let the terminal end it.
 
 The prohibition is about the initial state rather than a permanent one. The
 child does not inherit the caller's controlling terminal, so a child that asks

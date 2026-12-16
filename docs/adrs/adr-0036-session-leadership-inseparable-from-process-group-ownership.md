@@ -67,11 +67,15 @@ leads a new process group and stays in the caller's session, so it keeps the
 controlling terminal while teardown can still signal the group.
 
 This gives a launcher both capabilities and is the strongest option on
-behaviour. It is also a new spawn primitive with its own failure modes: a child
-that later calls `setsid()` changes the picture again, the group name can be
-created without the session boundary that makes reuse windows analysable, and
-the terminal-signal path an owned group inherits would need its own analysis.
-It is a capability with its own decision record, not a documentation change.
+behaviour. It is also a new spawn primitive with its own failure modes. The
+direct child is a process-group leader and cannot itself call `setsid()` while
+it remains one, so any detachment is a descendant's doing — a non-leader
+descendant can call `setsid()` and leave, and the policy would then have to say
+what its group signal reaches. A group created without the session boundary
+also makes the reuse windows harder to analyse than they are for a session
+leader, and the terminal-signal path an owned group inherits would need its own
+analysis. It is a capability with its own decision record, not a documentation
+change.
 
 ### Option B: document the coupling and leave the capability out
 
