@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import pathlib as pth
+import re
 import sys
 import typing as typ
 from unittest import mock
@@ -207,7 +208,7 @@ def test_resolve_roots_rejects_a_directory_without_the_package(
     tmp_path: pth.Path,
 ) -> None:
     """A root that holds no ``cuprum`` package is refused with its path."""
-    with pytest.raises(ValueError, match=str(tmp_path)):
+    with pytest.raises(ValueError, match=re.escape(str(tmp_path))):
         bench._resolve_roots([str(tmp_path)], root=None)
 
 
@@ -374,3 +375,18 @@ def test_measure_once_resolves_a_relative_pycache_prefix(
     assert pth.Path(str(seen[0])).is_absolute(), (
         f"a relative prefix must be resolved before the child, got {seen!r}"
     )
+
+
+def test_main_reports_bad_arguments_as_usage_errors(tmp_path: pth.Path) -> None:
+    """Invalid repeat, timeout, or root exit 2 instead of raising a traceback."""
+    root = suite_root(tmp_path, "tree", '"""Package."""\n')
+    for argv in (
+        ["--root", str(root), "--repeat", "0"],
+        ["--root", str(root), "--timeout", "inf"],
+        ["--root", str(tmp_path / "missing")],
+    ):
+        with pytest.raises(SystemExit) as excinfo:
+            bench.main(argv)
+        assert excinfo.value.code == 2, (
+            f"a usage error must exit 2, got {excinfo.value.code} for {argv}"
+        )

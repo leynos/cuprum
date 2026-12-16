@@ -228,6 +228,7 @@ def _run_in_fresh_process(script: str) -> str:
         capture_output=True,
         text=True,
         check=True,
+        timeout=120,
         env={"PYTHONPATH": str(_package_root()), "PATH": "/usr/bin:/bin"},
     )
     return completed.stdout.strip()

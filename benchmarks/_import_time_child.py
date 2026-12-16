@@ -73,11 +73,14 @@ class _RunContext:
         The import root the child measures.
     timeout_s : float
         How long the child may run.
+    deadline : float
+        The ``time.monotonic`` reading at which the terminator kills the child.
     """
 
     statement: str
     root: pth.Path
     timeout_s: float
+    deadline: float
 
 
 def _child_env(root: pth.Path, pycache_dir: pth.Path | None) -> dict[str, str]:
@@ -133,41 +136,28 @@ def _pump_into(
     return thread
 
 
-def _wait_for(
+def _start_terminator(
     process: subprocess.Popen[bytes],
     capture: Capture,
-    context: _RunContext,
     deadline: float,
-) -> int:
-    """Wait for the child, stopping early on timeout or an overflow.
+) -> None:
+    """Kill the child at the deadline or as soon as a stream overflows.
 
-    Returns
-    -------
-    int
-        The child's exit status.
-
-    Raises
-    ------
-    TimeoutExpired
-        If the child outlives the deadline; the message names the root and
-        statement.
+    Runs on a daemon thread so the caller can block on a plain ``wait()`` with no
+    poll latency. The child is killed when the deadline passes or the pump
+    records an overflow; the caller then sees a plain exit status and decides
+    which failure to report from the capture and the deadline it re-checks.
     """
-    while True:
-        try:
-            return process.wait(timeout=SELECT_INTERVAL_S)
-        except subprocess.TimeoutExpired:
-            pass
-        if capture.overflow is not None:
-            process.kill()
-            return process.wait()
-        if time.monotonic() >= deadline:
-            process.kill()
-            process.wait()
-            msg = (
-                f"importing {context.statement!r} from {context.root} did not "
-                f"finish within {context.timeout_s:.0f}s"
-            )
-            raise subprocess.TimeoutExpired(str(msg), context.timeout_s)
+
+    def guard() -> None:
+        """Kill the child once the deadline passes or an overflow is recorded."""
+        while process.poll() is None:
+            if capture.overflow is not None or time.monotonic() >= deadline:
+                process.kill()
+                return
+            time.sleep(SELECT_INTERVAL_S)
+
+    threading.Thread(target=guard, daemon=True).start()
 
 
 def invoke_child(
@@ -212,8 +202,11 @@ def invoke_child(
     """  # ruff: ignore[docstring-extraneous-exception] - errors propagate from _interpret and the wait
     code = _CHILD_TEMPLATE.format(statement=statement)
     started = time.perf_counter() * 1000.0
-    context = _RunContext(statement=statement, root=root, timeout_s=timeout_s)
     capture = Capture(sinks={"stdout": [b""], "stderr": [b""]})
+    deadline = time.monotonic() + timeout_s
+    context = _RunContext(
+        statement=statement, root=root, timeout_s=timeout_s, deadline=deadline
+    )
     with subprocess.Popen(  # ruff: ignore[subprocess-without-shell-equals-true] - argv form; the child code is generated here, not caller input
         [sys.executable, "-P", "-S", "-c", code],
         stdout=subprocess.PIPE,
@@ -221,13 +214,13 @@ def invoke_child(
         cwd=os.sep,
         env=_child_env(root, pycache_dir),
     ) as process:
-        deadline = time.monotonic() + timeout_s
         pump = _pump_into(process, capture, deadline)
-        try:
-            returncode = _wait_for(process, capture, context, deadline)
-        finally:
-            pump.join(timeout_s + SELECT_INTERVAL_S)
-    total_ms = time.perf_counter() * 1000.0 - started
+        _start_terminator(process, capture, deadline)
+        returncode = process.wait()
+        # Stamp the total at child exit, before the drain and join below, so it
+        # is the process lifetime rather than "exit plus drain".
+        total_ms = time.perf_counter() * 1000.0 - started
+        pump.join(timeout_s + SELECT_INTERVAL_S)
     return _interpret(capture, returncode, context, total_ms)
 
 
@@ -247,13 +240,26 @@ def _interpret(
     Raises
     ------
     ImportError
-        If the child exited non-zero; its bounded stderr is included.
+        If the child exited non-zero for its own reasons; its bounded stderr is
+        included.
+    TimeoutExpired
+        If the terminator killed the child at the deadline rather than for an
+        overflow.
     ValueError
         If either stream overflowed the byte ceiling.
     """
     if capture.overflow is not None:
         msg = f"importing {context.statement!r} from {context.root} {capture.overflow}"
         raise ValueError(msg)
+    # A kill at the deadline shows up as a signal status; the pump records no
+    # overflow in that case, so the timeout is distinguishable from a real exit.
+    was_killed_at_deadline = returncode < 0 and time.monotonic() >= context.deadline
+    if was_killed_at_deadline:
+        msg = (
+            f"importing {context.statement!r} from {context.root} did not "
+            f"finish within {context.timeout_s:.0f}s"
+        )
+        raise subprocess.TimeoutExpired(str(msg), context.timeout_s)
     stderr = capture.sinks["stderr"][0].decode("utf-8", "replace")
     if returncode != 0:
         msg = (

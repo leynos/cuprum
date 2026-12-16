@@ -36,6 +36,7 @@ The ``--compare`` values are import roots: a directory that *contains* the
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import json
 import pathlib as pth
 import sys
@@ -172,18 +173,21 @@ def main(argv: cabc.Sequence[str] | None = None) -> int:
     int
         ``0`` when every measurement succeeded.
     """
-    args = _build_parser().parse_args(argv)
+    parser = _build_parser()
+    args = parser.parse_args(argv)
     statements = tuple(args.statements or DEFAULT_STATEMENTS)
-    roots = _resolve_roots(args.compare, args.root)
+    # Report a bad root or sample configuration as a usage error, not a
+    # traceback, and do so before any temporary directory or child exists.
+    try:
+        roots = _resolve_roots(args.compare, args.root)
+        config = SampleConfig(repeat=args.repeat, timeout_s=args.timeout)
+    except ValueError as exc:
+        parser.error(str(exc))
     # A run-scoped bytecode cache keeps the trees clean while letting samples
     # after the first run warm, so the minimum measures the import rather than
     # each sample's source compilation.
     with tempfile.TemporaryDirectory(prefix="cuprum-import-bench-") as pycache:
-        config = SampleConfig(
-            repeat=args.repeat,
-            timeout_s=args.timeout,
-            pycache_prefix=pth.Path(pycache),
-        )
+        config = dataclasses.replace(config, pycache_prefix=pth.Path(pycache))
         measurements = (
             compare_trees(roots, statements, config)
             if len(roots) > 1
