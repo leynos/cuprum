@@ -118,7 +118,7 @@ fields, embedded delimiters and oversize records before emission. Never call
   byte offset. Apply the same rule to legacy inline text only where its
   settings and retained interval coincide. No parity promise covers legacy
   universal newlines, unobserved bytes or reframed lines.
-- Keep an exact suffix of N raw bytes, even inside a code point. A
+- Keep the first (head) or last (tail) N raw bytes, even inside a code point. A
   projection of partial bytes requires explicit `partial=True`. Decode that
   interval independently using resolved order and original offsets, consuming a
   mark only at origin. Fail strict projection on a broken boundary. Replacement
@@ -154,29 +154,30 @@ use or callback allocations.
 `cuprum.output.open_run(cmd, *, stdout, stderr, timeout=None, context=None)`
 returns an async context manager. Entering establishes ownership without
 spawning. Await the scope's single `run()` inside it. Each stream selects
-`full()`, `tail(max_bytes=N)`, `spill(threshold=N, max_bytes=M)` or
-`discard()`. Require explicit policies on this advanced route. Retain raw bytes
-once. Text is an explicit projection. Use the same `Output[bytes]` for process
-captures in scoped mixed runs. The ordinary flow defaults to no retained
-output. Use `open_run(flow, ...)` to opt in, applying stdout policy to the last
-process and stderr policy to each process. Reject process policies for
-host-only flows.
+`full()`, `head(max_bytes=N)`, `tail(max_bytes=N)`,
+`spill(threshold=N, max_bytes=M)` or `discard()`. Require explicit policies on
+this advanced route. Retain raw bytes once. Text is an explicit projection. Use
+the same `Output[bytes]` for process captures in scoped mixed runs. The
+ordinary flow defaults to no retained output. Use `open_run(flow, ...)` to opt
+in, applying stdout policy to the last process and stderr policy to each
+process. Reject process policies for host-only flows.
 
 Expose immutable `inline: A | None`, optional capture facts, stream closure and
 a borrowed reader. Record policy, observed byte count, retained range, drops,
 EOF, retention status, conversion metadata and any storage error. Report
 current access separately. Preserve unknown facts on legacy input.
 
-| Event                    | Inline bytes                  | Access and evidence                      |
-| ------------------------ | ----------------------------- | ---------------------------------------- |
-| Uncaptured or redirected | None                          | No capture record or read.               |
-| Captured empty at EOF    | Empty bytes                   | Successful record, zero length.          |
-| Full or below threshold  | Bytes                         | Replay from memory. Full is unbounded.   |
-| Tail                     | Exact suffix                  | Count dropped prefix even with a value.  |
-| Above threshold          | None                          | Replay from owned file only.             |
-| Explicit discard         | None                          | Count observed bytes, mark discarded.    |
-| Storage failure          | Verified memory prefix if any | Record failure and last readable extent. |
-| Released or deleted      | No new borrowed access        | Facts survive, access fails.             |
+| Event                    | Inline bytes                  | Access and evidence                          |
+| ------------------------ | ----------------------------- | -------------------------------------------- |
+| Uncaptured or redirected | None                          | No capture record or read.                   |
+| Captured empty at EOF    | Empty bytes                   | Successful record, zero length.              |
+| Full or below threshold  | Bytes                         | Replay from memory. Full is unbounded.       |
+| Head                     | Exact prefix                  | Drain to EOF and count the discarded suffix. |
+| Tail                     | Exact suffix                  | Count dropped prefix even with a value.      |
+| Above threshold          | None                          | Replay from owned file only.                 |
+| Explicit discard         | None                          | Count observed bytes, mark discarded.        |
+| Storage failure          | Verified memory prefix if any | Record failure and last readable extent.     |
+| Released or deleted      | No new borrowed access        | Facts survive, access fails.                 |
 
 Require requested retention, observed EOF, zero policy loss, successful
 retention and coverage of the entire observed range for complete raw capture.
@@ -233,11 +234,15 @@ reports its own loss even when raw capture is complete.
 
 ### Who drives completion?
 
-One run owner validates joins, routing, active allowlists, command hooks,
-executable resolution and backend eligibility before effects. Expand every
-pipeline process under its existing policy. Host code runs with ambient
-privileges. Register acquisitions before suspension, adopt in-flight spawns,
-start downstream first, attach both drains and only then pull. Reuse
+One run owner checks join types, routing, codec options and backend eligibility
+before invoking application callbacks. Expand command segments and enforce
+every active allowlist before resolving any executable. Resolve all commands
+before emitting plan events and running before-hooks in stage order, as in
+[command preflight](../../cuprum/_pipeline_observation.py). A rejection starts
+no child, source, filter or terminal consumer. Resolver and hook effects can
+survive rejection. Host code runs with ambient privileges. Register
+acquisitions before suspension, adopt in-flight spawns, start downstream first,
+attach both drains and only then pull. Reuse
 [spawn rollback](../../cuprum/_pipeline_spawn.py), stdin pumps, capture drains
 and supervision. One reader owns each pipe. Preserve order within each stream
 only.
@@ -332,6 +337,7 @@ position), `failure_index`, secondary errors, `ok` and
 | `StreamOutput`, `OutputStreams`, `.streams`, `stream_outputs`           | Keep cheap inline loans and explicit defaults. Adapt through `output.from_view(view)` with unknown completion and no path access. |
 | `TimeoutExpired`, `project_partial_outputs`, `TextDecoding`             | Preserve mixed partial fields and re-raise. Use scoped timeout reports for new runs.                                              |
 | `FullCapture`, `BoundedCapture`, `FileBackedCapture`                    | Keep legacy trimming, deletion, keep-file and byte readback costs. Select full, tail or spill explicitly in the new scope.        |
+| `HeadBoundedCapture`                                                    | Keep legacy prefix capture and text boundary trimming. Use `head(max_bytes=N)` for the raw prefix, never tail.                    |
 | `start()`, `RunningCommand`, `lines()`                                  | Keep owned text control and line observation. Use explicit framing for mandatory data.                                            |
 | `start_bytes()`, `RunningBytesCommand`, `ByteStreamReader`, `ByteChunk` | Keep single-consumer non-replayable observation and handle ownership. Adapt chunks only through the owning drain.                 |
 | `StdinStream`, `StdioTarget`, echo sinks                                | Keep descriptor routing, streaming input and presentation. Reject conflicts with mandatory ports before spawn.                    |
@@ -514,10 +520,11 @@ The [byte slice][byte-slice] needs agreement with #857. The
 ### Joint acceptance scenarios
 
 1. Turn §7 and RFC 0003's plain sink into public tests. Run positive and
-   isolated negative ty fixtures. Generate invalid joins and wrong yields.
-   Check zero effects on preflight failure, zero-count and None success, failed
-   reduction, premature return and a late non-zero exit invalidating an already
-   computed summary.
+   isolated negative ty fixtures. Generate invalid joins and wrong yields. Make
+   a resolver or hook record an effect and then fail. Verify the effect
+   survives but no child or stage starts. Check zero-count and None success,
+   failed reduction, premature return and a late non-zero exit invalidating an
+   already computed summary.
 2. With real children under an external watchdog, gate the final sink
    acknowledgement, saturate credit and start completion. Observe pulls stop,
    stderr progress and no success after child exit until release. Compare
@@ -528,12 +535,13 @@ The [byte slice][byte-slice] needs agreement with #857. The
    timeout and repeated cancellation at barriers. Assert precedence, distinct
    closures and terminal event counts. Compare surviving tasks, descriptors,
    children, files and worker ownership to the fixture baseline.
-4. Parameterize storage transitions, external deletion, overflow, replay,
-   transfer and concurrent cancellation. Generate every split of short BOM,
-   CRLF, surrogate, malformed and incomplete fixtures, then randomize longer
-   chunkings and truncation offsets. Compare with independent whole-buffer
-   decode. Test N and N+1 limits and literal replacement characters. Repeat
-   eligible paths with Python and native backends.
+4. Distinguish head and tail with different first and last bytes, including
+   cuts inside characters. Parameterize storage transitions, external deletion,
+   overflow, replay, transfer and concurrent cancellation. Generate every split
+   of short BOM, CRLF, surrogate, malformed and incomplete fixtures, then
+   randomize longer chunkings and truncation offsets. Compare with independent
+   whole-buffer decode. Test N and N+1 limits and literal replacement
+   characters. Repeat eligible paths with Python and native backends.
 5. Freeze legacy signatures, overload assignments, dataclass fields,
    equality, type selection, timeouts and spill behaviour. Move runnable
    examples into the [documentation harness][examples] with each increment.
@@ -578,10 +586,10 @@ shared conversion fixtures before promoting the integrated API.
 [issue]: https://github.com/leynos/cuprum/issues/835
 [design]: ../cuprum-design.md#615b-typed-output-and-settlement-proposed
 [plan]: ../roadmap.md#18-typed-output-and-settlement
-[flow]: https://github.com/leynos/cuprum/blob/issue-818-rfc-and-design-heterogeneous-typed-pipelines-with-sources-filters-and-sinks/docs/rfcs/rfc-0003-heterogeneous-typed-pipelines.md
+[flow]: https://github.com/leynos/cuprum/blob/78acae5a0c22f0e6716ffa4d6be295878d7046e9/docs/rfcs/rfc-0003-heterogeneous-typed-pipelines.md
 [composition]: https://github.com/leynos/cuprum/issues/818
-[mixed]: https://github.com/leynos/cuprum/blob/issue-818-rfc-and-design-heterogeneous-typed-pipelines-with-sources-filters-and-sinks/docs/cuprum-design.md#822-heterogeneous-typed-pipelines-proposed
-[other-plan]: https://github.com/leynos/cuprum/blob/issue-818-rfc-and-design-heterogeneous-typed-pipelines-with-sources-filters-and-sinks/docs/roadmap.md#17-heterogeneous-typed-pipelines
+[mixed]: https://github.com/leynos/cuprum/blob/78acae5a0c22f0e6716ffa4d6be295878d7046e9/docs/cuprum-design.md#822-heterogeneous-typed-pipelines-proposed
+[other-plan]: https://github.com/leynos/cuprum/blob/78acae5a0c22f0e6716ffa4d6be295878d7046e9/docs/roadmap.md#17-heterogeneous-typed-pipelines
 [adapter]: https://github.com/leynos/beatcue/blob/06ceb6ceb40ae2fbf6121c24a4b03efb19977084/beatcue/adapters/outbound/commands_cuprum.py
 [consumer]: https://github.com/leynos/beatcue/blob/06ceb6ceb40ae2fbf6121c24a4b03efb19977084/beatcue/adapters/outbound/media_ffmpeg_audio.py
 [views]: https://github.com/leynos/cuprum/issues/820
