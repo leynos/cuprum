@@ -208,8 +208,20 @@ def main(argv: cabc.Sequence[str] | None = None) -> int:
         print(json.dumps(document, indent=2))
     else:
         print(summarize(measurements))
-    # Report an unstable module count after the table and JSON are written, so
-    # the raw samples survive for a reader who wants to see why it varied.
+    return _report_unstable(measurements)
+
+
+def _report_unstable(measurements: cabc.Sequence[ImportMeasurement]) -> int:
+    """Report unstable module counts after the results have been written.
+
+    The document is written before this runs, so the raw samples survive for a
+    reader who wants to see why a count varied.
+
+    Returns
+    -------
+    int
+        ``0`` when every measurement's count was stable, else ``1``.
+    """
     unstable = [m for m in measurements if _unstable_reason(m) is not None]
     if not unstable:
         return 0
