@@ -74,7 +74,7 @@ async def _reclaim_supervisor(
     control: socket.socket | None = None,
     *,
     context: _ReclaimContext | None = None,
-) -> int | None:
+) -> _ReclaimResult:
     """Stop and reap a supervisor whose startup did not produce a command.
 
     A forced terminate request is sent before the wait, so a supervisor that
@@ -92,21 +92,36 @@ async def _reclaim_supervisor(
 
     Returns
     -------
-    int | None
-        The supervisor's status, or ``None`` when it could not be reaped.
+    _ReclaimResult
+        The supervisor's status, the records recovered, and whether the
+        reclamation itself failed. Reporting is the caller's, so a reclaim can
+        be asserted without a reporting double.
     """
     facts = context if context is not None else _ReclaimContext()
     if control is not None:
         _request_termination(control)
     status, records = await _reap_within_budget(delegate, facts.reader)
-    _report_reclaim(facts, records, status)
-    if status is not None:
-        return status
-    report_supervised_cleanup(
-        facts.observation,
-        SupervisedCleanupReport.reclaim_failed(delegate.pid),
+    return _ReclaimResult(
+        status=status,
+        records=records,
+        facts=facts,
+        supervisor_pid=delegate.pid,
     )
-    return None
+
+
+def report_reclaim(result: _ReclaimResult) -> None:
+    """Publish what a reclaim recovered, or that the reclamation failed.
+
+    A reclaim that could not reap the supervisor reports that instead of a
+    record outcome: there is no attempt to judge when the supervisor survived.
+    """
+    if result.status is not None:
+        _report_reclaim(result.facts, result.records, result.status)
+        return
+    report_supervised_cleanup(
+        result.facts.observation,
+        SupervisedCleanupReport.reclaim_failed(result.supervisor_pid),
+    )
 
 
 def _report_reclaim(
@@ -153,6 +168,20 @@ class _ReclaimedRecords:
 
     command_pid: int | None = None
     final: _Final | None = None
+
+
+@dc.dataclass(frozen=True, slots=True)
+class _ReclaimResult:
+    """What a reclamation found, for the caller that reports it.
+
+    ``status`` is the supervisor's own exit status, or ``None`` when it could
+    not be reaped; ``records`` is whatever its channel yielded.
+    """
+
+    status: int | None
+    records: _ReclaimedRecords
+    facts: _ReclaimContext
+    supervisor_pid: int
 
 
 async def _reap_within_budget(
@@ -276,6 +305,8 @@ async def _next_record(
 __all__ = [
     "_RECLAIM_TIMEOUT_S",
     "_ReclaimContext",
+    "_ReclaimResult",
     "_ReclaimedRecords",
     "_reclaim_supervisor",
+    "report_reclaim",
 ]
