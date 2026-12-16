@@ -28,8 +28,9 @@ def run_with_inherited_output(run: cabc.Callable[[], typ.Any]) -> tuple[typ.Any,
 
     Both real descriptors are saved, redirected to one pipe, and restored in a
     ``finally`` that also closes the pipe's write end, so a failure inside
-    *run* leaves the process's descriptors as it found them. The read end is
-    closed on every path that reaches the read.
+    *run* leaves the process's descriptors as it found them. Every descriptor
+    is closed by the frame that acquired it, so a run that raises releases the
+    read end too rather than leaking it with the exception.
 
     Parameters
     ----------
@@ -44,26 +45,32 @@ def run_with_inherited_output(run: cabc.Callable[[], typ.Any]) -> tuple[typ.Any,
         descriptors, decoded as UTF-8 with replacement.
     """
     read_fd, write_fd = os.pipe()
-    saved_out, saved_err = os.dup(1), os.dup(2)
-    redirected = False
     try:
-        os.dup2(write_fd, 1)
-        os.dup2(write_fd, 2)
-        redirected = True
-        os.close(write_fd)
-        result = run()
-    finally:
-        if not redirected:
-            os.close(write_fd)
-        os.dup2(saved_out, 1)
-        os.dup2(saved_err, 2)
-        os.close(saved_out)
-        os.close(saved_err)
-    try:
+        # Each descriptor is guarded by the frame that acquires it, so a failure
+        # partway through the setup releases only what actually exists. The
+        # read end is closed by the outer frame: the read happens after the
+        # redirection is undone, and a run that raises must not leak it.
+        saved_out = os.dup(1)
+        try:
+            saved_err = os.dup(2)
+            try:
+                os.dup2(write_fd, 1)
+                os.dup2(write_fd, 2)
+                os.close(write_fd)
+                write_fd = -1
+                result = run()
+            finally:
+                os.dup2(saved_out, 1)
+                os.dup2(saved_err, 2)
+                os.close(saved_err)
+        finally:
+            os.close(saved_out)
         data = os.read(read_fd, 65536).decode("utf-8", "replace")
+        return result, data
     finally:
         os.close(read_fd)
-    return result, data
+        if write_fd >= 0:
+            os.close(write_fd)
 
 
 __all__ = ["run_with_inherited_output"]
