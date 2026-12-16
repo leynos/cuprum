@@ -418,6 +418,20 @@ class _MalformedThenEndReader:
         raise OSError
 
 
+class _EmptyChannelReader:
+    """A control reader that ends before publishing anything.
+
+    A supervisor that failed before creating a command has nothing to say, so
+    this is the channel a reclaim sees when there was never a subtree. It is
+    the mirror of ``_StartedThenEndReader``: the same missing final record, but
+    with no command the cleanup could be unproven for.
+    """
+
+    async def next_message(self) -> dict[str, object] | None:
+        """End the channel without a record."""
+        return None
+
+
 class _ChattyChannelReader:
     """A control reader that never ends, yielding a record on every read.
 

@@ -344,6 +344,71 @@ class _LateStatusErrorProcess:
         raise _SupervisedStatusMissingError
 
 
+class _ForcedWaitStatusErrorProcess(_LateStatusErrorProcess):
+    """A process that outlives the graceful wait, then loses its status.
+
+    The graceful wait must expire so control reaches the forced-kill branch,
+    and the forced wait must then raise the status error. Both waits are what
+    spend the run's allowance before any settlement is reached.
+    """
+
+    def __init__(self, graceful_s: float, forced_s: float) -> None:
+        """Spend *graceful_s* before the timeout, then *forced_s* before raising."""
+        super().__init__(forced_s)
+        self._graceful_s = graceful_s
+        self.waits = 0
+
+    async def wait(self) -> int:
+        """Time out the graceful wait, then raise from the forced wait."""
+        self.waits += 1
+        if self.waits == 1:
+            await asyncio.sleep(self._graceful_s)
+            raise TimeoutError
+        await asyncio.sleep(self._delay_s)
+        raise _SupervisedStatusMissingError
+
+
+def test_a_forced_wait_status_error_settles_on_the_remaining_allowance(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A settlement after the forced wait also draws on the run's remainder.
+
+    The forced-wait branch is reached only after the graceful wait has already
+    spent the whole allowance, so a settlement that started a fresh one would
+    run the teardown to twice the documented bound — the same defect the
+    graceful branch was fixed for, in the branch that has even less time left.
+    The call must still happen, so a supervisor that is genuinely settled is
+    not skipped; it simply gets no new budget.
+    """
+    monkeypatch.setattr(_supervisor_teardown, "_SUPERVISED_CLEANUP_ALLOWANCE_S", 0.3)
+    process = _ForcedWaitStatusErrorProcess(graceful_s=0.3, forced_s=0.02)
+    seen: list[float | None] = []
+
+    async def record_remaining(
+        _supervised: object,
+        *,
+        remaining: float | None = None,
+    ) -> None:
+        """Record what the settlement was given."""
+        seen.append(remaining)
+        await asyncio.sleep(0)
+
+    monkeypatch.setattr(_supervisor_teardown, "_settle_cleanup", record_remaining)
+    settled = asyncio.run(
+        terminate_supervised_process(typ.cast("_SupervisedView", process), 0.0)
+    )
+
+    assert not settled, "a missing status is not a settled teardown"
+    assert seen, "the forced wait's status error must reach the settlement"
+    assert seen[0] is not None, (
+        "the forced-wait settlement must be bounded by the run's remainder, "
+        "not handed the full allowance again"
+    )
+    assert 0.0 <= typ.cast("float", seen[0]) < 0.3, (
+        f"the settlement must get the remainder, not a fresh allowance; got {seen[0]!r}"
+    )
+
+
 def test_a_late_status_error_settles_on_the_remaining_allowance(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

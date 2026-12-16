@@ -78,6 +78,46 @@ def test_wait_for_exit_publishes_before_cleanup_settles(
 pytestmark = _posix_only
 
 
+def test_a_raising_report_still_records_unproven_cleanup(
+    socket_pair: tuple[socket.socket, socket.socket],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A logging handler that raises cannot leave cleanup looking proven.
+
+    ``report_supervised_final`` logs the outcome without a guard, deliberately:
+    a handler failure is the application's to see. But the wrapper's own
+    bookkeeping is what the stream drain reads to decide whether a survivor may
+    still hold a pipe, so it must already be recorded when that log raises.
+    Recording it afterwards would let the exception escape with cleanup
+    unproven and the wrapper still claiming it was complete.
+    """
+    parent, _child = socket_pair
+    process = _SupervisedProcess(
+        typ.cast("asyncio.subprocess.Process", _SettledDelegate()),
+        parent,
+        typ.cast("_AsyncFrameReader", _NoFinalReader()),
+        _COMMAND_PID,
+    )
+    boom = RuntimeError("logging handler failed")
+
+    def raising_report(*_args: object, **_kwargs: object) -> None:
+        """Fail the way a broken logging handler does."""
+        raise boom
+
+    monkeypatch.setattr(
+        "cuprum._supervisor_record.report_supervised_final",
+        raising_report,
+    )
+
+    with pytest.raises(RuntimeError, match="logging handler failed"):
+        asyncio.run(process.wait())
+
+    assert process.cleanup_incomplete, (
+        "the missing final record must be recorded before the report runs, so "
+        "a raising handler cannot leave cleanup looking proven"
+    )
+
+
 def test_a_final_with_survivors_marks_cleanup_incomplete(
     socket_pair: tuple[socket.socket, socket.socket],
 ) -> None:

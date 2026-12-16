@@ -209,7 +209,14 @@ async def terminate_supervised_process(
         try:
             await asyncio.wait_for(process.wait(), _FORCED_EXIT_WAIT_S)
         except _SupervisedStatusMissingError:
-            await _settle_cleanup(process)
+            # The graceful wait already spent the allowance before this branch
+            # was reached, so the settlement must not start a second one; it
+            # draws on whatever is left, which is normally nothing and makes it
+            # escalate at once rather than wait out another full allowance.
+            await _settle_cleanup(
+                process,
+                remaining=max(0.0, deadline - loop.time()),
+            )
             return False
         except TimeoutError:
             process.hard_kill()
