@@ -1,0 +1,455 @@
+{
+  "interpreter": [
+    "3.13.13"
+  ],
+  "repeat": 30,
+  "workload": "ProgramCatalogue.from_programs + sh.make + python('-c','pass').run_sync()",
+  "measurements": [
+    {
+      "label": "baseline",
+      "root": "/tmp/ev823/main",
+      "modules": [
+        227
+      ],
+      "samples": [
+        {
+          "import_ms": 223.556109,
+          "workload_ms": 17.780061,
+          "modules": 227.0,
+          "ok": true,
+          "interpreter": "3.13.13"
+        },
+        {
+          "import_ms": 234.543527,
+          "workload_ms": 17.774001,
+          "modules": 227.0,
+          "ok": true,
+          "interpreter": "3.13.13"
+        },
+        {
+          "import_ms": 278.953046,
+          "workload_ms": 23.671802,
+          "modules": 227.0,
+          "ok": true,
+          "interpreter": "3.13.13"
+        },
+        {
+          "import_ms": 345.869489,
+          "workload_ms": 22.556964,
+          "modules": 227.0,
+          "ok": true,
+          "interpreter": "3.13.13"
+        },
+        {
+          "import_ms": 303.234067,
+          "workload_ms": 30.679978,
+          "modules": 227.0,
+          "ok": true,
+          "interpreter": "3.13.13"
+        },
+        {
+          "import_ms": 320.983608,
+          "workload_ms": 14.704376,
+          "modules": 227.0,
+          "ok": true,
+          "interpreter": "3.13.13"
+        },
+        {
+          "import_ms": 277.604485,
+          "workload_ms": 25.214836,
+          "modules": 227.0,
+          "ok": true,
+          "interpreter": "3.13.13"
+        },
+        {
+          "import_ms": 336.392955,
+          "workload_ms": 16.232649,
+          "modules": 227.0,
+          "ok": true,
+          "interpreter": "3.13.13"
+        },
+        {
+          "import_ms": 252.38762,
+          "workload_ms": 24.375383,
+          "modules": 227.0,
+          "ok": true,
+          "interpreter": "3.13.13"
+        },
+        {
+          "import_ms": 178.849105,
+          "workload_ms": 14.858277,
+          "modules": 227.0,
+          "ok": true,
+          "interpreter": "3.13.13"
+        },
+        {
+          "import_ms": 202.477026,
+          "workload_ms": 14.108406,
+          "modules": 227.0,
+          "ok": true,
+          "interpreter": "3.13.13"
+        },
+        {
+          "import_ms": 182.651513,
+          "workload_ms": 13.987005,
+          "modules": 227.0,
+          "ok": true,
+          "interpreter": "3.13.13"
+        },
+        {
+          "import_ms": 162.81399,
+          "workload_ms": 14.785595,
+          "modules": 227.0,
+          "ok": true,
+          "interpreter": "3.13.13"
+        },
+        {
+          "import_ms": 159.242125,
+          "workload_ms": 14.369999,
+          "modules": 227.0,
+          "ok": true,
+          "interpreter": "3.13.13"
+        },
+        {
+          "import_ms": 370.541357,
+          "workload_ms": 24.304561,
+          "modules": 227.0,
+          "ok": true,
+          "interpreter": "3.13.13"
+        },
+        {
+          "import_ms": 224.854258,
+          "workload_ms": 17.562289,
+          "modules": 227.0,
+          "ok": true,
+          "interpreter": "3.13.13"
+        },
+        {
+          "import_ms": 235.205157,
+          "workload_ms": 13.777959,
+          "modules": 227.0,
+          "ok": true,
+          "interpreter": "3.13.13"
+        },
+        {
+          "import_ms": 184.481001,
+          "workload_ms": 15.990744,
+          "modules": 227.0,
+          "ok": true,
+          "interpreter": "3.13.13"
+        },
+        {
+          "import_ms": 345.452643,
+          "workload_ms": 44.118405,
+          "modules": 227.0,
+          "ok": true,
+          "interpreter": "3.13.13"
+        },
+        {
+          "import_ms": 211.566225,
+          "workload_ms": 19.009731,
+          "modules": 227.0,
+          "ok": true,
+          "interpreter": "3.13.13"
+        },
+        {
+          "import_ms": 182.834837,
+          "workload_ms": 12.480481,
+          "modules": 227.0,
+          "ok": true,
+          "interpreter": "3.13.13"
+        },
+        {
+          "import_ms": 188.092766,
+          "workload_ms": 14.952909,
+          "modules": 227.0,
+          "ok": true,
+          "interpreter": "3.13.13"
+        },
+        {
+          "import_ms": 183.688399,
+          "workload_ms": 12.877157,
+          "modules": 227.0,
+          "ok": true,
+          "interpreter": "3.13.13"
+        },
+        {
+          "import_ms": 173.001175,
+          "workload_ms": 13.469426,
+          "modules": 227.0,
+          "ok": true,
+          "interpreter": "3.13.13"
+        },
+        {
+          "import_ms": 161.325307,
+          "workload_ms": 13.268183,
+          "modules": 227.0,
+          "ok": true,
+          "interpreter": "3.13.13"
+        },
+        {
+          "import_ms": 218.595101,
+          "workload_ms": 13.423125,
+          "modules": 227.0,
+          "ok": true,
+          "interpreter": "3.13.13"
+        },
+        {
+          "import_ms": 161.947917,
+          "workload_ms": 12.868296,
+          "modules": 227.0,
+          "ok": true,
+          "interpreter": "3.13.13"
+        },
+        {
+          "import_ms": 208.739892,
+          "workload_ms": 12.963127,
+          "modules": 227.0,
+          "ok": true,
+          "interpreter": "3.13.13"
+        },
+        {
+          "import_ms": 157.468588,
+          "workload_ms": 13.165761,
+          "modules": 227.0,
+          "ok": true,
+          "interpreter": "3.13.13"
+        },
+        {
+          "import_ms": 163.898326,
+          "workload_ms": 12.36059,
+          "modules": 227.0,
+          "ok": true,
+          "interpreter": "3.13.13"
+        }
+      ],
+      "import_min_ms": 157.468588,
+      "import_median_ms": 210.1530585,
+      "workload_min_ms": 12.36059,
+      "workload_median_ms": 14.821936
+    },
+    {
+      "label": "candidate",
+      "root": "/tmp/ev823/head",
+      "modules": [
+        216
+      ],
+      "samples": [
+        {
+          "import_ms": 235.519382,
+          "workload_ms": 14.538753,
+          "modules": 216.0,
+          "ok": true,
+          "interpreter": "3.13.13"
+        },
+        {
+          "import_ms": 260.784308,
+          "workload_ms": 24.82716,
+          "modules": 216.0,
+          "ok": true,
+          "interpreter": "3.13.13"
+        },
+        {
+          "import_ms": 272.772901,
+          "workload_ms": 28.226443,
+          "modules": 216.0,
+          "ok": true,
+          "interpreter": "3.13.13"
+        },
+        {
+          "import_ms": 311.048746,
+          "workload_ms": 18.527744,
+          "modules": 216.0,
+          "ok": true,
+          "interpreter": "3.13.13"
+        },
+        {
+          "import_ms": 249.957412,
+          "workload_ms": 15.815002,
+          "modules": 216.0,
+          "ok": true,
+          "interpreter": "3.13.13"
+        },
+        {
+          "import_ms": 177.26024,
+          "workload_ms": 14.782266,
+          "modules": 216.0,
+          "ok": true,
+          "interpreter": "3.13.13"
+        },
+        {
+          "import_ms": 295.037301,
+          "workload_ms": 16.007194,
+          "modules": 216.0,
+          "ok": true,
+          "interpreter": "3.13.13"
+        },
+        {
+          "import_ms": 296.953671,
+          "workload_ms": 23.463638,
+          "modules": 216.0,
+          "ok": true,
+          "interpreter": "3.13.13"
+        },
+        {
+          "import_ms": 217.294194,
+          "workload_ms": 14.678985,
+          "modules": 216.0,
+          "ok": true,
+          "interpreter": "3.13.13"
+        },
+        {
+          "import_ms": 199.322699,
+          "workload_ms": 13.925604,
+          "modules": 216.0,
+          "ok": true,
+          "interpreter": "3.13.13"
+        },
+        {
+          "import_ms": 206.671481,
+          "workload_ms": 20.805008,
+          "modules": 216.0,
+          "ok": true,
+          "interpreter": "3.13.13"
+        },
+        {
+          "import_ms": 160.974051,
+          "workload_ms": 14.434901,
+          "modules": 216.0,
+          "ok": true,
+          "interpreter": "3.13.13"
+        },
+        {
+          "import_ms": 158.473394,
+          "workload_ms": 16.440651,
+          "modules": 216.0,
+          "ok": true,
+          "interpreter": "3.13.13"
+        },
+        {
+          "import_ms": 223.73917,
+          "workload_ms": 28.438435,
+          "modules": 216.0,
+          "ok": true,
+          "interpreter": "3.13.13"
+        },
+        {
+          "import_ms": 255.416746,
+          "workload_ms": 14.939748,
+          "modules": 216.0,
+          "ok": true,
+          "interpreter": "3.13.13"
+        },
+        {
+          "import_ms": 307.127606,
+          "workload_ms": 24.964282,
+          "modules": 216.0,
+          "ok": true,
+          "interpreter": "3.13.13"
+        },
+        {
+          "import_ms": 181.934132,
+          "workload_ms": 15.108961,
+          "modules": 216.0,
+          "ok": true,
+          "interpreter": "3.13.13"
+        },
+        {
+          "import_ms": 173.88916,
+          "workload_ms": 16.434502,
+          "modules": 216.0,
+          "ok": true,
+          "interpreter": "3.13.13"
+        },
+        {
+          "import_ms": 331.248485,
+          "workload_ms": 15.392556,
+          "modules": 216.0,
+          "ok": true,
+          "interpreter": "3.13.13"
+        },
+        {
+          "import_ms": 197.912957,
+          "workload_ms": 18.599584,
+          "modules": 216.0,
+          "ok": true,
+          "interpreter": "3.13.13"
+        },
+        {
+          "import_ms": 204.575937,
+          "workload_ms": 16.021285,
+          "modules": 216.0,
+          "ok": true,
+          "interpreter": "3.13.13"
+        },
+        {
+          "import_ms": 172.703831,
+          "workload_ms": 15.208242,
+          "modules": 216.0,
+          "ok": true,
+          "interpreter": "3.13.13"
+        },
+        {
+          "import_ms": 156.630935,
+          "workload_ms": 13.278373,
+          "modules": 216.0,
+          "ok": true,
+          "interpreter": "3.13.13"
+        },
+        {
+          "import_ms": 175.407423,
+          "workload_ms": 13.835953,
+          "modules": 216.0,
+          "ok": true,
+          "interpreter": "3.13.13"
+        },
+        {
+          "import_ms": 198.83578,
+          "workload_ms": 15.477577,
+          "modules": 216.0,
+          "ok": true,
+          "interpreter": "3.13.13"
+        },
+        {
+          "import_ms": 156.94936,
+          "workload_ms": 13.389705,
+          "modules": 216.0,
+          "ok": true,
+          "interpreter": "3.13.13"
+        },
+        {
+          "import_ms": 160.129879,
+          "workload_ms": 13.065458,
+          "modules": 216.0,
+          "ok": true,
+          "interpreter": "3.13.13"
+        },
+        {
+          "import_ms": 187.816142,
+          "workload_ms": 16.039446,
+          "modules": 216.0,
+          "ok": true,
+          "interpreter": "3.13.13"
+        },
+        {
+          "import_ms": 169.939459,
+          "workload_ms": 15.772873,
+          "modules": 216.0,
+          "ok": true,
+          "interpreter": "3.13.13"
+        },
+        {
+          "import_ms": 150.471571,
+          "workload_ms": 12.279598,
+          "modules": 216.0,
+          "ok": true,
+          "interpreter": "3.13.13"
+        }
+      ],
+      "import_min_ms": 150.471571,
+      "import_median_ms": 199.0792395,
+      "workload_min_ms": 12.279598,
+      "workload_median_ms": 15.625225
+    }
+  ]
+}

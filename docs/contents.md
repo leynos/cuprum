@@ -253,6 +253,9 @@ and the content boundary.
       `profiling/5-2-2-observe-hook-dispatch/`.
   - [Bounded teardown plan][execplan-832] - implementation and validation for
     issue #832's opt-in, caller-facing bound on a live byte handle's teardown.
+  - [Import-time cost plan][execplan-823] - attribution of the beta2-to-beta3
+    import regression and the lazy package-root facade it justified, with the
+    measured evidence under `profiling/issue-823-import-time/`.
 - [Tee hot-path profiling baseline (2026-06-12)][tee-baseline] - measured
   hotspot verdicts from the tee profiling harness, gating ADR-002 Phase 2.
 - [Tee hot-path read-size sweep (2026-08-29)][tee-read-size-sweep] - the
@@ -273,6 +276,10 @@ and the content boundary.
 - [5.2.2 observe-hook-dispatch profile evidence](profiling/5-2-2-observe-hook-dispatch/README.md)
   - the six matched captures, the ABBA unprofiled pairs, and the census,
   classifier, and worker result documents the report's numbers come from.
+- [Issue 823 import-time evidence](profiling/issue-823-import-time/README.md) -
+  the interleaved beta2/beta3 and beta3/candidate sample records, the
+  `-X importtime` profiles, and the per-tree module sets the attribution rests
+  on.
 - [Rust boundary verification and unsafe inventory][rust-boundary-verification]
   - unsafe inventory, crate contracts, verifier evidence, and trusted
   assumptions for the native stream boundaries.
@@ -317,6 +324,7 @@ and the content boundary.
 [adr-035]: adrs/adr-0035-serialize-worktree-project-environment-access.md
 [adr-036]: adrs/adr-0036-session-leadership-inseparable-from-process-group-ownership.md
 [adr-037]: adrs/adr-0037-bound-a-live-byte-handles-teardown-for-its-caller.md
+[execplan-823]: execplans/issue-823-investigate-import-time-cost-growth-between-beta2-and-beta3.md
 [local-validation]: local-validation-of-github-actions-with-act-and-pytest.md
 [migration-020]: v0-2-0-migration-guide.md
 [rstest-bdd-guide]: rstest-bdd-users-guide.md

@@ -5573,6 +5573,26 @@ Run the hyperfine end-to-end throughput benchmarks, which write
 make benchmark-e2e
 ```
 
+Measure the fixed cost a process pays to import Cuprum, which the throughput
+harnesses deliberately amortize away:
+
+```bash
+make benchmark-import
+```
+
+It writes `dist/benchmarks/import-time.json` and prints the same summary table.
+Each sample runs in a fresh interpreter started with `-P`, `-S` and a cleared
+environment, so a developer's editable install cannot shadow the tree under
+test. The repeat count is `IMPORT_TIME_REPEAT` (default 20), and every raw
+sample is retained in the document rather than only the summary, because the
+minimum is the figure to quote on a loaded host and a reader may want to
+recompute it. Pass `--compare <root>` twice to interleave two import roots —
+directories that *contain* a `cuprum` package, such as two `git archive`
+extractions — so a drifting load biases each equally. The harness asserts no
+threshold: it produces the numbers, and a human decides whether a delta is
+worth a code change. See [the facade's measured cost][facade-import-cost] for
+what the measurements showed and the follow-up they justify.
+
 Generate a dry-run plan without executing hyperfine:
 
 ```bash
@@ -11994,3 +12014,67 @@ change what the lint reports). CI installs the same pinned versions with the
 `install-yaml-lint` action of `leynos/shared-actions` before it runs
 `make lint`. The `YAMLLINT` and `ACTIONLINT` variables name the commands when
 they are not on `PATH`.
+
+## Package-root import cost and lazy re-exports
+
+`import cuprum` is a fixed cost every one-shot caller pays, so
+`cuprum/__init__.py` resolves its public names on first access rather than
+importing them eagerly. Each name is served by a module-level `__getattr__`
+(PEP 562) that imports its defining module once, caches the object in the
+package globals, and raises `AttributeError` for a name the package does not
+publish. The name-to-module table lives in `cuprum/_exports.py`, which imports
+nothing, so the package facade is still only docstrings, imports and the two
+PEP 562 hooks.
+
+Keep these facts in step when adding a public name:
+
+- **One source of truth is still the public surface.** `cuprum/_exports.py`
+  declares each name and its module in `EXPORT_GROUPS`, the submodules in
+  `SUBMODULES`, and `__all__` lists the union.
+  `cuprum/unittests/test_public_api_lazy_exports.py` asserts that the three
+  agree, that every re-export is the defining module's object *by identity*,
+  and that every submodule resolves to the module itself.
+- **Static analysis needs the `TYPE_CHECKING` block.** The runtime imports are
+  deferred, so the same names must be re-declared under
+  `if typ.TYPE_CHECKING:`. A name added to `__all__` and the export table but
+  omitted there is invisible to `ty`, `pyright` and IDE completion, with no
+  runtime symptom; the same test module compares the block against `__all__`.
+- **Submodules are not re-exports.** `cuprum.sh` is published by importing
+  `cuprum.sh`, not by reading a `sh` attribute from it. A submodule therefore
+  belongs in `SUBMODULES`; resolving it as a re-export reads an attribute the
+  module never has.
+
+### What the facade does and does not save
+
+The measured attribution for [issue 823][issue-823] is the reason the change is
+scoped to the facade. On CPython 3.13, interleaved on the same host:
+
+| import                                             | beta3 modules | candidate modules | beta3 min | candidate min |
+| -------------------------------------------------- | ------------- | ----------------- | --------- | ------------- |
+| `import cuprum`                                    | 221           | 2                 | 183.8 ms  | 6.5 ms        |
+| `from cuprum import Program, ProgramCatalogue, sh` | 221           | 210               | 164.2 ms  | 156.6 ms      |
+
+The first row is the bare import and nothing else. Reaching a name resolves it
+through `__getattr__`, which imports the module that defines it, so the saving
+depends on which name is touched: `cuprum.Program` costs 3 modules and about 7
+ms, while `cuprum.ProgramCatalogue` costs 6 modules and about 19 ms because it
+pulls in `cuprum.catalogue`. Those two timings were taken on CPython 3.15.2
+free-threaded, not the 3.13.13 the table above uses, so compare the module
+counts with the table and not the milliseconds. The 2-module figure is
+therefore the floor a caller that imports the package without using it pays,
+not the cost of any particular use.
+
+The second row is the honest limit: importing `cuprum.sh` still loads the run
+path's own closure, so a one-shot caller that builds and runs a command does
+not benefit. The growth between beta2 and beta3 is in that closure — 148
+modules with an empty package facade in beta2, 209 in beta3 — and removing it
+would mean restructuring `cuprum.sh`'s import graph (the `SafeCmd` mixin bases
+and the ordinary internal imports listed in
+[the issue's ExecPlan][execplan-823]), not deferring the facade.
+`benchmarks/import_time_benchmark.py` measures the before/after reproducibly;
+the raw records are under `docs/profiling/issue-823-import-time/`, including
+`candidate-statement-paths.json`, which holds one sample set per access path.
+
+[execplan-823]: execplans/issue-823-investigate-import-time-cost-growth-between-beta2-and-beta3.md
+[facade-import-cost]: #package-root-import-cost-and-lazy-re-exports
+[issue-823]: https://github.com/leynos/cuprum/issues/823
