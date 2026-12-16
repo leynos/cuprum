@@ -5979,9 +5979,9 @@ Windows.
 Ownership and session leadership are one decision in this release, because
 `_ownership_spawn_kwargs` maps `OWN_GROUP` to `start_new_session=True` and to
 nothing else. The child therefore leads a new POSIX session, which means it has
-no controlling terminal: it cannot open `/dev/tty`, and terminal-generated
-`SIGINT` and `SIGHUP` — delivered to the foreground process group of the
-terminal's session — never reach it. A descendant reclamation the caller wants
+no controlling terminal: it cannot open `/dev/tty`, and neither terminal signal
+reaches it — `SIGINT`, sent to the foreground process group, and a hang-up's
+`SIGHUP`, sent to the session leader. A descendant reclamation the caller wants
 without that detachment is not expressible through the policy; `setpgid(0, 0)`
 would create a group without a session, and is deliberately unused. The users'
 guide states the trade-off as a capability choice, and

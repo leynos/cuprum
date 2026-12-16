@@ -450,9 +450,12 @@ in three ways that a launcher migrating a call can observe:
   `ExecutionContext(encoding=..., errors=...)` under Cuprum.
 
 A caller replacing a `text=True` call that relied on the strict handler keeps
-that contract by naming both settings. The following example runs the same
-child three ways, so the difference is observed rather than asserted from the
-documentation alone:
+that contract by keeping the codec and naming the strict handler: for UTF-8
+output, `ExecutionContext(encoding="utf-8", errors="strict")`, and another
+codec where the child writes one. Naming UTF-8 unconditionally is not a drop-in
+replacement, because a child whose output decodes under the old locale would
+start raising. The following example runs the same child three ways, so the
+difference is observed rather than asserted from the documentation alone:
 
 <!-- tested-example: capture-decoding-defaults -->
 
@@ -488,7 +491,7 @@ except UnicodeDecodeError:
 else:
     raise AssertionError("subprocess should reject the byte")
 
-# Naming both settings recovers that contract under Cuprum.
+# Keeping the codec and naming the strict handler recovers it under Cuprum.
 strict = ExecutionContext(encoding="utf-8", errors="strict")
 try:
     python(*undecodable).run_sync(context=strict)
@@ -1656,8 +1659,9 @@ The `text=True` row hides a second difference. `subprocess` decodes with
 `locale.getencoding()` (or UTF-8 under UTF-8 Mode) and `errors="strict"`, so an
 undecodable byte raises `UnicodeDecodeError`; Cuprum decodes as UTF-8 with
 `errors="replace"`, so the same byte becomes `U+FFFD`. A migrated caller that
-relied on the exception names
-`ExecutionContext(encoding="utf-8", errors="strict")`; see
+relied on the exception keeps the codec it already had and names
+`errors="strict"` — `ExecutionContext(encoding="utf-8", errors="strict")` for
+UTF-8 output, another codec where the child writes one; see
 [Decoding captured output](#decoding-captured-output).
 
 Note also the inherited-stdout row. `StdioTarget.inherit()` passes the child's
@@ -4355,17 +4359,27 @@ passes that state on unchanged.
 | Child's process group                       | The caller's                     | A new one, led by the child |
 | `os.getsid(0) == os.getpid()` in the child  | False                            | True                        |
 | Opens `/dev/tty` (a controlling terminal)   | Only if the caller has one       | No                          |
-| Terminal `SIGINT` and `SIGHUP` reach child  | Only if the caller is foreground | No                          |
+| Terminal `SIGINT` reaches the child         | Only if the caller is foreground | No                          |
+| Terminal hang-up reaches the child          | Yes, through the session leader  | No                          |
 | Teardown reclaims a descendant in the group | No                               | Yes                         |
 
 _Table 11: What `ProcessGroupPolicy` changes, beyond who teardown signals._
 
-Terminal-generated signals are the least obvious row. A `SIGINT` or `SIGHUP`
-from the terminal is delivered to the foreground process group of the
-terminal's session. Under `INHERIT` the child is in the caller's group, which
-is normally that group, so it receives the signal with the caller. Under
-`OWN_GROUP` the child is in a different session, which has no controlling
-terminal at all, so the signal never reaches it: the run can then be ended only
+Terminal-generated signals are the least obvious rows, and the two signals do
+not travel the same way. A terminal `SIGINT` goes to the foreground process
+group of the terminal's session; under `INHERIT` the child is normally in that
+group and receives it with the caller, while a caller that is not in the
+foreground group neither receives it nor passes it on.
+
+A hang-up is different. The terminal sends `SIGHUP` to the _session leader_,
+not to the foreground group, and it is the leader's termination that then sends
+`SIGHUP` to the foreground group. Under `INHERIT` that path reaches the child
+either way, because the child shares the leader's session; a leader that
+ignores the hang-up can leave the group unsignalled, which is the leader's
+behaviour rather than a property of the policy.
+
+Under `OWN_GROUP` the child is in a different session, which has no controlling
+terminal at all, so neither signal reaches it: the run can then be ended only
 through Cuprum's own teardown, or by the child's own deadline. An abrupt parent
 death can therefore leave an owning group running where `INHERIT` would have
 let the terminal end it.

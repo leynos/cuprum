@@ -10,11 +10,12 @@ done.
 - [x] Document capture decoding defaults, `REPLACE` locale coercion, and the
   `OWN_GROUP` terminal coupling (issue `#829`): the users' guide states that
   capture decodes as UTF-8 with `errors="replace"` and contrasts it with
-  `subprocess.run(..., text=True)`; explains `EnvMode.REPLACE` as "no
-  caller-supplied variable" and notes that a platform interpreter may add
-  locale variables at start-up; and records that `ProcessGroupPolicy.OWN_GROUP`
-  implies `start_new_session=True`, so descendant reclamation and the caller's
-  terminal cannot both be had. The coupling addendum is recorded in
+  `subprocess.run(..., text=True)`; explains `EnvMode.REPLACE` as excluding
+  every inherited variable while still applying the supplied mapping, and notes
+  that a platform interpreter may add locale variables at start-up; and records
+  that `ProcessGroupPolicy.OWN_GROUP` implies `start_new_session=True`, so
+  descendant reclamation and the caller's terminal cannot both be had. The
+  coupling addendum is recorded in
   [ADR-021](adrs/adr-0021-process-group-ownership.md).
   - [x] State the default codec and error handler beside capture, with the
     `subprocess` contrast and an executed example of all three outcomes.

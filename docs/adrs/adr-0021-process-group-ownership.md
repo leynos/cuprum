@@ -652,9 +652,10 @@ changes it.
 The consequences are properties of POSIX sessions rather than of the
 implementation. A session leader's session has no controlling terminal unless
 it acquires one, so a child under `OWN_GROUP` cannot open `/dev/tty` and has no
-terminal of its own for job control. Terminal-generated `SIGINT` and `SIGHUP`
-are delivered to the foreground process group of the terminal's session, and an
-owning child is in a different session, so neither reaches it. A tool that
+terminal of its own for job control. A terminal `SIGINT` goes to the foreground
+process group of the terminal's session, and a hang-up sends `SIGHUP` to the
+session leader (whose termination then signals the foreground group). An owning
+child is in a different session, so neither path reaches it. A tool that
 requires `/dev/tty` or controlling-terminal job control cannot run correctly
 under the option, and no teardown behaviour compensates for that. Ordinary
 terminal I/O through explicitly inherited standard streams is a different case

@@ -127,6 +127,8 @@ def test_environment_section_scopes_the_word_empty(
         "controlling terminal",
         "`SIGINT`",
         "`SIGHUP`",
+        "session leader",
+        "foreground process group",
         "`setpgid(0, 0)`",
     ],
 )
@@ -136,6 +138,12 @@ def test_session_section_states_the_coupling(
 ) -> None:
     """Session leadership and reclamation are documented as one decision."""
     assert_documents(session_section, term)
+
+
+def test_decoding_section_keeps_the_callers_codec(decoding_section: str) -> None:
+    """Restoring strict handling must not silently switch the codec."""
+    assert_documents(decoding_section, "keeping the codec")
+    assert_documents(decoding_section, '`ExecutionContext(encoding="utf-8"')
 
 
 def test_session_section_offers_both_honest_options(session_section: str) -> None:

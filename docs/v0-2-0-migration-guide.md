@@ -483,9 +483,13 @@ Cuprum decodes captured output as UTF-8 with `errors="replace"`; `subprocess`
 uses `locale.getencoding()` — or UTF-8 under UTF-8 Mode — with
 `errors="strict"`. An undecodable byte therefore becomes `U+FFFD` under Cuprum
 where it raised `UnicodeDecodeError` under `subprocess`. A migrated call that
-relied on the exception restores the old contract by naming both settings:
-`context=ExecutionContext(encoding="utf-8", errors="strict")`. A call that
-would rather keep the bytes uses `run_bytes()` or `run_bytes_sync()` instead.
+relied on the exception restores it by keeping the codec it had and naming
+`errors="strict"`: for UTF-8 output that is
+`context=ExecutionContext(encoding="utf-8", errors="strict")`, and a call whose
+output is in another codec names that one instead. Naming UTF-8
+unconditionally is not a drop-in replacement — a cp1252 child that decodes
+under `subprocess` would start raising. A call that would rather keep the bytes
+uses `run_bytes()` or `run_bytes_sync()` instead.
 See [Decoding captured output](users-guide.md#decoding-captured-output) for the
 full comparison and an executed example of all three outcomes.
 
