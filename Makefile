@@ -496,7 +496,7 @@ MDLINT_CHECK_COMMAND = unset FORCE_COLOR; $(LOCAL_TOOL_ENV) xargs -0 -r $(MDLINT
         modern-stable-test modern-stable-doc modern-stable-doctest modern-stable-check \
         modern-stable-develop modern-stable-extension modern-stable \
         modern-stable-warning-controls test-modern-stable-contract \
-        benchmark-micro benchmark-e2e \
+        benchmark-micro benchmark-e2e benchmark-import \
         test-boundary-parity $(TOOLS) $(VENV_TOOLS) test-workflow-contracts
 # Serialize the lint hierarchy. Each aggregate target lists its leaves as plain
 # prerequisites, so a caller's `-f` override file is honoured directly by the
@@ -1020,7 +1020,7 @@ benchmark-e2e: build uv ## Run hyperfine end-to-end throughput benchmark
 IMPORT_TIME_REPEAT ?= 20
 benchmark-import: build uv ## Measure fresh-process import-time cost
 	mkdir -p dist/benchmarks
-	$(UV_RUN_ENV) uv run python benchmarks/import_time_benchmark.py \
+	$(UV_RUN_ENV) $(GUARDED_UV) run python benchmarks/import_time_benchmark.py \
 	  --repeat $(IMPORT_TIME_REPEAT) \
 	  --output dist/benchmarks/import-time.json
 
