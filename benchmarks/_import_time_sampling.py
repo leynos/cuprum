@@ -54,10 +54,16 @@ class SampleConfig:
         How many fresh processes to run per statement.
     timeout_s : float
         How long any one child may run before it is killed.
+    pycache_prefix : pathlib.Path | None
+        Where children write bytecode. A stable directory lets the first
+        sample compile and later samples run warm, so the minimum measures the
+        import rather than source compilation. ``None`` lets children write
+        nothing.
     """
 
     repeat: int = 20
     timeout_s: float = DEFAULT_SAMPLE_TIMEOUT_S
+    pycache_prefix: pth.Path | None = None
 
 
 def _resolve_root(root: pth.Path) -> pth.Path:
@@ -80,6 +86,7 @@ def measure_once(
     root: pth.Path,
     statement: str,
     timeout_s: float = DEFAULT_SAMPLE_TIMEOUT_S,
+    pycache_prefix: pth.Path | None = None,
 ) -> ImportSample:
     """Take one fresh-process sample of *statement* against *root*.
 
@@ -92,6 +99,8 @@ def measure_once(
         The import statement to measure.
     timeout_s : float, default=120.0
         How long the child may run before it is killed and the sample fails.
+    pycache_prefix : pathlib.Path | None, default=None
+        Where the child writes bytecode, or ``None`` to write none.
 
     Returns
     -------
@@ -99,7 +108,9 @@ def measure_once(
         The single measurement.
     """
     resolved = _resolve_root(root)
-    import_ms, modules, total_ms = invoke_child(resolved, statement, timeout_s)
+    import_ms, modules, total_ms = invoke_child(
+        resolved, statement, timeout_s, pycache_prefix
+    )
     return ImportSample(
         statement=statement,
         import_ms=import_ms,
@@ -154,7 +165,9 @@ def benchmark_tree(
             root=str(resolved),
             statement=statement,
             samples=tuple(
-                measure_once(resolved, statement, config.timeout_s)
+                measure_once(
+                    resolved, statement, config.timeout_s, config.pycache_prefix
+                )
                 for _ in range(config.repeat)
             ),
         )
@@ -257,6 +270,8 @@ def _interleaved_samples(
         for root_index, root in enumerate(roots):
             for statement_index, statement in enumerate(statements):
                 samples[root_index, statement_index].append(
-                    measure_once(root, statement, config.timeout_s)
+                    measure_once(
+                        root, statement, config.timeout_s, config.pycache_prefix
+                    )
                 )
     return samples

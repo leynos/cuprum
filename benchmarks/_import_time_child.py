@@ -1,13 +1,13 @@
 """Launching one import into a fresh child interpreter, with bounded I/O.
 
 The child prints one measurement line on success and, on failure, a traceback
-on standard error: a few hundred bytes at most. The parent therefore reads both
-streams with a hard byte ceiling while the child runs, because a module that
-prints in a loop during import is a broken tree rather than a large result, and
-a deadline alone does not bound accumulated bytes. The reader threads, the byte
-ceiling, and the bounded joins live in :mod:`benchmarks._import_time_readers`;
-this module spawns the child, waits for it under the deadline, and turns the
-bounded capture into a measurement or a typed failure.
+on standard error: a few hundred bytes at most. The parent therefore drains both
+streams with a hard byte ceiling and a deadline while the child runs, because a
+module that prints in a loop during import is a broken tree rather than a large
+result, and a deadline alone does not bound accumulated bytes. The selector pump
+that does this lives in :mod:`benchmarks._import_time_readers`; this module
+spawns the child, runs the pump and the wait together, and turns the bounded
+capture into a measurement or a typed failure.
 """
 
 from __future__ import annotations
@@ -16,20 +16,19 @@ import dataclasses as dc
 import os
 import subprocess  # ruff: ignore[suspicious-subprocess-import] - the child runs argv-built, locally generated code
 import sys
+import threading
 import time
 import typing as typ
 
 from benchmarks._import_time_readers import (
-    CLEANUP_BUDGET_S,
     MAX_CHILD_OUTPUT_BYTES,
+    SELECT_INTERVAL_S,
     Capture,
-    kill_and_join,
-    start_readers,
+    pump_streams,
 )
 
 if typ.TYPE_CHECKING:
     import pathlib as pth
-    import threading
 
 __all__ = [
     "DEFAULT_SAMPLE_TIMEOUT_S",
@@ -44,9 +43,6 @@ DEFAULT_SAMPLE_TIMEOUT_S: float = 120.0
 
 #: The number of whitespace-separated fields on the child's measurement line.
 _MEASUREMENT_FIELD_COUNT = 2
-
-#: How often the parent re-checks for a timeout or an overflow while waiting.
-_POLL_INTERVAL_S = 0.05
 
 #: The child's own measurement, printed on one line as ``import=<ms>
 #: modules=<n>``. Kept minimal so the child does no work the parent would have
@@ -84,33 +80,66 @@ class _RunContext:
     timeout_s: float
 
 
-def _child_env(root: pth.Path) -> dict[str, str]:
-    """Build the child environment: just the import root and a minimal PATH.
+def _child_env(root: pth.Path, pycache_dir: pth.Path | None) -> dict[str, str]:
+    """Build the child environment for one isolated measurement.
 
     An editable install on the developer's machine would otherwise win over the
-    tree under test, and ``PYTHONDONTWRITEBYTECODE`` stops the measurement from
-    littering the tree it measures.
+    tree under test. ``PYTHONPYCACHEPREFIX`` sends bytecode to *pycache_dir*
+    rather than the tree, so an unpacked archive is never littered yet the
+    second and later samples run warm: the minimum of the samples is then the
+    import time, not the source-compilation time the first sample pays.
+
+    When *pycache_dir* is ``None`` the child writes no bytecode at all, which
+    keeps an archive tree clean at the cost of recompiling every sample.
 
     Returns
     -------
     dict[str, str]
         The environment mapping for the child process.
     """
-    return {
+    env = {
         "PYTHONPATH": str(root),
         "PATH": os.defpath,
         "PYTHONNOUSERSITE": "1",
-        "PYTHONDONTWRITEBYTECODE": "1",
     }
+    if pycache_dir is None:
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
+    else:
+        env["PYTHONPYCACHEPREFIX"] = str(pycache_dir)
+    return env
 
 
-def _wait_or_kill(
+def _pump_into(
     process: subprocess.Popen[bytes],
-    threads: list[threading.Thread],
+    capture: Capture,
+    deadline: float,
+) -> threading.Thread:
+    """Start the selector pump on a daemon thread bounded by *deadline*.
+
+    The pump re-checks the deadline every iteration and exits on its own, so it
+    is never parked on a pipe when the child's streams are closed afterwards.
+
+    Returns
+    -------
+    threading.Thread
+        The daemon thread running the pump.
+    """
+    thread = threading.Thread(
+        target=pump_streams,
+        kwargs={"process": process, "capture": capture, "deadline": deadline},
+        daemon=True,
+    )
+    thread.start()
+    return thread
+
+
+def _wait_for(
+    process: subprocess.Popen[bytes],
     capture: Capture,
     context: _RunContext,
+    deadline: float,
 ) -> int:
-    """Wait for the child, stopping early on timeout or an output overflow.
+    """Wait for the child, stopping early on timeout or an overflow.
 
     Returns
     -------
@@ -120,20 +149,20 @@ def _wait_or_kill(
     Raises
     ------
     TimeoutExpired
-        If the child outlives the context's timeout; the message names the
-        root and statement.
+        If the child outlives the deadline; the message names the root and
+        statement.
     """
-    started = time.monotonic()
     while True:
         try:
-            return process.wait(timeout=_POLL_INTERVAL_S)
+            return process.wait(timeout=SELECT_INTERVAL_S)
         except subprocess.TimeoutExpired:
             pass
-        if capture.overflowed.is_set():
-            kill_and_join(process, threads)
-            return process.returncode if process.returncode is not None else -1
-        if time.monotonic() - started >= context.timeout_s:
-            kill_and_join(process, threads)
+        if capture.overflow is not None:
+            process.kill()
+            return process.wait()
+        if time.monotonic() >= deadline:
+            process.kill()
+            process.wait()
             msg = (
                 f"importing {context.statement!r} from {context.root} did not "
                 f"finish within {context.timeout_s:.0f}s"
@@ -145,6 +174,7 @@ def invoke_child(
     root: pth.Path,
     statement: str,
     timeout_s: float,
+    pycache_dir: pth.Path | None = None,
 ) -> tuple[float, int, float]:
     """Run one measurement in a fresh interpreter with bounded output.
 
@@ -158,6 +188,10 @@ def invoke_child(
         The import statement the child executes.
     timeout_s : float
         How long the child may run before it is killed, in seconds.
+    pycache_dir : pathlib.Path | None, default=None
+        Where the child writes bytecode, kept off the tree under test. A stable
+        directory across a run's samples lets later samples reuse it; ``None``
+        writes none.
 
     Returns
     -------
@@ -179,17 +213,20 @@ def invoke_child(
     code = _CHILD_TEMPLATE.format(statement=statement)
     started = time.perf_counter() * 1000.0
     context = _RunContext(statement=statement, root=root, timeout_s=timeout_s)
+    capture = Capture(sinks={"stdout": [b""], "stderr": [b""]})
     with subprocess.Popen(  # ruff: ignore[subprocess-without-shell-equals-true] - argv form; the child code is generated here, not caller input
         [sys.executable, "-P", "-S", "-c", code],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         cwd=os.sep,
-        env=_child_env(root),
+        env=_child_env(root, pycache_dir),
     ) as process:
-        threads, capture = start_readers(process)
-        returncode = _wait_or_kill(process, threads, capture, context)
-        for thread in threads:
-            thread.join(CLEANUP_BUDGET_S / max(len(threads), 1))
+        deadline = time.monotonic() + timeout_s
+        pump = _pump_into(process, capture, deadline)
+        try:
+            returncode = _wait_for(process, capture, context, deadline)
+        finally:
+            pump.join(timeout_s + SELECT_INTERVAL_S)
     total_ms = time.perf_counter() * 1000.0 - started
     return _interpret(capture, returncode, context, total_ms)
 

@@ -39,6 +39,7 @@ import argparse
 import json
 import pathlib as pth
 import sys
+import tempfile
 import typing as typ
 
 from benchmarks._import_time_models import ImportMeasurement, ImportSample
@@ -109,12 +110,16 @@ def _build_parser() -> argparse.ArgumentParser:
         metavar="STATEMENT",
         help="an import statement to measure; may be repeated",
     )
-    parser.add_argument(
+    # ``--root`` and ``--compare`` are alternative ways to name the trees; a
+    # caller that passes both would silently lose ``--root``, so argparse is
+    # asked to refuse the combination rather than drop it.
+    roots = parser.add_mutually_exclusive_group()
+    roots.add_argument(
         "--root",
         metavar="DIR",
         help="import root that contains the cuprum package; defaults to the cwd",
     )
-    parser.add_argument(
+    roots.add_argument(
         "--compare",
         action="append",
         metavar="DIR",
@@ -170,12 +175,20 @@ def main(argv: cabc.Sequence[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
     statements = tuple(args.statements or DEFAULT_STATEMENTS)
     roots = _resolve_roots(args.compare, args.root)
-    config = SampleConfig(repeat=args.repeat, timeout_s=args.timeout)
-    measurements = (
-        compare_trees(roots, statements, config)
-        if len(roots) > 1
-        else benchmark_tree(roots[0], statements, config)
-    )
+    # A run-scoped bytecode cache keeps the trees clean while letting samples
+    # after the first run warm, so the minimum measures the import rather than
+    # each sample's source compilation.
+    with tempfile.TemporaryDirectory(prefix="cuprum-import-bench-") as pycache:
+        config = SampleConfig(
+            repeat=args.repeat,
+            timeout_s=args.timeout,
+            pycache_prefix=pth.Path(pycache),
+        )
+        measurements = (
+            compare_trees(roots, statements, config)
+            if len(roots) > 1
+            else benchmark_tree(roots[0], statements, config)
+        )
     document = {
         "repeat": args.repeat,
         "timeout_s": args.timeout,

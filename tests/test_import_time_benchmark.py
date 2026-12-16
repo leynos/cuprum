@@ -13,6 +13,7 @@ import json
 import pathlib as pth
 import sys
 import typing as typ
+from unittest import mock
 
 import pytest
 
@@ -167,9 +168,7 @@ def test_benchmark_tree_accepts_a_relative_root(
     )
 
 
-def test_compare_trees_interleaves_the_roots(
-    tmp_path: pth.Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_compare_trees_interleaves_the_roots(tmp_path: pth.Path) -> None:
     """Comparison sampling alternates the roots within each round.
 
     The interleaving is what makes the comparison fair on a loaded host. A
@@ -180,15 +179,17 @@ def test_compare_trees_interleaves_the_roots(
     candidate = _suite_root(tmp_path / "b", "candidate", '"""Package."""\n')
     requested: list[str] = []
 
-    def record(root: pth.Path, statement: str, _timeout: float) -> object:
+    def record(
+        root: pth.Path, statement: str, _timeout: float, _pycache: object = None
+    ) -> object:
         """Record the root a sample was requested for, then fake a sample."""
         requested.append(root.name)
         return bench.ImportSample(statement, 1.0, 2.0, 1)
 
-    monkeypatch.setattr(sampling, "measure_once", record)
-    measurements = bench.compare_trees(
-        (baseline, candidate), ("import cuprum",), bench.SampleConfig(repeat=2)
-    )
+    with mock.patch.object(sampling, "measure_once", record):
+        measurements = bench.compare_trees(
+            (baseline, candidate), ("import cuprum",), bench.SampleConfig(repeat=2)
+        )
 
     assert requested == ["baseline", "candidate", "baseline", "candidate"], (
         f"each round must visit both roots before the next round, got {requested}"
