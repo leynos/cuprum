@@ -63,7 +63,12 @@ def test_first_access_to_an_export_matches_its_defining_object(name: str) -> Non
     then pass without exercising ``__getattr__`` at all. Here ``cuprum.<name>``
     is the first thing the child reads, and the comparison runs afterwards.
     """
-    resolved = _first_access_identity_in_fresh_process(name, HOME_BY_NAME[name])
+    resolved = _first_access_matches_in_fresh_process(
+        name,
+        "import importlib",
+        f"home = importlib.import_module({HOME_BY_NAME[name]!r})",
+        f"print(value is getattr(home, {name!r}))",
+    )
 
     assert resolved is True, (
         f"cuprum.{name} must be {HOME_BY_NAME[name]}.{name} on first access in a "
@@ -145,7 +150,9 @@ def test_every_submodule_resolves_to_the_module_itself(name: str) -> None:
     then pass. So the attribute is read in a fresh interpreter first, and the
     identity assertion runs afterwards in this one.
     """
-    resolved = _submodule_identity_in_fresh_process(name)
+    resolved = _first_access_matches_in_fresh_process(
+        name, f"print(value.__name__ == 'cuprum.{name}')"
+    )
 
     expected = importlib.import_module(SUBMODULES[name])
 
@@ -316,20 +323,29 @@ def _run_in_fresh_process(script: str) -> str:
     return completed.stdout.strip()
 
 
-def _first_access_identity_in_fresh_process(name: str, home: str) -> bool:
-    """Read ``cuprum.<name>`` first in a fresh interpreter and compare identity.
+def _first_access_matches_in_fresh_process(name: str, *after: str) -> bool:
+    """Read ``cuprum.<name>`` first in a fresh interpreter, then run *after*.
+
+    One helper serves both the re-export and the submodule case: each needs the
+    same thing — the attribute read before anything else touches the package —
+    and differs only in how it decides whether the value is right. The setup
+    lines run *after* the read, so they cannot accidentally import the defining
+    module first, which is the whole point of the check.
+
+    Parameters
+    ----------
+    name : str
+        The package attribute to read first.
+    *after : str
+        Statements run after the read. The last must print a bool.
 
     Returns
     -------
     bool
-        ``True`` when the first attribute access yields *home*'s object.
+        ``True`` when the child printed ``True``.
     """
-    stdout = _run_in_fresh_process(
-        "import cuprum\n"
-        f"value = cuprum.{name}\n"
-        f"import {home} as home\n"
-        f"print(value is getattr(home, {name!r}))\n"
-    )
+    body = "".join(f"{line}\n" for line in after)
+    stdout = _run_in_fresh_process(f"import cuprum\nvalue = cuprum.{name}\n{body}")
     return stdout == "True"
 
 
@@ -348,19 +364,3 @@ def _missing_from_dir_in_fresh_process() -> list[str]:
         "print(json.dumps(missing))\n"
     )
     return typ.cast("list[str]", json.loads(stdout))
-
-
-def _submodule_identity_in_fresh_process(name: str) -> bool:
-    """Resolve ``cuprum.<name>`` first in a fresh interpreter and compare.
-
-    Returns
-    -------
-    bool
-        ``True`` when the first attribute access yields the module itself.
-    """
-    stdout = _run_in_fresh_process(
-        "import cuprum\n"
-        f"value = cuprum.{name}\n"
-        f"print(value.__name__ == 'cuprum.{name}')\n"
-    )
-    return stdout == "True"
