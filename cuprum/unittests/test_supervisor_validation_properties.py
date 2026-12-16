@@ -113,6 +113,29 @@ def test_a_typed_integer_list_refuses_non_integers(values: list[object]) -> None
         _typed_list(values, "field", int)
 
 
+@given(
+    prefix=st.lists(st.integers(), max_size=3),
+    bad=st.one_of(st.booleans(), st.text(), _FINITE),
+    suffix=st.lists(st.integers(), max_size=3),
+)
+def test_one_invalid_element_among_valid_integers_is_refused(
+    prefix: list[int],
+    bad: object,
+    suffix: list[int],
+) -> None:
+    """A single bad element fails the whole list, wherever it sits.
+
+    The case above supplies lists of *only* invalid elements, so a validator
+    that stopped at the first item — or that checked nothing past position
+    zero — would still raise and pass. Here valid integers surround the bad
+    one, which is what makes the position matter.
+    """
+    values = [*prefix, bad, *suffix]
+
+    with pytest.raises(_ProtocolError):
+        _typed_list(values, "field", int)
+
+
 @given(value=st.one_of(st.text(), st.integers(), st.none()))
 def test_a_typed_integer_list_refuses_non_lists(value: object) -> None:
     """A field that is not a list is refused."""
