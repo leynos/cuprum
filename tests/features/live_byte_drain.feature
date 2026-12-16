@@ -34,3 +34,4 @@ Feature: Concurrent live-byte drain
     When the caller closes stdout and then drains both streams
     Then stdout reports READER_CLOSED
     And stderr reports EOF
+    And the child exited successfully

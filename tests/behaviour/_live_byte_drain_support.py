@@ -232,10 +232,10 @@ async def _finish_held(
     try:
         closures = await asyncio.wait_for(running, AWAIT_TIMEOUT_S)
         await asyncio.wait_for(handle.wait(timeout=AWAIT_TIMEOUT_S), AWAIT_TIMEOUT_S)
+        _record_closures(observation, closures)
     finally:
         released.set()
         await handle.terminate()
-    _record_closures(observation, closures)
 
 
 async def drain_held_while_observing(child: Child) -> Observation:

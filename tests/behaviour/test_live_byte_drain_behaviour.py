@@ -192,6 +192,13 @@ def then_stderr_eof(observation: Observation) -> None:
     assert observation.err == b"err", f"stderr received {observation.err!r}"
 
 
+@then("the child exited successfully")
+def then_child_exited_successfully(observation: Observation) -> None:
+    """Assert the child settled successfully, not merely that the streams did."""
+    assert observation.result is not None, "the run must have settled"
+    assert observation.result.ok, f"the child exited {observation.result.exit_code}"
+
+
 @scenario(
     "../features/live_byte_drain.feature",
     "The safe default drains both streams to their ends",

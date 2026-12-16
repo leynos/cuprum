@@ -2,7 +2,7 @@
 
 The failure these cover is the one Ishiban reported: a child that writes more
 than the queue bound to stderr before it writes stdout, read in the guide's old
-order, blocks for ever because nobody is servicing stderr. A small
+order, blocks forever because nobody is servicing stderr. A small
 ``max_buffered_bytes`` makes the child's progress causally dependent on both
 streams being read, so a sequential reader cannot pass by luck or timing.
 
@@ -100,15 +100,17 @@ async def _drain(
     """Drain *code* under the requested consumers and return what was observed."""
     out = bytearray()
     err = bytearray()
-    handle = await _PYTHON("-c", code).start_bytes(max_buffered_bytes=_BOUND)
-    closures = await asyncio.wait_for(
-        handle.drain(
-            stdout=_collector(out) if want_stdout else None,
-            stderr=_collector(err) if want_stderr else None,
-        ),
-        _HANDLE_DEADLINE_S,
-    )
-    result = await handle.wait(timeout=_HANDLE_DEADLINE_S)
+    async with await _PYTHON("-c", code).start_bytes(
+        max_buffered_bytes=_BOUND
+    ) as handle:
+        closures = await asyncio.wait_for(
+            handle.drain(
+                stdout=_collector(out) if want_stdout else None,
+                stderr=_collector(err) if want_stderr else None,
+            ),
+            _HANDLE_DEADLINE_S,
+        )
+        result = await handle.wait(timeout=_HANDLE_DEADLINE_S)
     _require(result.ok, f"the child exited {result.exit_code}")
     return bytes(out), len(err), closures.stdout, closures.stderr
 
@@ -163,12 +165,14 @@ async def drain_with_full_capture() -> None:
     omitting a consumer must not shorten the capture, and a full capture must
     not let a stalled consumer hold the child.
     """
-    handle = await _PYTHON("-c", _STDERR_FIRST).start_bytes(max_buffered_bytes=_BOUND)
-    closures = await asyncio.wait_for(
-        handle.drain(),
-        _HANDLE_DEADLINE_S,
-    )
-    result = await handle.wait(timeout=_HANDLE_DEADLINE_S)
+    async with await _PYTHON("-c", _STDERR_FIRST).start_bytes(
+        max_buffered_bytes=_BOUND
+    ) as handle:
+        closures = await asyncio.wait_for(
+            handle.drain(),
+            _HANDLE_DEADLINE_S,
+        )
+        result = await handle.wait(timeout=_HANDLE_DEADLINE_S)
     _require_clean(closures.stdout, closures.stderr)
     _require(result.ok, f"the child exited {result.exit_code}")
     _require(
@@ -196,6 +200,8 @@ async def sequential_reader_blocks() -> None:
     RuntimeError
         If the sequential read completed, which would make the control vacuous.
     """
+    # No internal bound exists on purpose: the supervisor's deadline is the
+    # evidence, so a bound here would hide the control's own result.
     handle = await _PYTHON("-c", _STDERR_FIRST).start_bytes(max_buffered_bytes=_BOUND)
     async for _chunk in handle.stdout:
         pass
