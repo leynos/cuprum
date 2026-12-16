@@ -36,9 +36,18 @@ _OPENER = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 
 
 def _closes(line: str, character: str, length: int) -> bool:
-    """Report whether *line* closes a fence of *character* at least *length* long."""
-    stripped = line.strip()
-    return set(stripped) == {character} and len(stripped) >= length
+    """Report whether *line* closes a fence of *character* at least *length* long.
+
+    CommonMark allows at most three spaces before a closing fence, and any
+    amount of trailing whitespace. Indentation is measured before the line is
+    stripped, or a four-space-indented run would close a block it cannot.
+    """
+    body = line.rstrip()
+    indent = len(body) - len(body.lstrip(" "))
+    if indent > 3:
+        return False
+    run = body[indent:]
+    return set(run) == {character} and len(run) >= length
 
 
 def _strip_fences(text: str) -> str:
@@ -156,6 +165,9 @@ def test_normalized_prose_preserves_inline_identifiers() -> None:
         # clause stays inside code either way.
         "````text\nUTF-8\n```",
         "~~~text\nUTF-8\n```",
+        # A closing fence may be indented at most three spaces; four is content,
+        # so the block stays open and the clause stays inside it.
+        "~~~\n    ~~~\nUTF-8\n~~~\n",
     ],
 )
 def test_fenced_only_clauses_do_not_satisfy_a_prose_assertion(
@@ -169,6 +181,11 @@ def test_fenced_only_clauses_do_not_satisfy_a_prose_assertion(
 def test_a_closed_fence_leaves_the_following_prose_visible() -> None:
     """Excluding a fence must not swallow what comes after it."""
     assert_prose("~~~\nUTF-8\n~~~\n\nCapture decodes as UTF-8.", "UTF-8")
+
+
+def test_a_three_space_indented_closer_closes_the_fence() -> None:
+    """Three spaces is the deepest a closing fence may be indented."""
+    assert_prose("~~~\n   ~~~\nCapture decodes as UTF-8.", "UTF-8")
 
 
 def test_plain_prose_still_satisfies_a_prose_assertion() -> None:

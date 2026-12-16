@@ -428,15 +428,18 @@ Capture decodes each stream to text. The defaults are UTF-8 and
 `ExecutionContext(encoding=…, errors=…)` replaces either default for both
 streams, and the encoding also governs text supplied through
 `StdinInput(text=...)`. Byte mode (`run_bytes()` and `run_bytes_sync()`)
-applies no encoding to a captured stream at all; its observer and echo views
-decode as replacement text regardless, so a misconfigured handler cannot end a
-run whose bytes are meant to arrive untouched.
+applies no encoding to a captured stream at all, and its observer and echo
+views decode as replacement text regardless, so on the _captured_ side a
+misconfigured handler cannot end a run whose bytes are meant to arrive
+untouched. Input is a different matter: `StdinInput(text=...)` is still encoded
+with the context's `encoding` and `errors` before the child starts, so the same
+misconfiguration raises there even under byte mode.
 
 This is not what `subprocess.run(..., text=True)` does. With no `encoding` and
 no `errors`, `subprocess` opens the streams through `io.TextIOWrapper`, whose
 encoding is the locale's (`locale.getencoding()`, or UTF-8 under UTF-8 Mode)
-and whose error handler is `errors="strict"`. The two defaults therefore differ
-in three ways that a launcher migrating a call can observe:
+and whose error handler is `errors="strict"`. Three differences follow that a
+launcher migrating a call can observe:
 
 - **Encoding:** `subprocess` uses UTF-8 when UTF-8 Mode is on and
   `locale.getencoding()` otherwise, so it is locale-dependent only outside that
@@ -446,8 +449,15 @@ in three ways that a launcher migrating a call can observe:
 - **Error handler:** `"strict"` under `subprocess`, so an undecodable byte
   raises `UnicodeDecodeError`; `"replace"` under Cuprum, so the same byte
   becomes `U+FFFD` and the run returns a result.
-- **Where to change it:** `encoding=` and `errors=` on the `subprocess` call;
-  `ExecutionContext(encoding=..., errors=...)` under Cuprum.
+- **Newlines:** `io.TextIOWrapper` translates line endings by default, so a
+  child that writes `b"a\r\nb\r\n"` reaches the caller as `"a\nb\n"` under
+  `subprocess`. Cuprum decodes the retained bytes without translating them, so
+  the same child yields `"a\r\nb\r\n"`. Matching the codec and handler does not
+  remove this difference; a caller that needs translated newlines must do it
+  after the run.
+
+The settings themselves live on `encoding=` and `errors=` for `subprocess` and
+on `ExecutionContext(encoding=..., errors=...)` under Cuprum.
 
 A caller replacing a `text=True` call that relied on the strict handler keeps
 that contract by keeping the codec and naming the strict handler: for UTF-8
@@ -490,6 +500,16 @@ except UnicodeDecodeError:
     pass
 else:
     raise AssertionError("subprocess should reject the byte")
+
+# Newlines: TextIOWrapper translates them, Cuprum does not.
+crlf = "-c", "import sys; sys.stdout.buffer.write(b'a\\r\\nb\\r\\n')"
+translated = subprocess.run(
+    [sys.executable, *crlf], capture_output=True, text=True, check=True
+).stdout
+assert translated == "a\nb\n", "TextIOWrapper translates line endings"
+assert python(*crlf).run_sync().stdout == "a\r\nb\r\n", (
+    "Cuprum keeps the decoded line endings"
+)
 
 # Keeping the codec and naming the strict handler recovers it under Cuprum.
 strict = ExecutionContext(encoding="utf-8", errors="strict")
