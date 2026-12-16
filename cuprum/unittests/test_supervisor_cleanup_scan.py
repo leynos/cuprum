@@ -82,6 +82,39 @@ def test_mismatched_pid_namespaces_are_refused(tmp_path: Path) -> None:
         _require_matching_pid_namespace(str(tmp_path))
 
 
+@pytest.mark.parametrize(
+    ("case", "status_text"),
+    [
+        ("no-nspid-line", "Name:\tpython\nPid:\t1234\n"),
+        ("empty-nspid", "Name:\tpython\nNSpid:\n"),
+    ],
+    ids=["no-nspid-line", "empty-nspid"],
+)
+def test_an_unverifiable_pid_namespace_is_refused(
+    tmp_path: Path,
+    case: str,
+    status_text: str,
+) -> None:
+    """A status file without a usable NSpid line cannot be verified.
+
+    A missing line and an empty one both leave the mount's namespace unknown,
+    and an unknown namespace is refused rather than assumed safe: the number a
+    child list reports could otherwise name an unrelated process.
+    """
+    status = tmp_path / "self" / "status"
+    status.parent.mkdir(parents=True)
+    status.write_text(status_text, encoding="ascii")
+
+    with pytest.raises(RuntimeError, match="different PID namespace"):
+        _require_matching_pid_namespace(str(tmp_path))
+
+
+def test_a_missing_status_file_is_refused(tmp_path: Path) -> None:
+    """An unreadable status file is refused, not treated as a match."""
+    with pytest.raises(RuntimeError, match="cannot read"):
+        _require_matching_pid_namespace(str(tmp_path))
+
+
 def test_scan_reports_the_union_of_the_per_task_child_lists(
     tmp_path: Path,
 ) -> None:
@@ -132,7 +165,16 @@ def test_a_scan_failure_stops_the_command_and_reports_expiry() -> None:
         """Refuse the child-list read as a descriptor-exhaustion failure."""
         raise OSError(errno.ENFILE, "too many open files")
 
-    hooks = _CleanupHooks(wait4=tree.wait4, scan=fail_scan, kill=tree.kill)
+    # A deterministic clock: the deadline is reached by the injected sleep
+    # rather than by waiting out the real grace on every run.
+    clock = _Clock()
+    hooks = _CleanupHooks(
+        wait4=tree.wait4,
+        scan=fail_scan,
+        kill=tree.kill,
+        clock=clock,
+        sleep=clock.sleep,
+    )
     ledger = _Ledger(command_pid=_COMMAND_PID)
 
     outcome = _cleanup(ledger, grace=1.0, force=False, hooks=hooks)
@@ -158,7 +200,14 @@ def test_a_recovered_scan_ends_cleanup_without_expiry() -> None:
             raise OSError(errno.ENFILE, "too many open files")
         return ()
 
-    hooks = _CleanupHooks(wait4=tree.wait4, scan=flaky_scan, kill=tree.kill)
+    clock = _Clock()
+    hooks = _CleanupHooks(
+        wait4=tree.wait4,
+        scan=flaky_scan,
+        kill=tree.kill,
+        clock=clock,
+        sleep=clock.sleep,
+    )
     ledger = _Ledger(command_pid=_COMMAND_PID)
 
     outcome = _cleanup(ledger, grace=1.0, force=False, hooks=hooks)
