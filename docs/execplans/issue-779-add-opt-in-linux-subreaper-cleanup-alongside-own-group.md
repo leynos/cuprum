@@ -256,7 +256,7 @@ differs; injected-double tests assert the double was actually called.
 - [x] M3 spawn and wrapper.
 - [x] M4 teardown and diagnostics.
 - [x] M5 lifecycle tests.
-- [x] M6 documentation: ADR-036, users' guide, design, contents, changelog.
+- [x] M6 documentation: ADR-037, users' guide, design, contents, changelog.
 - [ ] M7 gates, CodeRabbit review, draft pull request #794, merge.
 
 ## Surprises & discoveries
@@ -545,7 +545,7 @@ differs; injected-double tests assert the double was actually called.
   window from any recorded completion, so a callback that finished *after* the
   work deadline got a fresh two-second window; a survivor writing a line every
   couple of seconds kept the drain open past the deadline it had overrun.
-  ADR-036 requires late work to raise, so only an on-time completion re-anchors
+  ADR-037 requires late work to raise, so only an on-time completion re-anchors
   now. Two capture defects were on the same abandonment path: a released
   accumulator that had already spilled forwarded the next chunk to a closed file
   (`ValueError` into the reader), and a spill whose create outlived the
@@ -708,7 +708,7 @@ differs; injected-double tests assert the double was actually called.
 - 2026-12-08: Honour a forced cleanup request on every round, not only before
   the loop opens. A forced request forfeits the remaining grace but never moves
   the overall forced deadline, so the total budget is unchanged.
-- 2026-12-08: The startup-failure documentation now matches ADR-036: a
+- 2026-12-08: The startup-failure documentation now matches ADR-037: a
   supervisor can create the command before announcing it, so only failures
   before command creation promise that no command exists. The users' guide
   states that an early supervisor exit may have started the command.
@@ -861,7 +861,7 @@ differs; injected-double tests assert the double was actually called.
   `_supervisor_cleanup_support.py`.
 - 2026-12-12: Renumber the supervised-descendants ADR from 033 to 034. Main
   adopted ADR-033 for the owned-handle lifetime budget (#774), so the contents
-  entry, its link target, and the design reference now name ADR-036.
+  entry, its link target, and the design reference now name ADR-037.
 - 2026-12-12: Publish the supervised cleanup outcomes through the same
   `group_teardown` execution event and `cuprum_group_teardowns_total` counter
   as the group teardowns, superseding the earlier log-only decision. The
@@ -1054,6 +1054,19 @@ differs; injected-double tests assert the double was actually called.
   could not find the fixes it was asked to confirm. The dispositions were then
   re-posted against the head that actually contains them. Pushing before asking
   for confirmation is the rule this cost me.
+- 2026-12-16: Rebased onto `main` at `d4b7b4e4a`. One conflict, in
+  `docs/users-guide.md`: both sides added a section at the same point. Both are
+  wanted and neither has a table, so both were kept — `main`'s "Choose between
+  descendant reclamation and the terminal" and this branch's "Reclaim a
+  descendant that leaves the group". The rebase also replayed a stale
+  resolution from the shared rerere cache: `main` has since taken ADR-036 for
+  the session-leadership decision, so this change's ADR was renumbered from 036
+  to 037 — file, heading, the contents index (which briefly held two
+  `[adr-036]` definitions), the design document, the developers' guide, and
+  this plan. The references left at 036 all point at `main`'s decision. This is
+  the second time a replayed rerere resolution has carried a stale number
+  across a rebase; the fix is to re-check numbering collisions after every
+  rebase rather than trusting a conflict-free replay.
 
 ## Outcomes & retrospective
 
