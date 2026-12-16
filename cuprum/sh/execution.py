@@ -54,13 +54,11 @@ class ProcessGroupPolicy(enum.StrEnum):
     end-of-file on inherited pipes instead of holding a timed-out run's drain
     open.
 
-    The new session is inseparable from the ownership, and it is observable
-    from the moment the child starts: the child has no controlling terminal, so
-    it cannot open ``/dev/tty`` or prompt, and terminal-generated ``SIGINT``
-    and ``SIGHUP`` no longer reach it. ``setpgid(0, 0)`` would place a child in
-    a new group without a new session, but no policy offers it, so a caller
-    that must preserve the caller's session keeps ``INHERIT`` and forgoes
-    descendant reclamation. The users' guide states the trade-off in full.
+    The new session is inseparable from the ownership: the child has no
+    controlling terminal, so it cannot open ``/dev/tty`` or prompt, and
+    terminal-generated ``SIGINT`` and ``SIGHUP`` never reach it. No policy
+    owns a group without a session, so a caller needing that session keeps
+    ``INHERIT`` and forgoes reclamation.
 
     Ownership is bounded. A descendant that leaves the group deliberately —
     with ``setsid()`` or ``setpgid()`` — is outside it and outside the
@@ -114,9 +112,9 @@ class ExecutionContext:
     ----------
     env:
         Environment variable overlay applied to the subprocess. Under
-        :attr:`~cuprum.context.EnvMode.REPLACE` it is the whole caller-supplied
-        environment, but the child may still add variables of its own before
-        its code runs; see :class:`~cuprum.context.EnvMode`.
+        :class:`~cuprum.context.EnvMode`'s ``REPLACE`` policy it is the whole
+        caller-supplied environment, but the child may still add variables of
+        its own before its code runs.
     cwd:
         Working directory for the subprocess.
     cancel_grace:
@@ -140,13 +138,12 @@ class ExecutionContext:
         enough: draining that queue still competes with the parent's stream
         reads.
     encoding:
-        Character encoding used when decoding subprocess output. Defaults to
-        UTF-8, unlike :func:`subprocess.run` with ``text=True``, which uses
-        the locale's encoding.
+        Character encoding used when decoding subprocess output. UTF-8 by
+        default, unlike :func:`subprocess.run` with ``text=True``, which uses
+        the locale's.
     errors:
-        Error handling strategy applied during decoding. Defaults to
-        ``"replace"``, unlike :func:`subprocess.run` with ``text=True``, whose
-        strict handler raises :class:`UnicodeDecodeError` instead.
+        Decoding error handler. ``"replace"`` by default, unlike
+        :func:`subprocess.run` with ``text=True``, whose strict handler raises.
     tags:
         Optional metadata attached to structured execution events.
     env_mode:
