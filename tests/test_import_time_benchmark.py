@@ -347,7 +347,11 @@ def test_compare_trees_reports_every_pair_exactly_once(
         root_index = roots.index(root)
         statement_index = statements.index(statement)
         calls.append((root_index, statement_index))
-        return bench.ImportSample(statement, 1.0, 2.0, 1)
+        # Encode the pair in the timing so a sample that ends up in the wrong
+        # bucket is visible: identical fakes would let compare_trees exchange
+        # two roots' samples without changing any count.
+        marker = float(root_index * 10 + statement_index + 1)
+        return bench.ImportSample(statement, marker, marker, 1)
 
     with (
         mock.patch.object(sampling, "_resolve_root", lambda root: root),
@@ -363,6 +367,18 @@ def test_compare_trees_reports_every_pair_exactly_once(
     )
     assert all(len(m.samples) == repeat for m in measurements), (
         f"each measurement must hold {repeat} samples"
+    )
+    misplaced = []
+    for measurement in measurements:
+        expected_marker = float(
+            roots.index(pth.Path(measurement.root)) * 10
+            + list(statements).index(measurement.statement)
+            + 1
+        )
+        if any(s.import_ms != expected_marker for s in measurement.samples):
+            misplaced.append((measurement.root, measurement.statement))
+    assert not misplaced, (
+        f"each measurement must hold only its own pair's samples; wrong: {misplaced}"
     )
     # Compare per-pair counts, not just the total: a comparison that samples one
     # pair too often and another too little has the right total and still passes

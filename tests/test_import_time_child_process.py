@@ -8,6 +8,9 @@ captured line, and the typed failure each broken tree produces.
 
 from __future__ import annotations
 
+import contextlib
+import os
+import signal
 import sys
 import typing as typ
 
@@ -145,7 +148,14 @@ def test_a_self_terminated_child_is_not_reported_as_a_timeout(
         "import subprocess\n"
         "import sys\n\n"
         "# The descendant inherits stdout, so the parent's drain sees no EOF.\n"
-        "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(20)'])\n"
+        "descendant = subprocess.Popen(\n"
+        "    [sys.executable, '-c', 'import time; time.sleep(20)']\n"
+        ")\n"
+        "# Record its pid so the test can reap it; the child is about to die.\n"
+        "import pathlib\n"
+        "pathlib.Path(sys.argv[1], 'descendant.pid').write_text(\n"
+        "    str(descendant.pid), encoding='utf-8'\n"
+        ")\n"
         "os.kill(os.getpid(), signal.SIGKILL)\n",
     )
 
@@ -153,8 +163,17 @@ def test_a_self_terminated_child_is_not_reported_as_a_timeout(
     # makes the terminator act first and the case tests the wrong branch; the
     # descendant then holds the pipe well past it, which is what puts the clock
     # beyond the deadline while the watchdog never acted.
-    with pytest.raises(ImportError):
-        bench.measure_once(root, "import cuprum", timeout_s=3.0)
+    try:
+        with pytest.raises(ImportError):
+            bench.measure_once(root, "import cuprum", timeout_s=3.0)
+    finally:
+        # The child is gone but its descendant is not, so reap it here rather
+        # than leaving a 20-second process behind for the rest of the suite.
+        pid_file = root / "cuprum" / "descendant.pid"
+        if pid_file.exists():
+            pid = int(pid_file.read_text(encoding="utf-8"))
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGKILL)
 
 
 def test_a_pump_failure_propagates_rather_than_masquerading(

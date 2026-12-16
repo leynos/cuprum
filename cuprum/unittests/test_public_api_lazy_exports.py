@@ -20,15 +20,17 @@ from __future__ import annotations
 import ast
 import importlib
 import json
-import pathlib
-import subprocess  # ruff: ignore[suspicious-subprocess-import] - children run fixed literal scripts
-import sys
 import typing as typ
 
 import pytest
 
 import cuprum
-from cuprum._exports import HOME_BY_NAME, SUBMODULES
+from cuprum._exports import EXPORT_GROUPS, HOME_BY_NAME, SUBMODULES
+from cuprum.unittests._lazy_export_support import (
+    first_access_matches_in_fresh_process,
+    missing_from_dir_in_fresh_process,
+    run_in_fresh_process,
+)
 
 
 def test_declared_all_matches_the_export_table() -> None:
@@ -40,6 +42,18 @@ def test_declared_all_matches_the_export_table() -> None:
         f"difference is {sorted(declared ^ (set(HOME_BY_NAME) | set(SUBMODULES)))}"
     )
     assert len(cuprum.__all__) == len(declared), "__all__ must not repeat a name"
+    # HOME_BY_NAME is a comprehension, so a name in two groups would silently
+    # take the later home. Compare the flattened list against the mapping to
+    # catch both a duplicate and an overlap between a re-export and a submodule.
+    flattened = [name for names in EXPORT_GROUPS.values() for name in names]
+    duplicates = sorted({n for n in flattened if flattened.count(n) > 1})
+    assert duplicates == [], (
+        f"a name must appear in exactly one EXPORT_GROUPS entry, repeated: {duplicates}"
+    )
+    assert not (set(HOME_BY_NAME) & set(SUBMODULES)), (
+        "a name cannot be both a re-export and a submodule: "
+        f"{sorted(set(HOME_BY_NAME) & set(SUBMODULES))}"
+    )
 
 
 @pytest.mark.parametrize("name", sorted(HOME_BY_NAME))
@@ -63,7 +77,7 @@ def test_first_access_to_an_export_matches_its_defining_object(name: str) -> Non
     then pass without exercising ``__getattr__`` at all. Here ``cuprum.<name>``
     is the first thing the child reads, and the comparison runs afterwards.
     """
-    resolved = _first_access_matches_in_fresh_process(
+    resolved = first_access_matches_in_fresh_process(
         name,
         "import importlib",
         f"home = importlib.import_module({HOME_BY_NAME[name]!r})",
@@ -93,7 +107,7 @@ def test_representative_import_orders_agree() -> None:
             "import json\n"
             "import cuprum\n"
             "import importlib\n"
-            "from cuprum._exports import HOME_BY_NAME, SUBMODULES\n"
+            "from cuprum._exports import EXPORT_GROUPS, HOME_BY_NAME, SUBMODULES\n"
             f"order = {order!r}\n"
             "bad = []\n"
             "for name in order:\n"
@@ -108,7 +122,7 @@ def test_representative_import_orders_agree() -> None:
             "        bad.append(name)\n"
             "print(json.dumps(bad))\n"
         )
-        bad = typ.cast("list[str]", json.loads(_run_in_fresh_process(script)))
+        bad = typ.cast("list[str]", json.loads(run_in_fresh_process(script)))
         assert bad == [], f"order {order} resolved {bad} to the wrong object"
 
 
@@ -134,7 +148,7 @@ def test_a_star_import_exposes_the_published_surface() -> None:
         "print(json.dumps({'missing': missing, 'extra': extra}))\n"
     )
 
-    result = typ.cast("dict[str, list[str]]", json.loads(_run_in_fresh_process(script)))
+    result = typ.cast("dict[str, list[str]]", json.loads(run_in_fresh_process(script)))
 
     assert result["missing"] == [], (
         f"a star import must bind every published name; missing: {result['missing']}"
@@ -154,7 +168,7 @@ def test_every_submodule_resolves_to_the_module_itself(name: str) -> None:
     then pass. So the attribute is read in a fresh interpreter first, and the
     identity assertion runs afterwards in this one.
     """
-    resolved = _first_access_matches_in_fresh_process(
+    resolved = first_access_matches_in_fresh_process(
         name, f"print(value.__name__ == 'cuprum.{name}')"
     )
 
@@ -206,7 +220,7 @@ def test_an_unpublished_name_is_absent_from_hasattr_and_dir() -> None:
     # a bound submodule would make the check pass without `__dir__` naming it.
     # A bare import is the only state in which "advertised but not yet bound" is
     # the property actually under test.
-    assert _missing_from_dir_in_fresh_process() == [], (
+    assert missing_from_dir_in_fresh_process() == [], (
         "dir(cuprum) must advertise every published name in a fresh interpreter"
     )
 
@@ -224,33 +238,59 @@ def test_type_checking_block_matches_the_export_table() -> None:
     source = inspect.getsource(cuprum)
     declared = _type_checking_imports(ast.parse(source))
 
-    assert declared == set(cuprum.__all__), (
+    assert set(declared) == set(cuprum.__all__), (
         "the TYPE_CHECKING block must declare exactly the published names; the "
-        f"symmetric difference is {sorted(declared ^ set(cuprum.__all__))}"
+        f"symmetric difference is {sorted(set(declared) ^ set(cuprum.__all__))}"
+    )
+    # A name can be declared from the wrong module and still satisfy the check
+    # above, which would make `ty` infer a type the runtime never returns.
+    wrong_home = {
+        name: home
+        for name, home in declared.items()
+        if name in HOME_BY_NAME and home != HOME_BY_NAME[name]
+    }
+    wrong_submodule = {
+        name: home
+        for name, home in declared.items()
+        if name in SUBMODULES and home != SUBMODULES[name]
+    }
+    wrong_home.update(wrong_submodule)
+    assert wrong_home == {}, (
+        "a TYPE_CHECKING import must name the module the runtime resolves: "
+        f"{wrong_home}"
     )
 
 
-def _type_checking_imports(tree: ast.Module) -> set[str]:
-    """Collect the names a module's ``if TYPE_CHECKING:`` blocks import.
+def _type_checking_imports(tree: ast.Module) -> dict[str, str]:
+    """Collect what a module's ``if TYPE_CHECKING:`` blocks import.
 
     Returns
     -------
-    set[str]
-        The names bound in every ``TYPE_CHECKING`` block, by the alias a caller
-        would import.
+    dict[str, str]
+        Each bound name mapped to the module it is imported from, so a name
+        declared from the wrong module is visible rather than only its presence.
     """
     guards = [
         node
         for node in tree.body
         if isinstance(node, ast.If) and _is_type_checking_guard(node)
     ]
-    return {
-        alias.asname or alias.name
-        for guard in guards
-        for statement in guard.body
-        if isinstance(statement, ast.ImportFrom)
-        for alias in statement.names
-    }
+    # `from . import sh as sh` reports `module=None, level=1` and binds a
+    # submodule, so its home is `<package>.<name>`; an absolute import names its
+    # module directly. A relative import with a module part is not used here, so
+    # anything without a module name is treated as a submodule binding.
+    homes: dict[str, str] = {}
+    for guard in guards:
+        for statement in guard.body:
+            if not isinstance(statement, ast.ImportFrom):
+                continue
+            for alias in statement.names:
+                bound = alias.asname or alias.name
+                if statement.level and statement.module is None:
+                    homes[bound] = f"cuprum.{alias.name}"
+                elif statement.module is not None:
+                    homes[bound] = statement.module
+    return homes
 
 
 def _is_type_checking_guard(node: ast.AST) -> bool:
@@ -268,103 +308,28 @@ def _is_type_checking_guard(node: ast.AST) -> bool:
     )
 
 
-def test_bare_import_does_not_load_the_command_facade() -> None:
-    """Importing the package alone must not import ``cuprum.sh``.
+def test_bare_import_loads_no_defining_module() -> None:
+    """Importing the package alone must load none of the modules it publishes.
 
     This is the mechanism the change exists for, asserted as import *state*
-    rather than as a duration: a fresh interpreter that only does ``import
-    cuprum`` must not have pulled the command facade into ``sys.modules``.
+    rather than as a duration. Checking only ``cuprum.sh`` would pass for a
+    facade that eagerly imported ``cuprum.catalogue`` or another defining
+    module while leaving ``cuprum.sh`` out, which is most of the cost back.
     """
-    stdout = _run_in_fresh_process(
-        "import sys\n"
-        "import cuprum\n"
-        "loaded = 'cuprum.sh' in sys.modules\n"
-        "print(loaded)\n"
-    )
-
-    assert stdout == "False", (
-        f"a bare `import cuprum` must not import cuprum.sh, got {stdout!r}"
-    )
-
-
-def _package_root() -> pathlib.Path:
-    """Return the directory that contains the `cuprum` package.
-
-    Returns
-    -------
-    pathlib.Path
-        The import root of this checkout.
-    """
-    return pathlib.Path(cuprum.__file__).resolve().parent.parent
-
-
-def _run_in_fresh_process(script: str) -> str:
-    """Run *script* in a fresh interpreter and return its stripped stdout.
-
-    Every fresh-process check shares the same isolated invocation: ``-P`` keeps
-    the current directory off the path, ``PYTHONPATH`` points at this checkout,
-    and only a minimal ``PATH`` is set. Pass a fixed literal script; one printed
-    line comes back.
-
-    Parameters
-    ----------
-    script : str
-        A fixed, self-contained Python program.
-
-    Returns
-    -------
-    str
-        The child's standard output, stripped of the trailing newline.
-    """
-    completed = subprocess.run(  # ruff: ignore[subprocess-without-shell-equals-true] - argv form; the child code is a fixed literal
-        [sys.executable, "-P", "-c", script],
-        capture_output=True,
-        text=True,
-        check=True,
-        timeout=120,
-        env={"PYTHONPATH": str(_package_root()), "PATH": "/usr/bin:/bin"},
-    )
-    return completed.stdout.strip()
-
-
-def _first_access_matches_in_fresh_process(name: str, *after: str) -> bool:
-    """Read ``cuprum.<name>`` first in a fresh interpreter, then run *after*.
-
-    One helper serves both the re-export and the submodule case: each needs the
-    same thing — the attribute read before anything else touches the package —
-    and differs only in how it decides whether the value is right. The setup
-    lines run *after* the read, so they cannot accidentally import the defining
-    module first, which is the whole point of the check.
-
-    Parameters
-    ----------
-    name : str
-        The package attribute to read first.
-    *after : str
-        Statements run after the read. The last must print a bool.
-
-    Returns
-    -------
-    bool
-        ``True`` when the child printed ``True``.
-    """
-    body = "".join(f"{line}\n" for line in after)
-    stdout = _run_in_fresh_process(f"import cuprum\nvalue = cuprum.{name}\n{body}")
-    return stdout == "True"
-
-
-def _missing_from_dir_in_fresh_process() -> list[str]:
-    """List published names absent from ``dir(cuprum)`` in a fresh interpreter.
-
-    Returns
-    -------
-    list[str]
-        The missing names, empty when ``dir`` advertises the whole surface.
-    """
-    stdout = _run_in_fresh_process(
+    homes = sorted({*HOME_BY_NAME.values(), *SUBMODULES.values()})
+    script = (
         "import json\n"
+        "import sys\n"
+        "before = set(sys.modules)\n"
         "import cuprum\n"
-        "missing = [n for n in cuprum.__all__ if n not in dir(cuprum)]\n"
-        "print(json.dumps(missing))\n"
+        f"homes = {homes!r}\n"
+        "loaded = sorted(m for m in homes if m in sys.modules and m not in before)\n"
+        "print(json.dumps(loaded))\n"
     )
-    return typ.cast("list[str]", json.loads(stdout))
+    stdout = run_in_fresh_process(script)
+
+    loaded = typ.cast("list[str]", json.loads(stdout))
+
+    assert loaded == [], (
+        f"a bare `import cuprum` must not import a module it publishes; loaded {loaded}"
+    )

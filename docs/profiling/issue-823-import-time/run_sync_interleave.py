@@ -55,8 +55,19 @@ def sample(root: str) -> dict[str, typ.Any]:
         env=_ENV,
         cwd="/",
         timeout=_PROBE_TIMEOUT_S,
-        check=True,
     )
+    if completed.returncode != 0:
+        # Record the failed run as a sample rather than aborting: the probe's
+        # stderr is the evidence for why the root could not be measured, and
+        # the document is written so the other root's samples survive.
+        return {
+            "import_ms": None,
+            "workload_ms": None,
+            "modules": None,
+            "ok": False,
+            "interpreter": None,
+            "error": completed.stderr.strip() or f"exit {completed.returncode}",
+        }
     fields = dict(part.split("=", 1) for part in completed.stdout.split())
     return {
         "import_ms": float(fields["import"]),
@@ -148,8 +159,13 @@ def _document(
         The document written to ``_OUTPUT``.
     """
     return {
+        # A failed probe records no interpreter, so only the values that are
+        # present are collected.
         "interpreter": sorted({
-            row["interpreter"] for rows in samples.values() for row in rows
+            row["interpreter"]
+            for rows in samples.values()
+            for row in rows
+            if row["interpreter"] is not None
         }),
         "repeat": _REPEAT,
         "workload": (

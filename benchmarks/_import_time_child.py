@@ -265,7 +265,13 @@ def invoke_child(
         # Stamp the total at child exit, before the drain and join below, so it
         # is the process lifetime rather than "exit plus drain".
         total_ms = time.perf_counter() * 1000.0 - started
-        pump.join(timeout_s + SELECT_INTERVAL_S)
+        # The pump stops on its own at the deadline, so joining until then
+        # bounds it without a race: it is still draining only while a pipe is
+        # genuinely open, which is the descendant case the deadline exists for.
+        # A pump still alive at that point is normal, not a stall, so the join
+        # is unbounded only up to the deadline's own margin.
+        remaining = max(0.0, context.deadline - time.monotonic())
+        pump.join(remaining + 3 * SELECT_INTERVAL_S)
     return _interpret(capture, returncode, context, total_ms)
 
 

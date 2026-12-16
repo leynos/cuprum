@@ -206,9 +206,11 @@ uv run python -m benchmarks.import_time_benchmark --repeat 30 \
   --compare /tmp/trees/beta2 --compare /tmp/trees/beta3
 ```
 
-`--compare` interleaves the roots' samples round by round, so a host whose load
-drifts biases each root equally; that is what makes the comparison trustworthy
-on a shared machine. The harness asserts no threshold. It produces the samples
-and the summary; whether a delta justifies a code change is a decision for the
-reader, and should rest on a profile (`-X importtime`) that attributes the
-delta to specific modules rather than on module counts alone.
+`--compare` interleaves the roots' samples round by round, which reduces each
+root's exposure to slow drift in the host's load. It does not make the
+conditions equal: a load change between two adjacent child executions still
+affects them differently, so treat a small delta as noise rather than as a
+result. The harness asserts no threshold. It produces the samples and the
+summary; whether a delta justifies a code change is a decision for the reader,
+and should rest on a profile (`-X importtime`) that attributes the delta to
+specific modules rather than on module counts alone.
