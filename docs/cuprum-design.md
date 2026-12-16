@@ -1078,8 +1078,8 @@ classDiagram
 
 *Figure 3: Relationships among the typed command core types.*
 
-Under the hood, this produces a `Pipeline[str]` instance, starts all component
-processes concurrently, and streams data between them.
+Composition produces a non-generic `Pipeline`. Running it starts the component
+processes and streams data between them.
 
 ##### Design decisions
 
@@ -3102,14 +3102,11 @@ file-level CodeScene `Low Cohesion` finding; see the
 [ADR-007](adrs/adr-0007-subprocess-execution-module-boundaries.md) addendum of
 2026-09-19.
 
-Error propagation policy (to be finalized, but roughly):
-
-- Pipelines fail fast: once any stage exits non-zero, Cuprum terminates every
-  other still-running stage — upstream as well as downstream — leaving the
-  failed stage to report its own exit.
-- The overall pipeline result surfaces the stage that triggered termination
-  via `PipelineResult.failure` / `PipelineResult.failure_index`, alongside the
-  per-stage results for diagnostics.
+For command-only pipelines, `PipelineResult.failure` and
+`PipelineResult.failure_index` identify the first observed non-zero exit. If
+that stage precedes the final position, Cuprum terminates other eligible stages
+upstream and downstream. A final-stage first failure remains visible without
+triggering fail-fast termination.
 
 For screen readers: The following sequence diagram shows how fail-fast
 termination selects which stages to stop.
@@ -3336,8 +3333,8 @@ redacted terminal observations even for skipped positions. The
 [roadmap](roadmap.md#17-heterogeneous-typed-pipelines) gates these changes on
 real-child delivery, teardown, compatibility and performance evidence.
 
-[flow-contract]: https://github.com/leynos/cuprum/blob/63f63eea0a3ea85d1ef5ed94e7dd05a1f55b02e4/docs/rfcs/rfc-0004-typed-stream-output-and-result-contracts.md
-[flow-output-plan]: https://github.com/leynos/cuprum/blob/63f63eea0a3ea85d1ef5ed94e7dd05a1f55b02e4/docs/roadmap.md#18-typed-output-and-settlement
+[flow-contract]: https://github.com/leynos/cuprum/blob/59b161c22d49bfc207481e27ea096d1b99b5021e/docs/rfcs/rfc-0004-typed-stream-output-and-result-contracts.md
+[flow-output-plan]: https://github.com/leynos/cuprum/blob/59b161c22d49bfc207481e27ea096d1b99b5021e/docs/roadmap.md#18-typed-output-and-settlement
 
 ### 8.3 Parallel Execution (non‑pipeline)
 

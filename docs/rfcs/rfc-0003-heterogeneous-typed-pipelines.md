@@ -287,16 +287,20 @@ only owned handles and reporting partial writes. Existing
 
 ### One owner and bounded delivery
 
-1. Validate the entire recipe before effects. Reuse
+1. Validate joins, routing, codec settings and backend support before calling
+   application code. Reuse
    [pipeline preflight](../../cuprum/_pipeline_observation.py) for all children
    in the active `ContextVar` scope, including nested narrowing, validation
-   hooks, executable resolution and plan/before ordering. Preserve
-   `ExecutionContext`, explicit escape-hatch restrictions and direct argv
-   execution. Reject unsupported policy or backend combinations before opening
-   sources. Never convert an unsafe command into a `SafeCmd`. Python callbacks
-   are trusted host code with ambient privileges. They can perform their own
-   I/O outside Cuprum's control. Never accept untrusted callbacks as a way to
-   run restricted commands.
+   hooks, executable resolution and plan/before ordering. Enforce every
+   allowlist before any resolution. Resolve all commands before plan events and
+   before-hooks in stage order. A preflight failure starts no stage, though
+   earlier resolver or hook effects may persist. Preserve `ExecutionContext`,
+   explicit escape-hatch restrictions and direct argv execution. Reject
+   unsupported policy or backend combinations before opening sources. Never
+   convert an unsafe command into a `SafeCmd`. Python callbacks are trusted
+   host code with ambient privileges. They can perform their own I/O outside
+   Cuprum's control. Never accept untrusted callbacks as a way to run
+   restricted commands.
 2. Register each acquisition with one run owner before the next suspension.
    Protect in-flight spawns until the process is adopted or spawn fails. Start
    consumers downstream first, attach stdout and stderr drains as each child
@@ -560,6 +564,6 @@ decisions.
 [stop]: https://github.com/leynos/cuprum/issues/863
 [joins]: https://github.com/leynos/cuprum/issues/864
 [qualify]: https://github.com/leynos/cuprum/issues/865
-[contract]: https://github.com/leynos/cuprum/blob/63f63eea0a3ea85d1ef5ed94e7dd05a1f55b02e4/docs/rfcs/rfc-0004-typed-stream-output-and-result-contracts.md
-[output-design]: https://github.com/leynos/cuprum/blob/63f63eea0a3ea85d1ef5ed94e7dd05a1f55b02e4/docs/cuprum-design.md#615b-typed-output-and-settlement-proposed
-[output-plan]: https://github.com/leynos/cuprum/blob/63f63eea0a3ea85d1ef5ed94e7dd05a1f55b02e4/docs/roadmap.md#18-typed-output-and-settlement
+[contract]: https://github.com/leynos/cuprum/blob/59b161c22d49bfc207481e27ea096d1b99b5021e/docs/rfcs/rfc-0004-typed-stream-output-and-result-contracts.md
+[output-design]: https://github.com/leynos/cuprum/blob/59b161c22d49bfc207481e27ea096d1b99b5021e/docs/cuprum-design.md#615b-typed-output-and-settlement-proposed
+[output-plan]: https://github.com/leynos/cuprum/blob/59b161c22d49bfc207481e27ea096d1b99b5021e/docs/roadmap.md#18-typed-output-and-settlement

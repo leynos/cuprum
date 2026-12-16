@@ -126,10 +126,11 @@ Focus: Provide pipeline execution, richer events, and concurrency helpers.
 - [x] 2.1.1. Implement `Pipeline` composition via the `|` operator with
   streaming between stages and backpressure handling; expose exit metadata per
   stage.
-- [x] 2.1.2. Define and implement failure policy (fail fast, terminate every
-  other still-running stage, surface the stage that failed first in completion
-  order — ties within one `asyncio.wait` batch broken by ascending stage index)
-  and cover with tests for early-, middle-, and late-stage errors.
+- [x] 2.1.2. Report the first non-zero exit in completion order, breaking
+  ties within one `asyncio.wait` batch by ascending stage index. Trigger
+  fail-fast termination of other eligible stages only when the first failure
+  precedes the final position. Cover early, middle and final failures with
+  tests.
 
 These completed tasks cover command-only chains. [Section 17][flow-plan]
 proposes typed host stages alongside that contract.
@@ -1520,7 +1521,7 @@ completes no runtime task and adds no gate to
     closure and outcome vocabulary. Reuse [ADR-032][flow-live] drainage and
     [#445](https://github.com/leynos/cuprum/issues/445) writer ordering.
   - Success requires exact ordered delivery, a measurable stop in pulls
-    under exhausted credit, concurrent stderr progress and no effects on
+    under exhausted credit, concurrent stderr progress and zero stage starts on
     invalid joins or denied commands. Run under an external watchdog.
 - [ ] 17.1.2. [#863][flow-863] Settle mixed runs and report fail-fast decisions
   ([stopping and settlement][flow-stop]).
@@ -1545,7 +1546,9 @@ completes no runtime task and adds no gate to
   ([verification and decision gates][flow-checks]).
   - Requires 17.1.3 followed by [18.3.1][flow-860] and the mandatory
     delivery scenarios of [18.3.2][flow-861]. Keep §8.3 independent.
-    Repeat file cases after [18.2.1][flow-858].
+    Require the shared capture taps from [#861][flow-861] in v0.3.0.
+    Prove bounded retention and failed storage cannot truncate mandatory
+    delivery. Repeat file cases after [18.2.1][flow-858].
   - The joint scenarios must deliver nominal records to a collector,
     distinguish a present count or sink `None` from unavailable results,
     and withhold values after early closure or late failure.
@@ -1563,12 +1566,12 @@ until the core establishes the resource costs in [RFC 0003][flow-rfc].
 
 - [ ] 17.2.1. Add explicit iterable and file adapters only where cancellation
   tests prove bounded cooperative shutdown and exactly-once owned close.
-- [ ] 17.2.2. Integrate lossless byte tee and retained taps with
-  [#443](https://github.com/leynos/cuprum/issues/443) and #835 when a slow
-  branch backpressures the chain and capture truncation leaves delivery
-  byte-exact. Require measured benefit before adding native specialization.
-  Defer arbitrary object storage and tee pending resource accounting and replay
-  rules.
+- [ ] 17.2.2. Add an explicit lossless byte tee for multiple mandatory
+  consumers. A slow branch must backpressure the chain and all branches must
+  receive identical bytes regardless of the core capture limits
+  ([#443](https://github.com/leynos/cuprum/issues/443)). Require measured
+  benefit before adding native specialization. Defer arbitrary object storage
+  and tee pending resource accounting and replay rules.
 
 [flow-shared]: https://github.com/leynos/cuprum/issues/835
 [flow-plan]: #17-heterogeneous-typed-pipelines
@@ -1587,5 +1590,5 @@ until the core establishes the resource costs in [RFC 0003][flow-rfc].
 [flow-863]: https://github.com/leynos/cuprum/issues/863
 [flow-864]: https://github.com/leynos/cuprum/issues/864
 [flow-865]: https://github.com/leynos/cuprum/issues/865
-[flow-contract]: https://github.com/leynos/cuprum/blob/63f63eea0a3ea85d1ef5ed94e7dd05a1f55b02e4/docs/rfcs/rfc-0004-typed-stream-output-and-result-contracts.md
-[flow-output-plan]: https://github.com/leynos/cuprum/blob/63f63eea0a3ea85d1ef5ed94e7dd05a1f55b02e4/docs/roadmap.md#18-typed-output-and-settlement
+[flow-contract]: https://github.com/leynos/cuprum/blob/59b161c22d49bfc207481e27ea096d1b99b5021e/docs/rfcs/rfc-0004-typed-stream-output-and-result-contracts.md
+[flow-output-plan]: https://github.com/leynos/cuprum/blob/59b161c22d49bfc207481e27ea096d1b99b5021e/docs/roadmap.md#18-typed-output-and-settlement
