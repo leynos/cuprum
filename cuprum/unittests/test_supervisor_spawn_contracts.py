@@ -318,3 +318,39 @@ def test_the_supervise_shim_installs_the_package_stub(
 
     assert status == 0, f"the shim must report the runtime status; got {status!r}"
     assert installed, "the shim must install the package stub first"
+
+
+def test_the_supervise_shim_keeps_an_existing_package_entry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The shim never replaces a ``cuprum`` entry that already exists.
+
+    Importing the shim as ``cuprum._supervise`` finds the real package already
+    registered, and the stub is a ``setdefault`` for exactly that reason: a
+    replacement would swap the imported package out from under its own caller.
+    """
+    import sys as _sys
+
+    import cuprum._supervise as shim
+
+    sentinel = typ.cast("typ.Any", object())
+    seen: list[object] = []
+
+    def passthrough(argv: list[str] | None = None) -> int:
+        """Record the argv the runtime received and report success."""
+        seen.append(argv)
+        return 0
+
+    # Patch first, then substitute the module entry: the shim's own import of
+    # the runtime is already bound, and the ``setdefault`` is what this checks.
+    monkeypatch.setattr("cuprum._supervisor_runtime.main", passthrough)
+    monkeypatch.setitem(_sys.modules, "cuprum", sentinel)
+
+    assert shim.main(["--x=1"]) == 0, "the shim must report the runtime status"
+    assert _sys.modules["cuprum"] is sentinel, (
+        "the shim must not replace an existing cuprum entry"
+    )
+    assert seen, "the shim must reach the runtime"
+    assert seen[0] == ["--x=1"], (
+        f"the shim must pass argv through unchanged; got {seen!r}"
+    )
