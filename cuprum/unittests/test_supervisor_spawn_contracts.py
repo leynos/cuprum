@@ -12,12 +12,15 @@ import dataclasses as dc
 import logging
 import os
 import socket
+import sys
 import time
 import typing as typ
 
 import pytest
 
 if typ.TYPE_CHECKING:
+    from pathlib import Path
+
     from cuprum._supervisor_channel import _AsyncFrameReader
 
 from cuprum import TimeoutExpired, _supervisor_signals
@@ -35,6 +38,7 @@ from cuprum._supervisor_spawn import (
 from cuprum.unittests._supervisor_review_support import (
     _COMMAND_PID,
     _FinalReader,
+    _linux_only,
     _posix_only,
     _SettledDelegate,
     _SilentReader,
@@ -396,3 +400,88 @@ def test_the_supervise_shim_keeps_an_existing_package_entry(
     assert seen[0] == ["--x=1"], (
         f"the shim must pass argv through unchanged; got {seen!r}"
     )
+
+
+@_linux_only
+def test_a_post_start_failure_reclaims_the_running_command(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """A supervision failure after the command started still stops it.
+
+    ``main`` reports the failure to the host and exits non-zero, but the
+    command it already created is not the host's to clean up: the supervisor
+    owns it, and a failure that returned without reclaiming would leave a
+    process running with nothing tracking it. This drives the real post-start
+    route — a short-lived command that records its pid, then a supervision
+    failure — so removing the reclaim leaves the pid alive and fails here.
+    """
+    from cuprum import _supervisor_runtime
+
+    pid_file = tmp_path / "command.pid"
+    script = (
+        "import os, pathlib, time;"
+        f"pathlib.Path({str(pid_file)!r}).write_text(str(os.getpid()));"
+        "time.sleep(60)"
+    )
+    monkeypatch.setattr(
+        _supervisor_runtime,
+        "install_signal_handlers",
+        lambda _flags: _supervisor_signals._WakeUpPipe(-1, -1),
+    )
+    monkeypatch.setattr(
+        _supervisor_runtime,
+        "restore_signal_handlers",
+        lambda _wake_pipe: None,
+    )
+
+    from cuprum._supervisor_records import _SpawnRequest
+
+    parent, child = socket.socketpair()
+    request = _SpawnRequest(
+        argv=(sys.executable, "-c", script),
+        env=None,
+        cwd=None,
+        grace=0.1,
+    )
+
+    def fail_supervision(*_args: object, **_kwargs: object) -> typ.NoReturn:
+        """Wait for the pid to be published, then fail as a protocol error does."""
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline and not pid_file.exists():
+            time.sleep(0.01)
+        msg = "supervision failed after the command started"
+        raise RuntimeError(msg)
+
+    monkeypatch.setattr(_supervisor_runtime, "_prepare_run", lambda _fd: request)
+    monkeypatch.setattr(_supervisor_runtime, "_supervise", fail_supervision)
+
+    try:
+        status = _supervisor_runtime.main([
+            f"--descriptor-fd={child.fileno()}",
+            f"--control-fd={parent.fileno()}",
+        ])
+    finally:
+        child.close()
+
+    assert status == 70, (
+        f"a post-start supervision failure must exit non-zero; got {status}"
+    )
+    assert pid_file.exists(), "the command must have started before the failure"
+    command_pid = int(pid_file.read_text(encoding="utf-8"))
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline and _pid_is_running(command_pid):
+        time.sleep(0.02)
+    assert not _pid_is_running(command_pid), (
+        "the command the supervisor started must be reaped, not left running; "
+        f"pid {command_pid} survived"
+    )
+
+
+def _pid_is_running(pid: int) -> bool:
+    """Report whether *pid* names a live process, including a zombie."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
