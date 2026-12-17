@@ -207,6 +207,15 @@ needed no budget increase, and the split-module style there is reused here.
   - [ ] Re-run the full gate chain on the final head.
   - [x] (2026-12-17) `make duplication` passes with no new exception after the
     supervisor split and the inlining.
+  - [x] (2026-12-17) CodeRabbit round three: 10 findings. Two real re-entrancy
+    defects fixed (the initial wait is now shielded, and an already-cancelling
+    worker is joined rather than cancelled again); the rest are documentation
+    accuracy, test determinism, and docstrings.
+  - [x] (2026-12-17) Hosted CodeScene flagged `_Supervisor.failure` as a bumpy
+    road; the selection was flattened into two expressions and hosted
+    CodeScene now passes.
+  - [x] (2026-12-17) `make skylos`, `make duplication`, `make pylint-classic`,
+    and `make check-fmt` pass on the final head; `make test` is running.
 
 ## Surprises & discoveries
 
