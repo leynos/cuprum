@@ -23,6 +23,7 @@ from cuprum.unittests._supervisor_review_support import _posix_only
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
+    from cuprum._pipeline_types import _StageObservation
     from cuprum._stream_drain_finish import _CapturedDrain
     from cuprum._subprocess_wait_types import _StreamConsumerTask
 
@@ -79,7 +80,7 @@ def _context(observation: cabc.Callable[[object], None] | None) -> _DrainContext
     return _DrainContext(
         captures=(None, None),
         pid=4321,
-        observation=typ.cast("object", observation),
+        observation=typ.cast("_StageObservation", observation),
     )
 
 
