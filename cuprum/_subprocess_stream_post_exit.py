@@ -39,6 +39,13 @@ import time
 import typing as typ
 
 from cuprum._capture_cleanup import _finalize_capture_handles
+
+# Re-exported: the window is shared with the drain and the deadline, which
+# cannot import this module without a cycle, so its one definition lives in the
+# leaf module and every route reads it from there.
+from cuprum._cleanup_windows import (
+    _INCOMPLETE_CLEANUP_DRAIN_S as _INCOMPLETE_CLEANUP_DRAIN_S,
+)
 from cuprum._process_lifecycle import _shielded_cleanup, _terminate_all_shielded
 from cuprum._subprocess_stdin_reclaim import (
     _await_stdin_writer as _await_stdin_writer,
@@ -376,11 +383,6 @@ async def _finalize_captures_and_raise_if_io_finished_late(
         stderr_text=drains[1].payload,
         timeout=_reported_timeout(execution),
     )
-
-
-# A run with no configured timeout is unbounded, so settled cleanup bounds its
-# wait for a survivor-held pipe; the window keeps a stuck pipe from hanging it.
-_INCOMPLETE_CLEANUP_DRAIN_S = 2.0
 
 
 __all__ = [

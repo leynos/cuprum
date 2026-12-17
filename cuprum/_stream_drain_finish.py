@@ -15,13 +15,24 @@ only discover by timing the cancellation — and each exit names its own
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import dataclasses as dc
 import typing as typ
 
+from cuprum._cleanup_windows import _READER_SETTLE_S
 from cuprum._stream_echo import _flush_echo_decoder
+from cuprum._timeout_reporting import _report_teardown_drain_failure
 from cuprum.capture_policy import CapturedStream, policy_kind
 from cuprum.stream_events import StreamOperationOutcome
 from cuprum.stream_observation import _complete_stream_operation
+
+if typ.TYPE_CHECKING:
+    from cuprum._subprocess_wait_types import _Consumer, _DrainContext
+    from cuprum.capture_policy import CaptureStreamName
+
+# The two streams in the order every drain pair uses, so an abandoned reader is
+# reported against the stream whose policy it was reading for.
+_STREAM_NAMES: tuple[CaptureStreamName, CaptureStreamName] = ("stdout", "stderr")
 
 if typ.TYPE_CHECKING:
     from cuprum._capture_types import SpillHandle
@@ -239,12 +250,138 @@ def _discard_on_cancel(config: _StreamConfig) -> bool:
     return config.discard_on_cancel is not None and config.discard_on_cancel.is_set()
 
 
+def _consumer_awaitable(
+    task: _Consumer,
+) -> asyncio.Task[_CapturedDrain] | asyncio.Future[None]:
+    """Return a settled stand-in for a stream that has no consumer task.
+
+    :func:`_settle_consumers` gathers its inputs positionally — index ``0`` is
+    stdout's result, index ``1`` is stderr's — so a stream cuprum holds no pipe
+    for must still contribute a slot rather than being filtered out, which
+    would shift the stderr result into stdout's place. A future resolved to
+    ``None`` is indistinguishable from a consumer that captured nothing, which
+    is what such a stream reports anyway: :func:`_decode_consumer_result` maps
+    ``None`` to the empty value of the run's mode for a capturing drain and to
+    ``None`` for a drain that discards output.
+
+    Returns
+    -------
+    asyncio.Task[_CapturedDrain] | asyncio.Future[None]
+        The task itself when there is one, otherwise a future already settled
+        to ``None`` so the gather still sees a slot for this stream.
+    """
+    if task is not None:
+        return task
+    future: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+    future.set_result(None)
+    return future
+
+
+async def _gather_within_window(
+    consumers: tuple[_Consumer, ...],
+    context: _DrainContext | None,
+) -> list[_CapturedDrain | BaseException | None]:
+    """Gather the consumers, abandoning any the cleanup window cannot settle.
+
+    Returns
+    -------
+    list[_CapturedDrain | BaseException | None]
+        One entry per input, in input order; an abandoned reader contributes
+        ``None``, which the caller decodes to its stream's empty capture.
+    """
+    gathered = asyncio.ensure_future(
+        asyncio.gather(
+            *(_consumer_awaitable(task) for task in consumers),
+            return_exceptions=True,
+        )
+    )
+    done, _ = await asyncio.wait({gathered}, timeout=_READER_SETTLE_S)
+    if gathered in done:
+        return list(gathered.result())
+    # Abandoned rather than awaited: the readers suppressing cancellation are
+    # exactly the ones holding this gather, so cancelling it changes nothing
+    # and awaiting it is the hang the bound exists to break. The outcome is
+    # still retrieved, so an abandoned gather cannot later report as an
+    # unhandled exception the run had already decided to stop waiting for.
+    gathered.cancel()
+    gathered.add_done_callback(_discard_abandoned_outcome)
+    _report_abandoned_readers(consumers, context)
+    return _settled_before_abandonment(consumers)
+
+
+def _settled_before_abandonment(
+    consumers: tuple[_Consumer, ...],
+) -> list[_CapturedDrain | BaseException | None]:
+    """Keep every reader's own result, and an empty slot for an abandoned one.
+
+    An abandoned gather is not a failed drain: the readers that finished
+    inside the window captured real output, and discarding it because a
+    sibling would not stop is exactly the outcome this bound exists to avoid.
+    Only the readers still pending contribute ``None``, which the caller
+    decodes to each stream's empty capture.
+
+    Returns
+    -------
+    list[_CapturedDrain | BaseException | None]
+        One entry per input, in input order.
+    """
+    return [_settled_outcome(task) for task in consumers]
+
+
+def _settled_outcome(
+    task: _Consumer,
+) -> _CapturedDrain | BaseException | None:
+    """Return one reader's own result, or ``None`` when it never settled."""
+    if task is None or task.cancelled():
+        return None
+    if not task.done():
+        return None
+    failure = task.exception()
+    return task.result() if failure is None else failure
+
+
+def _discard_abandoned_outcome(
+    gathered: asyncio.Future[list[_CapturedDrain | BaseException | None]],
+) -> None:
+    """Retrieve an abandoned gather's outcome so the loop stops tracking it."""
+    with contextlib.suppress(BaseException):
+        gathered.exception()
+
+
+def _report_abandoned_readers(
+    consumers: tuple[_Consumer, ...],
+    context: _DrainContext | None,
+) -> None:
+    """Report a drain whose readers outlived the cleanup window.
+
+    Reported on the drain channel rather than as a new category, because it is
+    the same fact the other drain failures carry — a reader the teardown could
+    not settle — and the ``ConsumerAbandoned`` class is what distinguishes it
+    from one that raised.
+    """
+    if context is None:
+        return
+    pending = tuple(
+        (_STREAM_NAMES[index], "ConsumerAbandoned")
+        for index, task in enumerate(consumers)
+        if task is not None and not task.done()
+    )
+    if pending:
+        _report_teardown_drain_failure(
+            context.observation,
+            pid=context.pid,
+            failures=pending,
+        )
+
+
 __all__ = [
     "_CapturedDrain",
     "_DrainParts",
+    "_consumer_awaitable",
     "_discard_on_cancel",
     "_empty_capture",
     "_empty_capture_for",
     "_finalize_drain_handles",
     "_finish_drain",
+    "_gather_within_window",
 ]

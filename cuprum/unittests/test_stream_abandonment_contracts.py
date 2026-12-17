@@ -625,25 +625,39 @@ def test_an_abandoned_runs_late_chunk_creates_no_spill_file(
         reader = asyncio.ensure_future(parked())
         tasks = _owned_tasks((reader, None), (sink, None))
         execution = _execution(policy)
-        ctx = _CollectionContext(
-            process=typ.cast("asyncio.subprocess.Process", None),
-            execution=execution,
-            tasks=tasks,
-            pid=None,
-        )
-        try:
-            drains = await _reconcile_bounded(
-                ctx,
-                _settle_group_and_reconcile_consumers,
+        # A real holder rather than an absent process: the reconcile now
+        # settles its readers inside the cleanup window and goes on to release
+        # this run's output transports, which needs a process to release from.
+        async with _spawn_pipe_holder() as process:
+            ctx = _CollectionContext(
+                process=process,
+                execution=execution,
+                tasks=tasks,
+                pid=None,
             )
-            assert drains is None, "the parked reconcile must report an expiry"
-            # The reader survives the abandonment and takes one more chunk,
-            # exactly as a callback that ignored cancellation would.
-            await sink.absorb(b"x" * 4096)
-            return typ.cast("list[str]", await asyncio.to_thread(os.listdir, tmp_path))
-        finally:
-            release.set()
-            await asyncio.wait({reader}, timeout=2.0)
+            try:
+                drains = await _reconcile_bounded(
+                    ctx,
+                    _settle_group_and_reconcile_consumers,
+                )
+                # The reconcile no longer expires: the drain bounds its own
+                # wait, abandons the parked reader inside that window, and
+                # reports the run rather than hanging until the outer
+                # allowance runs out. The reader still survives the
+                # abandonment, which is what the late chunk exercises.
+                assert drains is not None, (
+                    "a reconcile whose reader is abandoned must still report "
+                    f"the run's drains; got {drains!r}"
+                )
+                # The reader survives the abandonment and takes one more chunk,
+                # exactly as a callback that ignored cancellation would.
+                await sink.absorb(b"x" * 4096)
+                return typ.cast(
+                    "list[str]", await asyncio.to_thread(os.listdir, tmp_path)
+                )
+            finally:
+                release.set()
+                await asyncio.wait({reader}, timeout=2.0)
 
     assert asyncio.run(run_case()) == [], (
         "a chunk absorbed after abandonment must not create a spill file"

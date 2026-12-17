@@ -190,6 +190,7 @@ async def _settle_pipeline_outputs(
     settled = await _settle_consumers(
         consumers,
         discard_on_cancel=(None if context.capturing else context.discard_on_cancel),
+        context=context,
     )
     by_task = dict(zip(consumers, settled, strict=True))
     return _pipeline_payloads(payloads, tasks, by_task, context)
