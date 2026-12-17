@@ -14,6 +14,11 @@ import asyncio
 from pytest_bdd import given, scenario, then, when
 
 from cuprum import StreamClaimedError, StreamClosure
+from tests.behaviour._live_byte_drain_stories import (
+    closed_then_drained,
+    competing_drains,
+    drain_held_while_observing,
+)
 from tests.behaviour._live_byte_drain_support import (
     PAYLOAD,
     Child,
@@ -21,10 +26,7 @@ from tests.behaviour._live_byte_drain_support import (
     child_both_short,
     child_held,
     child_stderr_first,
-    closed_then_drained,
-    competing_drains,
     drain_both,
-    drain_held_while_observing,
     drain_stdout_only,
 )
 
