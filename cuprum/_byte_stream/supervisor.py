@@ -142,36 +142,47 @@ class _Supervisor:
     def failure(self) -> BaseException | None:
         """Return the failure to raise, or ``None`` for a clean drain.
 
-        A real exception outranks a cancellation, and among exceptions the
-        order is stdout then stderr. A worker the supervisor cancelled because
-        its sibling ended the run is not itself a failure.
+        A worker that ended on its own account is an initiator, and its
+        outcome is reported: a real exception outranks its own cancellation,
+        and among initiators the order is stdout then stderr. A worker the
+        supervisor cancelled is not reported, even if it raised something while
+        unwinding, because the failure that caused the cancellation is the
+        story the caller needs.
 
         Returns
         -------
         BaseException | None
             The failure to raise, or ``None`` when both streams ended normally.
         """
+        initiators = [task for task in self.tasks if task not in self._cancelled_by_us]
         raised = next(
             (
                 failure
-                for failure in map(_task_failure, self.tasks)
+                for failure in map(_task_failure, initiators)
                 if failure is not None
             ),
             None,
         )
         if raised is not None:
             return raised
-        return self._cancellation_failure()
+        return self._cancellation_failure(initiators)
 
-    def _cancellation_failure(self) -> ConsumerCancelledError | None:
-        """Return the initiator's cancellation error, if a worker ended cancelled.
+    def _cancellation_failure(
+        self,
+        initiators: list[asyncio.Task[None]],
+    ) -> ConsumerCancelledError | None:
+        """Return an initiator's cancellation error, if one ended cancelled.
 
         Returns
         -------
         ConsumerCancelledError | None
             The error naming the stream whose consumer stopped, or ``None``.
         """
-        for stream, ending in self._endings.values():
+        for task in initiators:
+            recorded = self._endings.get(task)
+            if recorded is None:
+                continue
+            stream, ending = recorded
             if isinstance(ending, asyncio.CancelledError):
                 error = ConsumerCancelledError(stream.value)
                 error.__cause__ = ending

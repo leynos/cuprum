@@ -16,6 +16,7 @@ calling test asserts that the supervisor had to kill it.
 from __future__ import annotations
 
 import asyncio
+import sys
 import typing as typ
 
 from cuprum import StreamClosure
@@ -201,7 +202,11 @@ async def sequential_reader_blocks() -> None:
         If the sequential read completed, which would make the control vacuous.
     """
     # No internal bound exists on purpose: the supervisor's deadline is the
-    # evidence, so a bound here would hide the control's own result.
+    # evidence, so a bound here would hide the control's own result. The marker
+    # is written before the blocking read so the calling test can prove the
+    # scenario reached the read rather than stalling during startup.
+    sys.stderr.write("SEQUENTIAL-CONTROL-READY\n")
+    sys.stderr.flush()
     handle = await _PYTHON("-c", _STDERR_FIRST).start_bytes(max_buffered_bytes=_BOUND)
     async for _chunk in handle.stdout:
         pass
