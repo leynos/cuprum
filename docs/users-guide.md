@@ -4847,6 +4847,7 @@ options = RunOutputOptions(
 )
 result = command.run_sync(output=options)
 
+
 def require_complete_stdout(records):
     """Return the stdout record, refusing a missing or truncated capture."""
     record = {captured.stream: captured for captured in records}.get("stdout")

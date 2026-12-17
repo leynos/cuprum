@@ -1,0 +1,115 @@
+"""Shared fixtures for the live-byte drain unit tests.
+
+The drain's delivery and closure contracts, and its refusal, failure, and
+cancellation contracts, live in separate test modules so each stays cohesive
+and inside the module-length budget. Both need the same payload, the same child
+sources, and the same await bound, so those live here.
+
+The payload must exceed the whole unread slack — the live queue, asyncio's
+transport buffer, and the operating system's pipe. The supervised sequential
+control in ``test_live_byte_drain_scenarios.py`` proves that on the host the
+suite runs on, so the constant is never the only evidence.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import typing as typ
+
+from cuprum.unittests._live_byte_stream_support import _PYTHON
+
+if typ.TYPE_CHECKING:
+    import collections.abc as cabc
+
+    from cuprum import ByteChunk, RunningBytesCommand
+
+__all__ = [
+    "AWAIT_TIMEOUT_S",
+    "PAYLOAD",
+    "SMALL_BOUND",
+    "STDERR_FIRST",
+    "STDOUT_FIRST",
+    "collect",
+    "discard",
+    "start",
+]
+
+#: Bytes each child writes to one stream before its four bytes to the other.
+PAYLOAD = 8 * 1024 * 1024
+
+#: The child writes far more to stderr than the slack before its four stdout
+#: bytes, so a sequential reader cannot complete it.
+STDERR_FIRST = (
+    "import sys\n"
+    f"sys.stderr.write('e' * {PAYLOAD})\n"
+    "sys.stderr.flush()\n"
+    "sys.stdout.write('done')\n"
+    "sys.stdout.flush()\n"
+)
+
+#: The symmetric child: stdout exceeds the slack before stderr writes.
+STDOUT_FIRST = (
+    "import sys\n"
+    f"sys.stdout.write('o' * {PAYLOAD})\n"
+    "sys.stdout.flush()\n"
+    "sys.stderr.write('done')\n"
+    "sys.stderr.flush()\n"
+)
+
+#: A small bound, so the queue's own share of the slack is negligible.
+SMALL_BOUND = 1024
+
+#: The bound each test applies to its own await, so a hang is a test failure
+#: rather than a suite timeout with no diagnosis.
+AWAIT_TIMEOUT_S = 30.0
+
+
+def collect(sink: bytearray) -> cabc.Callable[[ByteChunk], cabc.Awaitable[None]]:
+    """Build a consumer that appends each chunk's payload to *sink*.
+
+    Parameters
+    ----------
+    sink : bytearray
+        The buffer the consumer records into.
+
+    Returns
+    -------
+    collections.abc.Callable
+        An async consumer suitable for ``drain``.
+    """
+
+    async def consumer(chunk: ByteChunk) -> None:
+        """Append one chunk's bytes, in the order the reader produced them."""
+        await asyncio.sleep(0)
+        sink.extend(chunk.data)
+
+    return consumer
+
+
+async def start(code: str, *, bound: int = SMALL_BOUND) -> RunningBytesCommand:
+    """Start *code* as a live byte run with *bound* as each queue's capacity.
+
+    Parameters
+    ----------
+    code : str
+        The Python source handed to the interpreter with ``-c``.
+    bound : int, default=SMALL_BOUND
+        Each stream's live-queue capacity.
+
+    Returns
+    -------
+    RunningBytesCommand
+        The owned handle for the started child.
+    """
+    return await _PYTHON("-c", code).start_bytes(max_buffered_bytes=bound)
+
+
+async def discard(_chunk: ByteChunk) -> None:
+    """Consume and discard one chunk.
+
+    Parameters
+    ----------
+    _chunk : ByteChunk
+        The chunk to ignore.
+    """
+    await asyncio.sleep(0)
