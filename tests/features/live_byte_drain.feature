@@ -22,6 +22,7 @@ Feature: Concurrent live-byte drain
     When the caller drains both streams
     Then the run has not settled
     And the child is still running
+    And the drain ends cleanly once the child is released
 
   Scenario: A second drain is refused while one owns the readers
     Given a child that writes one byte and then waits to be stopped

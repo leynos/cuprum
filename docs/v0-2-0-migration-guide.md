@@ -433,6 +433,10 @@ two loops with `drain()`. The old shape, which must not be copied:
   the pre-change read order is shown to be replaced, so executing it would hang
   the gate on the very defect it illustrates; the tested example below it is
   the replacement.
+- `migration-live-byte-drain-pattern`:
+  a signature-only fragment shown so the Before and After pair share a shape,
+  which cannot run without the consumers and child the tested example below
+  supplies.
 
 <!-- illustrative-example: migration-live-byte-sequential -->
 
@@ -445,7 +449,17 @@ async with await python("-c", CHILD).start_bytes() as handle:
     await handle.wait()
 ```
 
-The replacement:
+The replacement pattern, shown here as the same fragment shape:
+
+<!-- illustrative-example: migration-live-byte-drain-pattern -->
+
+```python
+async with await python("-c", CHILD).start_bytes() as handle:
+    closures = await handle.drain(stdout=take_stdout, stderr=take_stderr)
+    result = await handle.wait()
+```
+
+The complete, executed form the pattern stands for:
 
 <!-- tested-example: migration-live-byte-drain -->
 

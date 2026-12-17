@@ -150,17 +150,17 @@ class _Supervisor:
         BaseException | None
             The failure to raise, or ``None`` when both streams ended normally.
         """
-        return (
-            next(
-                (
-                    failure
-                    for failure in map(_task_failure, self.tasks)
-                    if failure is not None
-                ),
-                None,
-            )
-            or self._cancellation_failure()
+        raised = next(
+            (
+                failure
+                for failure in map(_task_failure, self.tasks)
+                if failure is not None
+            ),
+            None,
         )
+        if raised is not None:
+            return raised
+        return self._cancellation_failure()
 
     def _cancellation_failure(self) -> ConsumerCancelledError | None:
         """Return the initiator's cancellation error, if a worker ended cancelled.
