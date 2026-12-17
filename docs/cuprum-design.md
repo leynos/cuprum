@@ -736,8 +736,9 @@ Contract notes:
   `None`, because text mode never reads a spill back. `PipelineResult.stdout`
   contains the final stage stdout.
 - Interior stage stdout is still `None` because it is sent directly to the next
-  process. `require_captured()` succeeds on the final stage and raises
-  `ValueError` for an interior stage.
+  process. `require_captured()` succeeds on the final stage only when both of
+  its text payloads are present, and raises `ValueError` for an interior stage
+  and for a final stage whose text stream spilled to a file.
 - When capture is disabled (`RunOutputOptions(capture=False)`),
   `PipelineResult.stdout` is `None`. The same field is `None` when the final
   stage's stdout was spilled to a file; the final stage's `captures` record

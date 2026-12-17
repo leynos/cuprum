@@ -30,7 +30,9 @@ class StreamClosure(enum.StrEnum):
     any queued items before iteration stops. ``READER_CLOSED`` discards them,
     as does closing the reader after another terminal state is published,
     which keeps that state; :attr:`FAILED` takes precedence over pending items
-    and is raised as :class:`~cuprum.sh.LiveStreamError` instead.
+    and is raised as :class:`~cuprum.sh.LiveStreamError` instead. Closing a
+    ``FAILED`` reader keeps the closure and stops iteration normally, but
+    ``wait_eof()`` still raises.
 
     Attributes
     ----------

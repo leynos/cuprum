@@ -214,6 +214,35 @@ def test_failed_iteration_keeps_raising_on_a_later_attempt() -> None:
     asyncio.run(scenario())
 
 
+def test_closing_a_failed_reader_stops_iteration_but_wait_eof_still_raises() -> None:
+    """A close after ``FAILED`` keeps the closure yet ends iteration normally.
+
+    ``__anext__`` checks the reader's own closed flag before it consults the
+    terminal state, so closing a failed reader reports ordinary exhaustion
+    while ``wait_eof()`` keeps raising the chained failure.
+    """
+
+    async def scenario() -> None:
+        """Fail a reader, close it, then inspect both exit paths."""
+        reader, queue = _reader()
+        cause = RuntimeError("drain broke")
+        queue.fail(cause)
+        await reader.aclose()
+        assert reader.closure is StreamClosure.FAILED, (
+            f"a later close must keep FAILED, got {reader.closure!r}"
+        )
+        assert [chunk async for chunk in reader] == [], (
+            "iteration after a close must stop normally, not raise"
+        )
+        with pytest.raises(LiveStreamError) as raised:
+            await reader.wait_eof()
+        assert raised.value.__cause__ is cause, (
+            "the wait must still chain the original failure"
+        )
+
+    asyncio.run(scenario())
+
+
 def test_a_drain_failure_after_a_close_does_not_change_the_reader() -> None:
     """A closed reader ends normally even if its drain later fails."""
 

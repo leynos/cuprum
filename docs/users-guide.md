@@ -4425,16 +4425,16 @@ enforced. When a timeout expires, Cuprum terminates the subprocess, waits for
 
 Any output already captured before the timeout fired is preserved on the
 exception: `exc.output` / `exc.stderr` hold the partial stdout/stderr (or
-`None` when `capture=False`), so callers can inspect what the command produced
-before it was killed.
+`None` when the stream was not captured or a `FileBackedCapture` spilled it to
+a file), so callers can inspect what the command produced before it was killed.
 
-Under `capture=True` those attributes are always strings, never `None`: a
-stream that produced nothing before the deadline reports the empty string.
-`TimeoutExpired.output` and `.stderr` remain `str | bytes | None`: they may be
-partial and are bytes for byte-exact runs. As on a completed result, `None`
-means the stream was not captured, or a `FileBackedCapture` spilled it to a
-file: text mode never reads a spill back, while byte mode reads one back and
-reports `None` only when that read fails.
+Under `capture=True` with an in-memory policy those attributes are always
+strings, never `None`: a stream that produced nothing before the deadline
+reports the empty string. `TimeoutExpired.output` and `.stderr` remain
+`str | bytes | None`: they may be partial and are bytes for byte-exact runs. As
+on a completed result, `None` means the stream was not captured, or a
+`FileBackedCapture` spilled it to a file: text mode never reads a spill back,
+while byte mode reads one back and reports `None` only when that read fails.
 
 Once the process has died, Cuprum gives its readers a brief, fixed window to
 observe end of file (EOF). A reader that is still waiting when the window
