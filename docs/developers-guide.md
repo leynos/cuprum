@@ -4218,9 +4218,11 @@ Structured observers are independent of the existing notification. The
 `cuprum.idle_observation` when the monitor is armed. Owned command handles arm
 at settlement, on the first `wait()` or stop. Line streams arm when iteration
 begins and ordinary run paths arm on their first successful spawn. Every due
-tick sends one `IdleEvent` to the snapshot before calling `notify`. A failing
-observer is retired for that run, and its failure cannot change the child
-result or interfere with timeout or cancellation cleanup.
+tick sends one `IdleEvent` to the snapshot before calling `notify`. An ordinary
+exception, a synchronously raised `asyncio.CancelledError` or an invalid return
+retires only that observer for the run. These failures leave the child result
+and timeout and cancellation cleanup unchanged. `KeyboardInterrupt` and
+`SystemExit` retain their process-level behaviour.
 
 ### Structured idle-observation channel
 
