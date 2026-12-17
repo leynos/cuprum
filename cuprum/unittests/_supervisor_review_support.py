@@ -177,6 +177,7 @@ class _FinalReader:
             "signals_failed": [],
             "reap_failures": [],
             "budget_expired": False,
+            "escalated": False,
             "elapsed_s": 0.0,
         }
 
