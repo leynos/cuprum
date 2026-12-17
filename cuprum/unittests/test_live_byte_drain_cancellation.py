@@ -29,7 +29,7 @@ from cuprum import (
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
-    from cuprum import ByteChunk
+    from cuprum import ByteChunk, ByteStreamReader
 
 _CATALOGUE = ProgramCatalogue.from_programs(sys.executable, name="drain-cancel")
 _PYTHON = sh.make(Program(sys.executable), catalogue=_CATALOGUE)
@@ -106,11 +106,25 @@ def test_repeated_cancellation_of_a_drain_leaves_both_readers_free() -> None:
     asyncio.run(scenario())
 
 
+async def _wait_until_backpressured(reader: ByteStreamReader) -> None:
+    """Wait until *reader*'s producer is actually parked on a full queue.
+
+    Polling ``capacity_waiting`` is the precondition the cancellation test
+    depends on; a fixed sleep could cancel a drain that was merely idle.
+    """
+    deadline = asyncio.get_running_loop().time() + _AWAIT_TIMEOUT_S
+    while not reader.capacity_waiting:
+        assert asyncio.get_running_loop().time() < deadline, (
+            "the producer never parked on a full queue"
+        )
+        await asyncio.sleep(0.01)
+
+
 def test_a_drain_cancelled_while_backpressured_releases_both_claims() -> None:
     """A drain parked on a full queue is cancelled cleanly and can be restarted."""
 
     async def scenario() -> None:
-        """Fill both queues, cancel the drain while parked, then drain again."""
+        """Fill the queue, cancel the drain while parked, then drain again."""
         code = (
             "import sys, time\n"
             "sys.stdout.buffer.write(b'o' * 262144)\n"
@@ -119,7 +133,7 @@ def test_a_drain_cancelled_while_backpressured_releases_both_claims() -> None:
         )
         handle = await _PYTHON("-c", code).start_bytes(max_buffered_bytes=512)
         running = asyncio.ensure_future(handle.drain())
-        await asyncio.sleep(0.05)
+        await _wait_until_backpressured(handle.stdout)
         running.cancel()
         with pytest.raises(asyncio.CancelledError):
             await asyncio.wait_for(running, _AWAIT_TIMEOUT_S)
@@ -177,7 +191,10 @@ def test_terminate_during_a_drain_settles_and_reports_closures() -> None:
             closures = await asyncio.wait_for(running, _AWAIT_TIMEOUT_S)
             expected = {1} if sys.platform == "win32" else {-15, -9}
             assert result.exit_code in expected, result.exit_code
-            assert closures.stdout is not None, "the drain must report a closure"
+            assert closures.stdout in {
+                StreamClosure.EOF,
+                StreamClosure.TRUNCATED_BY_SETTLEMENT,
+            }, f"a terminated drain must report a real closure, got {closures.stdout!r}"
         finally:
             release()
 

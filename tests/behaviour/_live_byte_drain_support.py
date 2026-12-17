@@ -338,11 +338,14 @@ async def drain_held_while_observing(child: Child) -> Observation:
     released = asyncio.Event()
     observation = Observation()
     handle = await _held_handle(child, released)
-    running = asyncio.ensure_future(handle.drain(stdout=_consumer_into(bytearray())))
-    await asyncio.sleep(0.05)
-    observation.settled_at_drain = handle.result is not None
-    observation.drain_was_pending = not running.done()
-    await _finish_held(handle, observation, running, released)
+    async with handle:
+        running = asyncio.ensure_future(
+            handle.drain(stdout=_consumer_into(bytearray()))
+        )
+        await asyncio.sleep(0.05)
+        observation.settled_at_drain = handle.result is not None
+        observation.drain_was_pending = not running.done()
+        await _finish_held(handle, observation, running, released)
     return observation
 
 
