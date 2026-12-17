@@ -1503,14 +1503,15 @@ was not. `_settle_consumers` awaited an unbounded `asyncio.gather`, so a reader
 that suppresses cancellation held the drain and the caller with it; only the
 expiry paths were bounded. The gather now settles inside `_READER_SETTLE_S`,
 half of `_INCOMPLETE_CLEANUP_DRAIN_S` so the outer allowance always outlasts
-the gather it wraps. A reader still pending when the window closes is abandoned,
-reported on the drain channel as `ConsumerAbandoned`, and every reader that did
-finish keeps its own capture — an abandoned gather is not a failed drain. The
-window lives in `_cleanup_windows`, a leaf module, because the drain and the
-post-exit path cannot import one another; `_consumer_awaitable` and the
-abandonment rules moved to `_stream_drain_finish` to stay inside the size cap.
+the gather it wraps. A reader still pending when the window closes is
+abandoned, reported on the drain channel as `ConsumerAbandoned`, and every
+reader that did finish keeps its own capture — an abandoned gather is not a
+failed drain. The window lives in `_cleanup_windows`, a leaf module, because
+the drain and the post-exit path cannot import one another;
+`_consumer_awaitable` and the abandonment rules moved to `_stream_drain_finish`
+to stay inside the size cap.
 
 The second was a test fix taken too literally. The reconciliation case was
 given its release in a `finally`, but the guard started *after* the call that
-can raise, so the negative control — a `_cancel_twice` that raises — still hung.
-It now starts before, and the same control fails in under a second.
+can raise, so the negative control — a `_cancel_twice` that raises — still
+hung. It now starts before, and the same control fails in under a second.
