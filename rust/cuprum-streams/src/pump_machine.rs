@@ -36,8 +36,6 @@ enum Transition {
     Wrote(WriteEvent),
     /// The read returned zero bytes: end of input.
     Eof,
-    /// A chunk was read after the writer latched closed, and was discarded.
-    Drained,
 }
 
 /// The non-fatal outcome of writing a chunk while the writer is open.
@@ -225,9 +223,6 @@ const fn closed_writer_flow(mode: TransferMode) -> Flow {
 const fn step(state: &mut PumpState, transition: Transition) -> Flow {
     match transition {
         Transition::Eof => Flow::Stop,
-        // A discarded chunk adds no bytes and cannot reopen the writer, so the
-        // drain continues until the read that sees end of input.
-        Transition::Drained => Flow::Continue,
         Transition::Wrote(event) => {
             apply_write(state, event);
             // Only a latching write ends the loop; `apply_write` is what
