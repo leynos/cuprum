@@ -15,11 +15,10 @@ only discover by timing the cancellation — and each exit names its own
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import dataclasses as dc
 import typing as typ
 
-from cuprum._cleanup_windows import _READER_SETTLE_S
+from cuprum._cleanup_windows import _READER_SETTLE_S, _retrieve_task_outcome
 from cuprum._stream_echo import _flush_echo_decoder
 from cuprum._timeout_reporting import _report_teardown_drain_failure
 from cuprum.capture_policy import CapturedStream, policy_kind
@@ -304,7 +303,7 @@ async def _gather_within_window(
     # still retrieved, so an abandoned gather cannot later report as an
     # unhandled exception the run had already decided to stop waiting for.
     gathered.cancel()
-    gathered.add_done_callback(_discard_abandoned_outcome)
+    gathered.add_done_callback(_retrieve_task_outcome)
     _report_abandoned_readers(consumers, context)
     return _settled_before_abandonment(consumers)
 
@@ -338,14 +337,6 @@ def _settled_outcome(
         return None
     failure = task.exception()
     return task.result() if failure is None else failure
-
-
-def _discard_abandoned_outcome(
-    gathered: asyncio.Future[list[_CapturedDrain | BaseException | None]],
-) -> None:
-    """Retrieve an abandoned gather's outcome so the loop stops tracking it."""
-    with contextlib.suppress(BaseException):
-        gathered.exception()
 
 
 def _report_abandoned_readers(

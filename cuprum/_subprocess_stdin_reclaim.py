@@ -39,9 +39,9 @@ exists to prevent, arriving on the one path that cannot report it.
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import typing as typ
 
+from cuprum._cleanup_windows import _retrieve_task_outcome
 from cuprum._process_lifecycle import _shielded_cleanup
 from cuprum._subprocess_stdin import _CLOSE_GRACE_S
 
@@ -157,34 +157,6 @@ async def _cancel_stdin_writer(
     # ``exception()`` raises ``InvalidStateError`` and retrieves nothing.
     stdin_task.add_done_callback(_retrieve_task_outcome)
     await asyncio.wait((stdin_task,), timeout=budget)
-
-
-def _retrieve_task_outcome(task: asyncio.Task[object]) -> None:
-    """Mark a settled task's outcome as observed so the loop never reports it.
-
-    ``asyncio.wait`` reports *whether* a task finished, never *how*; a task
-    nobody reports on would otherwise keep its exception attached and be
-    reported by the loop as an unretrieved task exception, attributing a
-    failure to a writer or a producer cuprum has already stopped caring about.
-    Calling ``exception()`` is the only way to say the outcome was seen.
-
-    Registered as a done callback rather than called from the waiting paths,
-    because the outcome this exists for is the one no waiting path reaches: a
-    task that fails *after* its waiter was cancelled, or after the helper that
-    bounded it has already returned. On the paths that do go on to await the
-    task, retrieval changes nothing the caller sees — ``exception()`` marks the
-    traceback as logged without consuming the exception, so a later ``await``
-    still raises it.
-
-    ``Task.exception()`` raises ``CancelledError`` for a cancelled task, so the
-    cancellation is consumed by checking for it instead. Nothing can come of
-    the call itself, which is why it is suppressed rather than propagated: a
-    task cuprum cancelled itself is the ordinary expiry case, not a fault.
-    """
-    if task.cancelled():
-        return
-    with contextlib.suppress(BaseException):
-        task.exception()
 
 
 async def _await_task_to_completion(task: asyncio.Task[object]) -> None:
