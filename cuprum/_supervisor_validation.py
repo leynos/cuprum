@@ -200,19 +200,6 @@ def _typed_list[T](value: object, key: str, kind: type[T]) -> tuple[T, ...]:
     return tuple(typ.cast("list[T]", value))
 
 
-__all__ = [
-    "_optional_bool",
-    "_optional_int",
-    "_optional_seconds",
-    "_required_bool",
-    "_required_list",
-    "_required_seconds",
-    "_seconds_field",
-    "_string",
-    "_typed_list",
-]
-
-
 def _required_list[T](
     message: cabc.Mapping[str, object],
     key: str,
@@ -233,24 +220,45 @@ def _required_list[T](
     ------
     _ProtocolError
         If the field is absent or not a list of the expected kind.
+    """  # ruff: ignore[docstring-extraneous-exception] - propagates from _require_field and _typed_list.
+    _require_field(message, key)
+    return _typed_list(message[key], key, kind)
+
+
+def _require_field(message: cabc.Mapping[str, object], key: str) -> None:
+    """Refuse a record that omits *key*.
+
+    Raises
+    ------
+    _ProtocolError
+        If the field is absent.
     """
     if key not in message:
         msg = f"record has no {key} field"
         raise _ProtocolError(msg)
-    return _typed_list(message[key], key, kind)
 
 
 def _required_bool(message: cabc.Mapping[str, object], key: str) -> bool:
     """Return a required boolean field, refusing an absent one."""
-    if key not in message:
-        msg = f"record has no {key} field"
-        raise _ProtocolError(msg)
+    _require_field(message, key)
     return _optional_bool(message, key)
 
 
 def _required_seconds(message: cabc.Mapping[str, object], key: str) -> float:
     """Return a required seconds field, refusing an absent one."""
-    if key not in message:
-        msg = f"record has no {key} field"
-        raise _ProtocolError(msg)
+    _require_field(message, key)
     return _optional_seconds(message, key)
+
+
+__all__ = [
+    "_optional_bool",
+    "_optional_int",
+    "_optional_seconds",
+    "_require_field",
+    "_required_bool",
+    "_required_list",
+    "_required_seconds",
+    "_seconds_field",
+    "_string",
+    "_typed_list",
+]
