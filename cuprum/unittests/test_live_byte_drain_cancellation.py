@@ -132,7 +132,15 @@ def test_a_drain_cancelled_while_backpressured_releases_both_claims() -> None:
             "time.sleep(1.0)\n"
         )
         handle = await _PYTHON("-c", code).start_bytes(max_buffered_bytes=512)
-        running = asyncio.ensure_future(handle.drain())
+        # A blocking consumer is what keeps the queue full: with none, the
+        # drain would discard chunks and the producer would never stay parked.
+        held = asyncio.Event()
+
+        async def blocking(_chunk: ByteChunk) -> None:
+            """Hold the drain on the first chunk, leaving the queue to fill."""
+            await held.wait()
+
+        running = asyncio.ensure_future(handle.drain(stdout=blocking))
         await _wait_until_backpressured(handle.stdout)
         running.cancel()
         with pytest.raises(asyncio.CancelledError):
@@ -141,6 +149,7 @@ def test_a_drain_cancelled_while_backpressured_releases_both_claims() -> None:
         assert handle.stdout.buffered_bytes <= 512, (
             "the queue must never exceed its bound across a cancellation"
         )
+        held.set()
         await asyncio.wait_for(
             handle.drain(stdout=_quiet, stderr=_quiet),
             _AWAIT_TIMEOUT_S,

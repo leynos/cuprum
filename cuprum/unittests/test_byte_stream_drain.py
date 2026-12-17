@@ -232,6 +232,60 @@ def test_drain_does_not_settle_the_run() -> None:
     assert unsettled, "a drain must not settle a run whose child is still live"
 
 
+def test_drain_returns_when_both_streams_end_before_the_child() -> None:
+    """Both EOFs reach the caller while the child is still running.
+
+    The child closes descriptors 1 and 2 itself and then blocks on stdin, so
+    its streams end long before it exits. A drain that waited for process exit
+    would never return here.
+    """
+
+    async def scenario() -> tuple[bool, bool]:
+        """Drain a child whose streams end before it does."""
+        code = (
+            "import os, sys\n"
+            "sys.stdout.buffer.write(b'out')\n"
+            "sys.stdout.buffer.flush()\n"
+            "sys.stderr.buffer.write(b'err')\n"
+            "sys.stderr.buffer.flush()\n"
+            "null = os.open(os.devnull, os.O_WRONLY)\n"
+            "os.dup2(null, 1)\n"
+            "os.dup2(null, 2)\n"
+            "sys.stdin.buffer.read()\n"
+        )
+        released = asyncio.Event()
+
+        async def produce() -> cabc.AsyncIterator[bytes]:
+            """Hold the child's stdin open until the drain has returned."""
+            await released.wait()
+            for _ in ():
+                yield b""
+
+        handle = await _PYTHON("-c", code).start_bytes(
+            stdin=StdinStream(produce()),
+            max_buffered_bytes=_SMALL_BOUND,
+        )
+        try:
+            closures = await asyncio.wait_for(handle.drain(), _AWAIT_TIMEOUT_S)
+            unsettled = handle.result is None
+            released.set()
+            await asyncio.wait_for(handle.wait(), _AWAIT_TIMEOUT_S)
+        finally:
+            released.set()
+            await handle.terminate()
+        assert closures.stdout is StreamClosure.EOF, (
+            f"stdout ended as {closures.stdout!r}"
+        )
+        assert closures.stderr is StreamClosure.EOF, (
+            f"stderr ended as {closures.stderr!r}"
+        )
+        return closures.both_ended_cleanly(), unsettled
+
+    clean, unsettled = asyncio.run(scenario())
+    assert clean, "both streams must reach a clean end"
+    assert unsettled, "the drain must return before the child exits"
+
+
 def test_drain_reports_the_closures_a_reader_already_reached() -> None:
     """A reader closed before the drain reports ``READER_CLOSED``, not ``EOF``."""
 
