@@ -2028,14 +2028,43 @@ fields as `None` in that configuration.
 Another reason the parent reads a child's stream is idle reporting: when
 `idle_after` is set, a run-owned heartbeat emits one keepalive line for every
 interval in which no monitored stream produces output, and any non-empty read
-resets the timer. The line reports the absence of observed output — it is not a
-deadlock or CPU diagnosis, it never terminates a child, and it never extends a
-timeout. For a single command, either stream resets it; for a pipeline only the
-final stage's stdout and every stage's stderr do, never an inter-stage
-transfer, hence the label `pipeline output idle`. The line goes to the parent's
-stderr sink, resolved at emission time, so it never enters capture, echo, line
-observers, or the activity tracker. An `on_idle` callback is synchronous and
-replaces the built-in renderer rather than joining it.
+resets the timer. The line reports the absence of observed output and never
+terminates a child or extends a timeout. For a single command, either stream
+resets it. A pipeline observes the final stage's stdout and every stage's
+stderr, while inter-stage transfers do not reset it. The pipeline label is
+`pipeline output idle`. The line goes to the parent's stderr sink, resolved at
+emission time, so it never enters capture, echo, line observers, or the
+activity tracker. An `on_idle` callback is synchronous and replaces the
+built-in renderer rather than joining it.
+
+Structured idle observation follows the proposed design in
+[ADR-039](adrs/adr-0039-isolate-structured-idle-observation.md). The dedicated
+context-local channel in `cuprum.idle_observation` exposes
+`observe_idle(hook)`, which registers a synchronous hook for the current
+context and returns a token-backed registration that can be used as a context
+manager or detached in last-in-first-out order. A monitor captures the current
+registrations when its watchdog starts. Each due tick delivers one frozen
+`IdleEvent` to those hooks before the existing diagnostic or `on_idle`
+callback. The event records `scope` (`command` or `pipeline`), `elapsed_total`
+and `elapsed_idle` in seconds, and an optional `exec_id`. Single-command events
+carry that command's existing execution ID. Aggregate pipeline events omit it
+because their parent-side reads span several stages. The channel has no
+process-ID field and its durations describe the parent's monotonic observations.
+
+Hooks run synchronously on the run's event loop and must return promptly. An
+`Exception`, an explicitly raised `asyncio.CancelledError`, or a non-`None`
+return disables that hook for the rest of this run and produces one sanitized
+warning under `cuprum.idle`. A returned native coroutine is closed. The other
+hooks and command continue. There is no observer task to add to timeout or
+cancellation cleanup. `ExecPhase` and `MetricsHook` retain their existing
+closed, fail-propagating contract. `SystemExit` and `KeyboardInterrupt` retain
+their normal process-level behaviour.
+
+The metrics adapter increments `cuprum_idle_heartbeats_total`, labelled only by
+the closed `scope` value. The tracing adapter adds a `cuprum.idle` event to a
+caller-owned span with scope, the two elapsed durations, and `exec_id` when
+present. Adapter errors follow the channel's observer-failure policy. These
+adapters make no process or argument values metric labels.
 
 For screen readers: The following flowchart shows how per-stream echo
 resolution and fd gating flow from `RunOutputOptions` to the stream consumers.

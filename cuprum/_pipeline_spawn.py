@@ -177,7 +177,7 @@ async def _spawn_pipeline_stages(
             # The aggregate clock starts with the first stage actually
             # running, so the plan events and before hooks that preceded it
             # are not mistaken for pipeline silence.
-            config.idle.launch()
+            config.idle.launch(exec_id=None)
 
         stage_tasks = _create_stage_capture_tasks(
             _StageCaptureRequest(

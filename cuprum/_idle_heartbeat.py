@@ -1,12 +1,5 @@
 """Run-owned idle heartbeats for quiet children.
 
-A child that produces no output for a whole interval is indistinguishable from
-one that has wedged: the motivating case is a slow ``cargo publish --dry-run``
-whose silence was read as a hang. This module turns that silence into a
-bounded, parent-side keepalive — one line after ``idle_after`` seconds without
-a non-empty read on any monitored stream, and one more on every further
-interval, reset by any output at all.
-
 Nothing here infers *why* a child is quiet. A heartbeat reports the absence of
 observed output, not missing CPU time, a deadlock, or a healthy child; it never
 terminates a process, never extends a timeout, and never feeds a child's
@@ -38,9 +31,12 @@ from cuprum._idle_diagnostic import (
     _report_notification_failure,
 )
 from cuprum._streams import _MirrorCursor
+from cuprum.idle_observation import _IdleObservers
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
+
+    from cuprum.events import ExecId
 
 
 _LOGGER = logging.getLogger("cuprum.idle")
@@ -164,6 +160,7 @@ class _IdleMonitor:
     clock: cabc.Callable[[], float] = time.monotonic
     schedule: _IdleSchedule | None = None
     task: asyncio.Task[None] | None = None
+    observers: _IdleObservers | None = None
 
     @property
     def is_running(self) -> bool:
@@ -171,13 +168,14 @@ class _IdleMonitor:
         schedule = self.schedule
         return schedule is not None and not schedule.is_stopped
 
-    def launch(self) -> None:
+    def launch(self, *, exec_id: ExecId | None = None) -> None:
         """Arm the heartbeat at the current clock time and drive it here.
 
         Called once from the run's own event loop, immediately after the first
         process starts, so the catalogue checks and before-hooks that precede a
         spawn are never counted as idle time.
         """
+        self.observers = _IdleObservers(exec_id)
         self.schedule = _IdleSchedule.start(self.interval, self.clock())
         self.task = asyncio.create_task(self.run())
 
@@ -196,6 +194,8 @@ class _IdleMonitor:
         if due is None:
             return
         elapsed_total, elapsed_idle = due
+        if self.observers is not None:
+            self.observers(elapsed_total, elapsed_idle)
         if not self.notify(elapsed_total, elapsed_idle):
             schedule.stop()
 
