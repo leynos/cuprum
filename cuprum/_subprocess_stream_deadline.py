@@ -32,6 +32,7 @@ from cuprum._subprocess_stream_post_exit import (
     _INCOMPLETE_WORK_SETTLE_S,
     _io_finished_late,
     _reported_timeout,
+    _work_deadline,
     _WriterCompletion,
 )
 from cuprum._subprocess_stream_recovery import _cancel_and_collect_settled_payloads
@@ -230,17 +231,16 @@ def _work_deadline_for_drain(
 ) -> float | None:
     """Return the instant this drain's work window ends, or ``None`` unbounded.
 
-    Reached only from an unproven drain, where ``work_started`` is always set;
-    with a configured timeout the run's own deadline governs instead.
+    The boundary is shared with the post-drain checks rather than restated: two
+    copies of the same deadline decision are how the drain and the checks after
+    it come to disagree about when work was late.
 
     Returns
     -------
     float | None
         The window's end instant, or ``None`` when the run has no bound.
     """
-    if execution.timeout is not None:
-        return execution.started_at + execution.timeout
-    return state.work_started + _INCOMPLETE_WORK_SETTLE_S
+    return _work_deadline(execution, state.work_started)
 
 
 def _eof_bound(
