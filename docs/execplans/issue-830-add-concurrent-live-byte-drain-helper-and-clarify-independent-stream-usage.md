@@ -179,7 +179,15 @@ needed no budget increase, and the split-module style there is reused here.
   corrected twice (initiator record, then shielding and idempotent
   cancellation), the truthiness selection bug fixed and regressed, the module
   split, and the test and documentation findings addressed.
-- [ ] Milestone 4: commit gates, CodeRabbit review, draft pull request, merge.
+- [x] (2026-12-17) `make check-fmt`, `make lint` (Ruff, Pylint 10.00, Skylos,
+  duplication, DF12 Pylint, ambrleaks, GitHub Actions lint), `make typecheck`,
+  and `cs delta` all pass on the final head; hosted CodeScene and Gecko pass.
+- [x] (2026-12-17) The full `make test` run's one failure was the maturin wheel
+  snapshot: the working tree added three production modules under
+  `cuprum/_byte_stream/` (`claim.py`, `drain.py`, `supervisor.py`) that the
+  snapshot's file list had not yet recorded. The snapshot entry is updated and
+  the test passes alone; no `rust/` file changed.
+- [ ] Milestone 4: CodeRabbit review, draft pull request readiness, merge.
 
 ### Standing dispositions
 
