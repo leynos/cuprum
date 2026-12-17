@@ -175,7 +175,22 @@ needed no budget increase, and the split-module style there is reused here.
   `cuprum/_byte_stream/supervisor.py` when the second review round pushed
   `drain.py` past the 400-line limit, and removed the one genuine duplication
   the gate then reported by inlining the task-outcome read.
+- [x] (2026-12-17) CodeRabbit rounds two to five applied: the supervisor was
+  corrected twice (initiator record, then shielding and idempotent
+  cancellation), the truthiness selection bug fixed and regressed, the module
+  split, and the test and documentation findings addressed.
 - [ ] Milestone 4: commit gates, CodeRabbit review, draft pull request, merge.
+
+### Standing dispositions
+
+- The "bound the worker join" review finding is declined by design. The issue
+  directs that `drain()` introduce no second timeout or stop mechanism, and
+  states that no hard cancellation can be promised for arbitrary
+  non-cooperative Python. The design (section 13.11.5b) records that the join
+  has no ceiling and is cooperative, and the `drain()` docstring says a caller
+  remains responsible for a consumer that does not honour cancellation. Adding
+  a deadline here would either abandon a worker mid-cleanup or start a second
+  stop mechanism, both of which the issue forbids.
   - [x] (2026-12-16) `make fmt`, `make check-fmt`, `make typecheck`, `make
     markdownlint`/spelling, `make skylos`, and the documentation-example gate
     pass.
