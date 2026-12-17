@@ -9,6 +9,7 @@ sizes or timing.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import io
 import typing as typ
 
@@ -362,15 +363,14 @@ def test_drain_continues_a_partly_consumed_reader() -> None:
     assert err == b"err", f"stderr received {err!r}"
 
 
-#: A child that keeps stdout live and pauses before stderr, so a test can hold
-#: one consumer in flight while it attempts a conflicting one.
+#: A child that writes one stdout byte and then blocks on stdin, so a consumer
+#: that is holding the reader stays parked on the queue until the test closes
+#: stdin. Nothing here depends on a timer: the claim cannot lapse mid-check.
 _HELD_SHORT = (
-    "import sys, time\n"
+    "import sys\n"
     "sys.stdout.buffer.write(b'out')\n"
     "sys.stdout.buffer.flush()\n"
-    "time.sleep(0.5)\n"
-    "sys.stdout.buffer.write(b'more')\n"
-    "sys.stdout.buffer.flush()\n"
+    "sys.stdin.buffer.read()\n"
     "sys.stderr.buffer.write(b'err')\n"
     "sys.stderr.buffer.flush()\n"
 )
@@ -385,7 +385,19 @@ async def _refused_while_held(
     refusal check runs against the precondition it depends on rather than a
     fixed delay. A runner slow enough to matter makes this wait, not fail.
     """
-    async with await _start(_HELD_SHORT) as handle:
+    released = asyncio.Event()
+
+    async def produce() -> cabc.AsyncIterator[bytes]:
+        """Hold the child's stdin open until the refusal assertion is done."""
+        await released.wait()
+        for _ in ():
+            yield b""
+
+    handle = await _PYTHON("-c", _HELD_SHORT).start_bytes(
+        stdin=StdinStream(produce()),
+        max_buffered_bytes=_SMALL_BOUND,
+    )
+    async with handle:
         held = asyncio.ensure_future(hold(handle))
         await _wait_until_claimed(handle.stdout)
         with pytest.raises(StreamClaimedError) as raised:
@@ -394,6 +406,7 @@ async def _refused_while_held(
             f"the refusal must name the conflicting stdout reader, got "
             f"{raised.value.stream!r}"
         )
+        released.set()
         await asyncio.wait_for(held, _AWAIT_TIMEOUT_S)
         await asyncio.wait_for(handle.drain(), _AWAIT_TIMEOUT_S)
         result = await handle.wait()
@@ -425,10 +438,12 @@ def test_drain_refuses_a_manual_read_in_flight() -> None:
 
     async def holding_read(handle: RunningBytesCommand) -> None:
         """Hold a manual read awaiting the queue while the test drains."""
-        # The child writes once, so the first read returns; the second waits
-        # on the queue and keeps the manual claim alive.
+        # The child writes once, so the first read returns; the second parks on
+        # the queue and keeps the manual claim alive. Once the test releases
+        # stdin the child exits, the queue ends, and the parked read stops.
         await anext(handle.stdout)
-        await anext(handle.stdout)
+        with contextlib.suppress(StopAsyncIteration):
+            await anext(handle.stdout)
 
     asyncio.run(_refused_while_held(holding_read))
 
