@@ -295,7 +295,11 @@ def test_the_measured_wait_reaches_the_collector_unchanged(
         "a figure equal to the configured bound is the defect this test exists "
         "to catch, and it reaches the collector by the same route the record does"
     )
-    assert duration_labels == {"program": "echo", "project": "unknown"}, (
+    assert duration_labels == {
+        "program": "echo",
+        "project": "unknown",
+        "outcome": "settlement_timeout",
+    }, (
         "the duration must carry the same low-cardinality labels as the counter, "
         f"and no pid; got {duration_labels!r}"
     )

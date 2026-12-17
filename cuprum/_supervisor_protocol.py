@@ -27,9 +27,10 @@ from cuprum._supervisor_records import (
     _Usage,
 )
 from cuprum._supervisor_validation import (
-    _optional_bool,
     _optional_int,
-    _optional_seconds,
+    _required_bool,
+    _required_list,
+    _required_seconds,
     _seconds_field,
     _string,
     _typed_list,
@@ -176,20 +177,16 @@ def decode_record(
                 status=status,
                 exit_code=_optional_int(message, "exit_code"),
                 usage=_usage(message.get("usage")),
-                survivors=_typed_list(message.get("survivors", []), "survivors", int),
-                signals_failed=_typed_list(
-                    message.get("signals_failed", []),
-                    "signals_failed",
-                    int,
-                ),
-                reap_failures=_typed_list(
-                    message.get("reap_failures", []),
-                    "reap_failures",
-                    int,
-                ),
-                budget_expired=_optional_bool(message, "budget_expired"),
-                escalated=_optional_bool(message, "escalated"),
-                elapsed_s=_optional_seconds(message, "elapsed_s"),
+                # Every cleanup field is required. Defaulting an absent one to
+                # empty or false would report a supervisor that published no
+                # cleanup outcome as a clean one, which is the reading this
+                # whole path exists to avoid.
+                survivors=_required_list(message, "survivors", int),
+                signals_failed=_required_list(message, "signals_failed", int),
+                reap_failures=_required_list(message, "reap_failures", int),
+                budget_expired=_required_bool(message, "budget_expired"),
+                escalated=_required_bool(message, "escalated"),
+                elapsed_s=_required_seconds(message, "elapsed_s"),
             )
         case other:
             msg = f"unknown control record type {other!r}"

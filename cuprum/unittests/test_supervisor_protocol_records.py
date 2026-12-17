@@ -49,6 +49,7 @@ def test_the_records_decode_to_their_types() -> None:
         "signals_failed": [],
         "reap_failures": [12],
         "budget_expired": True,
+        "escalated": False,
         "elapsed_s": 0.75,
     })
 
@@ -193,6 +194,7 @@ def test_a_malformed_final_cleanup_metric_is_a_protocol_error(
         "signals_failed": [],
         "reap_failures": [],
         "budget_expired": False,
+        "escalated": False,
         "elapsed_s": 0.0,
     }
     record[key] = value
@@ -225,3 +227,41 @@ def test_booleans_are_not_integers_in_control_records(
     """A JSON boolean must not become a process identifier or diagnostic pid."""
     with pytest.raises(_ProtocolError):
         decode_record(message)
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "survivors",
+        "signals_failed",
+        "reap_failures",
+        "budget_expired",
+        "escalated",
+        "elapsed_s",
+    ],
+)
+def test_a_final_record_omitting_a_cleanup_field_is_a_protocol_error(
+    key: str,
+) -> None:
+    """Every cleanup field is required, not defaulted.
+
+    Defaulting an absent field to empty or false reports a supervisor that
+    published no cleanup outcome as a clean one, which is the reading the whole
+    path exists to avoid.
+    """
+    record: dict[str, object] = {
+        "type": "final",
+        "status": 0,
+        "exit_code": 0,
+        "usage": dict(_VALID_USAGE),
+        "survivors": [],
+        "signals_failed": [],
+        "reap_failures": [],
+        "budget_expired": False,
+        "escalated": False,
+        "elapsed_s": 0.0,
+    }
+    del record[key]
+
+    with pytest.raises(_ProtocolError, match=key):
+        decode_record(record)
