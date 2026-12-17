@@ -15,7 +15,7 @@ import typing as typ
 import pytest
 
 import cuprum._cleanup_windows as windows
-import cuprum._stream_drain_finish as finish
+import cuprum._stream_drain_bound as bound
 from cuprum._stream_drain import _settle_consumers
 from cuprum._subprocess_wait_types import _DrainContext
 from cuprum.unittests._supervisor_review_support import _posix_only
@@ -129,7 +129,7 @@ def test_an_abandoned_reader_is_reported_on_the_drain_channel(
         assert pid == 4321, f"the report must name the run's child; got {pid!r}"
         reports.append(tuple(failures))
 
-    monkeypatch.setattr(finish, "_report_teardown_drain_failure", record_failure)
+    monkeypatch.setattr(bound, "_report_teardown_drain_failure", record_failure)
 
     async def run_case() -> None:
         """Settle a reader that will not stop, releasing it afterwards."""

@@ -33,14 +33,13 @@ import contextlib
 import logging
 import typing as typ
 
-from cuprum._stream_drain_finish import (
-    _CapturedDrain,
-    _empty_capture_for,
-    _gather_within_window,
-)
-from cuprum._stream_drain_finish import (
+from cuprum._stream_drain_bound import (
     _consumer_awaitable as _consumer_awaitable,
 )
+from cuprum._stream_drain_bound import (
+    _gather_within_window,
+)
+from cuprum._stream_drain_finish import _CapturedDrain, _empty_capture_for
 from cuprum._timeout_reporting import (
     _report_capture_eof_grace_expiry,
     _report_teardown_drain_failure,
