@@ -1123,6 +1123,25 @@ differs; injected-double tests assert the double was actually called.
     prose, the inverted `expire_during_wait` flag, and a tautological
     assertion. The remaining inline items are listed in the review and are not
     yet worked.
+- 2026-12-17: `scripts/verify_supervised_coverage_contract.py` fails its own
+  timeout case on this host: `_check_timeout` reports "the timeout worker never
+  started". The committed version fails the same way, so it is not a regression
+  from this round's work, and the bash contract script — which runs the same
+  two-second timeout, but without a fork — passes.
+  - What was ruled out by measurement: the child does write its marker under
+    `run_sync` with that exact environment (6/6 in isolation); supervisor
+    startup takes about 0.1 s, so two seconds is ample; no earlier case leaves
+    a live worker; and a deliberately planted orphan does not break it either.
+  - It reproduces only when `_check_timeout` runs inside `main`, which narrows
+    it to state the full sequence leaves and my per-case probes did not
+    reproduce. Raising the timeout to five seconds did not change it, so it is
+    not a scheduling race.
+  - A refactor of the two scripts' duplicated helpers was written, measured
+    against this failure, and reverted rather than landed: shipping it would
+    have made an unexplained failure harder to attribute.
+  - This needs a focused diagnosis before the PR is mergeable, because the
+    wheel workflows run the script and the `verify-wheel-install` context
+    depends on it.
 
 ## Outcomes & retrospective
 
