@@ -4844,15 +4844,29 @@ options = RunOutputOptions(
 )
 result = command.run_sync(output=options)
 
-records = {record.stream: record for record in result.captures}
-stdout_record = records.get("stdout")
-# A missing record means the stream was not captured at all, which for this
-# application is its own failure rather than evidence of completeness.
-assert stdout_record is not None
-assert stdout_record.truncated is True
-assert stdout_record.dropped_bytes == 6
-# Fail closed: refuse the result rather than acting on a partial capture.
-assert not all(not record.truncated for record in records.values())
+def require_complete_stdout(records):
+    """Return the stdout record, refusing a missing or truncated capture."""
+    record = {captured.stream: captured for captured in records}.get("stdout")
+    if record is None:
+        raise ValueError("stdout was not captured")
+    if record.truncated:
+        raise ValueError(f"stdout capture dropped {record.dropped_bytes} bytes")
+    return record
+
+
+# Fail closed: the bounded run is refused rather than acted on.
+try:
+    require_complete_stdout(result.captures)
+except ValueError as error:
+    assert "dropped 6 bytes" in str(error), error
+else:  # pragma: no cover - the bound must truncate this stream
+    raise AssertionError("a truncated capture must be refused")
+
+# The same guard accepts a complete capture.
+complete = command.run_sync(output=RunOutputOptions(capture_stderr=False))
+record = require_complete_stdout(complete.captures)
+assert record.truncated is False
+assert complete.stdout == "abcdefghij"
 ```
 
 Capture truncation is not the same thing as a live reader's closure. A bounded

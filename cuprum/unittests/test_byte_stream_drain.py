@@ -575,7 +575,15 @@ def test_drain_propagates_a_reader_failure_as_live_stream_error() -> None:
         try:
             with pytest.raises(LiveStreamError) as raised:
                 await asyncio.wait_for(handle.drain(), _AWAIT_TIMEOUT_S)
-            assert raised.value.stream is not None, "the error must name a stream"
+            assert raised.value.stream is EchoStream.STDOUT, (
+                f"the failing sink feeds stdout, got {raised.value.stream!r}"
+            )
+            assert raised.value.closure is StreamClosure.FAILED, (
+                "a failed drain must report the FAILED closure"
+            )
+            assert raised.value.__cause__ is not None, (
+                "the echo failure must be chained as the cause"
+            )
         finally:
             with pytest.raises(LiveStreamError):
                 await asyncio.wait_for(handle.wait(), _AWAIT_TIMEOUT_S)

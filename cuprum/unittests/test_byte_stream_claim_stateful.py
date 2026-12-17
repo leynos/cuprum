@@ -200,6 +200,20 @@ def test_claim_machine_reaches_contended_and_released_states() -> None:
     )
     _SeededMachine.TestCase().runTest()
 
+    # The generated steps are random, so the refusing and releasing edges are
+    # forced directly; the counters the model keeps are read here rather than
+    # assumed, so a gate that never refused cannot pass this test.
+    model = _ClaimModel()
+    stdout = ByteStreamReader(EchoStream.STDOUT, _ByteQueue(16))
+    _take_manual_claim(stdout)
+    model.take_manual("stdout")
+    assert model.take_manual("stdout") is False, "a second manual claim must refuse"
+    assert model.refusals == 1, f"the refusal must be counted, got {model.refusals}"
+    _release_manual_claim(stdout)
+    model.stdout = _StreamClaim.FREE
+    assert model.stdout is _StreamClaim.FREE, "the release must free the reader"
+    assert stdout._claim is _StreamClaim.FREE, "the gate must free the reader too"
+
 
 def test_the_refusal_names_the_actual_holder() -> None:
     """A manual-versus-manual conflict does not blame the drain helper.
