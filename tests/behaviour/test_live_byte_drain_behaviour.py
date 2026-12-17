@@ -113,8 +113,9 @@ def then_both_report_eof(observation: Observation) -> None:
 def then_bytes_match(observation: Observation) -> None:
     """Assert each consumer received exactly what its stream carried."""
     assert observation.out == b"done", f"stdout consumer received {observation.out!r}"
-    assert len(observation.err) == PAYLOAD, (
-        f"stderr consumer received {len(observation.err)} bytes"
+    assert observation.err == b"e" * PAYLOAD, (
+        f"stderr consumer received {len(observation.err)} bytes, "
+        "and they must be the child's own"
     )
 
 
@@ -125,8 +126,9 @@ def then_capture_matches(observation: Observation) -> None:
     assert observation.result.stdout == b"done", "capture lost the stdout bytes"
     captured_err = observation.result.stderr
     assert captured_err is not None, "capture has no stderr payload"
-    assert len(captured_err) == PAYLOAD, (
-        f"capture kept {len(captured_err)} of {PAYLOAD} stderr bytes"
+    assert captured_err == b"e" * PAYLOAD, (
+        f"capture kept {len(captured_err)} of {PAYLOAD} stderr bytes, "
+        "and they must be the child's own"
     )
 
 

@@ -36,9 +36,6 @@ if typ.TYPE_CHECKING:
 
 __all__ = ["_EscapedError", "_Supervisor", "_contained"]
 
-#: Marker for a worker that ended cancelled, distinct from a real exception.
-_CANCELLED = object()
-
 
 class _EscapedError(Exception):
     """A loop-escaping exception a consumer raised, carried to the supervisor.
@@ -115,10 +112,14 @@ class _Supervisor:
         """Record how *finished* ended, then cancel any running sibling."""
         if finished not in self._cancelled_by_us:
             # ``exception()`` also retrieves the value, so a failure cannot be
-            # reported at collection; a cancelled worker has no exception, so
-            # it records the sentinel instead.
-            ending: object = (
-                _CANCELLED if finished.cancelled() else finished.exception()
+            # reported at collection. A cancelled worker has no exception to
+            # retrieve, so its cancellation is recorded instead: it carries any
+            # message the consumer cancelled itself with, which
+            # ``ConsumerCancelledError`` chains.
+            ending: BaseException | None = (
+                asyncio.CancelledError()
+                if finished.cancelled()
+                else finished.exception()
             )
             self._endings[finished] = (stream, ending)
         if finished.cancelled() or finished.exception() is not None:
@@ -170,15 +171,12 @@ class _Supervisor:
         ConsumerCancelledError | None
             The error naming the stream whose consumer stopped, or ``None``.
         """
-        stopped = next(
-            (
-                stream
-                for stream, ending in self._endings.values()
-                if ending is _CANCELLED
-            ),
-            None,
-        )
-        return None if stopped is None else ConsumerCancelledError(stopped.value)
+        for stream, ending in self._endings.values():
+            if isinstance(ending, asyncio.CancelledError):
+                error = ConsumerCancelledError(stream.value)
+                error.__cause__ = ending
+                return error
+        return None
 
 
 def _task_failure(task: asyncio.Task[None]) -> BaseException | None:
