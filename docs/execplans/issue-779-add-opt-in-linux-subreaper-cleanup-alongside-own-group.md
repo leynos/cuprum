@@ -1142,6 +1142,21 @@ differs; injected-double tests assert the double was actually called.
   - This needs a focused diagnosis before the PR is mergeable, because the
     wheel workflows run the script and the `verify-wheel-install` context
     depends on it.
+- 2026-12-17: **Diagnosed, and it was not the script.** `strace` showed the
+  child being killed by `SIGTERM` while still importing modules — it never
+  reached `signal.signal` or its `os.fork`, so no marker was ever written. The
+  two-second run deadline is also the supervisor's startup budget, and Python
+  startup was taking longer than that.
+  - The cause was `/tmp`: it held 318,428 entries, because this session's
+    probing created thousands of temp directories. Every temp-file operation
+    on the host had become pathologically slow.
+  - Run with a clean `TMPDIR`, the script passes twice in a row, and the bash
+    contract script passes the same way. Both are unchanged from their
+    committed state — the refactor of their duplicated helpers stays reverted,
+    since the failure it was measured against was environmental.
+  - Lesson: a failing check on a shared host is evidence about the host until
+    proven otherwise, and probe scratch must be cleaned as it is made. The `8.0`
+    and `5.0` timeout experiments were both wrong answers to the wrong question.
 
 ## Outcomes & retrospective
 
