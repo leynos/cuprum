@@ -58,18 +58,21 @@ def test_a_lost_final_record_keeps_on_time_work(
 
     started: list[float] = []
     finished: list[float] = []
+    completed: list[str] = []
     slept = False
 
-    async def on_line(_event: LineEvent) -> None:
+    async def on_line(event: LineEvent) -> None:
         """Take longer than the synthetic bound but finish within the deadline."""
         nonlocal slept
         started.append(time.monotonic())
+        completed.append(event.text)
         if not slept:
             slept = True
             # Comfortably inside the four-second deadline: a sleep at the
             # margin made this case flaky, finishing a few milliseconds late.
             await asyncio.sleep(1.0)
         finished.append(time.monotonic())
+        completed.append(event.text)
 
     async def run_case() -> CommandResult:
         """Run a captured tree with in-time callbacks and a lost final."""
@@ -84,7 +87,10 @@ def test_a_lost_final_record_keeps_on_time_work(
     try:
         result = asyncio.run(run_case())
         assert started, "the callback must have started"
-        assert finished, "the callback must finish rather than be cancelled"
+        assert set(completed) == {"leader-ready", "worker-ready"}, (
+            "every ready line's callback must complete, not just one; got "
+            f"{completed!r}"
+        )
         assert result.exit_code == 0, (
             f"on-time work must survive an unproven cleanup; got {result!r}"
         )
@@ -111,11 +117,14 @@ def test_a_lost_final_record_without_a_timeout_settles_callback_work(
         kill_and_lose_final,
     )
 
-    async def on_line(_event: LineEvent) -> None:
+    completed: list[str] = []
+
+    async def on_line(event: LineEvent) -> None:
         """Outlast the former one-second bound but finish inside the work window."""
         started.append(time.monotonic())
         await asyncio.sleep(1.5)
         finished.append(time.monotonic())
+        completed.append(event.text)
 
     async def run_case() -> CommandResult:
         """Run a captured tree with no timeout and a lost final record."""
@@ -130,7 +139,12 @@ def test_a_lost_final_record_without_a_timeout_settles_callback_work(
     try:
         result = asyncio.run(run_case())
         assert started, "the callback must have started"
-        assert finished, "the callback must finish rather than be cancelled"
+        # Both ready lines must complete: a drain that settled after one would
+        # otherwise pass while leaving the other callback cancelled.
+        assert set(completed) == {"leader-ready", "worker-ready"}, (
+            "every ready line's callback must complete, not just one; got "
+            f"{completed!r}"
+        )
         assert result.exit_code == 0, (
             f"the command's result must survive the callback work; got {result!r}"
         )
