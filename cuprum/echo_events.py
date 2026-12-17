@@ -181,7 +181,7 @@ class RelayFallback:
 
     Some records describe a handled failure that disables echo for the stream,
     such as an unencodable payload or a tolerated broken pipe. Bounded delivery
-    also records one ``DROPPED`` event per rejected chunk, groups
+    retains one ``DROPPED`` record per stream drain, groups
     ``UNDELIVERED`` bytes by stream when the worker closes, and reports a
     ``DELIVERY_ERROR`` if a worker write or flush fails. These delivery records
     do not claim that synchronous echo was disabled.

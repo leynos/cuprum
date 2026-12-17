@@ -1682,6 +1682,35 @@ as undelivered if it must be abandoned. See
 [ADR-025](adrs/adr-0025-bounded-output-delivery.md) for the delivery,
 ownership, and failure contract.
 
+The Python delivery pool in `_delivery_admission` shares 16 permits across runs
+and event loops in one interpreter. Only delivery workers draw from it. Each
+reservation precedes thread construction. A failed start returns the permit.
+Subsequent admissions reclaim successful starts only after observing thread
+exit, even if a run has already abandoned its writer. A blocked worker can
+consume a permit indefinitely. The pool holds no lock across startup, joins,
+sink calls or observer hooks.
+
+For a source limit of N bytes, the shared queue accepts at most N entries.
+Count bytes directly and text at four bytes per code point. Together payloads
+may cost up to four times N plus four times the length of one ASCII truncation
+marker with a maximum unsigned 64-bit count. This leaves room for generated
+text in very small queues. One dequeued payload may separately occupy that same
+bound. Object headers, allocator slack, thread stacks, caller storage and
+adapter buffers are outside this payload measure. Test the prospective source,
+retained and item totals under the queue lock before changing any. Generated
+decoder tails with no source charge report their retained size on loss.
+Aggregate delivery records by stream and category within each drain. Occurrence
+and byte counters saturate at the unsigned 64-bit maximum.
+
+The decision follows Cuprum #757, Wireframe #987 and #988 and Netsuke #1205 and
+issue #1207. Their Rust collectors illustrate failure-atomic byte admission.
+Here a Python deque, a condition and a thread-safe bounded semaphore cover the
+separate queue and thread lifetimes. An injected pool admits deterministic
+exhaustion tests. An asyncio semaphore cannot follow cross-thread ownership.
+Bridging bytebudget, qubit-budget or budget-context would require a native
+adapter and a second implementation for Python-only installations, without
+replacing the synchronized queue transition or observing Python thread exit.
+
 Output ownership also has a process-level complement outside any run. CPython
 flushes `sys.stdout` and `sys.stderr` after every `atexit` callback, so a
 reader that leaves before shutdown makes the final flush fail and replaces the

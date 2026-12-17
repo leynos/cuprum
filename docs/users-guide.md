@@ -3789,6 +3789,13 @@ stderr chunks from a command or pipeline share one FIFO in the order the run
 loop enqueues them. Any queued output discarded after a worker failure is also
 reported as `UNDELIVERED`.
 
+The interpreter shares 16 delivery worker slots across concurrent runs. When
+they are occupied, bounded setup raises `RuntimeError` before spawning. An
+abandoned writer holds its slot until the thread exits. The source-byte limit
+also bounds the number of waiting items. A separate retained-size check can
+reject expanded text. Results retain one loss record per stream, category and
+drain even if an echo observer sees many dropped chunks.
+
 The opening frame is the exception. A session writes and flushes its group
 opening before the child starts, on the task that opens the run, so it is
 already written when the session is returned. Bounded delivery does not move
@@ -3804,12 +3811,13 @@ closes the worker it prepared before the denial propagates, so a denial cannot
 leave the delivery thread parked.
 
 At shutdown, Cuprum lets the worker drain for 0.25 seconds by default. Set
-`drain_grace_s` to a finite, non-negative number to choose another bound. If a
-write is still blocked when that grace expires, Cuprum abandons the worker as a
-daemon thread and reports queued and in-flight bytes as `UNDELIVERED`. Python
-cannot forcibly stop a running worker thread, so it may remain alive until the
-destination returns. The run does not close caller-owned destinations; keep a
-destination valid if an abandoned write might later return.
+`drain_grace_s` to a finite, non-negative number up to `threading.TIMEOUT_MAX`
+to choose another bound. If a write is still blocked when that grace expires,
+Cuprum abandons the worker as a daemon thread and reports queued and in-flight
+bytes as `UNDELIVERED`. Python cannot forcibly stop a running worker thread, so
+it may remain alive until the destination returns. The run does not close
+caller-owned destinations; keep a destination valid if an abandoned write might
+later return.
 
 When a presentation sink is active, its closing frame is serialized behind the
 delivery worker's last active write and its close runs off the execution loop.

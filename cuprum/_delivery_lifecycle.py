@@ -87,7 +87,10 @@ def _record_delivery_event(
     """Record categorical delivery loss on the loop-owned diagnostics path."""
     fallback = RelayFallback(stream=stream, error_category=category)
     if diagnostics is not None:
-        diagnostics.fallbacks.append(fallback)
+        diagnostics.record(
+            fallback,
+            dropped_bytes=dropped_bytes or 0,
+        )
     _emit_echo_event(
         EchoEvent(
             stream=stream,

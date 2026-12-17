@@ -25,6 +25,7 @@ import logging
 import typing as typ
 
 from cuprum._bounded_delivery import _DeliveryPayload, _DeliveryWorker
+from cuprum._delivery_lifecycle import _record_delivery_event
 from cuprum._echo_truncation import _split_echo_segments
 from cuprum.echo_events import (
     BrokenPipePolicy,
@@ -229,7 +230,12 @@ def _echo_write(
             source_bytes=source_bytes,
         )
         if dropped_bytes:
-            _record_dropped_delivery(state, dropped_bytes)
+            _record_delivery_event(
+                state.config.stream,
+                EchoErrorCategory.DROPPED,
+                dropped_bytes=dropped_bytes,
+                diagnostics=state.relay_diagnostics,
+            )
             return False
         mirror = state.config.mirror
         if mirror is not None:
@@ -255,23 +261,6 @@ def _echo_write(
             error_category=EchoErrorCategory.BROKEN_PIPE,
         )
     return True
-
-
-def _record_dropped_delivery(state: _DrainState, dropped_bytes: int) -> None:
-    """Publish one saturation report while leaving later echo chunks enabled."""
-    state.relay_diagnostics.fallbacks.append(
-        RelayFallback(
-            stream=state.config.stream,
-            error_category=EchoErrorCategory.DROPPED,
-        ),
-    )
-    _emit_echo_event(
-        EchoEvent(
-            stream=state.config.stream,
-            error_category=EchoErrorCategory.DROPPED,
-            dropped_bytes=dropped_bytes,
-        ),
-    )
 
 
 def _disable_echo(state: _DrainState, *, error_category: EchoErrorCategory) -> bool:

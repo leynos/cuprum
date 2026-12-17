@@ -18,8 +18,9 @@ from __future__ import annotations
 import dataclasses as dc
 import typing as typ
 
-from cuprum._bounded_delivery import BoundedDelivery, _validate_delivery_options
+from cuprum._bounded_delivery import BoundedDelivery
 from cuprum._constants import DEFAULT_ECHO_MAX_LINE_BYTES, DEFAULT_MAX_LINE_CHARS
+from cuprum._delivery_options import _validate_delivery_options
 from cuprum._idle_heartbeat import _validate_idle_options
 from cuprum.echo_events import BrokenPipePolicy, _parse_broken_pipe_policy
 from cuprum.sh._capture_options import _resolve_capture as _resolve_capture
@@ -40,11 +41,7 @@ from cuprum.sh.stdio_rules import (
     _validate_stdio_targets as _validate_stdio_targets,
 )
 
-# ``RunOutputOptions.sink`` is public and its annotation names ``sinks``, so
-# ``typing.get_type_hints`` must resolve ``sinks`` from this module's globals —
-# a type-checking block would break that. Ruff reads an annotation-only use as
-# type-only and suggests moving it; the run-time sink construction that used to
-# keep this import visibly run-time now lives in ``cuprum.sh._convenience_sink``.
+# Keep the public sink annotation resolvable by typing.get_type_hints.
 from cuprum.sinks import base as sinks  # ruff: ignore[typing-only-first-party-import]
 
 if typ.TYPE_CHECKING:

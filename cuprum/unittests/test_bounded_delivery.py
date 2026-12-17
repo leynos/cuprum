@@ -314,6 +314,7 @@ def test_bounded_delivery_is_keyword_only_and_exported_from_both_packages() -> N
         ("4", None, TypeError),
         (4, "0.1", TypeError),
         (4, -0.1, ValueError),
+        (4, 1e300, ValueError),
         (4, math.inf, ValueError),
         (4, math.nan, ValueError),
     ],

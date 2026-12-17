@@ -1,0 +1,112 @@
+"""Observable contracts of the bounded presentation measurement workload."""
+
+from __future__ import annotations
+
+import tracemalloc
+from unittest import mock
+
+import pytest
+
+from benchmarks.delivery_bench import _parser, main
+from benchmarks.delivery_workloads import (
+    _command_trial,
+    _MeasuredSink,
+    _percentiles,
+    _queue_trial,
+    _QueueCase,
+    _worker_memory,
+)
+
+
+@pytest.mark.parametrize("phase", ["write", "flush"])
+def test_blocked_burst_accounts_for_every_source_byte(phase: str) -> None:
+    """The controlled active item cannot consume queued source-byte capacity."""
+    outcome = _queue_trial(_QueueCase(16, 8, 4, 0.0, phase))
+    assert outcome["queued_peak_source_bytes"] == 16, (
+        "two chunks should fit behind the active operation"
+    )
+    assert outcome["active_payload_bytes"] == 8, "one chunk should remain active"
+    assert outcome["rejected_source_bytes"] == 16, "two excess chunks should be refused"
+    assert outcome["unconfirmed_source_bytes"] == 24, (
+        "settlement should report active and queued bytes"
+    )
+
+
+@pytest.mark.parametrize("mode", ["capture-only", "inline", "bounded"])
+def test_command_measurement_preserves_independent_capture(mode: str) -> None:
+    """Public run_sync measurements verify capture as well as sink side effects."""
+    outcome = _command_trial(mode, 128, 128)
+    assert outcome["captured_bytes"] == 128, (
+        "capture must include the complete command output"
+    )
+    assert outcome["delivered_bytes"] == (0 if mode == "capture-only" else 128), (
+        "only echo-enabled modes should present output"
+    )
+    elapsed = outcome["full_run_sync_seconds"]
+    assert isinstance(elapsed, float), "the timer should return floating-point seconds"
+    assert elapsed > 0, "the synchronous trial must consume time"
+
+
+@pytest.mark.parametrize(
+    "dimension", ["--trials", "--capacities", "--chunk-bytes", "--workers"]
+)
+def test_benchmark_rejects_empty_workloads(dimension: str) -> None:
+    """An empty sweep cannot be published as measurement evidence."""
+    with pytest.raises(SystemExit):
+        _parser().parse_args([dimension, "0"])
+
+
+def test_percentiles_use_observed_nearest_rank() -> None:
+    """The 95th percentile of twenty ordered observations is the nineteenth."""
+    assert _percentiles([float(value) for value in range(1, 21)])[
+        "p95"
+    ] == pytest.approx(19.0), "nearest rank must select the nineteenth sample"
+
+
+def test_oversized_priming_chunk_is_a_configuration_error() -> None:
+    """Reject impossible trials before waiting for a blocked call."""
+    with pytest.raises(ValueError, match="initial chunk"):
+        _queue_trial(_QueueCase(1, 2, 1, 0.0, "write"))
+
+
+def test_watchdog_outlasts_requested_settlement() -> None:
+    """A long settlement trial must not measure the watchdog instead."""
+    grace = 15.0
+    sink = _MeasuredSink("write", grace_s=grace)
+    assert sink.watchdog_s > grace, "watchdog must leave time for the full grace"
+
+
+def test_failed_memory_probe_restores_tracing() -> None:
+    """A missing Linux status file must leave the caller's tracing state intact."""
+    was_tracing = tracemalloc.is_tracing()
+    with (
+        mock.patch(
+            "benchmarks.delivery_workloads._memory_bytes", side_effect=FileNotFoundError
+        ),
+        pytest.raises(FileNotFoundError),
+    ):
+        _worker_memory(1)
+    assert tracemalloc.is_tracing() == was_tracing, "tracing ownership changed"
+
+
+@pytest.mark.parametrize("arguments", [["--capacities", "1"], ["--graces", "1e300"]])
+def test_invalid_sweep_fails_before_measurement(arguments: list[str]) -> None:
+    """Invalid combinations must fail before collecting any worker samples."""
+    with mock.patch("benchmarks.delivery_bench._worker_memory") as measure:
+        with pytest.raises(ValueError, match=r"queue capacity|settlement allowances"):
+            main(arguments)
+        measure.assert_not_called()
+
+
+def test_missing_backend_fails_before_measurement() -> None:
+    """Preserve the forced Rust backend error without starting any trials."""
+    with (
+        mock.patch(
+            "benchmarks.delivery_bench.get_stream_backend",
+            side_effect=ImportError("missing extension"),
+        ),
+        mock.patch("benchmarks.delivery_bench._worker_memory") as measure,
+        pytest.raises(ImportError, match="missing extension"),
+    ):
+        main([])
+    measure.assert_not_called()

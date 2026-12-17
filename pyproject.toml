@@ -1033,7 +1033,7 @@ reason = "Five one-line fd closers. Each names one descriptor's ownership bounda
 
 [[tool.duplication_gate.allow]]
 members = [
-    "cuprum/_bounded_delivery.py",
+    "cuprum/_delivery_options.py",
     "cuprum/_idle_heartbeat.py",
     "cuprum/_pipeline_stream_fds.py",
     "cuprum/_sink_lifecycle.py",
