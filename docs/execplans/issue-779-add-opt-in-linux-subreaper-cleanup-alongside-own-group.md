@@ -1157,6 +1157,27 @@ differs; injected-double tests assert the double was actually called.
   - Lesson: a failing check on a shared host is evidence about the host until
     proven otherwise, and probe scratch must be cleaned as it is made. The `8.0`
     and `5.0` timeout experiments were both wrong answers to the wrong question.
+- 2026-12-17: With the host healthy, the review's remaining items were worked
+  and the reverted refactor landed. Each was checked against a negative control
+  where the item was about test strength:
+  - **Final records now require all six cleanup fields.** Defaulting an absent
+    one to empty or false reported a supervisor that published no cleanup
+    outcome as clean. Parameterized over the keys; reverting one field to the
+    optional decode fails it with `DID NOT RAISE`.
+  - **Both ready-line callbacks must complete.** Both work-window cases asserted
+    only that *some* callback finished — the first genuinely completed only
+    `leader-ready` and would have passed a drain that cancelled the other.
+  - **The contract scripts' duplicated helpers moved into their shared module**,
+    and the two unreachable `_wait_dead` calls are gone. Both scripts run
+    end-to-end.
+  - **`_work_deadline_for_drain` reuses `_work_deadline`**, so the drain and the
+    post-drain checks cannot disagree about when work was late.
+  - **The required-field validators share one absence check**, which the
+    duplication gate flagged when they were written out three times.
+  - Two items were attempted and reverted: narrowing the expiry reconcile to
+    `_DrainPair` (ruff then demanded the `return None` back), and retrieving a
+    released reader's outcome (the doubles raise a designed sentinel there, so
+    surfacing it fails cases that are correct).
 
 ## Outcomes & retrospective
 
