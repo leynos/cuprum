@@ -2692,7 +2692,9 @@ when the consumer frees space, not when the notified producer resumes.
   clean end. Bytes that did not fit the queue afterwards exist only in the
   run's capture, and nowhere at all when that stream's capture is off.
 - `FAILED` — the drain or the supervisor failed. Iteration and `wait_eof()`
-  raise `LiveStreamError`, chained to the original cause.
+  raise `LiveStreamError`, chained to the original cause, except that iteration
+  stops normally once `aclose()` has closed the reader; `wait_eof()` still
+  raises.
 
 `EOF` and `TRUNCATED_BY_SETTLEMENT` drain queued chunks before iteration stops.
 `READER_CLOSED` discards them, as does closing the reader after another
@@ -4423,18 +4425,22 @@ enforced. When a timeout expires, Cuprum terminates the subprocess, waits for
 `TerminateProcess` on Windows), and raises `TimeoutExpired` (mirroring
 `subprocess.TimeoutExpired`).
 
-Any output already captured before the timeout fired is preserved on the
-exception: `exc.output` / `exc.stderr` hold the partial stdout/stderr (or
-`None` when the stream was not captured or a `FileBackedCapture` spilled it to
-a file), so callers can inspect what the command produced before it was killed.
+What reached the exception depends on each stream's capture policy, exactly as
+it would on a completed result; a bounded policy may also have discarded part
+of what the child wrote. `TimeoutExpired.output` and `.stderr` are
+`str | bytes | None`: text in text mode, the child's bytes in byte-exact mode,
+and `None` when the stream was not captured or a `FileBackedCapture` spilled it
+to a file that mode did not read back. A text-mode spill therefore reports
+`None`, while a byte-mode spill reports the bytes unless the read-back failed.
+A stream captured in memory that produced nothing before the deadline reports
+the empty value, `""` or `b""`, never `None`.
 
-Under `capture=True` with an in-memory policy those attributes are always
-strings, never `None`: a stream that produced nothing before the deadline
-reports the empty string. `TimeoutExpired.output` and `.stderr` remain
-`str | bytes | None`: they may be partial and are bytes for byte-exact runs. As
-on a completed result, `None` means the stream was not captured, or a
-`FileBackedCapture` spilled it to a file: text mode never reads a spill back,
-while byte mode reads one back and reports `None` only when that read fails.
+A pipeline reports `stderr` differently. It joins the captured stderr of the
+stages that had already settled, in stage order, and the stage that was stopped
+by the deadline contributes whatever its drain had returned: in a measured
+case, a stopped second stage's stderr was absent while the first stage's was
+present. A captured pipeline `stderr` is an empty string when no stage left any
+payload, and `None` only when that stream was not captured.
 
 Once the process has died, Cuprum gives its readers a brief, fixed window to
 observe end of file (EOF). A reader that is still waiting when the window

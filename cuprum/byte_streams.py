@@ -48,7 +48,8 @@ class StreamClosure(enum.StrEnum):
         when capture is enabled for that stream.
     FAILED:
         The drain or the supervisor failed. Iteration and ``wait_eof()`` raise
-        a chained ``LiveStreamError``.
+        a chained ``LiveStreamError``, except that iteration stops normally
+        once ``aclose()`` has closed the reader; ``wait_eof()`` still raises.
 
     Examples
     --------

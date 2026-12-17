@@ -6274,7 +6274,8 @@ reader; queued items are discarded and later live chunks are dropped from the
 reader while capture continues. `TRUNCATED_BY_SETTLEMENT` means settlement
 began before the reader reached a clean end. `FAILED` means the drain or the
 supervisor failed, and both iteration and `wait_eof()` raise `LiveStreamError`,
-chained to the original cause.
+chained to the original cause — except that iteration stops normally once
+`aclose()` has closed the reader, while `wait_eof()` still raises.
 
 `EOF` and `TRUNCATED_BY_SETTLEMENT` drain queued items before iteration stops.
 `READER_CLOSED` discards them, as does closing the reader after another
