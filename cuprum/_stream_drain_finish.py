@@ -24,13 +24,6 @@ from cuprum.stream_events import StreamOperationOutcome
 from cuprum.stream_observation import _complete_stream_operation
 
 if typ.TYPE_CHECKING:
-    from cuprum.capture_policy import CaptureStreamName
-
-# The two streams in the order every drain pair uses, so an abandoned reader is
-# reported against the stream whose policy it was reading for.
-_STREAM_NAMES: tuple[CaptureStreamName, CaptureStreamName] = ("stdout", "stderr")
-
-if typ.TYPE_CHECKING:
     from cuprum._capture_types import SpillHandle
     from cuprum._streams import _DrainState, _StreamConfig
     from cuprum.capture_policy import CapturePolicy, CaptureStreamName
