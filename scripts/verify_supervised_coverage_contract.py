@@ -13,7 +13,6 @@ from __future__ import annotations
 import contextlib
 import io
 import json
-import os
 import signal
 import sys
 import tempfile
@@ -23,11 +22,18 @@ from pathlib import Path
 
 # Sibling import: the workflow runs this file by path, so `scripts/` is
 # sys.path[0] and the package name does not resolve from a wheel install.
-from supervised_contract_inherit import run_with_inherited_output
+from supervised_contract_inherit import (
+    is_running as _is_running,
+)
+from supervised_contract_inherit import (
+    require as _require,
+)
+from supervised_contract_inherit import (
+    run_with_inherited_output,
+)
+from supervised_contract_inherit import supervised_context as _context
 
 from cuprum import (
-    ExecutionContext,
-    ProcessGroupPolicy,
     Program,
     ProgramCatalogue,
     RunOutputOptions,
@@ -81,39 +87,10 @@ sys.exit(0)
 """
 
 
-def _require(*, condition: bool, message: str) -> None:
-    """Raise ``SystemExit`` unless *condition* holds."""
-    if not condition:
-        raise SystemExit(message)
-
-
 def _python_command() -> SafeCmdBuilder:
     """Return a catalogued command running the current interpreter."""
     catalogue = ProgramCatalogue.from_programs(sys.executable, name="coverage")
     return sh.make(Program(sys.executable), catalogue=catalogue)
-
-
-def _context(
-    *,
-    env: dict[str, str],
-    timeout: float | None = None,
-) -> ExecutionContext:
-    """Return a supervised context with the caller-supplied environment."""
-    return ExecutionContext(
-        process_group=ProcessGroupPolicy.SUPERVISE_DESCENDANTS,
-        cancel_grace=0.2,
-        env=env,
-        timeout=timeout,
-    )
-
-
-def _is_running(pid: int) -> bool:
-    """Report whether *pid* still names a live process."""
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    return True
 
 
 def _check_inherited(python: SafeCmdBuilder, env: dict[str, str]) -> None:
@@ -134,19 +111,6 @@ def _check_inherited(python: SafeCmdBuilder, env: dict[str, str]) -> None:
         condition="coverage: 87.5%" in data and "coverage-note" in data,
         message=f"inherited descriptors lost output: {data!r}",
     )
-
-
-def _wait_dead(pid: int, timeout: float = 3.0) -> None:
-    """Fail unless *pid* disappears within *timeout* seconds."""
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            return
-        time.sleep(0.02)
-    msg = f"worker {pid} was still running after the run returned"
-    raise SystemExit(msg)
 
 
 def _case_env(root: Path, case: str, fmt: str = "json") -> dict[str, str]:
@@ -361,7 +325,6 @@ def _check_timeout(
         condition=not _is_running(worker),
         message="the timeout worker must be dead when the run returns",
     )
-    _wait_dead(worker)
 
 
 def main() -> int:
