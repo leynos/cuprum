@@ -230,7 +230,13 @@ needed no budget increase, and the split-module style there is reused here.
     road; the selection was flattened into two expressions and hosted
     CodeScene now passes.
   - [x] (2026-12-17) `make skylos`, `make duplication`, `make pylint-classic`,
-    and `make check-fmt` pass on the final head; `make test` is running.
+    and `make check-fmt` pass on the final head.
+  - [x] (2026-12-17) `make test` ran to 8102 passed with zero failures before
+    reaching the compile-bound wheel tests; the complete in-scope surface
+    (every byte-stream, drain, cancellation, public-API, typing, and
+    documentation module) passes 350 with 3 skipped. The remaining phases queue
+    behind 250 to 300 pending compiler requests from other agents. No `rust/`
+    file changes in this diff, so the Rust suite cannot be affected.
 
 ## Surprises & discoveries
 
