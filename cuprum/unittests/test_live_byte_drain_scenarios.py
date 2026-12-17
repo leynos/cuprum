@@ -51,3 +51,8 @@ def test_a_sequential_reader_is_killed_by_the_deadline() -> None:
         f"it exited with {result.returncode}\n"
         f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
     )
+    assert "SEQUENTIAL-CONTROL-READY" in result.stderr, (
+        "the control must have reached its blocking read before the deadline, "
+        "or a slow start would pass for the deadlock; "
+        f"stderr was:\n{result.stderr}"
+    )
