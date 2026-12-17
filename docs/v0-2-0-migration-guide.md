@@ -396,12 +396,12 @@ no longer falls back to `PATH`; a live byte handle's teardown can be bounded;
 and the live-byte guide no longer shows a read order that hangs. Audit the
 application against all four rows in Table 3 before upgrading.
 
-| Obligation         | Change                                                                                                      | Affects code that…                                                                                          |
-| ------------------ | ----------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| Required if called | [The live-byte example now drains both streams](#the-live-byte-example-now-drains-both-streams)             | copied the old `start_bytes()` recipe, reading one stream to end-of-stream before the other                 |
-| Required if called | [An explicit relative path never falls back to `PATH`](#an-explicit-relative-path-never-falls-back-to-path) | binds `"./name"` (or another relative path) and relied on it being looked up on `PATH` when no `cwd` is set |
-| Required if called | [A live byte handle's teardown can be bounded](#a-live-byte-handles-teardown-can-be-bounded)                | passes `teardown_timeout=` to a builder as a child flag                                                     |
-| Review if enabled  | [A command with no input reads end-of-file](#a-command-with-no-input-reads-end-of-file)                     | runs a command that reads its own stdin and relied on inheriting the parent's stream                        |
+| Obligation         | Change                                                                                                      | Affects code that…                                                                                                             |
+| ------------------ | ----------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| Required if called | [The live-byte example now drains both streams](#the-live-byte-example-now-drains-both-streams)             | copied the old `start_bytes()` recipe, reading one stream to end-of-stream before the other, or read one reader from two tasks |
+| Required if called | [An explicit relative path never falls back to `PATH`](#an-explicit-relative-path-never-falls-back-to-path) | binds `"./name"` (or another relative path) and relied on it being looked up on `PATH` when no `cwd` is set                    |
+| Required if called | [A live byte handle's teardown can be bounded](#a-live-byte-handles-teardown-can-be-bounded)                | passes `teardown_timeout=` to a builder as a child flag                                                                        |
+| Review if enabled  | [A command with no input reads end-of-file](#a-command-with-no-input-reads-end-of-file)                     | runs a command that reads its own stdin and relied on inheriting the parent's stream                                           |
 
 _Table 3: Upgrade checklist for applications using 0.2.0-beta3._
 
@@ -414,9 +414,13 @@ anything to stdout: the child blocks on a full pipe, so stdout never reaches
 end-of-stream, and `wait()` is never reached. The failure is a silent hang, not
 an error. `RunningBytesCommand.drain()` is new and is now the example.
 
-The change is additive. Every existing `start_bytes()` signature, reader, and
-`wait()` is unchanged, and a sequential read is still correct when only one
-stream can produce output. For a protocol that uses both streams, replace the
+The change is additive for existing signatures: every `start_bytes()` signature
+and `wait()` is unchanged, and a sequential read is still correct when only one
+stream can produce output. One reader rule is new: overlapping reads of the same
+`ByteStreamReader` from two tasks used to split the chunks between them and
+now raise `StreamClaimedError`. Callers that read one reader from two tasks
+must serialize those reads, or hand whole-stream consumption to `drain()`, and
+handle `StreamClaimedError`. For a protocol that uses both streams, replace the
 two loops with `drain()`. The old shape, which must not be copied:
 
 - `migration-live-byte-sequential`:
@@ -471,21 +475,24 @@ CHILD = (
 
 
 async def drain_both() -> tuple[bytes, int]:
-    async with await python("-c", CHILD).start_bytes(max_buffered_bytes=1024) as handle:
-        out, err = bytearray(), bytearray()
+    async with asyncio.timeout(10):
+        async with await python("-c", CHILD).start_bytes(
+            max_buffered_bytes=1024
+        ) as handle:
+            out, err = bytearray(), bytearray()
 
-        async def take_stdout(chunk):
-            out.extend(chunk.data)
+            async def take_stdout(chunk):
+                out.extend(chunk.data)
 
-        async def take_stderr(chunk):
-            err.extend(chunk.data)
+            async def take_stderr(chunk):
+                err.extend(chunk.data)
 
-        closures = await handle.drain(stdout=take_stdout, stderr=take_stderr)
-        assert closures.stdout is StreamClosure.EOF
-        assert closures.stderr is StreamClosure.EOF
-        result = await handle.wait()
-        assert result.stdout == bytes(out)
-        return bytes(out), len(err)
+            closures = await handle.drain(stdout=take_stdout, stderr=take_stderr)
+            assert closures.stdout is StreamClosure.EOF
+            assert closures.stderr is StreamClosure.EOF
+            result = await handle.wait()
+            assert result.stdout == bytes(out)
+            return bytes(out), len(err)
 
 
 assert asyncio.run(drain_both()) == (b"done", 200_000)
@@ -504,11 +511,11 @@ messages:
   whose consumer stopped.
 
 A resolved `StreamClaimedError` is a caller error: finish or `aclose()` the
-manual loop before draining, and do not overlap two drains. A
-`ConsumerCancelledError` from a callback that raised `CancelledError` means
-that callback stopped the drain; the other stream's consumer is cancelled, and
-the child is left for the handle owner, exactly as for any other `drain()`
-failure. See
+manual loop before draining, do not overlap two drains, and do not start a
+second manual read while one is awaiting the queue. A `ConsumerCancelledError`
+from a callback that raised `CancelledError` means that callback stopped the
+drain; the other stream's consumer is cancelled, and the child is left for the
+handle owner, exactly as for any other `drain()` failure. See
 [Consume both streams with `drain()`](users-guide.md#consume-both-streams-with-drain)
 for the full contract. The bounded-capture section also gains a fail-closed
 example for applications that must reject a truncated capture.

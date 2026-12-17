@@ -2667,24 +2667,27 @@ CHILD = (
 
 
 async def drain_both() -> tuple[bytes, int]:
-    async with await python("-c", CHILD).start_bytes(max_buffered_bytes=1024) as handle:
-        out, err = bytearray(), bytearray()
+    async with asyncio.timeout(10):
+        async with await python("-c", CHILD).start_bytes(
+            max_buffered_bytes=1024
+        ) as handle:
+            out, err = bytearray(), bytearray()
 
-        async def take_stdout(chunk):
-            out.extend(chunk.data)
+            async def take_stdout(chunk):
+                out.extend(chunk.data)
 
-        async def take_stderr(chunk):
-            err.extend(chunk.data)
+            async def take_stderr(chunk):
+                err.extend(chunk.data)
 
-        closures = await handle.drain(stdout=take_stdout, stderr=take_stderr)
-        # Both streams reached their own end; the child may still be running.
-        assert closures.stdout is StreamClosure.EOF
-        assert closures.stderr is StreamClosure.EOF
-        assert closures.both_ended_cleanly()
-        result = await handle.wait()
-        assert result.stdout == bytes(out)
-        assert result.stderr == bytes(err)
-        return bytes(out), len(err)
+            closures = await handle.drain(stdout=take_stdout, stderr=take_stderr)
+            # Both streams reached their own end; the child may still be running.
+            assert closures.stdout is StreamClosure.EOF
+            assert closures.stderr is StreamClosure.EOF
+            assert closures.both_ended_cleanly()
+            result = await handle.wait()
+            assert result.stdout == bytes(out)
+            assert result.stderr == bytes(err)
+            return bytes(out), len(err)
 
 
 assert asyncio.run(drain_both()) == (b"done", 200_000)
@@ -2791,10 +2794,11 @@ consumer can outlast it.
 
 Exactly one consumer may own a reader at a time. A `drain()` refuses a reader
 that another in-flight drain owns, or one a manual read is awaiting, and
-acquires both readers or neither; the refusal is `StreamClaimedError`, naming
-the stream. This is a misuse rather than an ordinary outcome, and it exists
-because two consumers on one reader would each receive half the chunks and a
-plausible-looking subsequence of the child's output.
+acquires both readers or neither; a second manual read that starts while one is
+awaiting the same reader is refused too. The refusal is `StreamClaimedError`,
+naming the stream. This is a misuse rather than an ordinary outcome, and it
+exists because two consumers on one reader would each receive half the chunks
+and a plausible-looking subsequence of the child's output.
 
 The rule covers genuine overlap only. A manual loop that has finished releases
 its reader, so reading one stream by hand and then handing both to `drain()` is
@@ -2961,25 +2965,28 @@ CHILD = (
 
 
 async def gather_both() -> tuple[bytes, int]:
-    async with await python("-c", CHILD).start_bytes(max_buffered_bytes=1024) as handle:
+    async with asyncio.timeout(10):
+        async with await python("-c", CHILD).start_bytes(
+            max_buffered_bytes=1024
+        ) as handle:
 
-        async def read_all(reader):
-            received = bytearray()
-            async for chunk in reader:
-                received.extend(chunk.data)
-            return bytes(received)
+            async def read_all(reader):
+                received = bytearray()
+                async for chunk in reader:
+                    received.extend(chunk.data)
+                return bytes(received)
 
-        # Both readers are serviced at once, so neither can block the child
-        # while the other is being awaited.
-        out, err = await asyncio.gather(
-            read_all(handle.stdout),
-            read_all(handle.stderr),
-        )
-        assert handle.stdout.closure is StreamClosure.EOF
-        assert handle.stderr.closure is StreamClosure.EOF
-        result = await handle.wait()
-        assert result.stdout == out
-        return out, len(err)
+            # Both readers are serviced at once, so neither can block the child
+            # while the other is being awaited.
+            out, err = await asyncio.gather(
+                read_all(handle.stdout),
+                read_all(handle.stderr),
+            )
+            assert handle.stdout.closure is StreamClosure.EOF
+            assert handle.stderr.closure is StreamClosure.EOF
+            result = await handle.wait()
+            assert result.stdout == out
+            return out, len(err)
 
 
 assert asyncio.run(gather_both()) == (b"done", 200_000)
@@ -3025,25 +3032,26 @@ async def interactive() -> bytes:
         await released.wait()
         yield b"ping\n"
 
-    async with await python("-c", CHILD).start_bytes(
-        stdin=StdinStream(produce())
-    ) as handle:
-        await handle.stderr.aclose()  # this protocol does not use stderr
-        seen = bytearray()
-        async for chunk in handle.stdout:
-            seen.extend(chunk.data)
-            if seen.endswith(b"ready>"):
-                break
-        assert bytes(seen) == b"ready>"
-        assert handle.result is None, "the child is still running at the barrier"
-        released.set()
-        async for chunk in handle.stdout:
-            seen.extend(chunk.data)
-        assert handle.stdout.closure is StreamClosure.EOF
-        assert handle.stderr.closure is StreamClosure.READER_CLOSED
-        result = await handle.wait()
-        assert result.ok
-        return bytes(seen)
+    async with asyncio.timeout(10):
+        async with await python("-c", CHILD).start_bytes(
+            stdin=StdinStream(produce())
+        ) as handle:
+            await handle.stderr.aclose()  # this protocol does not use stderr
+            seen = bytearray()
+            async for chunk in handle.stdout:
+                seen.extend(chunk.data)
+                if seen.endswith(b"ready>"):
+                    break
+            assert bytes(seen) == b"ready>"
+            assert handle.result is None, "the child is still running at the barrier"
+            released.set()
+            async for chunk in handle.stdout:
+                seen.extend(chunk.data)
+            assert handle.stdout.closure is StreamClosure.EOF
+            assert handle.stderr.closure is StreamClosure.READER_CLOSED
+            result = await handle.wait()
+            assert result.ok
+            return bytes(seen)
 
 
 assert asyncio.run(interactive()) == b"ready>echo:ping\n"

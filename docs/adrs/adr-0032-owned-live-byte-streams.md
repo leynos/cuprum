@@ -332,8 +332,10 @@ would not be one total budget. The supported recipe is an outer
 interaction and therefore stops and settles the child; the guide publishes it.
 This keeps `drain()` clear of the deadline redesign tracked separately.
 
-The independent readers are unchanged and remain first-class, as this ADR
-required. They express interactions `drain()` cannot: observing a stdout
-prefix, coordinating a barrier, writing or closing stdin, and closing an unused
-reader while the child continues. The guide explains those cases and shows both
-a correct `asyncio.gather()` shape and an interactive example.
+The independent readers remain available and first-class, as this ADR required,
+with one ownership rule added: overlapping reads of one reader now raise
+`StreamClaimedError` instead of splitting the stream. They express interactions
+`drain()` cannot: observing a stdout prefix, coordinating a barrier, writing or
+closing stdin, and closing an unused reader while the child continues. The
+guide explains those cases and shows both a correct `asyncio.gather()` shape
+and an interactive example.
