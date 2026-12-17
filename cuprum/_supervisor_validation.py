@@ -204,7 +204,53 @@ __all__ = [
     "_optional_bool",
     "_optional_int",
     "_optional_seconds",
+    "_required_bool",
+    "_required_list",
+    "_required_seconds",
     "_seconds_field",
     "_string",
     "_typed_list",
 ]
+
+
+def _required_list[T](
+    message: cabc.Mapping[str, object],
+    key: str,
+    kind: type[T],
+) -> tuple[T, ...]:
+    """Return a required typed list field, refusing an absent one.
+
+    Unlike :func:`_typed_list`, an absent field is an error rather than an
+    empty list: a final record that omits its cleanup fields is malformed, not
+    a clean outcome.
+
+    Returns
+    -------
+    tuple[T, ...]
+        The field's values.
+
+    Raises
+    ------
+    _ProtocolError
+        If the field is absent or not a list of the expected kind.
+    """
+    if key not in message:
+        msg = f"record has no {key} field"
+        raise _ProtocolError(msg)
+    return _typed_list(message[key], key, kind)
+
+
+def _required_bool(message: cabc.Mapping[str, object], key: str) -> bool:
+    """Return a required boolean field, refusing an absent one."""
+    if key not in message:
+        msg = f"record has no {key} field"
+        raise _ProtocolError(msg)
+    return _optional_bool(message, key)
+
+
+def _required_seconds(message: cabc.Mapping[str, object], key: str) -> float:
+    """Return a required seconds field, refusing an absent one."""
+    if key not in message:
+        msg = f"record has no {key} field"
+        raise _ProtocolError(msg)
+    return _optional_seconds(message, key)
