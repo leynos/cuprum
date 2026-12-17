@@ -203,11 +203,12 @@ async def sequential_reader_blocks() -> None:
     """
     # No internal bound exists on purpose: the supervisor's deadline is the
     # evidence, so a bound here would hide the control's own result. The marker
-    # is written before the blocking read so the calling test can prove the
-    # scenario reached the read rather than stalling during startup.
+    # is written only after the child is spawned, immediately before the
+    # blocking read, so a stall during startup leaves no marker and the calling
+    # test cannot mistake it for the deadlock.
+    handle = await _PYTHON("-c", _STDERR_FIRST).start_bytes(max_buffered_bytes=_BOUND)
     sys.stderr.write("SEQUENTIAL-CONTROL-READY\n")
     sys.stderr.flush()
-    handle = await _PYTHON("-c", _STDERR_FIRST).start_bytes(max_buffered_bytes=_BOUND)
     async for _chunk in handle.stdout:
         pass
     async for _chunk in handle.stderr:
