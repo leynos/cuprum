@@ -1009,11 +1009,14 @@ heartbeat supplies a frozen `IdleEvent` with the observation scope, elapsed
 total and idle seconds, and an execution ID for single commands. Pipeline
 events have no execution ID because one aggregate heartbeat watches output from
 several stages. The hook runs synchronously on the run's event loop and must
-return promptly. Exceptions, an explicitly raised `asyncio.CancelledError`, and
-invalid return values are logged and isolated from the command. The existing
-`on_idle` callback continues to receive its two elapsed values and replaces the
-text renderer. Registering a structured observer does not replace either
-`on_idle` or the built-in renderer.
+return promptly. A blocking hook can delay stream reads, timeout handling and
+cancellation. Hand slow exports off to a bounded queue without waiting for
+space. Ordinary exceptions, an explicitly raised `asyncio.CancelledError` and
+invalid return values are isolated from the command. As with the synchronous
+heartbeat diagnostic, `KeyboardInterrupt` and `SystemExit` retain their
+process-level behaviour. The existing `on_idle` callback continues to receive
+its two elapsed values and replaces the text renderer. Registering a structured
+observer does not replace either `on_idle` or the built-in renderer.
 
 `cuprum.adapters.idle.IdleMetricsHook` records a heartbeat counter with only
 the bounded command or pipeline scope label. `IdleTracingHook` adds the event

@@ -1,13 +1,16 @@
 # Architectural decision record (ADR) 039: Isolate structured idle observation
 
+Renumbered from 0038 on 2026-12-17 (duplicate number)
+
 ## Status
 
-Proposed. Add an opt-in structured event channel for idle heartbeats, with
-observer and adapter failures isolated from command execution.
+Proposed for adoption with pull request #877.[^1] The implementation isolates
+failures from prompt synchronous observers and adapters. It preserves the
+existing heartbeat policy for process-level control flow.
 
 ## Date
 
-2026-12-16.
+2026-12-17.
 
 ## Context and problem statement
 
@@ -23,8 +26,8 @@ events to those hooks could make a metrics integration error fail a command.
 The heartbeat's observation must leave the child result, process lifetime,
 timeout, and cancellation behaviour unchanged.
 
-Issue #424[^1] follows pull request #398.[^2] The review discussion[^3] called
-for isolating failures in adapters for issue #359.[^4]
+Issue #424[^2] follows pull request #398.[^3] The review discussion[^4] called
+for isolating failures in adapters for issue #359.[^5]
 
 ## Decision drivers
 
@@ -48,9 +51,11 @@ for isolating failures in adapters for issue #359.[^4]
 - **Add a dedicated idle-observation channel.** Proposed. It keeps heartbeat
   observation independent and gives adapters one bounded event contract.
 
-## Proposed event contract
+## Proposed direction
 
-`IdleEvent` is immutable and contains:
+### Event contract
+
+Each immutable `IdleEvent` describes a single due tick.
 
 | Field           | Meaning                                                             | Bound                                         |
 | --------------- | ------------------------------------------------------------------- | --------------------------------------------- |
@@ -64,7 +69,7 @@ exception text, or caller-defined labels. A pipeline observes streams across
 multiple child processes, so assigning one stage's execution ID to its
 aggregate heartbeat would imply a correlation the observation does not have.
 
-## Proposed direction
+### Registration and delivery
 
 `cuprum.idle_observation` owns `IdleEvent`, the hook type, and
 `observe_idle(hook)`. Its token-backed registration is context-local and
@@ -78,12 +83,12 @@ later structured events because no further heartbeats fall due. This keeps the
 count aligned with attempted notifications. A bounded delivery worker reports
 sink errors separately through `DELIVERY_ERROR`.
 
-Provide `cuprum.adapters.idle.IdleMetricsHook` and `IdleTracingHook`. The
-metrics hook increments `cuprum_idle_heartbeats_total` once per event, with
-`scope` as its sole label. The tracing hook adds a `cuprum.idle` event to a
-caller-owned span. It records `cuprum.scope`, `cuprum.elapsed_total`,
-`cuprum.elapsed_idle`, and `cuprum.exec_id` when the ID is present. Neither
-adapter modifies execution metrics or creates a new span.
+Register `cuprum.adapters.idle.IdleMetricsHook` and `IdleTracingHook` through
+`observe_idle`. The metrics hook increments `cuprum_idle_heartbeats_total` once
+per event, with `scope` as its sole label. The tracing hook adds a
+`cuprum.idle` event to a caller-owned span. It records `cuprum.scope`,
+`cuprum.elapsed_total`, `cuprum.elapsed_idle`, and `cuprum.exec_id` when the ID
+is present. Neither adapter modifies execution metrics or creates a new span.
 
 An `Exception`, an explicitly raised `asyncio.CancelledError`, or a non-`None`
 return disables that hook for the rest of the run and causes one sanitized
@@ -100,10 +105,13 @@ category uses a fixed set of standard exception names or `InvalidReturn`.
 Logging avoids reporting adapter failures back through a failing collector, so
 there is no disablement counter.
 
-Tests should cover registration and event fields, single commands and
-pipelines, observer and adapter failures, metrics and tracing output,
-cancellation, and timeout cleanup. The user guide should explain how
-`observe_idle` relates to `idle_after` and `on_idle`.
+## Goals and non-goals
+
+A collector or span that rejects an event must leave the child result, other
+observers, and diagnostic delivery unchanged. The callback contract requires
+prompt completion. Running blocking exporters, supervising arbitrary user code,
+and intercepting a request to interrupt or exit the parent process are outside
+this contract.
 
 ## Known risks and limitations
 
@@ -115,12 +123,24 @@ created it and in last-in-first-out order.
 
 ## Outstanding decisions
 
-- Accept or revise the event contract and failure policy before treating the
-  design as approved.
+The decision for review is whether to adopt the synchronous observer contract
+with the implementation in pull request #877.[^1]
 
-[^1]: [Issue #424](https://github.com/leynos/cuprum/issues/424).
-[^2]: [Pull request #398](https://github.com/leynos/cuprum/pull/398).
-[^3]: [Originating review discussion][discussion].
-[^4]: [Issue #359](https://github.com/leynos/cuprum/issues/359).
+## Architectural rationale
+
+The watchdog samples both durations once and invokes hooks without awaiting
+them. This preserves tick order and avoids adding queues, tasks or shutdown
+deadlines. An explicit `CancelledError` raised inside a synchronous hook can be
+isolated because the hook contains no suspension point for delivery of task
+cancellation. Cancellation at the watchdog's own awaits still propagates.
+Swallowing `KeyboardInterrupt` or `SystemExit` would prevent the parent from
+honouring process-level control flow, contrary to the existing heartbeat
+contract.
+
+[^1]: [Pull request #877](https://github.com/leynos/cuprum/pull/877).
+[^2]: [Issue #424](https://github.com/leynos/cuprum/issues/424).
+[^3]: [Pull request #398](https://github.com/leynos/cuprum/pull/398).
+[^4]: [Originating review discussion][discussion].
+[^5]: [Issue #359](https://github.com/leynos/cuprum/issues/359).
 
 [discussion]: https://github.com/leynos/cuprum/pull/398#issuecomment-5701644370
