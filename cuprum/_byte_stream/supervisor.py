@@ -111,16 +111,22 @@ class _Supervisor:
     def _notify(self, stream: EchoStream, finished: asyncio.Task[None]) -> None:
         """Record how *finished* ended, then cancel any running sibling."""
         if finished not in self._cancelled_by_us:
-            # ``exception()`` also retrieves the value, so a failure cannot be
-            # reported at collection. A cancelled worker has no exception to
-            # retrieve, so its cancellation is recorded instead: it carries any
-            # message the consumer cancelled itself with, which
-            # ``ConsumerCancelledError`` chains.
-            ending: BaseException | None = (
-                asyncio.CancelledError()
-                if finished.cancelled()
-                else finished.exception()
-            )
+            ending: BaseException | None
+            if finished.cancelled():
+                # ``result()`` raises the cancellation the task actually ended
+                # with, preserving the consumer's own message and traceback; a
+                # newly constructed ``CancelledError`` would discard both. The
+                # first retrieval is the one that carries them.
+                try:
+                    finished.result()
+                except asyncio.CancelledError as cancelled:
+                    ending = cancelled
+                else:  # pragma: no cover - a cancelled task has no result
+                    ending = asyncio.CancelledError()
+            else:
+                # ``exception()`` also retrieves the value, so a failure cannot
+                # be reported at collection.
+                ending = finished.exception()
             self._endings[finished] = (stream, ending)
         if finished.cancelled() or finished.exception() is not None:
             self._cancel_others(finished)

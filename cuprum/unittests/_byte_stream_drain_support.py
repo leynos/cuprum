@@ -16,12 +16,13 @@ from __future__ import annotations
 import asyncio
 import typing as typ
 
+from cuprum._byte_stream.claim import _StreamClaim
 from cuprum.unittests._live_byte_stream_support import _PYTHON
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
-    from cuprum import ByteChunk, RunningBytesCommand
+    from cuprum import ByteChunk, ByteStreamReader, RunningBytesCommand
 
 __all__ = [
     "AWAIT_TIMEOUT_S",
@@ -32,6 +33,7 @@ __all__ = [
     "collect",
     "discard",
     "start",
+    "wait_until_claimed",
 ]
 
 #: Bytes each child writes to one stream before its four bytes to the other.
@@ -113,3 +115,24 @@ async def discard(_chunk: ByteChunk) -> None:
         The chunk to ignore.
     """
     await asyncio.sleep(0)
+
+
+async def wait_until_claimed(reader: ByteStreamReader) -> None:
+    """Wait until *reader* is claimed by a consumer.
+
+    The claim is set synchronously when a drain starts or a manual read begins,
+    so observing it replaces a fixed delay with the precondition each contention
+    test actually depends on. A runner slow enough to matter makes this wait,
+    not fail.
+
+    Parameters
+    ----------
+    reader : ByteStreamReader
+        The reader whose claim is awaited.
+    """
+    deadline = asyncio.get_running_loop().time() + AWAIT_TIMEOUT_S
+    while reader._claim is _StreamClaim.FREE:
+        assert asyncio.get_running_loop().time() < deadline, (
+            "the holding consumer never claimed its reader"
+        )
+        await asyncio.sleep(0.01)

@@ -25,6 +25,9 @@ from cuprum import (
     StreamClosure,
     sh,
 )
+from cuprum.unittests._byte_stream_drain_support import (
+    wait_until_claimed as _wait_until_claimed,
+)
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
@@ -85,7 +88,7 @@ def test_repeated_cancellation_of_a_drain_leaves_both_readers_free() -> None:
         handle, _event, release = await _held_handle()
         try:
             running = asyncio.ensure_future(handle.drain(stdout=_quiet))
-            await asyncio.sleep(0.05)
+            await _wait_until_claimed(handle.stdout)
             running.cancel()
             await asyncio.sleep(0)
             running.cancel()
@@ -197,7 +200,7 @@ def test_terminate_during_a_drain_settles_and_reports_closures() -> None:
         handle, _event, release = await _held_handle()
         try:
             running = asyncio.ensure_future(handle.drain(stdout=_quiet))
-            await asyncio.sleep(0.1)
+            await _wait_until_claimed(handle.stdout)
             result = await asyncio.wait_for(handle.terminate(), _AWAIT_TIMEOUT_S)
             closures = await asyncio.wait_for(running, _AWAIT_TIMEOUT_S)
             expected = {1} if sys.platform == "win32" else {-15, -9}
@@ -215,14 +218,25 @@ def test_terminate_during_a_drain_settles_and_reports_closures() -> None:
 def test_a_caught_consumer_failure_can_be_recovered_by_draining_again() -> None:
     """After a caught failure the caller may drain the remainder and settle."""
 
-    async def scenario() -> None:
-        """Fail the first attempt, then drain the rest inside the same context."""
+    async def scenario() -> tuple[bytes, bytes]:
+        """Fail the first attempt, then release the child and drain the rest."""
+        released = asyncio.Event()
+
+        async def produce() -> cabc.AsyncIterator[bytes]:
+            """Hold the child after its first bytes until the test releases it."""
+            await released.wait()
+            for _ in ():
+                yield b""
+
         code = (
             "import sys\n"
-            "sys.stdout.buffer.write(b'one-two')\n"
+            "sys.stdout.buffer.write(b'one-')\n"
             "sys.stdout.buffer.flush()\n"
             "sys.stderr.buffer.write(b'err')\n"
             "sys.stderr.buffer.flush()\n"
+            "sys.stdin.buffer.read()\n"
+            "sys.stdout.buffer.write(b'two')\n"
+            "sys.stdout.buffer.flush()\n"
         )
         seen = bytearray()
 
@@ -233,33 +247,45 @@ def test_a_caught_consumer_failure_can_be_recovered_by_draining_again() -> None:
             message = "stop here"
             raise ValueError(message)
 
-        async with await _PYTHON("-c", code).start_bytes(
+        handle = await _PYTHON("-c", code).start_bytes(
+            stdin=StdinStream(produce()),
             max_buffered_bytes=512,
-        ) as handle:
-            with pytest.raises(ValueError, match="stop here"):
-                await handle.drain(stdout=fail_once)
-            rest = bytearray()
+        )
+        async with handle:
+            try:
+                with pytest.raises(ValueError, match="stop here"):
+                    await asyncio.wait_for(
+                        handle.drain(stdout=fail_once),
+                        _AWAIT_TIMEOUT_S,
+                    )
+                released.set()
+                rest = bytearray()
 
-            async def take(chunk: ByteChunk) -> None:
-                """Record the remaining stdout bytes."""
-                await asyncio.sleep(0)
-                rest.extend(chunk.data)
+                async def take(chunk: ByteChunk) -> None:
+                    """Record the remaining stdout bytes."""
+                    await asyncio.sleep(0)
+                    rest.extend(chunk.data)
 
-            closures = await asyncio.wait_for(
-                handle.drain(stdout=take, stderr=_quiet),
-                _AWAIT_TIMEOUT_S,
-            )
-            result = await asyncio.wait_for(handle.wait(), _AWAIT_TIMEOUT_S)
+                closures = await asyncio.wait_for(
+                    handle.drain(stdout=take, stderr=_quiet),
+                    _AWAIT_TIMEOUT_S,
+                )
+                result = await asyncio.wait_for(handle.wait(), _AWAIT_TIMEOUT_S)
+            finally:
+                released.set()
         assert result.ok, f"the child exited {result.exit_code}"
         assert closures.both_ended_cleanly(), (
             "a recovered drain must reach a clean end on both streams"
         )
-        assert seen + rest == b"one-two", (
-            f"no byte may be replayed or lost across the recovery, saw "
-            f"{bytes(seen)!r} then {bytes(rest)!r}"
-        )
+        return bytes(seen), bytes(rest)
 
-    asyncio.run(scenario())
+    seen, rest = asyncio.run(scenario())
+    assert rest, "the recovery must deliver the unread remainder, not an empty tail"
+    assert seen == b"one-", f"the failed drain must have seen the prefix, saw {seen!r}"
+    assert seen + rest == b"one-two", (
+        f"no byte may be replayed or lost across the recovery, saw "
+        f"{seen!r} then {rest!r}"
+    )
 
 
 def test_a_self_cancelled_stderr_consumer_names_stderr() -> None:
@@ -297,7 +323,7 @@ def test_two_simultaneous_drains_contend_and_exactly_one_is_refused() -> None:
         try:
             first = asyncio.ensure_future(handle.drain(stdout=_quiet))
             # Let the first drain claim both readers before the second is made.
-            await asyncio.sleep(0.05)
+            await _wait_until_claimed(handle.stdout)
             with pytest.raises(StreamClaimedError):
                 await handle.drain(stderr=_quiet)
             release()

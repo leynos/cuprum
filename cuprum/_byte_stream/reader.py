@@ -58,9 +58,10 @@ class ByteStreamReader:
     consumer would split the stream between them, so it is refused with
     :class:`~cuprum.sh.StreamClaimedError` rather than silently shared. The
     refusal covers genuine overlap only — a helper drain running while a manual
-    read is in flight, or two overlapping helper drains. Finishing one manual
-    loop and then calling ``drain()`` is supported, because the manual claim is
-    held only while a read is awaiting the queue.
+    read is in flight, two overlapping helper drains, or two manual reads
+    awaiting the same reader. Finishing one manual loop and then calling
+    ``drain()`` is supported, because the manual claim is held only while a read
+    is awaiting the queue.
 
     Examples
     --------
