@@ -140,21 +140,23 @@ def test_a_drain_cancelled_while_backpressured_releases_both_claims() -> None:
             """Hold the drain on the first chunk, leaving the queue to fill."""
             await held.wait()
 
-        running = asyncio.ensure_future(handle.drain(stdout=blocking))
-        await _wait_until_backpressured(handle.stdout)
-        running.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await asyncio.wait_for(running, _AWAIT_TIMEOUT_S)
-        # The live queue caps retention at the bound regardless of the payload.
-        assert handle.stdout.buffered_bytes <= 512, (
-            "the queue must never exceed its bound across a cancellation"
-        )
-        held.set()
-        await asyncio.wait_for(
-            handle.drain(stdout=_quiet, stderr=_quiet),
-            _AWAIT_TIMEOUT_S,
-        )
-        await asyncio.wait_for(handle.wait(), _AWAIT_TIMEOUT_S)
+        async with handle:
+            running = asyncio.ensure_future(handle.drain(stdout=blocking))
+            await _wait_until_backpressured(handle.stdout)
+            running.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(running, _AWAIT_TIMEOUT_S)
+            # The live queue caps retention at the bound regardless of the
+            # payload.
+            assert handle.stdout.buffered_bytes <= 512, (
+                "the queue must never exceed its bound across a cancellation"
+            )
+            held.set()
+            await asyncio.wait_for(
+                handle.drain(stdout=_quiet, stderr=_quiet),
+                _AWAIT_TIMEOUT_S,
+            )
+            await asyncio.wait_for(handle.wait(), _AWAIT_TIMEOUT_S)
 
     asyncio.run(scenario())
 
