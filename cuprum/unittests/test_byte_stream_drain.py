@@ -249,22 +249,39 @@ def test_drain_reports_the_closures_a_reader_already_reached() -> None:
     """A reader closed before the drain reports ``READER_CLOSED``, not ``EOF``."""
 
     async def scenario() -> StreamClosures:
-        """Close stdout, then drain both readers."""
+        """Close stdout before releasing the child, then drain both readers."""
+        released = asyncio.Event()
+
+        async def produce() -> cabc.AsyncIterator[bytes]:
+            """Hold the child open until stdout has been closed."""
+            await released.wait()
+            for _ in ():
+                yield b""
+
         code = (
             "import sys\n"
             "sys.stdout.buffer.write(b'out')\n"
             "sys.stdout.buffer.flush()\n"
             "sys.stderr.buffer.write(b'err')\n"
             "sys.stderr.buffer.flush()\n"
+            "sys.stdin.buffer.read()\n"
         )
-        async with await _start(code) as handle:
-            await handle.stdout.aclose()
-            err = bytearray()
-            closures = await asyncio.wait_for(
-                handle.drain(stderr=_collect(err)),
-                _AWAIT_TIMEOUT_S,
-            )
-            result = await handle.wait()
+        handle = await _PYTHON("-c", code).start_bytes(
+            stdin=StdinStream(produce()),
+            max_buffered_bytes=_SMALL_BOUND,
+        )
+        err = bytearray()
+        async with handle:
+            try:
+                await handle.stdout.aclose()
+                released.set()
+                closures = await asyncio.wait_for(
+                    handle.drain(stderr=_collect(err)),
+                    _AWAIT_TIMEOUT_S,
+                )
+                result = await handle.wait()
+            finally:
+                released.set()
         assert result.ok, f"the child exited {result.exit_code}"
         assert bytes(err) == b"err", f"stderr received {bytes(err)!r}"
         return closures

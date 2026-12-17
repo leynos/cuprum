@@ -187,7 +187,21 @@ needed no budget increase, and the split-module style there is reused here.
   `cuprum/_byte_stream/` (`claim.py`, `drain.py`, `supervisor.py`) that the
   snapshot's file list had not yet recorded. The snapshot entry is updated and
   the test passes alone; no `rust/` file changed.
-- [ ] Milestone 4: CodeRabbit review, draft pull request readiness, merge.
+- [x] (2026-12-17) Final CodeRabbit round: eight findings and one unverified
+  check. Fixed the real ones: the supervisor now retrieves a cancelled worker
+  with `result()` so the consumer's own cancellation message survives into
+  `ConsumerCancelledError.__cause__` (with a message-preserving regression
+  test); the recovery test splits the child's output deterministically on
+  stdin; the retention test now measures traced peak growth over an 8 MiB
+  payload rather than only the queue bound; the failure test proves claim
+  release by draining again; the closed-reader test holds the child on stdin so
+  `aclose()` cannot race EOF; fixed sleeps were replaced by an observed claim
+  moved into the shared support module; and every new live-reader documentation
+  example now carries an outer `asyncio.timeout()`. The migration guide,
+  ADR-032 amendment, users' guide, and reader docstring now state that
+  overlapping reads of one reader raise `StreamClaimedError`. The unbounded
+  join finding remains declined by the standing disposition below.
+- [ ] Milestone 4: final gate pass, draft pull request readiness, merge.
 
 ### Standing dispositions
 

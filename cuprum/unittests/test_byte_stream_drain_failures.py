@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import io
+import tracemalloc
 import typing as typ
 
 import pytest
@@ -25,7 +26,13 @@ from cuprum import (
 from cuprum.unittests._byte_stream_drain_support import (
     AWAIT_TIMEOUT_S as _AWAIT_TIMEOUT_S,
 )
+from cuprum.unittests._byte_stream_drain_support import (
+    PAYLOAD as _PAYLOAD,
+)
 from cuprum.unittests._byte_stream_drain_support import start as _start
+from cuprum.unittests._byte_stream_drain_support import (
+    wait_until_claimed as _wait_until_claimed,
+)
 from cuprum.unittests._live_byte_stream_support import _PYTHON
 
 if typ.TYPE_CHECKING:
@@ -61,6 +68,11 @@ def test_drain_propagates_a_consumer_failure_and_releases_the_sibling() -> None:
             # parked: the drain returned, and a reader claim it did not release
             # would refuse the drain below.
             assert handle.result is None, "the child must still be unsettled"
+            closures = await asyncio.wait_for(handle.drain(), _AWAIT_TIMEOUT_S)
+            assert closures.both_ended_cleanly(), (
+                "a drain after the failure must find both readers free, "
+                f"got {closures!r}"
+            )
             await asyncio.wait_for(handle.wait(), _AWAIT_TIMEOUT_S)
 
     asyncio.run(scenario())
@@ -135,6 +147,46 @@ def test_drain_names_the_consumer_that_initiated_the_stop() -> None:
             )
             assert isinstance(raised.value.__cause__, asyncio.CancelledError), (
                 "the initiator's cancellation must be chained"
+            )
+            await asyncio.wait_for(handle.wait(), _AWAIT_TIMEOUT_S)
+
+    asyncio.run(scenario())
+
+
+def test_drain_preserves_a_consumer_task_cancellations_message() -> None:
+    """A consumer that cancels its own task keeps the message in the cause."""
+
+    async def scenario() -> None:
+        """Cancel the worker task from inside its consumer, with a message."""
+
+        async def cancelling(_chunk: ByteChunk) -> None:
+            """Cancel the task the consumer runs on, then let it be delivered."""
+            task = asyncio.current_task()
+            assert task is not None, "a consumer must run in a task"
+            task.cancel("sink closed")
+            await asyncio.sleep(0)
+
+        code = (
+            "import sys, time\n"
+            "sys.stdout.buffer.write(b'x' * 4096)\n"
+            "sys.stdout.buffer.flush()\n"
+            "time.sleep(1.0)\n"
+        )
+        async with await _start(code) as handle:
+            with pytest.raises(ConsumerCancelledError) as raised:
+                await asyncio.wait_for(
+                    handle.drain(stdout=cancelling),
+                    _AWAIT_TIMEOUT_S,
+                )
+            assert raised.value.stream == "stdout", (
+                f"the initiator is stdout, got {raised.value.stream!r}"
+            )
+            cause = raised.value.__cause__
+            assert isinstance(cause, asyncio.CancelledError), (
+                "the worker's cancellation must be chained"
+            )
+            assert cause.args == ("sink closed",), (
+                f"the cancellation message must survive, got {cause.args!r}"
             )
             await asyncio.wait_for(handle.wait(), _AWAIT_TIMEOUT_S)
 
@@ -265,7 +317,7 @@ def test_caller_cancellation_propagates_and_releases_the_claims() -> None:
         )
         async with await _start(code) as handle:
             running = asyncio.ensure_future(handle.drain())
-            await asyncio.sleep(0.05)
+            await _wait_until_claimed(handle.stdout)
             running.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await running
@@ -277,34 +329,48 @@ def test_caller_cancellation_propagates_and_releases_the_claims() -> None:
 
 
 def test_drain_retains_nothing_between_callbacks() -> None:
-    """The helper accumulates no payload; the queue empties between callbacks."""
+    """The helper accumulates no payload; its traced peak stays far below it."""
 
-    async def scenario() -> list[int]:
-        """Record the queued byte count seen at each stdout callback."""
+    async def scenario() -> tuple[list[int], int]:
+        """Record queue depth at each callback and the peak traced growth."""
         code = (
             "import sys\n"
-            f"sys.stdout.buffer.write(b'a' * {4 * 4096})\n"
+            f"sys.stdout.buffer.write(b'a' * {_PAYLOAD})\n"
             "sys.stdout.buffer.flush()\n"
         )
         observed: list[int] = []
-        async with await _start(code, bound=512) as handle:
+        handle = await _PYTHON("-c", code).start_bytes(
+            max_buffered_bytes=512,
+            output=RunOutputOptions(capture=False),
+        )
+        async with handle:
 
             async def inspect(_chunk: ByteChunk) -> None:
                 """Record the queue depth after a chunk was handed over."""
                 await asyncio.sleep(0)
                 observed.append(handle.stdout.buffered_bytes)
 
-            await asyncio.wait_for(
-                handle.drain(stdout=inspect),
-                _AWAIT_TIMEOUT_S,
-            )
+            tracemalloc.start()
+            try:
+                tracemalloc.reset_peak()
+                await asyncio.wait_for(
+                    handle.drain(stdout=inspect),
+                    _AWAIT_TIMEOUT_S,
+                )
+                _current, peak = tracemalloc.get_traced_memory()
+            finally:
+                tracemalloc.stop()
             await asyncio.wait_for(handle.wait(), _AWAIT_TIMEOUT_S)
-        return observed
+        return observed, peak
 
-    observed = asyncio.run(scenario())
+    observed, peak = asyncio.run(scenario())
     assert observed, "the consumer must have been invoked"
     assert max(observed) <= 512, (
-        f"the helper must retain no more than the bound, saw {max(observed)}"
+        f"the queue must never exceed its bound, saw {max(observed)}"
+    )
+    assert peak < _PAYLOAD // 2, (
+        f"the helper must not retain the payload: traced peak growth was {peak} "
+        f"bytes for {_PAYLOAD} bytes of stdout"
     )
 
 

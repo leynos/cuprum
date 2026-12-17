@@ -15,7 +15,6 @@ import typing as typ
 import pytest
 
 from cuprum import EchoStream, StdinStream, StreamClaimedError
-from cuprum._byte_stream.claim import _StreamClaim
 from cuprum.unittests._byte_stream_drain_support import (
     AWAIT_TIMEOUT_S as _AWAIT_TIMEOUT_S,
 )
@@ -23,12 +22,15 @@ from cuprum.unittests._byte_stream_drain_support import (
     SMALL_BOUND as _SMALL_BOUND,
 )
 from cuprum.unittests._byte_stream_drain_support import discard as _discard
+from cuprum.unittests._byte_stream_drain_support import (
+    wait_until_claimed as _wait_until_claimed,
+)
 from cuprum.unittests._live_byte_stream_support import _PYTHON
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
-    from cuprum import ByteStreamReader, RunningBytesCommand
+    from cuprum import RunningBytesCommand
 
 #: A child that writes one stdout byte and then blocks on stdin, so a consumer
 #: that is holding the reader stays parked on the queue until the test closes
@@ -78,16 +80,6 @@ async def _refused_while_held(
         await asyncio.wait_for(handle.drain(), _AWAIT_TIMEOUT_S)
         result = await handle.wait()
     assert result.ok, f"the child exited {result.exit_code}"
-
-
-async def _wait_until_claimed(reader: ByteStreamReader) -> None:
-    """Wait until *reader* is claimed by a consumer other than this drain."""
-    deadline = asyncio.get_running_loop().time() + _AWAIT_TIMEOUT_S
-    while reader._claim is _StreamClaim.FREE:
-        assert asyncio.get_running_loop().time() < deadline, (
-            "the holding consumer never claimed its reader"
-        )
-        await asyncio.sleep(0.01)
 
 
 def test_drain_refuses_a_reader_another_drain_owns() -> None:

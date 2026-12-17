@@ -152,6 +152,10 @@ async def _join_workers(tasks: list[asyncio.Task[None]]) -> None:
         if not task.done() and not task.cancelling():
             task.cancel()
     if tasks:
+        # No deadline bounds this join by contract: the issue forbids a second
+        # stop mechanism, and a worker that outlives its stop request belongs
+        # to a non-cooperative consumer. Releasing the claims before it stopped
+        # would let another consumer race a still-running reader.
         await _shielded_cleanup(asyncio.gather(*tasks, return_exceptions=True))
 
 

@@ -23,7 +23,9 @@ from tests.behaviour._live_byte_drain_support import (
 )
 
 if typ.TYPE_CHECKING:
-    from cuprum import RunningBytesCommand
+    import collections.abc as cabc
+
+    from cuprum import ByteChunk, RunningBytesCommand
 
 __all__ = [
     "closed_then_drained",
@@ -49,7 +51,20 @@ async def _finish_held(
         _record_closures(observation, closures)
     finally:
         released.set()
-        await handle.terminate()
+
+
+def _signalling_consumer(
+    started: asyncio.Event,
+) -> cabc.Callable[[ByteChunk], cabc.Awaitable[None]]:
+    """Build a consumer that signals once the drain has begun delivering."""
+    record = _consumer_into(bytearray())
+
+    async def consumer(chunk: ByteChunk) -> None:
+        """Signal on the first chunk, then record it as usual."""
+        started.set()
+        await record(chunk)
+
+    return consumer
 
 
 async def drain_held_while_observing(child: Child) -> Observation:
@@ -66,13 +81,14 @@ async def drain_held_while_observing(child: Child) -> Observation:
         What the story observed.
     """
     released = asyncio.Event()
+    started = asyncio.Event()
     observation = Observation()
     handle = await _held_handle(child, released)
     async with handle:
         running = asyncio.ensure_future(
-            handle.drain(stdout=_consumer_into(bytearray()))
+            handle.drain(stdout=_signalling_consumer(started))
         )
-        await asyncio.sleep(0.05)
+        await asyncio.wait_for(started.wait(), AWAIT_TIMEOUT_S)
         observation.settled_at_drain = handle.result is not None
         observation.drain_was_pending = not running.done()
         await _finish_held(handle, observation, running, released)
@@ -94,11 +110,14 @@ async def competing_drains(child: Child) -> Observation:
         The refusal, plus the winning drain's closures and clean-end flag.
     """
     released = asyncio.Event()
+    started = asyncio.Event()
     observation = Observation()
     handle = await _held_handle(child, released)
     async with handle:
-        first = asyncio.ensure_future(handle.drain(stdout=_consumer_into(bytearray())))
-        await asyncio.sleep(0.05)
+        first = asyncio.ensure_future(
+            handle.drain(stdout=_signalling_consumer(started))
+        )
+        await asyncio.wait_for(started.wait(), AWAIT_TIMEOUT_S)
         try:
             await asyncio.wait_for(handle.drain(), AWAIT_TIMEOUT_S)
         except StreamClaimedError as error:
@@ -124,20 +143,20 @@ async def closed_then_drained(child: Child) -> Observation:
     err = bytearray()
     observation = Observation()
     handle = await _held_handle(child, released)
-    try:
-        await handle.stdout.aclose()
-        released.set()
-        closures = await asyncio.wait_for(
-            handle.drain(stderr=_consumer_into(err)),
-            AWAIT_TIMEOUT_S,
-        )
-        observation.result = await asyncio.wait_for(
-            handle.wait(timeout=AWAIT_TIMEOUT_S),
-            AWAIT_TIMEOUT_S,
-        )
-        _record_closures(observation, closures)
-    finally:
-        released.set()
-        await handle.terminate()
+    async with handle:
+        try:
+            await handle.stdout.aclose()
+            released.set()
+            closures = await asyncio.wait_for(
+                handle.drain(stderr=_consumer_into(err)),
+                AWAIT_TIMEOUT_S,
+            )
+            observation.result = await asyncio.wait_for(
+                handle.wait(timeout=AWAIT_TIMEOUT_S),
+                AWAIT_TIMEOUT_S,
+            )
+            _record_closures(observation, closures)
+        finally:
+            released.set()
     observation.err = bytes(err)
     return observation
