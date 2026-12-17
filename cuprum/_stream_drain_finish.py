@@ -26,7 +26,11 @@ from cuprum.stream_events import StreamOperationOutcome
 from cuprum.stream_observation import _complete_stream_operation
 
 if typ.TYPE_CHECKING:
-    from cuprum._subprocess_wait_types import _Consumer, _DrainContext
+    from cuprum._subprocess_wait_types import (
+        _Consumer,
+        _DrainContext,
+        _StreamConsumerTask,
+    )
     from cuprum.capture_policy import CaptureStreamName
 
 # The two streams in the order every drain pair uses, so an abandoned reader is
@@ -269,11 +273,11 @@ def _consumer_awaitable(
         The task itself when there is one, otherwise a future already settled
         to ``None`` so the gather still sees a slot for this stream.
     """
-    if task is not None:
-        return task
-    future: asyncio.Future[None] = asyncio.get_running_loop().create_future()
-    future.set_result(None)
-    return future
+    if task is None:
+        settled: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        settled.set_result(None)
+        return settled
+    return task
 
 
 async def _gather_within_window(
@@ -330,13 +334,32 @@ def _settled_before_abandonment(
 def _settled_outcome(
     task: _Consumer,
 ) -> _CapturedDrain | BaseException | None:
-    """Return one reader's own result, or ``None`` when it never settled."""
-    if task is None or task.cancelled():
-        return None
-    if not task.done():
+    """Return one reader's own result, or ``None`` when it never settled.
+
+    A cancelled reader owes the empty capture its policy provides rather than
+    the cancellation it absorbed, so it reports ``None`` exactly as an
+    unfinished one does.
+
+    Returns
+    -------
+    _CapturedDrain | BaseException | None
+        The reader's own capture, the exception it raised, or ``None``.
+    """
+    if task is None or _reader_owes_nothing(task):
         return None
     failure = task.exception()
     return task.result() if failure is None else failure
+
+
+def _reader_owes_nothing(task: _StreamConsumerTask) -> bool:
+    """Whether a present reader contributes no result, being unfinished or cancelled.
+
+    Returns
+    -------
+    bool
+        ``True`` when the reader never settled or absorbed a cancellation.
+    """
+    return task.cancelled() or not task.done()
 
 
 def _report_abandoned_readers(
@@ -350,8 +373,15 @@ def _report_abandoned_readers(
     not settle — and the ``ConsumerAbandoned`` class is what distinguishes it
     from one that raised.
     """
-    if context is None:
-        return
+    if context is not None:
+        _report_pending_readers(consumers, context)
+
+
+def _report_pending_readers(
+    consumers: tuple[_Consumer, ...],
+    context: _DrainContext,
+) -> None:
+    """Report the readers that outlived the drain's window."""
     pending = tuple(
         (_STREAM_NAMES[index], "ConsumerAbandoned")
         for index, task in enumerate(consumers)
