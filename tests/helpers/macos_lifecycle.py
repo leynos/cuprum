@@ -102,6 +102,7 @@ _PIPELINE_DEADLINE_MODULE = "cuprum/unittests/test_pipeline_post_exit_deadline.p
 _DETACHED_LIFECYCLE_MODULE = "cuprum/unittests/test_detached_launch_lifecycle.py"
 _POLICY_MODULE = "cuprum/unittests/test_process_group_policy.py"
 _DESCRIPTOR_MODULE = "cuprum/unittests/test_supervisor_descriptor_contracts.py"
+_SPAWN_MODULE = "cuprum/unittests/test_supervisor_spawn_contracts.py"
 
 _NO_PROCFS = (
     "Darwin has no Linux procfs, so this route parameter skips by "
@@ -282,6 +283,13 @@ DESELECTED: typ.Final[tuple[Deselection, ...]] = (
         _node(
             _DESCRIPTOR_MODULE,
             "test_relocation_failure_closes_the_descriptor",
+        ),
+        _LINUX_SUPERVISION,
+    ),
+    Deselection(
+        _node(
+            _SPAWN_MODULE,
+            "test_a_post_start_failure_reclaims_the_running_command",
         ),
         _LINUX_SUPERVISION,
     ),
