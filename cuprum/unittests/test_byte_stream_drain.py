@@ -146,7 +146,9 @@ def test_drain_completes_where_a_sequential_reader_would_block() -> None:
         assert result.ok, f"the child exited {result.exit_code}"
         return bytes(out), len(err)
 
-    assert asyncio.run(scenario()) == (b"done", _PAYLOAD)
+    assert asyncio.run(scenario()) == (b"done", _PAYLOAD), (
+        "the child's four stdout bytes and its whole stderr payload must arrive"
+    )
 
 
 def test_drain_handles_the_stdout_first_child() -> None:
@@ -165,7 +167,9 @@ def test_drain_handles_the_stdout_first_child() -> None:
         assert result.ok, f"the child exited {result.exit_code}"
         return len(out), bytes(err)
 
-    assert asyncio.run(scenario()) == (_PAYLOAD, b"done")
+    assert asyncio.run(scenario()) == (_PAYLOAD, b"done"), (
+        "the child's whole stdout payload and its four stderr bytes must arrive"
+    )
 
 
 def test_drain_does_not_settle_the_run() -> None:
