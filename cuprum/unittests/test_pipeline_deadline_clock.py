@@ -10,6 +10,7 @@ import typing as typ
 import pytest
 
 from cuprum import _pipeline_collect
+from cuprum._cleanup_windows import _READER_SETTLE_S
 from cuprum._pipeline_config import _PipelineRunConfig
 from cuprum._pipeline_records import (
     _PipelineSpawnResult,
@@ -50,7 +51,7 @@ def _patch_wait_recorders(
         tasks: cabc.Iterable[asyncio.Task[_CapturedDrain]],
         *,
         timeout: float | None,  # ruff: ignore[async-function-with-timeout] - mirrors asyncio.wait's patch seam.
-        return_when: str,
+        return_when: str = asyncio.ALL_COMPLETED,
     ) -> tuple[set[asyncio.Task[_CapturedDrain]], set[asyncio.Task[_CapturedDrain]]]:
         """Record the later consumer wait's remainder."""
         waits.append(timeout)
@@ -139,7 +140,18 @@ def test_collection_uses_the_observation_clock_for_every_deadline_read(
     )
     assert output is not None
     assert output.payload == "kept"
-    expected = [7.0, 2.0] if timeout is not None else [None]
-    assert waits == expected, (
-        f"both waits must debit the same injected clock: {waits!r} != {expected!r}"
+    # The first two waits are the deadline-derived ones this case exists to
+    # pin: the stage wait and the output wait debiting the same clock. Any
+    # further entry is the fixed cleanup window the drain settles readers
+    # under, which reads no clock at all — asserting it exactly is what keeps
+    # the distinction visible rather than letting a clock read hide among the
+    # constants.
+    deadline_waits = [7.0, 2.0] if timeout is not None else [None]
+    assert waits[: len(deadline_waits)] == deadline_waits, (
+        "both waits must debit the same injected clock: "
+        f"{waits!r} != {deadline_waits!r}"
+    )
+    assert set(waits[len(deadline_waits) :]) <= {_READER_SETTLE_S}, (
+        "every remaining wait must be the fixed reader window, which reads no "
+        f"deadline clock; got {waits!r}"
     )
