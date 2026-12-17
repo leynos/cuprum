@@ -146,8 +146,13 @@ def then_stdout_consumer_received_four(observation: Observation) -> None:
 
 @then("the run has not settled")
 def then_not_settled(observation: Observation) -> None:
-    """Assert a drain does not settle the run."""
-    assert not observation.settled_at_drain, "a drain must not settle the run"
+    """Assert a drain does not settle the run, during or after it."""
+    assert not observation.settled_at_drain, (
+        "a drain must not settle the run while it is still reading"
+    )
+    assert not observation.settled_after_drain, (
+        "a drain must not settle the run even once both streams have ended"
+    )
 
 
 @then("the child is still running")

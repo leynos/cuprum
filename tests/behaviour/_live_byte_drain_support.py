@@ -99,14 +99,44 @@ _BOTH_SHORT = (
 
 @dc.dataclass(frozen=True, slots=True)
 class Child:
-    """The child one scenario runs."""
+    """The child one scenario runs.
+
+    Attributes
+    ----------
+    code : str
+        The Python source handed to the interpreter with ``-c``.
+    """
 
     code: str
 
 
 @dc.dataclass(slots=True)
 class Observation:
-    """What one drain story observed, in the order the steps assert it."""
+    """What one drain story observed, in the order the steps assert it.
+
+    Attributes
+    ----------
+    out : bytes
+        The stdout bytes a consumer received, empty when none was supplied.
+    err : bytes
+        The stderr bytes a consumer received, empty when none was supplied.
+    stdout_closure : StreamClosure | None
+        The terminal state the stdout reader published.
+    stderr_closure : StreamClosure | None
+        The terminal state the stderr reader published.
+    result : BytesCommandResult | None
+        The settled byte result, or ``None`` while the run is unsettled.
+    settled_at_drain : bool
+        Whether the run had already settled when the drain was observed.
+    settled_after_drain : bool
+        Whether the run had settled once the drain returned.
+    drain_was_pending : bool
+        Whether the drain was still running at that observation.
+    refusal : BaseException | None
+        The error a competing drain raised, when one was attempted.
+    first_clean : bool
+        Whether the drain reported both streams at ``EOF``.
+    """
 
     out: bytes = b""
     err: bytes = b""
@@ -114,23 +144,45 @@ class Observation:
     stderr_closure: StreamClosure | None = None
     result: BytesCommandResult | None = None
     settled_at_drain: bool = False
+    settled_after_drain: bool = False
     drain_was_pending: bool = False
     refusal: BaseException | None = None
     first_clean: bool = False
 
 
 def child_stderr_first() -> Child:
-    """Return the child that fills stderr before writing stdout."""
+    """Return the child that fills stderr before writing stdout.
+
+    Returns
+    -------
+    Child
+        The stderr-first child.
+    """
     return Child(_STDERR_FIRST)
 
 
 def child_held() -> Child:
-    """Return the child that stays live on its own stdin."""
+    """Return the child that stays live on its own stdin.
+
+    Returns
+    -------
+    Child
+        The child that blocks until its stdin is closed.
+    """
     return Child(_HELD)
 
 
 def child_both_short() -> Child:
-    """Return the child that writes both streams and exits at once."""
+    """Return the short child, which writes both streams then waits on stdin.
+
+    It waits rather than exiting at once, so the parent's ``aclose()`` cannot
+    race the child's own exit.
+
+    Returns
+    -------
+    Child
+        The short child.
+    """
     return Child(_BOTH_SHORT)
 
 
@@ -199,7 +251,18 @@ async def _drain_started_child(
 
 
 async def drain_both(child: Child) -> Observation:
-    """Drain both streams with one consumer each, then settle."""
+    """Drain both streams with one consumer each, then settle.
+
+    Parameters
+    ----------
+    child : Child
+        The child the story runs.
+
+    Returns
+    -------
+    Observation
+        What the story observed.
+    """
     out = bytearray()
     err = bytearray()
     observation = Observation()
@@ -217,7 +280,18 @@ async def drain_both(child: Child) -> Observation:
 
 
 async def drain_stdout_only(child: Child) -> Observation:
-    """Deliver stdout only, leaving stderr to be consumed and discarded."""
+    """Deliver stdout only, leaving stderr to be consumed and discarded.
+
+    Parameters
+    ----------
+    child : Child
+        The child the story runs.
+
+    Returns
+    -------
+    Observation
+        What the story observed.
+    """
     return await _drain_started_child(child, sink=bytearray())
 
 
@@ -231,6 +305,9 @@ async def _finish_held(
     released.set()
     try:
         closures = await asyncio.wait_for(running, AWAIT_TIMEOUT_S)
+        # The drain has returned, so the run must still be unsettled: a helper
+        # that settled would show a result here.
+        observation.settled_after_drain = handle.result is not None
         await asyncio.wait_for(handle.wait(timeout=AWAIT_TIMEOUT_S), AWAIT_TIMEOUT_S)
         _record_closures(observation, closures)
     finally:
@@ -239,7 +316,18 @@ async def _finish_held(
 
 
 async def drain_held_while_observing(child: Child) -> Observation:
-    """Start a drain on a held child, record its state, then release and finish."""
+    """Start a drain on a held child, record its state, then release and finish.
+
+    Parameters
+    ----------
+    child : Child
+        The child the story runs.
+
+    Returns
+    -------
+    Observation
+        What the story observed.
+    """
     released = asyncio.Event()
     observation = Observation()
     handle = await _held_handle(child, released)
