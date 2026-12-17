@@ -1,4 +1,9 @@
-"""Project parent-side idle observations onto a collector or borrowed span."""
+"""Project parent-side idle observations onto a collector or borrowed span.
+
+Register either adapter with ``cuprum.idle_observation.observe_idle``.
+The collector counts due ticks by scope. The caller's span receives timing
+attributes and, for single commands, the execution ID.
+"""
 
 from __future__ import annotations
 

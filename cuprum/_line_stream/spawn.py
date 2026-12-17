@@ -214,7 +214,7 @@ async def _start_or_abandon(
             # ``run()`` path arms it: the catalogue checks and before hooks that
             # preceded this spawn are the parent's work, not the child's
             # silence.
-            execution.idle.launch()
+            execution.idle.launch(exec_id=execution.observation.exec_id)
         setup.telemetry.pid = pid
         # Emitted after the consumers exist, which is sound because creating a
         # task does not run it: nothing between that creation and this emit

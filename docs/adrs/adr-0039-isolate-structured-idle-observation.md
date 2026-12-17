@@ -23,12 +23,8 @@ events to those hooks could make a metrics integration error fail a command.
 The heartbeat's observation must leave the child result, process lifetime,
 timeout, and cancellation behaviour unchanged.
 
-Issue [#424](https://github.com/leynos/cuprum/issues/424) requests a dedicated
-channel, adapter behaviour, valid execution correlation, bounded event fields,
-and coverage for commands, pipelines, failures, cancellation, and timeout
-cleanup. The originating heartbeat is documented in
-[PR #398](https://github.com/leynos/cuprum/pull/398), which implements issue
-[#359](https://github.com/leynos/cuprum/issues/359).
+Issue #424[^1] follows pull request #398.[^2] The review discussion[^3] called
+for isolating failures in adapters for issue #359.[^4]
 
 ## Decision drivers
 
@@ -44,13 +40,13 @@ cleanup. The originating heartbeat is documented in
 
 ## Options considered
 
-1. **Add idle events to `ExecPhase` or `MetricsHook`.** Rejected because
-   failures in these hooks can propagate to the command caller.
-2. **Use only `RunOutputOptions.on_idle`.** This remains suitable for a local
-   callback, but it does not provide scoped registration or a shared event
-   contract for reusable metrics and tracing adapters.
-3. **Add a dedicated idle-observation channel.** Proposed. It keeps heartbeat
-   observation independent and gives adapters one bounded event contract.
+- **Add idle events to `ExecPhase` or `MetricsHook`.** Rejected because
+  failures in these hooks can propagate to the command caller.
+- **Use only `RunOutputOptions.on_idle`.** This remains suitable for a local
+  callback, but it does not provide scoped registration or a shared event
+  contract for reusable metrics and tracing adapters.
+- **Add a dedicated idle-observation channel.** Proposed. It keeps heartbeat
+  observation independent and gives adapters one bounded event contract.
 
 ## Proposed event contract
 
@@ -74,8 +70,13 @@ aggregate heartbeat would imply a correlation the observation does not have.
 `observe_idle(hook)`. Its token-backed registration is context-local and
 detaches in last-in-first-out order. A watchdog snapshots registrations at
 launch, then emits one event per due tick before the existing diagnostic or
-`on_idle` notification. The event is frozen. The existing diagnostic and
-`on_idle` behaviour continues under the heartbeat's current notification policy.
+`on_idle` notification. The event is frozen. One schedule owns both observation
+and notification. Observers count the current tick even if notification fails.
+An ordinary exception from a synchronous diagnostic write or `on_idle`, or a
+non-`None` return from `on_idle`, stops that schedule for the run. There are no
+later structured events because no further heartbeats fall due. This keeps the
+count aligned with attempted notifications. A bounded delivery worker reports
+sink errors separately through `DELIVERY_ERROR`.
 
 Provide `cuprum.adapters.idle.IdleMetricsHook` and `IdleTracingHook`. The
 metrics hook increments `cuprum_idle_heartbeats_total` once per event, with
@@ -92,6 +93,12 @@ fails. `SystemExit` and `KeyboardInterrupt` retain their normal process-level
 behaviour. The channel creates no observer tasks, so normal completion,
 timeout, and cancellation use the watchdog's existing cleanup. This design does
 not extend `ExecPhase` or `MetricsHook`.
+
+The `idle_observer_disabled` warning carries `cuprum_action`, `cuprum_scope`,
+`cuprum_error_type`, and the optional command `cuprum_exec_id`. The error
+category uses a fixed set of standard exception names or `InvalidReturn`.
+Logging avoids reporting adapter failures back through a failing collector, so
+there is no disablement counter.
 
 Tests should cover registration and event fields, single commands and
 pipelines, observer and adapter failures, metrics and tracing output,
@@ -111,8 +118,9 @@ created it and in last-in-first-out order.
 - Accept or revise the event contract and failure policy before treating the
   design as approved.
 
-## References
+[^1]: [Issue #424](https://github.com/leynos/cuprum/issues/424).
+[^2]: [Pull request #398](https://github.com/leynos/cuprum/pull/398).
+[^3]: [Originating review discussion][discussion].
+[^4]: [Issue #359](https://github.com/leynos/cuprum/issues/359).
 
-- [Issue #424](https://github.com/leynos/cuprum/issues/424)
-- [Originating PR #398](https://github.com/leynos/cuprum/pull/398)
-- [Originating review discussion](https://github.com/leynos/cuprum/pull/398#issuecomment-5701644370)
+[discussion]: https://github.com/leynos/cuprum/pull/398#issuecomment-5701644370

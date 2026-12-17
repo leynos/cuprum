@@ -4205,13 +4205,48 @@ invocations. Each invocation must receive its own reader.
 The idle heartbeat is run-owned rather than stream-owned: exactly one watchdog
 exists per run, never one per stream and never a task per chunk.
 `_build_idle_monitor` returns `None` when idle reporting is off, so a disabled
-run creates no task and no timer. When enabled it is armed once after the first
-successful spawn and settled exactly once through `_stop_idle_monitor`, the
-idempotent stop/cancel/await that every exit path shares, with the shielded
-cleanup path as the backstop; a timeout, a cancellation, a callback failure,
-and a partial pipeline spawn all leave no task behind. The watchdog is a second
-owner of the run's lifetime, not of the child's: it observes silence and never
-terminates a process or extends a timeout.
+run creates no task and no timer. When enabled it is armed once, as described
+below, and settled exactly once through `_stop_idle_monitor`, the idempotent
+stop/cancel/await that every exit path shares, with the shielded cleanup path
+as the backstop; a timeout, a cancellation, a callback failure, and a partial
+pipeline spawn all leave no task behind. The watchdog is a second owner of the
+run's lifetime, not of the child's: it observes silence and never terminates a
+process or extends a timeout.
+
+Structured observers are independent of the existing notification. The
+`_IdleMonitor.launch` path snapshots registrations from
+`cuprum.idle_observation` when the monitor is armed. Owned command handles arm
+at settlement, on the first `wait()` or stop. Line streams arm when iteration
+begins and ordinary run paths arm on their first successful spawn. Every due
+tick sends one `IdleEvent` to the snapshot before calling `notify`. A failing
+observer is retired for that run, and its failure cannot change the child
+result or interfere with timeout or cancellation cleanup.
+
+### Structured idle-observation channel
+
+Register a prompt synchronous hook with `observe_idle` to receive each frozen
+`IdleEvent`. Detach its `IdleRegistration` in the same context and in reverse
+registration order. Once armed, `_IdleObservers` retains its own snapshot.
+Registration alone does not start a heartbeat. `RunOutputOptions.idle_after`
+continues to control whether a watchdog is created. `ExecPhase` and
+`MetricsHook` remain unchanged and retain their existing fail-propagating
+contract.
+
+Register `IdleMetricsHook` and `IdleTracingHook` through the same channel. The
+metrics adapter increments `cuprum_idle_heartbeats_total` with only the closed
+`scope` label (`command` or `pipeline`). The tracing adapter adds a
+`cuprum.idle` span event with the fixed attributes `cuprum.scope`,
+`cuprum.elapsed_total`, and `cuprum.elapsed_idle`, plus `cuprum.exec_id` only
+for a single command. Neither adapter adds an unbounded metric label or
+arbitrary event payload. Pipeline observations omit an execution ID because the
+parent reads aggregate several stages. If an observer fails, one sanitized
+warning on `cuprum.idle` carries `cuprum_action="idle_observer_disabled"`,
+`cuprum_scope`, `cuprum_error_type`, and `cuprum_exec_id` when available. It
+does not include exception text, traceback, or observer identity, and there is
+no disabled-observer metric counter. See
+[ADR-039](adrs/adr-0039-isolate-structured-idle-observation.md) and
+[Cuprum design §7.4](cuprum-design.md#74-tee-and-output-observation) for the
+decision and detailed contract.
 
 ### Startup abandonment after a post-spawn failure
 
@@ -10466,9 +10501,10 @@ boundary in `cuprum/_pipeline_spawn.py`, which starts the stages and tears down
 a partial spawn; `cuprum/_process_lifecycle.py` keeps termination and the shared
 `_shielded_cleanup` primitive, while `cuprum/_process_signal.py` owns the two
 decisions teardown makes about a single process — what a signal is delivered
-to, and what a completed teardown waits for. The two idle-heartbeat modules,
-`cuprum/_idle_heartbeat.py` and `cuprum/_idle_diagnostic.py`, are private to
-the same seam. See [Cuprum design](cuprum-design.md) §8.1.5 and
+to, and what a completed teardown waits for. Keep the public observer API
+separate from private heartbeat timing and rendering. The
+[repository layout](repository-layout.md#idle-heartbeat-modules) records the
+dependency direction. See [Cuprum design](cuprum-design.md) §8.1.5 and
 [ADR-007](adrs/adr-0007-subprocess-execution-module-boundaries.md) for the
 accepted rationale and compatibility constraints.
 
@@ -10547,8 +10583,7 @@ escalation — is `_process_lifecycle`'s; deciding *what* the signal reaches
 (`signal_target_or_report`, which lives in `_group_teardown` and is called from
 `_process_signal`), and what a completed teardown waits for (`_settlement`,
 `_terminate_process_with_wait`, `_settle_after_escalation`), belongs in
-`_process_signal`. The idle heartbeat's timing belongs in `_idle_heartbeat` and
-its rendering and write-failure policy in `_idle_diagnostic`.
+`_process_signal`.
 
 The public `cuprum.sh` package has its own split, and `stdio` is the one module
 there with a sibling rules module rather than an adapter. All three are

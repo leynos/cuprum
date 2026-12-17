@@ -1019,6 +1019,18 @@ text renderer. Registering a structured observer does not replace either
 the bounded command or pipeline scope label. `IdleTracingHook` adds the event
 to a caller-owned span. Both adapters use the same failure-isolated channel.
 
+A failed observer retires for the run. The `cuprum.idle` logger attempts one
+warning with `cuprum_action=idle_observer_disabled`, `cuprum_scope`, a bounded
+`cuprum_error_type` category and, for commands, `cuprum_exec_id`. There is no
+disablement counter because the collector itself may have failed. For owned
+handles, register around the first wait or stop, when the watchdog starts.
+
+Observers receive the heartbeat before the notification attempt. If `on_idle`
+raises an ordinary exception or returns a value other than `None`, the watchdog
+stops for that run. A synchronous diagnostic write failure has the same effect.
+The current observation still counts and no later events follow. A failed
+observer alone leaves the watchdog running.
+
 To move the built-in heartbeat write off the loop, opt in to bounded delivery
 through `RunOutputOptions`:
 

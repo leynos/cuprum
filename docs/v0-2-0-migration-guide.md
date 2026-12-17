@@ -1392,6 +1392,22 @@ write or flush, including `KeyboardInterrupt` and `SystemExit`, is contained in
 the worker and reported as `DELIVERY_ERROR`; it is not propagated to the run
 caller.
 
+#### Structured idle observation
+
+For structured observations, register a synchronous hook with
+`cuprum.idle_observation.observe_idle`. Each due heartbeat delivers an immutable
+`IdleEvent` with the scope, elapsed durations and, for a single command, its
+execution ID. Pipeline events describe aggregate parent-side reads and have no
+single execution ID. Registration is opt-in and does not enable heartbeats. Set
+`RunOutputOptions.idle_after` as well. Observer failures are isolated from the
+command result. `cuprum.adapters.idle.IdleMetricsHook` records heartbeats with
+a bounded scope label, while `IdleTracingHook` adds a `cuprum.idle` event to a
+caller-owned span. See the
+[quiet-children guide](users-guide.md#quiet-children) for usage and the
+[idle observation design](cuprum-design.md#74-tee-and-output-observation) and
+[ADR-039](adrs/adr-0039-isolate-structured-idle-observation.md) for the design
+rationale.
+
 ### Opt-in presentation sink
 
 `cuprum.sinks.GitHubActionsSink` frames a run's echoed output in a GitHub

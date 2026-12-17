@@ -1216,6 +1216,14 @@ _Applications upgrading from 0.1 should follow the
   output, not absent progress, so it is never a deadlock diagnosis
   ([#359](https://github.com/leynos/cuprum/issues/359)).
 
+- **Structured idle observation:** Register synchronous observers with
+  `cuprum.idle_observation.observe_idle` to receive immutable `IdleEvent`
+  records for due heartbeats. The `IdleMetricsHook` and `IdleTracingHook`
+  adapters project those events to metrics and tracing while keeping observer
+  failures separate from command results. See the
+  [migration guide](docs/v0-2-0-migration-guide.md#structured-idle-observation)
+  and [#424](https://github.com/leynos/cuprum/issues/424).
+
 - **Bounded mirrored lines:** `RunOutputOptions.max_echo_line_bytes` defaults to
   64 KiB and limits each echoed logical line, including retained child bytes,
   the encoded truncation marker, and its line ending. Captured output remains

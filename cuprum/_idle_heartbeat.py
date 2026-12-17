@@ -168,12 +168,12 @@ class _IdleMonitor:
         schedule = self.schedule
         return schedule is not None and not schedule.is_stopped
 
-    def launch(self, *, exec_id: ExecId | None = None) -> None:
+    def launch(self, *, exec_id: ExecId | None) -> None:
         """Arm the heartbeat at the current clock time and drive it here.
 
-        Called once from the run's own event loop, immediately after the first
-        process starts, so the catalogue checks and before-hooks that precede a
-        spawn are never counted as idle time.
+        Supply the command ID or explicitly pass None for an aggregate
+        pipeline. Owned handles arm at settlement. Other runs arm after the
+        first spawn, excluding catalogue checks and before-hooks.
         """
         self.observers = _IdleObservers(exec_id)
         self.schedule = _IdleSchedule.start(self.interval, self.clock())

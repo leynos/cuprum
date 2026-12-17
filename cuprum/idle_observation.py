@@ -1,10 +1,20 @@
-"""Observe parent-side idle deadlines independently of execution hooks."""
+"""Observe parent-side silence without replacing a run's idle diagnostic.
+
+``RunOutputOptions.idle_after`` enables the watchdog in ``cuprum._idle_heartbeat``.
+It snapshots context-local registrations at launch. Each due tick reports
+``elapsed_total`` and ``elapsed_idle`` before stderr delivery or the caller's
+``RunOutputOptions.on_idle`` callback. A command carries its ``exec_id``. An
+aggregate pipeline has no single execution ID, so its value is None.
+
+The metrics and tracing adapters in ``cuprum.adapters.idle`` use this channel
+independently of ``ExecPhase`` and ``MetricsHook``. A failing observer retires
+for that run while other observers, diagnostics and the command continue.
+"""
 
 from __future__ import annotations
 
 import asyncio
 import collections.abc as cabc
-import contextlib
 import contextvars
 import dataclasses as dc
 import inspect
@@ -27,7 +37,7 @@ class IdleEvent:
     Attributes
     ----------
     elapsed_total : float
-        Monotonic seconds since the first child started.
+        Monotonic seconds since the watchdog was armed.
     elapsed_idle : float
         Seconds since the latest non-empty monitored read, or start.
     exec_id : ExecId | None
@@ -52,12 +62,29 @@ _hooks: contextvars.ContextVar[tuple[IdleHook, ...]] = contextvars.ContextVar(
 
 
 class IdleRegistration(_TokenTupleRegistration[IdleHook]):
-    """Restore the previous idle hooks on detach or context manager exit."""
+    """Restore the previous idle hooks on detach or context manager exit.
+
+    Parameters
+    ----------
+    hook : IdleHook
+        Synchronous observer added to the current context.
+
+    Notes
+    -----
+    Detach in reverse registration order in the context that installed the
+    hook. A running watchdog retains the snapshot it took at launch.
+    """
 
     __slots__ = ()
 
     def __init__(self, hook: IdleHook) -> None:
-        """Register one synchronous observer in this context."""
+        """Register one synchronous observer in this context.
+
+        Parameters
+        ----------
+        hook : IdleHook
+            Callable receiving one idle event and returning None.
+        """
         super().__init__(_hooks, hook)
 
 
@@ -88,22 +115,43 @@ def observe_idle(hook: IdleHook) -> IdleRegistration:
     return IdleRegistration(hook)
 
 
+def _failure_category(error: BaseException) -> str:
+    """Expose only standard exception names from a fixed vocabulary."""
+    categories = (asyncio.CancelledError, OSError, RuntimeError, TypeError, ValueError)
+    for category in categories:
+        if issubclass(type(error), category):
+            return category.__name__
+    return "Exception"
+
+
 def _deliver(hook: IdleHook, event: IdleEvent) -> bool:
     """Keep only well-behaved observers for the next tick."""
     # No await occurs inside this boundary. A synchronous observer raising
     # CancelledError must not cancel the driver. Keep traceback, return value
     # and exception text out of diagnostics, even if coroutine disposal fails.
-    with contextlib.suppress(Exception, asyncio.CancelledError):
+    try:
         result = typ.cast("object", contextvars.copy_context().run(hook, event))
         if result is None:
             return True
         if inspect.iscoroutine(result):
             result.close()
+    except (Exception, asyncio.CancelledError) as exc:  # ruff: ignore[blind-except] - isolate synchronous observer failures
+        # A custom exception may have an arbitrary, sensitive class name.
+        error_type = _failure_category(exc)
+    else:
+        error_type = "InvalidReturn"
+    fields: dict[str, object] = {
+        "cuprum_action": "idle_observer_disabled",
+        "cuprum_scope": event.scope,
+        "cuprum_error_type": error_type,
+    }
+    if event.exec_id is not None:
+        fields["cuprum_exec_id"] = str(event.exec_id)
     _emit_record(
         _LOGGER,
         logging.WARNING,
         ("idle_observer_disabled", ()),
-        extra={"cuprum_action": "idle_observer_disabled"},
+        extra=fields,
     )
     return False
 
