@@ -22,6 +22,8 @@ import typing as typ
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
+    from cuprum import ExecutionContext
+
 
 def run_with_inherited_output(run: cabc.Callable[[], typ.Any]) -> tuple[typ.Any, str]:
     """Run *run* with stdout and stderr redirected into a pipe, and read it back.
@@ -73,4 +75,49 @@ def run_with_inherited_output(run: cabc.Callable[[], typ.Any]) -> tuple[typ.Any,
             os.close(write_fd)
 
 
-__all__ = ["run_with_inherited_output"]
+def supervised_context(
+    *,
+    env: dict[str, str],
+    timeout: float | None = None,
+) -> ExecutionContext:
+    """Return a supervised context with the caller-supplied environment."""
+    from cuprum import ExecutionContext, ProcessGroupPolicy
+
+    return ExecutionContext(
+        process_group=ProcessGroupPolicy.SUPERVISE_DESCENDANTS,
+        cancel_grace=0.2,
+        env=env,
+        timeout=timeout,
+    )
+
+
+def require(*, condition: bool, message: str) -> None:
+    """Raise ``SystemExit`` unless *condition* holds."""
+    if not condition:
+        raise SystemExit(message)
+
+
+def is_running(pid: int) -> bool:
+    """Report whether *pid* still names a live process."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def require_dead(pid: int, context: str) -> None:
+    """Fail unless *pid* is already gone."""
+    require(
+        condition=not is_running(pid),
+        message=f"{context} must be dead when the run returns",
+    )
+
+
+__all__ = [
+    "is_running",
+    "require",
+    "require_dead",
+    "run_with_inherited_output",
+    "supervised_context",
+]

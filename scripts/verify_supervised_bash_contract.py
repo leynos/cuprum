@@ -11,10 +11,8 @@ caller-side sweeper.
 from __future__ import annotations
 
 import json
-import os
 import shutil
 import tempfile
-import time
 import typing as typ
 from pathlib import Path
 
@@ -23,11 +21,18 @@ if typ.TYPE_CHECKING:
 
 # Sibling import: the workflow runs this file by path, so `scripts/` is
 # sys.path[0] and the package name does not resolve from a wheel install.
-from supervised_contract_inherit import run_with_inherited_output
+from supervised_contract_inherit import (
+    require as _require,
+)
+from supervised_contract_inherit import (
+    require_dead as _require_dead,
+)
+from supervised_contract_inherit import (
+    run_with_inherited_output,
+)
+from supervised_contract_inherit import supervised_context as _context
 
 from cuprum import (
-    ExecutionContext,
-    ProcessGroupPolicy,
     Program,
     ProgramCatalogue,
     RunOutputOptions,
@@ -62,49 +67,16 @@ exit 0
 """
 
 
-def _require(*, condition: bool, message: str) -> None:
-    """Raise ``SystemExit`` unless *condition* holds."""
-    if not condition:
-        raise SystemExit(message)
-
-
 def _bash_command() -> SafeCmdBuilder:
     """Return a catalogued command running the system bash."""
     catalogue = ProgramCatalogue.from_programs(_BASH, name="coverage-bash")
     return sh.make(Program(_BASH), catalogue=catalogue)
 
 
-def _context(*, env: dict[str, str], timeout: float | None = None) -> ExecutionContext:
-    """Return a supervised context with the caller-supplied environment."""
-    return ExecutionContext(
-        process_group=ProcessGroupPolicy.SUPERVISE_DESCENDANTS,
-        cancel_grace=0.2,
-        env=env,
-        timeout=timeout,
-    )
-
-
-def _is_running(pid: int) -> bool:
-    """Report whether *pid* still names a live process."""
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    return True
-
-
 def _worker_pid(marker: Path) -> int:
     """Return the worker pid the bash script recorded."""
     _require(condition=marker.exists(), message="the bash worker never started")
     return int(marker.read_text(encoding="utf-8"))
-
-
-def _require_dead(pid: int, context: str) -> None:
-    """Fail unless *pid* is already gone."""
-    _require(
-        condition=not _is_running(pid),
-        message=f"{context} must be dead when the run returns",
-    )
 
 
 def _case_dir(root: Path, case: str) -> dict[str, str]:
@@ -161,19 +133,6 @@ def _check_failure(bash: SafeCmdBuilder, env: dict[str, str], marker: Path) -> N
     _require_dead(_worker_pid(marker), "the failing run's worker")
 
 
-def _wait_dead(pid: int, timeout: float = 3.0) -> None:
-    """Fail unless *pid* disappears within *timeout* seconds."""
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            return
-        time.sleep(0.02)
-    msg = f"worker {pid} was still running after the run returned"
-    raise SystemExit(msg)
-
-
 def _check_timeout(bash: SafeCmdBuilder, env: dict[str, str], marker: Path) -> None:
     """Run the timeout case and verify the worker is gone at return."""
     sleeping = dict(env)
@@ -190,7 +149,6 @@ def _check_timeout(bash: SafeCmdBuilder, env: dict[str, str], marker: Path) -> N
         raise SystemExit(msg)
     worker = _worker_pid(marker)
     _require_dead(worker, "the timeout worker")
-    _wait_dead(worker)
 
 
 def main() -> int:
