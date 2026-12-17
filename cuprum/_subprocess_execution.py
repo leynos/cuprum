@@ -131,13 +131,13 @@ async def _settle_run_watchdogs(
         await settle_cleanup(process)
 
 
-_StreamedRun = tuple[
+type _StreamedRun = tuple[
     int,
     float,
-    "_StreamPayload | None",
-    "_StreamPayload | None",
-    "tuple[_RelayDiagnostics, _RelayDiagnostics] | None",
-    "tuple[CapturedStream | None, CapturedStream | None]",
+    _StreamPayload | None,
+    _StreamPayload | None,
+    tuple[_RelayDiagnostics, _RelayDiagnostics] | None,
+    tuple[CapturedStream | None, CapturedStream | None],
 ]
 
 
