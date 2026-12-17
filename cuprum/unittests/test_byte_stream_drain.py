@@ -480,6 +480,48 @@ def test_drain_names_the_consumer_that_initiated_the_stop() -> None:
     asyncio.run(scenario())
 
 
+class _FalseyError(Exception):
+    """An exception a naive ``or`` fallback would discard as absent."""
+
+    def __bool__(self) -> bool:
+        """Report false, as Python permits for an exception."""
+        return False
+
+
+def test_drain_propagates_a_falsey_consumer_exception() -> None:
+    """A consumer's exception is selected by presence, not by truth value.
+
+    Python lets an exception define ``__bool__``; a selection that treats a
+    falsey exception as absent would return success for a failed drain.
+    """
+
+    async def scenario() -> None:
+        """Raise an exception whose truth value is false."""
+        failure = _FalseyError("consumer failed")
+
+        async def failing(_chunk: ByteChunk) -> None:
+            """Do a turn of work, then raise the falsey failure."""
+            await asyncio.sleep(0)
+            raise failure
+
+        code = (
+            "import sys, time\n"
+            "sys.stdout.buffer.write(b'x' * 4096)\n"
+            "sys.stdout.buffer.flush()\n"
+            "time.sleep(1.0)\n"
+        )
+        async with await _start(code) as handle:
+            with pytest.raises(_FalseyError) as raised:
+                await asyncio.wait_for(
+                    handle.drain(stdout=failing),
+                    _AWAIT_TIMEOUT_S,
+                )
+            assert raised.value is failure, "the falsey failure must propagate"
+            await asyncio.wait_for(handle.wait(), _AWAIT_TIMEOUT_S)
+
+    asyncio.run(scenario())
+
+
 def test_drain_surfaces_a_base_exception_from_a_consumer() -> None:
     """A consumer's ``SystemExit`` reaches the caller, not the event loop.
 

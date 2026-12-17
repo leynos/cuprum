@@ -37,7 +37,6 @@ if typ.TYPE_CHECKING:
 
     from cuprum import (
         ByteChunk,
-        ByteConsumer,
         BytesCommandResult,
         RunningBytesCommand,
     )
@@ -230,23 +229,31 @@ def _record_closures(
     observation.first_clean = closures.both_ended_cleanly()
 
 
-async def _drain_started_child(
-    child: Child,
-    *,
-    sink: bytearray,
-    consumer: cabc.Callable[[bytearray], ByteConsumer] = _consumer_into,
-) -> Observation:
-    """Start *child*, drain one stream into *sink*, and settle it."""
+async def _drain_started_child(child: Child, *, sink: bytearray) -> Observation:
+    """Start *child*, drain stdout into *sink*, and settle it.
+
+    Parameters
+    ----------
+    child : Child
+        The child the story runs.
+    sink : bytearray
+        The buffer the stdout consumer records into.
+
+    Returns
+    -------
+    Observation
+        The recorded stdout plus both closures.
+    """
     observation = Observation()
     handle = await _PYTHON("-c", child.code).start_bytes(max_buffered_bytes=_BOUND)
     async with handle:
         closures = await asyncio.wait_for(
-            handle.drain(stdout=consumer(sink)),
+            handle.drain(stdout=_consumer_into(sink)),
             AWAIT_TIMEOUT_S,
         )
         observation.result = await handle.wait(timeout=AWAIT_TIMEOUT_S)
+        _record_closures(observation, closures)
     observation.out = bytes(sink)
-    _record_closures(observation, closures)
     return observation
 
 
@@ -368,7 +375,18 @@ async def competing_drains(child: Child) -> Observation:
 
 
 async def closed_then_drained(child: Child) -> Observation:
-    """Close stdout before draining both streams."""
+    """Close stdout before draining both streams.
+
+    Parameters
+    ----------
+    child : Child
+        The child the story runs.
+
+    Returns
+    -------
+    Observation
+        The recorded stderr, both closures, and the settled result.
+    """
     released = asyncio.Event()
     err = bytearray()
     observation = Observation()
@@ -384,9 +402,9 @@ async def closed_then_drained(child: Child) -> Observation:
             handle.wait(timeout=AWAIT_TIMEOUT_S),
             AWAIT_TIMEOUT_S,
         )
+        _record_closures(observation, closures)
     finally:
         released.set()
         await handle.terminate()
     observation.err = bytes(err)
-    _record_closures(observation, closures)
     return observation

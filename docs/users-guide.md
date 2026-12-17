@@ -4075,15 +4075,14 @@ returns an owned `RunningBytesCommand`, and exposes the child's `stdout` and
 per-stream sequence number — while the child is still running.
 
 `start_bytes()` is new in 0.2.0-beta3; earlier prereleases do not provide it.
-The `drain()` helper described below is new in 0.2.0-beta4.
 
 #### Consume both streams with `drain()`
 
-`handle.drain()` consumes both live readers concurrently and returns each
-stream's terminal `StreamClosure`. It is the supported way to read a child
-whose protocol uses both streams, because reading one to end-of-stream before
-the other can deadlock the child. That is worth explaining before showing the
-code.
+`handle.drain()` is new in 0.2.0-beta4. It consumes both live readers
+concurrently and returns each stream's terminal `StreamClosure`. It is the
+supported way to read a child whose protocol uses both streams, because reading
+one to end-of-stream before the other can deadlock the child. That is worth
+explaining before showing the code.
 
 stdout and stderr are independent operating-system streams, each with a finite
 capacity. Cuprum deliberately delivers live bytes losslessly: while a reader is
