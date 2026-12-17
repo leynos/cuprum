@@ -96,22 +96,29 @@ def test_the_production_reconcile_settles_captures_and_transports(
                 _reconcile_bounded(ctx, _settle_group_and_reconcile_consumers)
             )
             await cancelling.wait()
-            await _cancel_twice(reconciliation)
-            released.set()
-            with pytest.raises(asyncio.CancelledError):
-                await reconciliation
-            assert all(consumer.done() for consumer in consumers), (
-                "every real reader must be settled at return"
-            )
-            assert _transport_is_closing(process.stdout), (
-                "the real stdout transport must be closing at return"
-            )
-            assert _transport_is_closing(process.stderr), (
-                "the real stderr transport must be closing at return"
-            )
-            assert not await asyncio.to_thread(os.listdir, tmp_path), (
-                "the capture spill must be removed at return"
-            )
+            try:
+                await _cancel_twice(reconciliation)
+                released.set()
+                with pytest.raises(asyncio.CancelledError):
+                    await reconciliation
+                assert all(consumer.done() for consumer in consumers), (
+                    "every real reader must be settled at return"
+                )
+                assert _transport_is_closing(process.stdout), (
+                    "the real stdout transport must be closing at return"
+                )
+                assert _transport_is_closing(process.stderr), (
+                    "the real stderr transport must be closing at return"
+                )
+                assert not await asyncio.to_thread(os.listdir, tmp_path), (
+                    "the capture spill must be removed at return"
+                )
+            finally:
+                # Released on every path, including a `_cancel_twice` that
+                # raises on a regression: otherwise both readers stay parked
+                # and `asyncio.run` hangs cancelling them instead of reporting
+                # the failure. `Event.set` is idempotent.
+                released.set()
 
     asyncio.run(run_case())
 
