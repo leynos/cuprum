@@ -154,9 +154,13 @@ async def _streamed_run(
     tuple
         Exit code, exit clock, both payloads, relay diagnostics, and captures.
     """
-    exit_code, exited_at, stdout_drain, stderr_drain, relay_diagnostics = (
-        await _run_subprocess_with_streams(process, execution, pid=pid)
-    )
+    (
+        exit_code,
+        exited_at,
+        stdout_drain,
+        stderr_drain,
+        relay_diagnostics,
+    ) = await _run_subprocess_with_streams(process, execution, pid=pid)
     return (
         exit_code,
         exited_at,
