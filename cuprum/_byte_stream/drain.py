@@ -126,11 +126,15 @@ async def _run_consumers(
         await _join_workers(supervisor.tasks)
         raise
     try:
-        await asyncio.gather(*supervisor.tasks, return_exceptions=True)
+        # The wait is shielded so a caller cancellation reaches the finally
+        # block immediately, where the workers are joined, rather than being
+        # delivered to the unfinished children here and interrupting whatever
+        # asynchronous cleanup a consumer is running.
+        await asyncio.shield(asyncio.gather(*supervisor.tasks, return_exceptions=True))
     finally:
         # A caller cancellation reaches this block before the tasks it
-        # interrupted have stopped. Cancelling and joining them under a shield
-        # keeps a second cancellation from abandoning a consumer mid-read.
+        # interrupted have stopped. Joining them under a shield keeps a second
+        # cancellation from abandoning a consumer mid-read.
         await _join_workers(supervisor.tasks)
     failure = supervisor.failure()
     if failure is not None:
@@ -138,9 +142,14 @@ async def _run_consumers(
 
 
 async def _join_workers(tasks: list[asyncio.Task[None]]) -> None:
-    """Cancel every running worker, then join them under one shield."""
+    """Cancel every worker that has not been asked to stop, then join them.
+
+    Cancelling an already-cancelling task delivers a second request, which can
+    interrupt an asynchronous cleanup the consumer is running. A worker with a
+    pending cancellation is therefore left alone and only joined.
+    """
     for task in tasks:
-        if not task.done():
+        if not task.done() and not task.cancelling():
             task.cancel()
     if tasks:
         await _shielded_cleanup(asyncio.gather(*tasks, return_exceptions=True))
