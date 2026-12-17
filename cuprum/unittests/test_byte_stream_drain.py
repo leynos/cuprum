@@ -334,7 +334,9 @@ def test_drain_continues_a_partly_consumed_reader() -> None:
             "sys.stderr.buffer.write(b'err')\n"
             "sys.stderr.buffer.flush()\n"
         )
-        async with await _start(code) as handle:
+        # A bound below the payload forces a split, so the first manual read
+        # leaves a real remainder for the drain rather than taking everything.
+        async with await _start(code, bound=4) as handle:
             head = bytearray()
             async for chunk in handle.stdout:
                 head.extend(chunk.data)
@@ -347,6 +349,8 @@ def test_drain_continues_a_partly_consumed_reader() -> None:
             )
             result = await handle.wait()
         assert result.ok, f"the child exited {result.exit_code}"
+        assert head, "the manual read must deliver something"
+        assert rest, "the drain must deliver a non-empty remainder"
         return bytes(head) + bytes(rest), bytes(err)
 
     out, err = asyncio.run(scenario())

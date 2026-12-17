@@ -4230,9 +4230,12 @@ assert asyncio.run(bounded()) == b"ready"
 
 The outer timeout is a cancellation of the whole interaction: when it expires,
 the context exits, which stops and settles the child, and the caller sees
-`TimeoutError`. That cancellation can truncate the drain, so the drain reports
-whatever closure it actually reached. Cleanup remains best-effort within the
-limits described under
+`TimeoutError`. A cancelled `drain()` does not return a `StreamClosures` pair;
+to learn how each stream actually ended, read `handle.stdout.closure` and
+`handle.stderr.closure` after the context exits. That cancellation can truncate
+either stream, so a closure read after a timeout may be
+`TRUNCATED_BY_SETTLEMENT`. Cleanup remains best-effort within the limits
+described under
 [Bound the teardown's wait for a live byte handle](#bound-the-teardowns-wait-for-a-live-byte-handle):
 an inherited pipe, a descendant that holds it open, or a non-cooperative
 consumer can outlast it.
