@@ -157,12 +157,20 @@ def then_not_settled(observation: Observation) -> None:
 
 @then("the child is still running")
 def then_child_running(observation: Observation) -> None:
-    """Assert the drain was still in flight while the child was live."""
+    """Assert the drain was still in flight and the run had not settled."""
     assert observation.drain_was_pending, (
         "the drain must still have been running when the child was observed live"
     )
+    assert not observation.settled_at_drain, (
+        "the run must not have settled while the drain was still running"
+    )
+
+
+@then("the drain ends cleanly once the child is released")
+def then_drain_ends_cleanly(observation: Observation) -> None:
+    """Assert both streams ended cleanly after the held child was released."""
     assert observation.first_clean, (
-        "the child must have ended only after the test released its stdin"
+        "both streams must reach a clean end once the child is released"
     )
 
 
