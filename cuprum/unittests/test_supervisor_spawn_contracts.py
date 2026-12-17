@@ -296,6 +296,11 @@ def test_a_spawn_failure_exits_the_supervisor_non_zero(
     # whatever the process had before. That restore is a no-op for the
     # supervisor's own lifetime but would leave this interpreter on SIG_DFL,
     # so the install and restore are replaced by inert doubles here.
+    # `main` is driven in-process, so the subreaper request has to be stubbed
+    # as well as the signal handlers: making the test runner a child subreaper
+    # would give it every orphaned grandchild of every later case in the same
+    # session, changing which children those cases observe.
+    monkeypatch.setattr(_supervisor_runtime, "_set_subreaper", lambda: None)
     monkeypatch.setattr(
         _supervisor_runtime,
         "install_signal_handlers",
@@ -424,6 +429,11 @@ def test_a_post_start_failure_reclaims_the_running_command(
         f"pathlib.Path({str(pid_file)!r}).write_text(str(os.getpid()));"
         "time.sleep(60)"
     )
+    # `main` is driven in-process, so the subreaper request has to be stubbed
+    # as well as the signal handlers: making the test runner a child subreaper
+    # would give it every orphaned grandchild of every later case in the same
+    # session, changing which children those cases observe.
+    monkeypatch.setattr(_supervisor_runtime, "_set_subreaper", lambda: None)
     monkeypatch.setattr(
         _supervisor_runtime,
         "install_signal_handlers",
