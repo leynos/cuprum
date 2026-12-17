@@ -270,8 +270,13 @@ def test_the_measured_wait_reaches_the_collector_unchanged(
         "the expired wait must reach the collector as exactly one counter and "
         f"one duration, or an emission was duplicated or lost; got {collector.calls!r}"
     )
-    duration_name, measured_s, duration_labels = collector.calls[1]
-    assert collector.calls[0] == (
+    _assert_the_counter_names_the_outcome(collector.calls[0])
+    _assert_the_duration_is_the_wait_measured(collector.calls[1])
+
+
+def _assert_the_counter_names_the_outcome(call: tuple[object, ...]) -> None:
+    """Assert the expired wait is counted once, before it is timed."""
+    assert call == (
         "cuprum_group_teardowns_total",
         1.0,
         {
@@ -281,8 +286,13 @@ def test_the_measured_wait_reaches_the_collector_unchanged(
         },
     ), (
         "the teardown must be counted once, before it is timed, under its own "
-        f"bounded outcome category; got {collector.calls[0]!r}"
+        f"bounded outcome category; got {call!r}"
     )
+
+
+def _assert_the_duration_is_the_wait_measured(call: tuple[object, ...]) -> None:
+    """Assert the histogram carries the measured figure, not the bound."""
+    duration_name, measured_s, duration_labels = call
     assert duration_name == "cuprum_group_settle_seconds", (
         "the wait must be observed as a duration, not counted as one; got "
         f"{duration_name!r}"
