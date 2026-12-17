@@ -150,15 +150,35 @@ class _Supervisor:
         BaseException | None
             The failure to raise, or ``None`` when both streams ended normally.
         """
-        for task in self.tasks:
-            failure = _task_failure(task)
-            if failure is not None:
-                return failure
-        for task in self.tasks:
-            ending = self._endings.get(task)
-            if ending is not None and ending[1] is _CANCELLED:
-                return ConsumerCancelledError(ending[0].value)
-        return None
+        return (
+            next(
+                (
+                    failure
+                    for failure in map(_task_failure, self.tasks)
+                    if failure is not None
+                ),
+                None,
+            )
+            or self._cancellation_failure()
+        )
+
+    def _cancellation_failure(self) -> ConsumerCancelledError | None:
+        """Return the initiator's cancellation error, if a worker ended cancelled.
+
+        Returns
+        -------
+        ConsumerCancelledError | None
+            The error naming the stream whose consumer stopped, or ``None``.
+        """
+        stopped = next(
+            (
+                stream
+                for stream, ending in self._endings.values()
+                if ending is _CANCELLED
+            ),
+            None,
+        )
+        return None if stopped is None else ConsumerCancelledError(stopped.value)
 
 
 def _task_failure(task: asyncio.Task[None]) -> BaseException | None:
