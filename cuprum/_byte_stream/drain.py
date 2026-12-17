@@ -37,21 +37,14 @@ from cuprum._byte_stream.supervisor import (
 from cuprum._process_lifecycle import _shielded_cleanup
 from cuprum._stream_consumer_errors import ConsumerCancelledError
 from cuprum.byte_streams import StreamClosure, StreamClosures
-from cuprum.echo_events import EchoStream
 
 if typ.TYPE_CHECKING:
     from cuprum._byte_stream.reader import ByteStreamReader
     from cuprum._byte_stream.wiring import _ByteStreams
     from cuprum.byte_streams import ByteChunk, ByteConsumer
+    from cuprum.echo_events import EchoStream
 
 __all__ = ["drain_streams"]
-
-# The two streams in the order every diagnostics message reports them. Indexed
-# by the position of the matching task in the supervisor's list.
-_STREAM_NAMES: tuple[EchoStream, ...] = (
-    EchoStream.STDOUT,
-    EchoStream.STDERR,
-)
 
 
 async def drain_streams(
