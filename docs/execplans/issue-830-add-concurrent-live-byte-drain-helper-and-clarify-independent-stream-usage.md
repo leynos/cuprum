@@ -171,6 +171,10 @@ needed no budget increase, and the split-module style there is reused here.
   ADR-032's 2026-12-16 amendment; the design, developer, layout, changelog,
   migration, roadmap, and contents updates. Every published example executes in
   the documentation gate.
+- [x] (2026-12-17) Split the supervisor into
+  `cuprum/_byte_stream/supervisor.py` when the second review round pushed
+  `drain.py` past the 400-line limit, and removed the one genuine duplication
+  the gate then reported by inlining the task-outcome read.
 - [ ] Milestone 4: commit gates, CodeRabbit review, draft pull request, merge.
   - [x] (2026-12-16) `make fmt`, `make check-fmt`, `make typecheck`, `make
     markdownlint`/spelling, `make skylos`, and the documentation-example gate
@@ -201,6 +205,8 @@ needed no budget increase, and the split-module style there is reused here.
     worker registration is per-worker and safe under a scheduling failure. The
     rest were test determinism, an assertion gap, spelling, and style.
   - [ ] Re-run the full gate chain on the final head.
+  - [x] (2026-12-17) `make duplication` passes with no new exception after the
+    supervisor split and the inlining.
 
 ## Surprises & discoveries
 
