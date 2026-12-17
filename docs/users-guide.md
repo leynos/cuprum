@@ -2913,7 +2913,12 @@ An interactive or scripted protocol client is the clearest case. It may observe
 a stdout prefix or a binary protocol record, coordinate an application barrier,
 and send or close stdin while the child stays alive — all while stderr remains
 a separately serviced diagnostic channel. A process fake is exactly this shape.
-`drain()` cannot express it, because it consumes both readers to their ends.
+A callback-driven exchange can sometimes be expressed through `drain()`: a
+stdout consumer that collects a prefix and sets an event lets a stdin producer
+send the token without waiting for the drain to return. The readers remain
+necessary when the interaction needs direct control of iteration itself —
+breaking out of the loop at a prefix, closing one reader, or reading under a
+condition the drain's fixed consume-to-end loop cannot express.
 
 The two streams also end independently. One may finish while the other and the
 child remain live, and an application may close an unneeded reader with

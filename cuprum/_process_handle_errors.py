@@ -144,11 +144,16 @@ class StreamClaimedError(RuntimeError):
     the chunks and a plausible-looking subsequence of the child's output. The
     reader therefore refuses the overlap instead.
 
-    The refusal is about *concurrent* ownership only. Iterating one reader to
-    its end, then the other, then calling ``drain()`` is supported: each read
-    releases its claim when it returns. What is refused is a manual read racing
-    a ``drain()``, two overlapping ``drain()`` calls, or a second manual reader
+    The refusal is about *concurrent* ownership only: each manual read releases
+    its claim when it returns, so completing a manual read and then calling
+    ``drain()`` is supported. What is refused is a manual read racing a
+    ``drain()``, two overlapping ``drain()`` calls, or a second manual reader
     starting before the first one's read has returned.
+
+    That a sequence is *permitted* does not make it *safe*. Reading one stream
+    to its end before the other deadlocks a child that filled the unread stream
+    first, so both live streams must otherwise be serviced concurrently, by
+    ``drain()`` or by a task per stream.
 
     Attributes
     ----------

@@ -6464,8 +6464,13 @@ it as its own expiry.
 No timeout parameter exists on the helper. `wait(timeout=...)` is wait-relative
 by contract, so the supported single budget is an outer `asyncio.timeout()`
 around the owned context, which cancels the interaction and thereby stops and
-settles the child. This keeps the helper clear of the deadline redesign tracked
-separately.
+settles the child. That guarantee is cooperative: a consumer that catches
+`asyncio.CancelledError` and keeps awaiting I/O keeps its worker alive, and
+`_join_workers` has no ceiling, so the drain's claims stay held until that I/O
+returns. The supervisor avoids *adding* cancellation requests to a worker that
+is already cancelling, precisely so a consumer's cleanup is not interrupted,
+but it cannot force a non-cooperative consumer to finish. This keeps the helper
+clear of the deadline redesign tracked separately.
 
 #### 13.11.6 Module boundaries
 
