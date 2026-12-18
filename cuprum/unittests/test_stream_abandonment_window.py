@@ -255,8 +255,11 @@ def test_pending_readers_are_reported_under_their_own_stream_names(
     asyncio.run(run_case())
 
     assert reports == [
-        (("stderr", "ConsumerAbandoned"), ("stderr", "ConsumerAbandoned"),
-         ("stdout", "ConsumerAbandoned"))
+        (
+            ("stderr", "ConsumerAbandoned"),
+            ("stderr", "ConsumerAbandoned"),
+            ("stdout", "ConsumerAbandoned"),
+        )
     ], (
         "each pending reader must be reported against its own stream, and a "
         f"third reader must not index past the two-stream table; got {reports!r}"
