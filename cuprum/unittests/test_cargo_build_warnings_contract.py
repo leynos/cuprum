@@ -26,6 +26,13 @@ from tests.helpers.docs import repo_root
 if typ.TYPE_CHECKING:
     import subprocess
 
+# These modules build the native extension into `rust/target/maturin/`, so two
+# running at once can delete the file the other is about to audit (#799).
+# `--dist loadgroup` keeps one group on one worker, which is what lets the
+# single-session coverage run use several workers. `make test-python` instead
+# runs them as a serial session of their own.
+pytestmark = pytest.mark.xdist_group("distribution-artefacts")
+
 RUSTDOC_PROBE_REPORT = TARGET_DIR / "rustdoc-warning-probe.txt"
 WARNING_SOURCE = "fn deliberately_unused() {}\npub fn ready() {}\n"
 FIXED_SOURCE = "pub fn ready() {}\n"
