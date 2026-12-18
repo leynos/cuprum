@@ -141,6 +141,16 @@ def _retired_call_offenders(paths: cabc.Iterable[Path]) -> list[str]:
         pytest.param(
             "scoped(catalogue=build(" + KEYWORD + "))", False, id="nested-call"
         ),
+        pytest.param(
+            "scoped(" + KEYWORD + "  # why\n    =mate.allowlist)",
+            True,
+            id="comment-before-the-equals-sign",
+        ),
+        pytest.param(
+            "scoped(" + KEYWORD + " \\\n    =mate.allowlist)",
+            True,
+            id="line-continuation-before-the-equals-sign",
+        ),
         pytest.param("scoped(catalogue=CATALOGUE)", False, id="current-form"),
     ],
 )

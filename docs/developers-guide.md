@@ -1198,34 +1198,36 @@ workflow) and reports each defect, and
 `tests/test_ci_test_coverage_overlap.py::test_the_coverage_thread_budget_is_the_billed_vcpu_count`
 enforces the rule for both workflows.
 
-The coverage gate's pytest stays serial, with no parallel batches.
-`PYTEST_WORKERS` defaults to `0` and the coverage action runs with
-`pytest-workers: ''`, because the batches compile and reuse the same Cargo
-target directory and xdist workers would contend on one build lock rather than
-overlap. `PYTEST_PURE_WORKERS` does not reach the coverage action. Three
-batches that build nothing are the exception, and only on the
-`make test-python` path: the `cuprum/unittests` batch (waiting on timeouts and
-child processes), the `tests/test_ci_*` workflow contracts and the
-`tests/behaviour` modules run there with `PYTEST_PURE_WORKERS` (default `4`) and
-`--dist $(PYTEST_PURE_DIST)` (default `loadfile`, which keeps each module's
-fixtures on one worker). Measured on the same two cores: the unit batch took
-561 s serial, 268 s under `-n 2 loadfile` (`load` 281 s, `worksteal` 261 s with
-one timing-sensitive failure) and 148 s under `-n 4 loadfile` (the one
-timing-sensitive `rusage` assertion it exposed now spins the child past a
-scheduler tick); the workflow contracts took 123 s serial, 66 s at two workers
-and 72 s at four; the first behaviour batch 58 s and 32 s at two. Four workers
-win on the unit batch because it waits on timeouts and children rather than the
-CPU, and the contracts gain nothing past two, so four is a compromise that
-never loses by more than about ten percent. The `scripts/tests` batches gained
-nothing and stay serial. `-n auto` is rejected for the coverage configuration:
-it reads the host's core count, not the two cores that job is billed for. The
-hosted matrix is the exception: `.github/workflows/ci.yml` sets
-`PYTEST_WORKERS=auto` for the supported non-pure batches and grouped modules,
-after `make develop` has built once. The pure batches keep their own worker
-count there. `tests/test_ci_pure_batch_routing_contract.py` drives the
-`test-python` recipe with a stubbed `uv` and asserts the recorded worker count
-and `--dist` option for each batch, including the `PYTEST_PURE_WORKERS=0`
-opt-out.
+The coverage gate's pytest runs on two xdist workers, one per billed vCPU.
+`PYTEST_WORKERS` still defaults to `0` for `make test-python`, and the coverage
+action runs with `pytest-workers: '2'` and `PYTEST_ADDOPTS=--dist loadgroup`.
+The extension is not built before that run, because `test_pipeline.py` aborts
+with it installed, so the modules that compile it carry the
+`distribution-artefacts` `xdist_group` marker and share one worker rather than
+contending on one build lock, or racing over `rust/target/maturin/` (#799).
+`PYTEST_PURE_WORKERS` does not reach the coverage action. Three batches that
+build nothing are the exception, and only on the `make test-python` path: the
+`cuprum/unittests` batch (waiting on timeouts and child processes), the
+`tests/test_ci_*` workflow contracts and the `tests/behaviour` modules run
+there with `PYTEST_PURE_WORKERS` (default `4`) and `--dist $(PYTEST_PURE_DIST)`
+(default `loadfile`, which keeps each module's fixtures on one worker).
+Measured on the same two cores: the unit batch took 561 s serial, 268 s under
+`-n 2 loadfile` (`load` 281 s, `worksteal` 261 s with one timing-sensitive
+failure) and 148 s under `-n 4 loadfile` (the one timing-sensitive `rusage`
+assertion it exposed now spins the child past a scheduler tick); the workflow
+contracts took 123 s serial, 66 s at two workers and 72 s at four; the first
+behaviour batch 58 s and 32 s at two. Four workers win on the unit batch
+because it waits on timeouts and children rather than the CPU, and the
+contracts gain nothing past two, so four is a compromise that never loses by
+more than about ten percent. The `scripts/tests` batches gained nothing and
+stay serial. `-n auto` is rejected for the coverage configuration: it reads the
+host's core count, not the two cores that job is billed for. The hosted matrix
+is the exception: `.github/workflows/ci.yml` sets `PYTEST_WORKERS=auto` for the
+supported non-pure batches and grouped modules, after `make develop` has built
+once. The pure batches keep their own worker count there.
+`tests/test_ci_pure_batch_routing_contract.py` drives the `test-python` recipe
+with a stubbed `uv` and asserts the recorded worker count and `--dist` option
+for each batch, including the `PYTEST_PURE_WORKERS=0` opt-out.
 
 Three of the `cuprum/unittests` modules build when the Rust toolchain is
 present, and they are the exception to that exception: they run in one serial
@@ -7129,15 +7131,9 @@ make boundary-faults
 `make boundary-faults` requires the verification harnesses to detect deliberate
 faults.
 
-The external-source symlink test uses `COMPILE_TIMEOUT_SECONDS` for its real
-Cargo check and `CARGO_METADATA_TIMEOUT_SECONDS` for each of its two metadata
-calls. Its `SYMLINK_COMPILE_TEST_TIMEOUT_SECONDS` marker must exceed their
-combined subprocess budget. The previously recorded 181-second cold build was
-measured with `CARGO_BUILD_JOBS=1` outside the new resource contract; treat it
-as historical, not as a current execution-budget measurement. The test leaves
-parallelism to its caller.
-`test_real_compile_test_timeout_exceeds_compile_budget` enforces the timeout
-ordering. See
+The external-source symlink test builds nothing. It keeps two real Cargo
+metadata calls, each bounded by `CARGO_METADATA_TIMEOUT_SECONDS`, and records
+the boundary verifier's compile call through a seam. See
 [Boundary harness compile tier](coverage-timeout-tiers.md#boundary-harness-compile-tier).
 
 CI installs the checksum-verified prebuilt tools through the shared

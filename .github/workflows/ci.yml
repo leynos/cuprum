@@ -1727,9 +1727,11 @@ jobs:
       # Python-only coverage via the shared action. cuprum's repository
       # root has no Cargo.toml (the Rust workspace lives under rust/), so
       # detect.py classifies it as a Python project; cobertura is
-      # mandatory for non-Rust projects. pytest runs serially
-      # (pytest-workers: '') because the suite builds and shells out to
-      # the Rust toolchain, and the ratchet fails the run if line
+      # mandatory for non-Rust projects. pytest runs on two xdist workers,
+      # one per vCPU. The modules that build the native extension carry an
+      # `xdist_group` marker, and PYTEST_ADDOPTS selects `--dist loadgroup`,
+      # so they share one worker instead of racing over `rust/target/maturin/`
+      # (#799). The ratchet fails the run if line
       # coverage drops materially below the baseline that coverage-main.yml
       # stores. The pinned action persists a fresh baseline per main run and
       # treats changes within one percentage point as measurement noise.
@@ -1742,10 +1744,11 @@ jobs:
           RUSTFLAGS: -D warnings
           CARGO_BUILD_JOBS: ${{ env.LINUX_RUNNER_VCPUS }}
           NEXTEST_TEST_THREADS: ${{ env.LINUX_RUNNER_VCPUS }}
+          PYTEST_ADDOPTS: --dist loadgroup
         with:
           format: cobertura
           output-path: coverage.xml
-          pytest-workers: ''
+          pytest-workers: '2'
           cache-provider: external
           with-ratchet: 'true'
           publish-artefact: 'false'

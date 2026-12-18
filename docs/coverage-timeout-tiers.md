@@ -206,22 +206,12 @@ This pytest-only tier sits outside the Rust and coverage tiers in Table 1 and
 is not configured through nextest.
 
 The external-source symlink test in `scripts/tests/test_boundary_workspace.py`
-reaches one real Cargo check after the boundary verifier's other compile calls
-use a recording seam. The check is bounded by `COMPILE_TIMEOUT_SECONDS` (3600
-s), and its two Cargo metadata calls are each bounded by
-`CARGO_METADATA_TIMEOUT_SECONDS` (120 s). Their combined subprocess budget is
-3840 s, below the test's 3900 s marker: `COMPILE_TIMEOUT_SECONDS` (3600 s) <
-`SYMLINK_COMPILE_TEST_TIMEOUT_SECONDS` (3900 s). The outer marker leaves 60 s
-for surrounding test work and catches a wedged test process.
-
-The historical 181-second observation used `CARGO_BUILD_JOBS=1` outside the
-resource contract. It is not a current execution-budget measurement. The test
-does not set Cargo's job count; parallelism belongs to its caller. The
-suite-wide global `timeout = 30` remains tight, and only this test raises its
-bound. The fast contract test
-`test_real_compile_test_timeout_exceeds_compile_budget` pins the marker and
-both timeout relationships. These bounds are end-to-end watchdogs rather than
-workload-only budgets.
+runs no compile: the boundary verifier's compile call uses a recording seam,
+and the test keeps its two real Cargo metadata calls, each bounded by
+`CARGO_METADATA_TIMEOUT_SECONDS` (120 s), under the suite-wide `timeout = 30`
+that it shares with every other test. The real compile it once ran took 143.6 s
+in the coverage run and tested the boundary script rather than the product
+(DF12-109), so the 3,900 s marker and the test that pinned it are gone.
 [ADR-0029](adrs/adr-0029-shared-build-resources-and-prepared-cargo-state.md)
 records the shared-resource decision and notes that a top-level workload lease
 is follow-up work.
