@@ -2933,13 +2933,12 @@ condition the drain's fixed consume-to-end loop cannot express.
 The two streams also end independently. One may finish while the other and the
 child remain live, and an application may close an unneeded reader with
 `aclose()` without closing the other or stopping the child, while capture
-continues. A stream ends when every _write_ handle to its pipe is closed. On
-POSIX, a child that wants to end stdout early must close the descriptor itself
-rather than only the Python stream object. On Windows, a child that closes its
-own stdout while it is still running does not end the stream; `EOF` may wait
-until the child, or the last holder of the pipe, exits. On both platforms a
-descendant that inherited the pipe keeps it open and can delay `EOF` past the
-direct child's exit.
+continues. A stream ends when every _write_ handle to its pipe is closed.
+Closing the Python stream object does not close the descriptor, so a child that
+wants to end stdout early must close descriptor 1 itself, with `os.close(1)` or
+`os.dup2()`. On both platforms, closing the descriptor can end stdout before
+the child exits; a descendant that inherited the pipe keeps it open and can
+delay `EOF` past the direct child's exit.
 
 The streams may also need different framing, destinations, consumers, and
 backpressure. Binary stdout and diagnostic stderr are a natural pair; each

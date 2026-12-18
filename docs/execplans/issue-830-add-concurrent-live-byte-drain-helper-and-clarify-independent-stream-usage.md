@@ -218,6 +218,15 @@ needed no budget increase, and the split-module style there is reused here.
   `Date` to its latest amendment. The building-unit Python session completed 13
   of 13 passing; the earlier full `make test` reached every other Python phase
   without failure before its background time limit.
+- [x] (2026-12-19) Pushed the repair as `7fdef2822`; the full lint,
+  typecheck, markdownlint, and nixie gates plus the targeted drain and
+  behaviour tests pass. A follow-up CodeRabbit review of that commit found two
+  items: the users' guide's Windows early-EOF sentence contradicted the guide's
+  own measured early-closure paragraph (both descriptor-close behaviour on
+  Windows and the Python stream-object distinction are now stated
+  consistently), and the newly exported `collector` helper needed a full
+  NumPy-style docstring. Both are applied. GitHub CI on `7fdef2822` is green
+  except two checks still running at the time of the edit.
 - [ ] Milestone 4: final gate pass, draft pull request readiness, merge.
 
 ### Standing dispositions
