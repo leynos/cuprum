@@ -142,3 +142,68 @@ def _check_prefix(history: list[IdleEvent], end: int, exec_id: ExecId | None) ->
     assert all(e.scope == scope and e.exec_id == exec_id for e in history), (
         "scope and correlation must remain stable throughout the run"
     )
+
+
+class _PrivateCustomerError(Exception):
+    """Stand in for a caller-defined error outside the category list."""
+
+
+class _PrivateCustomerRuntimeError(RuntimeError):
+    """Exercise classification through a standard base class."""
+
+
+@pytest.mark.parametrize(
+    ("error", "category"),
+    [
+        (_PrivateCustomerError, "Exception"),
+        (_PrivateCustomerRuntimeError, "RuntimeError"),
+    ],
+)
+def test_warning_hides_custom_exception_names(
+    error: type[Exception], category: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Bound the structured field even when a caller names its own exception."""
+    failure = error("private payload")
+    with observe_idle(mock.Mock(side_effect=failure)):
+        _IdleObservers(None)(1.0, 1.0)
+    (record,) = caplog.records
+    assert vars(record)["cuprum_error_type"] == category, "use the public category"
+    assert record.exc_info is None, "the exception must not reach logging handlers"
+    assert all(value is not failure for value in vars(record).values()), (
+        "handlers must never receive the original exception"
+    )
+    for output in (caplog.text, repr(vars(record))):
+        assert error.__name__ not in output, "custom error names must stay private"
+        assert "private payload" not in output, "omit the exception message"
+
+
+@pytest.mark.parametrize("signal", [KeyboardInterrupt, SystemExit])
+def test_idle_observer_preserves_process_control(
+    signal: type[BaseException], caplog: pytest.LogCaptureFixture
+) -> None:
+    """An interrupt or exit must reach the parent without a retirement warning."""
+    interruption = signal()
+    with (
+        observe_idle(mock.Mock(side_effect=interruption)),
+        pytest.raises(signal) as seen,
+    ):
+        _IdleObservers(None)(1.0, 1.0)
+    assert seen.value is interruption, "the original control signal must escape"
+    assert "idle_observer_disabled" not in caplog.messages, "do not log an interrupt"
+
+
+def test_explicit_detach_affects_only_future_snapshots() -> None:
+    """A running watchdog keeps its snapshot across explicit detachment."""
+    events: list[IdleEvent] = []
+    registration = observe_idle(events.append)
+    try:
+        active = _IdleObservers(None)
+        active(1.0, 1.0)
+    finally:
+        registration.detach()
+    registration.detach()
+    active(2.0, 2.0)
+    _IdleObservers(None)(3.0, 3.0)
+    assert [event.elapsed_total for event in events] == [1.0, 2.0], (
+        "only the already armed watchdog should retain the observer"
+    )
