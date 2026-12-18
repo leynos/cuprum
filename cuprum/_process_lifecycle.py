@@ -231,7 +231,7 @@ async def _terminate_supervised(
     # with SIGKILL; the host-side `settled` says only whether the supervisor
     # itself stayed within the allowance. A command that ignored SIGTERM can
     # therefore settle the wrapper while still having been escalated.
-    escalated = bool(getattr(process, "cleanup_escalated", False))
+    escalated = supervised.cleanup_escalated
     return _TerminationOutcome(
         delivered=True,
         escalated=escalated or not settled,

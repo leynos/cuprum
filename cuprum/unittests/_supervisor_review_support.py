@@ -85,6 +85,9 @@ class _MissingStatusProcess:
         """Return a cleanup task that records its settlement when awaited."""
         return _SettlementTask(self)
 
+    def start_cleanup(self) -> None:
+        """Keep the cleanup task the case arranged."""
+
     def terminate(self) -> None:
         """Accept the graceful request."""
 

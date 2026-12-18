@@ -207,6 +207,9 @@ class _StuckProcess:
         self.hard_killed = False
         self.marks: list[tuple[bool, bool]] = []
 
+    def start_cleanup(self) -> None:
+        """Keep the absent cleanup task this double models."""
+
     def terminate(self) -> None:
         """Record the graceful request."""
         self.terminated = True
@@ -285,6 +288,9 @@ class _UnsettleableProcess:
         if self.task is None:
             self.task = asyncio.ensure_future(asyncio.sleep(3600))
         return self.task
+
+    def start_cleanup(self) -> None:
+        """Let the cleanup task property park its task when first read."""
 
     def kill(self) -> None:
         """Accept the forced request; the task stays parked on purpose."""
@@ -378,6 +384,9 @@ class _LateStatusErrorProcess:
     def cleanup_task(self) -> None:
         """No cleanup task: the settlement is reached through the wait."""
         return None
+
+    def start_cleanup(self) -> None:
+        """Keep the cleanup task the case models."""
 
     def terminate(self) -> None:
         """Accept the graceful request."""

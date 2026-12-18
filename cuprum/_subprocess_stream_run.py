@@ -97,7 +97,7 @@ from cuprum._subprocess_wait import (
     _drain_context,
     _reconcile_run_tasks,
 )
-from cuprum._supervisor_teardown import settle_supervised_cleanup
+from cuprum._supervisor_teardown import settle_supervised_cleanup, supervised_view
 
 if typ.TYPE_CHECKING:
     from cuprum._capture_types import CaptureSink
@@ -251,16 +251,18 @@ async def _collect_stream_output(
         # Settlement and reconciliation share one cancellation-safe scope: a
         # cancellation during settlement must still reconcile every task.
         await settle_supervised_cleanup(process)
+        supervised = supervised_view(process)
+        unproven = supervised is not None and supervised.cleanup_incomplete
         stdout_drain, stderr_drain = await _await_consumers_bounded(
             ctx,
             lambda: _await_stream_consumers(
                 execution,
                 tasks,
                 pid,
-                unproven=getattr(process, "cleanup_incomplete", False),
+                unproven=unproven,
             ),
             writer,
-            unproven=getattr(process, "cleanup_incomplete", False),
+            unproven=unproven,
         )
     except TimeoutError as exc:
         preserve = exc.preserve if isinstance(exc, _CollectionExpiredError) else False
