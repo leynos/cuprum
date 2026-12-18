@@ -43,8 +43,8 @@ if typ.TYPE_CHECKING:
     import collections.abc as cabc
     import pathlib as pth
 
+    from benchmarks._archive_commit import Publication
     from benchmarks._archive_publication import StagedOutput
-    from benchmarks._archive_state import _PublishRecord
 
 
 def _single_staging_dir(output_dir: pth.Path) -> pth.Path:
@@ -71,10 +71,10 @@ def _assert_preparation_mutation_rejected(
 
     def prepare_then_mutate(
         outputs: cabc.Sequence[StagedOutput],
-        record: _PublishRecord,
+        publication: Publication,
     ) -> None:
         """Back up the destinations, then let a writer change one of them."""
-        _real_record_and_back_up(outputs, record)
+        _real_record_and_back_up(outputs, publication)
         mutate(existing)
 
     monkeypatch.setattr(
@@ -169,11 +169,19 @@ def test_swapped_destination_during_backup_is_rejected(
         source: os.PathLike[str] | str,
         target: os.PathLike[str] | str,
         *,
+        src_dir_fd: int | None = None,
+        dst_dir_fd: int | None = None,
         follow_symlinks: bool = True,
     ) -> None:
         """Swap in a same-size, same-time inode, then link it as the backup."""
         replacement.replace(existing)
-        real_link(source, target, follow_symlinks=follow_symlinks)
+        real_link(
+            source,
+            target,
+            src_dir_fd=src_dir_fd,
+            dst_dir_fd=dst_dir_fd,
+            follow_symlinks=follow_symlinks,
+        )
 
     monkeypatch.setattr("benchmarks._archive_preparation.os.link", swap_then_link)
 
@@ -255,9 +263,8 @@ def test_missing_backup_aborts_publication(
     existing = output_dir / "a.json"
     existing.write_text("keep", encoding="utf-8")
 
-    def skip_backup(destination: pth.Path, *, record: object) -> None:
+    def skip_backup(*_args: object, **_kwargs: object) -> None:
         """Simulate the destination being absent when the backup was made."""
-        del destination, record
 
     monkeypatch.setattr(
         "benchmarks._archive_commit._prepare_backup",

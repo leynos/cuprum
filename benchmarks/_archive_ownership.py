@@ -11,18 +11,47 @@ and its recovery.
 
 from __future__ import annotations
 
+import dataclasses as dc
 import pathlib as pth
 import typing as typ
 
-from benchmarks._archive_state import (
-    _file_signature,
-    _RollbackState,
-)
+from benchmarks._archive_state import _file_signature
 
 if typ.TYPE_CHECKING:
-    from benchmarks._archive_state import _FileSignature
+    from benchmarks._archive_state import _FileSignature, _RollbackState
 
-__all__ = ["_OwnershipOutcome", "_classify_ownership", "_still_owned"]
+__all__ = [
+    "_OwnershipOutcome",
+    "_OwnershipRecheck",
+    "_classify_ownership",
+    "_still_owned",
+]
+
+type _RecheckState = typ.Literal["owned", "changed", "unknown"]
+
+
+@dc.dataclass(frozen=True, slots=True)
+class _OwnershipRecheck:
+    """Outcome of rechecking a destination before a destructive step.
+
+    Attributes
+    ----------
+    state : _RecheckState
+        ``"owned"`` when the destination still matches its published
+        signature, ``"changed"`` when another writer replaced it, and
+        ``"unknown"`` when the destination could not be inspected.
+    error : OSError or None
+        The failure that prevented ownership from being established, or
+        ``None`` when the destination is still owned.
+    """
+
+    state: _RecheckState
+    error: OSError | None = None
+
+    @property
+    def is_owned(self) -> bool:
+        """Whether the destination still matches the published signature."""
+        return self.state == "owned"
 
 
 def _replace_path(source: pth.Path, destination: pth.Path) -> None:
@@ -33,32 +62,37 @@ def _replace_path(source: pth.Path, destination: pth.Path) -> None:
 def _still_owned(
     destination: pth.Path,
     signature: _FileSignature | None,
-    state: _RollbackState,
-) -> bool:
+) -> _OwnershipRecheck:
     """Recheck that *destination* still matches its published signature.
 
     A check immediately before a destructive step narrows the window in which
     a writer that ignores the advisory lock could be overwritten; it does not
-    close it. The rename itself remains the only atomic step.
+    close it. The rename itself remains the only atomic step. This is a pure
+    query: it performs no writes and mutates no rollback state.
+
+    Parameters
+    ----------
+    destination : pathlib.Path
+        Destination whose ownership is rechecked.
+    signature : _FileSignature or None
+        Ownership signature recorded when the destination was published.
 
     Returns
     -------
-    bool
-        Whether *destination* still matches the published signature.
+    _OwnershipRecheck
+        The outcome and, when ownership was not established, the failure the
+        caller must record against its rollback state.
     """
     try:
         current = _file_signature(destination, follow_symlinks=False)
     except OSError as exc:
-        state.failures.append(exc)
-        state.unknown.add(destination)
-        state.failed.add(destination)
-        return False
+        return _OwnershipRecheck("unknown", exc)
     if current == signature:
-        return True
-    msg = f"destination changed during rollback: {destination}"
-    state.failures.append(OSError(msg))
-    state.failed.add(destination)
-    return False
+        return _OwnershipRecheck("owned")
+    return _OwnershipRecheck(
+        "changed",
+        OSError(f"destination changed during rollback: {destination}"),
+    )
 
 
 type _OwnershipOutcome = typ.Literal["owned", "unchanged", "foreign", "absent"]

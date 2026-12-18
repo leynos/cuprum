@@ -8,10 +8,14 @@ Central-directory parsing lives in :mod:`benchmarks._archive_preflight`, and
 raw-name policy in :mod:`benchmarks._archive_layout`. An exclusive lock pins the
 output root, and every staging and destination operation is descriptor-relative.
 
-Staging, publication, and rollback are one transaction: every member is staged
-under the pinned descriptors first, every replaced destination is backed up
-before the first rename, and a failure at any point restores what this run
-replaced. :mod:`benchmarks._archive_rollback` owns that transaction and
+Staging, publication, and rollback form one transaction for failures during
+publication: every member is staged under the pinned descriptors first, every
+replaced destination is backed up before the first rename, and a failure while
+publishing restores what this run replaced. A failure while removing the
+staging tree after publication succeeds raises ``OSError`` with the new outputs
+installed and the original backups already discarded. Recovery manifests are
+best-effort: either may be absent or stale when writing it fails.
+:mod:`benchmarks._archive_rollback` owns that recovery and
 :mod:`benchmarks._archive_publication` owns the containment each rename needs.
 """
 
@@ -191,6 +195,8 @@ def _publish_archive(
                 ),
                 record=record,
                 staging_dir=output_root / staging.name,
+                staging_fd=staging.staging_fd,
+                token_factory=token_factory,
                 on_retired=staging.retire,
             ),
         )
@@ -292,14 +298,18 @@ def extract_artefact_archive(
     zipfile.BadZipFile
         If *archive_bytes* is not a valid ZIP archive. Nothing is published.
     OSError
-        If the output-directory lock cannot be acquired or publication fails.
-        Every destination this run replaced is rolled back first.
+        If the output-directory lock cannot be acquired, publication fails, or
+        removing the staging tree fails after publication succeeds. A
+        publication failure rolls back every destination this run replaced; a
+        staging-cleanup failure leaves the new outputs installed and the
+        original backups already discarded.
     RollbackIncompleteError
         If rollback cannot restore an original destination, remove a newly
         published file, establish ownership because another writer intervened,
         or finish after an interruption or a failed directory sync. The
-        staging directory and its recovery manifests are retained, with the
-        backups that remain.
+        staging directory and its recovery manifests are retained; a manifest
+        may be absent or stale when recovery cannot write it, and lists only
+        the backups that remain.
     """  # ruff: ignore[docstring-extraneous-exception] - helpers raise these for the public contract.
     require_operations()
     # Lexical, count, and declared-size checks run before the output directory

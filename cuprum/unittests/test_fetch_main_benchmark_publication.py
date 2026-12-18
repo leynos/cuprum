@@ -8,6 +8,7 @@ publication before it replaces an existing destination.
 from __future__ import annotations
 
 import os
+import secrets
 import shutil
 import stat
 import sys
@@ -15,7 +16,11 @@ import typing as typ
 
 import pytest
 
-from benchmarks._archive_preparation import _sibling_path as _real_sibling_path
+import benchmarks._archive_commit as commit_module
+import benchmarks._archive_fs as archive_fs
+from benchmarks._archive_preparation import (
+    random_sibling_name as _real_random_sibling_name,
+)
 from benchmarks._artefact_archive import extract_artefact_archive
 from cuprum.unittests._artefact_archive_support import (
     archive_limits as _limits,
@@ -33,11 +38,19 @@ from cuprum.unittests._benchmark_publication_hooks import (
 )
 
 if typ.TYPE_CHECKING:
+    import collections.abc as cabc
     import pathlib as pth
 
+    from benchmarks._archive_publication import StagedOutput
     from benchmarks._archive_state import _FileSignature
 
+_ANCHORED_ONLY = pytest.mark.skipif(
+    not archive_fs.operations_available(),
+    reason="anchored directory operations are unavailable",
+)
 
+
+@_ANCHORED_ONLY
 def test_publication_failure_preserves_existing_file(tmp_path: pth.Path) -> None:
     """A directory destination is rejected before any file is published."""
     output_dir = tmp_path / "output"
@@ -66,6 +79,7 @@ def test_publication_failure_preserves_existing_file(tmp_path: pth.Path) -> None
     ], "staging must be removed and the existing entries preserved"
 
 
+@_ANCHORED_ONLY
 def test_staging_payloads_do_not_collide_with_backups(
     tmp_path: pth.Path,
 ) -> None:
@@ -96,54 +110,69 @@ def test_staging_payloads_do_not_collide_with_backups(
     )
 
 
+@_ANCHORED_ONLY
+@pytest.mark.parametrize(
+    "order",
+    [
+        pytest.param(("a.json", ".cuprum-fixed.backup"), id="existing-first"),
+        pytest.param((".cuprum-fixed.backup", "a.json"), id="planned-first"),
+    ],
+)
 def test_published_member_survives_a_colliding_backup_path(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: pth.Path,
+    *,
+    order: tuple[str, str],
 ) -> None:
-    """Cleanup must not delete a member that reused a backup's path."""
+    """A planned destination is never allocated as another member's backup."""
     output_dir = tmp_path / "output"
     output_dir.mkdir()
     existing = output_dir / "a.json"
     existing.write_text("old", encoding="utf-8")
     collided = output_dir / ".cuprum-fixed.backup"
+    contents = {
+        "a.json": b'{"new": true}',
+        ".cuprum-fixed.backup": b"archived",
+    }
+    calls = 0
+    real_random = _real_random_sibling_name
 
-    def sibling_for_test(destination: pth.Path, suffix: str) -> pth.Path:
-        """Force a.json's backup onto another member's destination."""
-        if suffix == ".backup" and destination.name == "a.json":
-            return collided
-        return _real_sibling_path(destination, suffix)
+    def sibling_for_test(
+        suffix: str,
+        *,
+        token_factory: cabc.Callable[[int], str] = secrets.token_hex,
+    ) -> str:
+        """Offer the planned destination first, then real random names."""
+        nonlocal calls
+        calls += 1
+        if suffix == ".backup" and calls == 1:
+            return collided.name
+        return real_random(suffix, token_factory=token_factory)
 
     monkeypatch.setattr(
-        "benchmarks._archive_preparation._sibling_path",
+        "benchmarks._archive_preparation.random_sibling_name",
         sibling_for_test,
     )
 
     extract_artefact_archive(
-        archive_bytes=_zip_bytes({
-            "a.json": b'{"new": true}',
-            ".cuprum-fixed.backup": b"archived",
-        }),
+        archive_bytes=_zip_bytes({name: contents[name] for name in order}),
         output_dir=output_dir,
         limits=_limits(),
     )
 
     assert existing.read_text(encoding="utf-8") == '{"new": true}', (
-        "the first member should be published"
+        "the existing member should be published"
     )
     assert collided.read_bytes() == b"archived", (
-        "the member published at the backup path must survive cleanup"
+        "the member at the planned destination must survive cleanup"
     )
-    assert published_names(output_dir) == [
-        ".cuprum-fixed.backup",
-        "a.json",
-    ], "only the two published members should remain"
+    assert published_names(output_dir) == sorted(order), (
+        "only the two published members should remain"
+    )
 
 
-def test_existing_destination_is_preserved_without_copying(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: pth.Path,
-) -> None:
-    """Backups hard-link the existing destination instead of copying it."""
+def _require_hard_links_supported(tmp_path: pth.Path) -> None:
+    """Skip the calling test when the filesystem has no hard links."""
     source_probe = tmp_path / "source-probe"
     source_probe.write_text("probe", encoding="utf-8")
     link_probe = tmp_path / "link-probe"
@@ -152,13 +181,14 @@ def test_existing_destination_is_preserved_without_copying(
     except OSError:
         pytest.skip("hard links are unavailable on this filesystem")
     link_probe.unlink()
-    output_dir = tmp_path / "output"
-    output_dir.mkdir()
-    existing = output_dir / "a.json"
-    existing.write_text("keep", encoding="utf-8")
-    archive_bytes = _zip_bytes({"a.json": b'{"new": true}'})
-    linked: list[tuple[str, str]] = []
-    copies: list[int] = []
+
+
+def _record_link_and_copy(
+    monkeypatch: pytest.MonkeyPatch,
+    linked: list[tuple[str, str, int | None, int | None]],
+    copies: list[int],
+) -> None:
+    """Route link and copy calls through recording wrappers."""
     real_link = os.link
     real_copy = shutil.copyfileobj
 
@@ -166,11 +196,19 @@ def test_existing_destination_is_preserved_without_copying(
         source: os.PathLike[str] | str,
         target: os.PathLike[str] | str,
         *,
+        src_dir_fd: int | None = None,
+        dst_dir_fd: int | None = None,
         follow_symlinks: bool = True,
     ) -> None:
         """Record the hard link and delegate to the real implementation."""
-        linked.append((str(source), str(target)))
-        real_link(source, target, follow_symlinks=follow_symlinks)
+        linked.append((str(source), str(target), src_dir_fd, dst_dir_fd))
+        real_link(
+            source,
+            target,
+            src_dir_fd=src_dir_fd,
+            dst_dir_fd=dst_dir_fd,
+            follow_symlinks=follow_symlinks,
+        )
 
     def record_copy(
         source: typ.IO[bytes],
@@ -187,14 +225,40 @@ def test_existing_destination_is_preserved_without_copying(
         record_copy,
     )
 
+
+@_ANCHORED_ONLY
+def test_existing_destination_is_preserved_without_copying(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: pth.Path,
+) -> None:
+    """Backups hard-link the existing destination instead of copying it."""
+    _require_hard_links_supported(tmp_path)
+    output_dir = tmp_path / "output"
+    output_dir.mkdir()
+    existing = output_dir / "a.json"
+    existing.write_text("keep", encoding="utf-8")
+    archive_bytes = _zip_bytes({"a.json": b'{"new": true}'})
+    linked: list[tuple[str, str, int | None, int | None]] = []
+    copies: list[int] = []
+    _record_link_and_copy(monkeypatch, linked, copies)
+
     extract_artefact_archive(
         archive_bytes=archive_bytes,
         output_dir=output_dir,
         limits=_limits(),
     )
 
-    assert [source for source, _ in linked] == [str(existing)], (
-        "the existing file should be preserved by a hard link"
+    assert len(linked) == 1, "the existing file should be preserved by one link"
+    source, target, src_dir_fd, dst_dir_fd = linked[0]
+    assert source == existing.name, (
+        "the hard link source should be the destination basename"
+    )
+    assert target.endswith(".backup"), "the hard link target should be the backup"
+    assert src_dir_fd is not None, (
+        "the backup link source must be anchored to a parent descriptor"
+    )
+    assert dst_dir_fd is not None, (
+        "the backup link target must be anchored to a parent descriptor"
     )
     assert not copies, (
         "the staged payload is renamed, not copied, and the backup is a hard "
@@ -202,6 +266,7 @@ def test_existing_destination_is_preserved_without_copying(
     )
 
 
+@_ANCHORED_ONLY
 def test_extract_replaces_an_existing_destination_on_success(
     tmp_path: pth.Path,
 ) -> None:
@@ -229,6 +294,7 @@ def test_extract_replaces_an_existing_destination_on_success(
     )
 
 
+@_ANCHORED_ONLY
 def test_signature_failure_before_publish_preserves_existing(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: pth.Path,
@@ -264,6 +330,66 @@ def test_signature_failure_before_publish_preserves_existing(
     )
 
 
+@_ANCHORED_ONLY
+def test_failure_during_mode_application_restores_backup(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: pth.Path,
+) -> None:
+    """A failure while applying the mode rolls back an earlier replacement."""
+    output_dir = tmp_path / "output"
+    output_dir.mkdir()
+    first = output_dir / "a.json"
+    first.write_text("keep-a", encoding="utf-8")
+    first.chmod(0o640)
+    second = output_dir / "b.json"
+    second.write_text("keep-b", encoding="utf-8")
+    real_apply = commit_module._apply_staged_mode
+
+    def fail_on_second(
+        output: StagedOutput,
+        *,
+        payload_fd: int,
+        previous: _FileSignature | None,
+    ) -> _FileSignature:
+        """Interrupt the mode application for the second destination."""
+        if output.destination.name == "b.json":
+            raise KeyboardInterrupt
+        return real_apply(output, payload_fd=payload_fd, previous=previous)
+
+    monkeypatch.setattr(
+        commit_module,
+        "_apply_staged_mode",
+        fail_on_second,
+    )
+
+    with pytest.raises(KeyboardInterrupt):
+        extract_artefact_archive(
+            archive_bytes=_zip_bytes({
+                "a.json": b'{"new": true}',
+                "b.json": b'{"second": true}',
+            }),
+            output_dir=output_dir,
+            limits=_limits(),
+        )
+
+    assert first.read_text(encoding="utf-8") == "keep-a", (
+        "rollback must restore the first destination's backup"
+    )
+    assert second.read_text(encoding="utf-8") == "keep-b", (
+        "the destination whose mode application failed must be untouched"
+    )
+    assert stat.S_IMODE(first.stat().st_mode) == 0o640, (
+        "the restored backup must keep its recorded permissions"
+    )
+    assert not list(output_dir.glob(".artefact-*")), (
+        "a completed rollback must remove the staging directory"
+    )
+    assert published_names(output_dir) == ["a.json", "b.json"], (
+        "no backup or temporary may remain after rollback"
+    )
+
+
+@_ANCHORED_ONLY
 @pytest.mark.skipif(
     sys.platform == "win32",
     reason="Windows chmod only toggles the read-only flag",
@@ -287,6 +413,7 @@ def test_refresh_preserves_existing_permissions(tmp_path: pth.Path) -> None:
     )
 
 
+@_ANCHORED_ONLY
 @pytest.mark.skipif(
     sys.platform == "win32",
     reason="Windows does not preserve POSIX permission bits",
@@ -308,6 +435,7 @@ def test_new_destination_keeps_the_staged_payload_mode(tmp_path: pth.Path) -> No
     )
 
 
+@_ANCHORED_ONLY
 def test_publication_falls_back_to_copy_without_hard_links(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: pth.Path,
@@ -358,6 +486,7 @@ def test_publication_falls_back_to_copy_without_hard_links(
     )
 
 
+@_ANCHORED_ONLY
 def test_system_exit_during_publication_rolls_back(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: pth.Path,
@@ -399,6 +528,7 @@ def test_system_exit_during_publication_rolls_back(
     )
 
 
+@_ANCHORED_ONLY
 @pytest.mark.skipif(
     sys.platform == "win32",
     reason="path length limits differ on Windows",
@@ -406,12 +536,22 @@ def test_system_exit_during_publication_rolls_back(
 def test_extract_accepts_a_long_member_name(tmp_path: pth.Path) -> None:
     """Temporary sibling names stay short for a long destination name."""
     name = "a" * 240
+    output_dir = tmp_path / "output"
+    output_dir.mkdir()
+    existing = output_dir / name
+    existing.write_text("old", encoding="utf-8")
     extracted = extract_artefact_archive(
         archive_bytes=_zip_bytes({name: b"{}"}),
-        output_dir=tmp_path / "output",
+        output_dir=output_dir,
         limits=_limits(),
     )
 
     assert [path.name for path in extracted] == [name], (
         "the long-named member should be published"
+    )
+    assert existing.read_bytes() == b"{}", (
+        "extraction should replace the long-named destination's contents"
+    )
+    assert published_names(output_dir) == [name], (
+        "the backup for the long-named destination must be removed"
     )

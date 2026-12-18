@@ -34,9 +34,10 @@ type ChainRecheck = cabc.Callable[
     None,
 ]
 
-#: Callback invoked with the opened components of each directory a walk
-#: creates, so the caller can remove exactly what it made when it later fails.
-type ChainCreated = cabc.Callable[[tuple[str, ...]], None]
+#: Callback invoked with the opened components and identity of each directory a
+#: walk creates, so the caller can remove exactly what it made when it later
+#: fails.
+type ChainCreated = cabc.Callable[[tuple[str, ...], tuple[int, int]], None]
 
 
 @dc.dataclass(frozen=True, slots=True)
@@ -54,7 +55,8 @@ class _ChainRequest:
         before each creation, so a moved nested parent is detected before the
         next directory appears in the wrong tree.
     on_created : ChainCreated or None
-        Called with the opened components of each directory this walk creates.
+        Called with the opened components and identity of each directory this
+        walk creates.
     """
 
     destination: pth.Path
@@ -87,15 +89,16 @@ def _open_child_directory(
     prefix, identities = opened
     if request.recheck is not None:
         request.recheck(prefix, identities)
-    create_directory_entry(parent_fd, name)
-    if request.on_created is not None:
-        request.on_created((*prefix, name))
-    return open_directory_entry(
+    created = create_directory_entry(parent_fd, name)
+    child = open_directory_entry(
         parent_fd,
         name,
         path=request.destination,
         message=_PATH_CHANGED,
     )
+    if created and request.on_created is not None:
+        request.on_created((*prefix, name), identity(child))
+    return child
 
 
 @contextmanager

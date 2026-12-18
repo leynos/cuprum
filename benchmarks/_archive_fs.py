@@ -17,7 +17,7 @@ from __future__ import annotations
 import errno
 import os
 import typing as typ
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
@@ -95,11 +95,28 @@ def open_file_descriptor(descriptor: int, *, mode: str) -> typ.IO[bytes]:
 
 @contextmanager
 def closing_descriptor(descriptor: int) -> cabc.Iterator[int]:
-    """Close *descriptor* when the context exits, however it exits."""
+    """Close *descriptor* when the context exits, however it exits.
+
+    A close failure while another error is active is attached to that error
+    as a note rather than replacing it. On the success path a close failure
+    propagates, because it is then the only failure.
+
+    Yields
+    ------
+    int
+        The borrowed descriptor while the context is active.
+    """
     try:
         yield descriptor
-    finally:
-        os.close(descriptor)
+    except BaseException as active:
+        try:
+            os.close(descriptor)
+        except OSError as close_error:
+            active.add_note(
+                f"descriptor {descriptor} could not be closed: {close_error}"
+            )
+        raise
+    os.close(descriptor)
 
 
 def close_descriptor(descriptor: int) -> None:
@@ -225,7 +242,7 @@ def create_directory_entry(
     name: str,
     *,
     mode: int = 0o777,
-) -> None:
+) -> bool:
     """Create a directory entry only if it is missing.
 
     Parameters
@@ -237,9 +254,18 @@ def create_directory_entry(
         Single component to create. An existing entry is left untouched.
     mode : int
         Permission bits for a created directory.
+
+    Returns
+    -------
+    bool
+        ``True`` when this call created the entry, ``False`` when it already
+        existed.
     """
-    with suppress(FileExistsError):
+    try:
         os.mkdir(name, mode, dir_fd=parent_fd)
+    except FileExistsError:
+        return False
+    return True
 
 
 def rename_entry(

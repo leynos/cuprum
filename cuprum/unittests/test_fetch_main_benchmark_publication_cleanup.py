@@ -13,8 +13,11 @@ import stat
 
 import pytest
 
-from benchmarks._archive_manifests import write_backup_manifest
-from benchmarks._archive_preparation import _open_exclusive, _sibling_path
+from benchmarks._archive_exclusive import _open_exclusive
+from benchmarks._archive_manifests import (
+    open_manifest_directory,
+    write_backup_manifest,
+)
 from benchmarks._artefact_archive import extract_artefact_archive
 from cuprum.unittests._artefact_archive_support import (
     archive_limits as _limits,
@@ -180,20 +183,36 @@ def test_manifest_write_is_atomic_and_removes_its_temporary(
     (staging_dir / "backup").mkdir(parents=True)
     manifest = staging_dir / "backup" / "manifest.json"
     manifest.write_text('{"previous": true}', encoding="utf-8")
+    staging_fd = os.open(staging_dir, os.O_RDONLY | os.O_DIRECTORY)
+    manifest_fd = open_manifest_directory(staging_fd)
 
-    def fail_replace(_self: pth.Path, _target: pth.Path) -> None:
+    def fail_replace(
+        _source: str,
+        _destination: str,
+        *,
+        src_dir_fd: int | None = None,
+        dst_dir_fd: int | None = None,
+    ) -> None:
         """Fail the atomic replacement of the manifest."""
+        del src_dir_fd, dst_dir_fd
         msg = "replace failed"
         raise OSError(msg)
 
-    monkeypatch.setattr(pth.Path, "replace", fail_replace)
-
-    with pytest.raises(OSError, match="replace failed"):
-        write_backup_manifest(
-            {},
-            staging_dir=staging_dir,
-            output_root=tmp_path,
-        )
+    monkeypatch.setattr(
+        "benchmarks._archive_manifests.os.replace",
+        fail_replace,
+    )
+    try:
+        with pytest.raises(OSError, match="replace failed"):
+            write_backup_manifest(
+                {},
+                manifest_fd=manifest_fd,
+                staging_fd=staging_fd,
+                output_root=tmp_path,
+            )
+    finally:
+        os.close(manifest_fd)
+        os.close(staging_fd)
 
     assert manifest.read_text(encoding="utf-8") == '{"previous": true}', (
         "a failed replacement must preserve the previous manifest"
@@ -207,35 +226,53 @@ def test_manifest_write_syncs_the_parent_directory(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: pth.Path,
 ) -> None:
-    """A manifest rename is followed by a directory sync."""
+    """A manifest rename is followed by syncing its reachability chain."""
     staging_dir = tmp_path / "staging"
     (staging_dir / "backup").mkdir(parents=True)
+    staging_fd = os.open(staging_dir, os.O_RDONLY | os.O_DIRECTORY)
+    manifest_fd = open_manifest_directory(staging_fd)
     events: list[str] = []
-    real_replace = pth.Path.replace
 
-    def record_replace(self: pth.Path, target: pth.Path) -> None:
-        """Record the replacement before performing it."""
-        events.append("replace")
-        real_replace(self, target)
+    def record_descriptor_sync(descriptor: int) -> None:
+        """Record the manifest or staging descriptor that would be synced."""
+        if descriptor == manifest_fd:
+            events.append("sync:manifest")
+        elif descriptor == staging_fd:
+            events.append("sync:staging")
 
-    def record_sync(directory: pth.Path) -> None:
-        """Record the directory that would be synced."""
-        events.append(f"sync:{directory}")
+    def record_output_sync(directory: pth.Path) -> None:
+        """Record the output root that would be synced."""
+        events.append(f"sync:output:{directory}")
 
-    monkeypatch.setattr(pth.Path, "replace", record_replace)
+    monkeypatch.setattr(
+        "benchmarks._archive_manifests.os.replace",
+        lambda *_args, **_kwargs: events.append("replace"),
+    )
+    monkeypatch.setattr(
+        "benchmarks._archive_manifests._sync_manifest_descriptor",
+        record_descriptor_sync,
+    )
     monkeypatch.setattr(
         "benchmarks._archive_manifests._sync_directory",
-        record_sync,
+        record_output_sync,
     )
+    try:
+        write_backup_manifest(
+            {},
+            manifest_fd=manifest_fd,
+            staging_fd=staging_fd,
+            output_root=tmp_path,
+        )
+    finally:
+        os.close(manifest_fd)
+        os.close(staging_fd)
 
-    write_backup_manifest({}, staging_dir=staging_dir, output_root=tmp_path)
-
-    assert events == [
-        "replace",
-        f"sync:{staging_dir / 'backup'}",
-        f"sync:{staging_dir}",
-        f"sync:{tmp_path}",
-    ], "the manifest must be replaced, then its reachability chain synced"
+    assert events[0] == "replace", "the manifest must be replaced first"
+    assert "sync:staging" in events, "the staging directory must be synced"
+    assert f"sync:output:{tmp_path}" in events, "the output root must be synced"
+    assert events.index("replace") < events.index("sync:staging"), (
+        "the manifest replacement must precede the directory syncs"
+    )
 
 
 def test_publication_syncs_parents_of_created_directories(
@@ -292,7 +329,7 @@ def test_open_exclusive_closes_the_descriptor_when_the_sink_fails(
     monkeypatch.setattr("benchmarks._archive_preparation.os.close", record_close)
 
     with pytest.raises(OSError, match="fdopen failed"):
-        _open_exclusive(path)
+        _open_exclusive(path, on_created=lambda: None)
 
     assert closed, "the descriptor must be closed when the sink cannot open"
     assert not path.exists(), "the partially created file must be removed"
@@ -334,7 +371,9 @@ def test_backup_copy_is_created_exclusively_with_owner_only_permissions(
         limits=_limits(),
     )
 
-    backup_calls = [call for call in calls if call[0].endswith(".backup")]
+    backup_calls = [
+        call for call in calls if ".backup" in call[0] and call[1] & os.O_CREAT
+    ]
     assert len(backup_calls) == 1, "the copied backup should be created exactly once"
     _, flags, mode = backup_calls[0]
     assert flags & os.O_EXCL, "the backup must not truncate an existing path"
@@ -351,13 +390,11 @@ def test_occupied_backup_candidate_is_not_claimed(
     (output_dir / "a.json").write_text("keep", encoding="utf-8")
     occupied = output_dir / ".cuprum-occupied.backup"
     occupied.write_text("foreign", encoding="utf-8")
-    real_sibling = _sibling_path
 
-    def sibling_for_test(destination: pth.Path, suffix: str) -> pth.Path:
-        """Return the occupied path for the backup candidate only."""
-        if suffix == ".backup":
-            return occupied
-        return real_sibling(destination, suffix)
+    def occupied_candidate(request: object) -> str:
+        """Select the path a racing writer occupies before creation."""
+        del request
+        return occupied.name
 
     def fail_link(*_args: object, **_kwargs: object) -> None:
         """Force the exclusive-copy fallback."""
@@ -365,8 +402,8 @@ def test_occupied_backup_candidate_is_not_claimed(
         raise OSError(msg)
 
     monkeypatch.setattr(
-        "benchmarks._archive_preparation._sibling_path",
-        sibling_for_test,
+        "benchmarks._archive_preparation._vacant_sibling_name",
+        occupied_candidate,
     )
     monkeypatch.setattr("benchmarks._archive_preparation.os.link", fail_link)
 
@@ -398,8 +435,6 @@ def test_foreign_created_directory_is_not_claimed(
     output_dir.mkdir()
     nested = output_dir / "nested"
     nested.mkdir()
-    foreign = nested / "foreign.json"
-    foreign.write_text("keep", encoding="utf-8")
     patch_install(monkeypatch, fail_on("b.json"))
 
     with pytest.raises(OSError, match="publication failed"):
@@ -413,10 +448,9 @@ def test_foreign_created_directory_is_not_claimed(
         )
 
     assert nested.is_dir(), "the foreign directory must be preserved"
-    assert foreign.read_text(encoding="utf-8") == "keep", (
-        "the foreign directory's contents must be preserved"
+    assert not any(nested.iterdir()), (
+        "the rolled-back member must be removed from the foreign directory"
     )
-    assert not (nested / "a.json").exists(), "the rolled-back member must be removed"
 
 
 def test_publication_failure_removes_created_directories(

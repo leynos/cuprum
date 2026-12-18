@@ -80,17 +80,34 @@ def discard_backup(backup: pth.Path) -> bool:
     return False
 
 
-def discard_backups(backups: cabc.Mapping[pth.Path, pth.Path]) -> None:
-    """Remove recovery backups, reporting any that remain.
+def discard_backups(
+    backups: cabc.Mapping[pth.Path, pth.Path],
+) -> dict[pth.Path, pth.Path]:
+    """Remove recovery backups, returning those that remain.
 
     Parameters
     ----------
     backups : collections.abc.Mapping[pathlib.Path, pathlib.Path]
         Destinations mapped to their recovery backups. A backup that cannot
-        be removed is reported through the module logger.
+        be removed is reported through the module logger and kept in the
+        returned mapping so its destination is not lost when a manifest is
+        removed.
+
+    Returns
+    -------
+    dict[pathlib.Path, pathlib.Path]
+        Destinations whose backup could not be removed, mapped to the backup.
     """
-    for backup in backups.values():
-        discard_backup(backup)
+    failed: dict[pth.Path, pth.Path] = {}
+    for destination, backup in backups.items():
+        if not discard_backup(backup):
+            failed[destination] = backup
+            _logger.warning(
+                "cannot remove recovery backup %s for destination %s",
+                backup,
+                destination,
+            )
+    return failed
 
 
 def missing_directories(
@@ -121,15 +138,16 @@ def missing_directories(
 
 
 def remove_created_directories(
-    directories: cabc.Iterable[pth.Path],
+    directories: cabc.Mapping[pth.Path, tuple[int, int]],
 ) -> set[pth.Path]:
-    """Remove *directories*, deepest first, when they are empty.
+    """Remove *directories*, deepest first, when they are empty and unchanged.
 
     Parameters
     ----------
-    directories : collections.abc.Iterable[pathlib.Path]
-        Directories created by publication. Non-empty or unremovable
-        directories are ignored.
+    directories : collections.abc.Mapping[pathlib.Path, tuple[int, int]]
+        Directories created by publication, mapped to the device/inode identity
+        recorded at creation. A directory whose current identity differs is
+        left in place; non-empty or unremovable directories are ignored.
 
     Returns
     -------
@@ -137,14 +155,32 @@ def remove_created_directories(
         The directories this call removed.
     """
     removed: set[pth.Path] = set()
-    for directory in sorted(
-        directories,
-        key=lambda path: len(path.parts),
+    for directory, expected in sorted(
+        directories.items(),
+        key=lambda item: len(item[0].parts),
         reverse=True,
     ):
+        parent_fd: int | None = None
         try:
-            directory.rmdir()
+            parent_fd = os.open(
+                directory.parent,
+                os.O_RDONLY
+                | getattr(os, "O_DIRECTORY", 0)
+                | getattr(os, "O_NOFOLLOW", 0),
+            )
+            status = os.stat(
+                directory.name,
+                dir_fd=parent_fd,
+                follow_symlinks=False,
+            )
+            if (status.st_dev, status.st_ino) != expected:
+                continue
+            os.rmdir(directory.name, dir_fd=parent_fd)
         except OSError:
             continue
-        removed.add(directory)
+        else:
+            removed.add(directory)
+        finally:
+            if parent_fd is not None:
+                os.close(parent_fd)
     return removed

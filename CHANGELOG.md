@@ -154,11 +154,15 @@ _Applications upgrading from 0.2.0-beta3 should follow
   had none), provided the run still owns it; ownership is decided from an
   inode, size, modification-time, and permission-mode signature, so a file
   another writer has taken, a mode change, or a symlink is left untouched and
-  reported instead. An incomplete rollback retains the staging directory with
-  `backup/manifest.json` mapping each backup to its destination and
-  `backup/unresolved.json` naming the outputs left pending, and raises
-  `RollbackIncompleteError` chained to the original failure. A refresh also
-  keeps a destination's original permission bits
+  reported instead. The final ownership check narrows the race with a foreign
+  writer but cannot guarantee that every foreign file remains untouched: a
+  writer that acts after the check and before the rename or unlink can still
+  lose its file. An incomplete rollback retains the staging directory and writes
+  `backup/manifest.json`, mapping each backup to its destination, and
+  `backup/unresolved.json`, naming the outputs left pending; both are
+  best-effort and either may be absent or stale if writing it fails. It then
+  raises `RollbackIncompleteError` chained to the original failure. A refresh
+  also keeps a destination's original permission bits
   ([#785](https://github.com/leynos/cuprum/issues/785)).
 
 - **A configured timeout is one budget from the spawn onwards, not one per

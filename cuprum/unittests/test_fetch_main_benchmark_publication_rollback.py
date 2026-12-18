@@ -302,16 +302,38 @@ def test_rollback_restores_the_published_inode_not_the_backup_link(
     existing = output_dir / "a.json"
     existing.write_text("keep", encoding="utf-8")
     original_inode = existing.stat().st_ino
+    published_inodes: list[int] = []
     renamed: list[tuple[str, str]] = []
     real_replace = _real_replace_path
 
+    def publish_a_then_fail(
+        request: InstallRequest,
+        source_fd: int,
+        destination_fd: int,
+    ) -> None:
+        """Install a.json, recording its published inode, then fail b.json."""
+        if request.destination.name == "b.json":
+            msg = "publication failed"
+            raise OSError(msg)
+        real_install(request, source_fd, destination_fd)
+        published_inodes.append(request.destination.stat().st_ino)
+
     def record_restore(source: pth.Path, destination: pth.Path) -> None:
-        """Record each restore, then perform the real atomic rename."""
+        """Check the published inode survives until the atomic restore rename."""
         if ".restore" in source.name:
+            assert published_inodes, "the published output must have been installed"
+            assert destination.exists(), (
+                "the published output must still exist immediately before the "
+                "restore rename"
+            )
+            assert destination.stat().st_ino == published_inodes[0], (
+                "the published inode must still be in place immediately before "
+                "the restore rename"
+            )
             renamed.append((source.name, destination.name))
         real_replace(source, destination)
 
-    patch_install(monkeypatch, fail_on("b.json"))
+    patch_install(monkeypatch, publish_a_then_fail)
     monkeypatch.setattr(
         "benchmarks._archive_rollback._replace_path",
         record_restore,
@@ -327,6 +349,7 @@ def test_rollback_restores_the_published_inode_not_the_backup_link(
             limits=_limits(),
         )
 
+    assert len(renamed) == 1, "the restore must rename exactly one temporary"
     assert renamed == [(renamed[0][0], "a.json")], (
         "the restore must rename a restore temporary onto the destination"
     )

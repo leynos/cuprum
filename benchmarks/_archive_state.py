@@ -9,6 +9,7 @@ mode.
 from __future__ import annotations
 
 import dataclasses as dc
+import os
 import stat
 import typing as typ
 
@@ -40,7 +41,10 @@ class _PublishRecord:
     previous: dict[pth.Path, _FileSignature | None] = dc.field(default_factory=dict)
     published: dict[pth.Path, _FileSignature | None] = dc.field(default_factory=dict)
     backups: dict[pth.Path, pth.Path] = dc.field(default_factory=dict)
-    created: set[pth.Path] = dc.field(default_factory=set)
+    backup_signatures: dict[pth.Path, _FileSignature] = dc.field(default_factory=dict)
+    #: Directories publication created, mapped to the device/inode identity
+    #: observed at creation so cleanup removes only the entry this run made.
+    created: dict[pth.Path, tuple[int, int]] = dc.field(default_factory=dict)
 
 
 @dc.dataclass(slots=True)
@@ -61,11 +65,35 @@ class _RollbackState:
 
 @dc.dataclass(slots=True)
 class _RecoveryContext:
-    """Identify the staging directory and failure that triggered recovery."""
+    """Identify the staging tree and failure that triggered recovery.
+
+    Attributes
+    ----------
+    staging_dir : pathlib.Path
+        Retained staging directory used in the recovery report.
+    staging_fd : int
+        Borrowed descriptor for the pinned staging directory. Recovery opens
+        its manifests relative to this descriptor rather than by path.
+    output_root : pathlib.Path
+        Resolved output directory the destinations are relative to.
+    cause : BaseException
+        The failure that aborted publication.
+    """
 
     staging_dir: pth.Path
+    staging_fd: int
     output_root: pth.Path
     cause: BaseException
+
+
+def _signature_of(file_stat: os.stat_result) -> _FileSignature:
+    """Build a signature from a ``stat`` result."""
+    return _FileSignature(
+        file_stat.st_ino,
+        file_stat.st_size,
+        file_stat.st_mtime_ns,
+        stat.S_IMODE(file_stat.st_mode),
+    )
 
 
 def _file_signature(
@@ -78,9 +106,13 @@ def _file_signature(
         file_stat = path.stat() if follow_symlinks else path.lstat()
     except FileNotFoundError:
         return None
-    return _FileSignature(
-        file_stat.st_ino,
-        file_stat.st_size,
-        file_stat.st_mtime_ns,
-        stat.S_IMODE(file_stat.st_mode),
-    )
+    return _signature_of(file_stat)
+
+
+def _file_signature_at(parent_fd: int, name: str) -> _FileSignature | None:
+    """Return the identity of *name* below *parent_fd* without following links."""
+    try:
+        file_stat = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return None
+    return _signature_of(file_stat)

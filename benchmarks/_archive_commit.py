@@ -2,9 +2,10 @@
 
 :func:`benchmarks._archive_publication.Publisher` owns one rename at a time and
 the containment that makes it safe. This module drives it as a transaction's
-commit phase: every existing destination is backed up before the first rename,
-each replacement records the ownership signature it publishes, and the
-directories that changed are synced once every rename has landed.
+commit phase: every existing destination is backed up through its verified
+parent descriptor before the first rename, each replacement records the
+ownership signature it publishes, and the directories that changed are synced
+once every rename has landed.
 
 A failure here is handed to :mod:`benchmarks._archive_rollback`, which restores
 what this phase replaced.
@@ -13,29 +14,52 @@ what this phase replaced.
 from __future__ import annotations
 
 import dataclasses as dc
+import os
+import secrets
 import typing as typ
 
 from benchmarks._archive_cleanup import _sync_directories
-from benchmarks._archive_fs import identity
+from benchmarks._archive_durability import discard_settled_backups
+from benchmarks._archive_fs import (
+    closing_descriptor,
+    identity,
+)
+from benchmarks._archive_leaf import (
+    leaf_mode,
+    open_regular_at,
+    require_regular_leaf,
+)
 from benchmarks._archive_manifests import (
     create_manifest_directory,
     write_backup_manifest,
 )
-from benchmarks._archive_preparation import (
-    _prepare_backup,
-    require_file_destination,
-)
+from benchmarks._archive_preparation import _BackupRequest, _prepare_backup
 from benchmarks._archive_publication import (
     PublicationTarget,
     Publisher,
     StagedOutput,
 )
-from benchmarks._archive_rollback import discard_settled_backups, recover_publication
-from benchmarks._archive_state import _file_signature, _FileSignature, _PublishRecord
+from benchmarks._archive_rollback import recover_publication
+from benchmarks._archive_state import (
+    _file_signature,
+    _file_signature_at,
+    _FileSignature,
+    _PublishRecord,
+    _RecoveryContext,
+    _signature_of,
+)
+from benchmarks._archive_walk import (
+    _ChainRequest,
+    open_directory_chain,
+    open_existing_parent,
+)
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
     import pathlib as pth
+
+#: Source of generated backup and restore basenames; *n* is the hex length.
+type TokenFactory = cabc.Callable[[int], str]
 
 
 def _ignore(_name: str) -> None:
@@ -44,36 +68,86 @@ def _ignore(_name: str) -> None:
 
 def _record_and_back_up(
     outputs: cabc.Sequence[StagedOutput],
-    record: _PublishRecord,
+    publication: Publication,
 ) -> None:
     """Record each destination's signature as it is backed up.
 
-    The signature is recorded immediately before that destination's own
-    backup, not for all destinations up front: a backup is a sibling entry, and
-    a destination that legitimately names another member's backup would
-    otherwise be recorded as absent before the backup created it. The leaf type
-    is rechecked here for the same reason: a destination swapped for a FIFO
-    after the preflight would otherwise be linked and read as a backup.
+    Every lookup and backup operation runs relative to the parent descriptor
+    opened below the pinned output root, so a directory component replaced
+    after preflight cannot redirect a backup. A destination that legitimately
+    names another member's backup is excluded from backup allocation, and each
+    signature is recorded immediately before that destination's own backup so
+    another member's backup cannot be mistaken for an existing destination.
     """
+    target = publication.target
+    record = publication.record
+    output_root = target.output_root
+    planned: dict[pth.Path, set[str]] = {}
     for output in outputs:
-        require_file_destination(output.destination)
-        record.expected[output.destination] = _file_signature(
-            output.destination,
-            follow_symlinks=False,
+        planned.setdefault(output.destination.parent, set()).add(
+            output.destination.name
         )
-        _prepare_backup(output.destination, record=record)
+    for output in outputs:
+        relative = output.destination.relative_to(output_root)
+        with open_existing_parent(
+            target.output_fd,
+            relative.parts[:-1],
+            destination=output.destination,
+        ) as parent_fd:
+            if parent_fd is None:
+                record.expected[output.destination] = None
+                continue
+            leaf = relative.parts[-1]
+            require_regular_leaf(
+                leaf_mode(parent_fd, leaf),
+                destination=output.destination,
+            )
+            record.expected[output.destination] = _file_signature_at(parent_fd, leaf)
+            _prepare_backup(
+                _BackupRequest(
+                    parent_fd=parent_fd,
+                    destination=output.destination,
+                    record=record,
+                    reserved=frozenset(planned.get(output.destination.parent, ())),
+                    token_factory=publication.token_factory,
+                )
+            )
     _sync_directories({backup.parent for backup in record.backups.values()})
 
 
-def _preserve_mode(destination: pth.Path, previous: _FileSignature | None) -> None:
-    """Keep a replaced destination's original permission bits.
+def _apply_staged_mode(
+    output: StagedOutput,
+    *,
+    payload_fd: int,
+    previous: _FileSignature | None,
+) -> _FileSignature:
+    """Apply *previous*'s mode to the staged inode and return its identity.
 
-    The rename installs the staged file's mode. Restoring the recorded mode
-    stops a refresh from widening a file the operator had restricted; a new
-    destination is left as the staged file created it.
+    Applying the mode before the rename means the staged inode carries its
+    final permissions when it lands, so the recorded signature stays accurate
+    without a post-rename change.
+
+    Returns
+    -------
+    _FileSignature
+        Signature of the staged payload after its mode is applied.
     """
-    if previous is not None:
-        destination.chmod(previous.mode)
+    with open_directory_chain(
+        payload_fd,
+        output.payload_parts[:-1],
+        request=_ChainRequest(output.destination, create=False),
+    ) as source_fd:
+        descriptor, _ = open_regular_at(
+            source_fd,
+            output.payload_parts[-1],
+            destination=output.destination,
+        )
+        try:
+            if previous is not None:
+                os.fchmod(descriptor, previous.mode)
+            return _signature_of(os.fstat(descriptor))
+        finally:
+            os.close(descriptor)
 
 
 def _publish_one(
@@ -82,27 +156,27 @@ def _publish_one(
     record: _PublishRecord,
 ) -> None:
     """Record the payload's ownership signature, then replace the destination."""
-    previous = _file_signature(output.destination, follow_symlinks=False)
-    if previous != record.expected.get(output.destination):
-        msg = f"destination changed after preparation: {output.destination}"
+    destination = output.destination
+    previous = _file_signature(destination, follow_symlinks=False)
+    if previous != record.expected.get(destination):
+        msg = f"destination changed after preparation: {destination}"
         raise ValueError(msg)
-    if previous is not None and output.destination not in record.backups:
-        msg = f"backup missing for {output.destination}"
+    if previous is not None and destination not in record.backups:
+        msg = f"backup missing for {destination}"
         raise ValueError(msg)
-    record.previous[output.destination] = previous
-    # A rename publishes the staged inode under the destination's name, so the
-    # staged signature is the destination's ownership signature. It is recorded
-    # before the rename, so an interrupted rename is still attributed to this
-    # run rather than left ambiguous.
-    record.published[output.destination] = record.staged[output.destination]
-    publisher.replace(output)
-    _preserve_mode(output.destination, previous)
-    # Restoring the mode changes the signature recorded above, so the
-    # destination's real signature replaces it for any later rollback.
-    record.published[output.destination] = _file_signature(
-        output.destination,
-        follow_symlinks=False,
+    record.previous[destination] = previous
+    # The rename publishes the staged inode under the destination's name, so
+    # the signature observed after applying the previous mode is recorded
+    # before the rename. An interrupted rename is therefore still attributed
+    # to this run rather than left ambiguous.
+    signature = _apply_staged_mode(
+        output,
+        payload_fd=publisher.target.payload_fd,
+        previous=previous,
     )
+    record.staged[destination] = signature
+    record.published[destination] = signature
+    publisher.replace(output)
 
 
 def _publish_all(
@@ -126,13 +200,16 @@ def _publisher(
     on_retired: cabc.Callable[[str], None] | None,
 ) -> Publisher:
     """Build the publisher that records created directories into *record*."""
+
+    def record_created(parts: tuple[str, ...], observed: tuple[int, int]) -> None:
+        """Record a directory this publication created and its identity."""
+        record.created[target.output_root.joinpath(*parts)] = observed
+
     return Publisher(
         target=target,
         expected_root=identity(target.output_fd),
         on_retired=on_retired if on_retired is not None else _ignore,
-        on_created=lambda parts: record.created.add(
-            target.output_root.joinpath(*parts)
-        ),
+        on_created=record_created,
     )
 
 
@@ -148,7 +225,12 @@ class Publication:
         Publication record carrying the staged payload signatures, and
         receiving the backups, ownership signatures, and created directories.
     staging_dir : pathlib.Path
-        Retained staging directory that receives the recovery manifests.
+        Retained staging directory named in recovery reports.
+    staging_fd : int
+        Borrowed descriptor for the pinned staging directory; manifest
+        operations run relative to it.
+    token_factory : collections.abc.Callable[[int], str]
+        Source of generated backup and restore sibling basenames.
     on_retired : collections.abc.Callable[[str], None] or None
         Called with each payload basename after its rename succeeds.
     """
@@ -156,6 +238,8 @@ class Publication:
     target: PublicationTarget
     record: _PublishRecord
     staging_dir: pth.Path
+    staging_fd: int
+    token_factory: TokenFactory = secrets.token_hex
     on_retired: cabc.Callable[[str], None] | None = None
 
 
@@ -164,18 +248,20 @@ def commit_outputs(
     *,
     publication: Publication,
 ) -> None:
-    """Publish *outputs* atomically as a set, rolling back on any failure.
+    """Publish *outputs* one file at a time, rolling back on any failure.
 
-    Every existing destination is preflighted and backed up before the first
-    rename. If any later step fails, each destination this run replaced is
-    handed to :func:`benchmarks._archive_rollback.recover_publication`.
+    Each destination is replaced atomically by its own rename; the output set
+    is not atomically visible as a whole. Every existing destination is
+    preflighted and backed up before the first rename. If any later step of
+    this function fails, each destination this run replaced is handed to
+    :func:`benchmarks._archive_rollback.recover_publication`.
 
     Parameters
     ----------
     outputs : collections.abc.Sequence[StagedOutput]
         Staged payloads and their destinations in archive order.
     publication : Publication
-        The pinned descriptors, progress record, and staging directory.
+        The pinned descriptors, progress record, and staging tree.
 
     Raises
     ------
@@ -185,6 +271,12 @@ def commit_outputs(
     Exception
         The originating failure, re-raised once every replaced destination has
         been rolled back.
+
+    Notes
+    -----
+    Staging cleanup happens after this function returns. A cleanup failure
+    then raises ``OSError`` while leaving the new outputs installed and the
+    original backups already discarded; it does not trigger rollback.
     """  # ruff: ignore[docstring-extraneous-exception] - callers surface these.
     target = publication.target
     record = publication.record
@@ -195,22 +287,30 @@ def commit_outputs(
     )
     try:
         publisher.preflight(outputs)
-        _record_and_back_up(outputs, record)
-        create_manifest_directory(publication.staging_dir)
-        write_backup_manifest(
-            record.backups,
-            staging_dir=publication.staging_dir,
-            output_root=target.output_root,
-        )
+        _record_and_back_up(outputs, publication)
+        with closing_descriptor(
+            create_manifest_directory(publication.staging_fd)
+        ) as manifest_fd:
+            write_backup_manifest(
+                record.backups,
+                manifest_fd=manifest_fd,
+                staging_fd=publication.staging_fd,
+                output_root=target.output_root,
+            )
         _publish_all(publisher, outputs, record)
     except BaseException as exc:
         recover_publication(
             record,
-            staging_dir=publication.staging_dir,
-            output_root=target.output_root,
-            cause=exc,
+            context=_RecoveryContext(
+                staging_dir=publication.staging_dir,
+                staging_fd=publication.staging_fd,
+                output_root=target.output_root,
+                cause=exc,
+            ),
+            token_factory=publication.token_factory,
         )
         raise
     # Every destination is published, so no backup is needed any more. A
-    # backup that cannot be removed is reported by `discard_backups`.
+    # backup that cannot be removed is reported by `discard_backups` and kept
+    # in the record's remaining inventory.
     discard_settled_backups(record)

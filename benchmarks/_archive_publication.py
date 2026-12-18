@@ -64,8 +64,9 @@ class StagedOutput:
 type PayloadRetired = cabc.Callable[[str], None]
 
 #: Callback invoked with each directory publication created, by root-relative
-#: components, so the caller can remove it when publication later fails.
-type DirectoryCreated = cabc.Callable[[tuple[str, ...]], None]
+#: components and its device/inode identity, so the caller can remove exactly
+#: what it made when publication later fails.
+type DirectoryCreated = cabc.Callable[[tuple[str, ...], tuple[int, int]], None]
 
 
 @dc.dataclass(frozen=True, slots=True)
@@ -127,7 +128,8 @@ class _ParentRequest:
     recheck : ChainRecheck
         Revalidates the pinned root and the components opened so far.
     on_created : DirectoryCreated or None
-        Called with the opened components of each directory created here.
+        Called with the opened components and identity of each directory
+        created here.
     """
 
     destination: pth.Path
@@ -195,8 +197,9 @@ class Publisher:
     on_retired : PayloadRetired
         Called with each payload basename after its rename succeeds.
     on_created : DirectoryCreated or None
-        Called with the root-relative components of each directory this
-        publication created, so a failed run can remove what it made.
+        Called with the root-relative components and identity of each
+        directory this publication created, so a failed run can remove what
+        it made.
     """
 
     target: PublicationTarget

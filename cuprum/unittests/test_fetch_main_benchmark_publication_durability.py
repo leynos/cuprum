@@ -65,7 +65,7 @@ def test_rollback_syncs_each_changed_directory(
         synced.append(directory.resolve())
 
     monkeypatch.setattr(
-        "benchmarks._archive_rollback._sync_directory",
+        "benchmarks._archive_durability._sync_directory",
         record_sync,
     )
     patch_install(monkeypatch, fail_on("b.json"))
@@ -101,7 +101,7 @@ def test_rollback_sync_failure_retains_staging(
         raise OSError(msg)
 
     monkeypatch.setattr(
-        "benchmarks._archive_rollback._sync_directory",
+        "benchmarks._archive_durability._sync_directory",
         fail_sync,
     )
     patch_install(monkeypatch, fail_on("b.json"))
@@ -143,14 +143,16 @@ def test_backup_directories_are_synced_before_the_manifest(
     def record_manifest(
         backups: cabc.Mapping[pth.Path, pth.Path],
         *,
-        staging_dir: pth.Path,
+        manifest_fd: int,
+        staging_fd: int,
         output_root: pth.Path,
     ) -> None:
         """Record the manifest write and delegate to the real writer."""
         events.append(("manifest", None))
         _real_write_backup_manifest(
             backups,
-            staging_dir=staging_dir,
+            manifest_fd=manifest_fd,
+            staging_fd=staging_fd,
             output_root=output_root,
         )
 
@@ -191,7 +193,7 @@ def test_interrupted_rollback_sync_retains_staging(
         raise KeyboardInterrupt
 
     monkeypatch.setattr(
-        "benchmarks._archive_rollback._sync_directory",
+        "benchmarks._archive_durability._sync_directory",
         interrupt_sync,
     )
     patch_install(monkeypatch, fail_on("b.json"))
@@ -238,7 +240,7 @@ def test_partial_restore_syncs_the_completed_restore(
         fail_b_restore,
     )
     monkeypatch.setattr(
-        "benchmarks._archive_rollback._sync_directory",
+        "benchmarks._archive_durability._sync_directory",
         record_sync,
     )
 
@@ -293,11 +295,19 @@ def test_hard_linked_backup_is_synced_before_replacement(
         source: os.PathLike[str] | str,
         target: os.PathLike[str] | str,
         *,
+        src_dir_fd: int | None = None,
+        dst_dir_fd: int | None = None,
         follow_symlinks: bool = True,
     ) -> None:
         """Record the hard link and delegate to the real implementation."""
         events.append(("link", None))
-        real_link(source, target, follow_symlinks=follow_symlinks)
+        real_link(
+            source,
+            target,
+            src_dir_fd=src_dir_fd,
+            dst_dir_fd=dst_dir_fd,
+            follow_symlinks=follow_symlinks,
+        )
 
     def record_fsync(descriptor: int) -> None:
         """Record the synced inode and delegate to the real implementation."""
@@ -353,7 +363,7 @@ def test_interrupted_rollback_sync_reports_every_unsynced_directory(
 
     patch_install(monkeypatch, fail_on("three.json"))
     monkeypatch.setattr(
-        "benchmarks._archive_rollback._sync_directory",
+        "benchmarks._archive_durability._sync_directory",
         interrupt_deep,
     )
 
