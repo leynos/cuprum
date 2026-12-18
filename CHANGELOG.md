@@ -179,10 +179,13 @@ _Applications upgrading from 0.2.0-beta3 should follow
 - **A Rust-backend hop now releases an early-closed producer:** a pipeline whose
   later stage exits before an earlier one finishes writing settles under the
   Rust stream backend instead of running until its own `timeout=`. The native
-  transfer stops at the downstream close and the dispatcher runs the same
-  bounded post-close window the pure-Python pump runs, so a still-writing
-  producer meets a broken pipe under either backend. The standalone
-  `rust_pump_stream` entry point still returns the byte count, and an ordinary
+  pipeline transfer stops at the downstream close and the dispatcher runs the
+  same bounded post-close window the pure-Python pump runs, so when that window
+  expires and the reader transport closes, a still-writing producer meets a
+  broken pipe under either backend. The release remains best-effort, so a
+  pipeline whose completion must be bounded whatever its producer does still
+  needs its own `timeout=`. The standalone `rust_pump_stream` entry point still
+  drains its source to end of input and returns the byte count, and an ordinary
   downstream close remains a success rather than an error
   ([#822](https://github.com/leynos/cuprum/issues/822)).
 - **A forced reader release is visible without debug logging:** the release

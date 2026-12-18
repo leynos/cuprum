@@ -22,6 +22,7 @@ from cuprum._testing import (
     configure_pump_stream_dispatch_for_testing,
     set_rust_availability_for_testing,
 )
+from cuprum.unittests._pipeline_pump_test_doubles import install_pipeline_pump
 from cuprum.unittests._pump_stream_dispatch_support import (
     SETTLED_READER,
     PumpCallCounts,
@@ -33,7 +34,6 @@ from cuprum.unittests._pump_stream_dispatch_support import (
     _WriterWithoutPause,
     clear_backend_caches,
 )
-from cuprum.unittests._rust_pump_test_helpers import install_pipeline_pump
 
 __all__ = ["clear_backend_caches"]
 

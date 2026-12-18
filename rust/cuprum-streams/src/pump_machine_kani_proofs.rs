@@ -2,8 +2,9 @@
 //!
 //! These proofs establish the invariants over unbounded byte counts and
 //! arbitrary starting states: the running total is monotonic, the writer latch
-//! is sticky, a closed writer accrues no further bytes and stops the loop, and
-//! the loop stops exactly on end of input or a downstream close.
+//! is sticky, a closed writer accrues no further bytes and either stops or
+//! keeps draining according to the transfer mode, and the stopping loop stops
+//! exactly on end of input or a downstream close.
 //!
 //! They exercise [`advance`](super::advance) rather than the private `step`,
 //! because `advance` is where the write precondition lives. Proving `step`
@@ -90,6 +91,35 @@ fn closed_writer_stops_without_writing() {
     kani::assert(
         (read_len == 0 && flow == Flow::Stop) || (read_len != 0 && flow == Flow::DownstreamClosed),
         "a closed writer stops the loop, naming EOF only for a zero-length read",
+    );
+
+    // The draining mode keeps reading after the close and discards the chunk,
+    // but still must never invoke the write closure or accrue bytes.
+    let mut draining = PumpState::from_parts(kani::any(), false);
+    let draining_before = draining.total_written();
+    let draining_read: usize = kani::any();
+    kani::assume(draining_read != 0);
+    let (draining_flow, draining_invoked) = drive(
+        &mut draining,
+        draining_read,
+        TransferMode::DrainToEof,
+        any_write(),
+    );
+    kani::assert(
+        !draining_invoked,
+        "a closed writer is never written to while draining",
+    );
+    kani::assert(
+        !draining.writer_open(),
+        "a closed writer stays closed while draining",
+    );
+    kani::assert(
+        draining.total_written() == draining_before,
+        "a closed writer accrues no bytes while draining",
+    );
+    kani::assert(
+        draining_flow == Flow::Continue,
+        "the draining mode continues until end of input",
     );
 }
 

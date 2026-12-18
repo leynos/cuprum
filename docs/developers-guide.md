@@ -7669,20 +7669,22 @@ one canonical loop. Its native syscall adapter is
 unsupported descriptor types and the read/write fallback. Every outcome
 thereafter — including the first call's, which is fed into the loop — is
 handled by the same arms: `Ok(0)` ends the transfer, `Ok(n)` accumulates, a
-non-fatal write error (broken pipe / connection reset) ends the transfer with
-`downstream_closed` set and the bytes so far retained, and anything else
-propagates.
+non-fatal write error (broken pipe / connection reset) ends the write phase,
+and anything else propagates.
 
-A downstream close stops the loop; it does not drain the reader. Draining would
-keep the upstream read end open for as long as the producer keeps writing,
-which is the hold that makes a native hop outlive its consumer. The pump
-reports why it stopped as a typed
-`PumpSummary { bytes_written, downstream_closed }`, and the caller releases the
-reader. The Python dispatcher runs that release through the same bounded
-post-close window the pure-Python pump uses, once the native worker has settled
-and its reader duplicates are gone, so both backends reach the same guarantee.
-The read/write fallback and the splice loop return the same `PumpSummary`, so
-the two cannot drift.
+What the loop does after that close is the transfer mode's decision. Under
+`StopAtClose` — the private pipeline entry point — the transfer ends at once
+with `downstream_closed` set and the bytes so far retained, and the caller
+releases the reader. Draining there would keep the upstream read end open for
+as long as the producer keeps writing, which is the hold that makes a native
+hop outlive its consumer. The pipeline coordinator runs that release through
+the same bounded post-close window the pure-Python pump uses, once the native
+worker has settled and its reader duplicates are gone, so both backends reach
+the same rule. Under `DrainToEof` — the standalone `pump_stream` entry point —
+the loop discards the remaining source to end of input and reports
+`downstream_closed` false, preserving its established draining contract. The
+read/write fallback and the splice loop return the same `PumpSummary`, so the
+two cannot drift.
 
 `splice_once` retries at the syscall level: an interrupted splice (`EINTR`) is
 re-issued rather than surfaced, matching the Unix read and write policies, so a
@@ -7697,8 +7699,9 @@ transitions over generated outcome sequences. Exhaustive bounded model-checking
 of these paths with Kani remains tracked in issues `#87` and `#88`.
 
 Behavioural tests in the module cover full pipe-to-pipe transfer, the fallback
-signal for regular files, a downstream close that stops the transfer and leaves
-the source unread, and the syscall-level `EINTR` retry.
+signal for regular files, a downstream close that stops the pipeline transfer
+and leaves the source unread, its drain-mode counterpart that consumes the
+source to end of input, and the syscall-level `EINTR` retry.
 
 Those tests exercise the two strategies, not the choice between them: the
 module's own tests call `try_splice_pump` directly, and `lib_tests` calls

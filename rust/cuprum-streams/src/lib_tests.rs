@@ -313,9 +313,73 @@ fn pump_stops_the_reader_after_the_writer_breaks() {
     let leftover = crate::test_support::unwrap_ok(read_all_from(&reader));
     assert!(
         !leftover.is_empty() && payload.ends_with(&leftover),
-        "the pump must stop short of end of input, leaving the unread tail; leftover {} bytes of \
-         a {}-byte payload",
+        concat!(
+            "the pump must stop short of end of input, leaving the unread tail; ",
+            "leftover {} bytes of a {}-byte payload",
+        ),
         leftover.len(),
         payload.len(),
+    );
+}
+
+/// A standalone draining pump consumes the reader after a broken writer.
+///
+/// The read/write loop must keep reading after the write latches closed when
+/// the transfer mode is `DrainToEof`: with a still-open source writer, stopping
+/// early would leave the tail unread and keep the upstream producer blocked on
+/// a full pipe.
+#[rstest]
+#[cfg(not(miri))]
+fn pump_drains_the_reader_after_the_writer_breaks() {
+    let (source_read, source_write) = crate::test_support::unwrap_ok(make_pipe());
+    let (sink_read, sink_write) = crate::test_support::unwrap_ok(make_pipe());
+    let payload = b"payload-written-after-the-downstream-hangs-up";
+    crate::test_support::unwrap_ok(write_all_to(&source_write, payload));
+    // Close the source so the draining loop reaches EOF after the failed write.
+    drop(source_write);
+    drop(sink_read);
+
+    let reader = source_read;
+    let writer = sink_write;
+    let mut pumped = None;
+    let captured = capture(Level::DEBUG, || {
+        pumped = Some(
+            match pump_stream_files_readwrite(
+                &reader,
+                &writer,
+                BufferSize(8),
+                TransferMode::DrainToEof,
+            ) {
+                Ok(summary) => summary,
+                Err(err) => panic!("a broken downstream pipe must not fail the pump: {err:?}"),
+            },
+        );
+    });
+    let Some(summary) = pumped else {
+        panic!("the pump must run inside the capture closure");
+    };
+
+    assert_eq!(
+        summary,
+        PumpSummary {
+            bytes_written: 0,
+            downstream_closed: false,
+        },
+        "a draining pump reports no stop-at-close verdict",
+    );
+    assert!(
+        captured.event_matches(
+            Level::DEBUG,
+            "broken pipe; draining reader",
+            &[("bytes_transferred", "0")],
+        ),
+        "the draining mode must report the broken pipe by name",
+    );
+
+    let leftover = crate::test_support::unwrap_ok(read_all_from(&reader));
+    assert!(
+        leftover.is_empty(),
+        "the draining pump must consume the source to end of input, leaving {} bytes",
+        leftover.len(),
     );
 }

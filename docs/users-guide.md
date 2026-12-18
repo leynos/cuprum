@@ -1512,8 +1512,11 @@ carries it. A hop that declines the Rust backend, every hop of a Python-backend
 pipeline, and a successful native Rust hand-off all settle an early downstream
 close the same way: the bounded window runs against the upstream reader, and
 when it expires the reader transport is closed. A producer that never stops
-writing therefore meets a broken pipe under either backend, rather than running
-until the pipeline's own deadline on one of them. The guarantee is uniform.
+writing therefore reaches the same bounded window under either backend, rather
+than running until the pipeline's own deadline on one of them. Release remains
+best-effort on both backends: a transport that is absent or already closing, a
+close that fails, or a producer that ignores the broken pipe still leaves a
+pipeline `timeout` as the bound of last resort.
 
 Because a forced close can be the reason a pipeline fails, Cuprum reports it at
 `WARNING` on the `cuprum._streams_pump` logger rather than leaving it to debug
@@ -5806,13 +5809,14 @@ An I/O failure while transferring raises `OSError`. When the failure came from
 the operating system, the exception carries its own code — `errno` on POSIX
 platforms, `winerror` on Windows — so branch on those attributes rather than on
 the message text, which is not a stable interface. Expected broken-pipe
-conditions do not surface at all: the pump treats a closed downstream as the
-end of the transfer and stops, reporting the bytes it delivered. It does not
-keep draining the reader, because holding that read end open is what keeps a
-producer nobody reads from alive; the pipeline hop releases the reader instead,
-as described under
+conditions do not surface at all: the standalone `rust_pump_stream` treats a
+closed downstream as non-fatal, swallows the broken-pipe condition, and keeps
+draining the reader so the upstream process does not block on a full pipe
+buffer. A pipeline hop instead uses the stopping pipeline entry point: it ends
+at the downstream close, and its coordinator runs the bounded window before
+releasing the reader, as described under
 [When a stage stops reading early](#when-a-stage-stops-reading-early). A broken
-downstream is therefore not reported as an error.
+downstream is therefore not reported as an error on either path.
 
 ### Stream telemetry in profiling reports
 

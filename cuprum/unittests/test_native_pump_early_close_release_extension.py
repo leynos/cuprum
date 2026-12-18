@@ -13,7 +13,9 @@ the extension in ``test_native_pump_early_close_release.py``.
 
 from __future__ import annotations
 
+import asyncio
 import sys
+import typing as typ
 
 import pytest
 
@@ -23,9 +25,12 @@ from cuprum.pump_events import PumpEvent, RustPumpHandoffOutcome
 from cuprum.pump_observation import observe_pump
 from tests.helpers.catalogue import early_close_pipeline
 
-# A released producer settles in well under a second; half this deadline still
+if typ.TYPE_CHECKING:
+    from cuprum.sh import PipelineResult
+
+# A released producer settles in well under a second; half this watchdog still
 # fails a hop that waits for the producer instead of releasing its reader.
-_PIPELINE_DEADLINE_S = 30.0
+_WATCHDOG_S = 10.0
 
 
 @pytest.mark.skipif(
@@ -48,13 +53,18 @@ def test_a_native_hop_settles_a_continuing_producer() -> None:
     pipeline, allowlist = early_close_pipeline()
     events: list[PumpEvent] = []
 
+    async def run_under_watchdog() -> PipelineResult:
+        """Run the pipeline without a deadline, bounded only by the watchdog."""
+        async with asyncio.timeout(_WATCHDOG_S):
+            return await pipeline.run()
+
     with scoped(ScopeConfig(allowlist=allowlist)):
         active_backend = get_stream_backend()
         assert active_backend is StreamBackend.RUST, (
             "the regression requires AUTO to resolve to Rust"
         )
         with observe_pump(events.append):
-            result = pipeline.run_sync(timeout=_PIPELINE_DEADLINE_S)
+            result = asyncio.run(run_under_watchdog())
 
     submitted = [
         event
@@ -66,7 +76,19 @@ def test_a_native_hop_settles_a_continuing_producer() -> None:
         "the regression requires the hop to submit native pumping, but no "
         "SUBMITTED hand-off was observed"
     )
-    assert result.stages[0].exit_code != 0, (
-        "the released producer must fail with a broken pipe, got exit code "
+    assert result.stages[0].exit_code == 42, (
+        "the released producer must exit with its broken-pipe status, got "
         f"{result.stages[0].exit_code}"
+    )
+    assert result.stages[1].exit_code == 0, (
+        f"the early consumer must exit cleanly, got {result.stages[1].exit_code}"
+    )
+    assert result.ok is False, (
+        "a released producer's failure must make the pipeline report failure"
+    )
+    assert result.failure_index == 0, (
+        f"the producer must be the first failing stage, got {result.failure_index}"
+    )
+    assert result.stdout == "done", (
+        f"the early consumer should still print its result, got {result.stdout!r}"
     )

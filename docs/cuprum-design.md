@@ -5181,13 +5181,17 @@ exactly as it does after a Python hop. The release is best-effort on both
 paths, and a pipeline `timeout` remains the bound of last resort.
 
 The window cannot run earlier, and the ordering is a correctness requirement
-rather than a simplification. Nothing outside the worker may close the
-transport while the worker holds its duplicates: the producer's next write
-fails only when *every* read end of its stdout pipe is closed, and the worker's
-worker-owned duplicate and the `os.dup` it lends to Rust keep the pipe readable
-regardless of what happens to the transport's descriptor. Closing the transport
-mid-transfer would therefore release nothing and race a live descriptor. The
-window runs after settlement, when the duplicates are provably gone.
+rather than a simplification. Before the hop's cleanup grace expires, nothing
+outside the worker may close the transport while the worker holds its
+duplicates: the producer's next write fails only when *every* read end of its
+stdout pipe is closed, and the worker's worker-owned duplicate and the `os.dup`
+it lends to Rust keep the pipe readable regardless of what happens to the
+transport's descriptor. Closing the transport mid-transfer would therefore
+release nothing and race a live descriptor. If the grace expires first, the
+caller does close the paused reader transport so it cannot outlive its loop,
+but that close leaves the worker's duplicates open, so the pipe stays readable
+and the release still waits on settlement. The window runs after settlement,
+when the duplicates are provably gone.
 
 Observability follows the same split. The native hop runs its window through
 `_settle_native_hop`, which measures it as a `native_hop_settle` stream
@@ -5320,8 +5324,10 @@ The implementation uses the following splice flags:
 The splice implementation handles errors as follows:
 
 - `EINVAL`: FD type not supported; fall back to read/write
-- `EPIPE` / `ECONNRESET`: Broken pipe; stop the transfer and report the bytes
-  written with `downstream_closed` set, leaving the reader for the caller
+- `EPIPE` / `ECONNRESET`: Broken pipe; end the write phase. The pipeline
+  transfer stops and reports the bytes written with `downstream_closed` set,
+  leaving the reader for the caller; the standalone pump drains the reader to
+  end of input and reports `downstream_closed` false
 - `EBADF` / `ESPIPE` / other errors: Propagate to caller as `OSError`
 
 #### Stream instrumentation

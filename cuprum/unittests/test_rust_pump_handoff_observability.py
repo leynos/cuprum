@@ -22,12 +22,12 @@ from cuprum._pipeline_native_pump_runtime import _NativePumpRuntime
 from cuprum.adapters.pump_metrics import RUST_PUMP_HANDOFF_TOTAL, PumpMetricsHook
 from cuprum.pump_events import PumpEvent, RustPumpHandoffOutcome
 from cuprum.pump_observation import observe_pump
+from cuprum.unittests._pipeline_pump_test_doubles import install_pipeline_pump
 from cuprum.unittests._pump_stream_dispatch_support import SETTLED_READER
 from cuprum.unittests._rust_pump_test_helpers import (
     RecordingCollector,
     close_writer_and_succeed,
     install_fake_pump,
-    install_pipeline_pump,
 )
 
 if typ.TYPE_CHECKING:

@@ -215,8 +215,19 @@ pub fn pump_stream(
     writer: OwnedStream,
     buffer_size: BufferSize,
 ) -> Result<PumpSummary, PumpError> {
+    pump_stream_with_mode(reader, writer, buffer_size, TransferMode::DrainToEof)
+}
+
+/// Pump one Unix stream with an explicit post-close transfer mode.
+#[cfg(unix)]
+fn pump_stream_with_mode(
+    reader: &impl AsStream,
+    writer: OwnedStream,
+    buffer_size: BufferSize,
+    mode: TransferMode,
+) -> Result<PumpSummary, PumpError> {
     cuprum_native_io::with_owned_writer(reader, writer, |source, sink| {
-        pump_stream_files(source, sink, buffer_size, TransferMode::DrainToEof)
+        pump_stream_files(source, sink, buffer_size, mode)
     })
 }
 
@@ -239,9 +250,7 @@ pub fn pump_pipeline_stream(
     writer: OwnedStream,
     buffer_size: BufferSize,
 ) -> Result<PumpSummary, PumpError> {
-    cuprum_native_io::with_owned_writer(reader, writer, |source, sink| {
-        pump_stream_files(source, sink, buffer_size, TransferMode::StopAtClose)
-    })
+    pump_stream_with_mode(reader, writer, buffer_size, TransferMode::StopAtClose)
 }
 
 /// Pump from a synchronous Windows reader, consuming the synchronous writer.
@@ -260,13 +269,19 @@ pub fn pump_stream(
     writer: SynchronousOwnedStream,
     buffer_size: BufferSize,
 ) -> Result<PumpSummary, PumpError> {
+    pump_stream_with_mode(reader, writer, buffer_size, TransferMode::DrainToEof)
+}
+
+/// Pump one Windows stream with an explicit post-close transfer mode.
+#[cfg(windows)]
+fn pump_stream_with_mode(
+    reader: SynchronousBorrowedStream<'_>,
+    writer: SynchronousOwnedStream,
+    buffer_size: BufferSize,
+    mode: TransferMode,
+) -> Result<PumpSummary, PumpError> {
     cuprum_native_io::with_owned_writer(&reader, writer, |source, sink| {
-        pump_stream_files(
-            *source,
-            sink.as_synchronous_borrowed(),
-            buffer_size,
-            TransferMode::DrainToEof,
-        )
+        pump_stream_files(*source, sink.as_synchronous_borrowed(), buffer_size, mode)
     })
 }
 
@@ -284,14 +299,7 @@ pub fn pump_pipeline_stream(
     writer: SynchronousOwnedStream,
     buffer_size: BufferSize,
 ) -> Result<PumpSummary, PumpError> {
-    cuprum_native_io::with_owned_writer(&reader, writer, |source, sink| {
-        pump_stream_files(
-            *source,
-            sink.as_synchronous_borrowed(),
-            buffer_size,
-            TransferMode::StopAtClose,
-        )
-    })
+    pump_stream_with_mode(reader, writer, buffer_size, TransferMode::StopAtClose)
 }
 
 #[cfg(unix)]
@@ -405,7 +413,16 @@ fn pump_stream_with_io(
             }
         }
 
-        if flow != Flow::Continue {
+        // StopAtClose ends the loop at the first close and leaves the reader
+        // to its caller. DrainToEof instead keeps iterating: with the writer
+        // latched closed, `advance_with` discards later chunks without
+        // writing until a zero-length read reports EOF.
+        let is_finished = match flow {
+            Flow::Continue => false,
+            Flow::Stop => true,
+            Flow::DownstreamClosed => mode == TransferMode::StopAtClose,
+        };
+        if is_finished {
             break;
         }
     }
