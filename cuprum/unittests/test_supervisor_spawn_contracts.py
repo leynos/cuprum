@@ -49,6 +49,29 @@ from cuprum.unittests._supervisor_review_support import (
 )
 
 
+def _stub_supervisor_process_state(
+    monkeypatch: pytest.MonkeyPatch,
+    runtime: typ.Any,
+) -> None:
+    """Replace the process-wide state an in-process ``main`` would change.
+
+    ``main`` is written for the dedicated supervisor process. Driven in the
+    test runner it would make the runner a child subreaper, install global
+    signal dispositions, and close the runner's own standard descriptors, all
+    of which would change what every later case in the same process observes.
+    The signal handlers, subreaper request, and stdio release are therefore
+    replaced by inert doubles together.
+    """
+    monkeypatch.setattr(runtime, "_set_subreaper", lambda: None)
+    monkeypatch.setattr(
+        runtime,
+        "install_signal_handlers",
+        lambda _flags: _supervisor_signals._WakeUpPipe(-1, -1),
+    )
+    monkeypatch.setattr(runtime, "restore_signal_handlers", lambda _wake_pipe: None)
+    monkeypatch.setattr(runtime, "close_standard_streams", lambda _protected: None)
+
+
 def test_restoring_the_handlers_closes_both_wake_up_endpoints() -> None:
     """The wake-up pipe is released in full, not left half open.
 
@@ -327,25 +350,7 @@ def test_a_spawn_failure_exits_the_supervisor_non_zero(
     """
     from cuprum import _supervisor_runtime
 
-    # ``main`` installs real signal handlers and, on the way out, restores
-    # whatever the process had before. That restore is a no-op for the
-    # supervisor's own lifetime but would leave this interpreter on SIG_DFL,
-    # so the install and restore are replaced by inert doubles here.
-    # `main` is driven in-process, so the subreaper request has to be stubbed
-    # as well as the signal handlers: making the test runner a child subreaper
-    # would give it every orphaned grandchild of every later case in the same
-    # session, changing which children those cases observe.
-    monkeypatch.setattr(_supervisor_runtime, "_set_subreaper", lambda: None)
-    monkeypatch.setattr(
-        _supervisor_runtime,
-        "install_signal_handlers",
-        lambda _flags: _supervisor_signals._WakeUpPipe(-1, -1),
-    )
-    monkeypatch.setattr(
-        _supervisor_runtime,
-        "restore_signal_handlers",
-        lambda _wake_pipe: None,
-    )
+    _stub_supervisor_process_state(monkeypatch, _supervisor_runtime)
 
     # The supervisor closes the descriptors it is given, so this case owns a
     # pair of its own rather than borrowing the fixture's.
@@ -464,21 +469,7 @@ def test_a_post_start_failure_reclaims_the_running_command(
         f"pathlib.Path({str(pid_file)!r}).write_text(str(os.getpid()));"
         "time.sleep(60)"
     )
-    # `main` is driven in-process, so the subreaper request has to be stubbed
-    # as well as the signal handlers: making the test runner a child subreaper
-    # would give it every orphaned grandchild of every later case in the same
-    # session, changing which children those cases observe.
-    monkeypatch.setattr(_supervisor_runtime, "_set_subreaper", lambda: None)
-    monkeypatch.setattr(
-        _supervisor_runtime,
-        "install_signal_handlers",
-        lambda _flags: _supervisor_signals._WakeUpPipe(-1, -1),
-    )
-    monkeypatch.setattr(
-        _supervisor_runtime,
-        "restore_signal_handlers",
-        lambda _wake_pipe: None,
-    )
+    _stub_supervisor_process_state(monkeypatch, _supervisor_runtime)
 
     from cuprum._supervisor_records import _SpawnRequest
 
