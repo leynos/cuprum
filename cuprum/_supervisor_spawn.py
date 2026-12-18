@@ -38,9 +38,8 @@ from cuprum._supervisor_protocol import (
     _Failure,
 )
 from cuprum._supervisor_reclaim import (
-    _reclaim_supervisor,
+    _reclaim_and_report,
     _ReclaimContext,
-    report_reclaim,
 )
 from cuprum._wait4_spawn import DirectProcessConfig, spawn_direct_process
 
@@ -322,8 +321,8 @@ async def _reclaim_unstarted_supervisor(failed: _FailedStartup) -> None:
     # the reclaim wait pending past the supervisor's exit.
     _release_failed_startup(failed.delegate)
     try:
-        result = await _shielded_cleanup(
-            _reclaim_supervisor(
+        await _shielded_cleanup(
+            _reclaim_and_report(
                 failed.delegate,
                 failed.parent_sock,
                 context=_ReclaimContext(
@@ -334,7 +333,6 @@ async def _reclaim_unstarted_supervisor(failed: _FailedStartup) -> None:
                 ),
             )
         )
-        report_reclaim(result)
     finally:
         failed.parent_sock.close()
 

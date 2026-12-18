@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import dataclasses as dc
 import os
+import signal
 import time
 import typing as typ
 from pathlib import Path
@@ -83,7 +84,8 @@ def _reap(
         if pid == 0:
             return True
         if signalled is not None:
-            signalled.difference_update({pair for pair in signalled if pair[0] == pid})
+            signalled.discard((pid, signal.SIGTERM))
+            signalled.discard((pid, signal.SIGKILL))
         if pid == ledger.command_pid and ledger.status is None:
             ledger.status = status
             ledger.usage = _usage_from_wait4(usage)

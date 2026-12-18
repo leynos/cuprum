@@ -161,6 +161,10 @@ def test_each_generated_tree_is_signalled_and_settled(
     _assert_adoption_lifecycle(fake, parents, adoptions)
     _assert_sigterm_before_sigkill(fake)
     assert not fake.live, f"the fake table still holds children: {fake.live!r}"
+    assert not fake.statuses, (
+        "cleanup must reap every child it stopped; uncollected statuses remain: "
+        f"{fake.statuses!r}"
+    )
     assert cleanup.survivors == (), (
         f"a removable tree must settle without survivors; got {cleanup.survivors!r}"
     )

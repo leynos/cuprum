@@ -26,9 +26,12 @@ from cuprum._supervisor_process import (
     _SupervisedProcess,
 )
 from cuprum._supervisor_protocol import _FrameDecoder
-from cuprum._supervisor_reclaim import _ReclaimContext, report_reclaim
-from cuprum._supervisor_spawn import (
+from cuprum._supervisor_reclaim import (
     _reclaim_supervisor,
+    _ReclaimContext,
+    report_reclaim,
+)
+from cuprum._supervisor_spawn import (
     _start_supervisor,
     _SupervisedSpawnConfig,
 )
@@ -98,9 +101,10 @@ def test_an_unreapable_supervisor_is_reported(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """A supervisor that survives SIGKILL leaves a visible warning."""
-    monkeypatch.setattr("cuprum._supervisor_reclaim._RECLAIM_TIMEOUT_S", 0.01)
+    """A supervisor that survives SIGKILL leaves a visible warning within budget."""
+    monkeypatch.setattr("cuprum._supervisor_reclaim._RECLAIM_TIMEOUT_S", 0.2)
 
+    started = time.monotonic()
     with caplog.at_level(logging.WARNING, logger="cuprum._supervisor_reclaim"):
         status = _reclaim_and_report(
             typ.cast(
@@ -108,10 +112,17 @@ def test_an_unreapable_supervisor_is_reported(
                 _UnreapableDelegate(),
             )
         )
+    elapsed = time.monotonic() - started
 
     assert status is None, "an unreapable supervisor has no status"
     assert "cuprum.supervised_reclaim_failed" in caplog.text, (
         f"the unreapable supervisor must be reported; got {caplog.messages!r}"
+    )
+    # The graceful and forced waits share the one reclaim budget, so an
+    # unreapable supervisor cannot spend twice it before the reclaim returns.
+    assert elapsed < 0.4, (
+        "the reclaim must stay within its shared budget; "
+        f"took {elapsed:.3f}s for a 0.2s budget"
     )
 
 

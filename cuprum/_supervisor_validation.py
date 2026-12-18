@@ -239,15 +239,19 @@ def _require_field(message: cabc.Mapping[str, object], key: str) -> None:
 
 
 def _required_bool(message: cabc.Mapping[str, object], key: str) -> bool:
-    """Return a required boolean field, refusing an absent one."""
+    """Return a required boolean field, refusing an absent or null one."""
     _require_field(message, key)
-    return _optional_bool(message, key)
+    value = message[key]
+    if not isinstance(value, bool):
+        msg = f"control field {key!r} must be a boolean"
+        raise _ProtocolError(msg)
+    return value
 
 
 def _required_seconds(message: cabc.Mapping[str, object], key: str) -> float:
-    """Return a required seconds field, refusing an absent one."""
+    """Return a required seconds field, refusing an absent or null one."""
     _require_field(message, key)
-    return _optional_seconds(message, key)
+    return _seconds_field(message[key], repr(key))
 
 
 __all__ = [

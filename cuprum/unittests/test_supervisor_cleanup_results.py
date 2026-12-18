@@ -122,19 +122,33 @@ def test_a_supervisor_setup_failure_names_the_stage(
     )
 
 
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        pytest.param("survivors", (9_001,), id="survivors"),
+        pytest.param("signals_failed", (9_002,), id="signals-failed"),
+        pytest.param("reap_failures", (9_003,), id="reap-failures"),
+        pytest.param("budget_expired", True, id="budget-expired"),
+    ],
+)
 def test_an_incomplete_cleanup_is_reported(
+    field: str,
+    value: object,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """A final record that names survivors is logged rather than treated as success."""
-    final = _Final(
-        status=0,
-        exit_code=0,
-        usage=_Usage(4096, 0.1, 0.2),
-        survivors=(9_001,),
-        signals_failed=(9_002,),
-        reap_failures=(9_003,),
-        budget_expired=True,
-        elapsed_s=1.25,
+    """Any single cleanup diagnostic alone marks the cleanup incomplete."""
+    final = dc.replace(
+        _Final(
+            status=0,
+            exit_code=0,
+            usage=_Usage(4096, 0.1, 0.2),
+            survivors=(),
+            signals_failed=(),
+            reap_failures=(),
+            budget_expired=False,
+            elapsed_s=1.25,
+        ),
+        **{field: value},
     )
 
     with caplog.at_level(logging.WARNING, logger="cuprum._group_teardown"):
@@ -145,14 +159,15 @@ def test_an_incomplete_cleanup_is_reported(
         f"got {[record.name for record in caplog.records]!r}"
     )
     assert "cuprum.supervised_cleanup_incomplete" in caplog.text, (
-        f"a cleanup that left descendants must be reported; got {caplog.messages!r}"
-    )
-    assert "9001" in caplog.text, (
-        f"the record must name the survivor; got {caplog.messages!r}"
+        f"a cleanup diagnostic alone must be reported; got {caplog.messages!r}"
     )
     assert "4000004" in caplog.text, (
         f"the record must name the command; got {caplog.messages!r}"
     )
+    if field == "survivors":
+        assert "9001" in caplog.text, (
+            f"the record must name the survivor; got {caplog.messages!r}"
+        )
 
 
 def test_a_missing_final_record_is_reported(
@@ -235,7 +250,7 @@ def test_an_allowance_expiry_is_reported(
 
     monkeypatch.setattr(_supervisor_teardown, "_SUPERVISED_CLEANUP_ALLOWANCE_S", 0.01)
     monkeypatch.setattr(_supervisor_teardown, "_FORCED_EXIT_WAIT_S", 0.01)
-    with caplog.at_level(logging.WARNING, logger="cuprum._supervisor_process"):
+    with caplog.at_level(logging.WARNING, logger="cuprum._group_teardown"):
         settled = asyncio.run(run_case())
 
     assert not settled, "a process that never settles cannot report success"
@@ -244,6 +259,10 @@ def test_an_allowance_expiry_is_reported(
     assert process.hard_killed, "the final expiry must kill the supervisor itself"
     assert "cuprum.supervised_cleanup_allowance_expired" in caplog.text, (
         f"the expired allowance must be reported; got {caplog.messages!r}"
+    )
+    assert all(record.name == "cuprum._group_teardown" for record in caplog.records), (
+        "the expiry record must come from the logger that emits it; got "
+        f"{[record.name for record in caplog.records]!r}"
     )
 
 
@@ -407,6 +426,84 @@ class _ForcedWaitStatusErrorProcess(_LateStatusErrorProcess):
         raise _SupervisedStatusMissingError
 
 
+class _StuckForcedWaitStatusProcess(_ForcedWaitStatusErrorProcess):
+    """A forced-wait status error whose cleanup settlement never settles."""
+
+    def __init__(self, graceful_s: float, forced_s: float) -> None:
+        """Start with no cleanup task; one is made on the running loop."""
+        super().__init__(graceful_s, forced_s)
+        self.task: asyncio.Task[None] | None = None
+        self.marks: list[tuple[bool, bool]] = []
+
+    @property
+    def cleanup_task(self) -> asyncio.Task[None]:
+        """A cleanup settlement task that parks for ever."""
+        if self.task is None:
+            self.task = asyncio.ensure_future(asyncio.sleep(3600))
+        return self.task
+
+    def mark_cleanup(
+        self,
+        *,
+        incomplete: bool = False,
+        allowance_expired: bool = False,
+    ) -> None:
+        """Record the cleanup marks the teardown applies."""
+        self.marks.append((incomplete, allowance_expired))
+
+
+def test_a_lost_status_during_the_forced_wait_stays_within_the_teardown_bound(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Escalation after a late status error must stay inside the whole bound.
+
+    The graceful wait consumes the allowance, and the forced wait raises after
+    losing the status. The settlement's escalation then draws on what remains
+    of the whole teardown's documented bound instead of adding two fresh
+    one-second waits.
+    """
+    allowance = 0.1
+    forced_wait = 0.05
+    monkeypatch.setattr(
+        _supervisor_teardown,
+        "_SUPERVISED_CLEANUP_ALLOWANCE_S",
+        allowance,
+    )
+    monkeypatch.setattr(
+        _supervisor_teardown,
+        "_FORCED_EXIT_WAIT_S",
+        forced_wait,
+    )
+    process = _StuckForcedWaitStatusProcess(graceful_s=0.1, forced_s=0.02)
+    bound = allowance + 2 * forced_wait
+
+    async def run_case() -> tuple[bool, float]:
+        """Run the teardown against the stuck process and time it."""
+        started = asyncio.get_running_loop().time()
+        try:
+            settled = await terminate_supervised_process(
+                typ.cast("_SupervisedView", process),
+                0.0,
+            )
+            return settled, asyncio.get_running_loop().time() - started
+        finally:
+            task = process.task
+            if task is not None:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+
+    settled, elapsed = asyncio.run(run_case())
+
+    assert not settled, "a lost status must not report a settled teardown"
+    assert any(expired for _incomplete, expired in process.marks), (
+        f"the escalation must record an expired allowance; got {process.marks!r}"
+    )
+    assert elapsed <= bound + 0.1, (
+        "the whole teardown, including escalation, must stay inside its "
+        f"documented {bound:.2f}s bound; took {elapsed:.3f}s"
+    )
+
+
 def test_a_forced_wait_status_error_settles_on_the_remaining_allowance(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -427,8 +524,12 @@ def test_a_forced_wait_status_error_settles_on_the_remaining_allowance(
         _supervised: object,
         *,
         remaining: float | None = None,
+        teardown_deadline: float | None = None,
     ) -> None:
         """Record what the settlement was given."""
+        assert teardown_deadline is not None, (
+            "the settlement must receive the whole teardown's deadline"
+        )
         seen.append(remaining)
         await asyncio.sleep(0)
 
@@ -443,8 +544,8 @@ def test_a_forced_wait_status_error_settles_on_the_remaining_allowance(
         "the forced-wait settlement must be bounded by the run's remainder, "
         "not handed the full allowance again"
     )
-    assert 0.0 <= seen[0] < 0.3, (
-        f"the settlement must get the remainder, not a fresh allowance; got {seen[0]!r}"
+    assert seen[0] == 0.0, (
+        f"the allowance is spent, so the remainder must be zero; got {seen[0]!r}"
     )
 
 
@@ -468,8 +569,12 @@ def test_a_late_status_error_settles_on_the_remaining_allowance(
         _supervised: object,
         *,
         remaining: float | None = None,
+        teardown_deadline: float | None = None,
     ) -> None:
         """Record what the settlement was given."""
+        assert teardown_deadline is not None, (
+            "the settlement must receive the whole teardown's deadline"
+        )
         seen.append(remaining if remaining is not None else -1.0)
         await asyncio.sleep(0)
 
@@ -480,8 +585,9 @@ def test_a_late_status_error_settles_on_the_remaining_allowance(
 
     assert not settled, "a missing status is not a settled teardown"
     assert seen, "the late status error must reach the settlement"
-    assert 0.0 <= seen[0] < 0.3, (
-        f"the settlement must get the remainder, not a fresh allowance; got {seen[0]!r}"
+    assert 0.0 <= seen[0] <= 0.1, (
+        "the settlement must get the run's true remainder, about 0.02, not a "
+        f"fresh allowance; got {seen[0]!r}"
     )
 
 
@@ -536,7 +642,7 @@ def test_the_expiry_event_reports_the_runs_allowance_not_the_remainder(
     assert reported is not None, (
         "the expiry must carry an allowance figure; got no value"
     )
-    assert reported > 0.0, (
-        "the expiry must report the run's allowance, not the narrowed wait's "
-        f"zero remainder; got {reported!r}"
+    assert reported == process.cleanup_allowance, (
+        "the expiry must report the run's declared allowance, not a patched "
+        f"module constant or the narrowed remainder; got {reported!r}"
     )

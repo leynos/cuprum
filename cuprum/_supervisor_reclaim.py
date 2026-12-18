@@ -1,10 +1,13 @@
-"""Reclamation of a supervisor whose startup produced no command.
+"""Reclamation of a supervisor whose startup did not complete.
 
 The host starts a supervisor and reads its first record; when that never
 arrives — a refused spawn, a timeout, a cancellation — this module stops the
 supervisor, reaps it under one shared budget, and reports what it recovered.
-The bounded handshake read lives in ``cuprum._supervisor_handshake``; the two
-are separate so each stays inside the project's size ceiling.
+The budget covers the graceful wait, the forced wait after ``SIGKILL``, and
+draining any records left on the control channel; the first two each take at
+most half of it and the drain takes whatever remains. The bounded handshake
+read lives in ``cuprum._supervisor_handshake``; the two are separate so each
+stays inside the project's size ceiling.
 
 Only the standard library and the protocol codec are used.
 """
@@ -131,6 +134,22 @@ def report_reclaim(result: _ReclaimResult) -> None:
     )
 
 
+async def _reclaim_and_report(
+    delegate: asyncio.subprocess.Process,
+    control: socket.socket,
+    *,
+    context: _ReclaimContext,
+) -> None:
+    """Reclaim *delegate* and report the outcome as one shielded operation.
+
+    Reporting is inside the shield so a cancellation arriving while the
+    reclaim runs cannot skip it: the cleanup result exists either way, and the
+    cancellation is re-raised once the report has been published.
+    """
+    result = await _reclaim_supervisor(delegate, control, context=context)
+    report_reclaim(result)
+
+
 def _report_reclaim(
     facts: _ReclaimContext,
     records: _ReclaimedRecords,
@@ -213,12 +232,12 @@ async def _reap_within_budget(
 ) -> tuple[int | None, _ReclaimedRecords]:
     """Reap the supervisor and read its records under one shared budget.
 
-    The reap and the record reads are one operation with one deadline: the
-    reclaim is startup cleanup on a failure path, so letting each read start a
-    fresh timeout would let a channel that stays open extend the whole reclaim
-    past the bound the reclaim documents. Whatever has been recovered when the
-    shared budget expires is returned, and the caller reports the rest as
-    unproven.
+    The graceful wait, the forced wait after ``SIGKILL``, and the record drain
+    all draw on one deadline. The first two take at most half the budget each,
+    so a supervisor that ignores both signals cannot spend more than the total
+    budget before the drain starts; a supervisor that settles early leaves the
+    rest for the drain. Whatever has been recovered when the budget expires is
+    returned, and the caller reports the rest as unproven.
 
     Returns
     -------
@@ -228,7 +247,12 @@ async def _reap_within_budget(
     """
     loop = asyncio.get_running_loop()
     deadline = loop.time() + _RECLAIM_TIMEOUT_S
-    status = await _reap_or_kill(delegate)
+    # The budget is split evenly between the graceful wait and the forced wait
+    # after SIGKILL, so the two together never exceed the one deadline. A
+    # supervisor that settles early leaves the rest of the budget to the
+    # record drain below.
+    half = _RECLAIM_TIMEOUT_S / 2
+    status = await _reap_or_kill(delegate, grace_s=half, forced_s=half)
     if status is None or reader is None:
         return status, _ReclaimedRecords()
     # The drain gets only what the reap left of the shared budget, so a channel
@@ -251,8 +275,16 @@ async def _reap_within_budget(
     return status, records
 
 
-async def _reap_or_kill(delegate: asyncio.subprocess.Process) -> int | None:
-    """Reap the supervisor, killing it once if the first wait expires.
+async def _reap_or_kill(
+    delegate: asyncio.subprocess.Process,
+    *,
+    grace_s: float,
+    forced_s: float,
+) -> int | None:
+    """Reap the supervisor, killing it once if the graceful wait expires.
+
+    *grace_s* and *forced_s* are the shares of the reclaim budget each wait
+    may spend, so the caller's shared deadline bounds both waits combined.
 
     Returns
     -------
@@ -260,12 +292,12 @@ async def _reap_or_kill(delegate: asyncio.subprocess.Process) -> int | None:
         The supervisor's status, or ``None`` when even the forced wait expired.
     """
     try:
-        return await asyncio.wait_for(delegate.wait(), _RECLAIM_TIMEOUT_S)
+        return await asyncio.wait_for(delegate.wait(), grace_s)
     except TimeoutError:
         with contextlib.suppress(OSError):
             delegate.kill()
     try:
-        return await asyncio.wait_for(delegate.wait(), _RECLAIM_TIMEOUT_S)
+        return await asyncio.wait_for(delegate.wait(), forced_s)
     except TimeoutError:
         return None
 
@@ -334,6 +366,7 @@ __all__ = [
     "_ReclaimContext",
     "_ReclaimResult",
     "_ReclaimedRecords",
+    "_reclaim_and_report",
     "_reclaim_supervisor",
     "report_reclaim",
 ]

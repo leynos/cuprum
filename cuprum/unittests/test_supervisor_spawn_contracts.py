@@ -512,6 +512,100 @@ def test_a_post_start_failure_reclaims_the_running_command(
     )
 
 
+@_posix_only
+def test_a_cancelled_startup_reclaim_still_reports_its_outcome(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Cancellation during reclaim must not skip the cleanup report."""
+    from cuprum import _supervisor_reclaim
+    from cuprum._supervisor_spawn import (
+        _FailedStartup,
+        _reclaim_unstarted_supervisor,
+        _SupervisedSpawnConfig,
+    )
+
+    class _Delegate:
+        """A delegate whose stdio release is a no-op for this case."""
+
+        pid = 4_000_777
+        stdin = None
+        stdout = None
+        stderr = None
+
+        def close_output_transports(self) -> None:
+            """Accept the stdio release a failed startup performs."""
+
+        def kill(self) -> None:
+            """Accept a forced kill that is never needed."""
+
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def slow_reclaim(
+        delegate: typ.Any,
+        _control: typ.Any,
+        *,
+        context: typ.Any,
+    ) -> object:
+        """Wait until the case releases it, then report no status."""
+        entered.set()
+        await release.wait()
+        return _supervisor_reclaim._ReclaimResult(
+            status=None,
+            records=_supervisor_reclaim._ReclaimedRecords(),
+            facts=context,
+            supervisor_pid=delegate.pid,
+        )
+
+    monkeypatch.setattr(_supervisor_reclaim, "_reclaim_supervisor", slow_reclaim)
+    parent_sock, child_sock = socket.socketpair()
+    config = _SupervisedSpawnConfig(
+        argv=("/bin/true",),
+        stdin=None,
+        stdout=None,
+        stderr=None,
+        pipes=frozenset(),
+        env=None,
+        cwd=None,
+        grace=0.1,
+    )
+    failed = _FailedStartup(
+        typ.cast("asyncio.subprocess.Process", _Delegate()),
+        parent_sock,
+        typ.cast("typ.Any", None),
+        config,
+    )
+
+    async def run_case() -> None:
+        """Cancel the reclaim while it is running, then let it finish."""
+        task = asyncio.ensure_future(_reclaim_unstarted_supervisor(failed))
+        try:
+            await asyncio.wait_for(entered.wait(), 5.0)
+            task.cancel()
+            await asyncio.sleep(0)
+            assert not task.done(), (
+                "the shielded reclaim must finish before cancellation propagates"
+            )
+            release.set()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(task, 5.0)
+        finally:
+            release.set()
+            if not task.done():
+                task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            child_sock.close()
+
+    with caplog.at_level(logging.WARNING, logger="cuprum._group_teardown"):
+        asyncio.run(run_case())
+
+    assert "cuprum.supervised_reclaim_failed" in caplog.text, (
+        "a reclaim that finished during cancellation must still be reported; "
+        f"got {caplog.messages!r}"
+    )
+
+
 def _pid_is_running(pid: int) -> bool:
     """Report whether *pid* names a live process, including a zombie."""
     try:

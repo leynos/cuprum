@@ -171,13 +171,16 @@ def test_non_numeric_usage_is_a_protocol_error(usage: dict[str, object]) -> None
     [
         ("budget_expired", "false"),
         ("budget_expired", 0),
+        ("budget_expired", None),
         ("escalated", "false"),
         ("escalated", 0),
+        ("escalated", None),
         ("elapsed_s", "x"),
         ("elapsed_s", [1.0]),
         ("elapsed_s", float("inf")),
         ("elapsed_s", -1.0),
         ("elapsed_s", True),
+        ("elapsed_s", None),
     ],
 )
 def test_a_malformed_final_cleanup_metric_is_a_protocol_error(
