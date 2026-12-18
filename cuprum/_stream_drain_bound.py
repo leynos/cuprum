@@ -34,7 +34,9 @@ if typ.TYPE_CHECKING:
 _STREAM_NAMES: tuple[CaptureStreamName, CaptureStreamName] = ("stdout", "stderr")
 
 
-def _stream_names_for(consumers: tuple[_Consumer, ...]) -> tuple[CaptureStreamName, ...]:
+def _stream_names_for(
+    consumers: tuple[_Consumer, ...],
+) -> tuple[CaptureStreamName, ...]:
     """Return the default stream identity for a consumer tuple.
 
     A direct run's pair is stdout then stderr; a lone consumer is treated as
