@@ -18,26 +18,27 @@ import pytest
 from cuprum import (
     ConsumerCancelledError,
     ExecutionContext,
-    Program,
-    ProgramCatalogue,
     StdinStream,
     StreamClaimedError,
     StreamClosure,
-    sh,
 )
+from cuprum.unittests._byte_stream_drain_support import (
+    AWAIT_TIMEOUT_S as _AWAIT_TIMEOUT_S,
+)
+from cuprum.unittests._byte_stream_drain_support import (
+    HOLD_AFTER_STDOUT as _HOLD_AFTER_STDOUT,
+)
+from cuprum.unittests._byte_stream_drain_support import discard as _quiet
+from cuprum.unittests._byte_stream_drain_support import start_held as _start_held
 from cuprum.unittests._byte_stream_drain_support import (
     wait_until_claimed as _wait_until_claimed,
 )
+from cuprum.unittests._live_byte_stream_support import _PYTHON
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
-    from cuprum import ByteChunk, ByteStreamReader
-
-_CATALOGUE = ProgramCatalogue.from_programs(sys.executable, name="drain-cancel")
-_PYTHON = sh.make(Program(sys.executable), catalogue=_CATALOGUE)
-
-_AWAIT_TIMEOUT_S = 30.0
+    from cuprum import ByteChunk, ByteStreamReader, RunningBytesCommand
 
 #: A child that writes one byte and then blocks on stdin until the test releases
 #: it, so no stream can end on its own schedule.
@@ -51,33 +52,12 @@ _HELD_CHILD = (
 )
 
 
-async def _held_handle() -> tuple[typ.Any, asyncio.Event, cabc.Callable[[], None]]:
-    """Start the held child and return it with its release event and callback."""
-    released = asyncio.Event()
-
-    async def produce() -> cabc.AsyncIterator[bytes]:
-        """Wait for the test to release the child, then close its stdin."""
-        await released.wait()
-        # An async generator that yields nothing once released: the loop below
-        # is unreachable, and exists only to give the producer its generator
-        # shape so ``StdinStream`` can close the child's stdin.
-        for _ in ():
-            yield b""
-
-    handle = await _PYTHON("-c", _HELD_CHILD).start_bytes(
-        stdin=StdinStream(produce()),
+async def _held_handle() -> tuple[RunningBytesCommand, cabc.Callable[[], None]]:
+    """Start the held child and return it with its release callback."""
+    return await _start_held(
+        _HELD_CHILD,
         context=ExecutionContext(cancel_grace=0.2),
     )
-
-    def release() -> None:
-        """Let the producer finish, which closes the child's stdin."""
-        released.set()
-
-    return handle, released, release
-
-
-async def _quiet(_chunk: ByteChunk) -> None:
-    """Consume a chunk without retaining it."""
 
 
 def test_repeated_cancellation_of_a_drain_leaves_both_readers_free() -> None:
@@ -85,7 +65,7 @@ def test_repeated_cancellation_of_a_drain_leaves_both_readers_free() -> None:
 
     async def scenario() -> None:
         """Cancel a drain repeatedly, then prove a fresh drain is accepted."""
-        handle, _event, release = await _held_handle()
+        handle, release = await _held_handle()
         try:
             running = asyncio.ensure_future(handle.drain(stdout=_quiet))
             await _wait_until_claimed(handle.stdout)
@@ -128,13 +108,9 @@ def test_a_drain_cancelled_while_backpressured_releases_both_claims() -> None:
 
     async def scenario() -> None:
         """Fill the queue, cancel the drain while parked, then drain again."""
-        code = (
-            "import sys, time\n"
-            "sys.stdout.buffer.write(b'o' * 262144)\n"
-            "sys.stdout.buffer.flush()\n"
-            "time.sleep(1.0)\n"
+        handle = await _PYTHON("-c", _HOLD_AFTER_STDOUT).start_bytes(
+            max_buffered_bytes=512
         )
-        handle = await _PYTHON("-c", code).start_bytes(max_buffered_bytes=512)
         # A blocking consumer is what keeps the queue full: with none, the
         # drain would discard chunks and the producer would never stay parked.
         held = asyncio.Event()
@@ -169,13 +145,9 @@ def test_concurrent_wait_truncates_an_in_flight_drain_without_error() -> None:
 
     async def scenario() -> None:
         """Race a wait against a drain on a child that keeps writing."""
-        code = (
-            "import sys, time\n"
-            "sys.stdout.buffer.write(b'x' * 262144)\n"
-            "sys.stdout.buffer.flush()\n"
-            "time.sleep(1.0)\n"
+        handle = await _PYTHON("-c", _HOLD_AFTER_STDOUT).start_bytes(
+            max_buffered_bytes=512
         )
-        handle = await _PYTHON("-c", code).start_bytes(max_buffered_bytes=512)
         waiting = asyncio.ensure_future(handle.wait())
         await asyncio.sleep(0)
         closures = await asyncio.wait_for(
@@ -197,7 +169,7 @@ def test_terminate_during_a_drain_settles_and_reports_closures() -> None:
 
     async def scenario() -> None:
         """Start a drain on a held child, then terminate it."""
-        handle, _event, release = await _held_handle()
+        handle, release = await _held_handle()
         try:
             running = asyncio.ensure_future(handle.drain(stdout=_quiet))
             await _wait_until_claimed(handle.stdout)
@@ -319,13 +291,16 @@ def test_two_simultaneous_drains_contend_and_exactly_one_is_refused() -> None:
 
     async def scenario() -> None:
         """Start one drain, then attempt a second while the first is in flight."""
-        handle, _event, release = await _held_handle()
+        handle, release = await _held_handle()
         try:
             first = asyncio.ensure_future(handle.drain(stdout=_quiet))
             # Let the first drain claim both readers before the second is made.
             await _wait_until_claimed(handle.stdout)
             with pytest.raises(StreamClaimedError):
-                await handle.drain(stderr=_quiet)
+                await asyncio.wait_for(
+                    handle.drain(stderr=_quiet),
+                    _AWAIT_TIMEOUT_S,
+                )
             release()
             closures = await asyncio.wait_for(first, _AWAIT_TIMEOUT_S)
             assert closures.both_ended_cleanly(), (

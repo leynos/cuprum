@@ -79,51 +79,55 @@ def test_drain_supports_each_consumer_combination(consumers: str) -> None:
         assert not err, "an omitted stderr consumer must receive nothing"
 
 
-def test_drain_completes_where_a_sequential_reader_would_block() -> None:
-    """The stderr-first child completes under ``drain`` with a tiny bound.
+def _matches_payload(actual: bytes, expected: bytes | int) -> bool:
+    """Compare exact bytes, or only the length for a large repeated payload."""
+    if isinstance(expected, bytes):
+        return actual == expected
+    return len(actual) == expected
 
-    This is the Ishiban regression in miniature. Reading stdout to its end
-    first cannot complete this child at all, so the assertion is that the
-    concurrently-drained run ends within the await bound.
+
+@pytest.mark.parametrize(
+    ("code", "expected_out", "expected_err"),
+    [
+        pytest.param(_STDERR_FIRST, b"done", _PAYLOAD, id="stderr-first"),
+        pytest.param(_STDOUT_FIRST, _PAYLOAD, b"done", id="stdout-first"),
+    ],
+)
+def test_drain_completes_where_a_sequential_reader_would_block(
+    code: str,
+    expected_out: bytes | int,
+    expected_err: bytes | int,
+) -> None:
+    """A child that fills either stream first completes under ``drain``.
+
+    This is the downstream hang reported against beta3 in miniature. Reading a
+    stream to its end before the other cannot complete a child that filled the
+    unread stream first, so the assertion is that the concurrently-drained run
+    ends within the await bound.
     """
 
-    async def scenario() -> tuple[bytes, int]:
-        """Drain both streams from the child that fills stderr first."""
+    async def scenario() -> tuple[StreamClosures, bytes, bytes, bool]:
+        """Drain both streams from the child that fills one stream first."""
         out = bytearray()
         err = bytearray()
-        async with await _start(_STDERR_FIRST) as handle:
+        async with await _start(code) as handle:
             closures = await asyncio.wait_for(
                 handle.drain(stdout=_collect(out), stderr=_collect(err)),
                 _AWAIT_TIMEOUT_S,
             )
-            assert closures.both_ended_cleanly(), "both streams must end cleanly"
             result = await handle.wait()
-        assert result.ok, f"the child exited {result.exit_code}"
-        return bytes(out), len(err)
+        return closures, bytes(out), bytes(err), result.ok
 
-    assert asyncio.run(scenario()) == (b"done", _PAYLOAD), (
-        "the child's four stdout bytes and its whole stderr payload must arrive"
+    closures, out, err, ok = asyncio.run(scenario())
+    assert closures.both_ended_cleanly(), (
+        f"both streams must end cleanly, got {closures!r}"
     )
-
-
-def test_drain_handles_the_stdout_first_child() -> None:
-    """The symmetric child, which fills stdout first, drains too."""
-
-    async def scenario() -> tuple[int, bytes]:
-        """Drain both streams from the child that fills stdout first."""
-        out = bytearray()
-        err = bytearray()
-        async with await _start(_STDOUT_FIRST) as handle:
-            await asyncio.wait_for(
-                handle.drain(stdout=_collect(out), stderr=_collect(err)),
-                _AWAIT_TIMEOUT_S,
-            )
-            result = await handle.wait()
-        assert result.ok, f"the child exited {result.exit_code}"
-        return len(out), bytes(err)
-
-    assert asyncio.run(scenario()) == (_PAYLOAD, b"done"), (
-        "the child's whole stdout payload and its four stderr bytes must arrive"
+    assert ok, "the child must exit successfully"
+    assert _matches_payload(out, expected_out), (
+        f"stdout payload was {len(out)} bytes, expected {expected_out!r}"
+    )
+    assert _matches_payload(err, expected_err), (
+        f"stderr payload was {len(err)} bytes, expected {expected_err!r}"
     )
 
 

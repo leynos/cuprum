@@ -16,16 +16,23 @@ from __future__ import annotations
 import asyncio
 import typing as typ
 
+from cuprum import StdinStream
 from cuprum._byte_stream.claim import _StreamClaim
 from cuprum.unittests._live_byte_stream_support import _PYTHON
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
-    from cuprum import ByteChunk, ByteStreamReader, RunningBytesCommand
+    from cuprum import (
+        ByteChunk,
+        ByteStreamReader,
+        ExecutionContext,
+        RunningBytesCommand,
+    )
 
 __all__ = [
     "AWAIT_TIMEOUT_S",
+    "HOLD_AFTER_STDOUT",
     "PAYLOAD",
     "SMALL_BOUND",
     "STDERR_FIRST",
@@ -33,6 +40,7 @@ __all__ = [
     "collect",
     "discard",
     "start",
+    "start_held",
     "wait_until_claimed",
 ]
 
@@ -60,6 +68,15 @@ STDOUT_FIRST = (
 
 #: A small bound, so the queue's own share of the slack is negligible.
 SMALL_BOUND = 1024
+
+#: A child that writes enough stdout to fill the queue, then waits briefly while
+#: a consumer failure or cancellation is observed.
+HOLD_AFTER_STDOUT = (
+    "import sys, time\n"
+    "sys.stdout.buffer.write(b'x' * 4096)\n"
+    "sys.stdout.buffer.flush()\n"
+    "time.sleep(1.0)\n"
+)
 
 #: The bound each test applies to its own await, so a hang is a test failure
 #: rather than a suite timeout with no diagnosis.
@@ -115,6 +132,45 @@ async def discard(_chunk: ByteChunk) -> None:
         The chunk to ignore.
     """
     await asyncio.sleep(0)
+
+
+async def start_held(
+    code: str,
+    *,
+    context: ExecutionContext | None = None,
+) -> tuple[RunningBytesCommand, cabc.Callable[[], None]]:
+    """Start *code* with stdin held until the returned callback runs.
+
+    Parameters
+    ----------
+    code : str
+        The Python source handed to the interpreter with ``-c``.
+    context : ExecutionContext | None, default=None
+        Execution settings for the run, such as a shorter cancel grace.
+
+    Returns
+    -------
+    tuple[RunningBytesCommand, collections.abc.Callable[[], None]]
+        The started handle, and the callback that closes the child's stdin.
+    """
+    released = asyncio.Event()
+
+    async def produce() -> cabc.AsyncIterator[bytes]:
+        """Hold the child's stdin open until the test releases it."""
+        await released.wait()
+        for _ in ():
+            yield b""
+
+    handle = await _PYTHON("-c", code).start_bytes(
+        stdin=StdinStream(produce()),
+        context=context,
+    )
+
+    def release() -> None:
+        """Let the producer finish, which closes the child's stdin."""
+        released.set()
+
+    return handle, release
 
 
 async def wait_until_claimed(reader: ByteStreamReader) -> None:

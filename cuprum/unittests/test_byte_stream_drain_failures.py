@@ -27,6 +27,9 @@ from cuprum.unittests._byte_stream_drain_support import (
     AWAIT_TIMEOUT_S as _AWAIT_TIMEOUT_S,
 )
 from cuprum.unittests._byte_stream_drain_support import (
+    HOLD_AFTER_STDOUT as _HOLD_AFTER_STDOUT,
+)
+from cuprum.unittests._byte_stream_drain_support import (
     PAYLOAD as _PAYLOAD,
 )
 from cuprum.unittests._byte_stream_drain_support import start as _start
@@ -39,31 +42,57 @@ if typ.TYPE_CHECKING:
     from cuprum import ByteChunk
 
 
-def test_drain_propagates_a_consumer_failure_and_releases_the_sibling() -> None:
-    """A raising consumer propagates unchanged and does not strand its peer."""
+class _FalseyError(Exception):
+    """An exception a naive ``or`` fallback would discard as absent."""
+
+    def __bool__(self) -> bool:
+        """Report false, as Python permits for an exception."""
+        return False
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        pytest.param(ValueError("consumer exploded"), id="ordinary"),
+        pytest.param(_FalseyError("consumer failed"), id="falsey"),
+        pytest.param(SystemExit(3), id="base-exception"),
+    ],
+)
+def test_drain_propagates_a_consumer_failure_and_releases_the_sibling(
+    failure: BaseException,
+) -> None:
+    """A raising consumer propagates unchanged and does not strand its peer.
+
+    The cases include a falsey exception, which a truthiness-based selection
+    would discard as absent, and ``SystemExit``, which would otherwise escape
+    the worker task so ``gather`` would never return.
+    """
 
     async def scenario() -> None:
         """Fail the stdout consumer while stderr is still live."""
-        code = (
-            "import sys, time\n"
-            "sys.stdout.buffer.write(b'x' * 4096)\n"
-            "sys.stdout.buffer.flush()\n"
-            "time.sleep(1.0)\n"
-        )
-        failure = ValueError("consumer exploded")
 
         async def failing(_chunk: ByteChunk) -> None:
-            """Do a turn of work, then raise the failure the drain must relay."""
+            """Let the sibling run, then raise the failure the drain must relay."""
             await asyncio.sleep(0)
             raise failure
 
-        async with await _start(code) as handle:
-            with pytest.raises(ValueError, match="consumer exploded") as raised:
+        async with await _start(_HOLD_AFTER_STDOUT) as handle:
+            with pytest.raises(type(failure)) as raised:
                 await asyncio.wait_for(
                     handle.drain(stdout=failing),
                     _AWAIT_TIMEOUT_S,
                 )
-            assert raised.value is failure, "the consumer's own error must propagate"
+            assert raised.value is failure, (
+                "the consumer's own error must propagate unchanged"
+            )
+            if isinstance(failure, SystemExit):
+                exit_error = raised.value
+                assert isinstance(exit_error, SystemExit), (
+                    f"the consumer's exit must propagate, got {exit_error!r}"
+                )
+                assert exit_error.code == 3, (
+                    f"the consumer's exit code must propagate, got {exit_error!r}"
+                )
             # The stderr task must have been cancelled and joined, not left
             # parked: the drain returned, and a reader claim it did not release
             # would refuse the drain below.
@@ -83,19 +112,13 @@ def test_drain_reports_a_self_cancelled_consumer_as_a_consumer_error() -> None:
 
     async def scenario() -> None:
         """Cancel the consumer from inside its own callback."""
-        code = (
-            "import sys, time\n"
-            "sys.stdout.buffer.write(b'x' * 4096)\n"
-            "sys.stdout.buffer.flush()\n"
-            "time.sleep(1.0)\n"
-        )
 
         async def cancelling(_chunk: ByteChunk) -> None:
             """End the consumer with a cancellation of its own."""
             await asyncio.sleep(0)
             raise asyncio.CancelledError
 
-        async with await _start(code) as handle:
+        async with await _start(_HOLD_AFTER_STDOUT) as handle:
             with pytest.raises(ConsumerCancelledError) as raised:
                 await asyncio.wait_for(
                     handle.drain(stdout=cancelling),
@@ -166,13 +189,7 @@ def test_drain_preserves_a_consumer_task_cancellations_message() -> None:
             task.cancel("sink closed")
             await asyncio.sleep(0)
 
-        code = (
-            "import sys, time\n"
-            "sys.stdout.buffer.write(b'x' * 4096)\n"
-            "sys.stdout.buffer.flush()\n"
-            "time.sleep(1.0)\n"
-        )
-        async with await _start(code) as handle:
+        async with await _start(_HOLD_AFTER_STDOUT) as handle:
             with pytest.raises(ConsumerCancelledError) as raised:
                 await asyncio.wait_for(
                     handle.drain(stdout=cancelling),
@@ -193,77 +210,40 @@ def test_drain_preserves_a_consumer_task_cancellations_message() -> None:
     asyncio.run(scenario())
 
 
-class _FalseyError(Exception):
-    """An exception a naive ``or`` fallback would discard as absent."""
-
-    def __bool__(self) -> bool:
-        """Report false, as Python permits for an exception."""
-        return False
-
-
-def test_drain_propagates_a_falsey_consumer_exception() -> None:
-    """A consumer's exception is selected by presence, not by truth value.
-
-    Python lets an exception define ``__bool__``; a selection that treats a
-    falsey exception as absent would return success for a failed drain.
-    """
+def test_drain_reports_an_ordinary_failure_over_a_consumer_cancellation() -> None:
+    """A real consumer exception outranks a sibling's converted cancellation."""
 
     async def scenario() -> None:
-        """Raise an exception whose truth value is false."""
-        failure = _FalseyError("consumer failed")
+        """Fail stderr while stdout's consumer cancels itself on its first chunk."""
+        code = (
+            "import sys\n"
+            "sys.stdout.buffer.write(b'o')\n"
+            "sys.stdout.buffer.flush()\n"
+            "sys.stderr.buffer.write(b'e')\n"
+            "sys.stderr.buffer.flush()\n"
+        )
+        failure = ValueError("stderr failed")
+
+        async def cancelling(_chunk: ByteChunk) -> None:
+            """Yield once, then end the stdout consumer with its own cancellation."""
+            await asyncio.sleep(0)
+            raise asyncio.CancelledError
 
         async def failing(_chunk: ByteChunk) -> None:
-            """Do a turn of work, then raise the falsey failure."""
+            """Yield once, then raise the stderr failure the drain must report."""
             await asyncio.sleep(0)
             raise failure
 
-        code = (
-            "import sys, time\n"
-            "sys.stdout.buffer.write(b'x' * 4096)\n"
-            "sys.stdout.buffer.flush()\n"
-            "time.sleep(1.0)\n"
-        )
         async with await _start(code) as handle:
-            with pytest.raises(_FalseyError) as raised:
+            await asyncio.wait_for(handle.stdout.wait_eof(), _AWAIT_TIMEOUT_S)
+            await asyncio.wait_for(handle.stderr.wait_eof(), _AWAIT_TIMEOUT_S)
+            with pytest.raises(ValueError, match="stderr failed") as raised:
                 await asyncio.wait_for(
-                    handle.drain(stdout=failing),
+                    handle.drain(stdout=cancelling, stderr=failing),
                     _AWAIT_TIMEOUT_S,
                 )
-            assert raised.value is failure, "the falsey failure must propagate"
-            await asyncio.wait_for(handle.wait(), _AWAIT_TIMEOUT_S)
-
-    asyncio.run(scenario())
-
-
-def test_drain_surfaces_a_base_exception_from_a_consumer() -> None:
-    """A consumer's ``SystemExit`` reaches the caller, not the event loop.
-
-    Without containment it would escape the worker task, so ``gather`` would
-    never return and the caller would never see it.
-    """
-
-    async def scenario() -> None:
-        """Raise ``SystemExit`` from the stdout consumer."""
-
-        async def exiting(_chunk: ByteChunk) -> None:
-            """End the consumer with a base exception."""
-            await asyncio.sleep(0)
-            raise SystemExit(3)
-
-        code = (
-            "import sys, time\n"
-            "sys.stdout.buffer.write(b'x' * 4096)\n"
-            "sys.stdout.buffer.flush()\n"
-            "time.sleep(1.0)\n"
-        )
-        async with await _start(code) as handle:
-            with pytest.raises(SystemExit) as raised:
-                await asyncio.wait_for(
-                    handle.drain(stdout=exiting),
-                    _AWAIT_TIMEOUT_S,
-                )
-            assert raised.value.code == 3, (
-                f"the consumer's own exit must propagate, got {raised.value!r}"
+            assert raised.value is failure, (
+                "the ordinary failure must outrank the converted cancellation"
             )
             await asyncio.wait_for(handle.wait(), _AWAIT_TIMEOUT_S)
 
