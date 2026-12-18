@@ -415,13 +415,16 @@ end-of-stream, and `wait()` is never reached. The failure is a silent hang, not
 an error. `RunningBytesCommand.drain()` is new and is now the example.
 
 The change is additive for existing signatures: every `start_bytes()` signature
-and `wait()` is unchanged, and a sequential read is still correct when only one
-stream can produce output. One reader rule is new: overlapping reads of the same
-`ByteStreamReader` from two tasks used to split the chunks between them and
-now raise `StreamClaimedError`. Callers that read one reader from two tasks
-must serialize those reads, or hand whole-stream consumption to `drain()`, and
-handle `StreamClaimedError`. For a protocol that uses both streams, replace the
-two loops with `drain()`. The old shape, which must not be copied:
+and `wait()` is unchanged, and a sequential read is still correct only when the
+first stream read is the one that can produce output; reading a silent stream
+to end-of-stream first can block even when only the other stream produces
+output. Use `drain()` otherwise. One reader rule is new: overlapping reads of
+the same `ByteStreamReader` from two tasks used to split the chunks between
+them and now raise `StreamClaimedError`. Callers that read one reader from two
+tasks must serialize those reads, or hand whole-stream consumption to
+`drain()`, and handle `StreamClaimedError`. For a protocol that uses both
+streams, replace the two loops with `drain()`. The old shape, which must not be
+copied:
 
 - `migration-live-byte-sequential`:
   the pre-change read order is shown to be replaced, so executing it would hang
@@ -510,12 +513,14 @@ messages:
   `stdout consumer ended cancelled before end of stream`, naming the stream
   whose consumer stopped.
 
-A resolved `StreamClaimedError` is a caller error: finish or `aclose()` the
-manual loop before draining, do not overlap two drains, and do not start a
-second manual read while one is awaiting the queue. A `ConsumerCancelledError`
-from a callback that raised `CancelledError` means that callback stopped the
-drain; the other stream's consumer is cancelled, and the child is left for the
-handle owner, exactly as for any other `drain()` failure. See
+A resolved `StreamClaimedError` is a caller error: stop the manual loop and let
+its in-flight read finish before draining, call `aclose()` only if discarding
+queued and later live bytes is intended, do not overlap two drains, and do not
+start a second manual read while one is awaiting the queue. A
+`ConsumerCancelledError` from a callback that raised `CancelledError` means
+that callback stopped the drain; the other stream's consumer is cancelled, and
+the child is left for the handle owner, exactly as for any other `drain()`
+failure. See
 [Consume both streams with `drain()`](users-guide.md#consume-both-streams-with-drain)
 for the full contract. The bounded-capture section also gains a fail-closed
 example for applications that must reject a truncated capture.

@@ -2802,9 +2802,13 @@ and a plausible-looking subsequence of the child's output.
 
 The rule covers genuine overlap only. A manual loop that has finished releases
 its reader, so reading one stream by hand and then handing both to `drain()` is
-supported. A manual iterator that is merely idle cannot be identified as an
-owner, so leaving one open across a drain is a caller error rather than a
-supported pattern; finish or abandon (`aclose()`) the loop first.
+supported. To hand off without losing bytes, stop issuing manual reads and let
+any in-flight read finish before calling `drain()`; do not call `aclose()` to
+stop the loop first, because closing the reader discards queued bytes and drops
+later live bytes. A manual iterator that is merely idle cannot be identified as
+an owner, so leaving one open across a drain is a caller error rather than a
+supported pattern; finish the loop before draining, and reserve `aclose()` for
+intentionally discarding the remainder.
 
 Per-stream order is guaranteed. There is no total cross-stream order: two
 drains read the two pipes independently, and a chunk boundary is the parent's
@@ -2929,11 +2933,13 @@ condition the drain's fixed consume-to-end loop cannot express.
 The two streams also end independently. One may finish while the other and the
 child remain live, and an application may close an unneeded reader with
 `aclose()` without closing the other or stopping the child, while capture
-continues. A stream ends when every _write_ handle to its pipe is closed, on
-both platforms: a child that wants to end stdout early must close the
-descriptor itself rather than only the Python stream object, and a descendant
-that inherited the pipe keeps it open and can delay `EOF` past the direct
-child's exit.
+continues. A stream ends when every _write_ handle to its pipe is closed. On
+POSIX, a child that wants to end stdout early must close the descriptor itself
+rather than only the Python stream object. On Windows, a child that closes its
+own stdout while it is still running does not end the stream; `EOF` may wait
+until the child, or the last holder of the pipe, exits. On both platforms a
+descendant that inherited the pipe keeps it open and can delay `EOF` past the
+direct child's exit.
 
 The streams may also need different framing, destinations, consumers, and
 backpressure. Binary stdout and diagnostic stderr are a natural pair; each

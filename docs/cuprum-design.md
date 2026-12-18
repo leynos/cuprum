@@ -6454,12 +6454,13 @@ ignores cancelled futures. Either would strand a sibling on a queue. Instead,
 one task per stream is created, a done callback cancels the sibling on an
 exception or a cancellation, and both tasks are joined under
 `_shielded_cleanup` before the claims are released. A real exception outranks a
-cancellation when both are present, so the sibling a failure cancels cannot
-mask it. A consumer's own exception propagates unchanged; a `FAILED` reader
-propagates as `LiveStreamError`; and a consumer that ends cancelled while the
-caller was not cancelled is reported as `ConsumerCancelledError` with the
-original cancellation chained, so an enclosing `asyncio.timeout()` cannot read
-it as its own expiry.
+conversion of a consumer's own cancellation, which in turn outranks a task that
+ended cancelled, so the sibling a failure cancels cannot mask it. A consumer's
+own exception propagates unchanged; a `FAILED` reader propagates as
+`LiveStreamError`; and a consumer that ends cancelled while the caller was not
+cancelled is reported as `ConsumerCancelledError` with the original
+cancellation chained, so an enclosing `asyncio.timeout()` cannot read it as its
+own expiry.
 
 No timeout parameter exists on the helper. `wait(timeout=...)` is wait-relative
 by contract, so the supported single budget is an outer `asyncio.timeout()`
