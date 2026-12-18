@@ -494,8 +494,7 @@ become opt-in. See tee-hotpath-profiling-baseline-2026-06-12.md §5 (Table 4).
     on Python 3.12 and 3.14 with zero violations and matching examined counts;
     the five emitter-field faults (programme, argv, cwd, env, pid) are rejected
     in every non-silent cell of both post-optimization trees. See the
-    [developers' guide](developers-guide.md#proving-event-parity-across-hooks-and-output-modes)
-    and the completed execution plan
+    [developers' guide][event-parity-guide] and the completed execution plan
     `docs/execplans/5-2-3-combinatorial-event-parity-suite.md`.
 
 ## 6. Trustworthy, accelerated capture-only consume (issues `#90`, `#127`)
@@ -1702,3 +1701,4 @@ replay and resource accounting are demonstrated.
 [output-qualify-issue]: https://github.com/leynos/cuprum/issues/865
 [output-joins]: https://github.com/leynos/cuprum/blob/419fa8050b59d9b49bfbf3f858effb3b1612cb63/docs/roadmap.md#L1538-L1544
 [output-qualify]: https://github.com/leynos/cuprum/blob/419fa8050b59d9b49bfbf3f858effb3b1612cb63/docs/roadmap.md#L1545-L1560
+[event-parity-guide]: developers-guide.md#proving-event-parity-across-hooks-and-output-modes

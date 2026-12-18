@@ -2510,10 +2510,11 @@ reading depending on which stream the run drained first; both are the correct
 reading of the emission that delivered it. The wall-clock invariant carries a
 per-child term as well as a per-event one, because `wall_clock_started_at` is
 read once when a child is spawned, over and above the once-per-event reading a
-line takes. The full commands, counts, and results are in
-[the developers' guide](developers-guide.md#proving-event-parity-across-hooks-and-output-modes)
-and the completed execution plan
-`docs/execplans/5-2-3-combinatorial-event-parity-suite.md`.
+line takes. `SafeCmd.lines()` is the exception: it takes no spawn-time
+wall-clock reading, and its result reports `started_at` as `0.0` (execution
+plan Decision D13; tracked as issue #846). The full commands, counts, and
+results are in [the developers' guide][event-parity-guide] and the completed
+execution plan `docs/execplans/5-2-3-combinatorial-event-parity-suite.md`.
 
 ### 8.1.4 Timeouts
 
@@ -6539,3 +6540,5 @@ lifecycle the two public handles share, so neither reimplements a stop, a
 signal, or the shielded teardown. `cuprum._streams` and
 `cuprum._subprocess_streams` re-export the moved names, so the existing import
 paths and test seams keep working.
+
+[event-parity-guide]: developers-guide.md#proving-event-parity-across-hooks-and-output-modes

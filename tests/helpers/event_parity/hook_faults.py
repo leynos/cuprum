@@ -21,6 +21,7 @@ from tests.helpers.event_parity.faults_support import (
     _drain_import_sites,
     _echo_import_sites,
 )
+from tests.helpers.event_parity.stamp_buffer import _StampBuffer
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
@@ -172,7 +173,7 @@ class _HookFaults:
         self._install_iterator_sink_fault(drops_every_line=True)
 
     def _install_stamps_swapped(self) -> None:
-        """Exchange a stage's ``start`` and ``exit`` timestamps.
+        """Exchange a stage's ``start`` and ``exit`` timestamps in place.
 
         Both are lifecycle events, so T3 — which orders line phases only — is
         untouched, and the reading multiset is unchanged, so T1, T2, and T4 are
@@ -180,33 +181,34 @@ class _HookFaults:
         reading taken for it is violated, which is exactly what T6 compares and
         nothing else does.
 
-        The observation's dispatcher is wrapped: it holds the stage's ``start``
-        until the stage's ``exit`` arrives, then emits each with the other's
-        timestamp. The events differ only in the reading they carry, so the
-        swap is invisible to every rule that reads a field other than
-        ``timestamp``.
+        The observation's dispatcher is wrapped so that events from the first
+        ``start`` until the last started stage's ``exit`` are buffered and then
+        released together in their original order. Holding only the ``start``
+        would deliver intervening lines ahead of it, which T6 rejects for the
+        reordering alone; buffering all of them keeps the positions fixed so
+        only the exchanged readings distinguish the run.
         """
+        self._install_stamp_buffer(swap=True)
+
+    def _install_stamps_buffered(self) -> None:
+        """Buffer events and release them unchanged, in their original order.
+
+        This is the control for :meth:`_install_stamps_swapped`: it delays the
+        same events for the same time and replaces no reading. A run under it
+        must be accepted, so any rejection of ``stamps_swapped`` is caused by
+        the swapped timestamps and not by the buffering.
+        """
+        self._install_stamp_buffer(swap=False)
+
+    def _install_stamp_buffer(self, *, swap: bool) -> None:
+        """Hold events from the first start to the last exit, then flush."""
         from cuprum._pipeline_types import _StageObservation
 
-        original = _StageObservation._emit_event
-        counter = self.counter
-        held: dict[int, ExecEvent] = {}
+        buffer = _StampBuffer(_StageObservation._emit_event, self.counter, swap=swap)
 
         def dispatch(self: _StageObservation, event: ExecEvent) -> None:
-            """Hold ``start``, then emit it and ``exit`` with swapped stamps."""
-            key = id(self)
-            phase = str(event.phase)
-            if phase == "start" and key not in held:
-                held[key] = event
-                return
-            earlier = held.get(key)
-            if phase != "exit" or earlier is None:
-                original(self, event)
-                return
-            del held[key]
-            counter.record()
-            original(self, dc.replace(earlier, timestamp=event.timestamp))
-            original(self, dc.replace(event, timestamp=earlier.timestamp))
+            """Forward to the buffer, keeping the class-method binding."""
+            buffer.dispatch(self, event)
 
         self._patch(_StageObservation, "_emit_event", dispatch)
 

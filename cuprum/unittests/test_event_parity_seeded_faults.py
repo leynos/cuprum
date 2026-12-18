@@ -90,6 +90,25 @@ def test_a_seeded_fault_is_rejected_by_its_predicted_rules(row: Row) -> None:
     )
 
 
+def test_the_stamp_buffering_control_is_accepted() -> None:
+    """Buffering the same events without swapping passes every rule.
+
+    ``stamps_swapped`` delays events to exchange their readings; this control
+    delays them identically and leaves the readings alone. It must be accepted,
+    so the swap's rejection is attributable to the exchanged timestamps rather
+    than to buffering having reordered the run.
+    """
+    report, applied = _run_under("stamps_buffered", BASE)
+
+    assert applied == 2, (
+        f"the buffer must apply once per pipeline stage; it applied {applied}"
+    )
+    assert not report.violations, (
+        "buffering without exchanging readings must satisfy every rule; got "
+        f"{[(v.rule.value, v.field) for v in report.violations]!r}"
+    )
+
+
 def test_callback_before_hook_is_rejected_by_order() -> None:
     """A callback that runs before the hook breaks the order rule alone."""
     report, applied = _run_under("callback_before_hook", ORDERED)

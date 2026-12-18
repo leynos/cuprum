@@ -34,6 +34,7 @@ from cuprum.events import ExecEvent, new_exec_id
 from cuprum.unittests.test_line_event_emission_support import _fields
 from cuprum.unittests.test_line_event_emission_support_props import (
     _EXAMPLE_BACKWARDS,
+    _EXAMPLE_PARTIAL_METADATA,
     _EXAMPLE_SINGLE,
     _EXAMPLE_TWO_STREAMS,
     _EXAMPLE_UNICODE,
@@ -56,6 +57,7 @@ class TestPayloadPreservationProperties:
 
     @_EXAMPLE_UNICODE
     @_EXAMPLE_SINGLE
+    @_EXAMPLE_PARTIAL_METADATA
     @given(case=_emission_case())
     def test_line_events_match_the_generic_emission_oracle(
         self,

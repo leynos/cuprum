@@ -147,8 +147,8 @@ The original ceilings were 2,400 net code lines and 26 non-ExecPlan files. The
 change exceeded both, the overrun was escalated rather than waived, and the
 repository owner authorized raising the ceilings to the figures above on
 2026-12-18 (D25). Measured at the rebased head (merge base `9a3cf2b0e`) the
-change is 8,578 net code lines over 44 code files and 50 non-ExecPlan files, so
-it is within both amended limits. Documentation (175 of 220), snapshots (8 of
+change is 8,712 net code lines over 45 code files and 51 non-ExecPlan files, so
+it is within both amended limits. Documentation (180 of 220), snapshots (8 of
 80) and configuration (0 of 20) were within their unchanged limits. The
 measured table, the budget account, and what was done to limit duplication,
 reinvention and unnecessary code are in `Outcomes & retrospective`.
@@ -392,8 +392,12 @@ Other triggers:
   failed with `UnicodeEncodeError`. A child writes bytes, so no surrogate can
   reach a line event. Impact: the property's `alphabet` now excludes `Cs`, as
   the drain's own generators already do; twelve fixed seeds are clean.
-- Observation:
-  `test_rust_formatter_toolchain.py::test_formatter_skips_are_limited_to_known_rstest_fixtures`
+- Observation: the test
+
+  ```text
+  test_rust_formatter_toolchain.py::test_formatter_skips_are_limited_to_known_rstest_fixtures
+  ```
+
   failed once under a concurrent host build, not because of this change.
   Evidence: the failure named
   `rust/target/.cuprum-test-run.<id>/cargo-home/registry/src/.../lib.rs`, a
@@ -807,14 +811,14 @@ take effect when the user approves the plan.
   finiteness finding, which disappears when the guard is removed. The awaitable
   and metadata fixes had no controls either: `callback_awaitable_discarded`
   drops the awaitable the callback returns and the property requires the
-  divergence, and a partial-hoist control empties one field while its neighbour
-  stays bound and requires the population guard to name it. The metadata
-  strategy also moved to `test_line_event_emission_metadata_props.py` when its
-  home module reached 432 lines against the 400-line limit, and the two
-  caller-callback faults moved to `callback_faults.py` when adding the discard
-  fault took `hook_faults.py` to 407. Both splits were found by a gate rather
-  than by inspection: the first by this plan's own cap audit, the second by
-  `make lint`, whose classic Pylint pass runs over the whole tree where a
+  divergence, and a partial-hoist control clears ``cwd`` on an env-less
+  observation and requires the shared oracle comparison to name it. The
+  metadata strategy also moved to `test_line_event_emission_metadata_props.py`
+  when its home module reached 432 lines against the 400-line limit, and the
+  two caller-callback faults moved to `callback_faults.py` when adding the
+  discard fault took `hook_faults.py` to 407. Both splits were found by a gate
+  rather than by inspection: the first by this plan's own cap audit, the second
+  by `make lint`, whose classic Pylint pass runs over the whole tree where a
   path-restricted local run had reported a clean 10.00/10. The lesson is
   recorded because it recurred: a narrower local check is not the gate.
 - D24. Decision (2026-12-15, review repair): the partial-hoist control is
@@ -824,34 +828,51 @@ take effect when the user approves the plan.
   independent-metadata strategy been reverted, and it set ``env`` populated, so
   it never reached the defect it was supposed to model. The control now binds a
   working directory onto an env-less observation — the one combination where
-  the two fields disagree, since a wholly-absent fixture already has ``cwd``
+  the two fields disagree, since a wholly absent fixture already has ``cwd``
   unset and cannot show the fault — installs a `cwd_cleared_when_env_absent`
-  transform on the production emitter, and drives the real composed callback.
-  Disabling the fault leaves ``cwd`` set and the assertion fails, which is what
-  makes it a control. That fault in turn took `faults.py` past the cap, so the
-  emitter-field installers moved to `emitter_faults.py`; `faults.py` is 332
-  lines and the new module 117.
+  transform on the production emitter, and drives the real composed callback
+  through the property's shared `_assert_oracle_parity` comparison: the clean
+  case passes, and with the fault installed the comparison rejects the line
+  event naming ``cwd`` (D26). That fault in turn took `faults.py` past the cap,
+  so the emitter-field installers moved to `emitter_faults.py`; `faults.py` is
+  332 lines and the new module 117.
 - D25. Decision (2026-12-18, repository owner): the `Tolerances` size ceilings
   are raised from 2,400 net code lines and 26 non-ExecPlan files to 10,000 net
   code lines and 60 non-ExecPlan files. The original ceilings were exceeded and
   the overrun had been recorded as an escalation, not waived, on the basis that
   accepting or re-baselining it was the repository owner's decision. The owner
   authorized the exception; the rebased head (merge base `9a3cf2b0e`) measures
-  8,578 net code lines over 44 code files and 50 non-ExecPlan files, so it is
-  within both amended ceilings. The documentation (175 of 220), snapshot (8 of
+  8,712 net code lines over 45 code files and 51 non-ExecPlan files, so it is
+  within both amended ceilings. The documentation (180 of 220), snapshot (8 of
   80) and configuration (0 of 20) ceilings are unchanged and were already met.
   The account recorded in `Outcomes & retrospective` states where the budget
-  went — 6,598 lines in the harness helpers, 1,577 in unit tests, 366 in
-  behaviour tests, 37 in the feature, with 4,429 of the 8,563 added Python
+  went — 6,693 lines in the harness helpers, 1,616 in unit tests, 366 in
+  behaviour tests, 37 in the feature, with 4,501 of the 8,697 added Python
   lines executable and the rest docstrings, blank lines and comments — and what
   was done to limit duplication, reinvention and unnecessary code: the
-  duplication gate passes with no exception; the 41 fault installers share six
-  generic mechanisms, one patch/rollback path and no dispatch table; rules
-  share one engine; field sets are derived from the dataclasses; existing
+  duplication gate passes with no exception; the 43 fault installers share
+  seven generic mechanisms, one patch/rollback path and no dispatch table;
+  rules share one engine; field sets are derived from the dataclasses; existing
   support modules and production internals are reused; planning-time reductions
   and review-time replacements removed known dead or vacuous code. No pruning
   pass over the whole harness was done, and no section was cut, no rule
   weakened and no fault dropped to fit a budget.
+- D26. Decision (2026-12-18, CodeRabbit review repair): three review findings
+  are resolved at the current head. `stamps_swapped` previously held only the
+  `start` event, which delivered intervening lines ahead of it and reordered
+  the run; it now buffers events from the first `start` until the last started
+  stage exits and releases them in arrival order, exchanging only the `start`
+  and `exit` readings. A `stamps_buffered` control makes the same delay without
+  swapping and must be accepted by every rule, so the exchange is the only
+  difference. The partial-hoist control also runs the shared
+  `_assert_oracle_parity` comparison (clean passes, faulted raises naming
+  `cwd`), and the oracle property carries a fixed `_EXAMPLE_PARTIAL_METADATA`
+  case with populated ``cwd`` and absent ``env``. The design document now
+  states the `SafeCmd.lines()` exception to the per-child wall-clock term
+  (`started_at` `0.0`, D13, issue #846), the over-long inline links became
+  reference-style definitions, and the hyphen in an adverb phrase was removed.
+  The new buffer took `hook_faults.py` past the 400-line cap, so it lives in
+  `stamp_buffer.py`, shared by both the swap fault and its control.
 
 ## Outcomes & retrospective
 
@@ -870,10 +891,10 @@ host, not because they implicated the change.
 The `Tolerances` size ceilings were exceeded under the original 2,400 net code
 lines and 26 non-ExecPlan files, escalated, and raised by the repository owner
 to 10,000 lines and 60 files on 2026-12-18 (D25). Measured at the rebased head
-(merge base `9a3cf2b0e`) the change is 8,578 net code lines over 44 code files
-and 50 non-ExecPlan files, inside both amended limits. Documentation (175 of
+(merge base `9a3cf2b0e`) the change is 8,712 net code lines over 45 code files
+and 51 non-ExecPlan files, inside both amended limits. Documentation (180 of
 220), snapshots (8 of 80) and configuration (0 of 20) are within their
-unchanged limits. Of the 8,563 added Python lines, 4,429 are executable and the
+unchanged limits. Of the 8,697 added Python lines, 4,501 are executable and the
 rest is the NumPy docstrings that `interrogate --fail-under 100` forces and the
 splitting that the 400-line module cap forces. No section was cut and no check
 dropped to fit. The budget account — where the lines went and what was done to
@@ -986,18 +1007,18 @@ What changed from the plan:
 
   | Category                             | Limit              | Measured                | Verdict |
   | ------------------------------------ | ------------------ | ----------------------- | ------- |
-  | Code (`*.py`, `*.feature`)           | 10,000 (was 2,400) | 8,578 net over 44 files | within  |
-  | Documentation (`*.md`, no ExecPlans) | 220                | 175 net over 5 files    | within  |
+  | Code (`*.py`, `*.feature`)           | 10,000 (was 2,400) | 8,712 net over 45 files | within  |
+  | Documentation (`*.md`, no ExecPlans) | 220                | 180 net over 5 files    | within  |
   | Snapshots (`*.ambr`)                 | 80                 | 8 net over 1 file       | within  |
   | Configuration                        | 20                 | 0                       | within  |
-  | Non-ExecPlan files                   | 60 (was 26)        | 50                      | within  |
+  | Non-ExecPlan files                   | 60 (was 26)        | 51                      | within  |
 
   **How the budget was spent.** No production code changed: the diff is tests
-  and documentation. Of the 8,578 net code lines, 6,598 are the 29 harness
-  modules under `tests/helpers/event_parity/`, 1,577 are 12 unit-test modules
-  (1,599 added less 22 deleted), 366 are the two behaviour modules, and 37 are
-  the feature file. Of the 8,563 added Python lines, 1,460 are blank, 215
-  comments, 2,459 docstring and 4,429 executable. The cell count is still
+  and documentation. Of the 8,712 net code lines, 6,693 are the 30 harness
+  modules under `tests/helpers/event_parity/`, 1,616 are 12 unit-test modules
+  (1,638 added less 22 deleted), 366 are the two behaviour modules, and 37 are
+  the feature file. Of the 8,697 added Python lines, 1,485 are blank, 218
+  comments, 2,493 docstring and 4,501 executable. The cell count is still
   exactly the plan's 96 plus the 16 D12 items, so nothing was added to the
   matrix; what grew is what the checks see. Six review rounds demanded checks
   that had been missing — T4/T5 and then T6, the iterator and overlap
@@ -1014,24 +1035,25 @@ What changed from the plan:
 
   **What was done to limit duplication and unnecessary code.** The blocking
   nose duplication gate runs in `make lint` and passes, with no
-  `duplication-allow` exception added. The 41 `_install_*` methods route
-  through six shared mechanisms — `_install_emitter_field` (used by the nine
+  `duplication-allow` exception added. The 43 `_install_*` methods route
+  through seven shared mechanisms — `_install_emitter_field` (used by the nine
   field faults), `_install_emitter_transform`, `_install_emitter_factory`,
-  `_install_rewrite`, `_install_iterator_sink_fault` and
-  `_install_conditional_silence` — rather than each duplicating a patch. All
-  installers share one `_FaultInstall` and one `_patch`/rollback path across the
-  `_HookFaults`, `_CallbackFaults` and `_EmitterFaults` mixins, with no
-  dispatch table. `faults_support.py` holds the shared `FaultCounter`,
-  import-site lookup, event wrapper and mode-tag helpers. Rules feed one
-  `Rule`/`Report`/`render` machinery rather than bespoke assertions. Guarded
-  field sets are derived from `dataclasses.fields(_LineEventEmitter)` and
-  `ExecEvent`, so no hand-kept list can drift, and events are built with
-  `dataclasses.replace`. New code reuses existing support modules
-  (`test_line_event_emission_support`, `_stream_drain_support`) and production
-  internals rather than copying them. `_readings_outside`/`_expected_starts`
-  were extracted to clear a CodeScene complexity finding, and the
-  sorted-multiset comparison became a `collections.Counter`. Four line-cap
-  splits (`backend_pin.py`, `callback_faults.py`, `emitter_faults.py`,
+  `_install_rewrite`, `_install_iterator_sink_fault`,
+  `_install_conditional_silence` and `_install_stamp_buffer` — rather than each
+  duplicating a patch. All installers share one `_FaultInstall` and one
+  `_patch`/rollback path across the `_HookFaults`, `_CallbackFaults` and
+  `_EmitterFaults` mixins, with no dispatch table. `faults_support.py` holds
+  the shared `FaultCounter`, import-site lookup, event wrapper and mode-tag
+  helpers. Rules feed one `Rule`/`Report`/`render` machinery rather than
+  bespoke assertions. Guarded field sets are derived from
+  `dataclasses.fields(_LineEventEmitter)` and `ExecEvent`, so no hand-kept list
+  can drift, and events are built with `dataclasses.replace`. New code reuses
+  existing support modules (`test_line_event_emission_support`,
+  `_stream_drain_support`) and production internals rather than copying them.
+  `_readings_outside`/`_expected_starts` were extracted to clear a CodeScene
+  complexity finding, and the sorted-multiset comparison became a
+  `collections.Counter`. Five line-cap splits (`backend_pin.py`,
+  `callback_faults.py`, `emitter_faults.py`, `stamp_buffer.py`,
   `test_line_event_emission_metadata_props.py`) were forced by the 400-line
   rule and add a little import and docstring overhead rather than reducing
   lines. Before implementation, planning reductions had already merged matrix

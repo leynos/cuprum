@@ -201,6 +201,7 @@ event-parity suite (roadmap item 5.2.3). They split by job:
 | `faults.py`           | the whole-factory, clock, mode and line fault installers, and `installed`                            |
 | `emitter_faults.py`   | the emitter-field fault installers, split from `faults.py` to stay under the line cap                |
 | `hook_faults.py`      | the hook, drain, and stamp fault installers                                                          |
+| `stamp_buffer.py`     | the event buffer shared by the stamp-swap fault and its buffering-only control                       |
 | `callback_faults.py`  | the caller-callback fault installers, split from `hook_faults.py` to stay under the line cap         |
 | `faults_support.py`   | the shared counter, emitter wrapper, module lookups, and seam types                                  |
 | `fault_rows.py`       | the seeded-fault tables: each row's cell, predicted rules, and application count                     |
@@ -214,8 +215,9 @@ The suite is run by `cuprum/unittests/test_event_parity_matrix.py` (the matrix),
 `test_event_parity_properties.py` (the generated workloads), and
 `tests/behaviour/test_event_parity_behaviour.py` (the public-API feature,
 `tests/features/event_parity.feature`). The specification and the procedure for
-reading a failure are in the
-[developers' guide](developers-guide.md#proving-event-parity-across-hooks-and-output-modes).
+reading a failure are in the [developers' guide][event-parity-guide].
+
+[event-parity-guide]: developers-guide.md#proving-event-parity-across-hooks-and-output-modes
 
 ## Live-byte supervised scenario modules
 

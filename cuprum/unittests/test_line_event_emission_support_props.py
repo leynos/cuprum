@@ -233,6 +233,19 @@ _EXAMPLE_BACKWARDS = example(
         argv=("arg one", ""),
     ),
 )
+# A fixed partial-metadata shape: cwd present, env absent. This is the
+# combination a conditional partial hoist gets wrong, and stating it by hand
+# keeps the reach independent of what the generated strategy happens to draw.
+_EXAMPLE_PARTIAL_METADATA = example(
+    case=_EmissionCase(
+        lines=("only",),
+        timestamps=(1.0,),
+        stream="stdout",
+        pid=1,
+        argv=(),
+        metadata=dc.replace(_DEFAULT_METADATA, env=None),
+    ),
+)
 _EXAMPLE_TWO_STREAMS = example(
     case=_InterleavedCase(
         out_lines=("only",),

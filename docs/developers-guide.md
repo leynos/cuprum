@@ -2822,10 +2822,10 @@ populate needs a table row in `field_rules.py` and a seeded fault in
 without any edit. The historical validation (roadmap item 5.2.3) ran the same
 harness against the trees before and after each optimization, judged each
 optimization within its own pair of single-commit trees, and is recorded in
-[the design document](cuprum-design.md#813-structured-execution-events-observe-hooks)
-and `docs/execplans/5-2-3-combinatorial-event-parity-suite.md`. It ran three
-times as the checker was repaired, and the passes are not interchangeable: the
-first compared each line event with its stage's `start` event and checked the
+[the design document][event-parity-design] and
+`docs/execplans/5-2-3-combinatorial-event-parity-suite.md`. It ran three times
+as the checker was repaired, and the passes are not interchangeable: the first
+compared each line event with its stage's `start` event and checked the
 literals for every field but `env_mode`, whose literal it had no row for; it
 covered line semantics and which clock readings occur, and read the stage tags
 from the event under test rather than checking them. The second added the
@@ -12189,3 +12189,4 @@ the raw records are under `docs/profiling/issue-823-import-time/`, including
 [execplan-823]: execplans/issue-823-investigate-import-time-cost-growth-between-beta2-and-beta3.md
 [facade-import-cost]: #package-root-import-cost-and-lazy-re-exports
 [issue-823]: https://github.com/leynos/cuprum/issues/823
+[event-parity-design]: cuprum-design.md#813-structured-execution-events-observe-hooks
