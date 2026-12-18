@@ -7131,15 +7131,9 @@ make boundary-faults
 `make boundary-faults` requires the verification harnesses to detect deliberate
 faults.
 
-The external-source symlink test uses `COMPILE_TIMEOUT_SECONDS` for its real
-Cargo check and `CARGO_METADATA_TIMEOUT_SECONDS` for each of its two metadata
-calls. Its `SYMLINK_COMPILE_TEST_TIMEOUT_SECONDS` marker must exceed their
-combined subprocess budget. The previously recorded 181-second cold build was
-measured with `CARGO_BUILD_JOBS=1` outside the new resource contract; treat it
-as historical, not as a current execution-budget measurement. The test leaves
-parallelism to its caller.
-`test_real_compile_test_timeout_exceeds_compile_budget` enforces the timeout
-ordering. See
+The external-source symlink test builds nothing. It keeps two real Cargo
+metadata calls, each bounded by `CARGO_METADATA_TIMEOUT_SECONDS`, and records
+the boundary verifier's compile call through a seam. See
 [Boundary harness compile tier](coverage-timeout-tiers.md#boundary-harness-compile-tier).
 
 CI installs the checksum-verified prebuilt tools through the shared
