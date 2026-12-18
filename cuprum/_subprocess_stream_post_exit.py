@@ -174,20 +174,12 @@ def _work_deadline(
     return None if unbounded else work_started + _INCOMPLETE_WORK_SETTLE_S
 
 
-def _recorded_completion(tasks: _RunTaskOwnership) -> float | None:
-    """Return the writer's own completion reading, when it recorded one."""
-    return getattr(tasks.stdin_log, "completed_at", None)
-
-
-def _finished_writer_stamp(tasks: _RunTaskOwnership) -> float:
-    """Return the writer's recorded completion, or the start-of-run stamp.
-
-    A monotonic clock may read exactly ``0.0``; only an absent reading falls
-    back to the start stamp, so an on-time completion is never replaced by a
-    later clock reading.
-    """
-    recorded = _recorded_completion(tasks)
-    return 0.0 if recorded is None else recorded
+def _recorded_completion(
+    tasks: _RunTaskOwnership, default: float | None = None
+) -> float | None:
+    """Return the recorded completion, or *default* if none; ``0.0`` is valid."""
+    recorded = getattr(tasks.stdin_log, "completed_at", None)
+    return default if recorded is None else recorded
 
 
 def _watch_writer_completion(
@@ -206,7 +198,7 @@ def _watch_writer_completion(
         # A writer that finished before the watch began cannot be late, but a
         # cancelled one still has to be reported as cancelled: the drain's
         # late-work check reads that fact, not only the timestamp.
-        completion.finished_at = _finished_writer_stamp(tasks)
+        completion.finished_at = _recorded_completion(tasks, default=0.0)
         completion.cancelled = writer.cancelled()
         idle.set()
         return completion
