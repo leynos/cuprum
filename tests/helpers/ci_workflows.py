@@ -18,6 +18,8 @@ parser error from whichever query happened to touch it first.
 
 from __future__ import annotations
 
+import copy
+import functools
 import typing as typ
 from pathlib import Path
 
@@ -114,6 +116,18 @@ def read_source(path: Path) -> str:
         raise AssertionError(message) from error
 
 
+@functools.cache
+def _parsed_workflow(source: str, workflow_name: str) -> dict[object, object]:
+    """Parse workflow text once per distinct text.
+
+    The key is the text itself, so an edited file is parsed again rather than
+    served stale, and a failed parse raises, which `functools.cache` does not
+    store. Callers must not see this shared document: `read_workflow` hands out
+    a deep copy, because the mutation contracts edit what they are given.
+    """
+    return parse_document(source, workflow_name)
+
+
 def read_workflow(path: Path) -> dict[object, object]:
     """Parse one workflow file, without narrowing its top-level keys.
 
@@ -138,7 +152,7 @@ def read_workflow(path: Path) -> dict[object, object]:
     >>> "jobs" in read_workflow(WORKFLOW_DIR / "ci.yml")
     True
     """
-    return parse_document(read_source(path), path.name)
+    return copy.deepcopy(_parsed_workflow(read_source(path), path.name))
 
 
 def workflow_document(workflow_name: str) -> dict[object, object]:
