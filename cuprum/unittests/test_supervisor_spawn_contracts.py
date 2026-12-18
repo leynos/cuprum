@@ -21,6 +21,7 @@ import typing as typ
 import pytest
 
 if typ.TYPE_CHECKING:
+    import types
     from pathlib import Path
 
     from cuprum._supervisor_channel import _AsyncFrameReader
@@ -51,17 +52,14 @@ from cuprum.unittests._supervisor_review_support import (
 
 def _stub_supervisor_process_state(
     monkeypatch: pytest.MonkeyPatch,
-    runtime: typ.Any,
+    runtime: types.ModuleType,
 ) -> None:
-    """Replace the process-wide state an in-process ``main`` would change.
-
-    ``main`` is written for the dedicated supervisor process. Driven in the
-    test runner it would make the runner a child subreaper, install global
-    signal dispositions, and close the runner's own standard descriptors, all
-    of which would change what every later case in the same process observes.
-    The signal handlers, subreaper request, and stdio release are therefore
-    replaced by inert doubles together.
-    """
+    """Replace the process-wide state an in-process ``main`` would change."""
+    # ``main`` is written for the dedicated supervisor process: driven in the
+    # test runner it would make the runner a child subreaper, install global
+    # signal dispositions, and close the runner's own standard descriptors, all
+    # of which would change what every later case in the same process observes.
+    # The signal handlers, subreaper request, and stdio release go together.
     monkeypatch.setattr(runtime, "_set_subreaper", lambda: None)
     monkeypatch.setattr(
         runtime,
