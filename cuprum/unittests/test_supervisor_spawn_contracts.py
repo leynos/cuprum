@@ -8,7 +8,9 @@ paths that settle status without an adapter transport.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import dataclasses as dc
+import errno
 import logging
 import os
 import socket
@@ -78,6 +80,39 @@ def test_restoring_the_handlers_closes_both_wake_up_endpoints() -> None:
         "restoring the handlers must close both wake-up endpoints; still open: "
         f"{[name for name, is_open in open_fds.items() if is_open]}"
     )
+
+
+def test_failed_write_end_relocation_closes_the_relocated_read_end(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A failed write-end relocation must not leak the relocated read end."""
+    seen: list[int] = []
+    relocated: list[int] = []
+
+    def relocate_then_fail(fd: int) -> int:
+        """Relocate the read end, then refuse the write end."""
+        seen.append(fd)
+        if relocated:
+            os.close(fd)
+            raise OSError(errno.EMFILE, "too many open files")
+        new_fd = os.dup(fd)
+        os.close(fd)
+        relocated.append(new_fd)
+        return new_fd
+
+    monkeypatch.setattr(_supervisor_signals, "above_standard", relocate_then_fail)
+
+    try:
+        with pytest.raises(OSError, match="too many open files"):
+            _supervisor_signals.install_signal_handlers({"terminate": False})
+        assert relocated, "the read end must relocate before the write end fails"
+        for fd in (seen[0], relocated[0], seen[1]):
+            with pytest.raises(OSError, match="Bad file descriptor"):
+                os.fstat(fd)
+    finally:
+        for fd in (*seen, *relocated):
+            with contextlib.suppress(OSError):
+                os.close(fd)
 
 
 def _is_open(fd: int) -> bool:
