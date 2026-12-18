@@ -195,7 +195,10 @@ def _watch_writer_completion(
         # A writer that finished before the watch began cannot be late, but a
         # cancelled one still has to be reported as cancelled: the drain's
         # late-work check reads that fact, not only the timestamp.
-        completion.finished_at = _recorded_completion(tasks) or 0.0
+        recorded = _recorded_completion(tasks)
+        # A monotonic clock may read exactly ``0.0``; only an absent reading
+        # falls back to the start-of-run stamp.
+        completion.finished_at = 0.0 if recorded is None else recorded
         completion.cancelled = writer.cancelled()
         idle.set()
         return completion

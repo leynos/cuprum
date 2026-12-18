@@ -14,7 +14,6 @@ import asyncio
 import typing as typ
 
 from cuprum._subprocess_timeout import _raise_timeout_expired, _TimeoutContext
-from cuprum._supervisor_failures import _raise_failure
 from cuprum._supervisor_protocol import (
     _Failure,
     _ProtocolError,
@@ -89,25 +88,23 @@ async def _read_first_message(
         raise RuntimeError(msg) from error
 
 
-def _require_started(
-    message: dict[str, object] | None,
-    argv: tuple[str, ...],
-) -> _Started:
-    """Decode the first record and require a started announcement.
+def _require_started(message: dict[str, object] | None) -> _Started | _Failure:
+    """Decode the first record and require a started announcement or failure.
 
     Returns
     -------
-    _Started
-        The started record naming the command.
+    _Started | _Failure
+        The started record naming the command, or the pre-spawn failure the
+        supervisor reported. The failure is returned rather than raised so the
+        caller can record whether the supervisor confirmed that no command
+        existed before it maps the record to the caller's exception.
 
     Raises
     ------
-    OSError
-        If the supervisor could not create the command.
     RuntimeError
         If the supervisor exited early or the record is not a started
-        announcement.
-    """  # ruff: ignore[docstring-extraneous-exception] - OSError is raised by _raise_failure.
+        announcement or a failure.
+    """
     if message is None:
         msg = (
             "ProcessGroupPolicy.SUPERVISE_DESCENDANTS supervisor exited "
@@ -119,10 +116,8 @@ def _require_started(
     except _ProtocolError as error:
         msg = "ProcessGroupPolicy.SUPERVISE_DESCENDANTS sent an invalid control record"
         raise RuntimeError(msg) from error
-    if isinstance(record, _Started):
+    if isinstance(record, (_Started, _Failure)):
         return record
-    if isinstance(record, _Failure):
-        _raise_failure(record, argv)
     msg = (
         "ProcessGroupPolicy.SUPERVISE_DESCENDANTS supervisor reported a "
         "terminal record before starting a command"
@@ -136,29 +131,28 @@ async def _read_started(
     *,
     startup_timeout: float | None,
     configured_timeout: float | None,
-) -> _Started:
+) -> _Started | _Failure:
     """Read the supervisor's first record and require a started command.
 
     Returns
     -------
-    _Started
-        The started record naming the command.
+    _Started | _Failure
+        The started record naming the command, or the failure record the
+        supervisor sent before creating one.
 
     Raises
     ------
-    OSError
-        If the supervisor could not create the command.
     RuntimeError
         If the channel failed, the supervisor exited early, or the record is
-        not a started announcement.
-    """  # ruff: ignore[docstring-extraneous-exception] - OSError and RuntimeError propagate from the readers.
+        not a started announcement or a failure.
+    """  # ruff: ignore[docstring-extraneous-exception] - RuntimeError propagates from the readers.
     message = await _read_first_message(
         reader,
         argv,
         startup_timeout=startup_timeout,
         configured_timeout=configured_timeout,
     )
-    return _require_started(message, argv)
+    return _require_started(message)
 
 
 __all__ = [

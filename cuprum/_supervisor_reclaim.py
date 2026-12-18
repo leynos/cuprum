@@ -62,11 +62,18 @@ class _ReclaimContext:
     with the records it recovers, because a handshake that timed out or was
     cancelled leaves the flag false for a command the supervisor had in fact
     created.
+
+    ``pre_command_failure`` is the one fact that confirms no command was ever
+    created: the handshake read a failure record from a pre-command stage. A
+    silent exit without that confirmation is an unknown startup outcome, not a
+    clean one, because the supervisor may have died after creating the command
+    and before announcing it.
     """
 
     observation: _StageObservation | None = None
     reader: _AsyncFrameReader | None = None
     command_existed: bool = True
+    pre_command_failure: bool = False
 
 
 async def _reclaim_supervisor(
@@ -131,19 +138,24 @@ def _report_reclaim(
 ) -> None:
     """Publish what the reclaim recovered, or that it recovered nothing.
 
-    Only a failure that never let a command exist publishes nothing, because
-    there is then no subtree whose cleanup could be unproven.
+    Only a confirmed pre-command failure publishes nothing, because there is
+    then no subtree whose cleanup could be unproven. A pre-command failure is
+    confirmed by a failure record at a pre-command stage — either the one the
+    handshake read or one this reclaim drained — with no started record
+    alongside it.
 
     ``command_existed`` alone does not establish that. The host sets it only
     once the handshake has read the started record, so a handshake that times
     out or is cancelled leaves it false even when the supervisor had already
     created the command — and the reclaim's own drain is exactly what recovers
-    the started record proving it did. A recovered command identifier therefore
-    overrides the flag: the missing final record is unproven cleanup either way.
+    the started record proving it did. Equally, a silent exit with neither a
+    started record nor a failure record may have happened after the command was
+    created and before it was announced, so that unknown outcome is reported as
+    unproven cleanup rather than suppressed.
     """
     if facts.reader is None:
         return
-    if not facts.command_existed and records.command_pid is None:
+    if _is_confirmed_pre_command_failure(facts, records):
         return
     report_supervised_final(
         facts.observation,
@@ -151,6 +163,16 @@ def _report_reclaim(
         records.final,
         status,
     )
+
+
+def _is_confirmed_pre_command_failure(
+    facts: _ReclaimContext,
+    records: _ReclaimedRecords,
+) -> bool:
+    """Whether startup has been proven to fail before any command existed."""
+    if facts.command_existed or records.command_pid is not None:
+        return False
+    return facts.pre_command_failure or records.pre_command_failure
 
 
 @dc.dataclass(slots=True)
@@ -168,6 +190,7 @@ class _ReclaimedRecords:
 
     command_pid: int | None = None
     final: _Final | None = None
+    pre_command_failure: bool = False
 
 
 @dc.dataclass(frozen=True, slots=True)
@@ -270,6 +293,10 @@ async def _drain_records(
         match record:
             case _Started(pid=pid):
                 records.command_pid = pid
+            case _Failure() as failure:
+                records.pre_command_failure = (
+                    records.pre_command_failure or failure.is_pre_command
+                )
             case _Final() as final_record:
                 records.final = final_record
     return records
