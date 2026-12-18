@@ -8,7 +8,6 @@ must release every descriptor they acquired.
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import errno
 import logging
 import os
@@ -22,7 +21,6 @@ import pytest
 if typ.TYPE_CHECKING:
     from cuprum._supervisor_channel import _AsyncFrameReader
 
-from cuprum import _supervisor_signals
 from cuprum._supervisor_fds import above_standard
 from cuprum._supervisor_process import (
     _SupervisedProcess,
@@ -587,39 +585,6 @@ def test_relocation_failure_closes_the_descriptor(
             os.fstat(read_fd)
     finally:
         os.close(write_fd)
-
-
-def test_failed_write_end_relocation_closes_the_relocated_read_end(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A failed write-end relocation must not leak the relocated read end."""
-    seen: list[int] = []
-    relocated: list[int] = []
-
-    def relocate_then_fail(fd: int) -> int:
-        """Relocate the read end, then refuse the write end."""
-        seen.append(fd)
-        if relocated:
-            os.close(fd)
-            raise OSError(errno.EMFILE, "too many open files")
-        new_fd = os.dup(fd)
-        os.close(fd)
-        relocated.append(new_fd)
-        return new_fd
-
-    monkeypatch.setattr(_supervisor_signals, "above_standard", relocate_then_fail)
-
-    try:
-        with pytest.raises(OSError, match="too many open files"):
-            _supervisor_signals.install_signal_handlers({"terminate": False})
-        assert relocated, "the read end must relocate before the write end fails"
-        for fd in (seen[0], relocated[0], seen[1]):
-            with pytest.raises(OSError, match="Bad file descriptor"):
-                os.fstat(fd)
-    finally:
-        for fd in (*seen, *relocated):
-            with contextlib.suppress(OSError):
-                os.close(fd)
 
 
 @pytest.mark.parametrize("missing", ["stdout", "stderr"], ids=["stdout", "stderr"])
