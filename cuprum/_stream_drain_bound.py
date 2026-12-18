@@ -34,17 +34,32 @@ if typ.TYPE_CHECKING:
 _STREAM_NAMES: tuple[CaptureStreamName, CaptureStreamName] = ("stdout", "stderr")
 
 
+def _stream_names_for(consumers: tuple[_Consumer, ...]) -> tuple[CaptureStreamName, ...]:
+    """Return the default stream identity for a consumer tuple.
+
+    A direct run's pair is stdout then stderr; a lone consumer is treated as
+    stdout, as the direct drain's single-reader test cases expect. A pipeline
+    carries its own names, because it has one stderr reader per stage plus a
+    final stdout reader and so cannot be labelled by position here.
+    """
+    if len(consumers) == 1:
+        return ("stdout",)
+    if len(consumers) > len(_STREAM_NAMES):
+        msg = "a drain with more than two readers must supply its own stream names"
+        raise ValueError(msg)
+    return _STREAM_NAMES[: len(consumers)]
+
+
 def _consumer_awaitable(
     task: _Consumer,
 ) -> asyncio.Task[_CapturedDrain] | asyncio.Future[None]:
     """Return a settled stand-in for a stream that has no consumer task.
 
-    :func:`_gather_within_window` waits on its inputs positionally — index ``0``
-    is stdout's result, index ``1`` is stderr's — so a stream cuprum holds no
-    pipe for must still contribute a slot rather than being filtered out, which
-    would shift the stderr result into stdout's place. A future resolved to
-    ``None`` is indistinguishable from a consumer that captured nothing, which
-    is what such a stream reports anyway.
+    :func:`_gather_within_window` returns one result slot per input, in input
+    order, so a stream cuprum holds no pipe for must still contribute a slot
+    rather than being filtered out, which would shift a sibling result into its
+    place. A future resolved to ``None`` is indistinguishable from a consumer
+    that captured nothing, which is what such a stream reports anyway.
 
     Returns
     -------
@@ -62,8 +77,21 @@ def _consumer_awaitable(
 async def _gather_within_window(
     consumers: tuple[_Consumer, ...],
     context: _DrainContext | None,
+    stream_names: tuple[CaptureStreamName, ...] | None = None,
 ) -> list[_CapturedDrain | BaseException | None]:
     """Gather the consumers, abandoning any the cleanup window cannot settle.
+
+    Parameters
+    ----------
+    consumers:
+        The reader tasks to settle, in whatever order the caller owns them.
+    context:
+        The drain context an abandonment is reported against, or ``None`` to
+        settle without reporting.
+    stream_names:
+        Each reader's stream identity, parallel to *consumers*. ``None``
+        uses the direct run's stdout-then-stderr order and is only valid for
+        a pair of readers.
 
     Returns
     -------
@@ -71,6 +99,10 @@ async def _gather_within_window(
         One entry per input, in input order; an abandoned reader contributes
         ``None``, which the caller decodes to its stream's empty capture.
     """
+    names = _stream_names_for(consumers) if stream_names is None else stream_names
+    if len(names) != len(consumers):
+        msg = f"expected {len(consumers)} stream names, got {len(names)}"
+        raise ValueError(msg)
     gathered = asyncio.ensure_future(
         asyncio.gather(
             *(_consumer_awaitable(task) for task in consumers),
@@ -87,7 +119,7 @@ async def _gather_within_window(
     # unhandled exception the run had already decided to stop waiting for.
     gathered.cancel()
     gathered.add_done_callback(_retrieve_task_outcome)
-    _report_abandoned_readers(consumers, context)
+    _report_abandoned_readers(consumers, names, context)
     # An abandoned gather is not a failed drain: the readers that finished
     # inside the window captured real output, and discarding it because a
     # sibling would not stop is exactly the outcome this bound exists to
@@ -129,6 +161,7 @@ def _reader_owes_nothing(task: _StreamConsumerTask) -> bool:
 
 def _report_abandoned_readers(
     consumers: tuple[_Consumer, ...],
+    stream_names: tuple[CaptureStreamName, ...],
     context: _DrainContext | None,
 ) -> None:
     """Report a drain whose readers outlived the cleanup window.
@@ -139,17 +172,18 @@ def _report_abandoned_readers(
     from one that raised.
     """
     if context is not None:
-        _report_pending_readers(consumers, context)
+        _report_pending_readers(consumers, stream_names, context)
 
 
 def _report_pending_readers(
     consumers: tuple[_Consumer, ...],
+    stream_names: tuple[CaptureStreamName, ...],
     context: _DrainContext,
 ) -> None:
-    """Report the readers that outlived the drain's window."""
+    """Report the readers that outlived the drain's window by their own stream."""
     pending = tuple(
-        (_STREAM_NAMES[index], "ConsumerAbandoned")
-        for index, task in enumerate(consumers)
+        (stream_name, "ConsumerAbandoned")
+        for stream_name, task in zip(stream_names, consumers, strict=True)
         if task is not None and not task.done()
     )
     if pending:

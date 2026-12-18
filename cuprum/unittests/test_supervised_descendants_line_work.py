@@ -305,11 +305,15 @@ def test_slow_cleanup_does_not_consume_the_command_timeout(
         asyncio.run(wait_dead(worker_pid, context="slow-cleanup worker"))
 
 
-def test_a_callback_that_starts_in_the_pipe_window_keeps_its_budget(
+def test_a_pending_stdin_producer_stays_within_the_work_budget(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A producer that starts during the pipe window returns to its budget."""
+    """A stdin producer still pending is active work under the work budget.
+
+    A pending writer counts as active work, so the drain uses the work window
+    rather than the shorter pipe window while the producer runs.
+    """
     pid_file = tmp_path / "late-producer-window.pid"
     started: list[float] = []
     finished: list[float] = []
@@ -326,6 +330,8 @@ def test_a_callback_that_starts_in_the_pipe_window_keeps_its_budget(
 
     async def producer() -> cabc.AsyncIterator[bytes]:
         """Sleep longer than the pipe window, then yield one chunk."""
+        # Longer than the pipe window: retaining the chunk shows the pending
+        # producer was judged against the work budget, not the pipe window.
         await asyncio.sleep(2.0)
         started.append(time.monotonic())
         yield b"x"

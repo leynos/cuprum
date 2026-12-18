@@ -65,7 +65,6 @@ def test_a_lost_final_record_keeps_on_time_work(
         """Take longer than the synthetic bound but finish within the deadline."""
         nonlocal slept
         started.append(time.monotonic())
-        completed.append(event.text)
         if not slept:
             slept = True
             # Comfortably inside the four-second deadline: a sleep at the
