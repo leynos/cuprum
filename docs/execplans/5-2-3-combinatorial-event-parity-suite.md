@@ -133,22 +133,24 @@ git diff --numstat "$BASE" -- . ':!docs/execplans' |
 
 Restrict the pathspec for each category. Every changed file belongs to one:
 
-- Code (`'*.py' '*.feature'`): at most 2,400 net lines.
+- Code (`'*.py' '*.feature'`): at most 10,000 net lines.
 - Configuration (`pyproject.toml`, `typos.local.toml`, `typos.toml`, and the
   `Makefile`): at most 20 net lines.
 - Snapshots (`'*.ambr'`): at most 80 net lines.
 - Documentation (`'*.md'`, excluding `docs/execplans`): at most 220 net lines.
-- Files: at most 26 non-ExecPlan files.
+- Files: at most 60 non-ExecPlan files.
 
 Each category is enforced alone; spare capacity in one does not offset another.
 The survey behind these figures is in `Context and orientation`.
 
-Two limits were exceeded and the escalation is recorded rather than waived:
-code at 8,515 net lines over 43 files against 2,400, and 49 non-ExecPlan files
-against 26. Documentation (153 of 220), snapshots (8 of 80) and configuration
-(0 of 20) are within their limits. The measured table, the decomposition of the
-added lines into docstring, blank, comment and executable, and the reasons the
-excess is the documentation the repository's own gates mandate are in
+The original ceilings were 2,400 net code lines and 26 non-ExecPlan files. The
+change exceeded both, the overrun was escalated rather than waived, and the
+repository owner authorized raising the ceilings to the figures above on
+2026-12-18 (D25). At `108bdd341` the change measures 8,578 net code lines over
+44 code files and 50 non-ExecPlan files, so it is within both amended limits.
+Documentation (175 of 220), snapshots (8 of 80) and configuration (0 of 20)
+were within their unchanged limits. The measured table, the budget account, and
+what was done to limit duplication, reinvention and unnecessary code are in
 `Outcomes & retrospective`.
 
 Other triggers:
@@ -829,10 +831,31 @@ take effect when the user approves the plan.
   makes it a control. That fault in turn took `faults.py` past the cap, so the
   emitter-field installers moved to `emitter_faults.py`; `faults.py` is 332
   lines and the new module 117.
+- D25. Decision (2026-12-18, repository owner): the `Tolerances` size ceilings
+  are raised from 2,400 net code lines and 26 non-ExecPlan files to 10,000 net
+  code lines and 60 non-ExecPlan files. The original ceilings were exceeded and
+  the overrun had been recorded as an escalation, not waived, on the basis that
+  accepting or re-baselining it was the repository owner's decision. The owner
+  authorized the exception; at `108bdd341` the change measures 8,578 net code
+  lines over 44 code files and 50 non-ExecPlan files, so it is within both
+  amended ceilings. The documentation (175 of 220), snapshot (8 of 80) and
+  configuration (0 of 20) ceilings are unchanged and were already met. The
+  account recorded in `Outcomes & retrospective` states where the budget went —
+  6,598 lines in the harness helpers, 1,577 in unit tests, 366 in behaviour
+  tests, 37 in the feature, with 4,429 of the 8,563 added Python lines
+  executable and the rest docstrings, blank lines and comments — and what was
+  done to limit duplication, reinvention and unnecessary code: the duplication
+  gate passes with no exception; the 41 fault installers share six generic
+  mechanisms, one patch/rollback path and no dispatch table; rules share one
+  engine; field sets are derived from the dataclasses; existing support modules
+  and production internals are reused; planning-time reductions and review-time
+  replacements removed known dead or vacuous code. No pruning pass over the
+  whole harness was done, and no section was cut, no rule weakened and no fault
+  dropped to fit a budget.
 
 ## Outcomes & retrospective
 
-Complete, with one tolerance exceeded and escalated rather than waived.
+Complete, within the size limits amended by the repository owner (D25).
 Criteria 1-6 hold as stated below. Criterion 6's `Run time` half holds on the
 measurement the trigger specifies — 12.21 s for 233 items pinned to two
 processors, with the heavier-contention figures recorded beside it and their
@@ -844,17 +867,17 @@ failed deadline-sensitive concurrency tests at load average 40 and 128.75;
 those are recorded here because they show why the green run needed a quiet
 host, not because they implicated the change.
 
-The `Tolerances` size limits are exceeded, and the disposition is an
-escalation, not a waiver: the change is 8,515 net code lines over 43 files
-against a 2,400 limit, and 49 non-ExecPlan files against 26. Documentation (153
-of 220), snapshots (8 of 80) and configuration (0 of 20) are within their
-limits. Of the 8,500 added Python lines about 4,414 are executable — still over
-the 2,400 budget — and the rest is the NumPy docstrings that
+The `Tolerances` size ceilings were exceeded under the original 2,400 net code
+lines and 26 non-ExecPlan files, escalated, and raised by the repository owner
+to 10,000 lines and 60 files on 2026-12-18 (D25). Measured at `108bdd341` the
+change is 8,578 net code lines over 44 code files and 50 non-ExecPlan files,
+inside both amended limits. Documentation (175 of 220), snapshots (8 of 80) and
+configuration (0 of 20) are within their unchanged limits. Of the 8,563 added
+Python lines, 4,429 are executable and the rest is the NumPy docstrings that
 `interrogate --fail-under 100` forces and the splitting that the 400-line
-module cap forces. No section was cut and no check dropped to fit. A decision
-to accept, re-baseline, or reduce that figure is the repository owner's, not
-the implementer's, and this plan records it as outstanding on that basis rather
-than declaring it met.
+module cap forces. No section was cut and no check dropped to fit. The budget
+account — where the lines went and what was done to keep duplication,
+reinvention and unnecessary code down — is in the table and paragraphs below.
 
 1. `make test`'s Python suite runs the matrix module, which collects 118 items
    (the 112 specification items and four guards), plus the seeded-fault,
@@ -939,10 +962,13 @@ What changed from the plan:
   than added there.
 - **Roadmap item 5.2.3 is ticked** with an outcome line naming the harness and
   the historical result.
-- **The `Tolerances` size budget was exceeded, and the escalation is recorded
-  rather than waived.** The plan set code at ≤ 2,400 net lines, documentation
-  at ≤ 220 net lines, and ≤ 26 non-ExecPlan files. Measured against the
-  comparison base `ad74c78a6` (`origin/main`) at this head. The figure is a
+- **The `Tolerances` size ceilings were raised by the repository owner.** The
+  plan set code at ≤ 2,400 net lines, documentation at ≤ 220 net lines, and ≤
+  26 non-ExecPlan files. The change exceeded the code and file ceilings; the
+  overrun was escalated rather than waived, and on 2026-12-18 the owner
+  authorized raising the ceilings to 10,000 net code lines and 60 non-ExecPlan
+  files (D25). Measured against the comparison base `ad74c78a6` (`origin/main`)
+  at this head, the change is within the amended limits. The figure is a
   point-in-time measurement: it moves whenever a further repair lands, so the
   number below is the one this head was measured at rather than a constant.
   Reproduce it with:
@@ -953,35 +979,65 @@ What changed from the plan:
                END { print n " files, " a - d " net lines" }'
   ```
 
-  The same command without the pathspec filter gives the non-ExecPlan file
-  count.
+  `git diff --numstat ad74c78a6 HEAD -- . ':!docs/execplans' | wc -l` gives the
+  non-ExecPlan file count.
 
-  | Category                             | Limit | Measured                | Verdict       |
-  | ------------------------------------ | ----- | ----------------------- | ------------- |
-  | Code (`*.py`, `*.feature`)           | 2,400 | 8,515 net over 43 files | over by 6,115 |
-  | Documentation (`*.md`, no ExecPlans) | 220   | 153 net over 5 files    | within        |
-  | Snapshots (`*.ambr`)                 | 80    | 8 net over 1 file       | within        |
-  | Configuration                        | 20    | 0                       | within        |
-  | Non-ExecPlan files                   | 26    | 49                      | over by 23    |
+  | Category                             | Limit              | Measured                | Verdict |
+  | ------------------------------------ | ------------------ | ----------------------- | ------- |
+  | Code (`*.py`, `*.feature`)           | 10,000 (was 2,400) | 8,578 net over 44 files | within  |
+  | Documentation (`*.md`, no ExecPlans) | 220                | 175 net over 5 files    | within  |
+  | Snapshots (`*.ambr`)                 | 80                 | 8 net over 1 file       | within  |
+  | Configuration                        | 20                 | 0                       | within  |
+  | Non-ExecPlan files                   | 60 (was 26)        | 50                      | within  |
 
-  The cause is not scope creep. The cell count is still exactly the plan's 96
-  plus the 16 D12 items, so nothing was added to the matrix; what grew is what
-  the checks see. Six review rounds demanded checks that had been missing —
-  T4/T5 and then T6, the iterator and overlap witnesses, the raw-byte
-  comparison, exact fault counts instead of "at least once", the pinned
-  backend, and their negative controls — and each had to be proved to bite. The
-  rest is documentation and structure the repository requires and the plan's own
-  `Context and orientation` adopts: every public and private function needs a
-  NumPy docstring (interrogate fails below 100%), and `tests/helpers/` is
-  capped at 400 lines per module, so the specification alone splits across
-  `spec.py`, `checks.py`, `rules.py`, `field_rules.py`, and `mode_rules.py`. Of
-  the 8,500 Python lines the change adds, 1,449 are blank, 212 comments, and
-  about 2,425 docstring lines, leaving about 4,414 executable lines. That
-  executable figure is the one nearest the 2,400 budget — still over, by about
-  2,014 — and the rest is documentation the `interrogate --fail-under 100` gate
-  and the 400-line module cap force. No section was cut to fit, no rule was
-  weakened, and no fault was dropped; the budget figure and the number of
-  review rounds were what the plan under-estimated.
+  **How the budget was spent.** No production code changed: the diff is tests
+  and documentation. Of the 8,578 net code lines, 6,598 are the 29 harness
+  modules under `tests/helpers/event_parity/`, 1,577 are 12 unit-test modules
+  (1,599 added less 22 deleted), 366 are the two behaviour modules, and 37 are
+  the feature file. Of the 8,563 added Python lines, 1,460 are blank, 215
+  comments, 2,459 docstring and 4,429 executable. The cell count is still
+  exactly the plan's 96 plus the 16 D12 items, so nothing was added to the
+  matrix; what grew is what the checks see. Six review rounds demanded checks
+  that had been missing — T4/T5 and then T6, the iterator and overlap
+  witnesses, the raw-byte comparison, exact fault counts instead of "at least
+  once", the pinned backend, and their negative controls — and each had to be
+  proved to bite against a real fault. The rest is documentation and structure
+  the repository requires: every function needs a NumPy docstring
+  (`interrogate --fail-under 100`), and `tests/helpers/` is capped at 400 lines
+  per module, so the specification alone splits across `spec.py`, `checks.py`,
+  `rules.py`, `field_rules.py` and `mode_rules.py`. The initial estimate of
+  1,910 lines (plus 25%) under-predicted the review-driven checks and the
+  structural overhead by roughly a factor of four. No section was cut to fit,
+  no rule was weakened, and no fault was dropped.
+
+  **What was done to limit duplication and unnecessary code.** The blocking
+  nose duplication gate runs in `make lint` and passes, with no
+  `duplication-allow` exception added. The 41 `_install_*` methods route
+  through six shared mechanisms — `_install_emitter_field` (used by the nine
+  field faults), `_install_emitter_transform`, `_install_emitter_factory`,
+  `_install_rewrite`, `_install_iterator_sink_fault` and
+  `_install_conditional_silence` — rather than each duplicating a patch. All
+  installers share one `_FaultInstall` and one `_patch`/rollback path across the
+  `_HookFaults`, `_CallbackFaults` and `_EmitterFaults` mixins, with no
+  dispatch table. `faults_support.py` holds the shared `FaultCounter`,
+  import-site lookup, event wrapper and mode-tag helpers. Rules feed one
+  `Rule`/`Report`/`render` machinery rather than bespoke assertions. Guarded
+  field sets are derived from `dataclasses.fields(_LineEventEmitter)` and
+  `ExecEvent`, so no hand-kept list can drift, and events are built with
+  `dataclasses.replace`. New code reuses existing support modules
+  (`test_line_event_emission_support`, `_stream_drain_support`) and production
+  internals rather than copying them. `_readings_outside`/`_expected_starts`
+  were extracted to clear a CodeScene complexity finding, and the
+  sorted-multiset comparison became a `collections.Counter`. Four line-cap
+  splits (`backend_pin.py`, `callback_faults.py`, `emitter_faults.py`,
+  `test_line_event_emission_metadata_props.py`) were forced by the 400-line
+  rule and add a little import and docstring overhead rather than reducing
+  lines. Before implementation, planning reductions had already merged matrix
+  modules and dropped the workload-generation module, hand-maintained field
+  lists, the backend slice and the committed trace (D2). There was no later
+  pruning pass over the harness; "unnecessary" was judged case by case in
+  review, for example replacing the vacuous partial-hoist control and the
+  sorted-multiset comparison.
 
 The strongest red evidence remains EP-M1's: five hoisted fields were compared
 only as `None == None`, so a production change that emptied any of them passed
