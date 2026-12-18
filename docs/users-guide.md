@@ -4439,7 +4439,8 @@ A pipeline reports `stderr` differently. It joins the captured stderr of the
 stages that had already settled, in stage order, and the stage that was stopped
 by the deadline contributes whatever its drain had returned: in a measured
 case, a stopped second stage's stderr was absent while the first stage's was
-present. A captured pipeline `stderr` is an empty string when no stage left any
+present. A captured pipeline `stderr` is the empty value for the pipeline's
+mode — `""` in text mode, `b""` in byte-exact mode — when no stage left any
 payload, and `None` only when that stream was not captured.
 
 Once the process has died, Cuprum gives its readers a brief, fixed window to
