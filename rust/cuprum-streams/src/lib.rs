@@ -272,6 +272,8 @@ pub fn pump_stream(
     pump_stream_with_mode(reader, writer, buffer_size, TransferMode::DrainToEof)
 }
 
+// @codescene(disable:"Code Duplication") This Windows adapter mirrors the Unix adapter to preserve
+// its capability-typed stream contract; both forward to the shared transfer mode.
 /// Pump one Windows stream with an explicit post-close transfer mode.
 #[cfg(windows)]
 fn pump_stream_with_mode(
