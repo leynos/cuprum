@@ -201,6 +201,23 @@ needed no budget increase, and the split-module style there is reused here.
   ADR-032 amendment, users' guide, and reader docstring now state that
   overlapping reads of one reader raise `StreamClaimedError`. The unbounded
   join finding remains declined by the standing disposition below.
+- [x] (2026-12-18) CodeRabbit round after the checkpoint: 11 findings, all
+  applied. The supervisor's failure selection now ranks an ordinary consumer
+  failure above a converted `ConsumerCancelledError`, which outranks a plain
+  cancellation, with a regression test for the precedence. Test and
+  documentation findings: bounded the refused `drain()` awaits with
+  `asyncio.wait_for`; shared the held-child helper, the discard consumer, the
+  await bound, `_PYTHON`, the hold-after-stdout child script, and the payload,
+  bound, and stderr-first child among the drain tests and the BDD and
+  supervised scenario modules (so the scenarios and the sequential control
+  cannot drift apart); merged the mirrored sequential-reader cases into one
+  parametrized test; parametrized the raising-consumer cases; corrected the
+  users' guide and migration guide to distinguish stopping manual reads from
+  `aclose()`, the Windows early-EOF behaviour, and the sequential-read
+  condition (the first-read stream must be the producer); and set ADR-032's
+  `Date` to its latest amendment. The building-unit Python session completed 13
+  of 13 passing; the earlier full `make test` reached every other Python phase
+  without failure before its background time limit.
 - [ ] Milestone 4: final gate pass, draft pull request readiness, merge.
 
 ### Standing dispositions

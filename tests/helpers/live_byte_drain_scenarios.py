@@ -36,6 +36,10 @@ if typ.TYPE_CHECKING:
     from cuprum.byte_streams import ByteChunk
 
 __all__ = [
+    "BOUND",
+    "PAYLOAD",
+    "STDERR_FIRST",
+    "collector",
     "drain_both_consumers",
     "drain_omitted_consumers",
     "drain_one_consumer",
@@ -47,19 +51,21 @@ __all__ = [
 # The live queue's bound. The child's progress does *not* depend on it alone:
 # a blocked live queue stops the drain, and the unread slack that remains is the
 # asyncio transport buffer plus the operating system's pipe.
-_BOUND = 1024
+BOUND = 1024
 
 # The payload must exceed that whole chain, not just the queue. Measured on this
 # host: a 128 KiB stderr payload still completes a sequential read (the slack
 # absorbs it), while 8 MiB provably does not. The payload is an axiom of *this
 # host*, so the sequential-reader control below is what proves it for the host
 # the suite runs on, rather than trusting the number.
-_PAYLOAD = 8 * 1024 * 1024
+PAYLOAD = 8 * 1024 * 1024
 
-# The Ishiban shape: fill stderr, then write four bytes to stdout.
-_STDERR_FIRST = (
+#: The shared child that fills stderr, then writes four bytes to stdout. The
+#: BDD scenarios and this module's supervised control both run it, so neither
+#: can drift into a payload the other no longer proves.
+STDERR_FIRST = (
     "import sys\n"
-    f"sys.stderr.write('e' * {_PAYLOAD})\n"
+    f"sys.stderr.write('e' * {PAYLOAD})\n"
     "sys.stderr.flush()\n"
     "sys.stdout.write('done')\n"
     "sys.stdout.flush()\n"
@@ -68,7 +74,7 @@ _STDERR_FIRST = (
 # The mirror image: fill stdout, then write four bytes to stderr.
 _STDOUT_FIRST = (
     "import sys\n"
-    f"sys.stdout.write('o' * {_PAYLOAD})\n"
+    f"sys.stdout.write('o' * {PAYLOAD})\n"
     "sys.stdout.flush()\n"
     "sys.stderr.write('done')\n"
     "sys.stderr.flush()\n"
@@ -81,7 +87,7 @@ def _require_clean(stdout: StreamClosure, stderr: StreamClosure) -> None:
     _require(stderr is StreamClosure.EOF, f"stderr ended as {stderr!r}")
 
 
-def _collector(sink: bytearray) -> cabc.Callable[[ByteChunk], cabc.Awaitable[None]]:
+def collector(sink: bytearray) -> cabc.Callable[[ByteChunk], cabc.Awaitable[None]]:
     """Build a consumer that records chunk payloads into *sink*."""
 
     async def collect(chunk: ByteChunk) -> None:
@@ -102,12 +108,12 @@ async def _drain(
     out = bytearray()
     err = bytearray()
     async with await _PYTHON("-c", code).start_bytes(
-        max_buffered_bytes=_BOUND
+        max_buffered_bytes=BOUND
     ) as handle:
         closures = await asyncio.wait_for(
             handle.drain(
-                stdout=_collector(out) if want_stdout else None,
-                stderr=_collector(err) if want_stderr else None,
+                stdout=collector(out) if want_stdout else None,
+                stderr=collector(err) if want_stderr else None,
             ),
             _HANDLE_DEADLINE_S,
         )
@@ -134,28 +140,28 @@ async def _drained(
 
 async def drain_both_consumers() -> None:
     """Drain the stderr-first child into two consumers."""
-    out, err_len = await _drained(_STDERR_FIRST, want_stdout=True, want_stderr=True)
+    out, err_len = await _drained(STDERR_FIRST, want_stdout=True, want_stderr=True)
     _require(out == b"done", f"stdout consumer received {out!r}")
-    _require(err_len == _PAYLOAD, f"stderr consumer received {err_len} bytes")
+    _require(err_len == PAYLOAD, f"stderr consumer received {err_len} bytes")
 
 
 async def drain_stdout_first_child() -> None:
     """Drain the symmetric child, which fills stdout before stderr."""
     out, err_len = await _drained(_STDOUT_FIRST, want_stdout=True, want_stderr=True)
-    _require(len(out) == _PAYLOAD, f"stdout consumer received {len(out)} bytes")
+    _require(len(out) == PAYLOAD, f"stdout consumer received {len(out)} bytes")
     _require(err_len == len(b"done"), f"stderr consumer received {err_len} bytes")
 
 
 async def drain_one_consumer() -> None:
     """Deliver stdout to a consumer while stderr is consumed and discarded."""
-    out, err_len = await _drained(_STDERR_FIRST, want_stdout=True, want_stderr=False)
+    out, err_len = await _drained(STDERR_FIRST, want_stdout=True, want_stderr=False)
     _require(out == b"done", f"stdout consumer received {out!r}")
     _require(not err_len, "an omitted stderr consumer must receive nothing")
 
 
 async def drain_omitted_consumers() -> None:
     """Consume and discard both streams, proving the helper still progresses."""
-    out, err_len = await _drained(_STDERR_FIRST, want_stdout=False, want_stderr=False)
+    out, err_len = await _drained(STDERR_FIRST, want_stdout=False, want_stderr=False)
     _require(not out and not err_len, "omitted consumers must receive nothing")
 
 
@@ -166,8 +172,8 @@ async def drain_with_full_capture() -> None:
     omitting a consumer must not shorten the capture, and a full capture must
     not let a stalled consumer hold the child.
     """
-    async with await _PYTHON("-c", _STDERR_FIRST).start_bytes(
-        max_buffered_bytes=_BOUND
+    async with await _PYTHON("-c", STDERR_FIRST).start_bytes(
+        max_buffered_bytes=BOUND
     ) as handle:
         closures = await asyncio.wait_for(
             handle.drain(),
@@ -177,7 +183,7 @@ async def drain_with_full_capture() -> None:
     _require_clean(closures.stdout, closures.stderr)
     _require(result.ok, f"the child exited {result.exit_code}")
     _require(
-        result.stderr is not None and len(result.stderr) == _PAYLOAD,
+        result.stderr is not None and len(result.stderr) == PAYLOAD,
         "a full capture must retain every byte even with no live consumer",
     )
     _require(
@@ -206,7 +212,7 @@ async def sequential_reader_blocks() -> None:
     # is written only after the child is spawned, immediately before the
     # blocking read, so a stall during startup leaves no marker and the calling
     # test cannot mistake it for the deadlock.
-    handle = await _PYTHON("-c", _STDERR_FIRST).start_bytes(max_buffered_bytes=_BOUND)
+    handle = await _PYTHON("-c", STDERR_FIRST).start_bytes(max_buffered_bytes=BOUND)
     sys.stderr.write("SEQUENTIAL-CONTROL-READY\n")
     sys.stderr.flush()
     async for _chunk in handle.stdout:

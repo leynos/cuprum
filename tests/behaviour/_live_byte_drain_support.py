@@ -30,12 +30,23 @@ from cuprum import (
     StreamClosures,
     sh,
 )
+from tests.helpers.live_byte_drain_scenarios import (
+    BOUND as _BOUND,
+)
+from tests.helpers.live_byte_drain_scenarios import (
+    PAYLOAD,
+)
+from tests.helpers.live_byte_drain_scenarios import (
+    STDERR_FIRST as _STDERR_FIRST,
+)
+from tests.helpers.live_byte_drain_scenarios import (
+    collector as _consumer_into,
+)
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
     from cuprum import (
-        ByteChunk,
         BytesCommandResult,
         RunningBytesCommand,
     )
@@ -55,20 +66,8 @@ __all__ = [
 _CATALOGUE = ProgramCatalogue.from_programs(sys.executable, name="drain-bdd")
 _PYTHON = sh.make(Program(sys.executable), catalogue=_CATALOGUE)
 
-#: The concurrent-drain payload. See the module docstring for why it is large.
-PAYLOAD = 8 * 1024 * 1024
-#: The bound every scenario applies, so the queue is a small part of the slack.
-_BOUND = 1024
 #: The bound each scenario applies to its own awaits.
 AWAIT_TIMEOUT_S = 30.0
-
-_STDERR_FIRST = (
-    "import sys\n"
-    f"sys.stderr.write('e' * {PAYLOAD})\n"
-    "sys.stderr.flush()\n"
-    "sys.stdout.write('done')\n"
-    "sys.stdout.flush()\n"
-)
 
 _HELD = (
     "import sys\n"
@@ -179,17 +178,6 @@ def child_both_short() -> Child:
         The short child.
     """
     return Child(_BOTH_SHORT)
-
-
-def _consumer_into(sink: bytearray) -> cabc.Callable[[ByteChunk], cabc.Awaitable[None]]:
-    """Build a consumer that records each chunk's payload into *sink*."""
-
-    async def consumer(chunk: ByteChunk) -> None:
-        """Record one chunk, yielding so the sibling task can progress."""
-        await asyncio.sleep(0)
-        sink.extend(chunk.data)
-
-    return consumer
 
 
 def _stdin_source(released: asyncio.Event) -> StdinStream:

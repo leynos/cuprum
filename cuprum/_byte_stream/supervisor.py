@@ -149,11 +149,12 @@ class _Supervisor:
         """Return the failure to raise, or ``None`` for a clean drain.
 
         A worker that ended on its own account is an initiator, and its
-        outcome is reported: a real exception outranks its own cancellation,
-        and among initiators the order is stdout then stderr. A worker the
-        supervisor cancelled is not reported, even if it raised something while
-        unwinding, because the failure that caused the cancellation is the
-        story the caller needs.
+        outcome is reported: an ordinary exception outranks a conversion of a
+        consumer's own cancellation, which in turn outranks a worker that ended
+        cancelled, and among initiators the order is stdout then stderr. A
+        worker the supervisor cancelled is not reported, even if it raised
+        something while unwinding, because the failure that caused the
+        cancellation is the story the caller needs.
 
         Returns
         -------
@@ -161,16 +162,29 @@ class _Supervisor:
             The failure to raise, or ``None`` when both streams ended normally.
         """
         initiators = [task for task in self.tasks if task not in self._cancelled_by_us]
-        raised = next(
+        failures = [
+            failure for failure in map(_task_failure, initiators) if failure is not None
+        ]
+        ordinary = next(
             (
                 failure
-                for failure in map(_task_failure, initiators)
-                if failure is not None
+                for failure in failures
+                if not isinstance(failure, ConsumerCancelledError)
             ),
             None,
         )
-        if raised is not None:
-            return raised
+        if ordinary is not None:
+            return ordinary
+        converted = next(
+            (
+                failure
+                for failure in failures
+                if isinstance(failure, ConsumerCancelledError)
+            ),
+            None,
+        )
+        if converted is not None:
+            return converted
         return self._cancellation_failure(initiators)
 
     def _cancellation_failure(

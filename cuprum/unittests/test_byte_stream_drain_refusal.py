@@ -14,18 +14,15 @@ import typing as typ
 
 import pytest
 
-from cuprum import EchoStream, StdinStream, StreamClaimedError
+from cuprum import EchoStream, StreamClaimedError
 from cuprum.unittests._byte_stream_drain_support import (
     AWAIT_TIMEOUT_S as _AWAIT_TIMEOUT_S,
 )
-from cuprum.unittests._byte_stream_drain_support import (
-    SMALL_BOUND as _SMALL_BOUND,
-)
 from cuprum.unittests._byte_stream_drain_support import discard as _discard
+from cuprum.unittests._byte_stream_drain_support import start_held as _start_held
 from cuprum.unittests._byte_stream_drain_support import (
     wait_until_claimed as _wait_until_claimed,
 )
-from cuprum.unittests._live_byte_stream_support import _PYTHON
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
@@ -54,28 +51,20 @@ async def _refused_while_held(
     refusal check runs against the precondition it depends on rather than a
     fixed delay. A runner slow enough to matter makes this wait, not fail.
     """
-    released = asyncio.Event()
-
-    async def produce() -> cabc.AsyncIterator[bytes]:
-        """Hold the child's stdin open until the refusal assertion is done."""
-        await released.wait()
-        for _ in ():
-            yield b""
-
-    handle = await _PYTHON("-c", _HELD_SHORT).start_bytes(
-        stdin=StdinStream(produce()),
-        max_buffered_bytes=_SMALL_BOUND,
-    )
+    handle, release = await _start_held(_HELD_SHORT)
     async with handle:
         held = asyncio.ensure_future(hold(handle))
         await _wait_until_claimed(handle.stdout)
         with pytest.raises(StreamClaimedError) as raised:
-            await handle.drain(stderr=_discard)
+            await asyncio.wait_for(
+                handle.drain(stderr=_discard),
+                _AWAIT_TIMEOUT_S,
+            )
         assert raised.value.stream is EchoStream.STDOUT, (
             f"the refusal must name the conflicting stdout reader, got "
             f"{raised.value.stream!r}"
         )
-        released.set()
+        release()
         await asyncio.wait_for(held, _AWAIT_TIMEOUT_S)
         await asyncio.wait_for(handle.drain(), _AWAIT_TIMEOUT_S)
         result = await handle.wait()
