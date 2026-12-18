@@ -17,12 +17,13 @@ from cuprum import (
     _pipeline_stream_native_cleanup,
     _pipeline_streams,
 )
+from cuprum.unittests._pipeline_pump_test_doubles import install_pipeline_pump
 from cuprum.unittests._pump_stream_dispatch_support import (
     SETTLED_READER,
     _run_with_inline_executor,
     clear_backend_caches,
 )
-from cuprum.unittests._rust_pump_test_helpers import install_pipeline_pump, owned_fds
+from cuprum.unittests._rust_pump_test_helpers import owned_fds
 
 __all__ = ["clear_backend_caches"]
 

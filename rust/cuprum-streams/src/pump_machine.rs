@@ -126,9 +126,9 @@ pub(crate) enum Flow {
 /// let flow = advance(&mut state, 5, || {
 ///     Ok::<_, Infallible>(WriteEvent::Complete { bytes: 5 })
 /// })?;
-/// assert_eq!(flow, Flow::Continue);
-/// assert_eq!(state.total_written(), 5);
-/// assert!(state.writer_open());
+/// assert_eq!(flow, Flow::Continue, "a completed write keeps pumping");
+/// assert_eq!(state.total_written(), 5, "the written bytes accrue");
+/// assert!(state.writer_open(), "a completed write keeps the writer open");
 /// ```
 ///
 /// A broken pipe latches the writer closed and stops the loop, so a
@@ -138,19 +138,24 @@ pub(crate) enum Flow {
 /// let flow = advance(&mut state, 4, || {
 ///     Ok::<_, Infallible>(WriteEvent::Closed { bytes: 2 })
 /// })?;
-/// assert_eq!(flow, Flow::DownstreamClosed);
-/// assert!(!state.writer_open());
-/// assert_eq!(state.total_written(), 2);
+/// assert_eq!(flow, Flow::DownstreamClosed, "a broken pipe stops the loop");
+/// assert!(!state.writer_open(), "a broken pipe latches the writer closed");
+/// assert_eq!(state.total_written(), 2, "the bytes written before the close accrue");
 ///
 /// // The writer is closed, so this closure is never called, and the chunk is
 /// // never read: no read happens once the writer has latched.
 /// assert_eq!(
 ///     advance(&mut state, 4, || unreachable!("a closed writer is never written to"))?,
 ///     Flow::DownstreamClosed,
+///     "a closed writer reports the downstream close",
 /// );
 /// assert_eq!(state.total_written(), 2, "a stopped loop adds nothing");
 ///
-/// assert_eq!(advance(&mut state, 0, || unreachable!())?, Flow::Stop);
+/// assert_eq!(
+///     advance(&mut state, 0, || unreachable!())?,
+///     Flow::Stop,
+///     "a zero-length read is end of input",
+/// );
 /// ```
 #[cfg(test)]
 pub(crate) fn advance<E>(

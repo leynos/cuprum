@@ -17,6 +17,7 @@ import typing as typ
 
 import pytest
 
+from cuprum._pipeline_pump_entry import rust_pump_pipeline_stream
 from cuprum.unittests._rust_stream_test_support import _safe_close
 from tests.helpers.stream_pipes import (
     _pipe_pair,
@@ -94,30 +95,35 @@ class TestSpliceOptimization:
     def test_broken_pipe_stops_and_returns_promptly(
         rust_streams: ModuleType,
     ) -> None:
-        """Verify BrokenPipe stops the transfer without blocking on a drain.
+        """Verify BrokenPipe stops the pipeline pump without draining.
 
-        The pump must not keep reading after the downstream hangs up: holding
-        the upstream read end open is what keeps a producer alive, so the
-        caller releases it instead. The regression is that the pump *returns*;
-        a drain-to-EOF would keep it reading a source nobody is writing to and
-        hang here.
+        The pipeline entry must not keep reading after the downstream hangs
+        up: holding the upstream read end open is what keeps a producer alive,
+        so the caller releases it instead. The regression is that the pump
+        *returns*; a drain-to-EOF would keep it reading a source nobody is
+        writing to and hang here. The standalone `rust_pump_stream` keeps its
+        established drain-to-EOF contract and is not the subject of this test.
         """
+        # The fixture skips this test when the native extension is absent.
+        del rust_streams
         # Use _pipe_pair for resource management. The context manager creates:
-        # - src_read_fd, src_write_fd: source pipe (writer thread -> rust_pump_stream)
-        # - dst_read_fd, dst_write_fd: destination pipe (rust_pump_stream -> consumer)
+        # - src_read_fd, src_write_fd: source pipe (writer thread -> pipeline pump)
+        # - dst_read_fd, dst_write_fd: destination pipe (pipeline pump -> consumer)
         with _pipe_pair() as (src_read_fd, src_write_fd, dst_read_fd, dst_write_fd):
-            # The writer never stops on its own and never closes the source. A
-            # former drain-to-EOF pump would therefore block here forever: the
-            # reader has no EOF until the writer exits. Keeping the source open
-            # is what makes the pump's return below a real tripwire for the
-            # stop-on-close contract rather than a finite-burst timing check.
+            stop_writer = threading.Event()
+
+            # The writer never closes the source on its own. A former
+            # drain-to-EOF pipeline pump would therefore block here forever:
+            # the reader has no EOF until the writer exits. Keeping the source
+            # open is what makes the pump's return below a real tripwire for
+            # the stop-on-close contract rather than a finite-burst check.
             def writer() -> None:
-                """Flood the source until the pump's caller releases the reader."""
+                """Flood the source until the caller stops it or releases the reader."""
                 with contextlib.ExitStack() as stack:
                     stack.callback(_safe_close, src_write_fd)
                     chunk = b"x" * 8192
                     try:
-                        while True:
+                        while not stop_writer.is_set():
                             os.write(src_write_fd, chunk)
                     except BrokenPipeError:
                         # The pump stopped and its caller released the reader,
@@ -132,35 +138,51 @@ class TestSpliceOptimization:
             # handles double-close gracefully.
             _safe_close(dst_read_fd)
 
-            # rust_pump_stream must return promptly with a partial count. Bound
-            # the call so a drain that keeps reading fails instead of hanging.
-            outcome: dict[str, int] = {}
+            # The pipeline pump must return promptly with a close verdict.
+            # Bound the call so a drain that keeps reading fails instead of
+            # hanging.
+            outcome: dict[str, tuple[int, bool]] = {}
 
             def pump() -> None:
-                """Run the pump, recording its count for the assertion below."""
-                outcome["bytes_pumped"] = rust_streams.rust_pump_stream(
+                """Run the pipeline pump, recording its result for the assertion."""
+                outcome["result"] = rust_pump_pipeline_stream(
                     src_read_fd,
                     dst_write_fd,
                     buffer_size=64 * 1024,
                 )
 
             pump_thread = threading.Thread(target=pump, daemon=True)
-            pump_thread.start()
-            pump_thread.join(timeout=5.0)
-            assert not pump_thread.is_alive(), (
-                "the pump must return at a broken pipe, not drain the reader"
-            )
+            try:
+                pump_thread.start()
+                pump_thread.join(timeout=5.0)
+                assert not pump_thread.is_alive(), (
+                    "the pump must return at a broken pipe, not drain the reader"
+                )
 
-            # Release the reader so the writer thread cannot outlive the test
-            # blocked on a full pipe; the closes happen at _pipe_pair exit.
-            _safe_close(src_read_fd)
-            writer_thread.join(timeout=5.0)
-            assert not writer_thread.is_alive(), (
-                "releasing the reader must release the producer"
-            )
+                # Release the reader so the writer thread cannot outlive the
+                # test blocked on a full pipe; the closes happen at _pipe_pair
+                # exit.
+                _safe_close(src_read_fd)
+                writer_thread.join(timeout=5.0)
+                assert not writer_thread.is_alive(), (
+                    "releasing the reader must release the producer"
+                )
+            finally:
+                # A regressed drain leaves the pump reading src_read_fd. Stop
+                # the producer, let the pump reach end of input, and join both
+                # threads before _pipe_pair closes a descriptor still in use.
+                stop_writer.set()
+                if pump_thread.is_alive():
+                    writer_thread.join(timeout=5.0)
+                _safe_close(src_read_fd)
+                writer_thread.join(timeout=5.0)
+                pump_thread.join(timeout=5.0)
 
-            bytes_pumped = outcome["bytes_pumped"]
+            bytes_pumped, downstream_closed = outcome["result"]
             assert bytes_pumped == 0, (
                 "a downstream that hung up before the first write accepts no "
                 f"bytes, got {bytes_pumped}"
+            )
+            assert downstream_closed, (
+                "the pipeline pump must report that it stopped at the close"
             )

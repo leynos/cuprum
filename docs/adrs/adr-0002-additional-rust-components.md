@@ -496,3 +496,33 @@ the CRT sees them, so they cannot surface as `OSError` from `get_osfhandle` or
 `os.dup`. The check does not establish that an in-range descriptor is open:
 `_read` can still terminate the process for a value whose invalid-parameter
 handler rejects it, which is why the caller must keep the descriptor valid.
+
+## Addendum: native pipeline hops stop at a downstream close (2026-12-18)
+
+The native pump's drain-to-end-of-input contract is preserved for standalone
+callers and for `rust_pump_stream`, which keeps its integer return. Pipeline
+hops now have a separate contract: the private `rust_pump_pipeline_stream`
+entry point selects the stopping transfer mode, ends the write phase at the
+first non-fatal downstream close, and reports
+`(bytes_written, downstream_closed)` to the coordinator. Both the Linux splice
+path and the read/write fallback share that transfer mode, and an installed
+extension without the private entry point is declined per hop so the Python
+pump carries the hop instead.
+
+The transfer stops before the reader is released because the worker's
+duplicated descriptor still makes the pipe readable while the worker runs. The
+completion callback closes every duplicate and resumes the reader at
+settlement; only then does the coordinator run the shared bounded post-close
+drain. If that window expires, it closes the asyncio reader transport, so a
+still-writing producer meets a broken pipe under the Rust and Python backends
+alike. A close already detected while draining the buffered prefix releases the
+unactivated descriptor pair and enters the same window without submitting a
+worker. The release remains best-effort and a pipeline deadline remains the
+bound of last resort for a producer that ignores the broken pipe.
+
+This narrows the earlier ownership rule without relaxing it: no descriptor used
+by native I/O is closed by another thread, and the release still occurs only
+after the worker's duplicates are gone. The lifecycle decision, proof
+obligations, and acceptance evidence are recorded in the
+[issue 822 ExecPlan](../execplans/issue-822-pipeline-producer-release-does-not-apply-to-the-rust-stream-backend.md)
+and design section 13.6.

@@ -157,15 +157,15 @@ def test_rust_pump_stream_propagates_io_errors(
     )
 
 
-def test_rust_pump_stream_stops_on_broken_pipe(
+def test_rust_pump_stream_drains_after_broken_pipe(
     rust_streams: ModuleType,
 ) -> None:
-    """Verify rust_pump_stream stops at a broken pipe and leaves the reader.
+    """Verify rust_pump_stream drains its source after a broken pipe.
 
-    The pump reports the bytes it delivered and returns; it deliberately does
-    not keep draining, because holding the read end open is what keeps a
-    producer alive. The caller owns the release, which the pipeline dispatcher
-    performs once the worker settles.
+    The standalone pump keeps its established drain-to-end-of-input contract:
+    after the write reports the close it discards the remaining source. A
+    pipeline hop uses the separate pipeline entry point, which stops at the
+    close and leaves the reader for the coordinator to release.
 
     Parameters
     ----------
@@ -177,12 +177,13 @@ def test_rust_pump_stream_stops_on_broken_pipe(
     OSError
         Propagated when the pump encounters an unexpected I/O failure.
     """
-    payload = b"x" * (64 * 1024)
+    # Larger than the host pipe capacity and the default 64 KiB pump buffer,
+    # so a pump that stops at the first failed write leaves unread bytes.
+    payload = b"x" * (256 * 1024)
     with _pipe_pair() as (in_read, in_write, out_read, out_write):
         _safe_close(out_read)  # Break the destination before pumping.
         # Feed the source concurrently so the write cannot deadlock when the
-        # payload exceeds the host pipe capacity, and so there is unread data
-        # left behind when the pump stops.
+        # payload exceeds the host pipe capacity.
         with feed_source_pipe(in_write, payload, cancel_fd=in_read):
             try:
                 transferred = rust_streams.rust_pump_stream(in_read, out_write)
@@ -193,6 +194,10 @@ def test_rust_pump_stream_stops_on_broken_pipe(
                         "reset"
                     )
                 raise
+            assert os.read(in_read, 1) == b"", (
+                "the standalone pump must consume the source to end of input "
+                "after a downstream close"
+            )
 
     assert isinstance(transferred, int), "expected transfer count to be integer"
     assert transferred <= len(payload), "expected transfer count to be bounded"

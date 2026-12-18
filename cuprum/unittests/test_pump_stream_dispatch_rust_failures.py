@@ -15,13 +15,13 @@ from cuprum import (
     _pipeline_stream_fds,
     _pipeline_streams,
 )
+from cuprum.unittests._pipeline_pump_test_doubles import install_pipeline_pump
 from cuprum.unittests._pump_stream_dispatch_support import (
     SETTLED_READER,
     _nonblocking_pipe_pair,
     _run_with_inline_executor,
     clear_backend_caches,
 )
-from cuprum.unittests._rust_pump_test_helpers import install_pipeline_pump
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc

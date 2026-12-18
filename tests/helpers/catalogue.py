@@ -79,15 +79,20 @@ def build_python_catalogue_env() -> PythonCatalogue:
 
 
 # A producer that never stops on its own: the pipeline can settle only once the
-# pump is finished with its stdout. BrokenPipeError is deliberately left
-# uncaught, so a released pipe ends the stage instead of hiding the release.
+# pump is finished with its stdout. A released pipe exits with 42 through
+# os._exit so interpreter shutdown cannot replace the status with a flush
+# failure, and other failures keep their ordinary status.
 _CONTINUING_PRODUCER_CODE = """
+import os
 import sys
 
 chunk = b'x' * 4096
-while True:
-    sys.stdout.buffer.write(chunk)
-    sys.stdout.buffer.flush()
+try:
+    while True:
+        sys.stdout.buffer.write(chunk)
+        sys.stdout.buffer.flush()
+except BrokenPipeError:
+    os._exit(42)
 """.strip()
 
 # Reads one byte and exits successfully, closing the hop while the producer is

@@ -7,11 +7,11 @@ be kept up to date as work proceeds.
 
 Status: IN PROGRESS — the implementation was reworked (see the decision log) to
 follow the approved Coding Plan's private pipeline entry point, keeping the
-standalone pump's drain-to-end-of-input contract. `make check-fmt`,
-`make typecheck`, `make markdownlint` and `make nixie` pass; `make lint` and
-`make test` had not yet completed at the last revision recorded here. The
-residual limit is the release's own: it is best-effort, so a run that must
-settle whatever its producer does still needs a pipeline `timeout=`.
+standalone pump's drain-to-end-of-input contract. The review-repair round is
+complete; the full deterministic gate sequence is being re-run for this head
+before pull-request CI. The residual limit is the release's own: it is
+best-effort, so a run that must settle whatever its producer does still needs a
+pipeline `timeout=`.
 
 Issue: [#822](https://github.com/leynos/cuprum/issues/822).
 
@@ -50,10 +50,11 @@ without adding a pipeline option:
   reader release that the Python pump performs, so a still-writing producer
   meets a broken pipe.
 
-The standalone pump contract is preserved: a direct `pump_stream` caller gets
-the same "stop writing, report the bytes accepted" behaviour, now with the
-close reported explicitly. No new syscall, dependency, cross-thread descriptor
-close, or pipeline option is introduced.
+The standalone pump contract is preserved: a direct `pump_stream` caller still
+drains its source to end of input and reports the bytes written, while a
+private pipeline entry point carries the stopping contract to the coordinator.
+No new syscall, dependency, cross-thread descriptor close, or pipeline option
+is introduced.
 
 ## Constraints
 
@@ -95,10 +96,10 @@ close, or pipeline option is introduced.
   exists so an upstream producer is not left blocked on a full pipe while the
   pump discards. If the loop stops draining and the reader is *not* released,
   the producer hangs worse than before. Mitigation: the release is not optional
-  in the pipeline path — the completion callback always releases the reader on
-  a downstream-close outcome, and the standalone pump docstring states the
-  caller must discard the rest. This is the exact trade the Python pump already
-  makes at the far side of its 0.25 s window.
+  in the pipeline path — the dispatcher runs the bounded settle and releases
+  the reader after the worker settles, and the standalone pump keeps draining
+  to end of input. This is the exact trade the Python pump already makes at the
+  far side of its 0.25 s window.
 - **Closing the reader from the wrong thread.** The worker runs on a daemon
   thread with its own blocking duplicate; the asyncio transport descriptor
   belongs to the loop. Mitigation: the release is routed through the loop-only
@@ -106,9 +107,10 @@ close, or pipeline option is introduced.
   transport's descriptor.
 - **The typed close leaks into the public Python API.** `rust_pump_stream` is
   documented to return an `int` and is covered by contract tests. Mitigation:
-  the standalone `rust_pump_stream` keeps returning the byte total and is
-  unchanged; the `PumpSummary` close flag is consumed only by the pipeline
-  coordinator, which already owns the reader it must release.
+  the standalone `rust_pump_stream` keeps returning the byte total and drains
+  to end of input; the private `rust_pump_pipeline_stream` entry point returns
+  `(bytes_written, downstream_closed)` for the pipeline coordinator, which
+  already owns the reader it must release.
 - **Splice path divergence.** The Linux splice fast path has its own broken-pipe
   branch. Mitigation: both paths return the same `PumpSummary`, and both stop
   at the close; the splice drain is removed with the read/write drain so the
@@ -121,24 +123,32 @@ close, or pipeline option is introduced.
 - [x] Plan written. The design settled on: typed `PumpSummary` from Rust, stop
       at the close, and a shared bounded post-close window in the coordinator.
 - [x] EP-M1: Rust transfer policy (`PumpSummary`, stop at close, drop drains).
-      The standalone `rust_pump_stream` still returns an `int`; no second native
-      entry point was needed, because the release runs in the coordinator.
+      The standalone `rust_pump_stream` still drains to end of input and returns
+      an `int`; the private `rust_pump_pipeline_stream` entry point was added
+      so the pipeline hop can report the close verdict without changing that
+      contract.
 - [x] EP-M2: Python hand-off wiring. The shared window
       (`_settle_downstream_close`) and the reader release live in
       `_streams_pump_release`; `_pump_stream_dispatch` calls the window after a
       native hop settles, and `_relay_chunks` calls the same helper.
 - [x] EP-M3: Tests. rstest, pytest, and the unix BDD scenario cover the
       stop-on-close contract; `test_native_pump_early_close_release.py` pins the
-      shared window's outcome and release; and the extension-gated
+      shared window's outcome and release; the stream-backend BDD scenarios
+      run the continuing-producer pipeline with no pipeline deadline under an
+      outer asyncio watchdog for the Python, Rust, and auto backends, require
+      a real native submission on POSIX, and assert producer status 42,
+      consumer status 0, `ok == False`, `failure_index == 0`, and stdout
+      `done`; and the extension-gated
       `test_native_pump_early_close_release_extension.py` recovers the reported
       pipeline regression through the real wheel. The Windows-only
       `windows_tests.rs` is compiled and run by `Native contracts
       (windows-2022)`, which caught a tail assertion that had only ever passed
       on the Unix fallback; it now pins the exact unread tail.
-- [x] EP-M4: Full gates and review. `make check-fmt`, `make lint`,
-      `make typecheck`, `make test`, `make markdownlint`, `make nixie` and
-      `make lint-windows` run sequentially for the final head, and the
-      pull-request workflows are green on it.
+- [ ] EP-M4: Full gates and review. The review repairs are in place;
+      `make check-fmt`, `make lint`, `make typecheck`, `make test`,
+      `make markdownlint`, `make nixie`, `make lint-windows`,
+      `make test-extension`, and `make boundary-contract` must be re-confirmed
+      sequentially for the final head, followed by the pull-request workflows.
 
 ## Surprises & Discoveries
 
@@ -175,7 +185,8 @@ the *same* bounded post-close drain the Python pump runs, and releases only if
 that window expires. Both backends then share one implementation of the
 window's length and of the release, and a producer that finishes within it is
 never broken-piped. The native worker itself does no discarding after the
-close; the standalone pump contract is simply "stop at the close, report it".
+close; the pipeline pump entry's contract is "stop at the close, report it",
+while the standalone pump still drains to end of input.
 
 ## Decision log
 
@@ -193,13 +204,13 @@ close; the standalone pump contract is simply "stop at the close, report it".
   producer blocks on; the hop must relinquish it, and it must do so
   deterministically rather than after an unbounded drain. **Date:** 2026-12-14.
 
-- **Decision:** keep `rust_pump_stream` returning an `int` and add no second
-  native entry point. **Rationale:** the documented Python contract and its
-  tests pin the integer return. The `PumpSummary` close flag is consumed by the
-  pipeline coordinator (`cuprum-rust` projects the summary to the byte count at
-  its boundary), so the standalone entry point never needs to expose it and no
-  exported API changes. A separate `rust_pump_stream_summary` was considered
-  and superseded by this. **Date:** 2026-12-14.
+- **Decision:** keep `rust_pump_stream` returning an `int`, with the private
+  pipeline entry point added below. **Rationale:** the documented Python
+  contract and its tests pin the integer return. The pipeline coordinator needs
+  the close verdict, so `rust_pump_pipeline_stream` returns
+  `(bytes_written, downstream_closed)` while the standalone entry point never
+  needs to expose it and no exported API changes. This entry is superseded by
+  the next decision. **Date:** 2026-12-14.
 
 - **Decision (supersedes the previous entry):** add a private pipeline entry
   point, `rust_pump_pipeline_stream`, returning
@@ -235,30 +246,34 @@ close; the standalone pump contract is simply "stop at the close, report it".
   `measurement`, so a native transfer is not counted as a pure-Python
   `pipeline_transfer`. **Date:** 2026-12-14.
 
-- **Decision:** the native hop's post-submission settle lives in
-  `_pipeline_stream_native_drain.py`, not in `_pipeline_streams.py`.
-  **Rationale:** `_pipeline_streams.py` sits close to the 400-line cap, and the
-  drain module already owns every release that happens outside the submission.
-  The issue's "affected boundary" note is satisfied in substance: the policy is
-  unchanged, only the release's placement. **Date:** 2026-12-14.
+- **Decision (supersedes the earlier drain-module placement):** the native
+  hop's post-submission settle lives in `_pump_stream_dispatch` in
+  `cuprum/_pipeline_streams.py`. **Rationale:** `_pipeline_streams.py` sits
+  close to the 400-line cap, so the window and release helpers live in
+  `_streams_pump_release`, while the call stays in the dispatcher — the only
+  frame that holds both the `StreamReader` and the settled worker's result. The
+  drain module settles the hold outcome and releases the unactivated pair
+  before submission; it performs no post-close settlement. **Date:** 2026-12-14.
 
-- **Decision:** the native `PumpSummary` does not cross the Python boundary at
-  all. `cuprum-rust` projects it to `bytes_written` in
-  `stream_pyfunctions::rust_pump_stream`; the Python coordinator infers the
-  close from the fact that its post-settlement drain still had bytes to read.
-  **Rationale:** the release runs in the coordinator after the worker settles,
-  so it needs no FFI flag to know the worker stopped early; a flat return keeps
-  the boundary unchanged. A `(u64, bool)` tuple with a `_NativePumpSummary`
-  wrapper was considered and superseded by this. **Date:** 2026-12-14.
+- **Decision (superseded by the private pipeline entry point above):** the
+  native `PumpSummary` does not cross the Python boundary as a summary type.
+  `cuprum-rust` projects it to `(bytes_written, downstream_closed)` on
+  `rust_pump_pipeline_stream`, and the Python coordinator consumes the close
+  flag to decide whether to run `_settle_native_hop`; `rust_pump_stream` still
+  returns only `bytes_written` and drains to end of input. **Rationale:** the
+  release runs in the coordinator after the worker settles, and the close
+  verdict tells it when the worker stopped short so an ordinary end of input is
+  not treated as a downstream close. **Date:** 2026-12-14.
 
 ## Outcomes & retrospective
 
 The design that shipped is the one the plan chose: the Rust transfer stops at
 the downstream close and returns a typed `PumpSummary`, and the Python
 coordinator runs the shared bounded window after the worker settles, so both
-backends release a still-writing producer the same way. The standalone
-`rust_pump_stream` still returns an `int`; no second native entry point was
-needed, because the release belongs to the frame that knows the worker is gone.
+backends release a still-writing producer through the same rule. The standalone
+`rust_pump_stream` still drains to end of input and returns an `int`; the
+private `rust_pump_pipeline_stream` carries the stopping contract and close
+verdict to the pipeline coordinator.
 
 What the plan did not anticipate:
 
@@ -287,13 +302,13 @@ finite burst can outlast the 0.25 s window, a skipped or failed close may leave
 the reader open, and a producer that handles the broken pipe without exiting
 keeps running — so a run that must settle whatever its producer does still
 needs its own pipeline `timeout=`. The change makes the hang unlikely and
-uniform across backends; it does not remove the need for a deadline.
+shared across backends; it does not remove the need for a deadline.
 
 ## Conformance basis
 
 - Users' guide § "When a stage stops reading early" (`docs/users-guide.md`):
   the paragraph that currently exempts the native hand-off must be rewritten to
-  state the uniform guarantee and its residual limits.
+  state the shared rule and its residual limits.
 - Design § 13.6 (`docs/cuprum-design.md:4641`): the paragraph beginning "The
   native Rust transfer loop does not" must be replaced with the new rule.
 - Developers' guide: the stream-pump contract and the pump-hand-off sections
@@ -330,12 +345,13 @@ New regressions:
 - Behaviour: the continuing-producer pipeline settles within its deadline under
   the Rust backend on Linux (the exact scenario that today times out).
 
-Outcome of this plan's acceptance: every gate above ran for the final head and
-passed. The focused Rust suite reports the stop-on-close contract from both
-transfer loops, the new Python modules pin the settle outcome, the release
-record, and the dispatcher wiring (including a negative control that fails when
-the dispatcher bypasses the measured settle), and the extension-gated
-regression observes a `SUBMITTED` native hand-off before asserting the producer
-exited non-zero. `Native contracts (windows-2022)` is the only runner that
-compiles and executes `windows_tests.rs`; `make lint-windows` type-checks that
-arm but does not run it.
+Outcome of this plan's acceptance: the final sequential gate run for the
+review-repair head is recorded in the ExecPlan progress section once complete.
+The focused Rust suite reports the stop-on-close contract from both transfer
+loops, the new Python modules pin the settle outcome, the release record, and
+the dispatcher wiring (including a negative control that fails when the
+dispatcher bypasses the measured settle), and the extension-gated regression
+observes a `SUBMITTED` native hand-off before asserting the producer exited
+non-zero. `Native contracts (windows-2022)` is the only runner that compiles
+and executes `windows_tests.rs`; `make lint-windows` type-checks that arm but
+does not run it.

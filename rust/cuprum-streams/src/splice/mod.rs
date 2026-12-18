@@ -185,32 +185,47 @@ fn accumulate_splices(
     loop {
         match outcome {
             Ok(0) => break, // EOF
-            Ok(n) => {
-                let chunk = u64::try_from(n).map_err(|_| PumpError::LengthOverflow)?;
-                total = total.checked_add(chunk).ok_or(PumpError::LengthOverflow)?;
-            }
+            Ok(n) => total = accumulate_chunk(total, n)?,
             Err(e) if e.is_nonfatal_write() => {
-                if mode == TransferMode::StopAtClose {
-                    // Downstream gone: stop, report the bytes delivered, and
-                    // let the caller release the reader.
-                    tracing::debug!(
-                        bytes_transferred = total,
-                        "downstream closed; stopping transfer"
-                    );
-                    return Ok(PumpSummary {
-                        bytes_written: total,
-                        downstream_closed: true,
-                    });
-                }
-                tracing::debug!(bytes_transferred = total, "broken pipe; draining reader");
-                drain()?;
-                break;
+                return finish_after_close(total, mode, &mut drain);
             }
             Err(e) => return Err(e),
         }
         outcome = next();
     }
 
+    Ok(PumpSummary {
+        bytes_written: total,
+        downstream_closed: false,
+    })
+}
+
+/// Add one splice outcome's byte count to the running total.
+fn accumulate_chunk(total: u64, read: usize) -> Result<u64, PumpError> {
+    let chunk = u64::try_from(read).map_err(|_| PumpError::LengthOverflow)?;
+    total.checked_add(chunk).ok_or(PumpError::LengthOverflow)
+}
+
+/// Apply the transfer mode's post-close rule and build the final summary.
+fn finish_after_close(
+    total: u64,
+    mode: TransferMode,
+    drain: &mut impl FnMut() -> Result<(), PumpError>,
+) -> Result<PumpSummary, PumpError> {
+    if mode == TransferMode::StopAtClose {
+        // Downstream gone: stop, report the bytes delivered, and let the
+        // caller release the reader.
+        tracing::debug!(
+            bytes_transferred = total,
+            "downstream closed; stopping transfer"
+        );
+        return Ok(PumpSummary {
+            bytes_written: total,
+            downstream_closed: true,
+        });
+    }
+    tracing::debug!(bytes_transferred = total, "broken pipe; draining reader");
+    drain()?;
     Ok(PumpSummary {
         bytes_written: total,
         downstream_closed: false,
