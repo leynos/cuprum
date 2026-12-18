@@ -182,6 +182,9 @@ class _UnreapableProcess:
         self.marks: list[tuple[bool, bool]] = []
         self.killed = False
 
+    def start_cleanup(self) -> None:
+        """Keep the absent cleanup task this double models."""
+
     def terminate(self) -> None:
         """Accept the graceful request."""
 

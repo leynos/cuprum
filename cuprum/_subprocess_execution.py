@@ -124,11 +124,9 @@ async def _settle_run_watchdogs(
     settlement that stops and reaps a supervised command's descendants.
     """
     await _stop_idle_monitor(execution.idle)
-    if getattr(process, "cleanup_task", None) is not None or hasattr(
-        process,
-        "cleanup_allowance",
-    ):
-        await settle_cleanup(process)
+    # A process that is not a supervised wrapper owes no settlement, so the
+    # explicit narrowing inside `settle_cleanup` is the only check needed.
+    await settle_cleanup(process)
 
 
 type _StreamedRun = tuple[

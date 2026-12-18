@@ -13,6 +13,7 @@ from __future__ import annotations
 import logging
 import typing as typ
 
+from cuprum._process_owner_seams import _OutputTransportOwner
 from cuprum._stream_transport import _stream_transport
 
 if typ.TYPE_CHECKING:
@@ -68,9 +69,8 @@ def _release_failed_startup(delegate: asyncio.subprocess.Process) -> None:
     stdin = delegate.stdin
     if stdin is not None and not stdin.is_closing():
         stdin.close()
-    close_outputs = getattr(delegate, "close_output_transports", None)
-    if callable(close_outputs):
-        close_outputs()
+    if isinstance(delegate, _OutputTransportOwner):
+        delegate.close_output_transports()
         return
     _close_stream_transports(delegate.stdout, delegate.stderr)
 

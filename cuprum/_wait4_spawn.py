@@ -32,6 +32,7 @@ import typing as typ
 
 from cuprum._constants import STDERR_STREAM, STDIN_STREAM, STDOUT_STREAM, PipeStream
 from cuprum._process_lifecycle import _shielded_cleanup, _terminate_all_shielded
+from cuprum._process_owner_seams import _ResourceUsageOwner
 from cuprum._rusage import (
     ChildResourceUsage,
     _ChildRusageSnapshot,
@@ -221,7 +222,6 @@ async def _settle_spawned_child(
     *,
     owns_group: bool,
     grace: float = _SPAWN_FAILURE_GRACE_S,
-    supervised: bool = False,
 ) -> None:
     """Terminate and reap a child whose pipe attachment failed.
 
@@ -229,19 +229,10 @@ async def _settle_spawned_child(
     owns one — escalates, and awaits the direct child's exit, so reaping stays
     with this path's single ``wait4`` owner rather than being left to whatever
     collects a zombie later.
-
-    A supervised child is settled through the supervisor's own cleanup request
-    instead: a group kill could end the supervisor before it handled the
-    request, leaving descendants that left its group running. The host then
-    waits within the cleanup allowance before it escalates.
     """
     await _terminate_all_shielded(
         (process,),
-        _TeardownPolicy(
-            grace,
-            owns_group=owns_group,
-            supervised=supervised,
-        ),
+        _TeardownPolicy(grace, owns_group=owns_group),
     )
 
 
@@ -290,15 +281,11 @@ def resource_usage_for(
     before: _ChildRusageSnapshot | None,
 ) -> ChildResourceUsage | None:
     """Return owned ``wait4`` usage or the aggregate CPU-only fallback delta."""
-    # Asked by attribute rather than by type: the direct ``wait4`` owner and the
-    # supervised wrapper both attribute usage to the command, while asyncio's
-    # own transport exposes none. A type test would silently discard the
-    # supervised measurement and fall back to the aggregate delta.
-    direct_usage = typ.cast(
-        "ChildResourceUsage | None",
-        getattr(process, "resource_usage", None),
-    )
-    return direct_usage or child_rusage_delta(before, capture_child_rusage())
+    # The typed owner seam covers exactly the direct ``wait4`` owner and the
+    # supervised wrapper, which both attribute usage to the command; asyncio's
+    # own transport is outside it and falls back to the aggregate delta.
+    owned = process.resource_usage if isinstance(process, _ResourceUsageOwner) else None
+    return owned or child_rusage_delta(before, capture_child_rusage())
 
 
 __all__ = [

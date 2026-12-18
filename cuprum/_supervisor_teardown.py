@@ -57,6 +57,14 @@ class _SupervisedView(typ.Protocol):
         """The task that reads the final record and reaps the supervisor."""
 
     @property
+    def cleanup_incomplete(self) -> bool:
+        """Whether cleanup is known or believed to be incomplete."""
+
+    @property
+    def cleanup_escalated(self) -> bool:
+        """Whether the supervisor compelled a descendant with ``SIGKILL``."""
+
+    @property
     def cleanup_allowance(self) -> float:
         """How long the host waits for cleanup before forcing it."""
 
@@ -84,6 +92,9 @@ class _SupervisedView(typ.Protocol):
         allowance_expired: bool = False,
     ) -> None:
         """Record how cleanup ended."""
+
+    def start_cleanup(self) -> None:
+        """Ensure cleanup settlement has started for this wrapper."""
 
     async def wait(self) -> int:
         """Await the supervisor's own exit."""
@@ -152,8 +163,11 @@ async def _settle_cleanup(
     supplied, is the absolute instant the whole teardown must finish by; the
     escalation waits are capped by what is left before it.
     """
+    if supervised.allowance_expired:
+        return
+    supervised.start_cleanup()
     task = supervised.cleanup_task
-    if task is None or supervised.allowance_expired:
+    if task is None:
         return
     # The run's allowance and the wait's bound are different figures. The
     # report below names the allowance the run documented, because that is what

@@ -69,6 +69,7 @@ import typing as typ
 
 from cuprum._capture_cleanup import _cleanup_capture_sinks
 from cuprum._process_lifecycle import _shielded_cleanup, _terminate_all_shielded
+from cuprum._process_owner_seams import _OutputTransportOwner
 from cuprum._reclaim_reporting import _ReclaimFailure, _report_reclaim_failure
 from cuprum._stream_transport import _stream_transport
 from cuprum._subprocess_output_discard import _discard_outputs
@@ -275,19 +276,18 @@ async def _release_output_transports(
     is never read again, so releasing the parent's descriptor discards nothing
     a caller could still have wanted.
 
-    Which close to ask is decided through ``getattr`` rather than a type test,
-    because the two backends release a descriptor differently: the ``wait4``
-    owner reaps with ``wait4`` alone and closes nothing by itself, so it is
-    asked directly, while the fallback's read pipes belong to asyncio
+    Which close to ask is decided through the typed output-transport owner
+    seam, because the two backends release a descriptor differently: the
+    ``wait4`` owner reaps with ``wait4`` alone and closes nothing by itself, so
+    it is asked directly, while the fallback's read pipes belong to asyncio
     transports that close only at end-of-file — exactly what the descendant
     prevents — so each is asked to close. A transport releases its descriptor
     from the loop callback its close schedules, so the yield makes "close
     requested" mean "descriptor released" before control returns.
     """
-    close_owned = getattr(process, "close_output_transports", None)
-    if callable(close_owned):
+    if isinstance(process, _OutputTransportOwner):
         try:
-            close_owned()
+            process.close_output_transports()
         except Exception as error:  # ruff: ignore[blind-except] - the owner's close is best-effort and its failure is reported here.
             _report_reclaim_failure(
                 _ReclaimFailure(

@@ -8,12 +8,14 @@ cleanup outcome. They change for different reasons — the handle follows
 protocol — so they are separate units here.
 
 This module owns the second one. Every fallible step is named for what it can
-fail at: :meth:`_SupervisorRecord.read_final` stops at end of stream,
-:meth:`_SupervisorRecord.settle_cleanup` reaps the supervisor and records
-whether its cleanup can be trusted, and :meth:`_SupervisorRecord.mark_cleanup`
-records an outcome a *caller* forced. The allowance the host spent is recorded
-here too, because a later settlement in the same run must not start a second
-one.
+fail at: :meth:`_SupervisorRecord.read_exit` publishes the exit report without
+starting settlement, :meth:`_SupervisorRecord.start_cleanup` starts the
+settlement task on request, :meth:`_SupervisorRecord.read_final` stops at end
+of stream, :meth:`_SupervisorRecord.settle_cleanup` reaps the supervisor and
+records whether its cleanup can be trusted, and
+:meth:`_SupervisorRecord.mark_cleanup` records an outcome a *caller* forced.
+The allowance the host spent is recorded here too, because a later settlement
+in the same run must not start a second one.
 
 Only the standard library is imported, and nothing here signals a process: the
 handle owns delivery, this unit only records what the replies mean.
@@ -100,6 +102,11 @@ class _SupervisorRecord:
         self.returncode: int | None = None
         self.usage: ChildResourceUsage | None = None
         self._exit_at: float | None = None
+        # The record that ended the exit read, kept so cleanup settlement can
+        # reuse a final record the read already consumed instead of reading
+        # past the end of the channel.
+        self._exit_record: _Record = None
+        self._exit_read = False
         self.escalated = False
         self.cleanup_incomplete = False
         self.final_error: BaseException | None = None
@@ -134,15 +141,14 @@ class _SupervisorRecord:
         if allowance_expired:
             self.allowance_expired = True
 
-    async def await_exit(
-        self,
-        read_final: cabc.Callable[[], cabc.Awaitable[_Final | None]],
-    ) -> int:
-        """Read the command's exit record and start cleanup settlement.
+    async def read_exit(self) -> int:
+        """Read the command's exit record and publish its status.
 
-        *read_final* is the handle's own seam, supplied rather than resolved
-        here so a test that replaces it on the handle still changes what
-        cleanup reads. The record unit never looks the handle up itself.
+        This is a query over the supervisor's exit report: it records the
+        command's exit status and usage and keeps the record so a later
+        settlement can reuse it, but it starts no cleanup task. Settlement is
+        requested separately through :meth:`start_cleanup`, so a caller that
+        needs only the exit code does not begin reaping the supervisor.
 
         Returns
         -------
@@ -156,25 +162,49 @@ class _SupervisorRecord:
         """
         record = await self.next_record()
         self._exit_at = self.clock()
+        self._exit_record = record
+        self._exit_read = True
         match record:
-            case _Final():
+            case _Final() | _Exited():
                 self._publish_exit(record)
-                self.cleanup_task = asyncio.create_task(
-                    self._settle_and_report(record, read_final)
-                )
-            case _Exited():
-                self._publish_exit(record)
-                self.cleanup_task = asyncio.create_task(
-                    self._settle_and_report(None, read_final)
-                )
             case _:
-                self.cleanup_task = asyncio.create_task(
-                    self._settle_and_report(None, read_final)
-                )
+                pass
         if self.returncode is None:
             msg = f"the supervisor did not record the exit status of command {self.pid}"
             raise _SupervisedStatusMissingError(msg) from self.final_error
         return self.returncode
+
+    def start_cleanup(
+        self,
+        read_final: cabc.Callable[[], cabc.Awaitable[_Final | None]],
+    ) -> asyncio.Task[None] | None:
+        """Start cleanup settlement once and return its task.
+
+        *read_final* is the handle's own seam, supplied rather than resolved
+        here so a test that replaces it on the handle still changes what
+        cleanup reads. The record unit never looks the handle up itself.
+
+        The task is created only on the first request after the exit record
+        has been read, so repeated settlement calls observe the same task. It
+        does not start before the exit read completes because both the exit
+        read and settlement consume the same control channel. When the exit
+        read consumed a final record it is passed directly rather than read
+        from an exhausted channel.
+
+        Returns
+        -------
+        asyncio.Task[None] | None
+            The task that settles cleanup and reports its outcome, or ``None``
+            when the exit record has not been read yet.
+        """
+        if not self._exit_read:
+            return None
+        if self.cleanup_task is None:
+            final = self._exit_record if isinstance(self._exit_record, _Final) else None
+            self.cleanup_task = asyncio.create_task(
+                self._settle_and_report(final, read_final)
+            )
+        return self.cleanup_task
 
     def _publish_exit(self, record: _Exited | _Final) -> None:
         """Record the command fields both exit and final records carry."""
