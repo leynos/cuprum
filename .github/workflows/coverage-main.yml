@@ -163,7 +163,7 @@ jobs:
         # `UBICLOUD_RUNNERS == 'off'` lands this job on a hosted runner, which
         # has no proxy: the step is skipped and sccache takes the local disk.
         if: ${{ vars.UBICLOUD_RUNNERS != 'off' }}
-        uses: "leynos/shared-actions/.github/actions/export-ubicloud-cache-credentials@a9e83dc3b9692e13912aeef001968007f99d232f"
+        uses: "leynos/shared-actions/.github/actions/export-ubicloud-cache-credentials@ac64ac454151aefe368a7dbcf5e36b199f895267"
 
       - name: Set up sccache
         id: sccache
@@ -189,7 +189,7 @@ jobs:
       # same pinned toolchain the pull-request coverage job uses rather than
       # whatever the runner image ships.
       - name: Install Rust toolchain
-        uses: leynos/shared-actions/.github/actions/setup-rust@a9e83dc3b9692e13912aeef001968007f99d232f
+        uses: leynos/shared-actions/.github/actions/setup-rust@ac64ac454151aefe368a7dbcf5e36b199f895267
         with:
           toolchain: '1.88.0'
           cache-provider: external
@@ -199,7 +199,7 @@ jobs:
       # Trunk coverage runs the same native selector parity test as PR coverage.
       # The restored tool cache is optional, so provision the pinned binary.
       - name: Install mdtablefix
-        uses: leynos/shared-actions/.github/actions/install-mdtablefix@a9e83dc3b9692e13912aeef001968007f99d232f
+        uses: leynos/shared-actions/.github/actions/install-mdtablefix@ac64ac454151aefe368a7dbcf5e36b199f895267
         with:
           version: ${{ env.MDTABLEFIX_VERSION }}
 
@@ -208,7 +208,7 @@ jobs:
       # binary goes outside `~/.local/bin`, which the tool cache archives.
       - name: Install makeutil
         id: makeutil
-        uses: leynos/shared-actions/.github/actions/install-makeutil@a9e83dc3b9692e13912aeef001968007f99d232f
+        uses: leynos/shared-actions/.github/actions/install-makeutil@ac64ac454151aefe368a7dbcf5e36b199f895267
         with:
           bin-dir: ${{ runner.temp }}/makeutil/bin
 
@@ -254,7 +254,7 @@ jobs:
       # and without the check `always` would publish its coverage as the
       # authoritative baseline.
       - name: Generate coverage
-        uses: leynos/shared-actions/.github/actions/generate-coverage@a9e83dc3b9692e13912aeef001968007f99d232f
+        uses: leynos/shared-actions/.github/actions/generate-coverage@ac64ac454151aefe368a7dbcf5e36b199f895267
         env:
           # The same warnings posture and the same core budget the
           # uninstrumented run used.
@@ -298,7 +298,7 @@ jobs:
         # A dispatch may start from any branch, and CodeScene accepts uploads
         # only for the branch it analyses, so the ref is part of the guard.
         if: steps.codescene-token.outputs.available == 'true' && github.ref == 'refs/heads/main'
-        uses: leynos/shared-actions/.github/actions/upload-codescene-coverage@a9e83dc3b9692e13912aeef001968007f99d232f
+        uses: leynos/shared-actions/.github/actions/upload-codescene-coverage@ac64ac454151aefe368a7dbcf5e36b199f895267
         with:
           format: cobertura
           mode: upload
