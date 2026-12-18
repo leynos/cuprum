@@ -146,12 +146,12 @@ The survey behind these figures is in `Context and orientation`.
 The original ceilings were 2,400 net code lines and 26 non-ExecPlan files. The
 change exceeded both, the overrun was escalated rather than waived, and the
 repository owner authorized raising the ceilings to the figures above on
-2026-12-18 (D25). At `108bdd341` the change measures 8,578 net code lines over
-44 code files and 50 non-ExecPlan files, so it is within both amended limits.
-Documentation (175 of 220), snapshots (8 of 80) and configuration (0 of 20)
-were within their unchanged limits. The measured table, the budget account, and
-what was done to limit duplication, reinvention and unnecessary code are in
-`Outcomes & retrospective`.
+2026-12-18 (D25). Measured at the rebased head (merge base `9a3cf2b0e`) the
+change is 8,578 net code lines over 44 code files and 50 non-ExecPlan files, so
+it is within both amended limits. Documentation (175 of 220), snapshots (8 of
+80) and configuration (0 of 20) were within their unchanged limits. The
+measured table, the budget account, and what was done to limit duplication,
+reinvention and unnecessary code are in `Outcomes & retrospective`.
 
 Other triggers:
 
@@ -836,22 +836,22 @@ take effect when the user approves the plan.
   code lines and 60 non-ExecPlan files. The original ceilings were exceeded and
   the overrun had been recorded as an escalation, not waived, on the basis that
   accepting or re-baselining it was the repository owner's decision. The owner
-  authorized the exception; at `108bdd341` the change measures 8,578 net code
-  lines over 44 code files and 50 non-ExecPlan files, so it is within both
-  amended ceilings. The documentation (175 of 220), snapshot (8 of 80) and
-  configuration (0 of 20) ceilings are unchanged and were already met. The
-  account recorded in `Outcomes & retrospective` states where the budget went —
-  6,598 lines in the harness helpers, 1,577 in unit tests, 366 in behaviour
-  tests, 37 in the feature, with 4,429 of the 8,563 added Python lines
-  executable and the rest docstrings, blank lines and comments — and what was
-  done to limit duplication, reinvention and unnecessary code: the duplication
-  gate passes with no exception; the 41 fault installers share six generic
-  mechanisms, one patch/rollback path and no dispatch table; rules share one
-  engine; field sets are derived from the dataclasses; existing support modules
-  and production internals are reused; planning-time reductions and review-time
-  replacements removed known dead or vacuous code. No pruning pass over the
-  whole harness was done, and no section was cut, no rule weakened and no fault
-  dropped to fit a budget.
+  authorized the exception; the rebased head (merge base `9a3cf2b0e`) measures
+  8,578 net code lines over 44 code files and 50 non-ExecPlan files, so it is
+  within both amended ceilings. The documentation (175 of 220), snapshot (8 of
+  80) and configuration (0 of 20) ceilings are unchanged and were already met.
+  The account recorded in `Outcomes & retrospective` states where the budget
+  went — 6,598 lines in the harness helpers, 1,577 in unit tests, 366 in
+  behaviour tests, 37 in the feature, with 4,429 of the 8,563 added Python
+  lines executable and the rest docstrings, blank lines and comments — and what
+  was done to limit duplication, reinvention and unnecessary code: the
+  duplication gate passes with no exception; the 41 fault installers share six
+  generic mechanisms, one patch/rollback path and no dispatch table; rules
+  share one engine; field sets are derived from the dataclasses; existing
+  support modules and production internals are reused; planning-time reductions
+  and review-time replacements removed known dead or vacuous code. No pruning
+  pass over the whole harness was done, and no section was cut, no rule
+  weakened and no fault dropped to fit a budget.
 
 ## Outcomes & retrospective
 
@@ -869,15 +869,16 @@ host, not because they implicated the change.
 
 The `Tolerances` size ceilings were exceeded under the original 2,400 net code
 lines and 26 non-ExecPlan files, escalated, and raised by the repository owner
-to 10,000 lines and 60 files on 2026-12-18 (D25). Measured at `108bdd341` the
-change is 8,578 net code lines over 44 code files and 50 non-ExecPlan files,
-inside both amended limits. Documentation (175 of 220), snapshots (8 of 80) and
-configuration (0 of 20) are within their unchanged limits. Of the 8,563 added
-Python lines, 4,429 are executable and the rest is the NumPy docstrings that
-`interrogate --fail-under 100` forces and the splitting that the 400-line
-module cap forces. No section was cut and no check dropped to fit. The budget
-account — where the lines went and what was done to keep duplication,
-reinvention and unnecessary code down — is in the table and paragraphs below.
+to 10,000 lines and 60 files on 2026-12-18 (D25). Measured at the rebased head
+(merge base `9a3cf2b0e`) the change is 8,578 net code lines over 44 code files
+and 50 non-ExecPlan files, inside both amended limits. Documentation (175 of
+220), snapshots (8 of 80) and configuration (0 of 20) are within their
+unchanged limits. Of the 8,563 added Python lines, 4,429 are executable and the
+rest is the NumPy docstrings that `interrogate --fail-under 100` forces and the
+splitting that the 400-line module cap forces. No section was cut and no check
+dropped to fit. The budget account — where the lines went and what was done to
+keep duplication, reinvention and unnecessary code down — is in the table and
+paragraphs below.
 
 1. `make test`'s Python suite runs the matrix module, which collects 118 items
    (the 112 specification items and four guards), plus the seeded-fault,
@@ -967,19 +968,20 @@ What changed from the plan:
   26 non-ExecPlan files. The change exceeded the code and file ceilings; the
   overrun was escalated rather than waived, and on 2026-12-18 the owner
   authorized raising the ceilings to 10,000 net code lines and 60 non-ExecPlan
-  files (D25). Measured against the comparison base `ad74c78a6` (`origin/main`)
-  at this head, the change is within the amended limits. The figure is a
+  files (D25). Measured against the merge base of this head with `origin/main`
+  (`9a3cf2b0e`), the change is within the amended limits. The figure is a
   point-in-time measurement: it moves whenever a further repair lands, so the
   number below is the one this head was measured at rather than a constant.
   Reproduce it with:
 
   ```bash
-  git diff --numstat ad74c78a6 HEAD |
+  BASE=$(git merge-base HEAD origin/main)
+  git diff --numstat "$BASE" HEAD |
     awk -F'\t' '$3 ~ /\.(py|feature)$/ && $3 !~ /^docs\// { a += $1; d += $2; n++ }
                END { print n " files, " a - d " net lines" }'
   ```
 
-  `git diff --numstat ad74c78a6 HEAD -- . ':!docs/execplans' | wc -l` gives the
+  `git diff --numstat "$BASE" HEAD -- . ':!docs/execplans' | wc -l` gives the
   non-ExecPlan file count.
 
   | Category                             | Limit              | Measured                | Verdict |
