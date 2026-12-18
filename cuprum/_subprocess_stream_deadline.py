@@ -84,8 +84,13 @@ async def _reconcile_collection_timeout(
     exc: TimeoutError,
     reconcile: _Reconcile,
     expiry: _CollectionExpiry,
-) -> _DrainPair | None:
-    """Reconcile a collection expiry, returning only a preserving drain."""
+) -> _DrainPair:
+    """Reconcile a collection expiry, or raise the run's timeout.
+
+    A non-expiry ``TimeoutError`` is reconciled and re-raised unchanged. This
+    scope's own expiry always raises through :func:`_handle_stream_timeout`,
+    returning the preserving drain only when the caller asked for it.
+    """
     if not isinstance(exc, _CollectionExpiredError):
         # Not this scope's expiry, so an ordinary failure wearing a
         # ``TimeoutError``. Reconcile without capturing, then re-raise it
@@ -137,7 +142,6 @@ async def _reconcile_collection_timeout(
         stderr_text=stderr_drain.payload,
         timeout=_reported_timeout(ctx.execution),
     )
-    return None
 
 
 def _work_active(
@@ -296,6 +300,25 @@ def _supervised_deadline_expired(
     return remaining <= 0
 
 
+def _pipe_window_bound(
+    execution: _SubprocessExecution,
+    state: _DrainState,
+) -> tuple[float, bool]:
+    """Start the pipe window if needed and return its bound.
+
+    Returns
+    -------
+    tuple[float, bool]
+        The seconds left in the pipe window, and whether an expiry now
+        preserves the command's result.
+    """
+    if state.settled_since is None:
+        state.settled_since = state.clock()
+    bound, preserves = _eof_bound(execution, state)
+    state.preserve = preserves
+    return bound, preserves
+
+
 def _drain_bound(
     execution: _SubprocessExecution,
     tasks: _RunTaskOwnership,
@@ -318,21 +341,13 @@ def _drain_bound(
                 state.writer,
             ):
                 return 0.0, False
-            if state.settled_since is None:
-                state.settled_since = state.clock()
-            bound, preserves = _eof_bound(execution, state)
-            state.preserve = preserves
-            return bound, preserves
+            return _pipe_window_bound(execution, state)
         return remaining, False
     if _work_active(execution, tasks, state):
         state.settled_since = None
         state.preserve = False
         return _work_remaining(execution, state.work_started, state.clock), False
-    if state.settled_since is None:
-        state.settled_since = state.clock()
-    bound, preserves = _eof_bound(execution, state)
-    state.preserve = preserves
-    return bound, preserves
+    return _pipe_window_bound(execution, state)
 
 
 def _line_work_is_late(
@@ -377,9 +392,15 @@ def _continue_after_wait(
         # The work window expired and the work is now settled; give the pipe
         # its own short window rather than failing on the old one.
         state.settled_since = now
-        return
-    if now >= state.settled_since + _INCOMPLETE_CLEANUP_DRAIN_S:
-        raise _CollectionExpiredError(preserve=state.preserve)
+    # Re-read the recorded completion before judging expiry: an on-time
+    # callback that finished during the wait renews the window to its own end,
+    # exactly as `_eof_bound` and the proven path already do. No completion
+    # leaves the original anchor in place, so a held pipe still expires on
+    # schedule.
+    bound, preserves = _eof_bound(execution, state)
+    state.preserve = preserves
+    if bound <= 0:
+        raise _CollectionExpiredError(preserve=preserves)
 
 
 __all__ = [

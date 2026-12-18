@@ -81,6 +81,31 @@ def _park_a_reader_that_never_stops() -> tuple[
     return asyncio.ensure_future(never_stops()), handling, release
 
 
+async def _await_released(
+    task: asyncio.Task[typ.Any],
+    *,
+    sentinel: str | None,
+    label: str,
+) -> None:
+    """Require a released helper task to finish, retrieving its outcome.
+
+    A bare ``asyncio.wait`` only observes the task: a reader that kept
+    running, or that failed for another reason, would pass silently. When
+    *sentinel* names the expected failure the released task must raise it;
+    otherwise the task must complete or be cancelled as arranged.
+    """
+    done, _ = await asyncio.wait({task}, timeout=2.0)
+    assert task in done, f"the released {label} must finish; it stayed pending"
+    if sentinel is not None:
+        with pytest.raises(AssertionError, match=sentinel):
+            await task
+        return
+    try:
+        await task
+    except asyncio.CancelledError:
+        assert task.cancelled(), f"the {label} must be cancelled, not fail"
+
+
 async def _assert_abandonment_released(
     process: asyncio.subprocess.Process,
     directory: Path,
@@ -152,7 +177,11 @@ def test_an_abandoned_settlement_releases_captures_and_transports(
                 await _assert_abandonment_released(process, tmp_path)
             finally:
                 release.set()
-                await asyncio.wait({reader}, timeout=2.0)
+                await _await_released(
+                    reader,
+                    sentinel="owes no capture",
+                    label="reader",
+                )
 
     asyncio.run(run_case())
 
@@ -270,7 +299,11 @@ def test_a_cancelled_production_reconcile_releases_the_run(
                 await _assert_abandonment_released(process, tmp_path)
             finally:
                 release.set()
-                await asyncio.wait({reader}, timeout=2.0)
+                await _await_released(
+                    reader,
+                    sentinel="owes no capture",
+                    label="reader",
+                )
 
     asyncio.run(run_case())
 
@@ -283,27 +316,16 @@ def test_cancelling_during_the_close_still_removes_the_spill(
 
     A spill handle marks itself closed before it awaits the file close, so a
     cancellation landing inside that await would skip the unlink and leave a
-    retry that is already a no-op. The close is gated at its first suspension
-    point so the cancellation provably lands while it is in progress, rather
-    than before it starts.
+    retry that is already a no-op. The underlying file close is parked after
+    the handle has set ``closed``, so the cancellation provably lands in that
+    window rather than before the close claims the handle.
     """
-    from cuprum._capture_types import SpillHandle
+    import threading
 
-    entered = asyncio.Event()
-    gate = asyncio.Event()
-    real_close = SpillHandle.close
+    from cuprum._capture_file import _FileAccumulator
 
-    async def gated_close(
-        self: SpillHandle,
-        *,
-        remove: bool = True,
-    ) -> None:
-        """Signal that the close has begun, wait for the gate, then close."""
-        entered.set()
-        await gate.wait()
-        await real_close(self, remove=remove)
-
-    monkeypatch.setattr(SpillHandle, "close", gated_close)
+    entered = threading.Event()
+    gate = threading.Event()
     policy = FileBackedCapture(spill_threshold_bytes=None, directory=tmp_path)
     settings = _DecodeSettings("utf-8", "strict", capture_bytes=False)
 
@@ -315,6 +337,17 @@ def test_cancelling_during_the_close_still_removes_the_spill(
         assert await asyncio.to_thread(os.listdir, tmp_path), (
             "the primed capture must create a spill"
         )
+        handle = typ.cast("_FileAccumulator", sink)._handle
+        assert handle is not None, "the primed capture must publish a spill handle"
+        real_close = handle.file.close
+
+        def parked_close() -> None:
+            """Signal that the file close is parked, wait, then close."""
+            entered.set()
+            gate.wait()
+            real_close()
+
+        monkeypatch.setattr(handle.file, "close", parked_close)
         ctx = _CollectionContext(
             process=typ.cast("asyncio.subprocess.Process", None),
             execution=_execution(policy),
@@ -322,7 +355,11 @@ def test_cancelling_during_the_close_still_removes_the_spill(
             pid=None,
         )
         release = asyncio.ensure_future(_release_abandoned_run(ctx))
-        await asyncio.wait_for(entered.wait(), 5.0)
+        entered_in_time = await asyncio.to_thread(entered.wait, 5.0)
+        assert entered_in_time, "the underlying file close must be reached"
+        assert handle.closed, (
+            "the cancellation must land after the close has claimed the handle"
+        )
         release.cancel()
         await asyncio.sleep(0)
         gate.set()
@@ -375,7 +412,11 @@ def test_an_expiry_reclaims_a_parked_stdin_writer_before_it_releases(
             await asyncio.wait_for(reclaim, 5.0)
         finally:
             release.set()
-            await asyncio.wait({writer}, timeout=2.0)
+            await _await_released(
+                writer,
+                sentinel="owes nothing",
+                label="writer",
+            )
 
     asyncio.run(run_case())
 
@@ -520,7 +561,7 @@ def test_a_finished_reconcile_closes_a_parked_writers_stdin() -> None:
             return stdin.is_closing()
         finally:
             release.set()
-            await asyncio.wait({writer}, timeout=2.0)
+            await _await_released(writer, sentinel=None, label="writer")
             process.kill()
             await process.wait()
 
@@ -572,7 +613,8 @@ def test_a_cancellation_during_the_stdin_close_is_not_swallowed(
         parked.set()
         with pytest.raises(asyncio.CancelledError):
             await asyncio.wait_for(release, 5.0)
-        await asyncio.wait({writer}, timeout=1.0)
+        writer.cancel()
+        await _await_released(writer, sentinel=None, label="writer")
 
     asyncio.run(run_case())
 
@@ -624,7 +666,10 @@ def test_an_abandoned_runs_late_chunk_creates_no_spill_file(
 
         reader = asyncio.ensure_future(parked())
         tasks = _owned_tasks((reader, None), (sink, None))
-        execution = _execution(policy)
+        execution = dc.replace(
+            _execution(policy),
+            process_group=ProcessGroupPolicy.SUPERVISE_DESCENDANTS,
+        )
         # A real holder rather than an absent process: the reconcile now
         # settles its readers inside the cleanup window and goes on to release
         # this run's output transports, which needs a process to release from.
@@ -657,7 +702,11 @@ def test_an_abandoned_runs_late_chunk_creates_no_spill_file(
                 )
             finally:
                 release.set()
-                await asyncio.wait({reader}, timeout=2.0)
+                await _await_released(
+                    reader,
+                    sentinel="owes no capture",
+                    label="reader",
+                )
 
     assert asyncio.run(run_case()) == [], (
         "a chunk absorbed after abandonment must not create a spill file"

@@ -87,6 +87,12 @@ class _DrainContext:
     observation: _StageObservation | None = None
     discard_on_cancel: asyncio.Event | None = None
     capture_bytes: bool = False
+    # Whether settling abandons a reader that outlives the cleanup window.
+    # Only a supervised run opts in: its cleanup owns a bounded allowance, so
+    # a reader that ignores cancellation must not hold the run open. The
+    # INHERIT, OWN_GROUP and pipeline routes keep the unbounded gather so a
+    # slower reader's capture is still retained.
+    bounded_settle: bool = False
 
     @property
     def capturing(self) -> bool:

@@ -270,14 +270,13 @@ async def _collect_stream_output(
             _settle_group_and_reconcile_consumers,
             _CollectionExpiry(preserve=preserve),
         )
-        if drained is not None:
-            await _finalize_captures_and_raise_if_io_finished_late(
-                execution,
-                writer,
-                drained,
-                tasks.captures,
-            )
-            return drained
+        await _finalize_captures_and_raise_if_io_finished_late(
+            execution,
+            writer,
+            drained,
+            tasks.captures,
+        )
+        return drained
     except BaseException:
         await _reconcile_within_allowance(
             ctx,
