@@ -1205,30 +1205,29 @@ The extension is not built before that run, because `test_pipeline.py` aborts
 with it installed, so the modules that compile it carry the
 `distribution-artefacts` `xdist_group` marker and share one worker rather than
 contending on one build lock, or racing over `rust/target/maturin/` (#799).
-`PYTEST_PURE_WORKERS` does not reach the coverage action. Three
-batches that build nothing are the exception, and only on the
-`make test-python` path: the `cuprum/unittests` batch (waiting on timeouts and
-child processes), the `tests/test_ci_*` workflow contracts and the
-`tests/behaviour` modules run there with `PYTEST_PURE_WORKERS` (default `4`) and
-`--dist $(PYTEST_PURE_DIST)` (default `loadfile`, which keeps each module's
-fixtures on one worker). Measured on the same two cores: the unit batch took
-561 s serial, 268 s under `-n 2 loadfile` (`load` 281 s, `worksteal` 261 s with
-one timing-sensitive failure) and 148 s under `-n 4 loadfile` (the one
-timing-sensitive `rusage` assertion it exposed now spins the child past a
-scheduler tick); the workflow contracts took 123 s serial, 66 s at two workers
-and 72 s at four; the first behaviour batch 58 s and 32 s at two. Four workers
-win on the unit batch because it waits on timeouts and children rather than the
-CPU, and the contracts gain nothing past two, so four is a compromise that
-never loses by more than about ten percent. The `scripts/tests` batches gained
-nothing and stay serial. `-n auto` is rejected for the coverage configuration:
-it reads the host's core count, not the two cores that job is billed for. The
-hosted matrix is the exception: `.github/workflows/ci.yml` sets
-`PYTEST_WORKERS=auto` for the supported non-pure batches and grouped modules,
-after `make develop` has built once. The pure batches keep their own worker
-count there. `tests/test_ci_pure_batch_routing_contract.py` drives the
-`test-python` recipe with a stubbed `uv` and asserts the recorded worker count
-and `--dist` option for each batch, including the `PYTEST_PURE_WORKERS=0`
-opt-out.
+`PYTEST_PURE_WORKERS` does not reach the coverage action. Three batches that
+build nothing are the exception, and only on the `make test-python` path: the
+`cuprum/unittests` batch (waiting on timeouts and child processes), the
+`tests/test_ci_*` workflow contracts and the `tests/behaviour` modules run
+there with `PYTEST_PURE_WORKERS` (default `4`) and `--dist $(PYTEST_PURE_DIST)`
+(default `loadfile`, which keeps each module's fixtures on one worker).
+Measured on the same two cores: the unit batch took 561 s serial, 268 s under
+`-n 2 loadfile` (`load` 281 s, `worksteal` 261 s with one timing-sensitive
+failure) and 148 s under `-n 4 loadfile` (the one timing-sensitive `rusage`
+assertion it exposed now spins the child past a scheduler tick); the workflow
+contracts took 123 s serial, 66 s at two workers and 72 s at four; the first
+behaviour batch 58 s and 32 s at two. Four workers win on the unit batch
+because it waits on timeouts and children rather than the CPU, and the
+contracts gain nothing past two, so four is a compromise that never loses by
+more than about ten percent. The `scripts/tests` batches gained nothing and
+stay serial. `-n auto` is rejected for the coverage configuration: it reads the
+host's core count, not the two cores that job is billed for. The hosted matrix
+is the exception: `.github/workflows/ci.yml` sets `PYTEST_WORKERS=auto` for the
+supported non-pure batches and grouped modules, after `make develop` has built
+once. The pure batches keep their own worker count there.
+`tests/test_ci_pure_batch_routing_contract.py` drives the `test-python` recipe
+with a stubbed `uv` and asserts the recorded worker count and `--dist` option
+for each batch, including the `PYTEST_PURE_WORKERS=0` opt-out.
 
 Three of the `cuprum/unittests` modules build when the Rust toolchain is
 present, and they are the exception to that exception: they run in one serial
