@@ -124,6 +124,11 @@ def _parsed_workflow(source: str, workflow_name: str) -> dict[object, object]:
     served stale, and a failed parse raises, which `functools.cache` does not
     store. Callers must not see this shared document: `read_workflow` hands out
     a deep copy, because the mutation contracts edit what they are given.
+
+    Returns
+    -------
+    dict[object, object]
+        The shared parsed document, which the caller must not mutate.
     """
     return parse_document(source, workflow_name)
 

@@ -183,7 +183,11 @@ def test_the_python_suite_never_outnumbers_the_billed_vcpus() -> None:
         assert isinstance(workers, str), (
             f"{workflow_name}:{job_name} coverage must declare pytest-workers"
         )
-        assert workers.isdigit() and 0 < int(workers) <= UBICLOUD_VCPUS, (
+        assert workers.isdigit(), (
+            f"{workflow_name}:{job_name} coverage pytest workers must be a "
+            f"positive integer, got {workers!r}"
+        )
+        assert 0 < int(workers) <= UBICLOUD_VCPUS, (
             f"{workflow_name}:{job_name} coverage pytest workers must be between "
             f"1 and the {UBICLOUD_VCPUS} billed vCPUs, got {workers!r}"
         )
