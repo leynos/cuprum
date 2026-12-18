@@ -1198,11 +1198,14 @@ workflow) and reports each defect, and
 `tests/test_ci_test_coverage_overlap.py::test_the_coverage_thread_budget_is_the_billed_vcpu_count`
 enforces the rule for both workflows.
 
-The coverage gate's pytest stays serial, with no parallel batches.
-`PYTEST_WORKERS` defaults to `0` and the coverage action runs with
-`pytest-workers: ''`, because the batches compile and reuse the same Cargo
-target directory and xdist workers would contend on one build lock rather than
-overlap. `PYTEST_PURE_WORKERS` does not reach the coverage action. Three
+The coverage gate's pytest runs on two xdist workers, one per billed vCPU.
+`PYTEST_WORKERS` still defaults to `0` for `make test-python`, and the coverage
+action runs with `pytest-workers: '2'` and `PYTEST_ADDOPTS=--dist loadgroup`.
+The extension is not built before that run, because `test_pipeline.py` aborts
+with it installed, so the modules that compile it carry the
+`distribution-artefacts` `xdist_group` marker and share one worker rather than
+contending on one build lock, or racing over `rust/target/maturin/` (#799).
+`PYTEST_PURE_WORKERS` does not reach the coverage action. Three
 batches that build nothing are the exception, and only on the
 `make test-python` path: the `cuprum/unittests` batch (waiting on timeouts and
 child processes), the `tests/test_ci_*` workflow contracts and the
