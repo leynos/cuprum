@@ -31,7 +31,7 @@ import subprocess  # ruff: ignore[suspicious-subprocess-import] - this isolated 
 import typing as typ
 
 from cuprum._constants import STDERR_STREAM, STDIN_STREAM, STDOUT_STREAM, PipeStream
-from cuprum._process_lifecycle import _terminate_all_shielded
+from cuprum._process_lifecycle import _shielded_cleanup, _terminate_all_shielded
 from cuprum._rusage import (
     ChildResourceUsage,
     _ChildRusageSnapshot,
@@ -161,7 +161,9 @@ async def spawn_wait4_process(
             # stop without waiting for or escalating anything. Awaiting it
             # directly, then killing it as a last resort, keeps this path's
             # bound even when a supervisor stalls, and never signals a group.
-            await _settle_raw_supervisor(process)
+            # The settlement is shielded because a cancellation arriving now
+            # must not abandon a stalled supervisor un-killed and unreaped.
+            await _shielded_cleanup(_settle_raw_supervisor(process))
         else:
             await _settle_spawned_child(
                 process,

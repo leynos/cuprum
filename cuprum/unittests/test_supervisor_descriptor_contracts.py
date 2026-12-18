@@ -8,6 +8,7 @@ must release every descriptor they acquired.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import errno
 import logging
 import os
@@ -21,6 +22,7 @@ import pytest
 if typ.TYPE_CHECKING:
     from cuprum._supervisor_channel import _AsyncFrameReader
 
+from cuprum import _supervisor_signals
 from cuprum._supervisor_fds import above_standard
 from cuprum._supervisor_process import (
     _SupervisedProcess,
@@ -39,6 +41,7 @@ from cuprum.unittests._supervisor_review_support import (
     _AsyncioDelegate,
     _ChattyChannelReader,
     _EmptyChannelReader,
+    _FailureRecordReader,
     _linux_only,
     _MalformedThenEndReader,
     _posix_only,
@@ -183,15 +186,58 @@ def test_a_recovered_started_record_reports_a_hung_up_handshake(
     )
 
 
-def test_a_pre_command_failure_reports_no_missing_record(
+def test_a_pre_command_failure_record_reports_no_missing_record(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """A failure before any command existed has no cleanup to call unproven.
+    """A drained pre-command failure confirms no subtree existed.
 
-    This is the mirror of the case above: the flag is false *and* the reclaim
-    recovers no started record, which together say no subtree was ever created.
-    Reporting a missing record here would invent a command the supervisor never
-    started.
+    The failure record is the evidence that distinguishes this from a silent
+    supervisor death: it names a stage the supervisor reaches before creating
+    the command, so there is no cleanup whose outcome could be unproven.
+    """
+    with caplog.at_level(logging.WARNING, logger="cuprum._supervised_cleanup"):
+        _reclaim_and_report(
+            typ.cast("asyncio.subprocess.Process", _ReapedDelegate()),
+            context=_ReclaimContext(
+                reader=typ.cast("_AsyncFrameReader", _FailureRecordReader("spawn")),
+                command_existed=False,
+            ),
+        )
+
+    assert "cuprum.supervised_record_missing" not in caplog.text, (
+        "a supervisor that reported a pre-command failure must not report a "
+        f"missing record; got {caplog.messages!r}"
+    )
+
+
+def test_a_handshake_confirmed_pre_command_failure_reports_no_missing_record(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The handshake's own failure confirmation also suppresses the report."""
+    with caplog.at_level(logging.WARNING, logger="cuprum._supervised_cleanup"):
+        _reclaim_and_report(
+            typ.cast("asyncio.subprocess.Process", _ReapedDelegate()),
+            context=_ReclaimContext(
+                reader=typ.cast("_AsyncFrameReader", _EmptyChannelReader()),
+                command_existed=False,
+                pre_command_failure=True,
+            ),
+        )
+
+    assert "cuprum.supervised_record_missing" not in caplog.text, (
+        "a handshake-confirmed pre-command failure must not report a missing "
+        f"record; got {caplog.messages!r}"
+    )
+
+
+def test_a_silent_startup_exit_reports_unknown_cleanup(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A supervisor that dies silently may have created a command first.
+
+    With neither a started record nor a failure record, the supervisor could
+    have been killed between creating the command and announcing it. The
+    cleanup is therefore unproven and must be reported, not suppressed.
     """
     with caplog.at_level(logging.WARNING, logger="cuprum._supervised_cleanup"):
         _reclaim_and_report(
@@ -202,9 +248,31 @@ def test_a_pre_command_failure_reports_no_missing_record(
             ),
         )
 
-    assert "cuprum.supervised_record_missing" not in caplog.text, (
-        "a supervisor that never created a command must not report a missing "
-        f"record; got {caplog.messages!r}"
+    assert "cuprum.supervised_record_missing" in caplog.text, (
+        "a silent startup exit leaves cleanup unproven and must be reported; "
+        f"got {caplog.messages!r}"
+    )
+
+
+def test_a_drained_supervision_failure_still_reports_unknown_cleanup(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A post-command failure stage is not a pre-command confirmation."""
+    with caplog.at_level(logging.WARNING, logger="cuprum._supervised_cleanup"):
+        _reclaim_and_report(
+            typ.cast("asyncio.subprocess.Process", _ReapedDelegate()),
+            context=_ReclaimContext(
+                reader=typ.cast(
+                    "_AsyncFrameReader",
+                    _FailureRecordReader("supervision"),
+                ),
+                command_existed=False,
+            ),
+        )
+
+    assert "cuprum.supervised_record_missing" in caplog.text, (
+        "a supervision-stage failure does not prove no command existed; got "
+        f"{caplog.messages!r}"
     )
 
 
@@ -519,6 +587,39 @@ def test_relocation_failure_closes_the_descriptor(
             os.fstat(read_fd)
     finally:
         os.close(write_fd)
+
+
+def test_failed_write_end_relocation_closes_the_relocated_read_end(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A failed write-end relocation must not leak the relocated read end."""
+    seen: list[int] = []
+    relocated: list[int] = []
+
+    def relocate_then_fail(fd: int) -> int:
+        """Relocate the read end, then refuse the write end."""
+        seen.append(fd)
+        if relocated:
+            os.close(fd)
+            raise OSError(errno.EMFILE, "too many open files")
+        new_fd = os.dup(fd)
+        os.close(fd)
+        relocated.append(new_fd)
+        return new_fd
+
+    monkeypatch.setattr(_supervisor_signals, "above_standard", relocate_then_fail)
+
+    try:
+        with pytest.raises(OSError, match="too many open files"):
+            _supervisor_signals.install_signal_handlers({"terminate": False})
+        assert relocated, "the read end must relocate before the write end fails"
+        for fd in (seen[0], relocated[0], seen[1]):
+            with pytest.raises(OSError, match="Bad file descriptor"):
+                os.fstat(fd)
+    finally:
+        for fd in (*seen, *relocated):
+            with contextlib.suppress(OSError):
+                os.close(fd)
 
 
 @pytest.mark.parametrize("missing", ["stdout", "stderr"], ids=["stdout", "stderr"])

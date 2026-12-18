@@ -29,11 +29,13 @@ from pathlib import Path
 from cuprum._process_lifecycle import _shielded_cleanup
 from cuprum._subprocess_timeout import _raise_timeout_expired, _TimeoutContext
 from cuprum._supervisor_channel import _AsyncFrameReader
+from cuprum._supervisor_failures import _raise_failure
 from cuprum._supervisor_fds import above_standard
 from cuprum._supervisor_handshake import _read_started
 from cuprum._supervisor_protocol import (
     _MAX_SPAWN_REQUEST_BYTES,
     _PROTOCOL_VERSION,
+    _Failure,
 )
 from cuprum._supervisor_reclaim import (
     _reclaim_supervisor,
@@ -323,28 +325,32 @@ async def spawn_supervised_process(
     parent_sock.setblocking(_NON_BLOCKING)
     reader = _AsyncFrameReader(parent_sock)
     completed = False
-    # Whether the supervisor reported a command before the setup failed. A
-    # failure before it did — a refused subreaper, an unreadable request, a
-    # refused spawn — never created a descendant subtree, so there is no
-    # cleanup to report as unproven.
+    # Whether the supervisor reported a command before the setup failed, and
+    # whether it confirmed a failure stage that precedes any command. Only that
+    # confirmation proves there is no subtree whose cleanup could be unproven;
+    # a silent exit with neither is reported as an unknown outcome.
     command_existed = False
+    pre_command_failure = False
     try:
         startup_timeout = None
         if config.deadline is not None:
             startup_timeout = config.deadline - config.clock()
-        started = await _read_started(
+        outcome = await _read_started(
             reader,
             config.argv,
             startup_timeout=startup_timeout,
             configured_timeout=config.configured_timeout,
         )
+        if isinstance(outcome, _Failure):
+            pre_command_failure = outcome.is_pre_command
+            _raise_failure(outcome, config.argv)
         command_existed = True
         completed = True
         process = _SupervisedProcess(
             delegate,
             parent_sock,
             reader,
-            started.pid,
+            outcome.pid,
         )
         process.configure(observation=config.observation, grace=config.grace)
         return process
@@ -363,6 +369,7 @@ async def spawn_supervised_process(
                             observation=config.observation,
                             reader=reader,
                             command_existed=command_existed,
+                            pre_command_failure=pre_command_failure,
                         ),
                     )
                 )

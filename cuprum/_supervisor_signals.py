@@ -91,10 +91,13 @@ def install_signal_handlers(flags: dict[str, bool]) -> _WakeUpPipe:
         # request memfd reuse that number; after it is closed the wake-up pipe
         # would otherwise reuse the same slot and be closed by
         # ``close_standard_streams``. Keep both ends above the standard streams.
-        pipe = _WakeUpPipe(
-            above_standard(read_fd),
-            above_standard(write_fd),
-        )
+        # Each relocation is recorded on ``pipe`` before the next can fail, so
+        # the rollback below closes a relocated read end even when relocating
+        # the write end raises.
+        relocated_read = above_standard(read_fd)
+        pipe = _WakeUpPipe(relocated_read, write_fd)
+        relocated_write = above_standard(write_fd)
+        pipe = _WakeUpPipe(relocated_read, relocated_write)
         os.set_blocking(pipe.write_fd, False)
 
         def _terminate(_number: int, _frame: object) -> None:
