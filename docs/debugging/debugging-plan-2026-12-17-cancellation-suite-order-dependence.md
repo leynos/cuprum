@@ -158,4 +158,49 @@ experiment must distinguish the hypotheses.
 
 ## Experiment results
 
-To be completed by `alchemist`.
+Executed by `alchemist` at `e39043aa4` in detached scratch worktrees, using the
+main worktree's `pytest` with `CUPRUM_REQUIRE_RUST_EXTENSION=` (empty). Host
+load at the start: `capacity 4, held 4, healthy, caching through sccache`, max
+compile wait 21.1 s.
+
+### H1 — not-falsified, high confidence
+
+Restoring the module-level binding reproduced the failure:
+`4 failed, 1 passed in 240.96 s` (`/tmp/alchemist-h1-stale-binding.log`), with
+four occurrences of
+`TypeError: the installed Rust extension has no pipeline pump entry point` at
+`_pipeline_pump_entry.py:68`, surfacing in the test as "the pump worker did not
+start within the deadline". The missing submission, not a late worker, is the
+mechanism.
+
+Two controls widened the finding beyond the plan's framing:
+
+- The cancellation module **alone** fails on that tree (`3 failed, 1 passed`,
+  `/tmp/alchemist-h1-stale-binding-control-alone.log`) once two of its tests
+  share a process. A cross-module pairing is not required to expose it.
+- A single cancellation test passes on the same tree
+  (`/tmp/alchemist-h1-singletest.log`), confirming the binding — not the code
+  path — is the discriminator.
+
+### H2 — inconclusive; precondition never met
+
+Both specified runs passed (`11 passed` each, including a reverse-order run).
+The verdict is not "falsified" because the chosen preceding module installs no
+pump double and leaves no blocked worker, so it cannot create H2's
+precondition. Settling H2 needs a purpose-built preceding module whose double
+blocks on an event.
+
+### H3 — disconfirmed as the cause
+
+The specified pairing passes unmodified in ~0.5 s, so a wide deadline cannot
+discriminate. The decisive variant — the failing H1 tree with
+`_WORKER_DEADLINE_S = 600.0` — still fails, as a 90 s pytest timeout
+(`/tmp/alchemist-h3-decisive-600s.log`). The timed-out thread is parked at
+`_pipeline_native_pump_runtime.py:131` in `job = worker.inbox.get()`, idle
+because no job was submitted: H1's signature, not contention.
+
+### Consequence for the repair
+
+Reading the shim live is necessary and sufficient for the observed failure, and
+the regression coverage must run at least two cancellation tests in one
+session, since that alone reproduces the stale-binding symptom.
