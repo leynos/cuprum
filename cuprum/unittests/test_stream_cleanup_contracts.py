@@ -19,6 +19,7 @@ if typ.TYPE_CHECKING:
     from cuprum._subprocess_execution import _SubprocessExecution
     from cuprum._supervisor_channel import _AsyncFrameReader
 
+from cuprum._process_exit import _await_process_exit
 from cuprum._subprocess_stream_deadline import (
     _drain_bound,
     _DrainState,
@@ -74,11 +75,17 @@ def test_wait_for_exit_publishes_before_cleanup_settles(
             assert not process.cleanup_incomplete, (
                 "the exit must publish before the held final record settles"
             )
+            assert process.cleanup_task is None, (
+                "reading the exit record must not start cleanup settlement"
+            )
             exit_code = exit_wait.result()
         finally:
             release.set()
             await asyncio.gather(exit_wait, return_exceptions=True)
         await settle_cleanup(process)
+        assert process.cleanup_task is not None, (
+            "requesting settlement must start the cleanup task"
+        )
         return exit_code, process
 
     exit_code, process = asyncio.run(run_case())
@@ -88,6 +95,43 @@ def test_wait_for_exit_publishes_before_cleanup_settles(
 
 
 pytestmark = _posix_only
+
+
+def test_reading_the_exit_does_not_start_cleanup_until_settlement(
+    socket_pair: tuple[socket.socket, socket.socket],
+) -> None:
+    """A caller that needs only the exit code leaves the supervisor unreaped."""
+    parent, _child = socket_pair
+
+    async def run_case() -> _SupervisedProcess:
+        """Read the exit, prove no cleanup task exists, then settle."""
+        process = _SupervisedProcess(
+            typ.cast("asyncio.subprocess.Process", _SettledDelegate()),
+            parent,
+            typ.cast("_AsyncFrameReader", _SplitReader()),
+            _COMMAND_PID,
+        )
+        exit_code = await _await_process_exit(process)
+        assert exit_code == 3, "the exit record must publish the command's status"
+        assert process.cleanup_task is None, (
+            "an exit read must not start cleanup settlement"
+        )
+        assert not process.cleanup_incomplete, (
+            "the query path must not record cleanup diagnostics"
+        )
+        await settle_cleanup(process)
+        return process
+
+    process = asyncio.run(run_case())
+    assert process.cleanup_task is not None, (
+        "settlement must start the cleanup task on request"
+    )
+    assert process.cleanup_incomplete, (
+        "the final record's survivors must be reported once settlement runs"
+    )
+    assert process.cleanup_escalated, (
+        "the final record's escalation must survive settlement"
+    )
 
 
 def test_a_raising_report_still_records_unproven_cleanup(

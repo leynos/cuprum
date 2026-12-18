@@ -24,6 +24,7 @@ import contextlib
 import signal as signal_module
 import typing as typ
 
+from cuprum._process_owner_seams import _OutputTransportOwner
 from cuprum._supervisor_channel import send_terminate_request
 from cuprum._supervisor_errors import (
     _SUPERVISED_CLEANUP_ALLOWANCE_S as _SUPERVISED_CLEANUP_ALLOWANCE_S,
@@ -170,18 +171,36 @@ class _SupervisedProcess(asyncio.subprocess.Process):
 
         The ``wait4`` owner closes its own; the asyncio streams are asked.
         """
-        close = getattr(self._delegate, "close_output_transports", None)
-        if callable(close):
-            close()
+        if isinstance(self._delegate, _OutputTransportOwner):
+            self._delegate.close_output_transports()
             return
         _close_stream_transports(self._delegate.stdout, self._delegate.stderr)
 
+    def start_cleanup(self) -> None:
+        """Ensure the supervisor's cleanup settlement task is running.
+
+        Cleanup is requested explicitly by the teardown and settlement
+        boundaries rather than by an exit read, so a caller that needs only
+        the exit status does not start reaping the supervisor. Repeated calls
+        observe the same task.
+        """
+        self._record.start_cleanup(self._read_final)
+
     async def wait_for_exit(self) -> int:
-        """Await the command's own exit, before cleanup settles."""
+        """Read the command's exit status without starting cleanup.
+
+        This is the query half of the handle: it reads the exit or final
+        record and publishes the status and usage, but leaves the supervisor
+        unreaped until :meth:`start_cleanup` or :meth:`wait` requests
+        settlement.
+
+        Returns
+        -------
+        int
+            The command's recorded exit status.
+        """
         if self._exit_task is None:
-            self._exit_task = asyncio.create_task(
-                self._record.await_exit(self._read_final)
-            )
+            self._exit_task = asyncio.create_task(self._record.read_exit())
         return await asyncio.shield(self._exit_task)
 
     @typ.override
