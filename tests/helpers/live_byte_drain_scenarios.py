@@ -88,7 +88,19 @@ def _require_clean(stdout: StreamClosure, stderr: StreamClosure) -> None:
 
 
 def collector(sink: bytearray) -> cabc.Callable[[ByteChunk], cabc.Awaitable[None]]:
-    """Build a consumer that records chunk payloads into *sink*."""
+    """Build a consumer that appends each chunk's payload to *sink*.
+
+    Parameters
+    ----------
+    sink : bytearray
+        The mutable buffer that receives each chunk's bytes, in order.
+
+    Returns
+    -------
+    collections.abc.Callable
+        An asynchronous consumer suitable for ``drain()``; it yields once per
+        chunk so the sibling stream's worker can make progress.
+    """
 
     async def collect(chunk: ByteChunk) -> None:
         """Record one chunk, yielding so the sibling can progress."""
