@@ -4874,44 +4874,63 @@ step fails.
 
 - Every staged payload is already destination-local: it is created exclusively
   in the private staging payload directory under the pinned staging descriptor,
-  and its ownership signature is recorded there. The publication rename moves
-  that inode under the destination's name, so the recorded signature is also
-  the destination's signature once published.
+  flushed and fsynced before it can be published, and its ownership signature
+  is recorded there. The publication rename moves that inode under the
+  destination's name, so the recorded signature is also the destination's
+  signature once published. Each destination is replaced atomically on its own;
+  the output set is not atomic as a whole, so a reader that does not take the
+  extraction lock can observe the new first file and the old second file while
+  a publication is in progress. A failure during publication rolls back every
+  destination this run replaced.
 - An existing destination is hard-linked (or copied where hard links are
-  unsupported) into a backup beside itself. A backup whose content identity
-  does not match the version observed during preparation is rejected, so
-  rollback cannot restore a version that slipped in while the backup was taken.
-  The leaf type is rechecked immediately before each backup, because the
-  preflight and the backup are separate system calls and linking a FIFO swapped
-  in between would block.
+  unsupported) into a backup beside itself through the destination parent's
+  verified descriptor, so a directory replaced after preflight cannot redirect
+  the backup. Backup allocation excludes every planned destination in that
+  directory, and a backup whose content identity does not match the version
+  observed during preparation is rejected, so rollback cannot restore a version
+  that slipped in while the backup was taken. The leaf type is rechecked
+  immediately before each backup, and backup reads use non-blocking, no-follow
+  opens that require a regular file, because the preflight and the backup are
+  separate system calls and linking or reading a FIFO swapped in between would
+  block.
 - `backup/manifest.json` is written once every backup exists, before the first
-  rename. It maps each backup to its output-relative destination and lives in
-  the staging directory, which is retained for manual recovery.
+  rename, through a descriptor pinned to the staging directory. It maps each
+  backup to its output-relative destination and lives in the staging directory,
+  which is retained for manual recovery.
 - Ownership is decided from an inode, size, modification-time, and
   permission-mode signature. Rollback refuses to overwrite a foreign writer, a
   mode change, or a symlink, and reports the destination as unresolved instead.
-  A replaced destination has its recorded permission mode restored after the
-  rename, so a refresh cannot widen a file the operator had restricted.
+  A replaced destination's recorded permission mode is applied to the staged
+  inode before the rename, and the signature recorded for publication is that
+  inode's, so a refresh cannot widen a file the operator had restricted and the
+  recorded signature stays accurate without a post-rename change.
 - On success every backup is removed except one that is itself a published
   destination, which is left alone. On failure each destination this run
   replaced is restored from its backup or removed when it had none, and the
-  directories the run actually created are removed.
+  directories the run actually created are removed only while their identity is
+  unchanged.
 - Backups, the manifests, replacements, and rollback changes are flushed and
-  their directories synced. This is the strongest durability the platform file
-  API offers: directory syncing is skipped on Windows, and macOS `fsync` does
-  not flush the drive cache, so it is not an absolute power-loss guarantee. A
-  hard-link backup shares its inode with the destination, so a writer holding a
-  descriptor opened before publication can mutate the backup in place and those
-  bytes would be restored; closing that needs an independent snapshot, tracked
-  in [#855](https://github.com/leynos/cuprum/issues/855). A restored
-  destination keeps its backup until the restore's directory sync succeeds, so
-  an incomplete restore still has a separate recovery copy.
+  their directories synced by the durability pass in
+  `benchmarks/_archive_durability.py`, which also drops settled backups. This
+  is the strongest durability the platform file API offers: directory syncing
+  is skipped on Windows, and macOS `fsync` does not flush the drive cache, so
+  it is not an absolute power-loss guarantee. A hard-link backup shares its
+  inode with the destination, so a writer holding a descriptor opened before
+  publication can mutate the backup in place and those bytes would be restored;
+  closing that needs an independent snapshot, tracked in
+  [#855](https://github.com/leynos/cuprum/issues/855). A restored destination
+  keeps its backup until the restore's directory sync succeeds, so an
+  incomplete restore still has a separate recovery copy.
 - When rollback cannot finish, the staging directory is retained with
   `backup/manifest.json` and `backup/unresolved.json`, the latter listing
-  outputs left pending, uninspectable, or still awaiting removal. A partial
-  restore rewrites the backup manifest to the backups that remain, and the
-  error says when no manifest could be written. `RollbackIncompleteError` is
-  re-raised without staging cleanup, so the retained tree survives.
+  outputs left pending, uninspectable, or still awaiting removal. Both
+  manifests are best-effort: a failed write may leave `unresolved.json` absent
+  or `backup/manifest.json` stale, so the rewrite, the refreshed-manifest
+  message, and the error's manifest wording are conditional on the write and
+  sync succeeding; the error says when no manifest could be written or its
+  refresh could not be confirmed. A partial restore rewrites the backup
+  manifest to the backups that remain. `RollbackIncompleteError` is re-raised
+  without staging cleanup, so the retained tree survives.
 - Ownership is rechecked immediately before each destructive rollback step, so
   a writer that takes the path between classification and that recheck is left
   untouched and reported as unresolved. A writer that acts after the final
@@ -4923,6 +4942,12 @@ step fails.
   failed directory sync in the output root, still reads as incomplete recovery
   rather than a silent success. An interrupt during the rollback sync marks
   destinations in every directory the loop had not yet reached as pending.
+- The transaction's generated properties live in
+  `cuprum/unittests/test_fetch_main_benchmark_publication_properties.py` and
+  `cuprum/unittests/test_fetch_main_benchmark_publication_transaction_properties.py`;
+  they cover ownership classification, backup inspection partitioning, missing
+  directory reporting, single-component validation, and commit/rollback
+  invariants under generated failure points.
 
 Content validation finishes before publication starts. A publication error can
 still leave earlier files replaced; the transaction is what restores them.

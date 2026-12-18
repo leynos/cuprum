@@ -136,6 +136,8 @@ class _MemberStager:
             sink = open_file_descriptor(descriptor, mode="wb")
             try:
                 stream_member_to_disk(compressed, member, sink, self.budget)
+                sink.flush()
+                os.fsync(sink.fileno())
             except BaseException as stream_error:
                 _close_noting(sink, stream_error)
                 raise
@@ -203,11 +205,12 @@ def stage_contents(
     Raises
     ------
     ValueError
-        If an injected basename is not a single path component.
+        If an injected basename is not a single path component, or a member's
+        expanded size exceeds its per-member or aggregate ceiling.
     OSError
-        If a payload cannot be created or written.
+        If a payload cannot be created, written, or flushed to disk.
     zipfile.BadZipFile
-        If a member's data fails its size, CRC, or expansion checks.
+        If a member's declared size, CRC, or compressed stream is invalid.
     """  # ruff: ignore[docstring-extraneous-exception] - the caller surfaces these.
     stager = _MemberStager(
         contents=contents,

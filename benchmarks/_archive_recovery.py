@@ -9,11 +9,14 @@ operator able to recover by hand.
 from __future__ import annotations
 
 import typing as typ
-from contextlib import suppress
 
+from benchmarks._archive_fs import close_descriptor
 from benchmarks._archive_manifests import (
+    UnresolvedDestinations,
+    backup_manifest_exists,
     create_manifest_directory,
     existing_backups,
+    open_manifest_directory,
     write_backup_manifest,
     write_unresolved_manifest,
 )
@@ -37,6 +40,7 @@ def _as_oserror(operation: str, exc: BaseException) -> OSError:
 
 
 type _ManifestState = typ.Literal["refreshed", "stale", "missing"]
+type _NoteFailure = cabc.Callable[[str, BaseException], None]
 
 
 class RollbackIncompleteError(RuntimeError):
@@ -72,12 +76,12 @@ class RollbackIncompleteError(RuntimeError):
             The rollback and bookkeeping operations that failed, including an
             interruption that stopped recovery.
         manifest : _ManifestState
-            Whether this recovery attempt refreshed the backup manifest. A
-            stale manifest is the preparation-time one and must not be
-            presented as an accurate record. The caller probes the filesystem
-            inside its own interruption guard; the constructor performs no
-            filesystem access, so it cannot raise while reporting a failed
-            rollback.
+            Whether this recovery attempt refreshed the backup manifest.
+            ``"stale"`` means a manifest exists but this recovery could not
+            confirm refreshing it, so the existing file must be checked
+            against the retained backups. The caller probes the filesystem
+            inside its own guard; the constructor performs no filesystem
+            access, so it cannot raise while reporting a failed rollback.
         """
         self.staging_dir = staging_dir
         self.unresolved = tuple(unresolved)
@@ -94,8 +98,8 @@ class RollbackIncompleteError(RuntimeError):
                 recovery = f"see the refreshed {manifest_path}"
             case "stale":
                 recovery = (
-                    f"{manifest_path} is stale: written during preparation and "
-                    "not refreshed by this recovery"
+                    f"{manifest_path} is stale: refresh could not be confirmed; "
+                    "the existing manifest must be checked"
                 )
             case _:
                 recovery = "no recovery manifest could be written"
@@ -103,6 +107,112 @@ class RollbackIncompleteError(RuntimeError):
             f"rollback incomplete; recovery files retained in "
             f"{staging_dir} ({recovery}){detail}{trouble_detail}"
         )
+
+
+def _manifest_directory_for_recovery(
+    context: _RecoveryContext,
+    note_failure: _NoteFailure,
+) -> int | None:
+    """Open or create the recovery-manifest directory through the staging fd."""
+    try:
+        return create_manifest_directory(context.staging_fd)
+    except FileExistsError:
+        try:
+            return open_manifest_directory(context.staging_fd)
+        except BaseException as exc:  # ruff: ignore[blind-except] - best-effort reporting
+            note_failure("manifest directory", exc)
+            return None
+    except BaseException as exc:  # ruff: ignore[blind-except] - best-effort reporting
+        note_failure("manifest directory", exc)
+        return None
+
+
+def _refresh_backup_manifest(
+    record: _PublishRecord,
+    context: _RecoveryContext,
+    note_failure: _NoteFailure,
+    manifest_fd: int | None,
+) -> tuple[bool, tuple[pth.Path, ...]]:
+    """Rewrite the backup manifest, returning its status and uninspectable set.
+
+    Inspection is separate from writing so a failed write still preserves any
+    destinations whose backups could not be inspected.
+
+    Returns
+    -------
+    tuple[bool, tuple[pathlib.Path, ...]]
+        Whether the manifest was rewritten, and the destinations whose
+        backups could not be inspected.
+    """
+    try:
+        present, uninspectable = existing_backups(
+            record.backups,
+            signatures=record.backup_signatures,
+        )
+    except BaseException as exc:  # ruff: ignore[blind-except] - staging must be retained
+        note_failure("backup inspection", exc)
+        return False, ()
+    if manifest_fd is None:
+        return False, uninspectable
+    try:
+        write_backup_manifest(
+            present,
+            manifest_fd=manifest_fd,
+            staging_fd=context.staging_fd,
+            output_root=context.output_root,
+        )
+    except BaseException as exc:  # ruff: ignore[blind-except] - staging must be retained
+        note_failure("backup manifest", exc)
+        return False, uninspectable
+    return True, uninspectable
+
+
+def _manifest_state(
+    context: _RecoveryContext,
+    *,
+    manifest_written: bool,
+    note_failure: _NoteFailure,
+) -> _ManifestState:
+    """Classify the backup manifest this recovery attempt leaves behind."""
+    if manifest_written:
+        return "refreshed"
+    try:
+        present = backup_manifest_exists(context.staging_fd)
+    except OSError as exc:
+        note_failure("backup manifest probe", exc)
+        # Without a confirmed probe result, the existing manifest must be
+        # checked rather than treating it as absent or current.
+        return "stale"
+    return "stale" if present else "missing"
+
+
+def _close_manifest_directory(
+    manifest_fd: int,
+    note_failure: _NoteFailure,
+) -> None:
+    """Close the recovery-manifest descriptor, recording a close failure."""
+    try:
+        close_descriptor(manifest_fd)
+    except OSError as exc:
+        note_failure("manifest directory", exc)
+
+
+def _write_unresolved_manifest(
+    manifest_fd: int,
+    context: _RecoveryContext,
+    outputs: UnresolvedDestinations,
+    note_failure: _NoteFailure,
+) -> None:
+    """Write the unresolved manifest for the rollback outcomes."""
+    try:
+        write_unresolved_manifest(
+            manifest_fd=manifest_fd,
+            staging_fd=context.staging_fd,
+            output_root=context.output_root,
+            outputs=outputs,
+        )
+    except BaseException as exc:  # ruff: ignore[blind-except] - staging must be retained
+        note_failure("unresolved manifest", exc)
 
 
 def raise_incomplete(
@@ -119,7 +229,7 @@ def raise_incomplete(
     state : _RollbackState
         The rollback outcomes collected before recovery was abandoned.
     context : _RecoveryContext
-        The staging directory, output root, and originating failure.
+        The staging tree, output root, and originating failure.
 
     Raises
     ------
@@ -135,28 +245,41 @@ def raise_incomplete(
 
     # Every bookkeeping step below must still raise the incomplete-rollback
     # error so staging is retained, but a failure must not silently disappear
-    # from the report: an unwritten manifest leaves the preparation-time one
-    # on disk, still listing backups that rollback has already discarded.
-    refreshed, uninspectable = _refresh_backup_manifest(record, context, note_failure)
-    manifest_written = refreshed
-    # `unknown` is the set the unresolved manifest publishes, so a destination
-    # whose backup could not be inspected must land there, not only in the
-    # error text.
-    state.unknown.update(uninspectable)
-    unresolved |= set(uninspectable)
-    if unresolved:
-        try:
-            write_unresolved_manifest(
-                context.staging_dir,
-                removals=state.removals,
-                unknown=state.unknown,
-                pending=pending,
+    # from the report: an unwritten manifest leaves whatever was on disk,
+    # possibly listing backups that rollback has already discarded.
+    refreshed = False
+    uninspectable: tuple[pth.Path, ...] = ()
+    manifest_fd = _manifest_directory_for_recovery(context, note_failure)
+    try:
+        refreshed, uninspectable = _refresh_backup_manifest(
+            record,
+            context,
+            note_failure,
+            manifest_fd,
+        )
+        # `unknown` is the set the unresolved manifest publishes, so a
+        # destination whose backup could not be inspected must land there, not
+        # only in the error text.
+        state.unknown.update(uninspectable)
+        unresolved |= set(uninspectable)
+        if unresolved and manifest_fd is not None:
+            _write_unresolved_manifest(
+                manifest_fd,
+                context,
+                UnresolvedDestinations(
+                    removals=tuple(state.removals),
+                    unknown=tuple(state.unknown),
+                    pending=tuple(pending),
+                ),
+                note_failure,
             )
-        except BaseException as exc:  # ruff: ignore[blind-except] - staging must be retained
-            note_failure("unresolved manifest", exc)
+    finally:
+        if manifest_fd is not None:
+            _close_manifest_directory(manifest_fd, note_failure)
     manifest_state = _manifest_state(
-        context.staging_dir,
-        manifest_written=manifest_written,
+        context,
+        manifest_written=refreshed,
+        note_failure=note_failure,
     )
     raise RollbackIncompleteError(
         context.staging_dir,
@@ -164,41 +287,3 @@ def raise_incomplete(
         failures=state.failures,
         manifest=manifest_state,
     ) from context.cause
-
-
-def _refresh_backup_manifest(
-    record: _PublishRecord,
-    context: _RecoveryContext,
-    note_failure: cabc.Callable[[str, BaseException], None],
-) -> tuple[bool, tuple[pth.Path, ...]]:
-    """Rewrite the backup manifest, returning its status and uninspectable set."""
-    # Both manifests are written into the staging directory, which the
-    # publication transaction created before its first rename; a transaction
-    # that failed before that point leaves it absent.
-    with suppress(BaseException):
-        create_manifest_directory(context.staging_dir)
-    try:
-        present, uninspectable = existing_backups(record.backups)
-        write_backup_manifest(
-            present,
-            staging_dir=context.staging_dir,
-            output_root=context.output_root,
-        )
-    except BaseException as exc:  # ruff: ignore[blind-except] - staging must be retained
-        note_failure("backup manifest", exc)
-        return False, ()
-    return True, uninspectable
-
-
-def _manifest_state(
-    staging_dir: pth.Path,
-    *,
-    manifest_written: bool,
-) -> _ManifestState:
-    """Classify the backup manifest this recovery attempt leaves behind."""
-    if manifest_written:
-        return "refreshed"
-    with suppress(BaseException):
-        if (staging_dir / "backup" / "manifest.json").exists():
-            return "stale"
-    return "missing"

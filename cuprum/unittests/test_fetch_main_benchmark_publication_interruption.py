@@ -39,8 +39,8 @@ if typ.TYPE_CHECKING:
     import collections.abc as cabc
     import pathlib as pth
 
+    from benchmarks._archive_commit import Publication
     from benchmarks._archive_publication import StagedOutput
-    from benchmarks._archive_state import _PublishRecord
 
 
 def test_keyboard_interrupt_rolls_back_publication(
@@ -289,12 +289,12 @@ def test_a_fifo_swapped_in_after_preflight_is_rejected_before_backup(
 
     def plant_fifo_then_back_up(
         outputs: cabc.Sequence[StagedOutput],
-        record: _PublishRecord,
+        publication: Publication,
     ) -> None:
         """Replace the leaf with a FIFO, then run the real backup pass."""
         destination.unlink()
         os.mkfifo(destination)
-        real_record_and_back_up(outputs, record)
+        real_record_and_back_up(outputs, publication)
 
     monkeypatch.setattr(
         commit_module,

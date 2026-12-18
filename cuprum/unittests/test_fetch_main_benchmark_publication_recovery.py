@@ -45,7 +45,7 @@ if typ.TYPE_CHECKING:
     from benchmarks._archive_state import _FileSignature
 
 _REAL_UNLINK = pth.Path.unlink
-_REAL_STAT = pth.Path.stat
+_REAL_LSTAT = pth.Path.lstat
 
 
 def _two_member_archive() -> bytes:
@@ -170,20 +170,16 @@ def _fail_a_inspection(
 def _stateful_stat(
     state: dict[str, bool],
 ) -> cabc.Callable[[pth.Path], object]:
-    """Return a stat lookup that fails for backups during rollback."""
+    """Return a lstat lookup that fails for backups during rollback."""
 
-    def stat(
-        self: pth.Path,
-        *,
-        follow_symlinks: bool = True,
-    ) -> object:
+    def lstat(self: pth.Path) -> object:
         """Refuse backup inspection during rollback."""
         if state.get("rollback") and ".backup" in self.name:
             msg = "permission denied"
             raise PermissionError(msg)
-        return _REAL_STAT(self, follow_symlinks=follow_symlinks)
+        return _REAL_LSTAT(self)
 
-    return stat
+    return lstat
 
 
 def _raise_oserror(*_args: object, **_kwargs: object) -> None:
@@ -302,8 +298,8 @@ def test_unknown_destination_ownership_is_recorded(
     assert unresolved == {
         "removals": [],
         "unknown": [str(published)],
-        "pending": [],
-    }, "the manifest must record the uninspectable destination"
+        "pending": [str(published)],
+    }, "the manifest must record the uninspectable destination as still pending"
 
 
 def test_leftover_backup_is_reported(
@@ -378,7 +374,7 @@ def test_inaccessible_backup_is_retained(
     existing = output_dir / "a.json"
     existing.write_text("keep", encoding="utf-8")
     state: dict[str, bool] = {}
-    monkeypatch.setattr(pth.Path, "stat", _stateful_stat(state))
+    monkeypatch.setattr(pth.Path, "lstat", _stateful_stat(state))
     patch_install(
         monkeypatch,
         _fail_publication(
@@ -404,7 +400,19 @@ def test_inaccessible_backup_is_retained(
     assert output_dir / "a.json" in excinfo.value.unresolved, (
         "the uninspectable backup's destination must be reported unresolved"
     )
-    _single_staging_dir(output_dir)
+    staging = _single_staging_dir(output_dir)
+    unresolved = json.loads(
+        (staging / "backup" / "unresolved.json").read_text(encoding="utf-8")
+    )
+    assert str(output_dir / "a.json") in unresolved["unknown"], (
+        "the uninspectable destination must be listed under unknown"
+    )
+    manifest = json.loads(
+        (staging / "backup" / "manifest.json").read_text(encoding="utf-8")
+    )
+    assert "a.json" not in manifest.values(), (
+        "the uninspectable backup must not be listed as confirmed present"
+    )
 
 
 def test_interrupted_manifest_update_retains_staging(
@@ -584,6 +592,7 @@ def _assert_unresolved_manifest(
 
 def _report_everything_uninspectable(
     backups: cabc.Mapping[pth.Path, pth.Path],
+    **_kwargs: object,
 ) -> tuple[dict[pth.Path, pth.Path], tuple[pth.Path, ...]]:
     """Report no backup as confirmed present and all as uninspectable."""
     return {}, tuple(backups)
