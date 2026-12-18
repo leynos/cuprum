@@ -38,7 +38,7 @@ dev = [
     # maturin versions. `make sync-tool-pins` derives the Makefile defaults,
     # the ci.yml env pins and the wheel workflow/action literals from it, and
     # `make check-tool-pins` fails when one has drifted.
-    "ruff==0.16.4",
+    "ruff==0.17.7",
     "pyright",
     "pytest-timeout",
     "pytest-xdist",
