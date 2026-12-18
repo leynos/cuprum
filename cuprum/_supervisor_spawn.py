@@ -295,6 +295,57 @@ async def _start_with_deadline(
         )
 
 
+@dc.dataclass(slots=True)
+class _StartupFacts:
+    """What the handshake established before a startup failed.
+
+    ``command_existed`` turns true only once the started record is read.
+    ``pre_command_failure`` is set when the supervisor reported a failure
+    from a stage that precedes any command, which is the only evidence that
+    no subtree exists; a silent exit with neither is an unknown outcome.
+    """
+
+    command_existed: bool = False
+    pre_command_failure: bool = False
+
+
+@dc.dataclass(slots=True)
+class _FailedStartup:
+    """The resources and facts one failed-startup reclaim needs."""
+
+    delegate: asyncio.subprocess.Process
+    parent_sock: socket.socket
+    reader: _AsyncFrameReader
+    config: _SupervisedSpawnConfig
+    facts: _StartupFacts
+
+
+async def _reclaim_unstarted_supervisor(failed: _FailedStartup) -> None:
+    """Release a failed startup's resources and reclaim its supervisor."""
+    from cuprum._supervisor_pipes import _release_failed_startup
+
+    # Release abandoned stdio before waiting: asyncio's wait is also
+    # pipe completion, and a descendant holding stdout open would keep
+    # the reclaim wait pending past the supervisor's exit.
+    _release_failed_startup(failed.delegate)
+    try:
+        result = await _shielded_cleanup(
+            _reclaim_supervisor(
+                failed.delegate,
+                failed.parent_sock,
+                context=_ReclaimContext(
+                    observation=failed.config.observation,
+                    reader=failed.reader,
+                    command_existed=failed.facts.command_existed,
+                    pre_command_failure=failed.facts.pre_command_failure,
+                ),
+            )
+        )
+        report_reclaim(result)
+    finally:
+        failed.parent_sock.close()
+
+
 async def spawn_supervised_process(
     config: _SupervisedSpawnConfig,
 ) -> _SupervisedProcess:
@@ -318,19 +369,13 @@ async def spawn_supervised_process(
         If the supervisor could not establish child subreaping or did not
         report a started command.
     """  # ruff: ignore[docstring-extraneous-exception] - OSError and RuntimeError propagate from the spawn and handshake.
-    from cuprum._supervisor_pipes import _release_failed_startup
     from cuprum._supervisor_process import _SupervisedProcess
 
     delegate, parent_sock = await _start_with_deadline(config)
     parent_sock.setblocking(_NON_BLOCKING)
     reader = _AsyncFrameReader(parent_sock)
     completed = False
-    # Whether the supervisor reported a command before the setup failed, and
-    # whether it confirmed a failure stage that precedes any command. Only that
-    # confirmation proves there is no subtree whose cleanup could be unproven;
-    # a silent exit with neither is reported as an unknown outcome.
-    command_existed = False
-    pre_command_failure = False
+    facts = _StartupFacts()
     try:
         startup_timeout = None
         if config.deadline is not None:
@@ -342,9 +387,9 @@ async def spawn_supervised_process(
             configured_timeout=config.configured_timeout,
         )
         if isinstance(outcome, _Failure):
-            pre_command_failure = outcome.is_pre_command
+            facts.pre_command_failure = outcome.is_pre_command
             _raise_failure(outcome, config.argv)
-        command_existed = True
+        facts.command_existed = True
         completed = True
         process = _SupervisedProcess(
             delegate,
@@ -356,26 +401,9 @@ async def spawn_supervised_process(
         return process
     finally:
         if not completed:
-            # Release abandoned stdio before waiting: asyncio's wait is also
-            # pipe completion, and a descendant holding stdout open would keep
-            # the reclaim wait pending past the supervisor's exit.
-            _release_failed_startup(delegate)
-            try:
-                result = await _shielded_cleanup(
-                    _reclaim_supervisor(
-                        delegate,
-                        parent_sock,
-                        context=_ReclaimContext(
-                            observation=config.observation,
-                            reader=reader,
-                            command_existed=command_existed,
-                            pre_command_failure=pre_command_failure,
-                        ),
-                    )
-                )
-                report_reclaim(result)
-            finally:
-                parent_sock.close()
+            await _reclaim_unstarted_supervisor(
+                _FailedStartup(delegate, parent_sock, reader, config, facts)
+            )
 
 
 __all__ = ["_SupervisedSpawnConfig", "spawn_supervised_process"]

@@ -1521,10 +1521,10 @@ relocated endpoints only after both relocations returned, so a failure of the
 write-end relocation leaked the relocated read end; each relocation is now
 stored before the next can fail, with a regression for that path. The
 raw-supervisor attachment cleanup now runs under the shared shield, so a
-cancellation during settlement cannot abandon a stalled supervisor, pinned by
-a cancelled-cleanup case. A writer that finished before the completion watch
+cancellation during settlement cannot abandon a stalled supervisor, pinned by a
+cancelled-cleanup case. A writer that finished before the completion watch
 began now tests its recorded stamp against `None` rather than truth, keeping a
 legitimate `0.0` completion. Reclaim reporting now separates a confirmed
-pre-command failure from an unknown startup outcome: only a failure record
-from a pre-command stage suppresses `supervised_record_missing`, so a silent
-exit after a command may have been created is reported as unproven cleanup.
+pre-command failure from an unknown startup outcome: only a failure record from
+a pre-command stage suppresses `supervised_record_missing`, so a silent exit
+after a command may have been created is reported as unproven cleanup.
