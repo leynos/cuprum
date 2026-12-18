@@ -301,6 +301,12 @@ def _passes_retired_keyword(text: str) -> bool:
     bool
         Whether any ``scoped()`` call passes the retired keyword directly.
     """
+    if "scoped" not in text or not DIRECT_KEYWORD.search(text):
+        # Both detectors need the callee's name and a `<keyword>=` argument in
+        # the text, so most tracked files are cleared without being parsed.
+        # Parsing every file made this scan the slowest test under coverage,
+        # where two workers share two vCPU and it crossed the 30 s timeout.
+        return False
     with warnings.catch_warnings():
         # Most tracked files are not Python, so a SyntaxWarning here describes
         # the scanned document's own escapes rather than a defect in this test.

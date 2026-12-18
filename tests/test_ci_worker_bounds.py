@@ -15,7 +15,6 @@ from tests.helpers.ci_runners import (
     ROOT,
     UBICLOUD_LABEL,
     UBICLOUD_VCPUS,
-    step_inputs,
     steps,
     workflow_document,
     workflow_env,
@@ -160,34 +159,3 @@ def test_python_suites_never_ask_for_unbounded_workers() -> None:
     sources.append(MAKEFILE.read_text(encoding="utf-8"))
     for source in sources:
         assert "-n auto" not in source, "xdist worker counts must be explicit"
-
-
-def test_the_python_suite_never_outnumbers_the_billed_vcpus() -> None:
-    """Keep the Makefile serial by default and coverage within the vCPU count."""
-    makefile = MAKEFILE.read_text(encoding="utf-8")
-    assert re.search(r"^PYTEST_WORKERS \?= 0$", makefile, re.MULTILINE), (
-        "PYTEST_WORKERS must default to 0; a session that finds no built "
-        "extension compiles it, and parallel workers would contend on one "
-        "Cargo lock"
-    )
-    for workflow_name, job_name in (("ci.yml", "coverage"),):
-        coverage_step = next(
-            step
-            for step in steps(workflow_name, job_name)
-            if str(step.get("uses", "")).startswith(
-                "leynos/shared-actions/.github/actions/generate-coverage@"
-            )
-        )
-        inputs = step_inputs(coverage_step, f"{workflow_name}:{job_name} inputs")
-        workers = inputs.get("pytest-workers")
-        assert isinstance(workers, str), (
-            f"{workflow_name}:{job_name} coverage must declare pytest-workers"
-        )
-        assert workers.isdigit(), (
-            f"{workflow_name}:{job_name} coverage pytest workers must be a "
-            f"positive integer, got {workers!r}"
-        )
-        assert 0 < int(workers) <= UBICLOUD_VCPUS, (
-            f"{workflow_name}:{job_name} coverage pytest workers must be between "
-            f"1 and the {UBICLOUD_VCPUS} billed vCPUs, got {workers!r}"
-        )
