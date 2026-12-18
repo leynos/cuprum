@@ -17,6 +17,10 @@ import dataclasses as dc
 
 _PROTOCOL_VERSION = 1
 
+# Failure stages the supervisor can report before it creates a command. A
+# failure at any other stage leaves open the possibility a command existed.
+_PRE_COMMAND_FAILURE_STAGES = frozenset({"subreaper", "descriptor", "proc", "spawn"})
+
 
 class _ProtocolError(Exception):
     """A control frame is not one of the records this protocol defines."""
@@ -56,6 +60,11 @@ class _Failure:
     errno: int | None
     message: str
     filename: str | None = None
+
+    @property
+    def is_pre_command(self) -> bool:
+        """Whether this failure confirms no command was ever created."""
+        return self.stage in _PRE_COMMAND_FAILURE_STAGES
 
 
 @dc.dataclass(frozen=True, slots=True)

@@ -387,13 +387,34 @@ class _StartedThenStallsReader:
         return None
 
 
+class _FailureRecordReader:
+    """A control reader that publishes one failure record, then ends."""
+
+    def __init__(self, stage: str = "spawn") -> None:
+        """Choose the stage the failure record reports."""
+        self._stage = stage
+        self._sent = False
+
+    async def next_message(self) -> dict[str, object] | None:
+        """Return the failure record once, then end the channel."""
+        if not self._sent:
+            self._sent = True
+            return {
+                "type": "error",
+                "stage": self._stage,
+                "errno": None,
+                "message": "the command could not be created",
+                "filename": None,
+            }
+        return None
+
+
 class _EmptyChannelReader:
     """A control reader that ends before publishing anything.
 
-    A supervisor that failed before creating a command has nothing to say, so
-    this is the channel a reclaim sees when there was never a subtree. It is
-    the mirror of ``_StartedThenEndReader``: the same missing final record, but
-    with no command the cleanup could be unproven for.
+    This is the channel a reclaim sees when the supervisor exits without a
+    record. It is the mirror of ``_StartedThenEndReader``: the same missing
+    final record, but no recovered statement about whether a command existed.
     """
 
     async def next_message(self) -> dict[str, object] | None:
