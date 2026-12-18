@@ -296,8 +296,8 @@ async def _start_with_deadline(
 
 
 @dc.dataclass(slots=True)
-class _StartupFacts:
-    """What the handshake established before a startup failed.
+class _FailedStartup:
+    """The resources and facts one failed-startup reclaim needs.
 
     ``command_existed`` turns true only once the started record is read.
     ``pre_command_failure`` is set when the supervisor reported a failure
@@ -305,19 +305,12 @@ class _StartupFacts:
     no subtree exists; a silent exit with neither is an unknown outcome.
     """
 
-    command_existed: bool = False
-    pre_command_failure: bool = False
-
-
-@dc.dataclass(slots=True)
-class _FailedStartup:
-    """The resources and facts one failed-startup reclaim needs."""
-
     delegate: asyncio.subprocess.Process
     parent_sock: socket.socket
     reader: _AsyncFrameReader
     config: _SupervisedSpawnConfig
-    facts: _StartupFacts
+    command_existed: bool = False
+    pre_command_failure: bool = False
 
 
 async def _reclaim_unstarted_supervisor(failed: _FailedStartup) -> None:
@@ -336,8 +329,8 @@ async def _reclaim_unstarted_supervisor(failed: _FailedStartup) -> None:
                 context=_ReclaimContext(
                     observation=failed.config.observation,
                     reader=failed.reader,
-                    command_existed=failed.facts.command_existed,
-                    pre_command_failure=failed.facts.pre_command_failure,
+                    command_existed=failed.command_existed,
+                    pre_command_failure=failed.pre_command_failure,
                 ),
             )
         )
@@ -375,7 +368,7 @@ async def spawn_supervised_process(
     parent_sock.setblocking(_NON_BLOCKING)
     reader = _AsyncFrameReader(parent_sock)
     completed = False
-    facts = _StartupFacts()
+    failed = _FailedStartup(delegate, parent_sock, reader, config)
     try:
         startup_timeout = None
         if config.deadline is not None:
@@ -387,9 +380,9 @@ async def spawn_supervised_process(
             configured_timeout=config.configured_timeout,
         )
         if isinstance(outcome, _Failure):
-            facts.pre_command_failure = outcome.is_pre_command
+            failed.pre_command_failure = outcome.is_pre_command
             _raise_failure(outcome, config.argv)
-        facts.command_existed = True
+        failed.command_existed = True
         completed = True
         process = _SupervisedProcess(
             delegate,
@@ -401,9 +394,7 @@ async def spawn_supervised_process(
         return process
     finally:
         if not completed:
-            await _reclaim_unstarted_supervisor(
-                _FailedStartup(delegate, parent_sock, reader, config, facts)
-            )
+            await _reclaim_unstarted_supervisor(failed)
 
 
 __all__ = ["_SupervisedSpawnConfig", "spawn_supervised_process"]
