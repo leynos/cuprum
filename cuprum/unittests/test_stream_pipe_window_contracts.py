@@ -223,6 +223,93 @@ def test_a_callback_that_never_ran_leaves_the_window_alone() -> None:
     )
 
 
+def test_an_unproven_round_renews_its_window_from_an_on_time_completion() -> None:
+    """A completion during an unproven wait renews the window it anchors.
+
+    `_continue_after_wait` runs after an empty round; without re-reading the
+    recorded completion it would judge expiry against the stale anchor and
+    stop collecting before the renewed window ends.
+    """
+    from cuprum._subprocess_stream_deadline import (
+        _continue_after_wait,
+        _DrainState,
+    )
+
+    started = 100.0
+    completed = started + 2.01
+    activity = _LineActivity()
+    activity.last_completed = completed
+    clock = _ControlledClock(now=completed)
+    execution = types.SimpleNamespace(
+        timeout=None,
+        started_at=started,
+        on_line=object(),
+        line_activity=activity,
+        observation=types.SimpleNamespace(monotonic_clock=clock),
+    )
+    state = _DrainState(
+        unproven=True,
+        work_started=started,
+        clock=clock,
+        writer=_WriterCompletion(finished_at=0.0),
+        settled_since=started,
+    )
+
+    _continue_after_wait(
+        typ.cast("_SubprocessExecution", execution),
+        _owned_tasks((None, None)),
+        state,
+        completed,
+    )
+
+    assert state.settled_since == completed, (
+        "an on-time completion must renew the window anchor; got "
+        f"{state.settled_since!r}"
+    )
+    assert state.preserve is True, (
+        "a renewed pipe window must preserve the result it collects for"
+    )
+
+
+def test_an_unproven_round_without_completion_expires_at_its_deadline() -> None:
+    """No completion leaves the original deadline to expire the drain."""
+    from cuprum._subprocess_stream_deadline import (
+        _continue_after_wait,
+        _DrainState,
+    )
+
+    started = 100.0
+    expired = started + _INCOMPLETE_CLEANUP_DRAIN_S + 0.01
+    activity = _LineActivity()
+    clock = _ControlledClock(now=expired)
+    execution = types.SimpleNamespace(
+        timeout=None,
+        started_at=started,
+        on_line=object(),
+        line_activity=activity,
+        observation=types.SimpleNamespace(monotonic_clock=clock),
+    )
+    state = _DrainState(
+        unproven=True,
+        work_started=started,
+        clock=clock,
+        writer=_WriterCompletion(finished_at=0.0),
+        settled_since=started,
+    )
+
+    with pytest.raises(_CollectionExpiredError) as excinfo:
+        _continue_after_wait(
+            typ.cast("_SubprocessExecution", execution),
+            _owned_tasks((None, None)),
+            state,
+            expired,
+        )
+
+    assert excinfo.value.preserve is True, (
+        "expiry of a held pipe window preserves the already-collected result"
+    )
+
+
 def _worked_execution_with_timeout(
     started: float,
     *,
@@ -460,9 +547,12 @@ class _ControlledClock:
 
 
 # Where the late-EOF case places its callback's completion, in seconds from the
-# drain's start. Both figures are deliberate: the callback must be past the
-# two-second pipe window so the pipe really has closed late, and inside the
-# five-second work window so the work really is in budget.
+# drain's start. The figures are deliberate: the callback finishes inside the
+# five-second work window while the pipe outlives the shortened EOF window
+# renewed from it, so the drain's own expiry check is reached. The window is
+# shortened because an empty round's timeout is real time even when the clock
+# is controlled.
+_EOF_WINDOW_S = 0.05
 _LATE_EOF_CALLBACK_AT = 4.5
 _LATE_EOF_PIPE_RELEASED_AT = 4.6
 
@@ -494,41 +584,32 @@ def _controlled_execution(
     )
 
 
-async def _drive_one_callback_and_eof(
+async def _advance_clock_until_done(
+    drain: asyncio.Task[_DrainPair],
     clock: _ControlledClock,
-    activity: _LineActivity,
-    holding: asyncio.Event,
-    started: float,
 ) -> None:
-    """Run one in-budget callback, then close the pipe after the EOF window.
+    """Advance the controlled clock until the drain reaches its expiry check.
 
-    The callback settles well inside the work window; the pipe is released only
-    after the short EOF window has closed. Both instants are set on *clock*
-    rather than waited for, so the case is deterministic.
+    The production round's timeout is real time even when its bound comes from
+    the controlled clock, so each step advances the clock past any window that
+    started during the last step and waits a short real interval for the drain
+    to return an empty round and judge its expiry.
     """
-    # Let the drain enter its EOF window with nothing outstanding.
-    await asyncio.sleep(0)
-    clock.now = started + 1.0
-    activity.begin()
-    await asyncio.sleep(0)
-    clock.now = started + _LATE_EOF_CALLBACK_AT
-    activity.end(clock)
-    clock.now = started + _LATE_EOF_PIPE_RELEASED_AT
-    holding.set()
+    while not drain.done():
+        clock.now += 0.02
+        await asyncio.wait({drain}, timeout=0.01)
 
 
 async def _drain_to_a_late_eof() -> _LateEofRun:
-    """Drive the production drain until a survivor-held pipe closes late."""
+    """Drive the production drain while a survivor holds the pipe past EOF."""
     clock = _ControlledClock()
     started = clock.now
     activity = _LineActivity()
     holding = asyncio.Event()
-    recorded: list[float] = [started]
 
     async def consume() -> _DrainPair:
         """Hold the pipe until the case releases it, as a survivor does."""
         await holding.wait()
-        recorded[0] = clock.now
         return typ.cast("_DrainPair", None)
 
     writer = _WriterCompletion(finished_at=0.0)
@@ -542,28 +623,31 @@ async def _drain_to_a_late_eof() -> _LateEofRun:
         _await_consumers_bounded(ctx, consume, writer, unproven=True)
     )
     try:
-        await _drive_one_callback_and_eof(clock, activity, holding, started)
-        done, _ = await asyncio.wait({drain}, timeout=5.0)
-        # A drain still pending here would otherwise read as `error=None` and
-        # let the outer case pass without the drain ever finishing.
-        assert drain in done, (
-            "the drain must finish once the pipe closes, or the case proves "
-            "nothing about the EOF it claims to reach"
+        # Let the drain enter its first EOF window with nothing outstanding.
+        await asyncio.sleep(0)
+        clock.now = started + 1.0
+        activity.begin()
+        # Let the drain observe the callback start and return to the work
+        # budget before the callback completes.
+        await asyncio.sleep(0.01)
+        clock.now = started + _LATE_EOF_CALLBACK_AT
+        activity.end(clock)
+        # Hold the pipe past the EOF window renewed from the completion. The
+        # clock moves until an empty round judges expiry, so the case really
+        # exercises the drain's expiry path instead of finishing on release.
+        await _advance_clock_until_done(drain, clock)
+        assert drain.done(), (
+            "the drain must expire while the pipe is still held, or the case "
+            "proves nothing about a late EOF"
         )
-        # A cancelled drain also reads as done, and `error=None` below would
-        # then record success for a drain that never finished its work.
         assert not drain.cancelled(), (
-            "the drain must not be cancelled; a cancellation after EOF is not "
-            "the success this case claims"
+            "the drain must expire on its own rather than be cancelled"
         )
         return _LateEofRun(
-            stamped=_StampedDrain(
-                writer=writer,
-                error=None if drain.cancelled() else drain.exception(),
-            ),
+            stamped=_StampedDrain(writer=writer, error=drain.exception()),
             started=started,
             completed=started + _LATE_EOF_CALLBACK_AT,
-            eof_at=recorded[0],
+            eof_at=clock.now,
         )
     finally:
         holding.set()
@@ -571,43 +655,51 @@ async def _drain_to_a_late_eof() -> _LateEofRun:
         await asyncio.gather(drain, return_exceptions=True)
 
 
-def test_late_eof_after_in_budget_work_reports_success() -> None:
-    """EOF after the pipe window is not itself late work.
+def test_late_eof_after_in_budget_work_reports_success(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A pipe held past the EOF window preserves in-budget work.
 
-    A survivor can hold the pipe open long after the drain's short EOF window
-    while every callback finished inside the five-second work window. The pipe
-    closing late is what the drain's expiry preserves, and the run's final
-    check must judge the *work*, not the EOF instant. Judging work against the
-    pipe window would turn a run whose callback finished in budget into a
-    reported timeout.
+    A survivor can hold the pipe open past the drain's short EOF window while
+    every callback finished inside the five-second work window. The drain
+    itself expires with the result preserved, and the run's final check must
+    judge the *work*, not the EOF instant: judging work against the pipe window
+    would turn a run whose callback finished in budget into a reported timeout.
 
-    The clock is controlled rather than waited on, so the EOF really is driven
-    through the drain's own rounds instead of being restated as a comparison.
+    The clock is controlled and the EOF window is shortened so an empty round
+    reaches the expiry check without waiting out the full window in real time.
     """
+    import cuprum._subprocess_stream_deadline as deadline_mod
     from cuprum._subprocess_stream_post_exit import (
         _finalize_captures_and_raise_if_io_finished_late,
     )
 
+    monkeypatch.setattr(deadline_mod, "_INCOMPLETE_CLEANUP_DRAIN_S", _EOF_WINDOW_S)
     run = asyncio.run(_drain_to_a_late_eof())
     execution = _worked_execution(run.started, run.completed)
 
-    # Non-vacuity: the EOF really was late, and the work really was inside the
-    # work window. Without both, the case would prove nothing about which
-    # instant the final check measures against.
-    assert run.eof_at - run.started > _INCOMPLETE_CLEANUP_DRAIN_S, (
-        "the pipe must close after the EOF window, or the case is not about EOF"
+    assert isinstance(run.stamped.error, _CollectionExpiredError), (
+        "the drain must expire when the pipe outlives its EOF window; got "
+        f"{run.stamped.error!r}"
+    )
+    assert run.stamped.error.preserve is True, (
+        "expiry on a held pipe must preserve the result the work produced"
+    )
+    # Non-vacuity: the pipe really outlived the renewed EOF window, and the
+    # work really was inside the work window.
+    assert run.eof_at - run.completed > _EOF_WINDOW_S, (
+        "the pipe must outlive the EOF window renewed from the callback; got "
+        f"{run.eof_at - run.completed!r}s"
     )
     assert run.completed - run.started < _INCOMPLETE_WORK_SETTLE_S, (
         "the callback must finish inside the work window, or it really is late"
     )
-    assert run.stamped.error is None, (
-        "work that finished inside its window must not expire on a late pipe"
-    )
     assert not _io_finished_late(execution, run.stamped.writer), (
         "the work finished inside the five-second window, so it is not late"
     )
-    # The run's own final check, on the production path, must agree: a late
-    # pipe is reported as a preserved success, not as a timeout.
+    # The run's own final check, on the production path, must agree: expiry on
+    # a held pipe preserves the in-budget work, so the run reports success
+    # rather than a timeout.
     asyncio.run(
         _finalize_captures_and_raise_if_io_finished_late(
             execution,

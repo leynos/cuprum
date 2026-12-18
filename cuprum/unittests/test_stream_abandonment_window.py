@@ -10,6 +10,7 @@ window, and the abandonment is reported rather than passing as a clean teardown.
 from __future__ import annotations
 
 import asyncio
+import dataclasses as dc
 import typing as typ
 
 import pytest
@@ -76,11 +77,12 @@ async def _parked_reader() -> tuple[asyncio.Task[_CapturedDrain], asyncio.Event]
 
 
 def _context(observation: cabc.Callable[[object], None] | None) -> _DrainContext:
-    """Build the drain context an abandonment is reported against."""
+    """Build the supervised drain context an abandonment is reported against."""
     return _DrainContext(
         captures=(None, None),
         pid=4321,
         observation=typ.cast("_StageObservation", observation),
+        bounded_settle=True,
     )
 
 
@@ -159,6 +161,7 @@ def test_a_settled_drain_reports_no_abandonment() -> None:
         """Settle a reader that has already finished."""
 
         async def finished() -> None:
+            """Complete immediately so the settle finds a finished reader."""
             await asyncio.sleep(0)
 
         reader = asyncio.ensure_future(finished())
@@ -174,4 +177,87 @@ def test_a_settled_drain_reports_no_abandonment() -> None:
     assert asyncio.run(run_case()) == [None], (
         "a reader that finished contributes its own result, and the "
         "abandonment channel stays silent"
+    )
+
+
+def test_a_legacy_drain_waits_for_a_reader_that_ignores_cancellation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only a supervised context abandons a reader; the legacy gather waits."""
+    monkeypatch.setattr(windows, "_READER_SETTLE_S", _WINDOW_S)
+    reports: list[object] = []
+
+    async def run_case() -> list[_CapturedDrain | BaseException | None]:
+        reader, release = await _parked_reader()
+        legacy = dc.replace(_context(reports.append), bounded_settle=False)
+        settle = asyncio.ensure_future(
+            _settle_consumers(
+                typ.cast("tuple[_StreamConsumerTask, ...]", (reader,)),
+                context=legacy,
+            )
+        )
+        try:
+            await asyncio.sleep(_WINDOW_S * 3)
+            assert not settle.done(), (
+                "a legacy drain must keep waiting for the reader, not abandon it"
+            )
+            release.set()
+            return await asyncio.wait_for(settle, 2.0)
+        finally:
+            release.set()
+            await asyncio.gather(reader, return_exceptions=True)
+
+    assert asyncio.run(run_case()) == [None], (
+        "the released reader contributes its own result once it finishes"
+    )
+    assert not reports, "a legacy drain must not report an abandonment"
+
+
+def test_pending_readers_are_reported_under_their_own_stream_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A multi-reader drain reports each pending reader by its own stream."""
+    monkeypatch.setattr(windows, "_READER_SETTLE_S", _WINDOW_S)
+    reports: list[tuple[tuple[str, str], ...]] = []
+
+    def record_failure(
+        _observation: object,
+        *,
+        pid: int | None,
+        failures: cabc.Sequence[tuple[str, str]],
+    ) -> None:
+        assert pid == 4321, f"the report must name the run's child; got {pid!r}"
+        reports.append(tuple(failures))
+
+    monkeypatch.setattr(bound, "_report_teardown_drain_failure", record_failure)
+    stream_names = ("stderr", "stderr", "stdout")
+
+    async def run_case() -> None:
+        readers = []
+        releases = []
+        for _ in range(3):
+            reader, release = await _parked_reader()
+            readers.append(reader)
+            releases.append(release)
+        try:
+            await _settle_consumers(
+                tuple(readers),
+                stream_names=stream_names,
+                context=_context(lambda _event: None),
+            )
+        finally:
+            for release in releases:
+                release.set()
+            for reader in readers:
+                reader.cancel()
+            await asyncio.gather(*readers, return_exceptions=True)
+
+    asyncio.run(run_case())
+
+    assert reports == [
+        (("stderr", "ConsumerAbandoned"), ("stderr", "ConsumerAbandoned"),
+         ("stdout", "ConsumerAbandoned"))
+    ], (
+        "each pending reader must be reported against its own stream, and a "
+        f"third reader must not index past the two-stream table; got {reports!r}"
     )
