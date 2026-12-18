@@ -45,9 +45,10 @@ class BytesCommandResult:
         Captured bytes. ``b""`` means captured and empty. ``None`` means the
         stream was not captured, or a spilled
         :class:`~cuprum.capture_policy.FileBackedCapture` could not be read
-        back. The ``captures`` records tell the two apart: a failed read-back
-        leaves a record whose ``storage_failed`` is set, while an uncaptured
-        stream leaves no record at all.
+        back. On a result the library returned, the ``captures`` records tell
+        the two apart: a failed read-back leaves a record whose
+        ``storage_failed`` is set, while an uncaptured stream leaves no record
+        at all. A caller-built result may omit records regardless of payload.
     stderr:
         Captured bytes, with the same ``b""``/``None`` distinction as
         ``stdout``.
@@ -204,7 +205,9 @@ class BytesPipelineResult:
             The final stage's captured standard output bytes, or ``None`` when
             that stream was not captured or when its spilled
             :class:`~cuprum.capture_policy.FileBackedCapture` could not be read
-            back. The final stage's ``captures`` records tell the two apart,
-            just as they do on a :class:`BytesCommandResult`.
+            back. On a pipeline the library returned, the final stage's
+            ``captures`` records tell the two apart, just as they do on a
+            :class:`BytesCommandResult`; a caller-built pipeline may omit
+            records regardless of payload.
         """
         return self.final.stdout

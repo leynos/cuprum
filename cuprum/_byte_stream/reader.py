@@ -30,9 +30,10 @@ class ByteStreamReader:
     ``READER_CLOSED``, and ``TRUNCATED_BY_SETTLEMENT``. ``EOF`` and
     ``TRUNCATED_BY_SETTLEMENT`` drain the queued chunks first; ``READER_CLOSED``
     does not, because closing discards them. A ``FAILED`` stream raises
-    :class:`~cuprum.sh.LiveStreamError` instead, chained to the original cause;
-    closing the reader after ``FAILED`` keeps that closure but stops iteration
-    normally, while ``wait_eof()`` still raises.
+    :class:`~cuprum.sh.LiveStreamError` instead, chained to the original cause.
+    Closing the reader after ``FAILED`` keeps that closure: iteration calls
+    started after the close stop normally, while a call already waiting for a
+    chunk raises ``LiveStreamError``, as ``wait_eof()`` does.
 
     ``wait_eof()`` observes only this stream's end, which may arrive while the
     other stream and the child remain live. ``aclose()`` closes only this
@@ -196,8 +197,10 @@ class ByteStreamReader:
         terminal state is never overwritten. Queued chunks are discarded in
         either case, so a reader closed after ``EOF`` still keeps ``EOF`` but
         yields nothing further. Closing a ``FAILED`` reader likewise keeps
-        ``FAILED`` yet stops iteration normally; ``wait_eof()`` still raises.
-        The other stream and the child are unaffected.
+        ``FAILED``: iteration calls started after the close stop normally, a
+        call already waiting for a chunk raises ``LiveStreamError``, and
+        ``wait_eof()`` still raises. The other stream and the child are
+        unaffected.
         """
         self._closed = True
         self._queue.close_reader()

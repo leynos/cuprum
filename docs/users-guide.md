@@ -1170,9 +1170,11 @@ Byte-exact results carry `captures` too, with the same records and meaning as
 in text mode, and `BytesPipelineResult.captures` reads the final stage exactly
 as its `stdout` does. A byte payload cannot say on its own whether a policy
 shortened it, moved it to a file, or failed to retain it, so the records are
-how a `run_bytes()` caller learns any of that. A bounded byte capture returns
-the retained bytes and reports the discarded count, and a spilled byte capture
-returns the bytes read back from its file.
+how a `run_bytes()` caller learns any of that. This separation of payload from
+record describes results the library returns: a result a caller builds by hand
+may omit its `captures` records whatever its payloads are. A bounded byte
+capture returns the retained bytes and reports the discarded count, and a
+spilled byte capture returns the bytes read back from its file.
 
 Text remains the default, and the mode is explicit: `run()` never returns bytes
 and `run_bytes()` never returns text, so a mismatch is a bug rather than a
@@ -2693,8 +2695,9 @@ when the consumer frees space, not when the notified producer resumes.
   run's capture, and nowhere at all when that stream's capture is off.
 - `FAILED` — the drain or the supervisor failed. Iteration and `wait_eof()`
   raise `LiveStreamError`, chained to the original cause, except that iteration
-  stops normally once `aclose()` has closed the reader; `wait_eof()` still
-  raises.
+  calls started after `aclose()` has closed the reader stop normally. A call
+  already waiting for a chunk when the failure is published raises, as
+  `wait_eof()` does.
 
 `EOF` and `TRUNCATED_BY_SETTLEMENT` drain queued chunks before iteration stops.
 `READER_CLOSED` discards them, as does closing the reader after another

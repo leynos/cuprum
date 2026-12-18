@@ -741,8 +741,8 @@ Contract notes:
   and for a final stage whose text stream spilled to a file.
 - When capture is disabled (`RunOutputOptions(capture=False)`),
   `PipelineResult.stdout` is `None`. The same field is `None` when the final
-  stage's stdout was spilled to a file; the final stage's `captures` record
-  tells the two apart.
+  stage's stdout was spilled to a file; on a library-produced pipeline the
+  final stage's `captures` record tells the two apart.
 - `captures` reports the final stage's records: its stdout and its stderr.
   Interior stdout is relayed to the next stage rather than captured, so it has
   no record anywhere; an interior stage's stderr, when that stage captures it,
@@ -933,10 +933,12 @@ capture. The invariants that follow from that:
 - Captured output is the child's bytes untouched; invalid UTF-8 and embedded
   NUL survive the round trip.
 - A captured but empty stream is `b""`. `None` means the stream was not
-  captured, or a spilled `FileBackedCapture` could not be read back; the
-  stream's `captures` record reports `storage_failed` and the two are told
-  apart there. Text mode draws the same `""`/`None` distinction, widened by the
-  fact that it never reads a spill back, so every spilled stream reports `None`.
+  captured, or a spilled `FileBackedCapture` could not be read back; on a
+  library-produced result the stream's `captures` record reports
+  `storage_failed` and the two are told apart there, while a caller-built
+  result may omit records regardless of payload. Text mode draws the same
+  `""`/`None` distinction, widened by the fact that it never reads a spill
+  back, so every spilled stream reports `None`.
 - Timeout and cancellation partial output is byte-preserving: the bytes read
   before the deadline are returned rather than decoded under a possibly wrong
   encoding.
@@ -6274,8 +6276,9 @@ reader; queued items are discarded and later live chunks are dropped from the
 reader while capture continues. `TRUNCATED_BY_SETTLEMENT` means settlement
 began before the reader reached a clean end. `FAILED` means the drain or the
 supervisor failed, and both iteration and `wait_eof()` raise `LiveStreamError`,
-chained to the original cause — except that iteration stops normally once
-`aclose()` has closed the reader, while `wait_eof()` still raises.
+chained to the original cause — except that iteration calls started after
+`aclose()` has closed the reader stop normally. A call already waiting for a
+chunk when the failure is published raises, as `wait_eof()` does.
 
 `EOF` and `TRUNCATED_BY_SETTLEMENT` drain queued items before iteration stops.
 `READER_CLOSED` discards them, as does closing the reader after another

@@ -218,8 +218,10 @@ def test_closing_a_failed_reader_stops_iteration_but_wait_eof_still_raises() -> 
     """A close after ``FAILED`` keeps the closure yet ends iteration normally.
 
     ``__anext__`` checks the reader's own closed flag before it consults the
-    terminal state, so closing a failed reader reports ordinary exhaustion
-    while ``wait_eof()`` keeps raising the chained failure.
+    terminal state, so iteration calls started after closing a failed reader
+    report ordinary exhaustion while ``wait_eof()`` keeps raising the chained
+    failure. A call that was already waiting for a chunk when the failure was
+    published is the exception, and is pinned separately below.
     """
 
     async def scenario() -> None:
@@ -238,6 +240,39 @@ def test_closing_a_failed_reader_stops_iteration_but_wait_eof_still_raises() -> 
             await reader.wait_eof()
         assert raised.value.__cause__ is cause, (
             "the wait must still chain the original failure"
+        )
+
+    asyncio.run(scenario())
+
+
+def test_a_call_waiting_when_a_failed_reader_is_closed_still_raises() -> None:
+    """Closing after ``FAILED`` does not silence a chunk fetch already parked.
+
+    A call in ``queue.get()`` resumes after ``close_reader()`` releases the
+    waiter, and the terminal ``FAILED`` is what it observes: it raises the
+    chained failure rather than ordinary exhaustion. Only a call whose
+    ``__anext__`` starts after the close sees the reader's closed flag first.
+    """
+
+    async def scenario() -> None:
+        """Park an ``anext`` call, fail and close the reader, then await it."""
+        reader, queue = _reader()
+        cause = RuntimeError("drain broke")
+        waiting = asyncio.create_task(anext(reader))
+        await asyncio.sleep(0)
+        assert not waiting.done(), "the fetch must be parked before the failure"
+        queue.fail(cause)
+        await reader.aclose()
+        assert reader.closure is StreamClosure.FAILED, (
+            f"the close must keep FAILED, got {reader.closure!r}"
+        )
+        with pytest.raises(LiveStreamError) as raised:
+            await waiting
+        assert raised.value.__cause__ is cause, (
+            "a parked fetch must still chain the original failure"
+        )
+        assert await anext(reader, None) is None, (
+            "a later fetch starts after the close and must stop normally"
         )
 
     asyncio.run(scenario())
