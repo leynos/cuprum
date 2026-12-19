@@ -1,9 +1,10 @@
 //! Property and example tests for the pure pump state machine.
 //!
-//! Everything here drives [`advance`](super::advance), the production entry
-//! point, so the read-length translation and the write precondition under test
-//! are the ones the pump loop actually uses rather than a copy living only in
-//! test code.
+//! Everything here drives [`advance`](super::advance) or
+//! [`drive`](super::drive), which delegates to the shared transition policy,
+//! so the read-length translation and the write precondition under test are
+//! the ones the pump loop actually uses rather than a copy living only in test
+//! code.
 
 use proptest::prelude::*;
 use rstest::rstest;

@@ -13,13 +13,13 @@
 //! reading a chunk, reaching EOF, and the write outcomes that either keep the
 //! writer open or latch it closed.
 //!
-//! A latched-closed writer **stops** the loop rather than draining the reader.
-//! Draining would keep the read end of the upstream pipe open indefinitely,
-//! which is exactly the hold that keeps a still-writing producer alive; the
-//! caller releases that reader instead. The loop must therefore never read a
-//! chunk it will not write, and [`advance`] reports the stop as
-//! [`Flow::DownstreamClosed`] so the caller can tell it apart from end of
-//! input.
+//! A latched-closed writer's continuation depends on the transfer mode. The
+//! standalone pump's [`TransferMode::DrainToEof`] keeps reading without
+//! writing, discarding what it reads until end of input. The pipeline's
+//! [`TransferMode::StopAtClose`] stops the loop and reports
+//! [`Flow::DownstreamClosed`] so the caller can release the reader: draining
+//! would keep the read end of the upstream pipe open indefinitely, which is
+//! exactly the hold that keeps a still-writing producer alive.
 
 /// What one loop iteration did, in a form that cannot express an impossible
 /// combination.
@@ -29,7 +29,7 @@
 /// performed after the writer had latched closed. Both were silently ignored,
 /// which left the precondition living in a doc comment and in whatever each
 /// caller happened to do. Here those states are not representable, and
-/// [`advance`] is the only constructor.
+/// [`advance_with`] never constructs one for a read it must not write.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Transition {
     /// A chunk was read while the writer was open, and this write resulted.
@@ -94,23 +94,28 @@ pub(crate) enum Flow {
 
 /// Advance the machine by one loop iteration, writing only when permitted.
 ///
-/// This is the pump's whole transition policy and the only production entry
-/// point into the machine. It translates the raw read length — zero bytes is
-/// end of input, anything else is a chunk — and runs `write_once` **only**
-/// when a chunk was read while the writer is still open. A latching write
-/// reports [`Flow::DownstreamClosed`], and the caller must stop reading on that
-/// verdict: the reader is released rather than held open for a producer
-/// nothing will read. The caller has already performed the read this iteration
-/// describes, so the rule is a contract on its loop, not something `advance`
-/// can enforce by refusing the argument.
+/// This convenience wrapper selects [`TransferMode::DrainToEof`], the
+/// standalone pump's historical policy; production pipeline hops call
+/// [`advance_with`] with [`TransferMode::StopAtClose`] directly. Together they
+/// own the pump's whole transition policy. The policy translates the raw read
+/// length — zero bytes is end of input, anything else is a chunk — and runs
+/// `write_once` **only** when a chunk was read while the writer is still open.
+/// A latching write reports [`Flow::DownstreamClosed`] for its own iteration.
+/// Under `StopAtClose` the caller must stop reading on that verdict and release
+/// the reader, rather than holding it open for a producer nothing will read;
+/// under `DrainToEof` the loop keeps reading without writing. The caller has
+/// already performed the read this iteration describes, so the rule is a
+/// contract on its loop, not something the machine can enforce by refusing the
+/// argument.
 ///
 /// Keeping the length translation and the write precondition together here
 /// means the pump loop, the property tests, and the bounded proofs exercise
 /// one definition of them rather than three copies.
 ///
 /// A closed writer never reopens, never accrues more bytes, and never causes a
-/// write. A chunk presented with a closed writer reports the close and changes
-/// nothing.
+/// write. A chunk presented with a closed writer reports
+/// [`Flow::DownstreamClosed`] under `StopAtClose` or [`Flow::Continue`] under
+/// `DrainToEof`, and changes nothing.
 ///
 /// # Errors
 ///
@@ -132,9 +137,10 @@ pub(crate) enum Flow {
 /// ```
 ///
 /// A broken pipe latches the writer closed and, in the pipeline's
-/// `StopAtClose` mode, stops the loop. The caller supplies the read length, so
-/// the machine does not prevent a read; it prevents a write and tells the
-/// caller's loop to stop reading:
+/// `StopAtClose` mode, stops the loop. Because `advance` itself selects
+/// `DrainToEof`, this stopping example calls `advance_with`. The caller
+/// supplies the read length, so the machine does not prevent a read; it
+/// prevents a write and tells the caller's loop to stop reading:
 ///
 /// ```rust,ignore
 /// let flow = advance_with(&mut state, 4, TransferMode::StopAtClose, || {
@@ -196,7 +202,7 @@ pub(crate) enum TransferMode {
     StopAtClose,
 }
 
-/// [`advance`] with an explicit post-close transfer mode.
+/// The shared transition policy with an explicit post-close transfer mode.
 pub(crate) fn advance_with<E>(
     state: &mut PumpState,
     read_len: usize,
@@ -227,8 +233,8 @@ const fn closed_writer_flow(mode: TransferMode) -> Flow {
 ///
 /// There is deliberately no `writer_open` check here: [`Transition::Wrote`]
 /// can only exist for a chunk read while the writer was open, because
-/// [`advance`] is its only constructor. The precondition is enforced once,
-/// where the decision is made, rather than re-checked defensively at the point
+/// [`advance_with`] constructs it only from a permitted write outcome. The precondition is enforced
+/// once, where the decision is made, rather than re-checked defensively at the point
 /// of use — a second check would silently mask a caller that got it wrong.
 ///
 /// "Only constructor" holds only while [`Transition`] and this function stay
@@ -268,15 +274,15 @@ const fn apply_write(state: &mut PumpState, write: WriteEvent) {
 /// Drive one iteration with a fixed write outcome, reporting whether the write
 /// actually ran.
 ///
-/// Shared by the proptest harness and the Kani proofs so a change to
-/// [`advance`]'s signature cannot leave one of them driving the machine
+/// Shared by the proptest harness and the Kani proofs so a change to the
+/// transition policy's signature cannot leave one of them driving the machine
 /// differently from the other — which is precisely how a harness stops testing
 /// what it claims to.
 ///
-/// Whether the write was *invoked* is the observable that matters: `advance`
-/// promises not to call it at all when the transition forbids one, and the
-/// resulting state alone cannot distinguish "never called" from "called and
-/// its result discarded".
+/// Whether the write was *invoked* is the observable that matters:
+/// [`advance_with`] promises not to call it at all when the transition forbids
+/// one, and the resulting state alone cannot distinguish "never called" from
+/// "called and its result discarded".
 #[cfg(any(test, kani))]
 pub(crate) fn drive(
     state: &mut PumpState,
