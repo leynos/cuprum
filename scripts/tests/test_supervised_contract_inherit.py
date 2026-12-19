@@ -18,6 +18,8 @@ import subprocess  # ruff: ignore[suspicious-subprocess-import] - the case must 
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[2]
 
 _PROBE = """
@@ -29,7 +31,11 @@ from supervised_contract_inherit import run_with_inherited_output
 
 
 def count() -> int:
-    return len(os.listdir("/proc/self/fd"))
+    try:
+        return len(os.listdir("/proc/self/fd"))
+    except FileNotFoundError:
+        print("SKIP_NO_PROCFS", flush=True)
+        raise SystemExit(77)
 
 
 class Boom(RuntimeError):
@@ -66,6 +72,37 @@ after = count()
 print(f"before={before} after={after}")
 if after > before:
     raise SystemExit(f"the helper leaked {after - before} descriptor(s)")
+
+# A failure during setup, after the first save but before the second: the
+# helper must release both the pipe and the first saved descriptor.
+calls = [0]
+real_dup = os.dup
+
+
+def failing_second_dup(fd: int) -> int:
+    calls[0] += 1
+    if calls[0] == 2:
+        raise OSError("injected second os.dup failure")
+    return real_dup(fd)
+
+
+setup_before = count()
+os.dup = failing_second_dup
+try:
+    try:
+        run_with_inherited_output(succeeding_run)
+    except OSError:
+        pass
+    else:
+        raise SystemExit("the injected setup failure must propagate")
+finally:
+    os.dup = real_dup
+setup_after = count()
+print(f"setup_before={setup_before} setup_after={setup_after}")
+if setup_after > setup_before:
+    raise SystemExit(
+        f"the partial setup leaked {setup_after - setup_before} descriptor(s)"
+    )
 """
 
 
@@ -81,6 +118,8 @@ def test_the_helper_releases_every_descriptor_it_acquires(tmp_path: Path) -> Non
         check=False,
     )
 
+    if result.returncode == 77:
+        pytest.skip("procfs is unavailable for descriptor counting")
     assert result.returncode == 0, (
         "the helper must capture the run's output, propagate its failure, and "
         "leak no descriptor; "
@@ -88,4 +127,7 @@ def test_the_helper_releases_every_descriptor_it_acquires(tmp_path: Path) -> Non
     )
     assert "before=" in result.stdout, (
         f"the probe must report its descriptor counts; got {result.stdout!r}"
+    )
+    assert "setup_before=" in result.stdout, (
+        f"the probe must report its partial-setup counts; got {result.stdout!r}"
     )

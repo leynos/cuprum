@@ -20,12 +20,12 @@ import pytest
 if typ.TYPE_CHECKING:
     from pathlib import Path
 
+    from cuprum._capture_file import _FileAccumulator
     from cuprum._subprocess_execution import _SubprocessExecution
     from cuprum._subprocess_wait_types import _DrainPair
 
 from cuprum._capture_accumulators import build_accumulator
 from cuprum._capture_decode import _DecodeSettings
-from cuprum._subprocess_stream_deadline import _CollectionContext
 from cuprum._subprocess_stream_run import _settle_group_and_reconcile_consumers
 from cuprum._subprocess_stream_settlement import (
     _reclaim_expired_settlement,
@@ -33,6 +33,7 @@ from cuprum._subprocess_stream_settlement import (
     _release_abandoned_run,
 )
 from cuprum._subprocess_wait import _drain_context
+from cuprum._subprocess_wait_types import _CollectionContext
 from cuprum.capture_policy import FileBackedCapture
 from cuprum.sh import ProcessGroupPolicy
 from cuprum.unittests._startup_abandon_support import _execution
@@ -321,8 +322,6 @@ def test_cancelling_during_the_close_still_removes_the_spill(
     window rather than before the close claims the handle.
     """
     import threading
-
-    from cuprum._capture_file import _FileAccumulator
 
     entered = threading.Event()
     gate = threading.Event()
@@ -710,4 +709,52 @@ def test_an_abandoned_runs_late_chunk_creates_no_spill_file(
 
     assert asyncio.run(run_case()) == [], (
         "a chunk absorbed after abandonment must not create a spill file"
+    )
+
+
+def test_a_failed_release_step_is_reported_at_warning_with_its_pid(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A release failure is recorded at WARNING with the step, pid, and error."""
+    import logging
+
+    from cuprum._subprocess_stream_release import _run_release
+
+    error = OSError("close failed")
+
+    async def failing() -> None:
+        """Raise the release failure."""
+        raise error
+
+    async def run_case() -> None:
+        """Run one failing release step under the named failure."""
+        await _run_release("capture finalisation", 4_000_011, failing)
+
+    with caplog.at_level(
+        logging.WARNING,
+        logger="cuprum._subprocess_stream_release",
+    ):
+        asyncio.run(run_case())
+
+    records = [
+        record
+        for record in caplog.records
+        if record.name == "cuprum._subprocess_stream_release"
+    ]
+    assert records, "a failed release step must produce a warning record"
+    assert records[0].levelno == logging.WARNING, (
+        f"the release failure must log at WARNING; got level {records[0].levelno}"
+    )
+    message = records[0].getMessage()
+    assert "capture finalisation" in message, (
+        f"the record must name the failed step; got {message!r}"
+    )
+    assert "4000011" in message, (
+        f"the record must name the run's pid; got {message!r}"
+    )
+    assert "OSError" in message, (
+        f"the record must name the error type; got {message!r}"
+    )
+    assert records[0].exc_info is not None, (
+        "the warning must keep the traceback for the failure"
     )

@@ -14,9 +14,9 @@ import asyncio
 import logging
 import typing as typ
 
+from cuprum._cleanup_windows import _INCOMPLETE_CLEANUP_DRAIN_S
 from cuprum._process_lifecycle import _shielded_cleanup
 from cuprum._subprocess_stdin_reclaim import _retrieve_task_outcome
-from cuprum._subprocess_stream_post_exit import _INCOMPLETE_CLEANUP_DRAIN_S
 from cuprum._subprocess_stream_settlement import (
     _cancel_settlement,
     _release_abandoned_run,
@@ -25,8 +25,8 @@ from cuprum._subprocess_stream_settlement import (
 from cuprum._subprocess_wait import _drain_context
 
 if typ.TYPE_CHECKING:
-    from cuprum._subprocess_stream_deadline import _CollectionContext, _Reconcile
-    from cuprum._subprocess_wait_types import _DrainPair
+    from cuprum._subprocess_stream_reconcile import _Reconcile
+    from cuprum._subprocess_wait_types import _CollectionContext, _DrainPair
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -131,6 +131,16 @@ async def _reconcile_within_allowance(
     settled = _settled_or_cancelled(settle, cancelled)
     if settled is not None:
         return settled
+    # Report the abandonment once with the run's pid and the allowance that
+    # expired. The record intentionally omits captured payloads and exception
+    # text: those belong to the caller's output, not to a bounded warning.
+    _LOGGER.warning(
+        "reconciliation_abandoned_at_cleanup_allowance",
+        extra={
+            "cuprum_pid": ctx.pid,
+            "cuprum_cleanup_allowance_s": _INCOMPLETE_CLEANUP_DRAIN_S,
+        },
+    )
     # The reconciliation was abandoned. Its own shielded teardown — the only
     # other place the pipes and spill files are closed — never runs, so both
     # are released here: the consumers are cancelled again, the capture sinks

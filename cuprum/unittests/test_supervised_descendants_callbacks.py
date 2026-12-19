@@ -8,8 +8,6 @@ cancellation during settlement.
 from __future__ import annotations
 
 import asyncio
-import os
-import signal
 import time
 import typing as typ
 
@@ -25,6 +23,7 @@ from cuprum.unittests._supervised_descendants_support import (
     _linux_only,
     _reap_on_failure,
     assert_running,
+    kill_recorded_worker,
     supervised_context,
     tree_command,
     wait_dead,
@@ -78,10 +77,7 @@ def test_a_no_timeout_callback_beyond_the_work_window_times_out(
     try:
         asyncio.run(run_case())
     finally:
-        worker_pid = int(pid_file.read_text()) if pid_file.exists() else None
-        if worker_pid is not None and process_is_running(worker_pid):
-            os.kill(worker_pid, signal.SIGKILL)
-            asyncio.run(wait_dead(worker_pid, context="work-window worker"))
+        kill_recorded_worker(pid_file, context="work-window worker")
 
 
 def test_finished_callbacks_do_not_hold_a_long_timeout_open(
@@ -135,10 +131,7 @@ def test_finished_callbacks_do_not_hold_a_long_timeout_open(
             f"took {elapsed:.3f}s"
         )
     finally:
-        worker_pid = int(pid_file.read_text()) if pid_file.exists() else None
-        if worker_pid is not None and process_is_running(worker_pid):
-            os.kill(worker_pid, signal.SIGKILL)
-            asyncio.run(wait_dead(worker_pid, context="long-timeout worker"))
+        kill_recorded_worker(pid_file, context="long-timeout worker")
 
 
 def test_a_parked_fragment_callback_is_bounded(
@@ -192,10 +185,7 @@ def test_a_parked_fragment_callback_is_bounded(
         asyncio.run(run_case())
         assert "partial" in seen, "the fragment callback must have started"
     finally:
-        worker_pid = int(pid_file.read_text()) if pid_file.exists() else None
-        if worker_pid is not None and process_is_running(worker_pid):
-            os.kill(worker_pid, signal.SIGKILL)
-            asyncio.run(wait_dead(worker_pid, context="parked-fragment worker"))
+        kill_recorded_worker(pid_file, context="parked-fragment worker")
 
 
 def test_stream_cancellation_during_settlement_reconciles(

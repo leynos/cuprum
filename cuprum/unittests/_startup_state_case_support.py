@@ -150,8 +150,21 @@ def _state(
     )
 
 
-def _execution() -> _SubprocessExecution:
-    """Return the minimum the setup and the reclaim read off a run bundle."""
+def _execution(*, supervises_descendants: bool = False) -> _SubprocessExecution:
+    """Return the minimum the setup and the reclaim read off a run bundle.
+
+    Parameters
+    ----------
+    supervises_descendants:
+        Whether the run's policy is the opt-in Linux supervision policy, which
+        is what makes the teardown ask the supervisor to clean up rather than
+        signal a group.
+
+    Returns
+    -------
+    _SubprocessExecution
+        A bundle carrying the requested ownership and supervision facts.
+    """
     return typ.cast(
         "_SubprocessExecution",
         types.SimpleNamespace(
@@ -173,7 +186,7 @@ def _execution() -> _SubprocessExecution:
             on_line=None,
             started_at=0.0,
             owns_process_group=False,
-            supervises_descendants=False,
+            supervises_descendants=supervises_descendants,
             line_activity=_LineActivity(),
         ),
     )

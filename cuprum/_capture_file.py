@@ -68,22 +68,7 @@ class _FileAccumulator(_SpillFinalize):
     the caller reads.
     """
 
-    __slots__ = (
-        "_buffer",
-        "_failed",
-        "_file",
-        "_flushed_bytes",
-        "_handle",
-        "_io",
-        "_path",
-        "_policy",
-        "_provisional",
-        "_released",
-        "_settings",
-        "_spilled_bytes",
-        "_stream",
-        "_total",
-    )
+    __slots__ = ("_path", "_provisional", "_released")
 
     def __init__(
         self,

@@ -22,14 +22,14 @@ import typing as typ
 
 from cuprum._capture_cleanup import _finalize_capture_handles
 from cuprum._shielded_cleanup import _shielded_cleanup
+from cuprum._subprocess_startup_abandon import _release_output_transports
 
 _LOGGER = logging.getLogger(__name__)
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
-    from cuprum._subprocess_stream_deadline import _CollectionContext
-    from cuprum._subprocess_wait_types import _DrainPair
+    from cuprum._subprocess_wait_types import _CollectionContext, _DrainPair
 
 
 async def _release_after_drain(
@@ -76,7 +76,11 @@ async def _release_parked_stdin(ctx: _CollectionContext) -> None:
     writer = getattr(ctx.tasks, "stdin_task", None)
     if writer is None or writer.done():
         return
-    cancelled = await _run_release(lambda: _close_child_stdin(ctx))
+    cancelled = await _run_release(
+        "stdin close",
+        ctx.pid,
+        lambda: _close_child_stdin(ctx),
+    )
     if cancelled is not None:
         raise cancelled
 
@@ -104,28 +108,50 @@ async def _release_abandoned_run(ctx: _CollectionContext) -> None:
     # either way.
     cancelled: asyncio.CancelledError | None = None
     stdin, captures, transports = _release_steps(ctx)
-    error = await _run_release(lambda: _shielded_cleanup(captures()))
+    error = await _run_release(
+        "capture finalisation",
+        ctx.pid,
+        lambda: _shielded_cleanup(captures()),
+    )
     cancelled = cancelled or error
-    error = await _run_release(stdin)
+    error = await _run_release("stdin close", ctx.pid, stdin)
     cancelled = cancelled or error
-    error = await _run_release(transports)
+    error = await _run_release("transport release", ctx.pid, transports)
     cancelled = cancelled or error
     if cancelled is not None:
         raise cancelled
 
 
 async def _run_release(
+    step: str,
+    pid: int | None,
     release: cabc.Callable[[], cabc.Awaitable[object]],
 ) -> asyncio.CancelledError | None:
-    """Run one release step; report a cancellation without abandoning the rest."""
+    """Run one release step; report a cancellation without abandoning the rest.
+
+    An ordinary failure does not replace the timeout this route reports, but it
+    is still a cleanup defect an operator needs to see, so it is logged at
+    WARNING with the failed step, the run's pid, and the error type instead of
+    vanishing at DEBUG.
+
+    Returns
+    -------
+    asyncio.CancelledError | None
+        The cancellation that arrived during the step, or ``None`` when no
+        cancellation did.
+    """
     try:
         await release()
     except asyncio.CancelledError as error:
         return error
     except Exception as error:
-        # An ordinary release failure defers to the timeout this route reports,
-        # but it is still recorded rather than vanishing.
-        _LOGGER.debug("abandoned-run release failed", exc_info=error)
+        _LOGGER.warning(
+            "abandoned-run release failed step=%s pid=%s error=%s",
+            step,
+            pid,
+            type(error).__name__,
+            exc_info=error,
+        )
     return None
 
 
@@ -137,8 +163,6 @@ def _release_steps(
     cabc.Callable[[], cabc.Awaitable[object]],
 ]:
     """Return the abandonment's release steps: stdin, captures, transports."""
-    from cuprum._subprocess_startup_abandon import _release_output_transports
-
     return (
         lambda: _close_child_stdin(ctx),
         lambda: _finalize_capture_handles((), ctx.tasks.captures),

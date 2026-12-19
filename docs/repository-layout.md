@@ -319,7 +319,7 @@ one responsibility each:
 | `cuprum/_supervisor_channel.py`           | The async frame reader over the control socket                                                   |
 | `cuprum/_supervisor_control.py`           | The control-channel wait, its selector, and the incremental request decoder                      |
 | `cuprum/_supervisor_handshake.py`         | The bounded read of the supervisor's first record                                                |
-| `cuprum/_supervisor_reclaim.py`           | Stopping, reaping, and reporting a supervisor whose startup produced no command                  |
+| `cuprum/_supervisor_reclaim.py`           | Stopping, reaping, and reporting a supervisor whose startup handshake did not complete            |
 | `cuprum/_supervisor_messages.py`          | The exit and final wire messages the supervisor sends                                            |
 | `cuprum/_supervisor_payload.py`           | The compound environment and resource-usage validators                                           |
 | `cuprum/_supervisor_validation.py`        | The scalar and list validators for every control record                                          |
@@ -333,8 +333,15 @@ one responsibility each:
 | `cuprum/_supervisor_diagnostics.py`       | The final-record diagnostic predicate and the supervisor-failure record                          |
 | `cuprum/_supervised_cleanup_report.py`    | The supervised cleanup records and their bounded `group_teardown` outcomes                       |
 | `cuprum/_subprocess_stream_direct.py`     | The direct reconciliation routes, their cleanup allowance, and the release they owe              |
+| `cuprum/_subprocess_stream_reconcile.py`  | The policy split choosing a bounded or unbounded streamed reconciliation                         |
 | `cuprum/_subprocess_stream_settlement.py` | The bounded settlement wait, its timer, and the expiry reclamation                               |
 | `cuprum/_subprocess_stream_release.py`    | The parked-writer close and the release an abandoned settlement owes                             |
+| `cuprum/_stream_drain_bound.py`           | The bounded reader settlement: `_gather_within_window` and `_consumer_awaitable`                  |
+| `cuprum/_stream_capture_finalize.py`      | Finalising capture handles when late I/O overran the work window                                 |
+| `cuprum/_stream_late_io.py`               | Pure predicates for whether a line callback or stdin writer overran its work window              |
+| `cuprum/_stream_writer_completion.py`     | Recording when the stdin writer actually finished, for the drain's late-work check               |
+| `cuprum/_cleanup_windows.py`              | The shared cleanup windows, observation clock, and task-outcome retrieval leaf                   |
+| `cuprum/_process_owner_seams.py`          | Typed protocols for processes that publish owners' own readings and actions                      |
 | `cuprum/_shielded_cleanup.py`             | The cancellation-safe cleanup primitive every teardown route runs under                          |
 | `cuprum/_group_teardown.py`               | The unsettled-teardown reports and the `group_teardown` execution event                          |
 | `cuprum/_signal_reporting.py`             | The signal-target wrapper `signal_target_or_report` and its refusal report                       |

@@ -22,11 +22,11 @@ if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
     from cuprum._subprocess_execution import _SubprocessExecution
-    from cuprum._subprocess_stream_deadline import _Reconcile
+    from cuprum._subprocess_stream_reconcile import _Reconcile
     from cuprum._subprocess_wait_types import _DrainPair
 
 import cuprum._subprocess_stream_settlement as settlement_module
-from cuprum._subprocess_stream_deadline import _CollectionContext
+from cuprum._subprocess_wait_types import _CollectionContext
 from cuprum.unittests._stream_contract_support import _owned_tasks
 from cuprum.unittests._supervisor_review_support import _posix_only
 
@@ -192,6 +192,20 @@ async def _parked_writer(
     await asyncio.Event().wait()
 
 
+async def _settle_writer(writer: asyncio.Task[None]) -> None:
+    """Cancel *writer*, surfacing the assertion it failed with before parking.
+
+    A normally cancelled writer raises ``CancelledError``, which stays silent;
+    an ``AssertionError`` from the writer's own precondition is the root cause
+    of the timeout this teardown follows, so it is re-raised rather than
+    discarded by ``gather(return_exceptions=True)``.
+    """
+    writer.cancel()
+    (writer_outcome,) = await asyncio.gather(writer, return_exceptions=True)
+    if isinstance(writer_outcome, AssertionError):
+        raise writer_outcome
+
+
 def test_an_in_progress_stdin_close_releases_the_real_descriptor(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -261,8 +275,7 @@ def test_an_in_progress_stdin_close_releases_the_real_descriptor(
             release.set()
             process.kill()
             await process.wait()
-            writer.cancel()
-            await asyncio.gather(writer, return_exceptions=True)
+            await _settle_writer(writer)
         return still_open, bool(seen)
 
     still_open, released = asyncio.run(run_case())

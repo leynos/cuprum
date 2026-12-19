@@ -340,6 +340,12 @@ def main(argv: cabc.Sequence[str] | None = None) -> int:
     restoring the signal handlers belongs to :func:`_run_supervised`, and every
     report belongs to the helper that learned the fact it carries.
 
+    Parameters
+    ----------
+    argv : collections.abc.Sequence[str] | None, optional
+        Arguments the supervisor was invoked with; ``None`` uses
+        ``sys.argv[1:]``.
+
     Returns
     -------
     int

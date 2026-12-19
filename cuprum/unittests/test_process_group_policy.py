@@ -115,22 +115,39 @@ def test_the_supervised_policy_spawns_no_new_session(
 
     A new session would detach the command from the caller's controlling
     terminal without contributing to descendant cleanup: the supervisor adopts
-    an orphaned descendant wherever it moved. Only the supervisor itself is the
-    direct child the library reaps, so the policy implies no spawn keyword of
-    its own. Patching the platform keeps the success assertion running on every
-    host; the off-Linux rejection has its own test.
+    an orphaned descendant wherever it moved. The joined spawn call is
+    recorded directly: the supervisor's own spawn is what the policy alters or
+    leaves alone, and a plain ``_ownership_spawn_kwargs`` check would not prove
+    that the recorded config carries no new-session request.
     """
-    monkeypatch.setattr(sys, "platform", "linux")
-    monkeypatch.setattr(
-        os,
-        "memfd_create",
-        lambda _name, *, flags=0: -1,
-        raising=False,
-    )
+    import cuprum._supervisor_spawn as supervisor_spawn
 
-    assert not _subprocess_context._ownership_spawn_kwargs(
-        ProcessGroupPolicy.SUPERVISE_DESCENDANTS
-    ), "SUPERVISE_DESCENDANTS must not alter how the supervisor is spawned"
+    recorded: list[_wait4_spawn.DirectProcessConfig] = []
+    real_spawn = supervisor_spawn.spawn_direct_process
+
+    async def recording_spawn(
+        config: _wait4_spawn.DirectProcessConfig,
+    ) -> asyncio.subprocess.Process:
+        """Record the supervisor's spawn config, then spawn for real."""
+        recorded.append(config)
+        return await real_spawn(config)
+
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(supervisor_spawn, "spawn_direct_process", recording_spawn)
+
+    async def run_case() -> None:
+        """Run one command under the supervised policy."""
+        await sh.make(ECHO)("-n", "supervised").run(
+            output=RunOutputOptions(capture=True, echo=False),
+            context=supervised_context(),
+        )
+
+    asyncio.run(run_case())
+
+    assert recorded, "the supervised policy must spawn through the supervisor route"
+    assert not recorded[0].start_new_session, (
+        "SUPERVISE_DESCENDANTS must not alter how the supervisor is spawned"
+    )
 
 
 def test_a_supervised_policy_string_resolves_to_its_member() -> None:

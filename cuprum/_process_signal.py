@@ -69,7 +69,7 @@ from cuprum._process_group import (
     _GroupProbe,
     _probe_group,
 )
-from cuprum._signal_reporting import signal_target_or_report
+from cuprum._signal_reporting import SignalDelivery, signal_target_or_report
 
 if typ.TYPE_CHECKING:
     import asyncio
@@ -270,11 +270,14 @@ async def _escalate_after_grace(
         owns_group=owns_group,
     ):
         return False
-    if not signal_target_or_report(
-        process,
-        observation=observation,
-        owns_group=owns_group,
-        group_signal=signal.SIGKILL,
+    if (
+        signal_target_or_report(
+            process,
+            observation=observation,
+            owns_group=owns_group,
+            group_signal=signal.SIGKILL,
+        )
+        is not SignalDelivery.DELIVERED
     ):
         return False
     await _settle_after_escalation(

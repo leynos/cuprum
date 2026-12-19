@@ -13,9 +13,8 @@ from __future__ import annotations
 import asyncio
 import typing as typ
 
+from cuprum._cleanup_windows import _INCOMPLETE_CLEANUP_DRAIN_S
 from cuprum._subprocess_stream_deadline import (
-    _CollectionContext,
-    _CollectionExpiredError,
     _continue_after_wait,
     _drain_bound,
     _drain_clock,
@@ -23,15 +22,19 @@ from cuprum._subprocess_stream_deadline import (
     _IdleActivity,
     _work_active,
 )
-from cuprum._subprocess_stream_post_exit import (
-    _INCOMPLETE_CLEANUP_DRAIN_S,
-    _WriterCompletion,
+from cuprum._subprocess_wait_types import (
+    _CollectionContext,
+    _CollectionExpiredError,
 )
 
 if typ.TYPE_CHECKING:
+    import collections.abc as cabc
+
     from cuprum._line_callbacks import _LineActivity
-    from cuprum._subprocess_stream_deadline import _Consume
+    from cuprum._stream_writer_completion import _WriterCompletion
     from cuprum._subprocess_wait_types import _DrainPair
+
+type _Consume = cabc.Callable[[], cabc.Awaitable[_DrainPair]]
 
 
 def _idle_waiters(
@@ -182,6 +185,46 @@ def _round_may_continue(
     return _renewed_proven_window(ctx, state)
 
 
+async def _drain_consumer_rounds(
+    ctx: _CollectionContext,
+    consumer: asyncio.Task[_DrainPair],
+    state: _DrainState,
+) -> _DrainPair:
+    """Drive the bounded rounds, cancelling and reclaiming the consumer on exit.
+
+    The cancellation and bounded-reclaim steps live here with the round loop
+    that owns the consumer: every exit — a result, an expiry, or a caller's
+    cancellation — stops the consumer and gives it the cleanup window before
+    this frame returns.
+
+    Returns
+    -------
+    _DrainPair
+        The decoded stdout and stderr drains.
+
+    Raises
+    ------
+    _CollectionExpiredError
+        When the work window or the EOF window expires.
+    """
+    activity = typ.cast("_IdleActivity | None", state.activity)
+    try:
+        while True:
+            done = await _wait_one_round(
+                consumer,
+                _round_waiters(activity, state, ctx),
+                bound=_next_bound(ctx, state),
+            )
+            if consumer in done:
+                return consumer.result()
+            if done:
+                continue
+            if not _round_may_continue(ctx, state, state.clock()):
+                raise _CollectionExpiredError(preserve=state.preserve)
+    finally:
+        await _abandon_suppressed(consumer)
+
+
 async def _await_consumers_bounded(
     ctx: _CollectionContext,
     consume: _Consume,
@@ -200,11 +243,6 @@ async def _await_consumers_bounded(
     -------
     _DrainPair
         The decoded stdout and stderr drains.
-
-    Raises
-    ------
-    _CollectionExpiredError
-        When the work window or the EOF window expires.
     """
     clock = _drain_clock(ctx.execution)
     started = clock()
@@ -212,7 +250,7 @@ async def _await_consumers_bounded(
     # waiters observe the same record the callbacks update. The execution
     # bundle is consulted only for a context built without one.
     activity = typ.cast(
-        "_IdleActivity | None",
+        "_LineActivity | None",
         ctx.activity
         if ctx.activity is not None
         else getattr(ctx.execution, "line_activity", None),
@@ -222,7 +260,10 @@ async def _await_consumers_bounded(
         work_started=started,
         clock=clock,
         writer=writer,
-        activity=typ.cast("_LineActivity | None", activity),
+        activity=activity,
+        supervises_descendants=bool(
+            getattr(ctx.execution, "supervises_descendants", False)
+        ),
     )
     # The fixed settle window belongs to an unproven cleanup: it exists because
     # a survivor may still hold the pipe, not because every run has a budget.
@@ -231,22 +272,7 @@ async def _await_consumers_bounded(
     # the drain never applied. The post-drain checks need the instant itself:
     # the drain names it locally and they run after this frame has gone.
     writer.work_started = started if unproven else None
-    consumer = asyncio.ensure_future(consume())
-    try:
-        while True:
-            done = await _wait_one_round(
-                consumer,
-                _round_waiters(activity, state, ctx),
-                bound=_next_bound(ctx, state),
-            )
-            if consumer in done:
-                return consumer.result()
-            if done:
-                continue
-            if not _round_may_continue(ctx, state, clock()):
-                raise _CollectionExpiredError(preserve=state.preserve)
-    finally:
-        await _abandon_suppressed(consumer)
+    return await _drain_consumer_rounds(ctx, asyncio.ensure_future(consume()), state)
 
 
 __all__ = [

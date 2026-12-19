@@ -80,7 +80,20 @@ def supervised_context(
     env: dict[str, str],
     timeout: float | None = None,
 ) -> ExecutionContext:
-    """Return a supervised context with the caller-supplied environment."""
+    """Return a supervised context with the caller-supplied environment.
+
+    Parameters
+    ----------
+    env : dict[str, str]
+        Environment variables passed to the supervised command.
+    timeout : float | None, optional
+        The run's timeout in seconds, or ``None`` for no deadline.
+
+    Returns
+    -------
+    ExecutionContext
+        A context selecting ``ProcessGroupPolicy.SUPERVISE_DESCENDANTS``.
+    """
     from cuprum import ExecutionContext, ProcessGroupPolicy
 
     return ExecutionContext(
@@ -92,13 +105,37 @@ def supervised_context(
 
 
 def require(*, condition: bool, message: str) -> None:
-    """Raise ``SystemExit`` unless *condition* holds."""
+    """Raise ``SystemExit`` unless *condition* holds.
+
+    Parameters
+    ----------
+    condition : bool
+        The condition that must hold.
+    message : str
+        The process-exit message used when the condition is false.
+
+    Raises
+    ------
+    SystemExit
+        If *condition* is false.
+    """
     if not condition:
         raise SystemExit(message)
 
 
 def is_running(pid: int) -> bool:
-    """Report whether *pid* still names a live process."""
+    """Report whether *pid* still names a live process.
+
+    Parameters
+    ----------
+    pid : int
+        The process identifier to probe with a null signal.
+
+    Returns
+    -------
+    bool
+        ``True`` when the process exists, ``False`` when it is gone.
+    """
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -107,7 +144,20 @@ def is_running(pid: int) -> bool:
 
 
 def require_dead(pid: int, context: str) -> None:
-    """Fail unless *pid* is already gone."""
+    """Fail unless *pid* is already gone.
+
+    Parameters
+    ----------
+    pid : int
+        The worker process identifier to check.
+    context : str
+        A description of the run used in the failure message.
+
+    Raises
+    ------
+    SystemExit
+        If *pid* is still running.
+    """  # ruff: ignore[docstring-extraneous-exception] - SystemExit is raised by require.
     require(
         condition=not is_running(pid),
         message=f"{context} must be dead when the run returns",

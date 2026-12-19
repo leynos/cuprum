@@ -15,11 +15,9 @@ import contextlib
 import logging
 import typing as typ
 
+from cuprum._cleanup_windows import _INCOMPLETE_CLEANUP_DRAIN_S
+from cuprum._stream_late_io import _INCOMPLETE_WORK_SETTLE_S
 from cuprum._subprocess_deadline import _deadline_for_collection
-from cuprum._subprocess_stream_post_exit import (
-    _INCOMPLETE_CLEANUP_DRAIN_S,
-    _INCOMPLETE_WORK_SETTLE_S,
-)
 from cuprum._subprocess_stream_release import (
     _close_child_stdin as _close_child_stdin,
 )
@@ -44,8 +42,12 @@ _LOGGER = logging.getLogger(__name__)
 
 if typ.TYPE_CHECKING:
     from cuprum._subprocess_execution import _SubprocessExecution
-    from cuprum._subprocess_stream_deadline import _CollectionContext, _Reconcile
-    from cuprum._subprocess_wait_types import _DrainPair, _RunTaskOwnership
+    from cuprum._subprocess_stream_reconcile import _Reconcile
+    from cuprum._subprocess_wait_types import (
+        _CollectionContext,
+        _DrainPair,
+        _RunTaskOwnership,
+    )
 
 
 def _settlement_bound(execution: _SubprocessExecution) -> float:

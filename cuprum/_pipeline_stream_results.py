@@ -208,6 +208,11 @@ def _pipeline_stream_names(
     stderr. Filtering absent slots here, beside the consumers it describes,
     keeps the names aligned with the tuple passed to settlement rather than
     letting a report index a two-name table by a pipeline's position.
+
+    Returns
+    -------
+    tuple[CaptureStreamName, ...]
+        The stream identity of each present reader, in slot order.
     """
     last = len(tasks) - 1
     return tuple(

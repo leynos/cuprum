@@ -9,6 +9,7 @@ settled before the allowance.
 from __future__ import annotations
 
 import asyncio
+import logging
 import types
 import typing as typ
 
@@ -16,12 +17,9 @@ import pytest
 
 from cuprum import _subprocess_stream_direct as _stream_direct
 from cuprum._stream_drain_finish import _CapturedDrain
-from cuprum._subprocess_stream_deadline import (
-    _CollectionContext,
-    _CollectionExpiredError,
-)
+from cuprum._stream_writer_completion import _WriterCompletion
 from cuprum._subprocess_stream_direct import _reconcile_within_allowance
-from cuprum._subprocess_stream_post_exit import _WriterCompletion
+from cuprum._subprocess_wait_types import _CollectionContext, _CollectionExpiredError
 from cuprum.unittests._stream_contract_support import (
     _owned_tasks,
     _RecordedTimeoutError,
@@ -134,6 +132,7 @@ def _legacy_execution() -> _SubprocessExecution:
 
 def test_the_exit_route_abandons_a_reconciliation_that_never_finishes(
     monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     """The exit route's shielded reconcile returns and releases its captures.
 
@@ -148,6 +147,10 @@ def test_the_exit_route_abandons_a_reconciliation_that_never_finishes(
     """
     retained = _RetainedSettle()
     retained.install(monkeypatch)
+    caplog.set_level(
+        logging.WARNING,
+        logger="cuprum._subprocess_stream_direct",
+    )
 
     async def run_case() -> None:
         """Park the reconcile past the allowance and require it to return."""
@@ -180,7 +183,7 @@ def test_the_exit_route_abandons_a_reconciliation_that_never_finishes(
             process=typ.cast("asyncio.subprocess.Process", None),
             execution=_bare_execution(),
             tasks=_owned_tasks((None, None), (typ.cast("object", _Sink()), None)),
-            pid=None,
+            pid=4242,
         )
         allowance_before = _allowance()
         try:
@@ -214,6 +217,24 @@ def test_the_exit_route_abandons_a_reconciliation_that_never_finishes(
         )
 
     asyncio.run(run_case())
+    records = [
+        record
+        for record in caplog.records
+        if record.name == "cuprum._subprocess_stream_direct"
+    ]
+    assert len(records) == 1, (
+        f"an abandoned reconciliation must log exactly one warning; got {records!r}"
+    )
+    record = records[0]
+    assert record.getMessage() == "reconciliation_abandoned_at_cleanup_allowance", (
+        f"the warning must name the abandonment; got {record.getMessage()!r}"
+    )
+    assert getattr(record, "cuprum_pid", None) == 4242, (
+        "the warning must carry the run pid"
+    )
+    assert getattr(record, "cuprum_cleanup_allowance_s", None) == pytest.approx(2.0), (
+        "the warning must carry the cleanup allowance"
+    )
 
 
 def _allowance() -> float:
@@ -528,11 +549,13 @@ def test_a_legacy_collection_expiry_keeps_captured_text(
     the discriminating fact is where the text comes back, not that a helper
     was called.
     """
-    from cuprum._subprocess_stream_deadline import (
+    from cuprum._subprocess_stream_reconcile import (
         _CollectionExpiredError,
-        _CollectionExpiry,
+        _CollectionTimeout,
         _reconcile_collection_timeout,
+        _reconcile_policy,
     )
+    from cuprum._subprocess_wait_types import _CollectionExpiry
 
     handler = _RecordingTimeout()
     # The bounded route's window for a run with no timeout. Short enough that
@@ -542,7 +565,7 @@ def test_a_legacy_collection_expiry_keeps_captured_text(
         0.05,
     )
     monkeypatch.setattr(
-        "cuprum._subprocess_stream_deadline._handle_stream_timeout",
+        "cuprum._subprocess_stream_reconcile._handle_stream_timeout",
         handler,
     )
 
@@ -571,9 +594,12 @@ def test_a_legacy_collection_expiry_keeps_captured_text(
             with pytest.raises(_RecordedTimeoutError):
                 await _reconcile_collection_timeout(
                     ctx,
-                    _CollectionExpiredError(preserve=False),
                     reconcile,
-                    _CollectionExpiry(preserve=False),
+                    _CollectionTimeout(
+                        exc=_CollectionExpiredError(preserve=False),
+                        expiry=_CollectionExpiry(preserve=False),
+                        policy=_reconcile_policy(ctx.execution),
+                    ),
                 )
         finally:
             late.cancel()

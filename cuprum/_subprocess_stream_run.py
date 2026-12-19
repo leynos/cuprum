@@ -54,19 +54,17 @@ import typing as typ
 from cuprum._capture_cleanup import _finalize_capture_handles
 from cuprum._idle_heartbeat import _stop_idle_monitor
 from cuprum._process_lifecycle import _shielded_cleanup
+from cuprum._stream_capture_finalize import (
+    _finalize_captures_and_raise_if_io_finished_late,
+)
 from cuprum._stream_drain import _decode_consumer_drains
+from cuprum._stream_writer_completion import _watch_writer_completion
 from cuprum._subprocess_rendezvous import _await_consumer_outcomes, _writer_failure
 from cuprum._subprocess_startup_abandon import (
     _abandon_started_process,
     _releasing_output_transports,
 )
 from cuprum._subprocess_stdin_hold import _hold_stdin_writer
-from cuprum._subprocess_stream_deadline import (
-    _CollectionContext,
-    _CollectionExpiredError,
-    _CollectionExpiry,
-    _reconcile_collection_timeout,
-)
 from cuprum._subprocess_stream_direct import _reconcile_within_allowance
 from cuprum._subprocess_stream_exit import (
     # Re-exported under this module's name as well as imported for use: the
@@ -85,17 +83,23 @@ from cuprum._subprocess_stream_post_exit import (
     _await_stdin_writer as _await_stdin_writer,
 )
 from cuprum._subprocess_stream_post_exit import (
-    _finalize_captures_and_raise_if_io_finished_late,
-    _watch_writer_completion,
-)
-from cuprum._subprocess_stream_post_exit import (
     _settle_owned_group_before_draining as _settle_owned_group_before_draining,
+)
+from cuprum._subprocess_stream_reconcile import (
+    _CollectionTimeout,
+    _reconcile_collection_timeout,
+    _reconcile_policy,
 )
 from cuprum._subprocess_stream_wait import _await_consumers_bounded
 from cuprum._subprocess_wait import (
     _consumer_awaitable,
     _drain_context,
     _reconcile_run_tasks,
+)
+from cuprum._subprocess_wait_types import (
+    _CollectionContext,
+    _CollectionExpiredError,
+    _CollectionExpiry,
 )
 from cuprum._supervisor_teardown import settle_supervised_cleanup, supervised_view
 
@@ -268,9 +272,12 @@ async def _collect_stream_output(
         preserve = exc.preserve if isinstance(exc, _CollectionExpiredError) else False
         drained = await _reconcile_collection_timeout(
             ctx,
-            exc,
             _settle_group_and_reconcile_consumers,
-            _CollectionExpiry(preserve=preserve),
+            _CollectionTimeout(
+                exc=exc,
+                expiry=_CollectionExpiry(preserve=preserve),
+                policy=_reconcile_policy(execution),
+            ),
         )
         await _finalize_captures_and_raise_if_io_finished_late(
             execution,

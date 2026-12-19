@@ -56,13 +56,20 @@ import signal
 import sys
 import time
 signal.signal(signal.SIGTERM, signal.SIG_IGN)
+ready_read, ready_write = os.pipe()
 pid = os.fork()
 if pid == 0:
+    os.close(ready_read)
     os.setsid()
     with open(os.environ["WORKER_MARKER"], "w", encoding="utf-8") as handle:
         handle.write(str(os.getpid()))
+    os.write(ready_write, b"1")
+    os.close(ready_write)
     while True:
         time.sleep(60)
+os.close(ready_write)
+os.read(ready_read, 1)
+os.close(ready_read)
 if os.environ.get("WRITE_REPORT") == "1":
     fmt = os.environ.get("GC_COVERAGE_FORMAT", "json")
     formats = {

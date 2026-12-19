@@ -24,14 +24,13 @@ if typ.TYPE_CHECKING:
 from cuprum._capture_accumulators import build_accumulator
 from cuprum._capture_decode import _DecodeSettings
 from cuprum._stream_drain_finish import _CapturedDrain
-from cuprum._subprocess_stream_deadline import (
-    _cancel_and_collect_settled_payloads,
-    _CollectionContext,
-    _CollectionExpiredError,
-    _CollectionExpiry,
+from cuprum._stream_writer_completion import _WriterCompletion
+from cuprum._subprocess_stream_reconcile import (
+    _CollectionTimeout,
     _reconcile_collection_timeout,
+    _reconcile_policy,
 )
-from cuprum._subprocess_stream_post_exit import _WriterCompletion
+from cuprum._subprocess_stream_recovery import _cancel_and_collect_settled_payloads
 from cuprum._subprocess_stream_run import (
     _settle_group_and_reconcile_consumers,
 )
@@ -39,6 +38,11 @@ from cuprum._subprocess_stream_settlement import (
     _reconcile_bounded,
 )
 from cuprum._subprocess_stream_wait import _await_consumers_bounded
+from cuprum._subprocess_wait_types import (
+    _CollectionContext,
+    _CollectionExpiredError,
+    _CollectionExpiry,
+)
 from cuprum.capture_policy import FileBackedCapture, FullCapture
 from cuprum.unittests._startup_abandon_support import _execution
 from cuprum.unittests._stream_contract_support import (
@@ -281,13 +285,19 @@ def test_an_expired_reconciliation_reports_settled_capture(
         with pytest.raises(_RecordedTimeoutError):
             await _reconcile_collection_timeout(
                 ctx,
-                _CollectionExpiredError(preserve=False),
                 expire,
-                _CollectionExpiry(preserve=False),
+                _CollectionTimeout(
+                    exc=_CollectionExpiredError(preserve=False),
+                    expiry=_CollectionExpiry(preserve=False),
+                    policy=_reconcile_policy(ctx.execution),
+                ),
             )
         await asyncio.gather(gone, return_exceptions=True)
 
-    monkeypatch.setattr("cuprum._subprocess_stream_deadline._reconcile_bounded", expire)
+    monkeypatch.setattr(
+        "cuprum._subprocess_stream_reconcile._reconcile_bounded",
+        expire,
+    )
     # The recovery module owns `_drain_context`'s binding for the settled-payload
     # read, so this is the one its `_cancel_and_collect_settled_payloads` resolves.
     monkeypatch.setattr(
@@ -297,7 +307,7 @@ def test_an_expired_reconciliation_reports_settled_capture(
         ),
     )
     monkeypatch.setattr(
-        "cuprum._subprocess_stream_deadline._handle_stream_timeout",
+        "cuprum._subprocess_stream_reconcile._handle_stream_timeout",
         handler,
     )
     asyncio.run(run_case())

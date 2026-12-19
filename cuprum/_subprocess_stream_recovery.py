@@ -15,8 +15,11 @@ from cuprum._subprocess_wait import _drain_context
 
 if typ.TYPE_CHECKING:
     from cuprum._stream_drain_finish import _CapturedDrain
-    from cuprum._subprocess_stream_deadline import _CollectionContext
-    from cuprum._subprocess_wait_types import _Consumer, _ConsumerPair
+    from cuprum._subprocess_wait_types import (
+        _CollectionContext,
+        _Consumer,
+        _ConsumerPair,
+    )
 
 __all__ = ["_cancel_and_collect_settled_payloads", "_settled_consumer_results"]
 

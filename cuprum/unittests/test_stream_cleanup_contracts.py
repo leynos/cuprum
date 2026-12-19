@@ -20,12 +20,10 @@ if typ.TYPE_CHECKING:
     from cuprum._supervisor_channel import _AsyncFrameReader
 
 from cuprum._process_exit import _await_process_exit
+from cuprum._stream_writer_completion import _WriterCompletion
 from cuprum._subprocess_stream_deadline import (
     _drain_bound,
     _DrainState,
-)
-from cuprum._subprocess_stream_post_exit import (
-    _WriterCompletion,
 )
 from cuprum._supervisor_process import (
     _SupervisedProcess,

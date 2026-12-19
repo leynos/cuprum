@@ -52,8 +52,8 @@ _FAILURE_STATUS = 7
 
 _CHILD = r"""
 trap '' TERM
-setsid sleep 60 &
-echo "$!" > "$WORKER_MARKER"
+setsid sh -c 'echo "$$" > "$1"; exec sleep 60' sh "$WORKER_MARKER" &
+while [ ! -s "$WORKER_MARKER" ]; do sleep 0.01; done
 printf 'coverage: 87.5%%\n'
 printf 'coverage-note\n' >&2
 printf '{"percent": 87.5}\n' > "$GC_COVERAGE_OUTPUT"

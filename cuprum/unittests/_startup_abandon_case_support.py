@@ -148,14 +148,27 @@ class _FakeTask:
         self._case.run.settled.append("task_settle")
 
 
-def _execution() -> _SubprocessExecution:
-    """Return the minimum the steps read off a run bundle."""
+def _execution(*, supervises_descendants: bool = False) -> _SubprocessExecution:
+    """Return the minimum the steps read off a run bundle.
+
+    Parameters
+    ----------
+    supervises_descendants:
+        Whether the run's policy is the opt-in Linux supervision policy, which
+        is what makes the teardown ask the supervisor to clean up rather than
+        signal a group.
+
+    Returns
+    -------
+    _SubprocessExecution
+        A bundle carrying the requested ownership and supervision facts.
+    """
     return typ.cast(
         "_SubprocessExecution",
         types.SimpleNamespace(
             ctx=types.SimpleNamespace(cancel_grace=1.0),
             owns_process_group=False,
-            supervises_descendants=False,
+            supervises_descendants=supervises_descendants,
             observation=object(),
         ),
     )

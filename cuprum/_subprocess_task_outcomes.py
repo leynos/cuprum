@@ -33,6 +33,7 @@ import asyncio
 import dataclasses as dc
 import typing as typ
 
+from cuprum._cleanup_windows import _observation_clock
 from cuprum._stream_consumer_errors import (
     ConsumerCancelledError,
     ConsumerStreamName,
@@ -71,6 +72,10 @@ class _StdinWriterLog:
     def publish(self, error: BaseException) -> None:
         """Publish *error* as this writer's failure before it unwinds."""
         self.error = error
+
+    def record_completion(self, observation: object) -> None:
+        """Record when the writer finished on *observation*'s clock."""
+        self.completed_at = _observation_clock(observation)()
 
 
 def _stdin_writer_failure(task: asyncio.Task[object] | None) -> BaseException | None:
