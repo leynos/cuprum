@@ -1470,16 +1470,16 @@ broken pipe and keep writing. When completion must be bounded whatever the
 producer does, pass a pipeline `timeout` so the run ends with `TimeoutExpired`
 instead of waiting on that stage.
 
-The bounded drain and the reader close apply to every hop, whichever backend
+The bounded drain and the reader release apply to every hop, whichever backend
 carries it. A hop that declines the Rust backend, every hop of a Python-backend
 pipeline, and a successful native Rust hand-off all settle an early downstream
 close the same way: the bounded window runs against the upstream reader, and
-when it expires the reader transport is closed. A producer that never stops
-writing therefore reaches the same bounded window under either backend, rather
-than running until the pipeline's own deadline on one of them. Release remains
-best-effort on both backends: a transport that is absent or already closing, a
-close that fails, or a producer that ignores the broken pipe still leaves a
-pipeline `timeout` as the bound of last resort.
+when it expires Cuprum attempts to close the reader transport. A producer that
+never stops writing therefore reaches the same bounded window under either
+backend, rather than running until the pipeline's own deadline on one of them.
+Release remains best-effort on both backends: a transport that is absent or
+already closing, a close that fails, or a producer that ignores the broken pipe
+still leaves a pipeline `timeout` as the bound of last resort.
 
 Because a forced close can be the reason a pipeline fails, Cuprum reports it at
 `WARNING` on the `cuprum._streams_pump` logger rather than leaving it to debug
