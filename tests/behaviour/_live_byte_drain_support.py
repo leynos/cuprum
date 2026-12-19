@@ -42,6 +42,7 @@ from tests.helpers.live_byte_drain_scenarios import (
 from tests.helpers.live_byte_drain_scenarios import (
     collector as _consumer_into,
 )
+from tests.helpers.process_exit import ExitObservation, observe_exit
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
@@ -58,6 +59,7 @@ __all__ = [
     "Observation",
     "child_both_short",
     "child_held",
+    "child_held_closed_outputs",
     "child_stderr_first",
     "drain_both",
     "drain_stdout_only",
@@ -87,6 +89,18 @@ _BOTH_SHORT = (
     "sys.stdout.buffer.flush()\n"
     "sys.stderr.buffer.write(b'err')\n"
     "sys.stderr.buffer.flush()\n"
+    "sys.stdin.buffer.read()\n"
+)
+
+_HELD_CLOSED_OUTPUTS = (
+    "import os, sys\n"
+    "sys.stdout.buffer.write(b'out')\n"
+    "sys.stdout.buffer.flush()\n"
+    "sys.stderr.buffer.write(b'err')\n"
+    "sys.stderr.buffer.flush()\n"
+    "null = os.open(os.devnull, os.O_WRONLY)\n"
+    "os.dup2(null, 1)\n"
+    "os.dup2(null, 2)\n"
     "sys.stdin.buffer.read()\n"
 )
 
@@ -126,6 +140,8 @@ class Observation:
         Whether the run had settled once the drain returned.
     drain_was_pending : bool
         Whether the drain was still running at that observation.
+    running_after_drain : bool
+        Whether the child was still running when the drain returned.
     refusal : BaseException | None
         The error a competing drain raised, when one was attempted.
     first_clean : bool
@@ -140,6 +156,7 @@ class Observation:
     settled_at_drain: bool = False
     settled_after_drain: bool = False
     drain_was_pending: bool = False
+    running_after_drain: bool = False
     refusal: BaseException | None = None
     first_clean: bool = False
 
@@ -178,6 +195,29 @@ def child_both_short() -> Child:
         The short child.
     """
     return Child(_BOTH_SHORT)
+
+
+def child_held_closed_outputs() -> Child:
+    """Return the child that closes both outputs and waits for input.
+
+    Returns
+    -------
+    Child
+        The child whose streams end while stdin keeps it alive.
+    """
+    return Child(_HELD_CLOSED_OUTPUTS)
+
+
+def _child_is_running(handle: RunningBytesCommand) -> bool:
+    """Report whether the handle's child is observable as running."""
+    pid = handle.pid
+    if pid is None:
+        return False
+    observed = observe_exit(pid)
+    if observed is ExitObservation.UNOBSERVABLE:
+        message = f"this host cannot observe whether child {pid} is running"
+        raise RuntimeError(message)
+    return observed is ExitObservation.RUNNING
 
 
 def _stdin_source(released: asyncio.Event) -> StdinStream:

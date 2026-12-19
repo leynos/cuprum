@@ -16,6 +16,7 @@ from tests.helpers.supervised_scenario import run_scenario
 #: The scenarios that must complete inside the supervisor's deadline.
 _DRAIN_SCENARIOS = (
     "drain_both_consumers",
+    "drain_large_simultaneous",
     "drain_stdout_first_child",
     "drain_one_consumer",
     "drain_omitted_consumers",

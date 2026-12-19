@@ -41,6 +41,7 @@ __all__ = [
     "STDERR_FIRST",
     "collector",
     "drain_both_consumers",
+    "drain_large_simultaneous",
     "drain_omitted_consumers",
     "drain_one_consumer",
     "drain_stdout_first_child",
@@ -177,6 +178,53 @@ async def drain_omitted_consumers() -> None:
     _require(not out and not err_len, "omitted consumers must receive nothing")
 
 
+async def drain_large_simultaneous() -> None:
+    """Reconstruct two concurrently written payloads through the drain helper."""
+    code = (
+        "import sys, threading\n"
+        f"out = bytes(range(256)) * {PAYLOAD // 256}\n"
+        f"err = bytes(reversed(range(256))) * {PAYLOAD // 256}\n"
+        "def write(stream, data):\n"
+        "    stream.write(data)\n"
+        "    stream.flush()\n"
+        "writer = threading.Thread\n"
+        "writer(target=write, args=(sys.stdout.buffer, out)).start()\n"
+        "writer(target=write, args=(sys.stderr.buffer, err)).start()\n"
+    )
+    expected_out = bytes(range(256)) * (PAYLOAD // 256)
+    expected_err = bytes(reversed(range(256))) * (PAYLOAD // 256)
+    out = bytearray()
+    err = bytearray()
+    async with await _PYTHON("-c", code).start_bytes(
+        max_buffered_bytes=BOUND
+    ) as handle:
+        closures = await asyncio.wait_for(
+            handle.drain(stdout=collector(out), stderr=collector(err)),
+            _HANDLE_DEADLINE_S,
+        )
+        result = await handle.wait(timeout=_HANDLE_DEADLINE_S)
+    _require_clean(closures.stdout, closures.stderr)
+    _require(result.ok, f"the child exited {result.exit_code}")
+    _require(
+        bytes(out) == expected_out,
+        f"live stdout differed: received {len(out)} bytes; "
+        f"expected {len(expected_out)} bytes",
+    )
+    _require(
+        bytes(err) == expected_err,
+        f"live stderr differed: received {len(err)} bytes; "
+        f"expected {len(expected_err)} bytes",
+    )
+    _require(
+        result.stdout == expected_out,
+        "capture stdout must equal the concurrently written payload",
+    )
+    _require(
+        result.stderr == expected_err,
+        "capture stderr must equal the concurrently written payload",
+    )
+
+
 async def drain_with_full_capture() -> None:
     """Drain with no live consumers while a full capture retains everything.
 
@@ -220,11 +268,23 @@ async def sequential_reader_blocks() -> None:
         If the sequential read completed, which would make the control vacuous.
     """
     # No internal bound exists on purpose: the supervisor's deadline is the
-    # evidence, so a bound here would hide the control's own result. The marker
-    # is written only after the child is spawned, immediately before the
-    # blocking read, so a stall during startup leaves no marker and the calling
-    # test cannot mistake it for the deadlock.
+    # evidence, so a bound here would hide the control's own result. Before the
+    # marker is written, wait until the child has filled stderr's live queue and
+    # its producer is parked on capacity. That establishes both child progress
+    # and backpressure; a child stalled before writing cannot produce it, so the
+    # calling test cannot mistake a slow start for the intended deadlock.
     handle = await _PYTHON("-c", STDERR_FIRST).start_bytes(max_buffered_bytes=BOUND)
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + _HANDLE_DEADLINE_S / 2
+    while not handle.stderr.capacity_waiting:
+        if loop.time() >= deadline:
+            message = "the child never parked stderr's producer on queue capacity"
+            raise RuntimeError(message)
+        await asyncio.sleep(0.01)
+    _require(
+        handle.stderr.buffered_bytes == BOUND,
+        f"stderr queue was {handle.stderr.buffered_bytes}, expected {BOUND}",
+    )
     sys.stderr.write("SEQUENTIAL-CONTROL-READY\n")
     sys.stderr.flush()
     async for _chunk in handle.stdout:

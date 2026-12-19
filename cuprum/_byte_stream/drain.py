@@ -207,6 +207,9 @@ async def _consume(
             # drain's own stop request, and the join would then wait on a
             # child that never closes.
             raise asyncio.CancelledError
+        # Release the delivered chunk before awaiting the next read, so the
+        # worker retains no payload between callbacks.
+        del chunk
 
 
 async def _deliver(

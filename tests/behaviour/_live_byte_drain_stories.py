@@ -17,6 +17,7 @@ from tests.behaviour._live_byte_drain_support import (
     AWAIT_TIMEOUT_S,
     Child,
     Observation,
+    _child_is_running,
     _consumer_into,
     _held_handle,
     _record_closures,
@@ -30,6 +31,7 @@ if typ.TYPE_CHECKING:
 __all__ = [
     "closed_then_drained",
     "competing_drains",
+    "drain_closed_outputs_while_held",
     "drain_held_while_observing",
 ]
 
@@ -47,7 +49,9 @@ async def _finish_held(
         # The drain has returned, so the run must still be unsettled: a helper
         # that settled would show a result here.
         observation.settled_after_drain = handle.result is not None
-        await asyncio.wait_for(handle.wait(timeout=AWAIT_TIMEOUT_S), AWAIT_TIMEOUT_S)
+        observation.result = await asyncio.wait_for(
+            handle.wait(timeout=AWAIT_TIMEOUT_S), AWAIT_TIMEOUT_S
+        )
         _record_closures(observation, closures)
     finally:
         released.set()
@@ -159,4 +163,37 @@ async def closed_then_drained(child: Child) -> Observation:
         finally:
             released.set()
     observation.err = bytes(err)
+    return observation
+
+
+async def drain_closed_outputs_while_held(child: Child) -> Observation:
+    """Drain ends while the child still waits on stdin, then release it.
+
+    Parameters
+    ----------
+    child : Child
+        The child whose output streams close while stdin stays open.
+
+    Returns
+    -------
+    Observation
+        Both closures, whether the child was running when drain returned, and
+        the settled result after stdin is released.
+    """
+    released = asyncio.Event()
+    observation = Observation()
+    handle = await _held_handle(child, released)
+    async with handle:
+        try:
+            closures = await asyncio.wait_for(handle.drain(), AWAIT_TIMEOUT_S)
+            observation.settled_after_drain = handle.result is not None
+            observation.running_after_drain = _child_is_running(handle)
+            _record_closures(observation, closures)
+            released.set()
+            observation.result = await asyncio.wait_for(
+                handle.wait(timeout=AWAIT_TIMEOUT_S),
+                AWAIT_TIMEOUT_S,
+            )
+        finally:
+            released.set()
     return observation
