@@ -21,18 +21,15 @@ if typ.TYPE_CHECKING:
     from cuprum._subprocess_execution import _SubprocessExecution
     from cuprum._subprocess_wait_types import _DrainPair
 
+from cuprum._cleanup_windows import _INCOMPLETE_CLEANUP_DRAIN_S
 from cuprum._line_callbacks import _LineActivity
-from cuprum._subprocess_stream_deadline import (
+from cuprum._stream_late_io import _INCOMPLETE_WORK_SETTLE_S, _io_finished_late
+from cuprum._stream_writer_completion import _WriterCompletion
+from cuprum._subprocess_stream_wait import _await_consumers_bounded
+from cuprum._subprocess_wait_types import (
     _CollectionContext,
     _CollectionExpiredError,
 )
-from cuprum._subprocess_stream_post_exit import (
-    _INCOMPLETE_CLEANUP_DRAIN_S,
-    _INCOMPLETE_WORK_SETTLE_S,
-    _io_finished_late,
-    _WriterCompletion,
-)
-from cuprum._subprocess_stream_wait import _await_consumers_bounded
 from cuprum.unittests._stream_contract_support import _owned_tasks
 from cuprum.unittests._supervisor_review_support import _posix_only
 
@@ -154,7 +151,7 @@ def test_a_callback_that_finished_after_the_work_deadline_does_not_restart_it() 
     instead report success, and a survivor that writes a line every couple of
     seconds would keep restarting it, holding the drain open past the deadline.
     """
-    from cuprum._subprocess_stream_post_exit import _INCOMPLETE_WORK_SETTLE_S
+    from cuprum._stream_late_io import _INCOMPLETE_WORK_SETTLE_S
 
     async def run_case() -> tuple[float | None, bool]:
         """Evaluate the bound for a completion after the work deadline."""
@@ -670,7 +667,7 @@ def test_late_eof_after_in_budget_work_reports_success(
     reaches the expiry check without waiting out the full window in real time.
     """
     import cuprum._subprocess_stream_deadline as deadline_mod
-    from cuprum._subprocess_stream_post_exit import (
+    from cuprum._stream_capture_finalize import (
         _finalize_captures_and_raise_if_io_finished_late,
     )
 

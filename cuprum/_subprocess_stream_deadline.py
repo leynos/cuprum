@@ -1,59 +1,42 @@
-"""The post-exit drain bounds, decided from the run's own deadline.
+"""Pure drain-window and EOF policy for a streamed run's post-exit drain.
 
-The drain that follows a supervised command has two waits, and they are bounded
-differently. Normal work — line callbacks and the stdin writer — gets the
-run's remaining deadline, or a fixed work window when no timeout is configured.
-Once that work has settled, a survivor-held pipe gets only a short EOF window.
-The distinction matters: a callback must not be cancelled by the pipe guard,
-and a settled callback must not hold the run for the rest of its budget.
+Each decision here is a function of the drain state and the run's explicit
+execution facts: whether work is active, how much of the work window remains,
+when a survivor-held pipe's EOF window ends, and whether a late completion must
+raise the run's timeout. Nothing in this module awaits, cancels a task, or
+mutates the execution bundle; the drain loop owns those effects and passes its
+state in.
 
-The wait is re-evaluated as work starts and finishes, so a callback that begins
-during the EOF window switches back to the work budget. A cancelled callback or
-writer counts as unfinished work, and the activity is rechecked after the drain
-so a callback for an unterminated line cannot finish late unnoticed.
+Reconciliation of a collection timeout and the choice between the supervised
+and legacy joining policy live in ``cuprum._subprocess_stream_reconcile``. This
+module is the historical import path for the policy helpers below.
 """
 
 from __future__ import annotations
 
-import asyncio
 import dataclasses as dc
-import time
 import typing as typ
 
-from cuprum._capture_cleanup import _finalize_capture_handles
-from cuprum._process_lifecycle import _shielded_cleanup
-from cuprum._subprocess_deadline import _deadline_for_collection
-from cuprum._subprocess_stream_direct import (
-    _reconcile_unbounded,
-    _reconcile_within_allowance,
-)
-from cuprum._subprocess_stream_post_exit import (
+from cuprum._cleanup_windows import (
     _INCOMPLETE_CLEANUP_DRAIN_S,
+    _observation_clock,
+)
+from cuprum._stream_late_io import (
     _INCOMPLETE_WORK_SETTLE_S,
     _io_finished_late,
-    _reported_timeout,
     _work_deadline,
-    _WriterCompletion,
 )
-from cuprum._subprocess_stream_recovery import _cancel_and_collect_settled_payloads
-from cuprum._subprocess_stream_settlement import _reconcile_bounded
-from cuprum._subprocess_timeout import _handle_stream_timeout
-from cuprum._subprocess_wait_types import (
-    _CollectionContext,
-    _CollectionExpiredError,
-    _CollectionExpiry,
-)
+from cuprum._subprocess_deadline import _deadline_for_collection
+from cuprum._subprocess_wait_types import _CollectionExpiredError
 
 if typ.TYPE_CHECKING:
+    import asyncio
     import collections.abc as cabc
 
     from cuprum._line_callbacks import _LineActivity
+    from cuprum._stream_writer_completion import _WriterCompletion
     from cuprum._subprocess_execution import _SubprocessExecution
-    from cuprum._subprocess_wait_types import (
-        _DrainContext,
-        _DrainPair,
-        _RunTaskOwnership,
-    )
+    from cuprum._subprocess_wait_types import _RunTaskOwnership
 
 
 class _IdleActivity(typ.Protocol):
@@ -64,84 +47,6 @@ class _IdleActivity(typ.Protocol):
 
     def started_event(self) -> asyncio.Event:
         """Return an event that fires when the next callback starts."""
-
-
-type _Consume = cabc.Callable[[], cabc.Awaitable[_DrainPair]]
-
-type _Reconcile = cabc.Callable[
-    [
-        asyncio.subprocess.Process,
-        _SubprocessExecution,
-        _RunTaskOwnership,
-        _DrainContext,
-    ],
-    cabc.Awaitable[_DrainPair],
-]
-
-
-async def _reconcile_collection_timeout(
-    ctx: _CollectionContext,
-    exc: TimeoutError,
-    reconcile: _Reconcile,
-    expiry: _CollectionExpiry,
-) -> _DrainPair:
-    """Reconcile a collection expiry, or raise the run's timeout.
-
-    A non-expiry ``TimeoutError`` is reconciled and re-raised unchanged. This
-    scope's own expiry always raises through :func:`_handle_stream_timeout`,
-    returning the preserving drain only when the caller asked for it.
-    """
-    if not isinstance(exc, _CollectionExpiredError):
-        # Not this scope's expiry, so an ordinary failure wearing a
-        # ``TimeoutError``. Reconcile without capturing, then re-raise it
-        # unchanged for the same reason every other failure route does. The
-        # reconciliation is bounded for a supervised run: a consumer that
-        # suppresses cancellation must not replace the task's own error with an
-        # endless wait.
-        await _reconcile_within_allowance(ctx, reconcile)
-        raise exc
-    # Capture-aware, matching the exit-wait route: a capturing run's text is
-    # what the resulting ``TimeoutExpired`` reports, so discarding it here
-    # would lose output the caller was explicitly promised. Which *join* that
-    # capture gets is the policy's choice, and the two differ:
-    #
-    # - A supervised run bounds the join by the work window, because a reader
-    #   that suppresses cancellation must not hold a caller who asked for the
-    #   supervisor's bounded cleanup.
-    # - ``INHERIT`` and ``OWN_GROUP`` keep the unbounded preserving join they
-    #   have always had. Issue #779 requires their behaviour to stay unchanged,
-    #   and that includes reporting a callback whose text arrives after any
-    #   cleanup window a supervised run would apply.
-    if getattr(ctx.execution, "supervises_descendants", False):
-        drains = await _reconcile_bounded(ctx, reconcile)
-    else:
-        drains = await _reconcile_unbounded(ctx, reconcile, preserve=True)
-    if drains is None:
-        # The reconciliation window expired, but a stream that already
-        # settled still holds text the caller was promised: report it from
-        # the settled consumers instead of discarding the completed capture.
-        stdout_text, stderr_text = _cancel_and_collect_settled_payloads(ctx)
-        _handle_stream_timeout(
-            exc,
-            stdout_text=stdout_text,
-            stderr_text=stderr_text,
-            timeout=_reported_timeout(ctx.execution),
-        )
-    stdout_drain, stderr_drain = drains
-    if expiry.preserve:
-        return stdout_drain, stderr_drain
-    await _shielded_cleanup(
-        _finalize_capture_handles(
-            (stdout_drain, stderr_drain),
-            ctx.tasks.captures,
-        )
-    )
-    _handle_stream_timeout(
-        exc,
-        stdout_text=stdout_drain.payload,
-        stderr_text=stderr_drain.payload,
-        timeout=_reported_timeout(ctx.execution),
-    )
 
 
 def _work_active(
@@ -183,11 +88,7 @@ def _work_remaining(
 
 def _drain_clock(execution: _SubprocessExecution) -> cabc.Callable[[], float]:
     """Return the clock the drain's work and EOF windows are measured on."""
-    return getattr(
-        getattr(execution, "observation", None),
-        "monotonic_clock",
-        time.monotonic,
-    )
+    return _observation_clock(getattr(execution, "observation", None))
 
 
 @dc.dataclass(slots=True)
@@ -203,6 +104,10 @@ class _DrainState:
     # The run's mutable line tracker. It lives here, with the other per-wait
     # state, rather than on the frozen execution configuration.
     activity: _LineActivity | None = None
+    # Whether the run supervises descendants. The drain-window decision reads
+    # this explicit flag rather than probing the execution bundle, so a shared
+    # helper cannot silently switch routes for a caller that set it neither way.
+    supervises_descendants: bool = False
 
 
 def _late_completion(
@@ -289,11 +194,12 @@ def _eof_bound(
 
 
 def _supervised_deadline_expired(
-    execution: _SubprocessExecution,
     remaining: float | None,
+    *,
+    supervises_descendants: bool,
 ) -> bool:
     """Return whether a supervised run's own deadline has already expired."""
-    if not getattr(execution, "supervises_descendants", False):
+    if not supervises_descendants:
         return False
     if remaining is None:
         return False
@@ -335,7 +241,10 @@ def _drain_bound(
     if not state.unproven:
         state.preserve = False
         remaining = _deadline_for_collection(execution)
-        if _supervised_deadline_expired(execution, remaining):
+        if _supervised_deadline_expired(
+            remaining,
+            supervises_descendants=state.supervises_descendants,
+        ):
             if _work_active(execution, tasks, state) or _io_finished_late(
                 execution,
                 state.writer,
@@ -404,12 +313,11 @@ def _continue_after_wait(
 
 
 __all__ = [
-    "_INCOMPLETE_CLEANUP_DRAIN_S",
-    "_CollectionContext",
-    "_CollectionExpiredError",
-    "_CollectionExpiry",
-    "_cancel_and_collect_settled_payloads",
-    "_reconcile_collection_timeout",
+    "_DrainState",
+    "_IdleActivity",
+    "_continue_after_wait",
+    "_drain_bound",
+    "_drain_clock",
     "_work_active",
     "_work_remaining",
 ]

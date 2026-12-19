@@ -37,7 +37,6 @@ import typing as typ
 from cuprum._process_lifecycle import _shielded_cleanup
 from cuprum._stream_drain import _decode_consumer_drains
 from cuprum._subprocess_startup_abandon import _releasing_output_transports
-from cuprum._subprocess_stream_deadline import _CollectionContext
 from cuprum._subprocess_timeout import _handle_stream_timeout
 from cuprum._subprocess_wait import (
     _await_exit_or_writer_failure,
@@ -46,6 +45,7 @@ from cuprum._subprocess_wait import (
     _reconcile_run_tasks,
     _wait_for_exit_code_within_timeout,
 )
+from cuprum._subprocess_wait_types import _CollectionContext
 
 if typ.TYPE_CHECKING:
     import asyncio

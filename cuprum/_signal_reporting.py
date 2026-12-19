@@ -9,6 +9,7 @@ answer and its interpretation are one decision rather than two that must agree.
 
 from __future__ import annotations
 
+import enum
 import os
 import signal
 import typing as typ
@@ -21,13 +22,27 @@ if typ.TYPE_CHECKING:
     from cuprum._pipeline_types import _StageObservation
 
 
+class SignalDelivery(enum.Enum):
+    """What the teardown signal call returned.
+
+    ``TARGET_GONE`` is the tolerated race where the target vanished before the
+    signal; ``REFUSED`` is a wider ``OSError`` the caller must report. Both
+    mean no signal arrived, so a caller that only needs to know whether the
+    target was signalled checks ``DELIVERED`` rather than truthiness.
+    """
+
+    DELIVERED = "delivered"
+    TARGET_GONE = "target_gone"
+    REFUSED = "refused"
+
+
 def signal_target_or_report(
     process: asyncio.subprocess.Process,
     *,
     observation: _StageObservation | None,
     owns_group: bool,
     group_signal: int,
-) -> bool:
+) -> SignalDelivery:
     """Signal the run's teardown target, reporting what cannot report itself.
 
     One function rather than a delivery helper plus a wrapper: the syscall's
@@ -74,9 +89,10 @@ def signal_target_or_report(
 
     Returns
     -------
-    bool
-        Whether the signal call returned without raising. That is weaker than
-        "the signal was delivered", for the ``send_signal`` suppression above.
+    SignalDelivery
+        ``DELIVERED`` when the signal call returned without raising,
+        ``TARGET_GONE`` for the benign ``ProcessLookupError`` race, or
+        ``REFUSED`` when the kernel refused the signal and it was reported.
     """
     try:
         if owns_group and process.pid is not None:
@@ -87,7 +103,7 @@ def signal_target_or_report(
             # signal rather than needing a caller to name the method as well.
             process.terminate() if group_signal == signal.SIGTERM else process.kill()
     except ProcessLookupError:
-        return False
+        return SignalDelivery.TARGET_GONE
     except OSError as exc:
         report_group_teardown(
             observation,
@@ -98,5 +114,5 @@ def signal_target_or_report(
             ),
             exc,
         )
-        return False
-    return True
+        return SignalDelivery.REFUSED
+    return SignalDelivery.DELIVERED

@@ -14,6 +14,7 @@ import errno
 import logging
 import os
 import socket
+import subprocess  # ruff: ignore[suspicious-subprocess-import] - the probe needs an isolated interpreter and signal table.
 import sys
 import time
 import typing as typ
@@ -75,31 +76,39 @@ def test_restoring_the_handlers_closes_both_wake_up_endpoints() -> None:
 
     ``signal.set_wakeup_fd(-1)`` disables wake-ups and returns the previous
     descriptor without closing it, so a restore that closed only the read end
-    would leak the write end once per supervisor lifecycle.
+    would leak the write end once per supervisor lifecycle. The lifecycle runs
+    in a fresh isolated interpreter, so the pytest process's signal
+    dispositions and wake-up descriptor are never changed.
     """
-    from cuprum import _supervisor_signals as signals_module
-
-    flags = {"terminate": False}
-    pipe = signals_module.install_signal_handlers(flags)
-    try:
-        assert pipe.read_fd > 2, (
-            "the read endpoint must sit above the standard descriptors; got "
-            f"{pipe.read_fd}"
-        )
-        assert pipe.write_fd > 2, (
-            "the write endpoint must sit above the standard descriptors; got "
-            f"{pipe.write_fd}"
-        )
-        read_fd, write_fd = pipe.read_fd, pipe.write_fd
-    finally:
-        signals_module.restore_signal_handlers(pipe)
-
-    open_fds = {
-        name: _is_open(fd) for fd, name in ((read_fd, "read"), (write_fd, "write"))
-    }
-    assert open_fds == {"read": False, "write": False}, (
-        "restoring the handlers must close both wake-up endpoints; still open: "
-        f"{[name for name, is_open in open_fds.items() if is_open]}"
+    probe = (
+        "import os\n"
+        "from cuprum import _supervisor_signals as signals_module\n"
+        "flags = {'terminate': False}\n"
+        "pipe = signals_module.install_signal_handlers(flags)\n"
+        "try:\n"
+        "    assert pipe.read_fd > 2, pipe.read_fd\n"
+        "    assert pipe.write_fd > 2, pipe.write_fd\n"
+        "    read_fd, write_fd = pipe.read_fd, pipe.write_fd\n"
+        "finally:\n"
+        "    signals_module.restore_signal_handlers(pipe)\n"
+        "def opened(fd):\n"
+        "    try:\n"
+        "        os.fstat(fd)\n"
+        "    except OSError:\n"
+        "        return False\n"
+        "    return True\n"
+        "assert not opened(read_fd), 'read endpoint left open'\n"
+        "assert not opened(write_fd), 'write endpoint left open'\n"
+    )
+    result = subprocess.run(  # ruff: ignore[subprocess-without-shell-equals-true] - fixed argv with no shell.
+        [sys.executable, "-I", "-c", probe],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, (
+        "restoring the handlers must close both wake-up endpoints in an "
+        f"isolated interpreter; stderr={result.stderr!r}"
     )
 
 
@@ -134,15 +143,6 @@ def test_failed_write_end_relocation_closes_the_relocated_read_end(
         for fd in (*seen, *relocated):
             with contextlib.suppress(OSError):
                 os.close(fd)
-
-
-def _is_open(fd: int) -> bool:
-    """Report whether *fd* still names an open descriptor."""
-    try:
-        os.fstat(fd)
-    except OSError:
-        return False
-    return True
 
 
 def test_an_oversized_spawn_request_is_refused(
@@ -389,6 +389,7 @@ def test_the_supervise_shim_installs_the_package_stub(
     import cuprum._supervise as shim
 
     installed: list[bool] = []
+    seen_at_runtime: list[bool] = []
     original = shim._install_package_stub
 
     def record() -> None:
@@ -396,17 +397,21 @@ def test_the_supervise_shim_installs_the_package_stub(
         installed.append(True)
         original()
 
+    def runtime_main(_argv: list[str]) -> int:
+        """Record whether the stub was installed before the runtime started."""
+        seen_at_runtime.append(bool(installed))
+        return 0
+
     monkeypatch.setattr(shim, "_install_package_stub", record)
-    # The runtime is not started: this case is about the shim's ordering only.
-    monkeypatch.setattr(
-        "cuprum._supervisor_runtime.main",
-        lambda _argv: 0,
-    )
+    monkeypatch.setattr("cuprum._supervisor_runtime.main", runtime_main)
 
     status = shim.main(["--descriptor-fd=1"])
 
     assert status == 0, f"the shim must report the runtime status; got {status!r}"
-    assert installed, "the shim must install the package stub first"
+    assert installed == [True], "the shim must install the package stub once"
+    assert seen_at_runtime == [True], (
+        "the shim must install the package stub before starting the runtime"
+    )
 
 
 def test_the_supervise_shim_keeps_an_existing_package_entry(
@@ -543,10 +548,10 @@ def test_a_cancelled_startup_reclaim_still_reports_its_outcome(
     release = asyncio.Event()
 
     async def slow_reclaim(
-        delegate: typ.Any,
-        _control: typ.Any,
+        delegate: _Delegate,
+        _control: object,
         *,
-        context: typ.Any,
+        context: object,
     ) -> object:
         """Wait until the case releases it, then report no status."""
         entered.set()

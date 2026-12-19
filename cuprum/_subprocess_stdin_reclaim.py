@@ -302,43 +302,26 @@ async def _await_stdin_writer(tasks: _RunTaskOwnership) -> None:
     the whole cleanup — group teardown included. Cleaning up here instead would
     be the narrower repair that leaves the group unsettled.
 
-    The wait is shielded. Awaiting the writer task makes it this await's
-    ``_fut_waiter``, and ``Task.cancel()`` forwards — so without the shield the
-    boundary is woken only after the writer has finished dying, including the
-    close grace it bounds. The shield returns the cancellation at once instead.
-    It is a latency improvement and *not* what makes the run terminate: the
-    writer's own bounded settle does that (ADR 021 records the measurements).
+    The wait separates the caller's cancellation from the writer task rather
+    than awaiting it directly. A direct await makes the writer task this
+    await's obeyer, so a cancellation would arrive only after the writer had
+    finished dying, including the close grace it bounds; the boundary must see
+    the cancellation at once. This is a latency guarantee, not what terminates
+    the run: the writer's own bounded settle does that (ADR 021 records the
+    measurements).
 
-    The shielded await is a *settle* rather than a bare await of the task, and
-    that is what supplies the bound the shield only protects. The writer's
-    ``_close_stdin`` grace bounds a write already in flight, but it is reached
-    only once the producer has finished producing; a producer parked in
-    ``anext`` never gets there, so a bare await would sit on this line with the
-    child already reaped and outlast the run's own deadline. The settle window
-    plus the cancel it falls back to is what makes the wait terminate in that
-    case, and it reclaims the task rather than leaving it parked.
+    The settle window is what binds a writer that cannot finish on its own. A
+    producer parked in ``anext`` never reaches the writer's close grace, so a
+    bare wait would sit here with the child already reaped and outlast the
+    run's own deadline. The settle window plus the cancel it falls back to
+    makes the wait terminate and reclaims the task rather than leaving it
+    parked.
 
-    The settle is wrapped in a task this frame keeps, rather than handed to
-    ``asyncio.shield`` as a bare coroutine, and the wrapper is what keeps a
-    late failure from being reported against no one. A bare
-    ``asyncio.shield(coro)`` creates the task itself and holds no reference to
-    it, and once the outer future is cancelled ``shield``'s done callback is
-    removed from the inner task — CPython does that deliberately, so that a
-    cancelled shield stops propagating the inner result. A settle that then
-    finishes with a failure, which is exactly what happens when the writer
-    fails inside the grace window, is left with nothing to retrieve it, and the
-    loop reports ``Task exception was never retrieved`` against a run that has
-    already ended.
-
-    The await itself therefore goes through
-    :func:`~cuprum._subprocess_stdin_reclaim._await_task_to_completion` rather
-    than ``asyncio.shield``, which retrieves the outcome whichever side of the
-    cancellation it lands on. That is not merely tidier than retaining the
-    settle and shielding it: from Python 3.14 ``shield`` re-registers its own
-    reporter on a still-pending inner task when the awaiting future is
-    cancelled, and the report it produces cannot be prevented by retrieving the
-    outcome first. A failure that arrives *before* the cancellation still
-    propagates as before.
+    The settle runs in a task this frame keeps, and the await goes through
+    :func:`~cuprum._subprocess_stdin_reclaim._await_task_to_completion`, which
+    retrieves a late failure instead of leaving it for the loop to report.
+    That helper also avoids ``asyncio.shield``'s Python 3.14 reporting hook; a
+    failure that arrives before the cancellation still propagates.
     """
     if tasks.stdin_task is None:
         return

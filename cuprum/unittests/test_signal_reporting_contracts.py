@@ -12,7 +12,7 @@ import logging
 import signal
 import typing as typ
 
-from cuprum._signal_reporting import signal_target_or_report
+from cuprum._signal_reporting import SignalDelivery, signal_target_or_report
 from cuprum.unittests._supervisor_review_support import _posix_only
 
 if typ.TYPE_CHECKING:
@@ -52,7 +52,7 @@ def _deliver(
     *,
     signal_number: int,
     owns_group: bool = False,
-) -> bool:
+) -> SignalDelivery:
     """Deliver *signal_number* to *process* through the reporting wrapper."""
     return signal_target_or_report(
         typ.cast("asyncio.subprocess.Process", process),
@@ -66,9 +66,9 @@ def test_a_delivered_signal_reports_true() -> None:
     """A delivery that returned without raising is reported as delivered."""
     process = _RecordingProcess()
 
-    assert _deliver(process, signal_number=signal.SIGTERM), (
-        "a delivered SIGTERM must report success"
-    )
+    assert (
+        _deliver(process, signal_number=signal.SIGTERM) is SignalDelivery.DELIVERED
+    ), "a delivered SIGTERM must report success"
     assert process.terminated, "SIGTERM must use terminate() on the direct route"
     assert not process.killed, "SIGTERM must not use the forced method"
 
@@ -77,9 +77,9 @@ def test_sigkill_uses_the_forced_method() -> None:
     """The forced signal follows from the signal number, not a second flag."""
     process = _RecordingProcess()
 
-    assert _deliver(process, signal_number=signal.SIGKILL), (
-        "a delivered SIGKILL must report success"
-    )
+    assert (
+        _deliver(process, signal_number=signal.SIGKILL) is SignalDelivery.DELIVERED
+    ), "a delivered SIGKILL must report success"
     assert process.killed, "SIGKILL must use kill() on the direct route"
     assert not process.terminated, "SIGKILL must not use the graceful method"
 
@@ -91,7 +91,9 @@ def test_an_absent_target_is_silent(caplog: pytest.LogCaptureFixture) -> None:
     with caplog.at_level(logging.WARNING):
         delivered = _deliver(process, signal_number=signal.SIGTERM)
 
-    assert not delivered, "an absent target must report that nothing was delivered"
+    assert delivered is SignalDelivery.TARGET_GONE, (
+        "an absent target must be reported as gone, not refused"
+    )
     assert "cuprum.teardown_signal_failed" not in caplog.text, (
         "an absent target is the tolerated race, so it must emit no record; "
         f"got {caplog.messages!r}"
@@ -107,7 +109,9 @@ def test_a_refused_signal_is_reported(
     with caplog.at_level(logging.WARNING):
         delivered = _deliver(process, signal_number=signal.SIGTERM)
 
-    assert not delivered, "a refused signal must report that nothing was delivered"
+    assert delivered is SignalDelivery.REFUSED, (
+        "a refused signal must report refusal rather than an absent target"
+    )
     assert "cuprum.teardown_signal_failed" in caplog.text, (
         f"a refused signal must be recorded; got {caplog.messages!r}"
     )
@@ -129,9 +133,10 @@ def test_a_group_signal_names_the_child_own_group(
     )
     process = _RecordingProcess()
 
-    assert _deliver(process, signal_number=signal.SIGKILL, owns_group=True), (
-        "a delivered group signal must report success"
-    )
+    assert (
+        _deliver(process, signal_number=signal.SIGKILL, owns_group=True)
+        is SignalDelivery.DELIVERED
+    ), "a delivered group signal must report success"
     assert calls == [(process.pid, signal.SIGKILL)], (
         f"the group route must signal the child's group; got {calls!r}"
     )
@@ -158,7 +163,9 @@ def test_a_group_signal_to_a_vanished_group_is_silent(
             owns_group=True,
         )
 
-    assert not delivered, "an absent group must report that nothing was delivered"
+    assert delivered is SignalDelivery.TARGET_GONE, (
+        "an absent group must be reported as gone"
+    )
     assert "cuprum.teardown_signal_failed" not in caplog.text, (
         "an absent group is the tolerated race, so it must emit no record; "
         f"got {caplog.messages!r}"
@@ -184,7 +191,9 @@ def test_a_refused_group_signal_is_reported(
             owns_group=True,
         )
 
-    assert not delivered, "a refused group signal must report no delivery"
+    assert delivered is SignalDelivery.REFUSED, (
+        "a refused group signal must report refusal"
+    )
     assert "cuprum.teardown_signal_failed" in caplog.text, (
         f"a refused group signal must be recorded; got {caplog.messages!r}"
     )

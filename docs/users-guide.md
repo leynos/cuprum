@@ -4993,8 +4993,10 @@ reach it directly, and the supervisor treats `SIGTERM`, `SIGINT`, and `SIGHUP`
 as cleanup requests. The supervisor is an ancestor, not a sandbox: a descendant
 that an external tracer reparents outside the supervisor's subtree, a process
 that is not a descendant, and a child stuck in an uninterruptible sleep are
-outside the guarantee. Survivors, refused signals, and failed reaps are
-reported by the diagnostics below.
+outside the guarantee. Detected survivors, refused signals, and failed reaps are
+reported by the diagnostics below; a descendant that an external reparenting
+removes from the supervisor's subtree can survive without a cleanup diagnostic,
+so the absence of a warning is not proof that every descendant is gone.
 
 A kernel refusal of the subreaper request or a malformed spawn request is
 raised as a `RuntimeError` naming the stage, before the command exists. A

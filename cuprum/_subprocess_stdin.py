@@ -34,7 +34,6 @@ from __future__ import annotations
 import asyncio
 import dataclasses as dc
 import logging
-import time
 import typing as typ
 
 from cuprum._pipeline_internals import _EventDetails, _StageObservation
@@ -166,11 +165,14 @@ async def _write_stdin(
         log.publish(exc)
         raise
     finally:
-        await _close_stdin(process, stdin, observation)
-        # Recorded here, not from a done callback: the drain's late-work check
-        # must see when the writer finished, not when the loop ran the callback.
-        clock = getattr(observation, "monotonic_clock", time.monotonic)
-        log.completed_at = clock()
+        try:
+            await _close_stdin(process, stdin, observation)
+        finally:
+            # Recorded here, not from a done callback: the drain's late-work
+            # check must see when the writer finished, not when the loop ran
+            # the callback. The nested finally keeps that stamp even when the
+            # close is interrupted or raises.
+            log.record_completion(observation)
     _LOGGER.debug("stdin_writer_finished pid=%s", process.pid)
 
 

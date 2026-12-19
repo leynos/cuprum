@@ -2917,7 +2917,24 @@ sequenceDiagram
   and therefore keeps captured timeout output deterministic; non-capturing
   drains skip the window and retain `None`. Both were split out of
   `_subprocess_execution` so that module stays about orchestration — spawning,
-  wiring streams, assembling the result.
+  wiring streams, assembling the result. A supervised drain's reader settlement
+  is bounded: `cuprum/_stream_drain_bound.py` owns `_gather_within_window` and
+  `_consumer_awaitable`, which gather the consumers inside `_READER_SETTLE_S`
+  and keep one result slot per stream even when a stream has no consumer task.
+  The windows and the observation and task-outcome helpers those modules share
+  live in `cuprum/_cleanup_windows.py` (`_INCOMPLETE_CLEANUP_DRAIN_S`,
+  `_READER_SETTLE_S`, `_observation_clock`, and `_retrieve_task_outcome`), a
+  leaf that the drain, the post-exit deadline, the stdin reclaim and the task
+  outcomes can all import without forming a cycle. Only a supervised run
+  selects the bounded join: `cuprum/_subprocess_stream_reconcile.py` owns that
+  policy split, so `INHERIT`, `OWN_GROUP`, pipelines, and owned handles keep
+  the unbounded gather they had before. The post-exit late-work judgement is
+  split the same way: `cuprum/_stream_writer_completion.py` tracks when the
+  stdin writer actually finished, `cuprum/_stream_late_io.py` holds the pure
+  predicates that decide whether line or writer work overran its window, and
+  `cuprum/_stream_capture_finalize.py` finalises capture handles before a
+  late-I/O timeout leaves the frame. `cuprum/_process_owner_seams.py` holds the
+  typed protocols for processes that publish owners' own readings and actions.
 - When the `_CAPTURE_EOF_GRACE_S` window expires with readers still pending,
   `_stream_drain` uses `_timeout_reporting` to emit one correlated
   `capture_eof_grace_expired` `ExecEvent`. The event carries the execution's
@@ -3126,7 +3143,9 @@ unsettled-teardown reports and the `group_teardown` execution event, and
 `cuprum/_signal_reporting.py`, which owns the direct-child signal-target
 wrapper and its refusal report. The supervised path delegates to the
 supervisor's own cleanup loop; its outcomes reach the same event through
-`cuprum/_supervised_cleanup_report.py`.
+`cuprum/_supervised_cleanup_report.py`. Its stream settlement also reads the
+shared cleanup windows from `cuprum/_cleanup_windows.py`, and its bounded
+reader join from `cuprum/_stream_drain_bound.py`.
 
 ### 8.1.6 Detached command launch
 
