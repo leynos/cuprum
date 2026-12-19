@@ -14,7 +14,9 @@ import typing as typ
 
 import pytest
 
+import benchmarks._archive_commit as commit_module
 import benchmarks._archive_fs as archive_fs
+import benchmarks._archive_leaf as archive_leaf
 import benchmarks._archive_publication as publication
 import benchmarks._artefact_archive as artefact_archive
 from benchmarks._artefact_archive import extract_artefact_archive
@@ -237,7 +239,7 @@ def test_require_regular_leaf_rejects_device_metadata(
     destination = tmp_path / "device-destination"
     for device_mode in (stat.S_IFCHR, stat.S_IFBLK):
         with pytest.raises(ValueError, match="not a regular file"):
-            archive_fs.require_regular_leaf(
+            archive_leaf.require_regular_leaf(
                 device_mode | 0o600,
                 destination=destination,
             )
@@ -271,23 +273,22 @@ def test_extract_rejects_device_destination_before_replacing_earlier_files(
 
     opened = _record_opens(monkeypatch)
     reached: list[str] = []
-    real_publish = artefact_archive.publish_staged_outputs
+    real_commit = artefact_archive.commit_outputs
 
-    def recording_publish(
+    def recording_commit(
         outputs: cabc.Sequence[publication.StagedOutput],
         *,
-        target: publication.PublicationTarget,
-        on_retired: publication.PayloadRetired | None = None,
+        publication: commit_module.Publication,
     ) -> None:
         """Record that publication was reached, then delegate to the real one."""
         reached.append("publish")
-        real_publish(outputs, target=target, on_retired=on_retired)
+        real_commit(outputs, publication=publication)
 
     monkeypatch.setattr(publication, "leaf_mode", device_leaf_mode)
     monkeypatch.setattr(
         artefact_archive,
-        "publish_staged_outputs",
-        recording_publish,
+        "commit_outputs",
+        recording_commit,
     )
 
     with pytest.raises(ValueError, match="not a regular file"):

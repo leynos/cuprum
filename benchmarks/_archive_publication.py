@@ -13,9 +13,10 @@ following links, so a swapped ancestor observed by a recheck aborts publication
 instead of redirecting it. Each recheck and the operation it guards are separate
 system calls, so a component moved after the final recheck and before the
 rename can still receive the member; that interval is outside the guarantee.
-Content validation finishes before publication starts; a publication failure can
-still leave earlier files replaced, and whole-set rollback remains tracked in
-issue #785.
+
+This module owns one rename at a time and the containment that makes it safe.
+The publication transaction — backups, rollback, and recovery manifests —
+lives in :mod:`benchmarks._archive_commit` and :mod:`benchmarks._archive_rollback`.
 """
 
 from __future__ import annotations
@@ -24,13 +25,9 @@ import dataclasses as dc
 import typing as typ
 from contextlib import contextmanager
 
-from benchmarks._archive_fs import (
-    identity,
-    leaf_mode,
-    rename_entry,
-    require_operations,
-    require_regular_leaf,
-)
+from benchmarks._archive_fs import identity, rename_entry
+from benchmarks._archive_leaf import leaf_mode, require_regular_leaf
+from benchmarks._archive_state import _file_signature_at, _FileSignature
 from benchmarks._archive_verify import (
     verify_opened_chain,
     verify_parent_within_root,
@@ -64,6 +61,46 @@ class StagedOutput:
     payload_parts: tuple[str, ...]
 
 
+#: Callback invoked with each payload basename after its rename succeeds.
+type PayloadRetired = cabc.Callable[[str], None]
+
+#: Callback invoked with each directory publication created, by root-relative
+#: components, its device/inode identity (``None`` immediately after creation
+#: before the identity is known), and its parent's identity, so the caller can
+#: remove and sync exactly what it made.
+type DirectoryCreated = cabc.Callable[
+    [tuple[str, ...], tuple[int, int] | None, tuple[int, int]],
+    None,
+]
+
+#: Callback invoked with the destination about to be installed, its verified
+#: parent directory, and that directory's identity before the rename, so the
+#: caller can attribute the rename and sync exactly that directory.
+type ParentVerified = cabc.Callable[
+    [pth.Path, pth.Path, tuple[int, int]],
+    None,
+]
+
+
+@dc.dataclass(frozen=True, slots=True)
+class PublicationTarget:
+    """The pinned descriptors publication operates through.
+
+    Attributes
+    ----------
+    output_root : pathlib.Path
+        Resolved extraction root that bounds every destination.
+    output_fd : int
+        Pinned descriptor for *output_root*, held by the output-directory lock.
+    payload_fd : int
+        Pinned descriptor for the private staging payload directory.
+    """
+
+    output_root: pth.Path
+    output_fd: int
+    payload_fd: int
+
+
 def _preflight_targets(
     outputs: cabc.Sequence[StagedOutput],
     *,
@@ -93,20 +130,42 @@ def _preflight_targets(
             raise
 
 
+@dc.dataclass(frozen=True, slots=True)
+class _ParentRequest:
+    """The destination, recheck, and creation callback for one parent walk.
+
+    Attributes
+    ----------
+    destination : pathlib.Path
+        Destination whose parent is being created, used in diagnostics.
+    recheck : ChainRecheck
+        Revalidates the pinned root and the components opened so far.
+    on_created : DirectoryCreated or None
+        Called with the opened components, directory identity, and parent
+        identity for each directory created here.
+    """
+
+    destination: pth.Path
+    recheck: ChainRecheck
+    on_created: DirectoryCreated | None
+
+
 @contextmanager
 def _created_verified_parent(
     output_fd: int,
     parts: cabc.Sequence[str],
     *,
-    destination: pth.Path,
-    recheck: ChainRecheck,
+    request: _ParentRequest,
 ) -> cabc.Iterator[int]:
     """Create the member parent and confirm its path still identifies it."""
-    with open_directory_chain(
-        output_fd,
-        parts,
-        request=_ChainRequest(destination, create=True, recheck=recheck),
-    ) as parent_fd:
+    destination = request.destination
+    create = _ChainRequest(
+        destination,
+        create=True,
+        recheck=request.recheck,
+        on_created=request.on_created,
+    )
+    with open_directory_chain(output_fd, parts, request=create) as parent_fd:
         with open_directory_chain(
             output_fd,
             parts,
@@ -118,49 +177,113 @@ def _created_verified_parent(
         yield parent_fd
 
 
-#: Callback invoked with each payload basename after its rename succeeds.
-type PayloadRetired = cabc.Callable[[str], None]
-
-
 @dc.dataclass(frozen=True, slots=True)
-class PublicationTarget:
-    """The pinned descriptors publication operates through.
+class _InstallRequest:
+    """The one rename that makes a staged member visible at its destination.
 
     Attributes
     ----------
-    output_root : pathlib.Path
-        Resolved extraction root that bounds every destination.
-    output_fd : int
-        Pinned descriptor for *output_root*, held by the output-directory lock.
-    payload_fd : int
-        Pinned descriptor for the private staging payload directory.
+    destination : pathlib.Path
+        Absolute destination the payload is renamed onto.
+    payload_name : str
+        Single component of the staged payload below the payload directory.
     """
 
-    output_root: pth.Path
-    output_fd: int
-    payload_fd: int
+    destination: pth.Path
+    payload_name: str
 
 
 @dc.dataclass(frozen=True, slots=True)
-class _Publisher:
-    """Replace staged payloads through one pinned pair of descriptors."""
+class Publisher:
+    """Replace staged payloads through one pinned pair of descriptors.
 
-    output_root: pth.Path
-    output_fd: int
-    payload_fd: int
+    Preflight every destination first, then replace them one at a time. The
+    caller owns the transaction around this sequence; each replacement is
+    atomic on its own, and each is revalidated immediately before its rename.
+
+    Attributes
+    ----------
+    target : PublicationTarget
+        The pinned output root and private payload directory.
+    expected_root : tuple[int, int]
+        Device and inode identity the output root must keep reporting.
+    on_retired : PayloadRetired
+        Called with each payload basename after its rename succeeds.
+    on_created : DirectoryCreated or None
+        Called with the root-relative components and identity of each
+        directory this publication created, so a failed run can remove what
+        it made.
+    on_parent : ParentVerified or None
+        Called with each destination, its verified parent directory, and that
+        directory's identity before the rename, so commit can attribute the
+        rename and sync the directory that received it.
+    expected : collections.abc.Mapping[pathlib.Path, _FileSignature or None]
+        Signature each destination is expected to have during preparation.
+        Every output's own destination is rechecked through the verified
+        parent descriptor immediately before its rename.
+    """
+
+    target: PublicationTarget
     expected_root: tuple[int, int]
     on_retired: PayloadRetired
+    on_created: DirectoryCreated | None = None
+    on_parent: ParentVerified | None = None
+    expected: cabc.Mapping[pth.Path, _FileSignature | None] = dc.field(
+        default_factory=dict
+    )
 
-    def publish(self, outputs: cabc.Sequence[StagedOutput]) -> None:
-        """Preflight every target, then replace each destination."""
+    @property
+    def output_root(self) -> pth.Path:
+        """The resolved output root every destination is checked against."""
+        return self.target.output_root
+
+    def preflight(self, outputs: cabc.Sequence[StagedOutput]) -> None:
+        """Reject every existing non-regular destination before any rename.
+
+        Parameters
+        ----------
+        outputs : collections.abc.Sequence[StagedOutput]
+            Staged members whose destinations are checked before publication.
+
+        Raises
+        ------
+        ValueError
+            If the output root or a destination path changed, or an existing
+            destination leaf is not a regular file.
+        OSError
+            If a directory or destination cannot be inspected.
+        """  # ruff: ignore[docstring-extraneous-exception] - filesystem errors propagate.
         verify_path_chain(self.output_root, self.expected_root)
         _preflight_targets(
             outputs,
             output_root=self.output_root,
-            output_fd=self.output_fd,
+            output_fd=self.target.output_fd,
         )
-        for output in outputs:
-            self._publish_one(output)
+
+    def replace(self, output: StagedOutput) -> None:
+        """Replace one destination through verified directory descriptors.
+
+        Parameters
+        ----------
+        output : StagedOutput
+            Staged payload and destination to publish.
+
+        Raises
+        ------
+        ValueError
+            If the root or destination path changed, the destination leaf is
+            not a regular file, or the destination no longer matches the
+            signature recorded during preparation.
+        OSError
+            If the destination parent cannot be opened or the rename fails.
+        """  # ruff: ignore[docstring-extraneous-exception] - delegated errors propagate.
+        verify_path_chain(self.output_root, self.expected_root)
+        relative = output.destination.relative_to(self.output_root)
+        try:
+            self._replace(output, relative)
+        except OSError as exc:
+            exc.add_note(f"while publishing {output.destination}")
+            raise
 
     def _recheck_root(
         self,
@@ -177,24 +300,17 @@ class _Publisher:
                 expected_root=self.expected_root,
             )
 
-    def _publish_one(self, output: StagedOutput) -> None:
-        """Replace one destination through verified directory descriptors."""
-        relative = output.destination.relative_to(self.output_root)
-        try:
-            self._replace(output, relative)
-        except OSError as exc:
-            exc.add_note(f"while publishing {output.destination}")
-            raise
-
     def _replace(self, output: StagedOutput, relative: pth.Path) -> None:
         """Create the member parent, revalidate it, then rename the payload."""
         parent = self.output_root.joinpath(*relative.parts[:-1])
-        verify_path_chain(self.output_root, self.expected_root)
         with _created_verified_parent(
-            self.output_fd,
+            self.target.output_fd,
             relative.parts[:-1],
-            destination=output.destination,
-            recheck=self._recheck_root,
+            request=_ParentRequest(
+                output.destination,
+                self._recheck_root,
+                self.on_created,
+            ),
         ) as parent_fd:
             # Rewalk the parent path without following a link, checking the
             # locked root and the parent in the same walk. A separate root
@@ -211,13 +327,19 @@ class _Publisher:
                 destination=output.destination,
             )
             with open_directory_chain(
-                self.payload_fd,
+                self.target.payload_fd,
                 output.payload_parts[:-1],
                 request=_ChainRequest(output.destination, create=False),
             ) as source_fd:
-                rename_entry(
-                    output.payload_parts[-1],
-                    relative.parts[-1],
+                self._require_unchanged_destination(
+                    output,
+                    parent_fd=parent_fd,
+                    leaf=relative.parts[-1],
+                )
+                if self.on_parent is not None:
+                    self.on_parent(output.destination, parent, identity(parent_fd))
+                self.install(
+                    _InstallRequest(output.destination, output.payload_parts[-1]),
                     source_fd=source_fd,
                     destination_fd=parent_fd,
                 )
@@ -226,52 +348,50 @@ class _Publisher:
                 # later placed at that basename would be unlinked as "owned".
                 self.on_retired(output.payload_parts[-1])
 
+    def _require_unchanged_destination(
+        self,
+        output: StagedOutput,
+        *,
+        parent_fd: int,
+        leaf: str,
+    ) -> None:
+        """Recheck the destination through its verified parent before rename."""
+        expected = self.expected.get(output.destination)
+        if _file_signature_at(parent_fd, leaf) != expected:
+            msg = f"destination changed after preparation: {output.destination}"
+            raise ValueError(msg)
 
-def publish_staged_outputs(
-    outputs: cabc.Sequence[StagedOutput],
-    *,
-    target: PublicationTarget,
-    on_retired: PayloadRetired | None = None,
-) -> None:
-    """Move validated staged members to their destinations.
+    @staticmethod
+    def install(
+        request: _InstallRequest,
+        *,
+        source_fd: int,
+        destination_fd: int,
+    ) -> None:
+        """Rename the staged payload onto its destination.
 
-    Every existing destination is checked without following links before any
-    replacement; the check is repeated immediately before each rename. A
-    destination that is a symlink, FIFO, socket, device, or directory is
-    rejected. Content validation has already completed, but a publication
-    failure can leave earlier files replaced; transactional rollback is
-    tracked in issue #785.
+        This is the single step that makes a member visible at its
+        destination, so it is also the seam a transaction test drives: a
+        subclass can fail or delay it, or install a different file first, and
+        the transaction's behaviour is the behaviour a real rename produces.
 
-    Parameters
-    ----------
-    outputs : collections.abc.Sequence[StagedOutput]
-        Staged payloads and their destinations in archive order.
-    target : PublicationTarget
-        The pinned output root and private payload directory.
-    on_retired : collections.abc.Callable[[str], None]
-        Called with each payload basename after its rename succeeds, so the
-        caller can retire it from cleanup ownership.
+        Parameters
+        ----------
+        request : _InstallRequest
+            The destination and the staged payload's basename.
+        source_fd : int
+            Borrowed descriptor for the private payload directory.
+        destination_fd : int
+            Borrowed descriptor for the verified destination parent.
 
-    Raises
-    ------
-    RuntimeError
-        If anchored directory operations are unavailable.
-    ValueError
-        If a destination escapes *output_root*, the output path changes, or a
-        destination is not a regular file.
-    OSError
-        If a directory or the final replacement cannot be created. The
-        affected destination is attached as a note.
-    """  # ruff: ignore[docstring-extraneous-exception] - callers surface these errors.
-    require_operations()
-    _Publisher(
-        output_root=target.output_root,
-        output_fd=target.output_fd,
-        payload_fd=target.payload_fd,
-        expected_root=identity(target.output_fd),
-        on_retired=on_retired if on_retired is not None else _ignore,
-    ).publish(outputs)
-
-
-def _ignore(_name: str) -> None:
-    """Discard a retirement notification from a caller that does not track it."""
+        Raises
+        ------
+        OSError
+            If the rename itself fails.
+        """  # ruff: ignore[docstring-extraneous-exception] - delegated rename raises.
+        rename_entry(
+            request.payload_name,
+            request.destination.name,
+            source_fd=source_fd,
+            destination_fd=destination_fd,
+        )

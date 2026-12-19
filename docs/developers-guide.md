@@ -4860,18 +4860,18 @@ rest of the tree.
 
 Cooperating extractions of one output directory are serialized by an exclusive
 operating-system lock held from destination resolution through staging, every
-publication move, and staging cleanup. On POSIX the lock is an advisory
-`flock(LOCK_EX)` on the output directory itself, so it creates no entry. On
-Windows it is a blocking exclusive `LockFileEx` byte-range lock on the
-persistent file `.cuprum-benchmark-artefact.lock` in the output root; Windows
-releases the lock when the owning process exits, and the file is never deleted
-so waiters always open the same object. A symbolic link or other reparse point
-at that Windows path is rejected rather than followed. The lock is advisory: it
-coordinates extractors that use `benchmarks/_artefact_archive.py`, not
-arbitrary readers or other writers. Every platform reserves the lock filename
-so an archive member cannot claim it, including through lexical normalization,
-resolved symlink aliases, and Windows case, trailing-character,
-alternate-stream, and short-name aliases.
+publication move, staging cleanup, and every rollback write. On POSIX the lock
+is an advisory `flock(LOCK_EX)` on the output directory itself, so it creates
+no entry. On Windows it is a blocking exclusive `LockFileEx` byte-range lock on
+the persistent file `.cuprum-benchmark-artefact.lock` in the output root;
+Windows releases the lock when the owning process exits, and the file is never
+deleted so waiters always open the same object. A symbolic link or other
+reparse point at that Windows path is rejected rather than followed. The lock
+is advisory: it coordinates extractors that use
+`benchmarks/_artefact_archive.py`, not arbitrary readers or other writers.
+Every platform reserves the lock filename so an archive member cannot claim it,
+including through lexical normalization, resolved symlink aliases, and Windows
+case, trailing-character, alternate-stream, and short-name aliases.
 
 Publication requires anchored directory operations: `dir_fd`, `O_DIRECTORY`, and
 `O_NOFOLLOW`. A platform without them — Windows among them — fails before
@@ -4903,10 +4903,116 @@ that claim the reserved lock entry, and components Windows would fold through
 trailing dots or spaces, drive qualifiers, or alternate data streams, before
 any member is written.
 
+#### Publication transaction
+
+*Normative.* Publication inside that lock is transactional, and the transaction
+is layered over the containment above. `benchmarks/_archive_commit.py` runs the
+all-target preflight, then backs up every existing destination, then replaces
+each one; `benchmarks/_archive_rollback.py` undoes whatever landed when a later
+step fails.
+
+- Every staged payload is created exclusively in the private staging payload
+  directory under the pinned staging descriptor, which resides on the
+  output-root filesystem, flushed and fsynced before it can be published, and
+  its ownership signature is recorded there. The publication rename moves that
+  inode under the destination's name, so the recorded signature is also the
+  destination's signature once published. A destination on a separate mount is
+  not rejected during preflight: the final rename crosses filesystems, fails
+  with `EXDEV`, and that error propagates from `Publisher.replace` without a
+  fallback. Each destination is replaced atomically on its own; the output set
+  is not atomic as a whole, so a reader that does not take the extraction lock
+  can observe the new first file and the old second file while a publication is
+  in progress. A failure during publication attempts to roll back every
+  destination this run replaced; rollback is ownership-checked and best-effort,
+  and a destination whose ownership changed or whose restore fails is reported
+  as unresolved rather than claimed restored.
+- An existing destination is hard-linked (or copied where hard links are
+  unsupported) into a backup beside itself through the destination parent's
+  verified descriptor, so a directory replaced after preflight cannot redirect
+  the backup. Backup allocation excludes every planned destination in that
+  directory, and a backup whose content identity does not match the version
+  observed during preparation is rejected, so rollback cannot restore a version
+  that slipped in while the backup was taken. The leaf type is rechecked
+  immediately before each backup, and backup reads use non-blocking, no-follow
+  opens that require a regular file, because the preflight and the backup are
+  separate system calls and linking or reading a FIFO swapped in between would
+  block.
+- `backup/manifest.json` is written once every backup exists, before the first
+  rename, through a descriptor pinned to the staging directory. It maps each
+  backup to its output-relative destination and lives in the staging directory,
+  which is retained for manual recovery.
+- Ownership is decided from an inode, size, modification-time, and
+  permission-mode signature. Rollback refuses to overwrite a foreign writer, a
+  mode change, or a symlink, and reports the destination as unresolved instead.
+  The signature has a stated limit: a writer that rewrites the file in place
+  while preserving its inode, size, modification time, and mode cannot be
+  distinguished from the published file, so rollback may still treat that file
+  as owned. Change time is not included because a rename updates it. A replaced
+  destination's recorded permission mode is applied to the staged inode before
+  the rename, and the signature recorded for publication is that inode's, so a
+  refresh cannot widen a file the operator had restricted and the recorded
+  signature stays accurate without a post-rename change.
+- On success every backup that can be removed is removed, except one that is
+  itself a published destination, which is left alone; backup removal is
+  best-effort, so a backup whose removal fails is reported and retained. On
+  failure each destination this run replaced is restored from its backup or
+  removed when it had none, subject to the ownership checks above; a
+  destination whose ownership changed or whose restore fails is left unresolved
+  and reported, with staging retained. The directories the run actually created
+  are removed only while their identity is unchanged.
+- Backups, the manifests, replacements, and rollback changes are flushed and
+  their directories synced by the durability pass in
+  `benchmarks/_archive_durability.py`, which also drops settled backups. This
+  is the strongest durability the platform file API offers: directory syncing
+  is skipped on Windows, and macOS `fsync` does not flush the drive cache, so
+  it is not an absolute power-loss guarantee. A hard-link backup shares its
+  inode with the destination, so a writer holding a descriptor opened before
+  publication can mutate the backup in place and those bytes would be restored;
+  closing that needs an independent snapshot, tracked in
+  [#855](https://github.com/leynos/cuprum/issues/855). A restored destination
+  keeps its backup until the restore's directory sync succeeds, so an
+  incomplete restore still has a separate recovery copy.
+- When rollback cannot finish, the staging directory is retained with
+  `backup/manifest.json` and `backup/unresolved.json`, the latter listing
+  outputs left pending, uninspectable, or still awaiting removal. Both
+  manifests are best-effort: a failed write may leave `unresolved.json` absent
+  or `backup/manifest.json` stale, so the rewrite, the refreshed-manifest
+  message, and the error's manifest wording are conditional on the write and
+  sync succeeding; the error says when no manifest could be written or its
+  refresh could not be confirmed. A partial restore rewrites the backup
+  manifest to the backups that remain. `RollbackIncompleteError` is re-raised
+  without staging cleanup, so the retained tree survives.
+- Ownership is rechecked immediately before each destructive rollback step, so
+  a writer that takes the path between classification and that recheck is left
+  untouched and reported as unresolved. A writer that acts after the final
+  recheck but before the rename or unlink can still lose its file: the check
+  narrows the window rather than closing it, and only the rename itself is
+  indivisible.
+- The error reports each rollback and bookkeeping operation that failed, with
+  the failure's own message, so a failure that names no destination, such as a
+  failed directory sync in the output root, still reads as incomplete recovery
+  rather than a silent success. An interrupt during the rollback sync marks
+  destinations in every directory the loop had not yet reached as pending.
+  Settled backup removal, created-directory removal, and the surviving-parent
+  sync are all attempted even when one fails; any failure among them is
+  reported as incomplete recovery and staging is retained.
+- The transaction's generated properties live in
+  `cuprum/unittests/test_fetch_main_benchmark_publication_properties.py` and
+  `cuprum/unittests/test_fetch_main_benchmark_publication_transaction_properties.py`;
+  they cover ownership classification, backup inspection partitioning, missing
+  directory reporting, single-component validation, and commit/rollback
+  invariants under generated failure points.
+
 Content validation finishes before publication starts. A publication error can
-still leave earlier files replaced. Directory descriptors prevent symlink
-redirection, but they cannot prevent a verified directory from being moved
-after the last check or a file from being replaced after publication.
+still leave earlier files replaced; the transaction attempts to restore them
+under the ownership checks described above, and reports any destination it
+could not settle as unresolved while retaining staging. Staging cleanup runs
+only after publication succeeds: a staging-cleanup failure raises `OSError`
+with the new outputs installed and does not roll back publication, and backup
+removal is best-effort, so a retained backup may remain on disk. Directory
+descriptors prevent symlink redirection, but they cannot prevent a verified
+directory from being moved after the last check or a file from being replaced
+after publication.
 
 #### Concurrency guarantee
 
@@ -4940,9 +5046,6 @@ whatever now carries the basename. Cleanup is best effort and staged files can
 remain after a cleanup that could not complete.
 
 #### Archive extraction contracts
-
-Transactional publication (backups, rollback, recovery manifests) is tracked as
-follow-up work in [#785](https://github.com/leynos/cuprum/issues/785).
 
 The [repository layout](repository-layout.md) records module ownership and path
 responsibilities for these components. Directory records are validated, not
@@ -4978,9 +5081,20 @@ The behavioural contracts that matter when changing extraction are:
   pinned staging descriptor. The [repository layout](repository-layout.md)
   names the modules that perform these operations.
 - Staged members are published only after every member validates, through
-  verified directory descriptors, after an all-target preflight. Transactional
-  backups and rollback are tracked in
-  [#785](https://github.com/leynos/cuprum/issues/785).
+  verified directory descriptors, after an all-target preflight, and as one
+  transaction: destination-local backups are written before the first rename,
+  and every destination this run replaced is restored or removed on failure
+  under ownership checks; a destination that cannot be verified or restored is
+  reported unresolved and its staging retained.
+- An incomplete rollback retains the staging directory and its backups rather
+  than discarding the only recoverable copy. Its recovery manifests are
+  best-effort: the backup manifest can be stale, and `backup/unresolved.json`
+  can be absent when its write fails.
+- The staging tree is created by `benchmarks/_artefact_staging_create.py` and
+  cleaned up by `benchmarks/_artefact_staging.py`. Creation opens each entry
+  once, so the descriptor that proves ownership is the descriptor later
+  operations use; the lifecycle module owns the normal exit, the retained tree
+  after an incomplete rollback, and the descriptor close.
 - `extract_artefact_archive` takes a `token_factory` (`TokenFactory`) that
   supplies the generated staging and payload basenames. The only production
   default is `secrets.token_hex`, supplied at the composition root; tests
@@ -4989,7 +5103,6 @@ The behavioural contracts that matter when changing extraction are:
   the staging prefix `.artefact-` under any case folding.
 - The archive and artefact modules and their responsibilities are recorded in
   the [repository layout](repository-layout.md).
-
 - `benchmarks/_github_http.py` — authenticated GitHub request construction,
   bounded response reads, retries, and cross-origin redirect policy for
   benchmark baseline discovery and downloads. `_load_bounded_response_bytes`
