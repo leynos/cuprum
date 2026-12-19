@@ -44,9 +44,8 @@ if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
 
-# The two streams every consumer pair is ordered by. The labels are attached
-# to the pair's *slots* before absent ones are filtered, because a filtered
-# sequence would no longer say which stream a remaining task drains.
+# The two streams every consumer pair is ordered by. Labels attach to the pair's
+# *slots* before absent ones are filtered, because filtering loses stream names.
 _CONSUMER_STREAMS: tuple[ConsumerStreamName, ...] = ("stdout", "stderr")
 
 

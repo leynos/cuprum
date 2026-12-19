@@ -188,6 +188,7 @@ def test_a_legacy_drain_waits_for_a_reader_that_ignores_cancellation(
     reports: list[object] = []
 
     async def run_case() -> list[_CapturedDrain | BaseException | None]:
+        """Drive a legacy drain until its reader is released."""
         reader, release = await _parked_reader()
         legacy = dc.replace(_context(reports.append), bounded_settle=False)
         settle = asyncio.ensure_future(
@@ -226,6 +227,7 @@ def test_pending_readers_are_reported_under_their_own_stream_names(
         pid: int | None,
         failures: cabc.Sequence[tuple[str, str]],
     ) -> None:
+        """Capture the reported failures after checking the run's pid."""
         assert pid == 4321, f"the report must name the run's child; got {pid!r}"
         reports.append(tuple(failures))
 
@@ -233,6 +235,7 @@ def test_pending_readers_are_reported_under_their_own_stream_names(
     stream_names = ("stderr", "stderr", "stdout")
 
     async def run_case() -> None:
+        """Settle three parked readers with named streams."""
         readers = []
         releases = []
         for _ in range(3):

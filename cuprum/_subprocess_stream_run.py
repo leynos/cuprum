@@ -67,19 +67,15 @@ from cuprum._subprocess_startup_abandon import (
 from cuprum._subprocess_stdin_hold import _hold_stdin_writer
 from cuprum._subprocess_stream_direct import _reconcile_within_allowance
 from cuprum._subprocess_stream_exit import (
-    # Re-exported under this module's name as well as imported for use: the
-    # module is where the repository's commentary points for the exit wait, and
-    # ``__all__`` below keeps that path open. ``_reconcile_shielded`` is *not*
-    # re-imported, because it is reached only from inside the exit module and a
-    # second binding here would be one no call path resolves.
+    # Re-exported under this module's name, where repository commentary points
+    # for the exit wait; ``__all__`` keeps that path open. ``_reconcile_shielded``
+    # stays in the exit module that reaches it.
     _wait_for_streamed_process_exit as _wait_for_streamed_process_exit,
 )
 from cuprum._subprocess_stream_post_exit import (
-    # Re-imported, not moved outright: ``_await_stdin_writer`` and
-    # ``_settle_owned_group_before_draining`` are still called from this
-    # module's own helpers below, and those calls resolve the names from *this*
-    # module's globals. Keeping them bound here is what lets the teardown
-    # tests go on patching them where the production call path reads them.
+    # Re-imported, not moved: ``_await_stdin_writer`` and
+    # ``_settle_owned_group_before_draining`` still resolve from this module's
+    # globals, where the teardown tests patch them.
     _await_stdin_writer as _await_stdin_writer,
 )
 from cuprum._subprocess_stream_post_exit import (
@@ -325,18 +321,15 @@ async def _run_subprocess_with_streams(
     carries its payload — ``str`` or ``bytes`` according to the run's mode —
     together with the record describing how its policy retained it.
     """
-    # Imported here to avoid the orchestration module importing this one at
-    # module load time (they reference each other's helpers).
+    # Imported here to avoid a load-time cycle with the orchestration module.
     from cuprum._subprocess_streams import (
         _build_run_task_ownership,
         _prepare_stream_spawn,
     )
 
-    # Every step from here to the hand-back runs before any exit route exists,
-    # so a failure in one of them would otherwise leave the child running with
-    # pipes nobody drains. The list is filled as each task is created rather
-    # than after the set is built, because the step that fails is the one that
-    # would have returned the set.
+    # Record each task as it is created: a failure before the hand-back would
+    # otherwise leave the child running with pipes nobody drains, and the step
+    # that fails is the one that would have returned the set.
     recorded: list[asyncio.Task[typ.Any]] = []
     # Resolved by the step that builds the stream inputs, so the reclaim can
     # remove a spill file a started consumer opened. Empty until then: a

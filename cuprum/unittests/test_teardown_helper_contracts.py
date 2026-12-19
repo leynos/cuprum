@@ -480,10 +480,12 @@ def test_close_and_unlink_spill_closes_the_handle_and_removes_the_path(
         """Wrap the real handle to observe its close."""
 
         def __init__(self, inner: typ.IO[bytes]) -> None:
+            """Keep the wrapped handle and forward its name."""
             self._inner = inner
             self.name = inner.name
 
         def close(self) -> None:
+            """Close the wrapped handle and record the call."""
             self._inner.close()
             closed.append(True)
 
@@ -522,12 +524,15 @@ def test_reclaim_after_failure_runs_forced_cleanup_with_request_grace(
         """A command double that must not be killed once reaped."""
 
         def __init__(self) -> None:
+            """Start with no recorded command calls."""
             self.command_calls: list[str] = []
 
         def kill(self) -> None:
+            """Record an unexpected kill."""
             self.command_calls.append("kill")
 
-        def wait(self, timeout: float | None = None) -> int:
+        def wait(self, _timeout: float | None = None) -> int:
+            """Record an unexpected wait and return a clean status."""
             self.command_calls.append("wait")
             return 0
 
