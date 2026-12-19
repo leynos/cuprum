@@ -13,9 +13,7 @@ what this phase replaced.
 
 from __future__ import annotations
 
-import dataclasses as dc
-import os
-import secrets
+import errno
 import typing as typ
 
 from benchmarks._archive_durability import discard_settled_backups
@@ -25,7 +23,6 @@ from benchmarks._archive_fs import (
 )
 from benchmarks._archive_leaf import (
     leaf_mode,
-    open_regular_at,
     require_regular_leaf,
 )
 from benchmarks._archive_manifest_directory import create_manifest_directory
@@ -39,21 +36,20 @@ from benchmarks._archive_publication import (
     Publisher,
     StagedOutput,
 )
+from benchmarks._archive_publication_context import (
+    Publication,
+    _recovery_context,
+)
 from benchmarks._archive_rollback import recover_publication
+from benchmarks._archive_stage_apply import _apply_staged_mode
 from benchmarks._archive_state import (
     _file_signature,
     _file_signature_at,
-    _FileSignature,
     _PublishRecord,
-    _RecoveryContext,
-    _signature_of,
+    _record_unique_identity,
 )
 from benchmarks._archive_sync import _sync_verified_directories
-from benchmarks._archive_walk import (
-    _ChainRequest,
-    open_directory_chain,
-    open_existing_parent,
-)
+from benchmarks._archive_walk import open_existing_parent
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
@@ -65,6 +61,18 @@ type TokenFactory = cabc.Callable[[int], str]
 
 def _ignore(_name: str) -> None:
     """Discard a retirement notification from a caller that does not track it."""
+
+
+def _planned_names(
+    outputs: cabc.Sequence[StagedOutput],
+) -> dict[pth.Path, frozenset[str]]:
+    """Return every destination basename planned in each parent directory."""
+    planned: dict[pth.Path, set[str]] = {}
+    for output in outputs:
+        planned.setdefault(output.destination.parent, set()).add(
+            output.destination.name
+        )
+    return {parent: frozenset(names) for parent, names in planned.items()}
 
 
 def _record_and_back_up(
@@ -83,12 +91,7 @@ def _record_and_back_up(
     target = publication.target
     record = publication.record
     output_root = target.output_root
-    planned: dict[pth.Path, set[str]] = {}
-    for output in outputs:
-        planned.setdefault(output.destination.parent, set()).add(
-            output.destination.name
-        )
-    reserved = {parent: frozenset(names) for parent, names in planned.items()}
+    reserved = _planned_names(outputs)
     for output in outputs:
         relative = output.destination.relative_to(output_root)
         with open_existing_parent(
@@ -122,49 +125,22 @@ def _sync_backup_parents(
     record: _PublishRecord,
 ) -> None:
     """Sync the verified directories holding prepared backups."""
-    directories = {
-        record.backups[destination].parent: record.backup_parents[destination]
-        for destination in record.backups
-        if destination in record.backup_parents
-    }
+    directories: dict[pth.Path, tuple[int, int]] = {}
+    for destination, backup in record.backups.items():
+        expected = record.backup_parents.get(destination)
+        if expected is None:
+            continue
+        _record_unique_identity(
+            directories,
+            backup.parent,
+            expected,
+            subject="backup directory",
+        )
     _sync_verified_directories(
         target.output_fd,
         target.output_root,
         directories,
     )
-
-
-def _apply_staged_mode(
-    output: StagedOutput,
-    *,
-    payload_fd: int,
-    previous: _FileSignature | None,
-) -> _FileSignature:
-    """Apply *previous*'s mode to the staged inode and return its identity.
-
-    Applying the mode before the rename means the staged inode carries its
-    final permissions when it lands, so the recorded signature stays accurate
-    without a post-rename change.
-
-    Returns
-    -------
-    _FileSignature
-        Signature of the staged payload after its mode is applied.
-    """
-    with open_directory_chain(
-        payload_fd,
-        output.payload_parts[:-1],
-        request=_ChainRequest(output.destination, create=False),
-    ) as source_fd:
-        descriptor, _ = open_regular_at(
-            source_fd,
-            output.payload_parts[-1],
-            destination=output.destination,
-        )
-        with closing_descriptor(descriptor):
-            if previous is not None:
-                os.fchmod(descriptor, previous.mode)
-            return _signature_of(os.fstat(descriptor))
 
 
 def _publish_one(
@@ -186,14 +162,51 @@ def _publish_one(
     # the signature observed after applying the previous mode is recorded
     # before the rename. An interrupted rename is therefore still attributed
     # to this run rather than left ambiguous.
+    expected_identity = record.staged_identities.get(destination)
+    if expected_identity is None:
+        msg = f"staged payload identity unavailable: {destination}"
+        raise ValueError(msg)
     signature = _apply_staged_mode(
         output,
         payload_fd=publisher.target.payload_fd,
         previous=previous,
+        expected_identity=expected_identity,
     )
     record.staged[destination] = signature
-    record.published[destination] = signature
     publisher.replace(output)
+
+
+def _changed_directories(
+    record: _PublishRecord,
+) -> dict[pth.Path, tuple[int, int]]:
+    """Collect verified identities for directories publication changed."""
+    directories: dict[pth.Path, tuple[int, int]] = {}
+    for directory, expected in record.published_parents.items():
+        _record_unique_identity(
+            directories,
+            directory,
+            expected,
+            subject="destination directory",
+        )
+    for path, observed in record.created.items():
+        if observed is None:
+            msg = f"created directory identity unavailable: {path}"
+            raise OSError(errno.ESTALE, msg, str(path))
+        _record_unique_identity(
+            directories,
+            path,
+            observed,
+            subject="created directory",
+        )
+        parent_observed = record.created_parents.get(path)
+        if parent_observed is not None:
+            _record_unique_identity(
+                directories,
+                path.parent,
+                parent_observed,
+                subject="created directory parent",
+            )
+    return directories
 
 
 def _publish_all(
@@ -205,16 +218,10 @@ def _publish_all(
     for output in outputs:
         _publish_one(publisher, output, record)
     target = publisher.target
-    directories = {**record.published_parents}
-    for path, observed in record.created.items():
-        directories.setdefault(path, observed)
-        parent_observed = record.created_parents.get(path)
-        if parent_observed is not None:
-            directories.setdefault(path.parent, parent_observed)
     _sync_verified_directories(
         target.output_fd,
         target.output_root,
-        directories,
+        _changed_directories(record),
     )
 
 
@@ -228,17 +235,39 @@ def _publisher(
 
     def record_created(
         parts: tuple[str, ...],
-        observed: tuple[int, int],
+        observed: tuple[int, int] | None,
         parent_observed: tuple[int, int],
     ) -> None:
         """Record a directory this publication created, its identity, and parent."""
         path = target.output_root.joinpath(*parts)
-        record.created[path] = observed
-        record.created_parents[path] = parent_observed
+        previous = record.created.get(path)
+        if observed is not None and previous not in {None, observed}:
+            msg = f"created directory changed identity during publication: {path}"
+            raise OSError(errno.ESTALE, msg, str(path))
+        if observed is not None or path not in record.created:
+            record.created[path] = observed
+        _record_unique_identity(
+            record.created_parents,
+            path,
+            parent_observed,
+            subject="created directory parent",
+        )
 
-    def record_parent(directory: pth.Path, observed: tuple[int, int]) -> None:
-        """Record the verified identity of a directory that received a rename."""
-        record.published_parents[directory] = observed
+    def record_parent(
+        destination: pth.Path,
+        directory: pth.Path,
+        observed: tuple[int, int],
+    ) -> None:
+        """Record the destination about to be installed and its parent identity."""
+        _record_unique_identity(
+            record.published_parents,
+            directory,
+            observed,
+            subject="destination directory",
+        )
+        signature = record.staged.get(destination)
+        if signature is not None:
+            record.published[destination] = signature
 
     return Publisher(
         target=target,
@@ -248,40 +277,6 @@ def _publisher(
         on_parent=record_parent,
         expected=record.expected,
     )
-
-
-@dc.dataclass(frozen=True, slots=True)
-class Publication:
-    """The context one publication transaction runs in.
-
-    Attributes
-    ----------
-    target : PublicationTarget
-        The pinned output root and private payload directory.
-    record : _PublishRecord
-        Publication record carrying the staged payload signatures, and
-        receiving the backups, ownership signatures, and created directories.
-    staging_dir : pathlib.Path
-        Retained staging directory named in recovery reports.
-    staging_fd : int
-        Borrowed descriptor for the pinned staging directory; manifest
-        operations run relative to it.
-    token_factory : collections.abc.Callable[[int], str]
-        Source of generated backup and restore sibling basenames.
-    on_retired : collections.abc.Callable[[str], None] or None
-        Called with each payload basename after its rename succeeds.
-    on_manifest_created : collections.abc.Callable[[tuple[int, int]], None] or None
-        Called with the recovery-manifest directory's identity once it is
-        created, so staging cleanup can verify ownership before removal.
-    """
-
-    target: PublicationTarget
-    record: _PublishRecord
-    staging_dir: pth.Path
-    staging_fd: int
-    token_factory: TokenFactory = secrets.token_hex
-    on_retired: cabc.Callable[[str], None] | None = None
-    on_manifest_created: cabc.Callable[[tuple[int, int]], None] | None = None
 
 
 def commit_outputs(
@@ -316,8 +311,9 @@ def commit_outputs(
     Notes
     -----
     Staging cleanup happens after this function returns. A cleanup failure
-    then raises ``OSError`` while leaving the new outputs installed and the
-    original backups already discarded; it does not trigger rollback.
+    then raises ``OSError`` while leaving the new outputs installed; it does
+    not trigger rollback. Backup removal is best-effort, so a retained backup
+    may still be on disk after a cleanup failure.
     """  # ruff: ignore[docstring-extraneous-exception] - callers surface these.
     target = publication.target
     record = publication.record
@@ -360,33 +356,22 @@ def _write_backup_manifest(
 ) -> None:
     """Create the manifest directory and write the backup manifest."""
     record = publication.record
-    with closing_descriptor(
-        create_manifest_directory(publication.staging_fd)
-    ) as manifest_fd:
-        manifest_identity = identity(manifest_fd)
+
+    def claim(manifest_identity: tuple[int, int]) -> None:
+        """Record the created manifest directory before its staging sync."""
         record.manifest_identity = manifest_identity
         if publication.on_manifest_created is not None:
             publication.on_manifest_created(manifest_identity)
+
+    with closing_descriptor(
+        create_manifest_directory(
+            publication.staging_fd,
+            on_created=claim,
+        )
+    ) as manifest_fd:
         write_backup_manifest(
             record.backups,
             manifest_fd=manifest_fd,
             staging_fd=publication.staging_fd,
             target=manifest_target,
         )
-
-
-def _recovery_context(
-    publication: Publication,
-    root_identity: tuple[int, int],
-    cause: BaseException,
-) -> _RecoveryContext:
-    """Build the recovery context for a failed publication transaction."""
-    target = publication.target
-    return _RecoveryContext(
-        staging_dir=publication.staging_dir,
-        staging_fd=publication.staging_fd,
-        output_root=target.output_root,
-        output_root_fd=target.output_fd,
-        output_root_identity=root_identity,
-        cause=cause,
-    )

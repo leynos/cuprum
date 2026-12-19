@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import errno
 import os
+import typing as typ
 
 from benchmarks._archive_fs import (
     close_descriptor,
@@ -18,6 +19,9 @@ from benchmarks._archive_fs import (
     mkdir_entry,
     open_readable_directory_child,
 )
+
+if typ.TYPE_CHECKING:
+    import collections.abc as cabc
 
 #: Name of the staging directory that holds the recovery manifests. The staging
 #: cleanup removes it by this name relative to the pinned staging descriptor.
@@ -61,11 +65,15 @@ def _close_after_setup_failure(error: BaseException, descriptor: int) -> None:
     """Close *descriptor*, noting a close failure instead of replacing *error*."""
     try:
         close_descriptor(descriptor)
-    except OSError as close_error:
+    except BaseException as close_error:  # ruff: ignore[blind-except] - preserve primary
         error.add_note(f"descriptor {descriptor} could not be closed: {close_error}")
 
 
-def create_manifest_directory(staging_fd: int) -> int:
+def create_manifest_directory(
+    staging_fd: int,
+    *,
+    on_created: cabc.Callable[[tuple[int, int]], None] | None = None,
+) -> int:
     """Create and open the recovery-manifest directory below *staging_fd*.
 
     Parameters
@@ -73,6 +81,10 @@ def create_manifest_directory(staging_fd: int) -> int:
     staging_fd : int
         Borrowed, readable descriptor for the pinned staging directory. It is
         not closed.
+    on_created : collections.abc.Callable[[tuple[int, int]], None] or None
+        Called with the opened directory's identity after *mkdir* and open
+        succeed, before the staging sync that can still fail, so the caller
+        owns the created entry for later cleanup.
 
     Returns
     -------
@@ -93,6 +105,9 @@ def create_manifest_directory(staging_fd: int) -> int:
         MANIFEST_DIRECTORY_NAME,
     )
     try:
+        observed = identity(manifest_fd)
+        if on_created is not None:
+            on_created(observed)
         _sync_manifest_descriptor(staging_fd)
     except BaseException as error:
         _close_after_setup_failure(error, manifest_fd)

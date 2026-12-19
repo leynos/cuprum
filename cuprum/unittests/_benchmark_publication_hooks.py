@@ -13,6 +13,7 @@ can prove that the transaction rolled back exactly the ones that landed.
 
 from __future__ import annotations
 
+import contextvars
 import typing as typ
 
 import benchmarks._archive_publication as publication
@@ -29,19 +30,38 @@ type InstallRequest = publication._InstallRequest
 #: A substitute for the publication rename.
 type InstallHook = cabc.Callable[[InstallRequest, int, int], None]
 
+#: Sink receiving each destination name immediately after its rename succeeds.
+_INSTALLED: contextvars.ContextVar[list[str] | None] = contextvars.ContextVar(
+    "benchmark_publication_installed",
+    default=None,
+)
+
 
 def real_install(
     request: publication._InstallRequest,
     source_fd: int,
     destination_fd: int,
 ) -> None:
-    """Install one staged payload exactly as publication does."""
+    """Install one staged payload exactly as publication does.
+
+    Parameters
+    ----------
+    request : publication._InstallRequest
+        Rename request carrying the staged payload and destination names.
+    source_fd : int
+        Borrowed descriptor for the staged-payload directory.
+    destination_fd : int
+        Borrowed descriptor for the destination-parent directory.
+    """
     rename_entry(
         request.payload_name,
         request.destination.name,
         source_fd=source_fd,
         destination_fd=destination_fd,
     )
+    installed = _INSTALLED.get()
+    if installed is not None:
+        installed.append(request.destination.name)
 
 
 def fail_on(destination_name: str) -> InstallHook:
@@ -72,30 +92,34 @@ def publish_then_fail_after(
     *,
     on_failure: cabc.Callable[[pth.Path], None] | None = None,
 ) -> InstallHook:
-    """Return a hook that installs *destination_name*, then fails the next one.
+    """Return a hook that installs earlier requests, then fails later ones.
 
-    The failure is raised on the first destination that is not
-    *destination_name*, so *destination_name* is genuinely published and the
-    transaction has something to roll back.
+    Requests before *destination_name* install normally, so the transaction
+    follows its real order until *destination_name* lands. Every request after
+    that raises, leaving the earlier destinations published for rollback.
 
     Returns
     -------
     InstallHook
-        A hook that publishes the named destination before failing.
+        A hook that publishes through the named destination before failing.
     """
+    installed_named = False
 
     def install(
         request: publication._InstallRequest,
         source_fd: int,
         destination_fd: int,
     ) -> None:
-        """Install the named destination, then fail everything after it."""
-        if request.destination.name != destination_name:
+        """Install through the named destination, then fail later requests."""
+        nonlocal installed_named
+        if installed_named:
             msg = f"publication failed after {destination_name}"
             raise OSError(msg)
         real_install(request, source_fd, destination_fd)
-        if on_failure is not None:
-            on_failure(request.destination)
+        if request.destination.name == destination_name:
+            installed_named = True
+            if on_failure is not None:
+                on_failure(request.destination)
 
     return install
 
@@ -123,9 +147,12 @@ def patch_install(monkeypatch: pytest.MonkeyPatch, hook: InstallHook) -> list[st
         source_fd: int,
         destination_fd: int,
     ) -> None:
-        """Record the attempt, then defer to *hook*."""
-        hook(request, source_fd, destination_fd)
-        installed.append(request.destination.name)
+        """Run *hook* with *installed* receiving successful rename names."""
+        token = _INSTALLED.set(installed)
+        try:
+            hook(request, source_fd, destination_fd)
+        finally:
+            _INSTALLED.reset(token)
 
     monkeypatch.setattr(publication.Publisher, "install", staticmethod(install))
     return installed

@@ -1,11 +1,13 @@
 """Narrow descriptor-relative filesystem boundary for artefact extraction.
 
 Every operation here is relative to an already verified directory descriptor
-and refuses to follow a symbolic link. This module is the single owner of the
-raw ``dir_fd`` calls that :mod:`pathlib` cannot anchor: the open flags, the
-anchor and entry walks, creation, rename, identity, and cleanup all live here,
-so a change to containment policy has exactly one place to change. Callers
-keep ``Path`` for their public interface and diagnostics.
+and refuses to follow a symbolic link. This module owns the shared raw
+``dir_fd`` primitives that :mod:`pathlib` cannot anchor: the open flags, the
+anchor and entry walks, creation, rename, identity, and cleanup used across the
+publication modules. A few narrowly scoped transaction modules also issue
+``dir_fd`` calls of their own for verified restore and cleanup steps; shared
+containment policy still lives here. Callers keep ``Path`` for their public
+interface and diagnostics.
 
 Platforms without ``dir_fd``, ``O_DIRECTORY``, or ``O_NOFOLLOW`` support cannot
 meet the publication contract, so :func:`require_operations` rejects them

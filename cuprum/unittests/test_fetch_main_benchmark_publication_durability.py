@@ -20,9 +20,7 @@ from benchmarks._archive_manifests import (
 from benchmarks._archive_manifests import (
     write_backup_manifest as _real_write_backup_manifest,
 )
-from benchmarks._archive_ownership import (
-    _replace_path as _real_replace_path,
-)
+from benchmarks._archive_restore import _replace_entry as _real_replace_entry
 from benchmarks._archive_rollback import (
     RollbackIncompleteError,
 )
@@ -70,12 +68,13 @@ def test_rollback_syncs_each_changed_directory(
     existing.write_text("keep", encoding="utf-8")
     synced: list[pth.Path] = []
 
-    def record_sync(directory: pth.Path) -> None:
+    def record_sync(descriptor: int, *, directory: pth.Path) -> None:
         """Record the directory that would be synced."""
+        del descriptor
         synced.append(directory.resolve())
 
     monkeypatch.setattr(
-        "benchmarks._archive_durability._sync_directory",
+        "benchmarks._archive_rollback_sync._sync_directory_descriptor",
         record_sync,
     )
     patch_install(monkeypatch, fail_on("b.json"))
@@ -106,13 +105,14 @@ def test_rollback_sync_failure_retains_staging(
     existing = output_dir / "a.json"
     existing.write_text("keep", encoding="utf-8")
 
-    def fail_sync(_directory: pth.Path) -> None:
+    def fail_sync(_descriptor: int, *, directory: pth.Path) -> None:
         """Fail the rollback directory sync."""
+        del directory
         msg = "sync failed"
         raise OSError(msg)
 
     monkeypatch.setattr(
-        "benchmarks._archive_durability._sync_directory",
+        "benchmarks._archive_rollback_sync._sync_directory_descriptor",
         fail_sync,
     )
     patch_install(monkeypatch, fail_on("b.json"))
@@ -205,12 +205,13 @@ def test_interrupted_rollback_sync_retains_staging(
     output_dir.mkdir()
     (output_dir / "a.json").write_text("keep", encoding="utf-8")
 
-    def interrupt_sync(_directory: pth.Path) -> None:
+    def interrupt_sync(_descriptor: int, *, directory: pth.Path) -> None:
         """Interrupt the rollback directory sync."""
+        del directory
         raise KeyboardInterrupt
 
     monkeypatch.setattr(
-        "benchmarks._archive_durability._sync_directory",
+        "benchmarks._archive_rollback_sync._sync_directory_descriptor",
         interrupt_sync,
     )
     patch_install(monkeypatch, fail_on("b.json"))
@@ -240,25 +241,29 @@ def test_partial_restore_syncs_the_completed_restore(
         path.write_text("keep", encoding="utf-8")
     events: list[str] = []
 
-    def fail_b_restore(source: pth.Path, destination: pth.Path) -> None:
+    def fail_b_restore(
+        parent_fd: int,
+        source_name: str,
+        destination: pth.Path,
+    ) -> None:
         """Fail b.json's restore, recording the restores that succeed."""
-        if destination.name == "b.json" and ".restore" in source.name:
+        if destination.name == "b.json" and ".restore" in source_name:
             msg = "restore failed"
             raise OSError(msg)
         events.append(f"restore:{destination}")
-        _real_replace_path(source, destination)
+        _real_replace_entry(parent_fd, source_name, destination)
 
-    def record_sync(directory: pth.Path) -> None:
+    def record_sync(_descriptor: int, *, directory: pth.Path) -> None:
         """Record the directory that would be synced."""
         events.append(f"sync:{directory.resolve()}")
 
     patch_install(monkeypatch, fail_on("c.json"))
     monkeypatch.setattr(
-        "benchmarks._archive_rollback._replace_path",
+        "benchmarks._archive_rollback._replace_entry",
         fail_b_restore,
     )
     monkeypatch.setattr(
-        "benchmarks._archive_durability._sync_directory",
+        "benchmarks._archive_rollback_sync._sync_directory_descriptor",
         record_sync,
     )
 
@@ -376,14 +381,14 @@ def test_interrupted_rollback_sync_reports_every_unsynced_directory(
     for path in [*restored, output_dir / "three.json"]:
         path.write_text("keep", encoding="utf-8")
 
-    def interrupt_deep(_directory: pth.Path) -> None:
+    def interrupt_deep(_descriptor: int, *, directory: pth.Path) -> None:
         """Interrupt the sync at the deepest directory only."""
-        if _directory.resolve() == deep.resolve():
+        if directory.resolve() == deep.resolve():
             raise KeyboardInterrupt
 
     patch_install(monkeypatch, fail_on("three.json"))
     monkeypatch.setattr(
-        "benchmarks._archive_durability._sync_directory",
+        "benchmarks._archive_rollback_sync._sync_directory_descriptor",
         interrupt_deep,
     )
 
@@ -404,3 +409,57 @@ def test_interrupted_rollback_sync_reports_every_unsynced_directory(
             f"{target} was restored but its directory was never synced, so it "
             "must be reported unresolved"
         )
+
+
+@_ANCHORED_ONLY
+def test_rollback_reports_a_settled_backup_it_cannot_remove(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: pth.Path,
+) -> None:
+    """A backup left by rollback cleanup retains staging and reports failure."""
+    output_dir = tmp_path / "output"
+    output_dir.mkdir()
+    existing = output_dir / "a.json"
+    existing.write_text("keep", encoding="utf-8")
+
+    def fail_manifest(*_args: object, **_kwargs: object) -> None:
+        """Fail publication before the first rename, leaving a backup."""
+        msg = "manifest unavailable"
+        raise OSError(msg)
+
+    def refuse_backup_unlink(parent_fd: int, name: str) -> None:
+        """Refuse removal of the retained recovery backup."""
+        if ".backup" in name:
+            msg = "busy"
+            raise OSError(msg)
+        os.unlink(name, dir_fd=parent_fd)
+
+    monkeypatch.setattr(
+        "benchmarks._archive_commit.write_backup_manifest",
+        fail_manifest,
+    )
+    monkeypatch.setattr(
+        "benchmarks._archive_cleanup._unlink_backup_entry",
+        refuse_backup_unlink,
+    )
+
+    with pytest.raises(
+        RollbackIncompleteError,
+        match="rollback incomplete",
+    ) as caught:
+        extract_artefact_archive(
+            archive_bytes=_two_member_archive(),
+            output_dir=output_dir,
+            limits=_limits(),
+        )
+
+    assert any(
+        "cannot remove settled recovery backups" in failure
+        for failure in caught.value.failures
+    ), "the retained settled backup must be reported as incomplete cleanup"
+    staging_dirs = list(output_dir.glob(".artefact-*"))
+    assert len(staging_dirs) == 1, "staging must be retained for the leftover backup"
+    assert list(output_dir.glob(".cuprum-*.backup")), "the backup must remain on disk"
+    assert existing.read_text(encoding="utf-8") == "keep", (
+        "the original destination must be untouched"
+    )

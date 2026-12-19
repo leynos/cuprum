@@ -7,14 +7,15 @@ preservation, and created-directory cleanup.
 from __future__ import annotations
 
 import dataclasses as dc
+import os
 import typing as typ
 
 import pytest
 
+import benchmarks._archive_fs as archive_fs
 from benchmarks._archive_ownership import _classify_ownership
-from benchmarks._archive_ownership import _replace_path as _real_replace_path
+from benchmarks._archive_restore import _replace_entry as _real_replace_entry
 from benchmarks._archive_rollback import RollbackIncompleteError
-from benchmarks._archive_state import _file_signature as _real_file_signature
 from benchmarks._archive_state import _FileSignature
 from benchmarks._artefact_archive import extract_artefact_archive
 from cuprum.unittests._artefact_archive_support import (
@@ -36,6 +37,25 @@ from cuprum.unittests._benchmark_publication_hooks import (
 
 if typ.TYPE_CHECKING:
     import pathlib as pth
+
+_ANCHORED_ONLY = pytest.mark.skipif(
+    not archive_fs.operations_available(),
+    reason="anchored directory operations are unavailable",
+)
+
+
+def _real_leaf_signature(parent_fd: int, name: str) -> _FileSignature | None:
+    """Return *name*'s signature below *parent_fd* without following links."""
+    try:
+        status = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return None
+    return _FileSignature(
+        status.st_ino,
+        status.st_size,
+        status.st_mtime_ns,
+        status.st_mode & 0o7777,
+    )
 
 
 @dc.dataclass(frozen=True, slots=True)
@@ -108,6 +128,7 @@ def test_ownership_classification(case: _OwnershipCase) -> None:
     )
 
 
+@_ANCHORED_ONLY
 def test_rollback_failure_retains_recovery_backups(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: pth.Path,
@@ -122,16 +143,20 @@ def test_rollback_failure_retains_recovery_backups(
         "b.json": b'{"second": true}',
     })
 
-    def fail_restore(source: pth.Path, destination: pth.Path) -> None:
+    def fail_restore(
+        parent_fd: int,
+        source_name: str,
+        destination: pth.Path,
+    ) -> None:
         """Fail the restore of the backup."""
-        if ".restore" in source.name:
+        if ".restore" in source_name:
             msg = "restore failed"
             raise OSError(msg)
-        _real_replace_path(source, destination)
+        _real_replace_entry(parent_fd, source_name, destination)
 
     patch_install(monkeypatch, fail_on("b.json"))
     monkeypatch.setattr(
-        "benchmarks._archive_rollback._replace_path",
+        "benchmarks._archive_rollback._replace_entry",
         fail_restore,
     )
 
@@ -153,6 +178,7 @@ def test_rollback_failure_retains_recovery_backups(
     )
 
 
+@_ANCHORED_ONLY
 def test_rollback_preserves_a_destination_changed_by_another_writer(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: pth.Path,
@@ -200,6 +226,7 @@ def test_rollback_preserves_a_destination_changed_by_another_writer(
     )
 
 
+@_ANCHORED_ONLY
 def test_publication_failure_removes_created_directories(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: pth.Path,
@@ -227,6 +254,7 @@ def test_publication_failure_removes_created_directories(
     assert not published_names(output_dir), "no output should remain"
 
 
+@_ANCHORED_ONLY
 def test_rollback_signature_failure_retains_backups(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: pth.Path,
@@ -240,15 +268,14 @@ def test_rollback_signature_failure_retains_backups(
     state = {"rollback": False}
 
     def flaky_signature(
-        path: pth.Path,
-        *,
-        follow_symlinks: bool = True,
+        parent_fd: int,
+        name: str,
     ) -> _FileSignature | None:
         """Fail when inspecting the published destination during rollback."""
-        if path == existing and state["rollback"]:
+        if name == existing.name and state["rollback"]:
             msg = "signature unavailable"
             raise OSError(msg)
-        return _real_file_signature(path, follow_symlinks=follow_symlinks)
+        return _real_leaf_signature(parent_fd, name)
 
     def fail_second(
         request: InstallRequest,
@@ -263,7 +290,11 @@ def test_rollback_signature_failure_retains_backups(
         real_install(request, source_fd, destination_fd)
 
     monkeypatch.setattr(
-        "benchmarks._archive_rollback._file_signature",
+        "benchmarks._archive_rollback.leaf_signature",
+        flaky_signature,
+    )
+    monkeypatch.setattr(
+        "benchmarks._archive_ownership.leaf_signature",
         flaky_signature,
     )
     patch_install(monkeypatch, fail_second)
@@ -292,11 +323,15 @@ def _record_restore_rename(
     renamed: list[tuple[str, str, int]],
 ) -> None:
     """Record each restore temporary rename and the inode it installs."""
-    real_replace = _real_replace_path
+    real_replace = _real_replace_entry
 
-    def record_restore(source: pth.Path, destination: pth.Path) -> None:
+    def record_restore(
+        parent_fd: int,
+        source_name: str,
+        destination: pth.Path,
+    ) -> None:
         """Check the published inode survives until the atomic restore rename."""
-        if ".restore" in source.name:
+        if ".restore" in source_name:
             assert published_inodes, "the published output must have been installed"
             assert destination.exists(), (
                 "the published output must still exist immediately before the "
@@ -306,15 +341,21 @@ def _record_restore_rename(
                 "the published inode must still be in place immediately before "
                 "the restore rename"
             )
-            renamed.append((source.name, destination.name, source.stat().st_ino))
-        real_replace(source, destination)
+            source_stat = os.stat(
+                source_name,
+                dir_fd=parent_fd,
+                follow_symlinks=False,
+            )
+            renamed.append((source_name, destination.name, source_stat.st_ino))
+        real_replace(parent_fd, source_name, destination)
 
     monkeypatch.setattr(
-        "benchmarks._archive_rollback._replace_path",
+        "benchmarks._archive_rollback._replace_entry",
         record_restore,
     )
 
 
+@_ANCHORED_ONLY
 def test_rollback_restores_the_published_inode_not_the_backup_link(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: pth.Path,

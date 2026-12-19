@@ -11,21 +11,16 @@ from __future__ import annotations
 
 import dataclasses as dc
 import os
-import shutil
 import stat
 import typing as typ
-from contextlib import suppress
 
-from benchmarks._archive_exclusive import (
-    _open_exclusive_at,
-    apply_source_metadata,
+from benchmarks._archive_backup_copy import (
+    _BackupAttempt,
+    _link_destination,
+    _require_copy_unchanged,
+    _sync_file,
 )
-from benchmarks._archive_fs import (
-    closing_descriptor,
-    identity,
-    open_file_descriptor,
-)
-from benchmarks._archive_leaf import open_regular_at
+from benchmarks._archive_fs import identity
 from benchmarks._archive_naming import random_sibling_name
 from benchmarks._archive_state import (
     _FileSignature,
@@ -33,7 +28,6 @@ from benchmarks._archive_state import (
     _signature_of,
 )
 
-_COPY_CHUNK_BYTES = 64 * 1024
 _TEMP_ATTEMPTS = 8
 
 if typ.TYPE_CHECKING:
@@ -64,18 +58,6 @@ class _BackupRequest:
     record: _PublishRecord
     reserved: frozenset[str]
     token_factory: TokenFactory
-
-
-@dc.dataclass(frozen=True, slots=True)
-class _BackupAttempt:
-    """Describe one destination-local backup attempt through a parent fd."""
-
-    parent_fd: int
-    destination: pth.Path
-    backup_name: str
-    backup: pth.Path
-    expected: _FileSignature | None
-    on_created: cabc.Callable[[], None]
 
 
 def _exists_at(parent_fd: int, name: str) -> bool:
@@ -165,110 +147,6 @@ def _require_backup_matches(
         raise ValueError(msg)
 
 
-def _require_copied_source(
-    destination: pth.Path,
-    source_stat: os.stat_result,
-    expected: _FileSignature | None,
-) -> None:
-    """Reject a copy whose opened source is not the recorded original.
-
-    Raises
-    ------
-    ValueError
-        If the opened source does not match the recorded original.
-    """
-    if expected is not None and _signature_of(source_stat) != expected:
-        msg = f"destination changed while it was being backed up: {destination}"
-        raise ValueError(msg)
-
-
-def _copy_to_backup(attempt: _BackupAttempt) -> None:
-    """Copy, complete, and fsync one backup after claiming its name."""
-    source_fd, source_stat = open_regular_at(
-        attempt.parent_fd,
-        attempt.destination.name,
-        destination=attempt.destination,
-    )
-    with closing_descriptor(source_fd):
-        source = open_file_descriptor(source_fd, mode="rb")
-        with source:
-            _require_copied_source(
-                attempt.destination,
-                source_stat,
-                attempt.expected,
-            )
-            sink = _open_exclusive_at(
-                attempt.parent_fd,
-                attempt.backup_name,
-                on_created=attempt.on_created,
-                backup=attempt.backup,
-            )
-            sink_fd = sink.fileno()
-            try:
-                with closing_descriptor(sink_fd), sink:
-                    shutil.copyfileobj(source, sink, length=_COPY_CHUNK_BYTES)
-                    sink.flush()
-                    # Apply the metadata read from the open source, so a path
-                    # that changes underneath cannot contribute its mode or time.
-                    apply_source_metadata(attempt.backup, sink_fd, source_stat)
-                    os.fsync(sink_fd)
-            except BaseException:
-                with suppress(OSError):
-                    os.unlink(attempt.backup_name, dir_fd=attempt.parent_fd)
-                raise
-
-
-def _copy_destination(attempt: _BackupAttempt) -> None:
-    """Copy *destination* to *backup* with bounded memory and metadata."""
-    try:
-        _copy_to_backup(attempt)
-    except OSError as exc:
-        msg = f"cannot preserve existing destination {attempt.destination}: copy failed"
-        raise ValueError(msg) from exc
-
-
-def _link_destination(attempt: _BackupAttempt) -> bool:
-    """Hard-link *destination* to *backup* below *parent_fd*, or copy.
-
-    Returns
-    -------
-    bool
-        ``True`` when the backup shares the destination's inode, ``False``
-        when it is a copy with its own inode.
-    """
-    try:
-        os.link(
-            attempt.destination.name,
-            attempt.backup_name,
-            src_dir_fd=attempt.parent_fd,
-            dst_dir_fd=attempt.parent_fd,
-            follow_symlinks=False,
-        )
-    except OSError:
-        _copy_destination(attempt)
-        return False
-    attempt.on_created()
-    return True
-
-
-def _sync_file(
-    parent_fd: int,
-    backup_name: str,
-    *,
-    destination: pth.Path,
-) -> None:
-    """Sync a backup's inode, skipping platforms without read-fd flushing."""
-    if os.name == "nt":
-        return
-    descriptor, _ = open_regular_at(
-        parent_fd,
-        backup_name,
-        destination=destination,
-    )
-    with closing_descriptor(descriptor):
-        os.fsync(descriptor)
-
-
 def _prepare_backup(request: _BackupRequest) -> None:
     """Create and validate a destination-local backup through its parent fd.
 
@@ -329,23 +207,28 @@ def _create_claimed_backup(
 ) -> None:
     """Create, identify, validate, and sync one claimed backup."""
     try:
-        linked = _link_destination(attempt)
+        created = _link_destination(attempt)
         backup_stat = os.stat(
             attempt.backup_name,
             dir_fd=attempt.parent_fd,
             follow_symlinks=False,
         )
-        # Record the identity from the stat that validation examines so a
-        # rejected backup is still identified for cleanup, and a replacement
-        # cannot slip a fresh stat between validation and recording.
+        # Record the identity from the stat that validation examines, or from
+        # the copy descriptor that wrote the bytes, so a rejected backup is
+        # still identified for cleanup and a replacement cannot be accepted.
         record = request.record
+        signature = (
+            _signature_of(backup_stat)
+            if created.linked
+            else _require_copy_unchanged(attempt, backup_stat, created)
+        )
         if attempt.destination in record.backups:
-            record.backup_signatures[attempt.destination] = _signature_of(backup_stat)
-            record.backup_linked[attempt.destination] = linked
+            record.backup_signatures[attempt.destination] = signature
+            record.backup_linked[attempt.destination] = created.linked
         _require_backup_matches(
             backup_stat,
             attempt=attempt,
-            linked=linked,
+            linked=created.linked,
         )
         _sync_file(
             attempt.parent_fd,

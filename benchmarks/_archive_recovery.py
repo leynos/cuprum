@@ -8,10 +8,12 @@ operator able to recover by hand.
 
 from __future__ import annotations
 
+import errno
 import typing as typ
 
 from benchmarks._archive_fs import close_descriptor, identity
 from benchmarks._archive_manifest_directory import (
+    MANIFEST_DIRECTORY_NAME,
     backup_manifest_exists,
     create_manifest_directory,
     open_manifest_directory,
@@ -37,7 +39,11 @@ if typ.TYPE_CHECKING:
 
 def _as_oserror(operation: str, exc: BaseException) -> OSError:
     """Describe a bookkeeping failure as a stable OSError entry."""
-    error = OSError(f"{operation} failed ({type(exc).__name__}: {exc})")
+    detail = f"{type(exc).__name__}: {exc}"
+    notes = getattr(exc, "__notes__", ())
+    if notes:
+        detail = f"{detail}; {'; '.join(notes)}"
+    error = OSError(f"{operation} failed ({detail})")
     error.__cause__ = exc
     return error
 
@@ -112,34 +118,69 @@ class RollbackIncompleteError(RuntimeError):
         )
 
 
+def _require_manifest_identity(
+    record: _PublishRecord,
+    manifest_fd: int,
+) -> None:
+    """Reject an existing manifest directory whose identity is unrecorded or changed."""
+    expected = record.manifest_identity
+    if expected is None:
+        msg = (
+            "manifest directory ownership was never recorded: "
+            f"{MANIFEST_DIRECTORY_NAME}"
+        )
+        raise OSError(errno.ESTALE, msg, MANIFEST_DIRECTORY_NAME)
+    if identity(manifest_fd) != expected:
+        msg = (
+            "manifest directory changed before recovery write: "
+            f"{MANIFEST_DIRECTORY_NAME}"
+        )
+        raise OSError(errno.ESTALE, msg, MANIFEST_DIRECTORY_NAME)
+
+
+def _open_recorded_manifest_directory(
+    record: _PublishRecord,
+    context: _RecoveryContext,
+    note_failure: _NoteFailure,
+) -> int | None:
+    """Open the existing manifest directory and verify its recorded identity."""
+    try:
+        manifest_fd = open_manifest_directory(context.staging_fd)
+    except BaseException as exc:  # ruff: ignore[blind-except] - best-effort reporting
+        note_failure("manifest directory", exc)
+        return None
+    try:
+        _require_manifest_identity(record, manifest_fd)
+    except BaseException as exc:  # ruff: ignore[blind-except] - best-effort reporting
+        _close_manifest_directory(manifest_fd, note_failure)
+        note_failure("manifest directory", exc)
+        return None
+    return manifest_fd
+
+
 def _manifest_directory_for_recovery(
     record: _PublishRecord,
     context: _RecoveryContext,
     note_failure: _NoteFailure,
 ) -> int | None:
     """Open or create the recovery-manifest directory through the staging fd."""
+
+    def record_created(observed: tuple[int, int]) -> None:
+        """Record the identity of the manifest directory this run created."""
+        record.manifest_identity = observed
+
     try:
-        manifest_fd = create_manifest_directory(context.staging_fd)
+        return create_manifest_directory(
+            context.staging_fd,
+            on_created=record_created,
+        )
     except FileExistsError:
-        try:
-            return open_manifest_directory(context.staging_fd)
-        except BaseException as exc:  # ruff: ignore[blind-except] - best-effort reporting
-            note_failure("manifest directory", exc)
-            return None
+        return _open_recorded_manifest_directory(record, context, note_failure)
     except BaseException as exc:  # ruff: ignore[blind-except] - best-effort reporting
         note_failure("manifest directory", exc)
-        return None
-    if record.manifest_identity is None:
-        try:
-            record.manifest_identity = identity(manifest_fd)
-        except BaseException as exc:  # ruff: ignore[blind-except] - best-effort reporting
-            note_failure("manifest directory", exc)
-            try:
-                close_descriptor(manifest_fd)
-            except OSError as close_error:
-                note_failure("manifest directory", close_error)
+        if record.manifest_identity is None:
             return None
-    return manifest_fd
+    return _open_recorded_manifest_directory(record, context, note_failure)
 
 
 def _manifest_target(context: _RecoveryContext) -> ManifestTarget:

@@ -229,12 +229,14 @@ def record_staged_signatures(
     payload_fd: int,
     record: _PublishRecord,
 ) -> None:
-    """Record each staged payload's pre-publication signature.
+    """Record each staged payload's pre-publication signature and identity.
 
     This is the signature observed before publication. Commit may apply a
     replaced destination's mode before renaming the payload, so the published
     file's ownership signature is refreshed by commit; this observation is
-    not necessarily the signature the destination finally carries.
+    not necessarily the signature the destination finally carries. The
+    device and inode identity recorded beside it lets commit reject a staged
+    entry replaced before its rename.
 
     Parameters
     ----------
@@ -252,28 +254,33 @@ def record_staged_signatures(
         reports only the basename, so the destination is attached.
     """  # ruff: ignore[docstring-extraneous-exception] - the caller surfaces this.
     for output in outputs:
-        record.staged[output.destination] = _staged_signature(
+        signature, observed = _staged_observation(
             payload_fd,
             output.payload_parts[-1],
             destination=output.destination,
         )
+        record.staged[output.destination] = signature
+        record.staged_identities[output.destination] = observed
 
 
-def _staged_signature(
+def _staged_observation(
     payload_fd: int,
     payload_name: str,
     *,
     destination: pth.Path,
-) -> _FileSignature:
-    """Return the signature of one staged payload file."""
+) -> tuple[_FileSignature, tuple[int, int]]:
+    """Return one staged payload's signature and device/inode identity."""
     try:
         status = os.stat(payload_name, dir_fd=payload_fd, follow_symlinks=False)
     except OSError as exc:
         exc.add_note(f"while recording the staged payload for {destination}")
         raise
-    return _FileSignature(
-        status.st_ino,
-        status.st_size,
-        status.st_mtime_ns,
-        stat.S_IMODE(status.st_mode),
+    return (
+        _FileSignature(
+            status.st_ino,
+            status.st_size,
+            status.st_mtime_ns,
+            stat.S_IMODE(status.st_mode),
+        ),
+        (status.st_dev, status.st_ino),
     )

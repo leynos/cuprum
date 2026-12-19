@@ -16,13 +16,14 @@ from __future__ import annotations
 
 import json
 import os
-import pathlib as pth
 import typing as typ
+from contextlib import contextmanager
 
 import pytest
 
 import benchmarks._archive_fs as archive_fs
 import benchmarks._archive_ownership as ownership
+from benchmarks._archive_fs import closing_descriptor, identity
 from benchmarks._archive_ownership import _still_owned
 from benchmarks._archive_rollback import (
     RollbackIncompleteError,
@@ -31,6 +32,7 @@ from benchmarks._archive_rollback import (
     _restore_backup,
     _rollback_outputs,
     _RollbackPass,
+    _UndoTarget,
 )
 from benchmarks._archive_state import (
     _file_signature,
@@ -51,12 +53,30 @@ from cuprum.unittests._benchmark_publication_hooks import (
     real_install,
 )
 
+if typ.TYPE_CHECKING:
+    import collections.abc as cabc
+    import pathlib as pth
+
+    from benchmarks._archive_restore import _BackupRead
+
 _ANCHORED_ONLY = pytest.mark.skipif(
     not archive_fs.operations_available(),
     reason="anchored directory operations are unavailable",
 )
 
 
+@contextmanager
+def _parent_descriptor(directory: pth.Path) -> cabc.Iterator[int]:
+    """Yield a readable descriptor for *directory* and close it on exit."""
+    descriptor = os.open(
+        directory,
+        os.O_RDONLY | getattr(os, "O_DIRECTORY", 0),
+    )
+    with closing_descriptor(descriptor):
+        yield descriptor
+
+
+@_ANCHORED_ONLY
 def test_revalidation_reports_a_writer_that_moved_the_destination(
     tmp_path: pth.Path,
 ) -> None:
@@ -66,13 +86,24 @@ def test_revalidation_reports_a_writer_that_moved_the_destination(
     published = _file_signature(destination, follow_symlinks=False)
     assert published is not None, "the fixture must be inspectable"
 
-    owned = _still_owned(destination, published)
-    assert owned.is_owned, "an unchanged destination must still be owned"
-    assert owned.state == "owned", "matching signature must classify as owned"
-    assert owned.error is None, "an owned recheck carries no failure"
+    with _parent_descriptor(tmp_path) as parent_fd:
+        owned = _still_owned(
+            parent_fd,
+            destination.name,
+            destination=destination,
+            signature=published,
+        )
+        assert owned.is_owned, "an unchanged destination must still be owned"
+        assert owned.state == "owned", "matching signature must classify as owned"
+        assert owned.error is None, "an owned recheck carries no failure"
 
-    destination.write_text("foreign", encoding="utf-8")
-    changed = _still_owned(destination, published)
+        destination.write_text("foreign", encoding="utf-8")
+        changed = _still_owned(
+            parent_fd,
+            destination.name,
+            destination=destination,
+            signature=published,
+        )
     assert not changed.is_owned, (
         "a destination another writer changed must not be owned"
     )
@@ -86,6 +117,7 @@ def test_revalidation_reports_a_writer_that_moved_the_destination(
     )
 
 
+@_ANCHORED_ONLY
 def test_revalidation_reports_unknown_when_inspection_fails(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: pth.Path,
@@ -96,27 +128,26 @@ def test_revalidation_reports_unknown_when_inspection_fails(
     published = _file_signature(destination, follow_symlinks=False)
     failure = PermissionError("cannot inspect")
 
-    def fail_signature(
-        _path: pth.Path,
-        *,
-        follow_symlinks: bool = True,
-    ) -> _FileSignature | None:
+    def fail_signature(_parent_fd: int, _name: str) -> _FileSignature | None:
         """Fail the ownership signature read."""
-        del follow_symlinks
         raise failure
 
-    monkeypatch.setattr(
-        "benchmarks._archive_ownership._file_signature",
-        fail_signature,
-    )
+    monkeypatch.setattr(ownership, "leaf_signature", fail_signature)
 
-    outcome = _still_owned(destination, published)
+    with _parent_descriptor(tmp_path) as parent_fd:
+        outcome = _still_owned(
+            parent_fd,
+            destination.name,
+            destination=destination,
+            signature=published,
+        )
 
     assert outcome.state == "unknown", "a failed read must classify as unknown"
     assert not outcome.is_owned, "an uninspectable destination is not owned"
     assert outcome.error is failure, "the inspection error must be carried"
 
 
+@_ANCHORED_ONLY
 def test_still_owned_is_a_query_that_leaves_the_filesystem_unchanged(
     tmp_path: pth.Path,
 ) -> None:
@@ -128,8 +159,19 @@ def test_still_owned_is_a_query_that_leaves_the_filesystem_unchanged(
     entries = sorted(tmp_path.iterdir())
     published = _file_signature(destination, follow_symlinks=False)
 
-    owned = _still_owned(destination, published)
-    changed = _still_owned(destination, _FileSignature(-1, -1, -1, 0o600))
+    with _parent_descriptor(tmp_path) as parent_fd:
+        owned = _still_owned(
+            parent_fd,
+            destination.name,
+            destination=destination,
+            signature=published,
+        )
+        changed = _still_owned(
+            parent_fd,
+            destination.name,
+            destination=destination,
+            signature=_FileSignature(-1, -1, -1, 0o600),
+        )
 
     after = destination.stat()
     assert owned.is_owned, "the matching signature must classify as owned"
@@ -145,6 +187,7 @@ def test_still_owned_is_a_query_that_leaves_the_filesystem_unchanged(
     assert sorted(tmp_path.iterdir()) == entries, "no file may be created or removed"
 
 
+@_ANCHORED_ONLY
 def test_revalidation_rejects_an_unremovable_foreign_symlink(
     tmp_path: pth.Path,
 ) -> None:
@@ -160,7 +203,13 @@ def test_revalidation_rejects_an_unremovable_foreign_symlink(
     except OSError:
         pytest.skip("symlink creation is unavailable on this host")
 
-    outcome = _still_owned(destination, published)
+    with _parent_descriptor(tmp_path) as parent_fd:
+        outcome = _still_owned(
+            parent_fd,
+            destination.name,
+            destination=destination,
+            signature=published,
+        )
     assert not outcome.is_owned, "a symlink must never match a regular-file signature"
     assert outcome.state == "changed", "a symlink substitution is a changed path"
     assert destination.is_symlink(), "the symlink must be preserved"
@@ -168,6 +217,9 @@ def test_revalidation_rejects_an_unremovable_foreign_symlink(
 
 def _restore_pass(
     state: _RollbackState,
+    parent_fd: int,
+    *,
+    destination: pth.Path,
     backup_signatures: dict[pth.Path, _FileSignature] | None = None,
 ) -> _RollbackPass:
     """Build a rollback pass for a direct restore test."""
@@ -176,7 +228,11 @@ def _restore_pass(
         previous={},
         backups={},
         state=state,
+        output_root=destination.parent,
+        output_fd=parent_fd,
         backup_signatures=backup_signatures or {},
+        published_parents={destination.parent: identity(parent_fd)},
+        backup_parents={destination: identity(parent_fd)},
     )
 
 
@@ -205,14 +261,13 @@ def test_restore_abandons_when_final_revalidation_fails(
     real_copy = _copy_with_metadata
 
     def copy_then_race(
-        source: pth.Path,
+        source: _BackupRead,
         sink: typ.IO[bytes],
         *,
-        path: pth.Path,
-        expected: _FileSignature | None,
+        temporary: pth.Path,
     ) -> None:
         """Let another writer take the destination after the copy finishes."""
-        real_copy(source, sink, path=path, expected=expected)
+        real_copy(source, sink, temporary=temporary)
         destination.write_text("foreign", encoding="utf-8")
 
     monkeypatch.setattr(
@@ -221,16 +276,20 @@ def test_restore_abandons_when_final_revalidation_fails(
     )
     replaced: list[pth.Path] = []
     monkeypatch.setattr(
-        "benchmarks._archive_rollback._replace_path",
-        lambda _source, target: replaced.append(target),
+        "benchmarks._archive_rollback._replace_entry",
+        lambda _parent_fd, _source_name, target: replaced.append(target),
     )
 
-    _restore_backup(
-        destination,
-        backup,
-        published,
-        _restore_pass(state, {destination: backup_signature}),
-    )
+    with _parent_descriptor(tmp_path) as parent_fd:
+        _restore_backup(
+            _UndoTarget(destination, backup, published, parent_fd),
+            _restore_pass(
+                state,
+                parent_fd,
+                destination=destination,
+                backup_signatures={destination: backup_signature},
+            ),
+        )
 
     assert not replaced, "the rename must not run once ownership is lost"
     assert destination.read_text(encoding="utf-8") == "foreign", (
@@ -252,7 +311,13 @@ def test_unlink_abandons_when_final_revalidation_fails(
     destination.write_text("foreign", encoding="utf-8")
     state = _RollbackState()
 
-    _collect_unlink_failure(destination, published, state)
+    with _parent_descriptor(tmp_path) as parent_fd:
+        _collect_unlink_failure(
+            destination,
+            published,
+            state,
+            parent_fd=parent_fd,
+        )
 
     assert destination.exists(), (
         "the destination must be preserved when the recheck fails"
@@ -285,19 +350,23 @@ def test_backup_open_failure_still_cleans_up_its_temporary(
         dir_fd: int | None = None,
     ) -> int:
         """Refuse opening the backup, after the temporary already exists."""
-        if pth.Path(path) == backup:
+        if dir_fd is not None and path == backup.name:
             msg = "backup unreadable"
             raise OSError(msg)
         return real_open(path, flags, mode, dir_fd=dir_fd)
 
     monkeypatch.setattr(os, "open", refuse_backup_open)
 
-    _restore_backup(
-        destination,
-        backup,
-        published,
-        _restore_pass(state, {destination: backup_signature}),
-    )
+    with _parent_descriptor(tmp_path) as parent_fd:
+        _restore_backup(
+            _UndoTarget(destination, backup, published, parent_fd),
+            _restore_pass(
+                state,
+                parent_fd,
+                destination=destination,
+                backup_signatures={destination: backup_signature},
+            ),
+        )
 
     assert state.failures, "the backup-open failure must be recorded"
     assert not list(tmp_path.glob(".cuprum-*.restore")), (
@@ -321,36 +390,40 @@ def _run_rollback_with_racing_writer(
     backup_signature = _file_signature(backup, follow_symlinks=False)
     assert backup_signature is not None, "the backup fixture must be inspectable"
     state = _RollbackState()
-    real_signature = ownership._file_signature
+    real_signature = ownership.leaf_signature
 
-    def writer_races(
-        path: pth.Path,
-        *,
-        follow_symlinks: bool = True,
-    ) -> _FileSignature | None:
+    def writer_races(parent_fd: int, name: str) -> _FileSignature | None:
         """Take the path, then report the signature the recheck observes."""
-        destination.write_text("foreign", encoding="utf-8")
-        return real_signature(path, follow_symlinks=follow_symlinks)
+        if name == destination.name:
+            destination.write_text("foreign", encoding="utf-8")
+        return real_signature(parent_fd, name)
 
     # Only the ownership recheck reads through this seam; the initial
     # classification uses `_archive_rollback`'s own signature lookup.
-    monkeypatch.setattr(
-        "benchmarks._archive_ownership._file_signature",
-        writer_races,
-    )
+    monkeypatch.setattr(ownership, "leaf_signature", writer_races)
 
-    _rollback_outputs(
-        _RollbackPass(
-            published={destination: published},
-            previous={},
-            backups={destination: backup} if with_backup else {},
-            state=state,
-            backup_signatures=({destination: backup_signature} if with_backup else {}),
+    with _parent_descriptor(tmp_path) as output_fd:
+        _rollback_outputs(
+            _RollbackPass(
+                published={destination: published},
+                previous={},
+                backups={destination: backup} if with_backup else {},
+                state=state,
+                output_root=tmp_path,
+                output_fd=output_fd,
+                backup_signatures=(
+                    {destination: backup_signature} if with_backup else {}
+                ),
+                published_parents={tmp_path: identity(output_fd)},
+                backup_parents=(
+                    {destination: identity(output_fd)} if with_backup else {}
+                ),
+            )
         )
-    )
     return destination, state
 
 
+@_ANCHORED_ONLY
 @pytest.mark.parametrize("with_backup", [True, False], ids=["restore", "unlink"])
 def test_rollback_reports_a_destination_a_writer_took_mid_operation(
     monkeypatch: pytest.MonkeyPatch,
@@ -377,6 +450,7 @@ def test_rollback_reports_a_destination_a_writer_took_mid_operation(
     assert state.failures, "the lost ownership must be recorded as a failure"
 
 
+@_ANCHORED_ONLY
 def test_unremovable_restore_temporary_is_named_in_the_report(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: pth.Path,
@@ -388,36 +462,43 @@ def test_unremovable_restore_temporary_is_named_in_the_report(
     backup_signature = _file_signature(backup, follow_symlinks=False)
     assert backup_signature is not None, "the backup fixture must be inspectable"
     state = _RollbackState()
-    real_unlink = pth.Path.unlink
+    real_unlink = ownership._unlink_restore_entry
 
-    def refuse_restore_temp(
-        self: pth.Path,
-        *,
-        missing_ok: bool = False,
-    ) -> None:
+    def refuse_restore_temp(parent_fd: int, name: str) -> None:
         """Refuse to remove any restore temporary, and chmod cannot help."""
-        if ".restore" in self.name:
+        if ".restore" in name:
             msg = "temporary is busy"
             raise OSError(msg)
-        real_unlink(self, missing_ok=missing_ok)
+        real_unlink(parent_fd, name)
 
-    def fail_rename(_source: pth.Path, _destination: pth.Path) -> None:
+    def fail_rename(
+        _parent_fd: int,
+        _source_name: str,
+        _destination: pth.Path,
+    ) -> None:
         """Fail the final restore rename so the temporary survives."""
         msg = "rename failed"
         raise OSError(msg)
 
-    monkeypatch.setattr(pth.Path, "unlink", refuse_restore_temp)
     monkeypatch.setattr(
-        "benchmarks._archive_rollback._replace_path",
+        "benchmarks._archive_ownership._unlink_restore_entry",
+        refuse_restore_temp,
+    )
+    monkeypatch.setattr(
+        "benchmarks._archive_rollback._replace_entry",
         fail_rename,
     )
 
-    _restore_backup(
-        destination,
-        backup,
-        published,
-        _restore_pass(state, {destination: backup_signature}),
-    )
+    with _parent_descriptor(tmp_path) as parent_fd:
+        _restore_backup(
+            _UndoTarget(destination, backup, published, parent_fd),
+            _restore_pass(
+                state,
+                parent_fd,
+                destination=destination,
+                backup_signatures={destination: backup_signature},
+            ),
+        )
 
     messages = [str(failure) for failure in state.failures]
     assert any(".restore" in message for message in messages), (
@@ -461,7 +542,7 @@ def _install_recheck_race(
 ) -> None:
     """Install a publication failure and a writer racing a.json's recheck."""
     race = {"armed": False, "raced": False}
-    real_signature = ownership._file_signature
+    real_signature = ownership.leaf_signature
 
     def publish_a_then_fail(
         request: InstallRequest,
@@ -475,25 +556,18 @@ def _install_recheck_race(
             raise OSError(msg)
         real_install(request, source_fd, destination_fd)
 
-    def racing_signature(
-        path: pth.Path,
-        *,
-        follow_symlinks: bool = True,
-    ) -> _FileSignature | None:
+    def racing_signature(parent_fd: int, name: str) -> _FileSignature | None:
         """Let a writer take a.json just before its ownership recheck."""
         if not race["armed"]:
-            return real_signature(path, follow_symlinks=follow_symlinks)
-        if race["raced"] or path != existing:
-            return real_signature(path, follow_symlinks=follow_symlinks)
+            return real_signature(parent_fd, name)
+        if race["raced"] or name != existing.name:
+            return real_signature(parent_fd, name)
         existing.write_text("foreign", encoding="utf-8")
         race["raced"] = True
-        return real_signature(path, follow_symlinks=follow_symlinks)
+        return real_signature(parent_fd, name)
 
     patch_install(monkeypatch, publish_a_then_fail)
-    monkeypatch.setattr(
-        "benchmarks._archive_ownership._file_signature",
-        racing_signature,
-    )
+    monkeypatch.setattr(ownership, "leaf_signature", racing_signature)
 
 
 def _assert_retained_race_report(
@@ -557,3 +631,63 @@ def test_rollback_recheck_guards_both_destructive_paths(
         )
 
     _assert_retained_race_report(output_dir, existing, caught)
+
+
+@_ANCHORED_ONLY
+def test_replaced_restore_temporary_is_not_renamed(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: pth.Path,
+) -> None:
+    """A temporary replaced after copying is left untouched and reported."""
+    destination, published = _write_a_and_signature(tmp_path)
+    backup = tmp_path / "backup.json"
+    backup.write_text("original", encoding="utf-8")
+    backup_signature = _file_signature(backup, follow_symlinks=False)
+    assert backup_signature is not None, "the backup fixture must be inspectable"
+    state = _RollbackState()
+    real_copy = _copy_with_metadata
+
+    def replace_after_copy(
+        source: _BackupRead,
+        sink: typ.IO[bytes],
+        *,
+        temporary: pth.Path,
+    ) -> None:
+        """Replace the restore temporary with a foreign inode after copying."""
+        real_copy(source, sink, temporary=temporary)
+        temporary.unlink()
+        temporary.write_text("foreign", encoding="utf-8")
+
+    monkeypatch.setattr(
+        "benchmarks._archive_rollback._copy_with_metadata",
+        replace_after_copy,
+    )
+
+    with _parent_descriptor(tmp_path) as parent_fd:
+        _restore_backup(
+            _UndoTarget(destination, backup, published, parent_fd),
+            _restore_pass(
+                state,
+                parent_fd,
+                destination=destination,
+                backup_signatures={destination: backup_signature},
+            ),
+        )
+
+    assert destination.read_text(encoding="utf-8") == "published", (
+        "the destination must be untouched when the temporary was replaced"
+    )
+    assert backup.read_text(encoding="utf-8") == "original", (
+        "the backup must be retained for a later restore"
+    )
+    assert destination not in state.restored, "the restore must not be reported done"
+    assert destination in state.failed, "the restore failure must be recorded"
+    assert any(
+        "restore temporary changed before rename" in str(failure)
+        for failure in state.failures
+    ), "the failure must identify the changed temporary"
+    leftovers = list(tmp_path.glob(".cuprum-*.restore"))
+    assert len(leftovers) == 1, "the foreign replacement must be left in place"
+    assert leftovers[0].read_text(encoding="utf-8") == "foreign", (
+        "the foreign replacement must be left untouched"
+    )

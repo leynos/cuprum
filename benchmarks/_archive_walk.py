@@ -35,10 +35,11 @@ type ChainRecheck = cabc.Callable[
 ]
 
 #: Callback invoked with the opened components, identity of each directory a
-#: walk creates, and the parent directory's identity, so the caller can remove
-#: exactly what it made and sync the directory that received the entry.
+#: walk creates (``None`` immediately after creation, before the identity is
+#: known), and the parent directory's identity. The caller removes only what
+#: it can verify and reports a creation whose identity could not be established.
 type ChainCreated = cabc.Callable[
-    [tuple[str, ...], tuple[int, int], tuple[int, int]],
+    [tuple[str, ...], tuple[int, int] | None, tuple[int, int]],
     None,
 ]
 
@@ -68,6 +69,59 @@ class _ChainRequest:
     on_created: ChainCreated | None = None
 
 
+def _close_child_after_failure(error: BaseException, descriptor: int) -> None:
+    """Close *descriptor*, noting a close failure instead of replacing *error*."""
+    try:
+        os.close(descriptor)
+    except BaseException as close_error:  # ruff: ignore[blind-except] - preserve primary
+        error.add_note(f"descriptor {descriptor} could not be closed: {close_error}")
+
+
+def _register_created(
+    request: _ChainRequest,
+    parts: tuple[str, ...],
+    observed: tuple[int, int] | None,
+    parent_observed: tuple[int, int],
+) -> None:
+    """Report a created component when the caller supplied a callback."""
+    if request.on_created is not None:
+        request.on_created(parts, observed, parent_observed)
+
+
+def _create_missing_child(
+    parent_fd: int,
+    name: str,
+    *,
+    request: _ChainRequest,
+    opened: tuple[tuple[str, ...], tuple[tuple[int, int], ...]],
+) -> int:
+    """Create and open *name*, registering its creation before the open."""
+    prefix, identities = opened
+    if request.recheck is not None:
+        request.recheck(prefix, identities)
+    parent_observed = identity(parent_fd)
+    created = create_directory_entry(parent_fd, name)
+    parts = (*prefix, name)
+    if created:
+        # Record the creation before the next fallible call, with no identity
+        # yet, so a failure while opening it cannot strand an unowned entry.
+        _register_created(request, parts, None, parent_observed)
+    child = open_directory_entry(
+        parent_fd,
+        name,
+        path=request.destination,
+        message=_PATH_CHANGED,
+    )
+    try:
+        child_observed = identity(child)
+        if created:
+            _register_created(request, parts, child_observed, parent_observed)
+    except BaseException as error:
+        _close_child_after_failure(error, child)
+        raise
+    return child
+
+
 def _open_child_directory(
     parent_fd: int,
     name: str,
@@ -89,23 +143,7 @@ def _open_child_directory(
     # Only a component that is actually about to appear needs the recheck and
     # a create attempt, so an unchanged existing chain costs one open per
     # component instead of a prefix walk and an `mkdir` per file.
-    prefix, identities = opened
-    if request.recheck is not None:
-        request.recheck(prefix, identities)
-    created = create_directory_entry(parent_fd, name)
-    child = open_directory_entry(
-        parent_fd,
-        name,
-        path=request.destination,
-        message=_PATH_CHANGED,
-    )
-    if created and request.on_created is not None:
-        request.on_created(
-            (*prefix, name),
-            identity(child),
-            identity(parent_fd),
-        )
-    return child
+    return _create_missing_child(parent_fd, name, request=request, opened=opened)
 
 
 @contextmanager
