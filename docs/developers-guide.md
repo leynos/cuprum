@@ -12150,7 +12150,7 @@ defaulting to `time.monotonic`, so a test advances that clock instead of
 sleeping or measuring real elapsed time.
 `tests/helpers/native_pipeline_doubles.py` holds the doubles both liveness
 modules drive, and reuses `ControllableMonotonicClock` from
-`cuprum/unittests/_rust_pump_test_helpers.py` rather than carrying a second
+`cuprum/unittests/_pump_clock_test_helpers.py` rather than carrying a second
 copy of it; each double is handed the clock to move, so a shared module-level
 clock does not couple the two modules. The clock is placed at an instant
 (`advance_to`) rather than nudged by a delta, so a fixture that resets one

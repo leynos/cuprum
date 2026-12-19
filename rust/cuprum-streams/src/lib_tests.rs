@@ -9,8 +9,8 @@ use crate::{
     consume_stream_files,
     io_utils::classify_write,
     pump_machine::{TransferMode, WriteEvent},
-    pump_stream_files_readwrite,
-    test_support::{make_pipe, read_all_from, unwrap_ok, write_all_to},
+    test_support::{make_pipe, read_all_from, run_pump_with_open_writer, unwrap_ok, write_all_to},
+    transfer::pump_stream_files_readwrite,
 };
 use crate::{
     buffer::ALLOCATION_FAILED_CATEGORY,
@@ -263,26 +263,32 @@ fn pump_stops_the_reader_after_the_writer_breaks() {
     let writer = sink_write;
     // A small buffer would have forced several read iterations, so a transfer
     // that kept reading would consume the payload rather than leave it.
-    let mut pumped = None;
-    let captured = capture(Level::DEBUG, || {
-        pumped = Some(
-            match pump_stream_files_readwrite(
-                &reader,
-                &writer,
-                BufferSize(8),
-                TransferMode::StopAtClose,
-            ) {
-                Ok(delivered) => delivered,
-                Err(err) => panic!("a broken downstream pipe must not fail the pump: {err:?}"),
-            },
-        );
-    });
-    let Some(summary) = pumped else {
-        panic!("the pump must run inside the capture closure");
-    };
+    let ((outcome_summary, pump_capture, returned_reader), returned_source_write) =
+        run_pump_with_open_writer(source_write, move || {
+            let mut pumped = None;
+            let capture_guard = capture(Level::DEBUG, || {
+                pumped = Some(
+                    match pump_stream_files_readwrite(
+                        &reader,
+                        &writer,
+                        BufferSize(8),
+                        TransferMode::StopAtClose,
+                    ) {
+                        Ok(delivered) => delivered,
+                        Err(err) => {
+                            panic!("a broken downstream pipe must not fail the pump: {err:?}")
+                        }
+                    },
+                );
+            });
+            let Some(resolved_summary) = pumped else {
+                panic!("the pump must run inside the capture closure");
+            };
+            (resolved_summary, capture_guard, reader)
+        });
 
     assert_eq!(
-        summary,
+        outcome_summary,
         PumpSummary {
             bytes_written: 0,
             downstream_closed: true,
@@ -294,7 +300,7 @@ fn pump_stops_the_reader_after_the_writer_breaks() {
     // splice path reports it, so the read/write fallback must too, or the same
     // hang-up is diagnosable on one path and silent on the other.
     assert!(
-        captured.event_matches(
+        pump_capture.event_matches(
             Level::DEBUG,
             "downstream closed; stopping transfer",
             &[("bytes_transferred", "0")],
@@ -309,8 +315,8 @@ fn pump_stops_the_reader_after_the_writer_breaks() {
     // A pump that drained instead of stopping would have consumed the whole
     // payload, leaving nothing here — and, with the write end held open during
     // the pump, would have blocked outright.
-    drop(source_write);
-    let leftover = crate::test_support::unwrap_ok(read_all_from(&reader));
+    drop(returned_source_write);
+    let leftover = crate::test_support::unwrap_ok(read_all_from(&returned_reader));
     assert!(
         !leftover.is_empty() && payload.ends_with(&leftover),
         concat!(

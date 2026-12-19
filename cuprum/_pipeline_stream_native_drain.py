@@ -114,11 +114,17 @@ async def _drain_before_rust_pump_submission(
     return downstream_closed
 
 
+def _complete_settled_future(settled: asyncio.Future[None]) -> None:
+    """Complete a paused-reader settlement unless cancellation already did."""
+    if not settled.done():
+        settled.set_result(None)
+
+
 async def _settle_paused_reader_callbacks() -> None:
     """Let callbacks queued before a transport pause finish filling its buffer."""
     loop = asyncio.get_running_loop()
-    settled = loop.create_future()
-    loop.call_soon(settled.set_result, None)
+    settled: asyncio.Future[None] = loop.create_future()
+    loop.call_soon(_complete_settled_future, settled)
     await settled
 
 

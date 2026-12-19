@@ -28,7 +28,7 @@ from cuprum import (
 )
 from cuprum.pump_events import RustPumpHandoffOutcome
 from cuprum.pump_observation import observe_pump
-from cuprum.unittests._rust_pump_test_helpers import fake_pump_backend
+from cuprum.unittests._pump_backend_test_helpers import fake_pump_backend
 
 if typ.TYPE_CHECKING:
     from cuprum._pipeline_pump_entry import PipelinePumpBackend

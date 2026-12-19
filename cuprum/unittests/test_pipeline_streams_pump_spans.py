@@ -21,12 +21,12 @@ from cuprum.pump_span_events import (
     PumpHopOutcome,
 )
 from cuprum.pump_span_observation import observe_pump_span
-from cuprum.unittests._rust_pump_test_helpers import (
-    DECLINE_PATHS,
+from cuprum.unittests._pump_execution_support import (
     PumpTransfer,
     cancel_fake_pump,
     run_fake_pump,
 )
+from cuprum.unittests._rust_pump_decline_test_helpers import DECLINE_PATHS
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc

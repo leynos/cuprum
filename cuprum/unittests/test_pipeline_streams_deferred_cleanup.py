@@ -20,10 +20,8 @@ from cuprum import (
     _pipeline_streams,
 )
 from cuprum.pump_observation import observe_pump
-from cuprum.unittests._rust_pump_test_helpers import (
-    RecordingGuard,
-    fake_pump_backend,
-)
+from cuprum.unittests._pump_backend_test_helpers import fake_pump_backend
+from cuprum.unittests._pump_blocking_mode_test_helpers import RecordingGuard
 from cuprum.unittests.test_pipeline_streams_cancellation import _MidTransferContext
 
 if typ.TYPE_CHECKING:
@@ -124,6 +122,54 @@ def _blocking_pump(
     return blocking_pump
 
 
+def _install_completion_close_spies(
+    monkeypatch: pytest.MonkeyPatch,
+) -> tuple[mock.Mock, mock.Mock]:
+    """Install spies around the completion-owned descriptor closes."""
+    close_native_reader = mock.Mock(
+        wraps=_pipeline_stream_native_completion._close_rust_reader_fd
+    )
+    close_state_fd = mock.Mock(
+        wraps=_pipeline_stream_native_completion._close_rust_state_fd
+    )
+    monkeypatch.setattr(
+        _pipeline_stream_native_completion,
+        "_close_rust_reader_fd",
+        close_native_reader,
+    )
+    monkeypatch.setattr(
+        _pipeline_stream_native_completion,
+        "_close_rust_state_fd",
+        close_state_fd,
+    )
+    return close_native_reader, close_state_fd
+
+
+def _assert_deferred_descriptors_closed(
+    state: _pipeline_stream_native_cleanup._RustPumpState,
+    native_fds: tuple[int, int],
+    close_native_reader: mock.Mock,
+    close_state_fd: mock.Mock,
+) -> None:
+    """Verify callback ownership closed every native and state descriptor."""
+    native_reader_fd, native_writer_fd = native_fds
+    for descriptor in (
+        native_reader_fd,
+        native_writer_fd,
+        state.reader_fd,
+        state.writer_fd,
+    ):
+        with pytest.raises(OSError, match="Bad file descriptor"):
+            os.fstat(descriptor)
+    assert close_native_reader.call_args_list == [mock.call(native_reader_fd)], (
+        "the callback must close its borrowed native reader exactly once"
+    )
+    assert close_state_fd.call_args_list == [
+        mock.call(state.reader_fd),
+        mock.call(state.writer_fd),
+    ], "the callback must close both callback-owned state descriptors exactly once"
+
+
 def test_grace_expiry_defers_worker_owned_descriptor_cleanup(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -137,23 +183,8 @@ def test_grace_expiry_defers_worker_owned_descriptor_cleanup(
     )
     pump_events: list[PumpEvent] = []
     native_fds: list[tuple[int, int]] = []
-    close_native_reader = mock.Mock(
-        wraps=_pipeline_stream_native_completion._close_rust_reader_fd
-    )
-    close_state_fd = mock.Mock(
-        wraps=_pipeline_stream_native_completion._close_rust_state_fd
-    )
+    close_native_reader, close_state_fd = _install_completion_close_spies(monkeypatch)
     backend = fake_pump_backend(_blocking_pump(context, native_fds))
-    monkeypatch.setattr(
-        _pipeline_stream_native_completion,
-        "_close_rust_reader_fd",
-        close_native_reader,
-    )
-    monkeypatch.setattr(
-        _pipeline_stream_native_completion,
-        "_close_rust_state_fd",
-        close_state_fd,
-    )
 
     async def exercise() -> None:
         """Assert the bounded result and deferred descriptor ownership."""
@@ -170,20 +201,12 @@ def test_grace_expiry_defers_worker_owned_descriptor_cleanup(
         os.fstat(native_reader_fd)
         os.fstat(native_writer_fd)
         await _release_deferred_worker(context)
-        with pytest.raises(OSError, match="Bad file descriptor"):
-            os.fstat(native_reader_fd)
-        with pytest.raises(OSError, match="Bad file descriptor"):
-            os.fstat(native_writer_fd)
-        for state_fd in (state.reader_fd, state.writer_fd):
-            with pytest.raises(OSError, match="Bad file descriptor"):
-                os.fstat(state_fd)
-        assert close_native_reader.call_args_list == [mock.call(native_reader_fd)], (
-            "the callback must close its borrowed native reader exactly once"
+        _assert_deferred_descriptors_closed(
+            state,
+            native_fds[0],
+            close_native_reader,
+            close_state_fd,
         )
-        assert close_state_fd.call_args_list == [
-            mock.call(state.reader_fd),
-            mock.call(state.writer_fd),
-        ], "the callback must close both callback-owned state descriptors exactly once"
 
     with observe_pump(pump_events.append):
         asyncio.run(exercise())
@@ -200,7 +223,6 @@ def test_grace_expiry_defers_worker_owned_descriptor_cleanup(
 
 
 def test_deferred_callback_suppresses_descriptor_restore_failure(
-    monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """A late callback retains cancellation semantics if restoration fails."""

@@ -98,23 +98,37 @@ def test_probe_reports_load_failure_separately_from_absent() -> None:
         _pipeline_pump_entry.load_pipeline_pump(native_loader=fail_load)
 
 
-def test_prepare_pipeline_call_closes_writer_when_native_load_fails() -> None:
-    """A failed native load closes the writer and records NATIVE_LOAD_FAILED."""
+def _fail_import() -> object:
+    """Fail as a missing compiled extension does."""
+    msg = "native extension unavailable"
+    raise ImportError(msg)
 
-    def fail_load() -> object:
-        """Fail as a missing compiled extension does."""
-        msg = "native extension unavailable"
-        raise ImportError(msg)
 
+def _load_absent_wheel() -> object:
+    """Return a wheel that predates the pipeline entry point."""
+    return _NativeWithPipeline(None)
+
+
+def _fail_unexpectedly() -> object:
+    """Raise a non-ImportError from the loader to exercise cleanup coverage."""
+    msg = "the loader was interrupted"
+    raise RuntimeError(msg)
+
+
+def _assert_prepare_refusal_closes_writer(
+    native_loader: cabc.Callable[[], object],
+    expected_error: type[BaseException],
+) -> None:
+    """Assert a refused preparation closes the writer and records its outcome."""
     reader_fd, writer_fd = os.pipe()
     events: list[PumpEvent] = []
     try:
-        with observe_pump(events.append), pytest.raises(ImportError):
+        with observe_pump(events.append), pytest.raises(expected_error):
             _pipeline_pump_entry._prepare_pipeline_pump_call(
                 reader_fd=reader_fd,
                 writer_fd=writer_fd,
                 buffer_size=1024,
-                native_loader=fail_load,
+                native_loader=native_loader,
             )
         with pytest.raises(OSError, match="Bad file descriptor"):
             os.fstat(writer_fd)
@@ -129,36 +143,22 @@ def test_prepare_pipeline_call_closes_writer_when_native_load_fails() -> None:
             outcome=RustPumpHandoffOutcome.NATIVE_LOAD_FAILED,
         )
     ], (
-        "a failed load on the direct pipeline entry must record its bounded "
-        f"hand-off outcome, got {events!r}"
+        "a refused pipeline preparation must close the writer and record its "
+        f"bounded hand-off outcome, got {events!r}"
     )
 
 
-def test_prepare_pipeline_call_closes_writer_when_entry_is_absent() -> None:
-    """An older wheel refuses the pipeline entry and closes the writer."""
-    reader_fd, writer_fd = os.pipe()
-    events: list[PumpEvent] = []
-    try:
-        with observe_pump(events.append), pytest.raises(TypeError):
-            _pipeline_pump_entry._prepare_pipeline_pump_call(
-                reader_fd=reader_fd,
-                writer_fd=writer_fd,
-                buffer_size=1024,
-                native_loader=lambda: _NativeWithPipeline(None),
-            )
-        with pytest.raises(OSError, match="Bad file descriptor"):
-            os.fstat(writer_fd)
-    finally:
-        os.close(reader_fd)
-        with contextlib.suppress(OSError):
-            os.close(writer_fd)
-
-    assert events == [
-        PumpEvent(
-            phase="handoff",
-            outcome=RustPumpHandoffOutcome.NATIVE_LOAD_FAILED,
-        )
-    ], (
-        "a wheel without the pipeline entry must close the writer and record "
-        f"the bounded hand-off outcome, got {events!r}"
-    )
+@pytest.mark.parametrize(
+    ("native_loader", "expected_error"),
+    [
+        pytest.param(_fail_import, ImportError, id="native-load-failure"),
+        pytest.param(_load_absent_wheel, TypeError, id="absent-pipeline-entry"),
+        pytest.param(_fail_unexpectedly, RuntimeError, id="unexpected-loader-error"),
+    ],
+)
+def test_prepare_pipeline_call_closes_writer_on_backend_refusal(
+    native_loader: cabc.Callable[[], object],
+    expected_error: type[BaseException],
+) -> None:
+    """A failed backend resolution or check closes the writer and records it."""
+    _assert_prepare_refusal_closes_writer(native_loader, expected_error)

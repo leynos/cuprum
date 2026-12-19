@@ -47,6 +47,8 @@ from cuprum.unittests._pipeline_acquisition_support import (
     HoldSignalHarness,
     assert_fds_closed,
 )
+from cuprum.unittests._pump_fd_test_support import owned_fds
+from cuprum.unittests._pump_metrics_test_helpers import RecordingCollector
 from cuprum.unittests._pump_stream_dispatch_support import (
     SETTLED_READER,
     _FdTransport,
@@ -54,7 +56,6 @@ from cuprum.unittests._pump_stream_dispatch_support import (
     _RecordingWriter,
     clear_backend_caches,
 )
-from cuprum.unittests._rust_pump_test_helpers import RecordingCollector, owned_fds
 from tests.helpers.catalogue import python_catalogue
 
 __all__ = ["clear_backend_caches"]

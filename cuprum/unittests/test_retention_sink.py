@@ -31,7 +31,7 @@ from cuprum._retention_telemetry import (
     _RetentionTelemetry,
 )
 from cuprum.events import new_exec_id
-from cuprum.unittests._rust_pump_test_helpers import ControllableMonotonicClock
+from cuprum.unittests._pump_clock_test_helpers import ControllableMonotonicClock
 from cuprum.unittests.test_line_event_emission_support import _make_observation
 from cuprum.unittests.test_observe_task_retention import (
     _hold,

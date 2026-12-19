@@ -41,7 +41,7 @@ from cuprum.unittests._native_pump_lifecycle_test_helpers import (
     _SyncPipelineRun,
     _wait_for_deferred_cleanup,
 )
-from cuprum.unittests._rust_pump_test_helpers import fake_pump_backend
+from cuprum.unittests._pump_backend_test_helpers import fake_pump_backend
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc

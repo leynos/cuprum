@@ -27,7 +27,7 @@ from cuprum.program import Program
 # a bound any descheduling longer than the interval would violate, on a host
 # where other builds compete for the CPU. Reusing the shared double keeps a
 # single implementation in step with the tracker both modules feed.
-from cuprum.unittests._rust_pump_test_helpers import (
+from cuprum.unittests._pump_clock_test_helpers import (
     ControllableMonotonicClock as _TestClock,
 )
 from tests.behaviour._native_pipeline_hand_off import (

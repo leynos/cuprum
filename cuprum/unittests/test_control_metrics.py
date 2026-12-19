@@ -24,7 +24,7 @@ from cuprum.control_events import (
     ControlOperation,
     ControlOutcome,
 )
-from cuprum.unittests._rust_pump_test_helpers import RecordingCollector
+from cuprum.unittests._pump_metrics_test_helpers import RecordingCollector
 
 if typ.TYPE_CHECKING:
     from cuprum.adapters.metrics_adapter import MetricsCollector

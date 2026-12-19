@@ -38,6 +38,59 @@ pytestmark = pytest.mark.usefixtures("clear_backend_caches")
 _ABSENT_BACKEND = PipelinePumpBackend(PipelinePumpAvailability.ABSENT)
 
 
+def _missing_capability_dependencies(
+    calls: dict[str, int],
+) -> _PumpStreamDispatchDependencies:
+    """Build dependencies that record fallback work without touching FDs."""
+
+    def extract(stream: asyncio.StreamReader | asyncio.StreamWriter | None) -> int:
+        """Record descriptor extraction and return a stand-in FD."""
+        del stream
+        calls["extractions"] += 1
+        return 7
+
+    async def fake_pump(
+        reader: asyncio.StreamReader | None,
+        writer: asyncio.StreamWriter | None,
+        *,
+        read_size: int,
+    ) -> None:
+        """Record the Python fallback pump invocation."""
+        del reader, writer, read_size
+        calls["python_pump"] += 1
+        await asyncio.sleep(0)
+
+    def on_rust_fd_path_attempt() -> None:
+        """Record that extraction was reached before the capability veto."""
+        calls["rust_fd_path_attempts"] += 1
+
+    return _PumpStreamDispatchDependencies(
+        on_rust_fd_path_attempt=on_rust_fd_path_attempt,
+        raw_fd_extractor=extract,
+        python_pump=fake_pump,
+    )
+
+
+def _forbid_native_handoff(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fail the test if capability rejection pauses or acquires descriptors."""
+
+    def unexpected_handoff(*_args: object, **_kwargs: object) -> typ.NoReturn:
+        """Fail if a missing capability still pauses or duplicates descriptors."""
+        msg = "a missing pipeline capability must decline before the hand-off"
+        raise AssertionError(msg)
+
+    monkeypatch.setattr(
+        _pipeline_streams,
+        "_pause_reader_transport",
+        unexpected_handoff,
+    )
+    monkeypatch.setattr(
+        _pipeline_streams,
+        "_acquire_rust_pump_worker_fds",
+        unexpected_handoff,
+    )
+
+
 class _DispatchCase(typ.TypedDict):
     """Parametrized backend mode and expected call counts for dispatch tests."""
 
@@ -219,48 +272,8 @@ class TestPumpStreamDispatch:
         set_rust_availability_for_testing(is_available=True)
         calls = {"python_pump": 0, "rust_fd_path_attempts": 0, "extractions": 0}
         events: list[PumpEvent] = []
-
-        def extract(stream: asyncio.StreamReader | asyncio.StreamWriter | None) -> int:
-            """Record descriptor extraction and return a stand-in FD."""
-            del stream
-            calls["extractions"] += 1
-            return 7
-
-        async def fake_pump(
-            reader: asyncio.StreamReader | None,
-            writer: asyncio.StreamWriter | None,
-            *,
-            read_size: int,
-        ) -> None:
-            """Record the Python fallback pump invocation."""
-            del reader, writer, read_size
-            calls["python_pump"] += 1
-            await asyncio.sleep(0)
-
-        def on_rust_fd_path_attempt() -> None:
-            """Record that extraction was reached before the capability veto."""
-            calls["rust_fd_path_attempts"] += 1
-
-        def unexpected_handoff(*_args: object, **_kwargs: object) -> typ.NoReturn:
-            """Fail if a missing capability still pauses or duplicates descriptors."""
-            msg = "a missing pipeline capability must decline before the hand-off"
-            raise AssertionError(msg)
-
-        dependencies = _PumpStreamDispatchDependencies(
-            on_rust_fd_path_attempt=on_rust_fd_path_attempt,
-            raw_fd_extractor=extract,
-            python_pump=fake_pump,
-        )
-        monkeypatch.setattr(
-            _pipeline_streams,
-            "_pause_reader_transport",
-            unexpected_handoff,
-        )
-        monkeypatch.setattr(
-            _pipeline_streams,
-            "_acquire_rust_pump_worker_fds",
-            unexpected_handoff,
-        )
+        dependencies = _missing_capability_dependencies(calls)
+        _forbid_native_handoff(monkeypatch)
         reader = typ.cast("asyncio.StreamReader", object())
         writer = typ.cast("asyncio.StreamWriter", object())
         with observe_pump(events.append):

@@ -180,8 +180,8 @@ class TestRustPumpSettlement:
                 )
             )
 
-        assert result is not _pipeline_streams._RustHopResult.DECLINED, (
-            "expected successful native pumping to report handled"
+        assert result is _pipeline_streams._RustHopResult.TRANSFERRED, (
+            "expected a clean native pump to report a completed transfer"
         )
         close_writer.assert_awaited_once_with(None)
 
@@ -244,21 +244,17 @@ async def _cancel_native_pump_and_verify_deferred_cleanup(
     os.fstat(native_pump.received_fds[0])
 
 
-async def _cancel_before_native_worker_settles(
+def _patch_settlement_cleanup_seams(
     monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Cancel a pump task and verify completion-owned cleanup ordering."""
-    native_pump = _HeldNativePump()
-    cleanup = _CleanupOrder()
+    cleanup: _CleanupOrder,
+) -> tuple[mock.Mock, mock.Mock]:
+    """Install cleanup spies and record the hand-off ordering."""
     close_native_reader = mock.Mock(
         wraps=_pipeline_stream_native_completion._close_rust_reader_fd
     )
     close_state_fd = mock.Mock(
         wraps=_pipeline_stream_native_completion._close_rust_state_fd
     )
-
-    backend = pipeline_pump_backend(native_pump.retain_writer)
-    dependencies = _PumpStreamDispatchDependencies()
     monkeypatch.setattr(_pipeline_streams, "_pause_reader_transport", cleanup.pause)
     monkeypatch.setattr(_pipeline_streams, "_drain_reader_buffer", cleanup.drain)
     monkeypatch.setattr(
@@ -274,6 +270,20 @@ async def _cancel_before_native_worker_settles(
     monkeypatch.setattr(
         _pipeline_stream_fds, "_restore_stream_fd_blocking", cleanup.restore
     )
+    return close_native_reader, close_state_fd
+
+
+async def _cancel_before_native_worker_settles(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Cancel a pump task and verify completion-owned cleanup ordering."""
+    native_pump = _HeldNativePump()
+    cleanup = _CleanupOrder()
+    close_native_reader, close_state_fd = _patch_settlement_cleanup_seams(
+        monkeypatch, cleanup
+    )
+    backend = pipeline_pump_backend(native_pump.retain_writer)
+    dependencies = _PumpStreamDispatchDependencies()
 
     with _nonblocking_pipe_pair() as (
         read_fd,

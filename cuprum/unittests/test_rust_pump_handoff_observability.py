@@ -30,12 +30,12 @@ from cuprum.adapters.pump_metrics import RUST_PUMP_HANDOFF_TOTAL, PumpMetricsHoo
 from cuprum.pump_events import PumpEvent, RustPumpHandoffOutcome
 from cuprum.pump_observation import observe_pump
 from cuprum.unittests._pipeline_pump_test_doubles import pipeline_pump_backend
-from cuprum.unittests._pump_stream_dispatch_support import SETTLED_READER
-from cuprum.unittests._rust_pump_test_helpers import (
-    RecordingCollector,
+from cuprum.unittests._pump_backend_test_helpers import (
     close_writer_and_succeed,
     fake_pump_backend,
 )
+from cuprum.unittests._pump_metrics_test_helpers import RecordingCollector
+from cuprum.unittests._pump_stream_dispatch_support import SETTLED_READER
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc

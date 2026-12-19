@@ -513,3 +513,36 @@ observes a `SUBMITTED` native hand-off before asserting the producer exited
 non-zero. `Native contracts (windows-2022)` is the only runner that compiles
 and executes `windows_tests.rs`; `make lint-windows` type-checks that arm but
 does not run it.
+
+The second final review round addressed six CodeRabbit findings and ten
+CodeScene findings on top of `d8a4fdc3a`. Backend resolution now runs inside
+the pipeline entry's writer-cleanup guard, so any loader failure closes the
+transferred writer. The paused-reader completion callback checks the settlement
+future before setting it, so cancellation cannot surface `InvalidStateError`.
+The failing-pump test double closes its adopted writer on every exit path, and
+the clean-transfer test requires `TRANSFERRED`. `cuprum-streams` moved the
+platform transfer adapters and shared read/write loop into `transfer.rs`
+(`lib.rs` is now 346 lines), and the real-pipe stop-at-close regressions share
+a bounded harness that keeps the source writer open but releases it on timeout
+and fails with a diagnostic. The monolithic `_rust_pump_test_helpers.py` was
+split into cohesive `_test_helpers` and `_support` modules by responsibility,
+`load_pipeline_pump` delegates to `require_pump`, `_try_rust_pump` delegates
+capability decisions to `_pipeline_backend_can_pump`, and four oversized test
+methods were decomposed; local `cs review` scores for every touched Python,
+test, and Rust file are 10.0. An unverified CodeRabbit concern about
+cancellation during the post-pump writer close was checked and refuted: the
+pipeline's timeout, error, and non-positive-deadline routes terminate stages
+before cancelling pipe tasks, so the producer's write end closes independently.
+An initial lint run caught four `clippy::shadow_reuse` denials in the new
+bounded-test bindings, and a later attempt failed at spelling until the staged
+index matched the deleted helper module; both were corrected.
+
+Local gates then passed sequentially: `make check-fmt` (4 s), `make typecheck`
+(3 s), `make lint` (210 s; pylint 10.00/10, Skylos, duplication, interrogate
+100%, Clippy, Whitaker, spelling, yamllint, actionlint), `make test` (837 s;
+main unit session 6697 passed, 33 skipped, nextest 315 passed with 40 skipped,
+doctests passed), `make markdownlint` (70 s, including spelling), `make nixie`
+(11 s), `make lint-windows` (29 s), `make test-extension` (377 s; 472 passed,
+12 skipped, plus 40 boundary-parity tests), `make boundary-contract` (479 s),
+and `make boundary-kani` (1015 s; all 13 reviewed harnesses passed, Kani
+0.67.0, CBMC 6.8.0).

@@ -22,7 +22,7 @@ from cuprum.sh import CommandResult, PipelineResult
 
 if typ.TYPE_CHECKING:
     from cuprum.sh import Pipeline
-    from cuprum.unittests._rust_pump_test_helpers import ControllableMonotonicClock
+    from cuprum.unittests._pump_clock_test_helpers import ControllableMonotonicClock
 
 
 def pipeline_result(

@@ -5,6 +5,7 @@ use std::fmt::Debug;
 use std::{
     io::{self, Read, Write},
     os::fd::OwnedFd,
+    panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
     sync::mpsc::{self, RecvTimeoutError},
     thread,
     time::Duration,
@@ -112,6 +113,55 @@ pub(crate) fn unwrap_ok<T, E: Debug>(result: Result<T, E>) -> T {
     match result {
         Ok(value) => value,
         Err(err) => panic!("expected Ok(..), got Err({err:?})"),
+    }
+}
+
+/// Deadline for a stop-at-close pump that must finish while its source stays open.
+#[cfg(not(miri))]
+const PUMP_CLOSE_DEADLINE: Duration = Duration::from_secs(5);
+
+/// Run a stop-at-close pump on a worker thread while keeping the source open.
+///
+/// The pump must finish on the downstream close alone; a pump that regresses
+/// to draining would otherwise block this thread waiting for end of input while
+/// the source writer is deliberately held open. On timeout the harness releases
+/// that writer so the worker can drain to EOF and finish, then fails with a
+/// diagnostic naming the regression.
+#[cfg(not(miri))]
+pub(crate) fn run_pump_with_open_writer<T: Send + 'static>(
+    source_writer: OwnedFd,
+    pump: impl FnOnce() -> T + Send + 'static,
+) -> (T, OwnedFd) {
+    let (sender, receiver) = mpsc::channel();
+    let worker = thread::spawn(move || {
+        let outcome = catch_unwind(AssertUnwindSafe(pump));
+        drop(sender.send(outcome));
+    });
+
+    match receiver.recv_timeout(PUMP_CLOSE_DEADLINE) {
+        Ok(Ok(value)) => {
+            drop(worker.join());
+            (value, source_writer)
+        }
+        Ok(Err(payload)) => {
+            drop(worker.join());
+            drop(source_writer);
+            resume_unwind(payload);
+        }
+        Err(RecvTimeoutError::Timeout) => {
+            drop(source_writer);
+            drop(worker.join());
+            panic!(
+                "the pump did not stop at the downstream close within {PUMP_CLOSE_DEADLINE:?} \
+                 while the source writer stayed open; released the writer so a draining pump \
+                 could reach end of input"
+            );
+        }
+        Err(RecvTimeoutError::Disconnected) => {
+            drop(source_writer);
+            drop(worker.join());
+            panic!("the pump worker ended without reporting a result; released the source writer");
+        }
     }
 }
 

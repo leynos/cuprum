@@ -35,11 +35,11 @@ from cuprum.pump_events import (
     RustPumpHandoffOutcome,
 )
 from cuprum.pump_observation import observe_pump
-from cuprum.unittests._rust_pump_test_helpers import (
+from cuprum.unittests._pump_backend_test_helpers import (
     close_writer_and_succeed,
     fake_pump_backend,
-    owned_fds,
 )
+from cuprum.unittests._pump_fd_test_support import owned_fds
 
 
 class _DeclineRecorder:

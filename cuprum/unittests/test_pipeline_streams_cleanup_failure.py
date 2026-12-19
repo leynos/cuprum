@@ -19,7 +19,8 @@ from cuprum import (
     _pipeline_streams,
 )
 from cuprum._pipeline_stream_fds import RUST_PUMP_TEARDOWN_FAILED_ACTION
-from cuprum.unittests._rust_pump_test_helpers import fake_pump_backend, owned_fds
+from cuprum.unittests._pump_backend_test_helpers import fake_pump_backend
+from cuprum.unittests._pump_fd_test_support import owned_fds
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc

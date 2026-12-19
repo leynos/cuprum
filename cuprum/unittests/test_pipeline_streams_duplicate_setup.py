@@ -19,11 +19,11 @@ from cuprum._pipeline_dispatch_hooks import (
     _PumpStreamDispatchDependencies,
     make_pump_dispatch_plan,
 )
-from cuprum.unittests._rust_pump_test_helpers import (
+from cuprum.unittests._pump_backend_test_helpers import (
     close_writer_and_succeed,
     fake_pump_backend,
-    owned_fds,
 )
+from cuprum.unittests._pump_fd_test_support import owned_fds
 
 
 class _DuplicateSetupFailure:

@@ -17,7 +17,7 @@ use tempfile::NamedTempFile;
 use super::try_splice_pump;
 use super::{accumulate_splices, splice_once_with};
 #[cfg(not(miri))]
-use crate::test_support::{make_pipe, read_all_from, write_all_to};
+use crate::test_support::{make_pipe, read_all_from, run_pump_with_open_writer, write_all_to};
 use crate::{
     errors::{PumpError, PumpSummary},
     pump_machine::TransferMode,
@@ -131,8 +131,13 @@ fn broken_pipe_stops_reader_and_reports_the_close(
     // not because the source reached EOF.
     drop(sink_read); // Break the downstream pipe before pumping.
 
-    let outcome = try_splice_pump(&source_read, &sink_write, 4096, TransferMode::StopAtClose);
-    let summary = match outcome {
+    let ((splice_outcome, returned_source_read), returned_source_write) =
+        run_pump_with_open_writer(source_write, move || {
+            let pump_outcome =
+                try_splice_pump(&source_read, &sink_write, 4096, TransferMode::StopAtClose);
+            (pump_outcome, source_read)
+        });
+    let summary = match splice_outcome {
         Some(Ok(summary)) => summary,
         other => panic!("expected Some(Ok(summary)) after a broken pipe, got {other:?}"),
     };
@@ -150,8 +155,8 @@ fn broken_pipe_stops_reader_and_reports_the_close(
     // it after the one failing splice, is still there for the caller to
     // release the reader against. Close the source's write end first, or
     // reading to EOF would block on a pipe that still has a writer alive.
-    drop(source_write);
-    let leftover = unwrap_ok(read_all_from(&source_read));
+    drop(returned_source_write);
+    let leftover = unwrap_ok(read_all_from(&returned_source_read));
     assert!(
         !leftover.is_empty() && payload.ends_with(&leftover),
         "the pump must stop short of end of input, leaving the unread tail; leftover {} bytes of \

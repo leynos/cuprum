@@ -18,7 +18,7 @@ from cuprum._retention_telemetry import (
 )
 from cuprum.adapters.metrics_adapter import MetricsHook
 from cuprum.events import new_exec_id
-from cuprum.unittests._rust_pump_test_helpers import RecordingCollector
+from cuprum.unittests._pump_metrics_test_helpers import RecordingCollector
 
 DEPTH = "cuprum_observe_hook_depth"
 SATURATIONS = "cuprum_observe_hook_saturations_total"

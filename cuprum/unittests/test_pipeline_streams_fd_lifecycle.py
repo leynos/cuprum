@@ -25,7 +25,7 @@ from cuprum._pipeline_pump_entry import (
     PipelinePumpBackend,
 )
 from cuprum.pump_events import RustPumpDeclineReason
-from cuprum.unittests._rust_pump_test_helpers import owned_fds
+from cuprum.unittests._pump_fd_test_support import owned_fds
 
 
 @pytest.mark.parametrize("fault_error", [OSError, ValueError])

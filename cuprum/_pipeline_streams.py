@@ -236,6 +236,24 @@ class _RustHopResult(enum.StrEnum):
     DOWNSTREAM_CLOSED = "downstream_closed"
 
 
+def _pipeline_backend_can_pump(dispatch: _PumpStreamDispatchPlan) -> bool:
+    """Report a declined pipeline backend and return whether it can pump."""
+    pipeline_backend = dispatch.pipeline_backend
+    if pipeline_backend.availability is PipelinePumpAvailability.LOAD_FAILED:
+        _pump_obs._log_native_pump_handoff_failed(
+            _LOGGER,
+            "native_load",
+            pipeline_backend.load_error or ImportError("native load failed"),
+        )
+        _log_rust_pump_declined(RustPumpDeclineReason.NATIVE_LOAD_FAILED)
+        _emit_rust_pump_handoff_outcome(RustPumpHandoffOutcome.NATIVE_LOAD_FAILED)
+        return False
+    if pipeline_backend.availability is not PipelinePumpAvailability.AVAILABLE:
+        _log_rust_pump_declined(RustPumpDeclineReason.PIPELINE_PUMP_UNAVAILABLE)
+        return False
+    return True
+
+
 async def _try_rust_pump(
     reader: asyncio.StreamReader,
     writer: asyncio.StreamWriter | None,
@@ -265,18 +283,7 @@ async def _try_rust_pump(
     # Probe after extraction, so a hop that has no descriptors reports that
     # rather than the capability, and before pausing or duplicating anything,
     # so an older wheel's draining pump never takes ownership of this hop.
-    pipeline_backend = dispatch.pipeline_backend
-    if pipeline_backend.availability is PipelinePumpAvailability.LOAD_FAILED:
-        _pump_obs._log_native_pump_handoff_failed(
-            _LOGGER,
-            "native_load",
-            pipeline_backend.load_error or ImportError("native load failed"),
-        )
-        _log_rust_pump_declined(RustPumpDeclineReason.NATIVE_LOAD_FAILED)
-        _emit_rust_pump_handoff_outcome(RustPumpHandoffOutcome.NATIVE_LOAD_FAILED)
-        return _RustHopResult.DECLINED
-    if pipeline_backend.availability is not PipelinePumpAvailability.AVAILABLE:
-        _log_rust_pump_declined(RustPumpDeclineReason.PIPELINE_PUMP_UNAVAILABLE)
+    if not _pipeline_backend_can_pump(dispatch):
         return _RustHopResult.DECLINED
 
     return await _run_rust_pump(

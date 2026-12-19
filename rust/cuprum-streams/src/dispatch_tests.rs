@@ -1,8 +1,8 @@
 //! Linux dispatcher tests for `pump_stream`'s transfer-strategy choice.
 //!
-//! `pump_stream_files` is the only place that decides whether a pump splices
-//! or runs the read/write loop, and each strategy already has tests of its
-//! own. These tests enter through the public [`crate::pump_stream`] so the
+//! `transfer::pump_stream_files` is the only place that decides whether a pump
+//! splices or runs the read/write loop, and each strategy already has tests of
+//! its own. These tests enter through the public [`crate::pump_stream`] so the
 //! decision itself is under test: the selected strategy must leave its own
 //! trace and the strategy not selected must leave none. A byte count alone
 //! cannot tell the two branches apart, because either delivers the payload.

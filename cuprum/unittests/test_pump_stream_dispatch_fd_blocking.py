@@ -21,6 +21,7 @@ from cuprum import (
 )
 from cuprum._pipeline_dispatch_hooks import (
     _PumpStreamDispatchDependencies,
+    _PumpStreamDispatchPlan,
     make_pump_dispatch_plan,
 )
 from cuprum._pipeline_pump_entry import (
@@ -46,6 +47,36 @@ __all__ = ["clear_backend_caches"]
 pytestmark = pytest.mark.usefixtures("clear_backend_caches")
 
 
+def _fd_blocking_dispatch_plan(
+    writer: asyncio.StreamWriter,
+    read_fd: int,
+    write_fd: int,
+    calls: PumpCallCounts,
+) -> _PumpStreamDispatchPlan:
+    """Build a dispatch plan that observes blocking-mode changes on both ends."""
+
+    async def fake_python_pump(
+        reader: asyncio.StreamReader | None,
+        writer: asyncio.StreamWriter | None,
+        *,
+        read_size: int,
+    ) -> None:
+        """Stand in for the Python pump and record that it ran."""
+        del reader, writer, read_size
+        await asyncio.sleep(0)
+        calls["python_pump"] += 1
+
+    reader = SETTLED_READER
+    backend = pipeline_pump_backend(_make_blocking_fd_spy(calls, read_fd, write_fd))
+    dependencies = _PumpStreamDispatchDependencies(
+        raw_fd_extractor=lambda stream: (
+            read_fd if stream is reader else write_fd if stream is writer else None
+        ),
+        python_pump=fake_python_pump,
+    )
+    return make_pump_dispatch_plan(pipeline_backend=backend, dependencies=dependencies)
+
+
 class TestPumpStreamDispatch:
     """Unit integration tests for ``_pump_stream_dispatch`` FD toggling."""
 
@@ -62,6 +93,32 @@ class TestPumpStreamDispatch:
 
         assert asyncio.run(settle_handoff()) == ["reader_callback", "native_handoff"], (
             "queued reader delivery must populate its buffer before native I/O"
+        )
+
+    def test_cancelled_paused_reader_settlement_is_ignored(self) -> None:
+        """Cancelling the wait must not trigger an InvalidStateError callback."""
+
+        async def cancel_before_settlement() -> list[dict[str, object]]:
+            """Cancel the settlement wait before its completion callback runs."""
+            loop = asyncio.get_running_loop()
+            errors: list[dict[str, object]] = []
+            loop.set_exception_handler(lambda _loop, context: errors.append(context))
+            task_holder: list[asyncio.Task[None]] = []
+
+            async def wait_for_callbacks() -> None:
+                loop.call_soon(task_holder[0].cancel)
+                await _pipeline_streams._settle_paused_reader_callbacks()
+
+            task = asyncio.create_task(wait_for_callbacks())
+            task_holder.append(task)
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            await asyncio.sleep(0)
+            return errors
+
+        assert asyncio.run(cancel_before_settlement()) == [], (
+            "cancellation must win without the completion callback reporting "
+            "InvalidStateError to the event loop"
         )
 
     def test_buffered_reader_transfers_before_native_handoff(self) -> None:
@@ -99,8 +156,6 @@ class TestPumpStreamDispatch:
         monkeypatch.setenv("CUPRUM_STREAM_BACKEND", "rust")
         set_rust_availability_for_testing(is_available=True)
 
-        original_reader_blocking = True
-        original_writer_blocking = True
         with _nonblocking_pipe_pair() as (
             read_fd,
             read_write_fd,
@@ -108,43 +163,14 @@ class TestPumpStreamDispatch:
             write_fd,
         ):
             del read_write_fd, write_read_fd
-            reader = SETTLED_READER
             writer = mock.MagicMock(spec=asyncio.StreamWriter)
             writer.wait_closed = mock.AsyncMock()
             calls: PumpCallCounts = {"rust_pump": 0, "python_pump": 0}
-
-            async def fake_python_pump(
-                reader: asyncio.StreamReader | None,
-                writer: asyncio.StreamWriter | None,
-                *,
-                read_size: int,
-            ) -> None:
-                """Stand in for the Python pump and record that it ran."""
-                del reader, writer, read_size
-                await asyncio.sleep(0)
-                calls["python_pump"] += 1
-
-            backend = pipeline_pump_backend(
-                _make_blocking_fd_spy(calls, read_fd, write_fd)
-            )
-            dependencies = _PumpStreamDispatchDependencies(
-                raw_fd_extractor=lambda stream: (
-                    read_fd
-                    if stream is reader
-                    else write_fd
-                    if stream is writer
-                    else None
-                ),
-                python_pump=fake_python_pump,
-            )
+            plan = _fd_blocking_dispatch_plan(writer, read_fd, write_fd, calls)
             asyncio.run(
                 _run_with_inline_executor(
                     _pipeline_streams._pump_stream_dispatch(
-                        reader,
-                        writer,
-                        dispatch=make_pump_dispatch_plan(
-                            pipeline_backend=backend, dependencies=dependencies
-                        ),
+                        SETTLED_READER, writer, dispatch=plan
                     )
                 )
             )
@@ -152,11 +178,7 @@ class TestPumpStreamDispatch:
             original_writer_blocking = os.get_blocking(write_fd)
             asyncio.run(
                 _pipeline_streams._pump_stream_dispatch(
-                    reader,
-                    None,
-                    dispatch=make_pump_dispatch_plan(
-                        pipeline_backend=backend, dependencies=dependencies
-                    ),
+                    SETTLED_READER, None, dispatch=plan
                 )
             )
 

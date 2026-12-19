@@ -33,14 +33,14 @@ from cuprum.pump_events import (
     RustPumpHandoffOutcome,
 )
 from cuprum.pump_observation import current_pump_hooks, observe_pump
-from cuprum.unittests._rust_pump_test_helpers import (
-    DECLINE_PATHS,
-    RecordingCollector,
+from cuprum.unittests._pump_backend_test_helpers import fake_pump_backend
+from cuprum.unittests._pump_execution_support import (
     cancel_mid_transfer,
-    fake_pump_backend,
-    hand_off_successfully,
     run_failing_pump_on_a_cancelled_hop,
 )
+from cuprum.unittests._pump_metrics_test_helpers import RecordingCollector
+from cuprum.unittests._rust_pump_decline_test_helpers import DECLINE_PATHS
+from cuprum.unittests._rust_pump_path_test_helpers import hand_off_successfully
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
@@ -183,13 +183,11 @@ def test_a_successful_hand_off_records_submitted_outcome(
     )
 
 
-def test_a_failure_recovered_after_cancellation_records_failure_and_cleanup(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_a_failure_recovered_after_cancellation_records_failure_and_cleanup() -> None:
     """A cancellation-masked failure records its failure and cleanup once."""
     collector = RecordingCollector()
     with observe_pump(PumpMetricsHook(collector)):
-        run_failing_pump_on_a_cancelled_hop(monkeypatch)
+        run_failing_pump_on_a_cancelled_hop()
 
     assert len(collector.counters) == 3, (
         "a submitted pump failure recovered after cancellation must record its "
@@ -232,9 +230,7 @@ def test_a_failure_recovered_after_cancellation_records_failure_and_cleanup(
     )
 
 
-def test_a_cancelled_hop_whose_pump_succeeds_records_submission_and_cleanup(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_a_cancelled_hop_whose_pump_succeeds_records_submission_and_cleanup() -> None:
     """Cancellation records submission and cleanup but not a failed pump.
 
     ``_report_pump_outcome_after_cancel`` runs on every cancelled hop. A

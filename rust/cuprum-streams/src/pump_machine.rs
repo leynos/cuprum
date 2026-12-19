@@ -1,6 +1,6 @@
 //! Pure, `io::Error`-free model of the read/write pump loop.
 //!
-//! [`pump_stream_files_readwrite`](crate::pump_stream_files_readwrite) drives
+//! [`pump_stream_files_readwrite`](crate::transfer::pump_stream_files_readwrite) drives
 //! real descriptor I/O, but its bug-prone logic is pure: how a read outcome and
 //! a write outcome move the running byte total, the latched `writer_open`
 //! flag, and why the loop ends. Extracting that decision here lets it be

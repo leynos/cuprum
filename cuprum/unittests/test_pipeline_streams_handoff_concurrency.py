@@ -44,12 +44,10 @@ from cuprum.adapters.pump_metrics import (
 )
 from cuprum.pump_events import PumpEvent, RustPumpHandoffOutcome
 from cuprum.pump_observation import observe_pump
+from cuprum.unittests._pump_backend_test_helpers import fake_pump_backend
+from cuprum.unittests._pump_metrics_test_helpers import RecordingCollector
 from cuprum.unittests._pump_stream_dispatch_support import clear_backend_caches
-from cuprum.unittests._rust_pump_test_helpers import (
-    RecordingCollector,
-    allow_pause,
-    fake_pump_backend,
-)
+from cuprum.unittests._rust_pump_path_test_helpers import allow_pause
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc

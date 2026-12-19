@@ -185,26 +185,17 @@ class _ClosingFdTransport(_FdTransport):
         return True
 
 
-@pytest.mark.usefixtures("clear_backend_caches")
-def test_closing_reader_dispatch_falls_back_without_acquiring(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A closing transport declines before acquisition and Python pumps the hop."""
-    monkeypatch.setenv("CUPRUM_STREAM_BACKEND", "rust")
-    set_rust_availability_for_testing(is_available=True)
-    events: list[PumpEvent] = []
-    acquisition_calls = 0
-    native_start_calls = 0
+def _install_closing_reader_guards(monkeypatch: pytest.MonkeyPatch) -> dict[str, int]:
+    """Record native acquisition and submission attempts for a closing reader."""
+    calls = {"acquisition": 0, "native_start": 0}
 
     def record_acquisition(**_kwargs: int) -> None:
         """Record an acquisition that must never run for a closing reader."""
-        nonlocal acquisition_calls
-        acquisition_calls += 1
+        calls["acquisition"] += 1
 
     def record_native_start(*_args: object, **_kwargs: object) -> None:
         """Record an attempt to submit native work that must never run."""
-        nonlocal native_start_calls
-        native_start_calls += 1
+        calls["native_start"] += 1
 
     monkeypatch.setattr(
         _pipeline_stream_native_cleanup,
@@ -216,6 +207,18 @@ def test_closing_reader_dispatch_falls_back_without_acquiring(
         "_start_rust_pump_with_cleanup",
         record_native_start,
     )
+    return calls
+
+
+@pytest.mark.usefixtures("clear_backend_caches")
+def test_closing_reader_dispatch_falls_back_without_acquiring(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A closing transport declines before acquisition and Python pumps the hop."""
+    monkeypatch.setenv("CUPRUM_STREAM_BACKEND", "rust")
+    set_rust_availability_for_testing(is_available=True)
+    events: list[PumpEvent] = []
+    calls = _install_closing_reader_guards(monkeypatch)
 
     async def exercise() -> tuple[_FdTransport, bytes, bool, bool]:
         """Drive dispatch with a reader past EOF whose transport is closing."""
@@ -251,10 +254,10 @@ def test_closing_reader_dispatch_falls_back_without_acquiring(
     assert events[0].reason == RustPumpDeclineReason.READER_PAUSE_FAILED, (
         "the decline must name the ignored pause on the closing transport"
     )
-    assert acquisition_calls == 0, (
+    assert calls["acquisition"] == 0, (
         "a closing reader must decline before opening worker descriptors"
     )
-    assert native_start_calls == 0, "no native worker may be submitted"
+    assert calls["native_start"] == 0, "no native worker may be submitted"
     assert transport.pause_calls == 0, (
         "asyncio would ignore a pause on a closing transport"
     )

@@ -33,8 +33,9 @@ from cuprum.adapters.pump_metrics import (
     PumpMetricsHook,
 )
 from cuprum.pump_observation import observe_pump
+from cuprum.unittests._pump_fd_test_support import owned_fds
+from cuprum.unittests._pump_metrics_test_helpers import RecordingCollector
 from cuprum.unittests._pump_stream_dispatch_support import SETTLED_READER
-from cuprum.unittests._rust_pump_test_helpers import RecordingCollector, owned_fds
 
 if typ.TYPE_CHECKING:
     from cuprum.pump_events import PumpEvent

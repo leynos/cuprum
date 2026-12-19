@@ -23,12 +23,12 @@ from cuprum._pipeline_dispatch_hooks import (
     make_pump_dispatch_plan,
 )
 from cuprum.unittests._pipeline_pump_test_doubles import pipeline_pump_backend
+from cuprum.unittests._pump_fd_test_support import owned_fds
 from cuprum.unittests._pump_stream_dispatch_support import (
     SETTLED_READER,
     _run_with_inline_executor,
     clear_backend_caches,
 )
-from cuprum.unittests._rust_pump_test_helpers import owned_fds
 
 if typ.TYPE_CHECKING:
     from cuprum._pipeline_pump_entry import PipelinePumpBackend

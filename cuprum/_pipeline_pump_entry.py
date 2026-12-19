@@ -130,20 +130,8 @@ def load_pipeline_pump(
         If the installed native extension could not be loaded.
     TypeError
         If the installed extension predates the pipeline entry point.
-    """
-    backend = resolve_pipeline_pump_backend(native_loader=native_loader)
-    if (
-        backend.availability is PipelinePumpAvailability.AVAILABLE
-        and backend.pump is not None
-    ):
-        return backend.pump
-    if backend.availability is PipelinePumpAvailability.LOAD_FAILED:
-        if backend.load_error is not None:
-            raise backend.load_error
-        msg = "the Rust pipeline extension could not be loaded"
-        raise ImportError(msg)
-    msg = "the installed Rust extension has no pipeline pump entry point"
-    raise TypeError(msg)
+    """  # ruff: ignore[docstring-extraneous-exception] - require_pump raises them
+    return resolve_pipeline_pump_backend(native_loader=native_loader).require_pump()
 
 
 def resolve_pipeline_pump_backend(
@@ -228,8 +216,8 @@ def _prepare_pipeline_pump_call(
     native_loader: _NativeLoader | None = None,
 ) -> _streams_rs._PreparedPipelinePumpCall:
     """Prepare the pipeline entry point, closing the writer on any refusal."""
-    backend = resolve_pipeline_pump_backend(native_loader=native_loader)
     try:
+        backend = resolve_pipeline_pump_backend(native_loader=native_loader)
         native_pump = backend.require_pump()
     except BaseException:
         _streams_rs._close_writer_after_pre_native_failure(writer_fd)

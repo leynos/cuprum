@@ -30,7 +30,7 @@ from cuprum.adapters.pump_metrics import (
     PumpMetricsHook,
 )
 from cuprum.pump_observation import observe_pump
-from cuprum.unittests._rust_pump_test_helpers import fake_pump_backend
+from cuprum.unittests._pump_backend_test_helpers import fake_pump_backend
 from tests.behaviour._synthetic_native_pump_support import (
     force_synthetic_native_pump_path,
 )

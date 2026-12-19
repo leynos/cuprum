@@ -26,7 +26,7 @@ import pytest
 
 from cuprum._backend import StreamBackend
 from cuprum.sh import PipelineResult
-from cuprum.unittests._rust_pump_test_helpers import ControllableMonotonicClock
+from cuprum.unittests._pump_clock_test_helpers import ControllableMonotonicClock
 from tests.behaviour import _native_pipeline_hand_off as hand_off_module
 from tests.behaviour._native_pipeline_hand_off import (
     _NativePipelineHandOff,
