@@ -1546,3 +1546,12 @@ without closing a stale descriptor twice; its regression records `os.close`
 calls. The async fallback worker cleanup now waits best-effort so it cannot
 replace an active failure, and the developer guide describes the manifest's
 Linux-only deselections.
+
+Round 47 rebased onto main and repaired the macOS advisory leg. The rebase
+adopted main's `TimeoutExpired.stdout` wording while keeping the branch's
+line-cap trims; that conflict was the only range-diff change. The macOS leg
+then failed because `test_the_supervised_policy_spawns_no_new_session`
+monkeypatches `sys.platform` but still needs `os.memfd_create`; the case is now
+marked Linux-only and deselected with the other supervised cases, which the
+manifest gathers through `_supervision_deselections`, and the developer guide
+counts six Linux-only deselections.

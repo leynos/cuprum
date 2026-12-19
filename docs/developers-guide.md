@@ -1037,7 +1037,7 @@ not run, with a reason:
   no procfs to read. The `[ps]` parameter of the same case runs and is required.
 - `test_the_launch_leaves_no_descriptor_behind` counts `/proc/self/fd`, which
   Darwin does not provide. A portable readiness helper is tracked in #738.
-- Five supervised-descendant cases require Linux-only host facilities and are
+- Six supervised-descendant cases require Linux-only host facilities and are
   deselected on Darwin with that reason.
 - Eighteen Rust-backend arms of `test_direct_start_ownership.py` and
   `test_pipeline_post_exit_deadline.py` need the compiled extension this leg
