@@ -165,7 +165,7 @@ pub(super) fn the_public_pipeline_pump_runs(
         context,
         size,
         "downstream closed; stopping transfer",
-        |reader, writer, buffer_size| pump_pipeline_stream(reader, writer, buffer_size),
+        pump_pipeline_stream,
     )
 }
 
@@ -173,12 +173,7 @@ pub(super) fn the_public_pipeline_pump_runs(
 pub(super) fn the_public_pump_runs(context: &StreamContext, size: isize) -> StepResult<(), String> {
     // The standalone pump drains after a broken downstream; its debug event
     // names that behaviour, not the pipeline's stop-at-close one.
-    run_public_pump(
-        context,
-        size,
-        "broken pipe; draining reader",
-        |reader, writer, buffer_size| pump_stream(reader, writer, buffer_size),
-    )
+    run_public_pump(context, size, "broken pipe; draining reader", pump_stream)
 }
 
 #[when("the public consume runs with buffer size {size}")]
