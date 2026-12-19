@@ -26,6 +26,15 @@ class _FileSignature(typ.NamedTuple):
     mode: int
 
 
+@dc.dataclass(frozen=True, slots=True)
+class _BackupOwner:
+    """Recorded identity and parent directory for one prepared backup."""
+
+    signature: _FileSignature | None
+    parent: tuple[int, int] | None
+    linked: bool = False
+
+
 @dc.dataclass(slots=True)
 class _PublishRecord:
     """Track prepared backups and the ownership of every destination.
@@ -42,9 +51,21 @@ class _PublishRecord:
     published: dict[pth.Path, _FileSignature | None] = dc.field(default_factory=dict)
     backups: dict[pth.Path, pth.Path] = dc.field(default_factory=dict)
     backup_signatures: dict[pth.Path, _FileSignature] = dc.field(default_factory=dict)
+    #: Parent directory identities for each prepared backup, so cleanup can
+    #: reject a backup directory replaced after preparation.
+    backup_parents: dict[pth.Path, tuple[int, int]] = dc.field(default_factory=dict)
+    #: Whether each prepared backup hard-links its destination's inode.
+    backup_linked: dict[pth.Path, bool] = dc.field(default_factory=dict)
+    #: Identity of the staging manifest directory this run claimed, if any.
+    manifest_identity: tuple[int, int] | None = None
+    #: Verified identities of directories that received a published rename,
+    #: keyed by directory path.
+    published_parents: dict[pth.Path, tuple[int, int]] = dc.field(default_factory=dict)
     #: Directories publication created, mapped to the device/inode identity
     #: observed at creation so cleanup removes only the entry this run made.
     created: dict[pth.Path, tuple[int, int]] = dc.field(default_factory=dict)
+    #: Parent directory identity recorded when each created directory appeared.
+    created_parents: dict[pth.Path, tuple[int, int]] = dc.field(default_factory=dict)
 
 
 @dc.dataclass(slots=True)
@@ -76,6 +97,12 @@ class _RecoveryContext:
         its manifests relative to this descriptor rather than by path.
     output_root : pathlib.Path
         Resolved output directory the destinations are relative to.
+    output_root_fd : int
+        Borrowed readable descriptor for the pinned output root. Manifest
+        durability syncs this descriptor rather than reopening the root by
+        path.
+    output_root_identity : tuple[int, int]
+        Device and inode identity *output_root_fd* must still report.
     cause : BaseException
         The failure that aborted publication.
     """
@@ -83,6 +110,8 @@ class _RecoveryContext:
     staging_dir: pth.Path
     staging_fd: int
     output_root: pth.Path
+    output_root_fd: int
+    output_root_identity: tuple[int, int]
     cause: BaseException
 
 

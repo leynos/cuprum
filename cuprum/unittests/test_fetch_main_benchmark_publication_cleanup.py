@@ -8,16 +8,15 @@ replacement of a recovery manifest.
 from __future__ import annotations
 
 import os
-import pathlib as pth
-import stat
+import typing as typ
 
 import pytest
 
+import benchmarks._archive_cleanup as cleanup_module
 from benchmarks._archive_exclusive import _open_exclusive
-from benchmarks._archive_manifests import (
-    open_manifest_directory,
-    write_backup_manifest,
-)
+from benchmarks._archive_fs import closing_descriptor, identity
+from benchmarks._archive_manifest_directory import open_manifest_directory
+from benchmarks._archive_manifests import ManifestTarget, write_backup_manifest
 from benchmarks._artefact_archive import extract_artefact_archive
 from cuprum.unittests._artefact_archive_support import (
     archive_limits as _limits,
@@ -30,8 +29,13 @@ from cuprum.unittests._artefact_archive_support import (
 )
 from cuprum.unittests._benchmark_publication_hooks import fail_on, patch_install
 
-_REAL_UNLINK = pth.Path.unlink
-_REAL_CHMOD = pth.Path.chmod
+if typ.TYPE_CHECKING:
+    import pathlib as pth
+
+_ANCHORED_ONLY = pytest.mark.skipif(
+    os.name != "posix",
+    reason="anchored directory descriptors are POSIX-only",
+)
 
 
 def _assert_staging_and_temporaries_removed(output_dir: pth.Path) -> None:
@@ -135,29 +139,30 @@ def test_read_only_backup_copy_is_cleared_before_removal(
     existing.write_text("keep", encoding="utf-8")
     cleared = {"backup": False}
     requested: list[int] = []
+    real_unlink = cleanup_module._unlink_backup_entry
+    real_clear = cleanup_module._clear_read_only_backup
 
-    def windows_unlink(self: pth.Path, *, missing_ok: bool = False) -> None:
+    def windows_unlink(parent_fd: int, name: str) -> None:
         """Refuse to remove a backup until its read-only bit is cleared."""
-        if ".backup" in self.name and not cleared["backup"]:
+        if ".backup" in name and not cleared["backup"]:
             msg = "read-only"
             raise PermissionError(msg)
-        _REAL_UNLINK(self, missing_ok=missing_ok)
+        real_unlink(parent_fd, name)
 
-    def record_chmod(self: pth.Path, mode: int, **_kwargs: object) -> None:
+    def record_chmod(parent_fd: int, name: str) -> None:
         """Record that the backup's read-only bit was cleared."""
-        if ".backup" in self.name:
-            requested.append(mode)
-            if mode & stat.S_IWUSR:
-                cleared["backup"] = True
-        _REAL_CHMOD(self, mode)
+        if ".backup" in name:
+            requested.append(0o600)
+            cleared["backup"] = True
+        real_clear(parent_fd, name)
 
     def fail_link(*_args: object, **_kwargs: object) -> None:
         """Force the copied-backup fallback."""
         msg = "hard links unsupported"
         raise OSError(msg)
 
-    monkeypatch.setattr(pth.Path, "unlink", windows_unlink)
-    monkeypatch.setattr(pth.Path, "chmod", record_chmod)
+    monkeypatch.setattr(cleanup_module, "_unlink_backup_entry", windows_unlink)
+    monkeypatch.setattr(cleanup_module, "_clear_read_only_backup", record_chmod)
     monkeypatch.setattr("benchmarks._archive_preparation.os.link", fail_link)
 
     extract_artefact_archive(
@@ -174,6 +179,7 @@ def test_read_only_backup_copy_is_cleared_before_removal(
     _assert_staging_and_temporaries_removed(output_dir)
 
 
+@_ANCHORED_ONLY
 def test_manifest_write_is_atomic_and_removes_its_temporary(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: pth.Path,
@@ -184,35 +190,40 @@ def test_manifest_write_is_atomic_and_removes_its_temporary(
     manifest = staging_dir / "backup" / "manifest.json"
     manifest.write_text('{"previous": true}', encoding="utf-8")
     staging_fd = os.open(staging_dir, os.O_RDONLY | os.O_DIRECTORY)
-    manifest_fd = open_manifest_directory(staging_fd)
+    with closing_descriptor(staging_fd):
+        manifest_fd = open_manifest_directory(staging_fd)
+        with closing_descriptor(manifest_fd):
+            output_fd = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
+            with closing_descriptor(output_fd):
+                target = ManifestTarget(
+                    output_root=tmp_path,
+                    output_fd=output_fd,
+                    output_identity=identity(output_fd),
+                )
 
-    def fail_replace(
-        _source: str,
-        _destination: str,
-        *,
-        src_dir_fd: int | None = None,
-        dst_dir_fd: int | None = None,
-    ) -> None:
-        """Fail the atomic replacement of the manifest."""
-        del src_dir_fd, dst_dir_fd
-        msg = "replace failed"
-        raise OSError(msg)
+                def fail_replace(
+                    _source: str,
+                    _destination: str,
+                    *,
+                    src_dir_fd: int | None = None,
+                    dst_dir_fd: int | None = None,
+                ) -> None:
+                    """Fail the atomic replacement of the manifest."""
+                    del src_dir_fd, dst_dir_fd
+                    msg = "replace failed"
+                    raise OSError(msg)
 
-    monkeypatch.setattr(
-        "benchmarks._archive_manifests.os.replace",
-        fail_replace,
-    )
-    try:
-        with pytest.raises(OSError, match="replace failed"):
-            write_backup_manifest(
-                {},
-                manifest_fd=manifest_fd,
-                staging_fd=staging_fd,
-                output_root=tmp_path,
-            )
-    finally:
-        os.close(manifest_fd)
-        os.close(staging_fd)
+                monkeypatch.setattr(
+                    "benchmarks._archive_manifests.os.replace",
+                    fail_replace,
+                )
+                with pytest.raises(OSError, match="replace failed"):
+                    write_backup_manifest(
+                        {},
+                        manifest_fd=manifest_fd,
+                        staging_fd=staging_fd,
+                        target=target,
+                    )
 
     assert manifest.read_text(encoding="utf-8") == '{"previous": true}', (
         "a failed replacement must preserve the previous manifest"
@@ -222,6 +233,7 @@ def test_manifest_write_is_atomic_and_removes_its_temporary(
     )
 
 
+@_ANCHORED_ONLY
 def test_manifest_write_syncs_the_parent_directory(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: pth.Path,
@@ -230,48 +242,56 @@ def test_manifest_write_syncs_the_parent_directory(
     staging_dir = tmp_path / "staging"
     (staging_dir / "backup").mkdir(parents=True)
     staging_fd = os.open(staging_dir, os.O_RDONLY | os.O_DIRECTORY)
-    manifest_fd = open_manifest_directory(staging_fd)
-    events: list[str] = []
+    with closing_descriptor(staging_fd):
+        manifest_fd = open_manifest_directory(staging_fd)
+        with closing_descriptor(manifest_fd):
+            output_fd = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
+            with closing_descriptor(output_fd):
+                target = ManifestTarget(
+                    output_root=tmp_path,
+                    output_fd=output_fd,
+                    output_identity=identity(output_fd),
+                )
+                events: list[str] = []
 
-    def record_descriptor_sync(descriptor: int) -> None:
-        """Record the manifest or staging descriptor that would be synced."""
-        if descriptor == manifest_fd:
-            events.append("sync:manifest")
-        elif descriptor == staging_fd:
-            events.append("sync:staging")
+                def record_descriptor_sync(descriptor: int) -> None:
+                    """Record the manifest or staging descriptor synced."""
+                    if descriptor == manifest_fd:
+                        events.append("sync:manifest")
+                    elif descriptor == staging_fd:
+                        events.append("sync:staging")
 
-    def record_output_sync(directory: pth.Path) -> None:
-        """Record the output root that would be synced."""
-        events.append(f"sync:output:{directory}")
+                def record_output_sync(descriptor: int, *, directory: pth.Path) -> None:
+                    """Record the output root synced through its descriptor."""
+                    del descriptor
+                    events.append(f"sync:output:{directory}")
 
-    monkeypatch.setattr(
-        "benchmarks._archive_manifests.os.replace",
-        lambda *_args, **_kwargs: events.append("replace"),
-    )
-    monkeypatch.setattr(
-        "benchmarks._archive_manifests._sync_manifest_descriptor",
-        record_descriptor_sync,
-    )
-    monkeypatch.setattr(
-        "benchmarks._archive_manifests._sync_directory",
-        record_output_sync,
-    )
-    try:
-        write_backup_manifest(
-            {},
-            manifest_fd=manifest_fd,
-            staging_fd=staging_fd,
-            output_root=tmp_path,
-        )
-    finally:
-        os.close(manifest_fd)
-        os.close(staging_fd)
+                monkeypatch.setattr(
+                    "benchmarks._archive_manifests.os.replace",
+                    lambda *_args, **_kwargs: events.append("replace"),
+                )
+                monkeypatch.setattr(
+                    "benchmarks._archive_manifests._sync_manifest_descriptor",
+                    record_descriptor_sync,
+                )
+                monkeypatch.setattr(
+                    "benchmarks._archive_manifests._sync_directory_descriptor",
+                    record_output_sync,
+                )
+                write_backup_manifest(
+                    {},
+                    manifest_fd=manifest_fd,
+                    staging_fd=staging_fd,
+                    target=target,
+                )
 
     assert events[0] == "replace", "the manifest must be replaced first"
-    assert "sync:staging" in events, "the staging directory must be synced"
-    assert f"sync:output:{tmp_path}" in events, "the output root must be synced"
-    assert events.index("replace") < events.index("sync:staging"), (
-        "the manifest replacement must precede the directory syncs"
+    replace_index = events.index("replace")
+    manifest_sync = events.index("sync:manifest")
+    staging_sync = events.index("sync:staging")
+    output_sync = events.index(f"sync:output:{tmp_path}")
+    assert replace_index < manifest_sync < staging_sync < output_sync, (
+        "the manifest write must sync the manifest, staging tree, then root"
     )
 
 
@@ -284,12 +304,12 @@ def test_publication_syncs_parents_of_created_directories(
     output_dir.mkdir()
     synced: list[pth.Path] = []
 
-    def record_sync(directory: pth.Path) -> None:
+    def record_sync(_descriptor: int, *, directory: pth.Path) -> None:
         """Record the directory that would be synced."""
         synced.append(directory.resolve())
 
     monkeypatch.setattr(
-        "benchmarks._archive_cleanup._sync_directory",
+        "benchmarks._archive_sync._sync_directory_descriptor",
         record_sync,
     )
 

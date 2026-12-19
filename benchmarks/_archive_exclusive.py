@@ -49,7 +49,10 @@ def _open_exclusive(
 
     Ownership of *path* is recorded through *on_created* immediately after
     exclusive creation succeeds and before the stream is constructed, so a
-    failed removal can still be retried and named by the caller.
+    failed removal can still be retried and named by the caller. The returned
+    stream borrows its descriptor (``closefd=False``): the caller closes the
+    descriptor it owns, and a construction failure closes and removes the new
+    entry exactly once.
 
     Parameters
     ----------
@@ -61,12 +64,14 @@ def _open_exclusive(
     Returns
     -------
     typing.IO[bytes]
-        The binary sink for the newly created file.
+        A binary sink that borrows the newly created descriptor. The caller
+        must close the descriptor, for example through
+        :func:`benchmarks._archive_fs.closing_descriptor`.
     """
     descriptor = os.open(path, _EXCLUSIVE_OPEN, 0o600)
-    on_created()
     try:
-        return os.fdopen(descriptor, "wb")
+        on_created()
+        return os.fdopen(descriptor, "wb", closefd=False)
     except BaseException as error:
         _discard_failed_exclusive(
             error,
@@ -84,11 +89,20 @@ def _open_exclusive_at(
     on_created: cabc.Callable[[], None],
     backup: pth.Path,
 ) -> typ.IO[bytes]:
-    """Create *name* below *parent_fd* exclusively with owner-only permissions."""
+    """Create *name* below *parent_fd* exclusively with owner-only permissions.
+
+    The returned stream borrows its descriptor, as in
+    :func:`_open_exclusive`; the caller keeps ownership of the descriptor.
+
+    Returns
+    -------
+    typing.IO[bytes]
+        A binary stream whose descriptor the caller still owns and closes.
+    """
     descriptor = os.open(name, _EXCLUSIVE_OPEN, 0o600, dir_fd=parent_fd)
-    on_created()
     try:
-        return os.fdopen(descriptor, "wb")
+        on_created()
+        return os.fdopen(descriptor, "wb", closefd=False)
     except BaseException as error:
         _discard_failed_exclusive(
             error,
@@ -112,7 +126,25 @@ def apply_source_metadata(
     descriptor: int,
     source_stat: os.stat_result,
 ) -> None:
-    """Apply *source_stat*'s mode and times to the open file at *path*."""
+    """Apply *source_stat*'s permission mode and timestamps to an open file.
+
+    Parameters
+    ----------
+    path : pathlib.Path
+        Path to the open file. It is used on Windows, where the metadata call
+        takes a pathname rather than a descriptor.
+    descriptor : int
+        Borrowed descriptor for the open file being published or restored. It
+        remains owned by the caller and is not closed here.
+    source_stat : os.stat_result
+        Status read from the already-open source file whose mode and
+        modification and access times are transferred.
+
+    Raises
+    ------
+    OSError
+        If the mode or timestamps cannot be applied.
+    """  # ruff: ignore[docstring-extraneous-exception] - delegated metadata calls raise.
     _apply_mode(path, descriptor, stat.S_IMODE(source_stat.st_mode))
     times = (source_stat.st_atime_ns, source_stat.st_mtime_ns)
     if os.name == "nt":

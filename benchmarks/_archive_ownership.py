@@ -122,22 +122,54 @@ def _classify_ownership(
     return "foreign" if has_backup else "absent"
 
 
+def _matches_claimed_entry(
+    temporary: pth.Path,
+    expected: tuple[int, int] | None,
+) -> bool:
+    """Report whether *temporary* still names the claimed entry."""
+    if expected is None:
+        return False
+    try:
+        status = temporary.lstat()
+    except FileNotFoundError:
+        return False
+    return (status.st_dev, status.st_ino) == expected
+
+
 def _discard_restore_temporary(
     temporary: pth.Path,
     state: _RollbackState,
+    *,
+    expected: tuple[int, int] | None,
 ) -> None:
     """Remove a restore temporary this run created, recording a failure."""
     try:
+        matches = _matches_claimed_entry(temporary, expected)
+    except OSError as exc:
+        state.failures.append(exc)
+        return
+    if not matches:
+        return
+    try:
         temporary.unlink(missing_ok=True)
     except OSError:
-        _retry_restore_temporary(temporary, state)
+        _retry_restore_temporary(temporary, state, expected=expected)
 
 
 def _retry_restore_temporary(
     temporary: pth.Path,
     state: _RollbackState,
+    *,
+    expected: tuple[int, int] | None,
 ) -> None:
     """Clear the read-only flag and retry, recording a named failure."""
+    try:
+        matches = _matches_claimed_entry(temporary, expected)
+    except OSError as exc:
+        state.failures.append(exc)
+        return
+    if not matches:
+        return
     try:
         temporary.chmod(0o600)
         temporary.unlink(missing_ok=True)

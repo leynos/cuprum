@@ -271,6 +271,7 @@ def test_interrupt_between_prepare_and_replace_cleans_up(
     )
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="FIFOs are POSIX-only")
 def test_a_fifo_swapped_in_after_preflight_is_rejected_before_backup(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: pth.Path,

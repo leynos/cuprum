@@ -19,6 +19,7 @@ import benchmarks._artefact_staging as staging_module
 import benchmarks._artefact_staging_create as create_module
 
 if typ.TYPE_CHECKING:
+    import collections.abc as cabc
     import pathlib as pth
 
 _POSIX_ONLY = pytest.mark.skipif(
@@ -191,13 +192,32 @@ def test_staging_identity_failure_closes_the_descriptor(
     )
 
 
+def _is_payload_directory(name: str) -> bool:
+    """Report whether *name* is the private staging payload directory."""
+    return name == staging_module.PAYLOAD_DIRECTORY_NAME
+
+
+def _is_any_directory(_name: str) -> bool:
+    """Match every staging-directory creation attempt."""
+    return True
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        (_is_payload_directory, "cannot create payload", False),
+        (_is_any_directory, "cannot create staging directory", False),
+    ],
+)
 @_POSIX_ONLY
 @_ANCHORED_ONLY
-def test_extract_propagates_a_payload_creation_failure(
+def test_extract_propagates_a_staging_setup_mkdir_failure(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: pth.Path,
+    case: tuple[cabc.Callable[[str], bool], str, bool],
 ) -> None:
-    """A payload-directory creation failure propagates through the extractor."""
+    """A payload- or staging-directory creation failure propagates cleanly."""
+    fail_when, message, expect_unverified_note = case
     from benchmarks._artefact_archive import extract_artefact_archive
     from cuprum.unittests._artefact_archive_support import (
         archive_limits as _limits,
@@ -210,65 +230,15 @@ def test_extract_propagates_a_payload_creation_failure(
     existing.write_text("keep", encoding="utf-8")
     real_mkdir = archive_fs.mkdir_entry
 
-    def fail_payload_mkdir(parent_fd: int, name: str, *, mode: int = 0o777) -> None:
-        """Fail creating the payload entry inside the staging tree."""
-        if name == staging_module.PAYLOAD_DIRECTORY_NAME:
-            msg = "cannot create payload"
-            raise OSError(msg)
+    def fail_mkdir(parent_fd: int, name: str, *, mode: int = 0o777) -> None:
+        """Fail creating the configured staging-tree directory."""
+        if fail_when(name):
+            raise OSError(message)
         real_mkdir(parent_fd, name, mode=mode)
 
-    monkeypatch.setattr(create_module, "mkdir_entry", fail_payload_mkdir)
+    monkeypatch.setattr(create_module, "mkdir_entry", fail_mkdir)
 
-    with pytest.raises(OSError, match="cannot create payload") as excinfo:
-        extract_artefact_archive(
-            archive_bytes=_zip_bytes({"baseline.json": b"{}"}),
-            output_dir=output_dir,
-            limits=_limits(),
-        )
-
-    assert existing.read_text(encoding="utf-8") == "keep", (
-        "the failed extraction must not replace the existing destination"
-    )
-    leftovers = [
-        entry for entry in output_dir.iterdir() if entry.name.startswith(".artefact-")
-    ]
-    assert not leftovers, (
-        "a failed payload creation leaves nothing unverified, so the staging "
-        "entry must be removed"
-    )
-    notes = getattr(excinfo.value, "__notes__", ())
-    assert not any("ownership unverified" in note for note in notes), (
-        "no payload entry existed, so no unverified-ownership note is warranted"
-    )
-
-
-@_POSIX_ONLY
-@_ANCHORED_ONLY
-def test_staging_entry_creation_failure_leaves_nothing_behind(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: pth.Path,
-) -> None:
-    """A failure to create the staging entry itself leaves no entry behind."""
-    from benchmarks._artefact_archive import extract_artefact_archive
-    from cuprum.unittests._artefact_archive_support import (
-        archive_limits as _limits,
-    )
-    from cuprum.unittests._artefact_archive_support import zip_bytes as _zip_bytes
-
-    output_dir = tmp_path / "output"
-    output_dir.mkdir()
-    existing = output_dir / "baseline.json"
-    existing.write_text("keep", encoding="utf-8")
-
-    def fail_staging_mkdir(parent_fd: int, name: str, *, mode: int = 0o777) -> None:
-        """Fail creating the staging entry below the output root."""
-        del parent_fd, name, mode
-        msg = "cannot create staging directory"
-        raise OSError(msg)
-
-    monkeypatch.setattr(create_module, "mkdir_entry", fail_staging_mkdir)
-
-    with pytest.raises(OSError, match="cannot create staging directory"):
+    with pytest.raises(OSError, match=message) as excinfo:
         extract_artefact_archive(
             archive_bytes=_zip_bytes({"baseline.json": b"{}"}),
             output_dir=output_dir,
@@ -279,8 +249,12 @@ def test_staging_entry_creation_failure_leaves_nothing_behind(
         "the failed extraction must not replace the existing destination"
     )
     assert [entry.name for entry in output_dir.iterdir()] == ["baseline.json"], (
-        "no staging entry was created, so nothing may remain beside the output"
+        "a failed staging setup leaves nothing behind beside the output"
     )
+    notes = getattr(excinfo.value, "__notes__", ())
+    assert any("ownership unverified" in note for note in notes) is (
+        expect_unverified_note
+    ), "no staging entry remains unverified, so no ownership note is warranted"
 
 
 @_POSIX_ONLY

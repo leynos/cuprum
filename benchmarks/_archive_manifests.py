@@ -14,20 +14,17 @@ renames, and syncs all use that directory descriptor.
 from __future__ import annotations
 
 import dataclasses as dc
+import errno
 import json
 import os
 import secrets
 import stat
 import typing as typ
-from contextlib import suppress
 
-from benchmarks._archive_cleanup import _sync_directory
-from benchmarks._archive_fs import (
-    close_descriptor,
-    mkdir_entry,
-    open_readable_directory_child,
-)
+from benchmarks._archive_fs import closing_descriptor, identity
+from benchmarks._archive_manifest_directory import _MANIFEST_NAME, _UNRESOLVED_NAME
 from benchmarks._archive_state import _signature_of
+from benchmarks._archive_sync import _sync_directory_descriptor
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
@@ -35,11 +32,25 @@ if typ.TYPE_CHECKING:
 
     from benchmarks._archive_state import _FileSignature
 
-#: Name of the staging directory that holds the recovery manifests. The staging
-#: cleanup removes it by this name relative to the pinned staging descriptor.
-MANIFEST_DIRECTORY_NAME = "backup"
-_MANIFEST_NAME = "manifest.json"
-_UNRESOLVED_NAME = "unresolved.json"
+
+@dc.dataclass(frozen=True, slots=True)
+class ManifestTarget:
+    """The pinned output root and descriptors that make manifests durable.
+
+    Attributes
+    ----------
+    output_root : pathlib.Path
+        Resolved output directory used to render relative destinations.
+    output_fd : int
+        Borrowed descriptor pinned to *output_root*. Manifest durability
+        syncs this descriptor rather than reopening the root by path.
+    output_identity : tuple[int, int]
+        Device and inode identity *output_fd* must still report.
+    """
+
+    output_root: pth.Path
+    output_fd: int
+    output_identity: tuple[int, int]
 
 
 @dc.dataclass(frozen=True, slots=True)
@@ -68,114 +79,83 @@ def _sync_manifest_descriptor(descriptor: int) -> None:
     os.fsync(descriptor)
 
 
+def _discard_manifest_temporary(
+    manifest_fd: int,
+    temporary_name: str,
+    error: BaseException,
+) -> None:
+    """Remove an owned manifest temporary, noting a failure on *error*."""
+    try:
+        os.unlink(temporary_name, dir_fd=manifest_fd)
+    except FileNotFoundError:
+        return
+    except OSError as unlink_error:
+        error.add_note(
+            f"cannot remove manifest temporary {temporary_name!r}: {unlink_error}"
+        )
+
+
 def _write_json(
     manifest_fd: int,
     name: str,
     payload: cabc.Mapping[str, object],
 ) -> None:
     """Write *payload* to *name* below *manifest_fd* through a durable sibling."""
-    temporary_name: str | None = None
-    descriptor = -1
+    candidate = f".{name}.{secrets.token_hex(8)}"
+    owned_name: str | None = None
     try:
-        temporary_name = f".{name}.{secrets.token_hex(8)}"
         descriptor = os.open(
-            temporary_name,
+            candidate,
             os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0),
             0o600,
             dir_fd=manifest_fd,
         )
-        with os.fdopen(descriptor, "w", encoding="utf-8") as temporary:
-            descriptor = -1
+        owned_name = candidate
+        with (
+            closing_descriptor(descriptor),
+            os.fdopen(
+                descriptor,
+                "w",
+                encoding="utf-8",
+                closefd=False,
+            ) as temporary,
+        ):
             temporary.write(json.dumps(payload, indent=2, sort_keys=True))
             temporary.flush()
             os.fsync(temporary.fileno())
         os.replace(
-            temporary_name,
+            owned_name,
             name,
             src_dir_fd=manifest_fd,
             dst_dir_fd=manifest_fd,
         )
         # The temporary name is vacant once the rename returns, so cleanup
         # must never touch an entry another writer places there afterwards.
-        temporary_name = None
+        owned_name = None
         _sync_manifest_descriptor(manifest_fd)
-    finally:
-        if descriptor >= 0:
-            with suppress(OSError):
-                os.close(descriptor)
-        if temporary_name is not None:
-            with suppress(OSError):
-                os.unlink(temporary_name, dir_fd=manifest_fd)
+    except BaseException as error:
+        if owned_name is not None:
+            _discard_manifest_temporary(manifest_fd, owned_name, error)
+        raise
+
+
+def _sync_manifest_root(target: ManifestTarget) -> None:
+    """Sync the pinned output root, failing if its identity changed."""
+    if identity(target.output_fd) != target.output_identity:
+        msg = f"output directory changed before manifest sync: {target.output_root}"
+        raise OSError(errno.ESTALE, msg, str(target.output_root))
+    _sync_directory_descriptor(target.output_fd, directory=target.output_root)
 
 
 def _sync_manifest_chain(
     manifest_fd: int,
     staging_fd: int,
-    output_root: pth.Path,
+    target: ManifestTarget,
 ) -> None:
     """Sync the directory descriptors that make a manifest reachable."""
     _sync_manifest_descriptor(manifest_fd)
     _sync_manifest_descriptor(staging_fd)
-    _sync_directory(output_root)
-
-
-def open_manifest_directory(staging_fd: int) -> int:
-    """Open the existing recovery-manifest directory below *staging_fd*.
-
-    Parameters
-    ----------
-    staging_fd : int
-        Borrowed descriptor for the pinned staging directory.
-
-    Returns
-    -------
-    int
-        A readable descriptor for the manifest directory that the caller owns
-        and must close.
-
-    Raises
-    ------
-    FileNotFoundError
-        If the manifest directory does not exist.
-    OSError
-        If it cannot be opened without following a link.
-    """  # ruff: ignore[docstring-extraneous-exception] - delegated open raises OSError.
-    return open_readable_directory_child(staging_fd, MANIFEST_DIRECTORY_NAME)
-
-
-def create_manifest_directory(staging_fd: int) -> int:
-    """Create and open the recovery-manifest directory below *staging_fd*.
-
-    Parameters
-    ----------
-    staging_fd : int
-        Borrowed, readable descriptor for the pinned staging directory. It is
-        not closed.
-
-    Returns
-    -------
-    int
-        A readable descriptor for the created manifest directory that the
-        caller owns and must close.
-
-    Raises
-    ------
-    FileExistsError
-        If the manifest directory already exists.
-    OSError
-        If the directory cannot be created, opened, or made durable.
-    """  # ruff: ignore[docstring-extraneous-exception] - delegated helpers raise OSError.
-    mkdir_entry(staging_fd, MANIFEST_DIRECTORY_NAME)
-    manifest_fd = open_readable_directory_child(
-        staging_fd,
-        MANIFEST_DIRECTORY_NAME,
-    )
-    try:
-        _sync_manifest_descriptor(staging_fd)
-    except BaseException:
-        close_descriptor(manifest_fd)
-        raise
-    return manifest_fd
+    _sync_manifest_root(target)
 
 
 def _manifest_entries(
@@ -195,7 +175,7 @@ def write_backup_manifest(
     *,
     manifest_fd: int,
     staging_fd: int,
-    output_root: pth.Path,
+    target: ManifestTarget,
 ) -> None:
     """Record where each recovery backup lives beside its destination.
 
@@ -212,20 +192,22 @@ def write_backup_manifest(
         Borrowed descriptor for the recovery-manifest directory.
     staging_fd : int
         Borrowed, readable descriptor for the staging directory.
-    output_root : pathlib.Path
-        Resolved output directory; destinations are recorded relative to it.
+    target : ManifestTarget
+        Pinned output root descriptor and identity; destinations are recorded
+        relative to its path and durability syncs its descriptor.
 
     Raises
     ------
     OSError
-        If the manifest cannot be written or synced.
+        If the manifest cannot be written, the output root identity changed,
+        or a sync fails.
     """  # ruff: ignore[docstring-extraneous-exception] - delegated write raises OSError.
     _write_json(
         manifest_fd,
         _MANIFEST_NAME,
-        _manifest_entries(backups, output_root=output_root),
+        _manifest_entries(backups, output_root=target.output_root),
     )
-    _sync_manifest_chain(manifest_fd, staging_fd, output_root)
+    _sync_manifest_chain(manifest_fd, staging_fd, target)
 
 
 def existing_backups(
@@ -272,81 +254,11 @@ def existing_backups(
     return present, tuple(uninspectable)
 
 
-def backup_manifest_exists(staging_fd: int) -> bool:
-    """Report whether a backup manifest is present below *staging_fd*.
-
-    Parameters
-    ----------
-    staging_fd : int
-        Borrowed descriptor for the pinned staging directory.
-
-    Returns
-    -------
-    bool
-        Whether the backup manifest entry exists. A missing manifest directory
-        is reported as ``False``; any other inspection failure propagates.
-
-    Raises
-    ------
-    OSError
-        If the manifest directory or entry cannot be inspected.
-    """  # ruff: ignore[docstring-extraneous-exception] - delegated probe raises OSError.
-    try:
-        manifest_fd = open_manifest_directory(staging_fd)
-    except FileNotFoundError:
-        return False
-    try:
-        try:
-            os.stat(_MANIFEST_NAME, dir_fd=manifest_fd, follow_symlinks=False)
-        except FileNotFoundError:
-            return False
-    finally:
-        close_descriptor(manifest_fd)
-    return True
-
-
-def remove_manifest_directory(staging_fd: int) -> None:
-    """Remove the recovery manifests and their directory when they are ours.
-
-    The manifests are removed relative to the pinned staging descriptor once
-    the payload files are gone. Only the manifest names this extraction
-    writes are removed; an unrecognized entry is left in place, so the final
-    directory removal fails and the caller reports that cleanup did not
-    finish.
-
-    Parameters
-    ----------
-    staging_fd : int
-        Borrowed descriptor for the pinned staging directory.
-
-    Raises
-    ------
-    OSError
-        If an owned manifest cannot be removed, or the manifest directory
-        still contains an entry this extraction did not create.
-    """  # ruff: ignore[docstring-extraneous-exception] - delegated unlink/rmdir raise OSError.
-    # The directory's name is fixed and this extraction created it. A missing
-    # directory is not a failure: nothing was retained for recovery.
-    try:
-        manifest_fd = open_manifest_directory(staging_fd)
-    except FileNotFoundError:
-        return
-    try:
-        for name in (_MANIFEST_NAME, _UNRESOLVED_NAME):
-            try:
-                os.unlink(name, dir_fd=manifest_fd)
-            except FileNotFoundError:
-                continue
-        os.rmdir(MANIFEST_DIRECTORY_NAME, dir_fd=staging_fd)
-    finally:
-        close_descriptor(manifest_fd)
-
-
 def write_unresolved_manifest(
     *,
     manifest_fd: int,
     staging_fd: int,
-    output_root: pth.Path,
+    target: ManifestTarget,
     outputs: UnresolvedDestinations,
 ) -> None:
     """Record published files rollback could not settle.
@@ -357,15 +269,17 @@ def write_unresolved_manifest(
         Borrowed descriptor for the recovery-manifest directory.
     staging_fd : int
         Borrowed, readable descriptor for the staging directory.
-    output_root : pathlib.Path
-        Resolved output directory the destinations belong to.
+    target : ManifestTarget
+        Pinned output root descriptor and identity used for the durability
+        sync.
     outputs : UnresolvedDestinations
         The removal, unknown-ownership, and pending destination sets.
 
     Raises
     ------
     OSError
-        If the manifest cannot be written or synced.
+        If the manifest cannot be written, the output root identity changed,
+        or a sync fails.
     """  # ruff: ignore[docstring-extraneous-exception] - delegated write raises OSError.
     manifest = {
         "removals": sorted(str(destination) for destination in outputs.removals),
@@ -373,4 +287,4 @@ def write_unresolved_manifest(
         "pending": sorted(str(destination) for destination in outputs.pending),
     }
     _write_json(manifest_fd, _UNRESOLVED_NAME, manifest)
-    _sync_manifest_chain(manifest_fd, staging_fd, output_root)
+    _sync_manifest_chain(manifest_fd, staging_fd, target)

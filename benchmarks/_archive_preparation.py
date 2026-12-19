@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import dataclasses as dc
 import os
-import secrets
 import shutil
 import stat
 import typing as typ
@@ -21,7 +20,13 @@ from benchmarks._archive_exclusive import (
     _open_exclusive_at,
     apply_source_metadata,
 )
+from benchmarks._archive_fs import (
+    closing_descriptor,
+    identity,
+    open_file_descriptor,
+)
 from benchmarks._archive_leaf import open_regular_at
+from benchmarks._archive_naming import random_sibling_name
 from benchmarks._archive_state import (
     _FileSignature,
     _PublishRecord,
@@ -73,53 +78,18 @@ class _BackupAttempt:
     on_created: cabc.Callable[[], None]
 
 
-def random_sibling_name(
-    suffix: str,
-    *,
-    token_factory: TokenFactory = secrets.token_hex,
-) -> str:
-    """Return one generated sibling basename with *suffix*.
-
-    Parameters
-    ----------
-    suffix : str
-        Suffix appended to the generated basename.
-    token_factory : collections.abc.Callable[[int], str]
-        Source of the random token. The default is ``secrets.token_hex``;
-        tests inject a deterministic source instead of stubbing randomness.
+def _exists_at(parent_fd: int, name: str) -> bool:
+    """Return whether *name* is present below *parent_fd*.
 
     Returns
     -------
-    str
-        A single-component basename.
-
-    Raises
-    ------
-    ValueError
-        If *token_factory* returns a value that is not one path component.
+    bool
+        Whether the entry exists, without following links.
     """
-    token = token_factory(8)
-    if not _is_single_component(token):
-        msg = f"token_factory returned a non-component suffix: {token!r}"
-        raise ValueError(msg)
-    return f".cuprum-{token}{suffix}"
-
-
-def _is_single_component(token: str) -> bool:
-    """Return whether *token* is one non-special path component."""
-    if not token or token in {".", ".."}:
-        return False
-    return "/" not in token
-
-
-def _exists_at(parent_fd: int, name: str) -> bool:
-    """Return whether *name* is present below *parent_fd*."""
     try:
         os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
     except FileNotFoundError:
         return False
-    except OSError:
-        return True
     return True
 
 
@@ -149,12 +119,33 @@ def _vacant_sibling_name(request: _SiblingRequest) -> str:
     raise ValueError(msg)
 
 
+def _require_regular_backup(file_stat: os.stat_result, backup: pth.Path) -> None:
+    """Reject a backup path that is not a regular file."""
+    if not stat.S_ISREG(file_stat.st_mode):
+        msg = f"backup is not a regular file: {backup}"
+        raise ValueError(msg)
+
+
+def _backup_matches(
+    file_stat: os.stat_result,
+    expected: _FileSignature,
+    *,
+    linked: bool,
+) -> bool:
+    """Report whether the backup matches the recorded destination."""
+    actual = _signature_of(file_stat)
+    if linked:
+        return actual == expected
+    observed = (actual.size, actual.mtime_ns, actual.mode)
+    recorded = (expected.size, expected.mtime_ns, expected.mode)
+    return observed == recorded
+
+
 def _require_backup_matches(
     file_stat: os.stat_result,
     *,
-    backup: pth.Path,
-    destination: pth.Path,
-    expected: _FileSignature | None,
+    attempt: _BackupAttempt,
+    linked: bool,
 ) -> None:
     """Reject a backup that captured a different version of the destination.
 
@@ -164,22 +155,13 @@ def _require_backup_matches(
         If the backup is not a regular file or its identity differs from the
         destination observed during preparation.
     """
-    if not stat.S_ISREG(file_stat.st_mode):
-        msg = f"backup is not a regular file: {backup}"
-        raise ValueError(msg)
-    if expected is None:
-        return
-    actual = _signature_of(file_stat)
-    matches = (
-        actual.size == expected.size
-        and actual.mtime_ns == expected.mtime_ns
-        and actual.mode == expected.mode
-    )
-    # A copied backup has its own inode; only a hard link must share it.
-    if file_stat.st_nlink > 1:
-        matches = matches and actual.inode == expected.inode
-    if not matches:
-        msg = f"destination changed while it was being backed up: {destination}"
+    _require_regular_backup(file_stat, attempt.backup)
+    if attempt.expected is not None and not _backup_matches(
+        file_stat,
+        attempt.expected,
+        linked=linked,
+    ):
+        msg = f"destination changed while it was being backed up: {attempt.destination}"
         raise ValueError(msg)
 
 
@@ -207,38 +189,33 @@ def _copy_to_backup(attempt: _BackupAttempt) -> None:
         attempt.destination.name,
         destination=attempt.destination,
     )
-    try:
-        source = os.fdopen(source_fd, "rb")
-    except BaseException as error:
-        try:
-            os.close(source_fd)
-        except OSError as close_error:
-            error.add_note(f"descriptor {source_fd} could not be closed: {close_error}")
-        raise
-    with source:
-        _require_copied_source(
-            attempt.destination,
-            source_stat,
-            attempt.expected,
-        )
-        sink = _open_exclusive_at(
-            attempt.parent_fd,
-            attempt.backup_name,
-            on_created=attempt.on_created,
-            backup=attempt.backup,
-        )
-        try:
-            with sink:
-                shutil.copyfileobj(source, sink, length=_COPY_CHUNK_BYTES)
-                sink.flush()
-                # Apply the metadata read from the open source, so a path that
-                # changes underneath the copy cannot contribute its mode or time.
-                apply_source_metadata(attempt.backup, sink.fileno(), source_stat)
-                os.fsync(sink.fileno())
-        except BaseException:
-            with suppress(OSError):
-                os.unlink(attempt.backup_name, dir_fd=attempt.parent_fd)
-            raise
+    with closing_descriptor(source_fd):
+        source = open_file_descriptor(source_fd, mode="rb")
+        with source:
+            _require_copied_source(
+                attempt.destination,
+                source_stat,
+                attempt.expected,
+            )
+            sink = _open_exclusive_at(
+                attempt.parent_fd,
+                attempt.backup_name,
+                on_created=attempt.on_created,
+                backup=attempt.backup,
+            )
+            sink_fd = sink.fileno()
+            try:
+                with closing_descriptor(sink_fd), sink:
+                    shutil.copyfileobj(source, sink, length=_COPY_CHUNK_BYTES)
+                    sink.flush()
+                    # Apply the metadata read from the open source, so a path
+                    # that changes underneath cannot contribute its mode or time.
+                    apply_source_metadata(attempt.backup, sink_fd, source_stat)
+                    os.fsync(sink_fd)
+            except BaseException:
+                with suppress(OSError):
+                    os.unlink(attempt.backup_name, dir_fd=attempt.parent_fd)
+                raise
 
 
 def _copy_destination(attempt: _BackupAttempt) -> None:
@@ -250,8 +227,15 @@ def _copy_destination(attempt: _BackupAttempt) -> None:
         raise ValueError(msg) from exc
 
 
-def _link_destination(attempt: _BackupAttempt) -> None:
-    """Hard-link *destination* to *backup* below *parent_fd*, or copy."""
+def _link_destination(attempt: _BackupAttempt) -> bool:
+    """Hard-link *destination* to *backup* below *parent_fd*, or copy.
+
+    Returns
+    -------
+    bool
+        ``True`` when the backup shares the destination's inode, ``False``
+        when it is a copy with its own inode.
+    """
     try:
         os.link(
             attempt.destination.name,
@@ -262,8 +246,9 @@ def _link_destination(attempt: _BackupAttempt) -> None:
         )
     except OSError:
         _copy_destination(attempt)
-    else:
-        attempt.on_created()
+        return False
+    attempt.on_created()
+    return True
 
 
 def _sync_file(
@@ -280,10 +265,8 @@ def _sync_file(
         backup_name,
         destination=destination,
     )
-    try:
+    with closing_descriptor(descriptor):
         os.fsync(descriptor)
-    finally:
-        os.close(descriptor)
 
 
 def _prepare_backup(request: _BackupRequest) -> None:
@@ -327,6 +310,7 @@ def _prepare_backup(request: _BackupRequest) -> None:
     def claim() -> None:
         """Claim the backup path once this run has created it."""
         record.backups[destination] = backup
+        record.backup_parents[destination] = identity(parent_fd)
 
     attempt = _BackupAttempt(
         parent_fd=parent_fd,
@@ -336,34 +320,69 @@ def _prepare_backup(request: _BackupRequest) -> None:
         expected=expected,
         on_created=claim,
     )
+    _create_claimed_backup(attempt, request)
+
+
+def _create_claimed_backup(
+    attempt: _BackupAttempt,
+    request: _BackupRequest,
+) -> None:
+    """Create, identify, validate, and sync one claimed backup."""
     try:
-        _link_destination(attempt)
+        linked = _link_destination(attempt)
         backup_stat = os.stat(
-            backup_name,
-            dir_fd=parent_fd,
+            attempt.backup_name,
+            dir_fd=attempt.parent_fd,
             follow_symlinks=False,
         )
+        # Record the identity from the stat that validation examines so a
+        # rejected backup is still identified for cleanup, and a replacement
+        # cannot slip a fresh stat between validation and recording.
+        record = request.record
+        if attempt.destination in record.backups:
+            record.backup_signatures[attempt.destination] = _signature_of(backup_stat)
+            record.backup_linked[attempt.destination] = linked
         _require_backup_matches(
             backup_stat,
-            backup=backup,
-            destination=destination,
-            expected=expected,
+            attempt=attempt,
+            linked=linked,
         )
-        _sync_file(parent_fd, backup_name, destination=destination)
-    except BaseException:
-        # A partially copied backup stays registered so cleanup can retry; an
-        # unclaimed candidate is never recorded in the first place.
-        if destination not in record.backups or not _exists_at(parent_fd, backup_name):
-            record.backups.pop(destination, None)
+        _sync_file(
+            attempt.parent_fd,
+            attempt.backup_name,
+            destination=attempt.destination,
+        )
+    except BaseException as error:
+        _preserve_or_release_claim(
+            error,
+            request,
+            backup_name=attempt.backup_name,
+            backup=attempt.backup,
+        )
         raise
-    if destination in record.backups:
-        record.backup_signatures[destination] = _file_signature_of(
-            parent_fd,
-            backup_name,
+
+
+def _preserve_or_release_claim(
+    error: BaseException,
+    request: _BackupRequest,
+    *,
+    backup_name: str,
+    backup: pth.Path,
+) -> None:
+    """Drop a claimed backup only when its absence is actually observed."""
+    destination = request.destination
+    record = request.record
+    if destination not in record.backups:
+        return
+    try:
+        present = _exists_at(request.parent_fd, backup_name)
+    except OSError as inspection_error:
+        error.add_note(
+            f"backup {backup} presence could not be inspected: {inspection_error}"
         )
-
-
-def _file_signature_of(parent_fd: int, backup_name: str) -> _FileSignature:
-    """Return the recorded signature of the created backup."""
-    status = os.stat(backup_name, dir_fd=parent_fd, follow_symlinks=False)
-    return _signature_of(status)
+        return
+    if not present:
+        record.backups.pop(destination, None)
+        record.backup_parents.pop(destination, None)
+        record.backup_signatures.pop(destination, None)
+        record.backup_linked.pop(destination, None)

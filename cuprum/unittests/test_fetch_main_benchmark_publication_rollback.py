@@ -286,6 +286,35 @@ def test_rollback_signature_failure_retains_backups(
     )
 
 
+def _record_restore_rename(
+    monkeypatch: pytest.MonkeyPatch,
+    published_inodes: list[int],
+    renamed: list[tuple[str, str, int]],
+) -> None:
+    """Record each restore temporary rename and the inode it installs."""
+    real_replace = _real_replace_path
+
+    def record_restore(source: pth.Path, destination: pth.Path) -> None:
+        """Check the published inode survives until the atomic restore rename."""
+        if ".restore" in source.name:
+            assert published_inodes, "the published output must have been installed"
+            assert destination.exists(), (
+                "the published output must still exist immediately before the "
+                "restore rename"
+            )
+            assert destination.stat().st_ino == published_inodes[0], (
+                "the published inode must still be in place immediately before "
+                "the restore rename"
+            )
+            renamed.append((source.name, destination.name, source.stat().st_ino))
+        real_replace(source, destination)
+
+    monkeypatch.setattr(
+        "benchmarks._archive_rollback._replace_path",
+        record_restore,
+    )
+
+
 def test_rollback_restores_the_published_inode_not_the_backup_link(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: pth.Path,
@@ -303,8 +332,7 @@ def test_rollback_restores_the_published_inode_not_the_backup_link(
     existing.write_text("keep", encoding="utf-8")
     original_inode = existing.stat().st_ino
     published_inodes: list[int] = []
-    renamed: list[tuple[str, str]] = []
-    real_replace = _real_replace_path
+    renamed: list[tuple[str, str, int]] = []
 
     def publish_a_then_fail(
         request: InstallRequest,
@@ -318,26 +346,8 @@ def test_rollback_restores_the_published_inode_not_the_backup_link(
         real_install(request, source_fd, destination_fd)
         published_inodes.append(request.destination.stat().st_ino)
 
-    def record_restore(source: pth.Path, destination: pth.Path) -> None:
-        """Check the published inode survives until the atomic restore rename."""
-        if ".restore" in source.name:
-            assert published_inodes, "the published output must have been installed"
-            assert destination.exists(), (
-                "the published output must still exist immediately before the "
-                "restore rename"
-            )
-            assert destination.stat().st_ino == published_inodes[0], (
-                "the published inode must still be in place immediately before "
-                "the restore rename"
-            )
-            renamed.append((source.name, destination.name))
-        real_replace(source, destination)
-
     patch_install(monkeypatch, publish_a_then_fail)
-    monkeypatch.setattr(
-        "benchmarks._archive_rollback._replace_path",
-        record_restore,
-    )
+    _record_restore_rename(monkeypatch, published_inodes, renamed)
 
     with pytest.raises(OSError, match="publication failed"):
         extract_artefact_archive(
@@ -350,15 +360,19 @@ def test_rollback_restores_the_published_inode_not_the_backup_link(
         )
 
     assert len(renamed) == 1, "the restore must rename exactly one temporary"
-    assert renamed == [(renamed[0][0], "a.json")], (
+    source_name, destination_name, installed_inode = renamed[0]
+    assert destination_name == "a.json", (
         "the restore must rename a restore temporary onto the destination"
     )
-    assert ".restore" in renamed[0][0], (
+    assert ".restore" in source_name, (
         "the source of the restore must be the restore temporary"
     )
     assert existing.read_text(encoding="utf-8") == "keep", (
         "the destination must hold the backed-up content again"
     )
+    assert existing.stat().st_ino == installed_inode, (
+        "the destination must hold the inode the restore temporary installed"
+    )
     assert existing.stat().st_ino != original_inode, (
-        "an atomic restore installs the backup's inode, not the destination's"
+        "an atomic restore installs the restored inode, not the original one"
     )
