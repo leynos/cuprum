@@ -157,9 +157,9 @@ is introduced.
   for the normal release: a worker that is still running holds reader
   duplicates that keep the pipe readable, so releasing at settlement time
   achieves nothing. The release runs in the dispatcher instead, after
-  `_run_rust_pump_with_blocking_fds` has returned and every duplicate is
-  closed — the first frame that holds both the `StreamReader` and is guaranteed
-  the duplicates are gone.
+  `_run_rust_pump_with_blocking_fds` has returned and every duplicate is closed
+  — the first frame that holds both the `StreamReader` and is guaranteed the
+  duplicates are gone.
 - `_relay_chunks` already contains exactly the release the native path needs, so
   it can be extracted into one shared helper with identical logging and
   outcomes rather than duplicated.
