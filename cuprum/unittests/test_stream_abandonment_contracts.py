@@ -728,7 +728,7 @@ def test_a_failed_release_step_is_reported_at_warning_with_its_pid(
 
     async def run_case() -> None:
         """Run one failing release step under the named failure."""
-        await _run_release("capture finalisation", 4_000_011, failing)
+        await _run_release("capture finalization", 4_000_011, failing)
 
     with caplog.at_level(
         logging.WARNING,
@@ -746,7 +746,7 @@ def test_a_failed_release_step_is_reported_at_warning_with_its_pid(
         f"the release failure must log at WARNING; got level {records[0].levelno}"
     )
     message = records[0].getMessage()
-    assert "capture finalisation" in message, (
+    assert "capture finalization" in message, (
         f"the record must name the failed step; got {message!r}"
     )
     assert "4000011" in message, f"the record must name the run's pid; got {message!r}"
