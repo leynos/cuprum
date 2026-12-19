@@ -29,6 +29,11 @@ def _install_package_stub() -> None:
 def main(argv: list[str] | None = None) -> int:
     """Load the supervisor runtime and run it.
 
+    Parameters
+    ----------
+    argv : list[str] | None, optional
+        Arguments the runtime should parse; ``None`` uses ``sys.argv[1:]``.
+
     Returns
     -------
     int

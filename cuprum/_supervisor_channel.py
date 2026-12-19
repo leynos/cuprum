@@ -30,6 +30,13 @@ def send_terminate_request(control: socket.socket, *, force: bool) -> None:
     The timeout bounds a channel whose peer has stopped reading; blocking mode
     is restored either way so the reader keeps its non-blocking contract.
 
+    Parameters
+    ----------
+    control : socket.socket
+        The non-blocking control-channel socket owned by the wrapper.
+    force : bool
+        Whether to request the forced ``SIGKILL`` phase immediately.
+
     Raises
     ------
     OSError

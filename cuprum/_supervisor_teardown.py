@@ -143,6 +143,11 @@ def _escalation_wait(teardown_deadline: float | None) -> float:
     When a caller supplies the whole teardown's deadline, an escalation wait
     draws on what remains of it rather than starting a fresh forced wait, so a
     lost status cannot push the teardown past its documented bound.
+
+    Returns
+    -------
+    float
+        The bounded wait in seconds.
     """
     if teardown_deadline is None:
         return _FORCED_EXIT_WAIT_S

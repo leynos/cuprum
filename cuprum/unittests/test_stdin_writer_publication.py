@@ -14,6 +14,7 @@ the close has demonstrably begun and cannot yet have finished.
 from __future__ import annotations
 
 import asyncio
+import types
 import typing as typ
 
 import pytest
@@ -132,3 +133,62 @@ def test_payload_writer_publishes_its_failure_before_the_close_suspends() -> Non
             await asyncio.wait_for(task, _WATCHDOG_S)
 
     asyncio.run(_drive())
+
+
+class _FailingCloseStdin(_ParkingStdin):
+    """Stdin transport whose close raises an unclassified failure."""
+
+    async def drain(self) -> None:
+        """Complete immediately; the payload always fits."""
+        await asyncio.sleep(0)
+
+    async def wait_closed(self) -> None:
+        """Raise a failure outside the pipe-close classifiers."""
+        message = "unexpected close failure"
+        raise ValueError(message)
+
+
+def test_the_writer_records_completion_when_close_raises() -> None:
+    """A close failure must not leave the writer without a completion stamp."""
+    stdin = _FailingCloseStdin(asyncio.Event(), asyncio.Event())
+    process = typ.cast("asyncio.subprocess.Process", _FakeProcess(stdin))
+    log = _StdinWriterLog()
+    observation = typ.cast(
+        "_StageObservation", types.SimpleNamespace(monotonic_clock=lambda: 12.5)
+    )
+
+    with pytest.raises(ValueError, match="unexpected close failure"):
+        asyncio.run(_write_stdin(process, b"payload", observation, log))
+
+    assert log.completed_at == pytest.approx(12.5), (
+        "the writer must stamp its completion even when close raises; got "
+        f"{log.completed_at!r}"
+    )
+
+
+def test_the_writer_records_completion_when_close_is_cancelled() -> None:
+    """A cancellation during close must still stamp the writer's completion."""
+
+    async def _drive() -> _StdinWriterLog:
+        """Cancel the writer while its close is parked and return the log."""
+        close_started = asyncio.Event()
+        release = asyncio.Event()
+        stdin = _ParkingStdin(close_started, release)
+        process = typ.cast("asyncio.subprocess.Process", _FakeProcess(stdin))
+        log = _StdinWriterLog()
+        observation = typ.cast(
+            "_StageObservation",
+            types.SimpleNamespace(monotonic_clock=lambda: 34.5),
+        )
+        task = asyncio.create_task(_write_stdin(process, b"payload", observation, log))
+        await asyncio.wait_for(close_started.wait(), _WATCHDOG_S)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, _WATCHDOG_S)
+        return log
+
+    log = asyncio.run(_drive())
+    assert log.completed_at == pytest.approx(34.5), (
+        "a cancelled close must still stamp the writer's completion; got "
+        f"{log.completed_at!r}"
+    )

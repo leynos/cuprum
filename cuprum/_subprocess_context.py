@@ -165,6 +165,13 @@ def reject_unsupported_supervision(
     or a detached launch would silently deliver no supervision, which is the
     one outcome the policy's design rules out.
 
+    Parameters
+    ----------
+    policy : ProcessGroupPolicy
+        The process-group policy the caller requested.
+    entry_point : str
+        The public entry-point name reported in the refusal message.
+
     Raises
     ------
     ValueError

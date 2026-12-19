@@ -37,7 +37,6 @@ from cuprum import (
 )
 from tests.helpers.process_exit import ExitObservation, observe_exit
 from tests.helpers.timeouts import (
-    process_is_running,
     wait_for_pid_file,
 )
 
@@ -231,10 +230,20 @@ async def start_tree(
 
 
 def assert_running(pid: int, *, context: str) -> None:
-    """Fail unless *pid* is a live process."""
-    assert process_is_running(pid), (
+    """Fail unless *pid* is a live, non-zombie process.
+
+    A zombie still answers a null signal, so the probe asks the scheduler
+    state instead. An unobservable host fails the case rather than skipping
+    it, because this precondition is what makes the later cleanup assertion
+    meaningful.
+    """
+    observed = observe_exit(pid)
+    assert observed is not ExitObservation.UNOBSERVABLE, (
+        f"{context}: the host cannot observe whether pid {pid} is running"
+    )
+    assert observed is ExitObservation.RUNNING, (
         f"{context}: process {pid} must be running before the event under "
-        "test, or the assertion afterwards cannot prove cleanup"
+        f"test; observed {observed.name}"
     )
 
 
@@ -249,8 +258,9 @@ async def wait_dead(pid: int, *, context: str) -> None:
     the case is skipped rather than failed.
     """
     observed = await asyncio.to_thread(_observe_exit_within, pid, _EXIT_WINDOW_S)
-    if observed is ExitObservation.UNOBSERVABLE:
-        pytest.skip(f"{context}: the host cannot observe whether pid {pid} exited")
+    assert observed is not ExitObservation.UNOBSERVABLE, (
+        f"{context}: the host cannot observe whether pid {pid} exited"
+    )
     assert observed is ExitObservation.EXITED, (
         f"{context}: process {pid} must have exited; observed {observed.name}"
     )
@@ -266,8 +276,9 @@ async def wait_reaped(pid: int, *, context: str) -> None:
     for ``ProcessLookupError``, which only a reaped pid produces.
     """
     reaped = await asyncio.to_thread(_reaped_within, pid, _EXIT_WINDOW_S)
-    if reaped is None:
-        pytest.skip(f"{context}: the host cannot observe whether pid {pid} was reaped")
+    assert reaped is not None, (
+        f"{context}: the host cannot observe whether pid {pid} was reaped"
+    )
     assert reaped, (
         f"{context}: process {pid} must be reaped, not merely exited; an "
         "unreaped zombie still answers a null signal"
@@ -307,13 +318,31 @@ def os_kill_and_wait(pid_file: Path, *, context: str) -> None:
     armed and there is nothing to clean up. The kill is best-effort: the run
     under test may already have removed the worker.
     """
+    kill_recorded_worker(pid_file, context=context)
+
+
+def kill_recorded_worker(pid_file: Path, *, context: str) -> int | None:
+    """Kill a recorded worker if it is still running and return its pid.
+
+    This is a cleanup helper for ``finally`` blocks. It never skips and never
+    raises for a missing pid file; a still-running survivor is signalled and
+    then waited for best-effort so an active assertion failure is never
+    replaced by a cleanup outcome.
+
+    Returns
+    -------
+    int | None
+        The recorded pid, or ``None`` when the worker never wrote its file.
+    """
+    _ = context
     if not pid_file.exists():
-        return
+        return None
     pid = int(pid_file.read_text())
     if observe_exit(pid) is ExitObservation.RUNNING:
         with contextlib.suppress(ProcessLookupError):
             os.kill(pid, signal.SIGKILL)
-    asyncio.run(wait_dead(pid, context=context))
+    _observe_exit_within(pid, _EXIT_WINDOW_S)
+    return pid
 
 
 @contextlib.contextmanager
@@ -370,6 +399,7 @@ __all__ = [
     "_reap_on_failure_async",
     "assert_running",
     "captured_text",
+    "kill_recorded_worker",
     "os_kill_and_wait",
     "python_command",
     "start_tree",

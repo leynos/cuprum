@@ -170,6 +170,34 @@ def test_an_incomplete_cleanup_is_reported(
         )
 
 
+def test_a_clean_final_record_produces_no_incomplete_report(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A clean final record logs nothing and emits no incomplete-cleanup event."""
+    final = _Final(
+        status=0,
+        exit_code=0,
+        usage=_Usage(4096, 0.1, 0.2),
+        survivors=(),
+        signals_failed=(),
+        reap_failures=(),
+        budget_expired=False,
+        elapsed_s=0.25,
+    )
+    recorder = _RecordingObservation()
+    observation = typ.cast("_StageObservation", recorder)
+
+    with caplog.at_level(logging.WARNING, logger="cuprum._group_teardown"):
+        report_supervised_final(observation, 4_000_004, final, 0)
+
+    assert not caplog.records, (
+        f"a clean cleanup must not log an incomplete record; got {caplog.messages!r}"
+    )
+    assert not recorder.events, (
+        f"a clean cleanup must not emit a group_teardown event; got {recorder.events!r}"
+    )
+
+
 def test_a_missing_final_record_is_reported(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
@@ -553,7 +581,7 @@ def test_a_forced_wait_status_error_settles_on_the_remaining_allowance(
         "the forced-wait settlement must be bounded by the run's remainder, "
         "not handed the full allowance again"
     )
-    assert seen[0] == 0.0, (
+    assert seen[0] == pytest.approx(0.0), (
         f"the allowance is spent, so the remainder must be zero; got {seen[0]!r}"
     )
 
@@ -594,7 +622,7 @@ def test_a_late_status_error_settles_on_the_remaining_allowance(
 
     assert not settled, "a missing status is not a settled teardown"
     assert seen, "the late status error must reach the settlement"
-    assert 0.0 <= seen[0] <= 0.1, (
+    assert 0.0 <= seen[0] <= 0.05, (
         "the settlement must get the run's true remainder, about 0.02, not a "
         f"fresh allowance; got {seen[0]!r}"
     )

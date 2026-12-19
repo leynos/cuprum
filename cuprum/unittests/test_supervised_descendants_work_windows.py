@@ -90,6 +90,10 @@ def test_a_lost_final_record_keeps_on_time_work(
             "every ready line's callback must complete, not just one; got "
             f"{completed!r}"
         )
+        assert len(finished) == len(started) >= 2, (
+            "every started callback must record its finish; started "
+            f"{len(started)}, finished {len(finished)}"
+        )
         assert result.exit_code == 0, (
             f"on-time work must survive an unproven cleanup; got {result!r}"
         )

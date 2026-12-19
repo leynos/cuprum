@@ -74,6 +74,13 @@ def direct_spawn_config(
 ) -> DirectProcessConfig:
     """Return the ordinary direct-child spawn configuration.
 
+    Parameters
+    ----------
+    execution : _SubprocessExecution
+        The resolved run inputs, process-group policy, and observation.
+    opened : collections.abc.Mapping[str, int]
+        Descriptors already opened for file-backed stdio targets.
+
     Returns
     -------
     DirectProcessConfig
@@ -97,6 +104,13 @@ def supervised_spawn_config(
 
     The supervisor is spawned in the caller's session and needs the command's
     resolved environment, directory, stdio, and grace rather than its own.
+
+    Parameters
+    ----------
+    execution : _SubprocessExecution
+        The resolved run inputs, process-group policy, deadline, and clock.
+    opened : collections.abc.Mapping[str, int]
+        Descriptors already opened for file-backed stdio targets.
 
     Returns
     -------

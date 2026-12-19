@@ -79,6 +79,11 @@ def install_signal_handlers(flags: dict[str, bool]) -> _WakeUpPipe:
     created or relocated, so a supervisor that cannot install its handlers
     exits without leaving either end open.
 
+    Parameters
+    ----------
+    flags : dict[str, bool]
+        The mutable run state whose ``terminate`` flag the handlers set.
+
     Returns
     -------
     _WakeUpPipe

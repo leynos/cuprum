@@ -26,16 +26,14 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
+from cuprum._cleanup_windows import _INCOMPLETE_CLEANUP_DRAIN_S
+from cuprum._stream_late_io import _INCOMPLETE_WORK_SETTLE_S
+from cuprum._stream_writer_completion import _WriterCompletion
 from cuprum._subprocess_stream_deadline import (
     _CollectionExpiredError,
     _continue_after_wait,
     _drain_bound,
     _DrainState,
-)
-from cuprum._subprocess_stream_post_exit import (
-    _INCOMPLETE_CLEANUP_DRAIN_S,
-    _INCOMPLETE_WORK_SETTLE_S,
-    _WriterCompletion,
 )
 
 if typ.TYPE_CHECKING:

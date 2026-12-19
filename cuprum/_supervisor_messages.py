@@ -39,6 +39,11 @@ def _exited_message(ledger: _Ledger) -> dict[str, object]:
 def final_message(record: _Final) -> dict[str, object]:
     """Render a final record as its wire message.
 
+    Parameters
+    ----------
+    record : _Final
+        The supervisor's final cleanup record.
+
     Returns
     -------
     dict[str, object]

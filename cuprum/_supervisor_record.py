@@ -11,14 +11,15 @@ This module owns the second one. Every fallible step is named for what it can
 fail at: :meth:`_SupervisorRecord.read_exit` publishes the exit report without
 starting settlement, :meth:`_SupervisorRecord.start_cleanup` starts the
 settlement task on request, :meth:`_SupervisorRecord.read_final` stops at end
-of stream, :meth:`_SupervisorRecord.settle_cleanup` reaps the supervisor and
-records whether its cleanup can be trusted, and
+of stream, :meth:`_SupervisorRecord.settle_and_record_cleanup` reaps the
+supervisor and records whether its cleanup can be trusted, and
 :meth:`_SupervisorRecord.mark_cleanup` records an outcome a *caller* forced.
 The allowance the host spent is recorded here too, because a later settlement
 in the same run must not start a second one.
 
-Only the standard library is imported, and nothing here signals a process: the
-handle owns delivery, this unit only records what the replies mean.
+Only the standard library and the stdlib-only cleanup windows leaf are
+imported, and nothing here signals a process: the handle owns delivery, this
+unit only records what the replies mean.
 """
 
 from __future__ import annotations
@@ -28,6 +29,7 @@ import dataclasses as dc
 import time
 import typing as typ
 
+from cuprum._cleanup_windows import _observation_clock
 from cuprum._rusage import ChildResourceUsage
 from cuprum._supervised_cleanup_report import report_supervised_final
 from cuprum._supervisor_diagnostics import (
@@ -121,9 +123,7 @@ class _SupervisorRecord:
         measured on the same clock the run's deadline is.
         """
         self.observation = observation
-        clock = getattr(observation, "monotonic_clock", None)
-        if callable(clock):
-            self.clock = clock
+        self.clock = _observation_clock(observation)
 
     def set_cleanup_grace(self, grace: float) -> None:
         """Bound cleanup settlement by the run's grace plus the allowance."""
@@ -216,21 +216,20 @@ class _SupervisorRecord:
             )
         self.returncode = record.exit_code
 
-    async def settle_cleanup(
+    async def settle_and_record_cleanup(
         self,
         final: _Final | None,
         read_final: cabc.Callable[[], cabc.Awaitable[_Final | None]],
     ) -> _CleanupOutcome:
-        """Read the final record, reap the supervisor, and report the outcome.
+        """Wait for the supervisor, read its final record, and record cleanup.
 
         *read_final* is supplied by the handle rather than called here so the
         handle's own seam stays the one a test can replace: the record unit
         never resolves a name the handle does not publish.
 
-        This is a query over the supervisor's own state: it records the cleanup
-        fields and returns what it found. Publishing the outcome is the
-        caller's, so a settlement can be asserted without a reporting double,
-        and closing the control socket belongs to the handle that owns it.
+        Publishing the outcome is the caller's, so a settlement can be asserted
+        without a reporting double, and closing the control socket belongs to
+        the handle that owns it.
 
         Returns
         -------
@@ -267,7 +266,7 @@ class _SupervisorRecord:
     ) -> None:
         """Settle the cleanup, report it, and release the control socket."""
         try:
-            outcome = await self.settle_cleanup(final, read_final)
+            outcome = await self.settle_and_record_cleanup(final, read_final)
             self.report_cleanup(outcome)
         finally:
             self._control.close()

@@ -10,6 +10,9 @@ contract that a whole-run test can only observe by accident.
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import subprocess  # ruff: ignore[suspicious-subprocess-import] - the probe needs an isolated interpreter.
+import sys
 import types
 import typing as typ
 
@@ -25,8 +28,11 @@ from cuprum._shielded_cleanup import _run_shielded_step
 from cuprum._supervisor_pipes import _feed_stdin, _release_failed_startup
 
 if typ.TYPE_CHECKING:
+    from pathlib import Path
+
     from cuprum._pipeline_types import _EventDetails, _StageObservation
     from cuprum._subprocess_execution import _SubprocessExecution
+    from cuprum._supervisor_protocol import _Final
 
 
 def test_a_shielded_step_reports_its_value() -> None:
@@ -308,7 +314,7 @@ def test_work_active_ignores_a_finished_writer_without_callbacks() -> None:
 
 def test_watch_writer_completion_records_an_already_done_writer() -> None:
     """A writer already finished is stamped from its recorded completion."""
-    from cuprum._subprocess_stream_post_exit import _watch_writer_completion
+    from cuprum._stream_writer_completion import _watch_writer_completion
 
     async def run_case() -> object:
         """Watch a writer that has already completed."""
@@ -333,3 +339,235 @@ def test_watch_writer_completion_records_an_already_done_writer() -> None:
         f"got {completion.finished_at!r}"
     )
     assert completion.cancelled is False, "a finished writer was not cancelled"
+
+
+# ---------------------------------------------------------------------------
+# Cleanup diagnostics, stdin hold, spill close, and supervisor stream hygiene
+# ---------------------------------------------------------------------------
+
+
+def _final(
+    *,
+    survivors: tuple[int, ...] = (),
+    signals_failed: tuple[int, ...] = (),
+    reap_failures: tuple[int, ...] = (),
+    budget_expired: bool = False,
+) -> _Final:
+    """Return a final record carrying the supplied diagnostic fields."""
+    from cuprum._supervisor_protocol import _Final, _Usage
+
+    return _Final(
+        status=0,
+        exit_code=0,
+        usage=_Usage(4096, 0.1, 0.2),
+        survivors=survivors,
+        signals_failed=signals_failed,
+        reap_failures=reap_failures,
+        budget_expired=budget_expired,
+        elapsed_s=0.5,
+    )
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        pytest.param("survivors", (101,), id="survivors"),
+        pytest.param("signals_failed", (102,), id="signals-failed"),
+        pytest.param("reap_failures", (103,), id="reap-failures"),
+        pytest.param("budget_expired", True, id="budget-expired"),
+    ],
+)
+def test_has_cleanup_diagnostics_is_true_for_each_field_alone(
+    field: str,
+    value: object,
+) -> None:
+    """Each cleanup diagnostic on its own makes the final record incomplete."""
+    from cuprum._supervisor_diagnostics import _has_cleanup_diagnostics
+
+    final = _final(**{field: value})
+
+    assert _has_cleanup_diagnostics(final), (
+        f"a final record with only {field}={value!r} must be incomplete"
+    )
+
+
+def test_has_cleanup_diagnostics_is_false_when_all_clear() -> None:
+    """A final record with no diagnostic fact is a clean cleanup."""
+    from cuprum._supervisor_diagnostics import _has_cleanup_diagnostics
+
+    assert not _has_cleanup_diagnostics(_final()), (
+        "a clean final record must not be classified as incomplete"
+    )
+
+
+def test_hold_stdin_writer_awaits_a_pending_writer() -> None:
+    """The hold waits until a still-running writer has finished."""
+    from cuprum._subprocess_stdin_hold import _hold_stdin_writer
+
+    async def run_case() -> bool:
+        """Start a writer, hold it, and check it finished inside the hold."""
+        release = asyncio.Event()
+
+        async def writer() -> None:
+            """Wait for the release before finishing."""
+            await release.wait()
+
+        task = asyncio.ensure_future(writer())
+        hold = asyncio.ensure_future(_hold_stdin_writer(task))
+        await asyncio.sleep(0)
+        assert not hold.done(), "the hold must not return while the writer runs"
+        release.set()
+        await asyncio.wait_for(hold, 5.0)
+        return task.done()
+
+    assert asyncio.run(run_case()), "the pending writer must be awaited to completion"
+
+
+def test_hold_stdin_writer_records_a_finished_writer_failure() -> None:
+    """A writer that already failed publishes its exception on the log."""
+    from cuprum._subprocess_stdin_hold import _hold_stdin_writer
+    from cuprum._subprocess_task_outcomes import _StdinWriterLog
+
+    error = RuntimeError("writer failed")
+
+    async def failing() -> None:
+        """Fail after yielding once."""
+        await asyncio.sleep(0)
+        raise error
+
+    async def run_case() -> _StdinWriterLog:
+        """Run a failing writer to completion, then hold it."""
+        task = asyncio.ensure_future(failing())
+        with contextlib.suppress(RuntimeError):
+            await task
+        log = _StdinWriterLog()
+        await _hold_stdin_writer(task, log)
+        return log
+
+    log = asyncio.run(run_case())
+
+    assert log.error is error, (
+        f"the finished writer's failure must be recorded; got {log.error!r}"
+    )
+
+
+def test_close_and_unlink_spill_closes_the_handle_and_removes_the_path(
+    tmp_path: Path,
+) -> None:
+    """The spill cleanup closes the handle and unlinks its path missing-ok."""
+    from cuprum._capture_spill_io import _close_and_unlink_spill, _SpillIo
+
+    path = tmp_path / "spill.bin"
+    handle = path.open("wb")
+    handle.write(b"data")
+    handle.flush()
+    closed: list[bool] = []
+
+    class _RecordingHandle:
+        """Wrap the real handle to observe its close."""
+
+        def __init__(self, inner: typ.IO[bytes]) -> None:
+            self._inner = inner
+            self.name = inner.name
+
+        def close(self) -> None:
+            self._inner.close()
+            closed.append(True)
+
+    asyncio.run(_close_and_unlink_spill(_SpillIo(), _RecordingHandle(handle)))
+
+    assert closed, "the spill handle must be closed"
+    assert not path.exists(), "the spill path must be removed"
+    # A second close and unlink of an absent name must not raise.
+    asyncio.run(
+        _close_and_unlink_spill(
+            _SpillIo(), typ.cast("typ.IO[bytes]", _RecordingHandle(handle))
+        )
+    )
+
+
+def test_reclaim_after_failure_runs_forced_cleanup_with_request_grace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Reclaim applies the spawn request's grace and forces cleanup."""
+    from cuprum import _supervisor_signals
+    from cuprum._supervisor_cleanup import _Ledger
+    from cuprum._supervisor_records import _SpawnRequest
+
+    seen: list[tuple[float, bool]] = []
+
+    def fake_cleanup(ledger: _Ledger, *, grace: float, force: bool) -> None:
+        """Record the cleanup arguments and mark the command reaped."""
+        seen.append((grace, force))
+        ledger.status = 0
+
+    class _Command:
+        """A command double that must not be killed once reaped."""
+
+        def __init__(self) -> None:
+            self.command_calls: list[str] = []
+
+        def kill(self) -> None:
+            self.command_calls.append("kill")
+
+        def wait(self, timeout: float | None = None) -> int:
+            self.command_calls.append("wait")
+            return 0
+
+    monkeypatch.setattr(_supervisor_signals, "_cleanup", fake_cleanup)
+    request = _SpawnRequest(argv=("/bin/true",), env=None, cwd=None, grace=0.7)
+    ledger = _Ledger(command_pid=4_000_010)
+    command = _Command()
+
+    _supervisor_signals.reclaim_after_failure(
+        typ.cast("typ.Any", command),
+        ledger,
+        request,
+    )
+
+    assert seen == [(0.7, True)], (
+        f"reclaim must run forced cleanup with the request grace; got {seen!r}"
+    )
+    assert not command.command_calls, (
+        "a command already reaped by cleanup must not be killed or waited on"
+    )
+
+
+def test_close_standard_streams_releases_unprotected_standard_descriptors() -> None:
+    """Closing standard streams leaves the protected channel open."""
+    probe = (
+        "import os\n"
+        "from cuprum import _supervisor_signals\n"
+        "for fd in (0, 2):\n"
+        "    try:\n"
+        "        os.close(fd)\n"
+        "    except OSError:\n"
+        "        pass\n"
+        "read_fd, write_fd = os.pipe()\n"
+        "if read_fd != 0:\n"
+        "    os.dup2(read_fd, 0)\n"
+        "    os.close(read_fd)\n"
+        "if write_fd != 2:\n"
+        "    os.dup2(write_fd, 2)\n"
+        "    os.close(write_fd)\n"
+        "_supervisor_signals.close_standard_streams(protected=1)\n"
+        "def opened(fd):\n"
+        "    try:\n"
+        "        os.fstat(fd)\n"
+        "    except OSError:\n"
+        "        return False\n"
+        "    return True\n"
+        "assert not opened(0), 'standard input was not released'\n"
+        "assert not opened(2), 'standard error was not released'\n"
+        "assert opened(1), 'the protected channel must stay open'\n"
+    )
+    result = subprocess.run(  # ruff: ignore[subprocess-without-shell-equals-true] - fixed argv with no shell.
+        [sys.executable, "-I", "-c", probe],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, (
+        "closing standard streams must release every unprotected descriptor; "
+        f"stderr={result.stderr!r}"
+    )

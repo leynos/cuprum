@@ -19,14 +19,14 @@ if typ.TYPE_CHECKING:
     from cuprum._subprocess_wait_types import _DrainPair
 
 from cuprum._line_callbacks import _LineActivity
+from cuprum._stream_capture_finalize import (
+    _finalize_captures_and_raise_if_io_finished_late,
+)
+from cuprum._stream_late_io import _late_io_after_drain
+from cuprum._stream_writer_completion import _WriterCompletion
 from cuprum._subprocess_stream_deadline import (
     _drain_bound,
     _DrainState,
-)
-from cuprum._subprocess_stream_post_exit import (
-    _finalize_captures_and_raise_if_io_finished_late,
-    _late_io_after_drain,
-    _WriterCompletion,
 )
 from cuprum._subprocess_timeout import _SubprocessTimeoutError
 from cuprum._supervisor_teardown import settle_supervised_cleanup
@@ -289,7 +289,7 @@ def test_late_io_finalizes_captures_before_raising(
         finalized.append((drains_argument, captures_argument))
 
     monkeypatch.setattr(
-        "cuprum._subprocess_stream_post_exit._finalize_capture_handles",
+        "cuprum._stream_capture_finalize._finalize_capture_handles",
         record_finalize,
     )
 

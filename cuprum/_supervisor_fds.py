@@ -29,6 +29,11 @@ def above_standard(descriptor: int) -> int:
     closed once relocated, and also when relocation fails, so a caller that
     hands a descriptor over never has to close it again.
 
+    Parameters
+    ----------
+    descriptor : int
+        The open descriptor to keep out of the standard-stream slots.
+
     Returns
     -------
     int

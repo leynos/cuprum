@@ -35,7 +35,7 @@ from cuprum._shielded_cleanup import (
 from cuprum._shielded_cleanup import (
     _ShieldedStepFailure as _ShieldedStepFailure,
 )
-from cuprum._signal_reporting import signal_target_or_report
+from cuprum._signal_reporting import SignalDelivery, signal_target_or_report
 from cuprum._supervisor_process import terminate_supervised_process
 from cuprum._supervisor_teardown import supervised_view
 
@@ -179,11 +179,14 @@ async def _terminate_process_with_wait(
         owns_group=owns_group,
     ):
         return _NO_STOP
-    if not signal_target_or_report(
-        process,
-        observation=observation,
-        owns_group=owns_group,
-        group_signal=signal.SIGTERM,
+    if (
+        signal_target_or_report(
+            process,
+            observation=observation,
+            owns_group=owns_group,
+            group_signal=signal.SIGTERM,
+        )
+        is not SignalDelivery.DELIVERED
     ):
         return _NO_STOP
     # Past this point the graceful signal reached the child, whatever happens

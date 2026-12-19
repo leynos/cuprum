@@ -20,14 +20,12 @@ if typ.TYPE_CHECKING:
     from cuprum._subprocess_wait_types import _DrainPair, _RunTaskOwnership
 
 from cuprum._process_lifecycle import _shielded_cleanup
-from cuprum._subprocess_stream_deadline import (
-    _CollectionContext,
-)
 from cuprum._subprocess_stream_settlement import (
     _dispose_timer,
     _reclaim_expired_settlement,
     _reconcile_bounded,
 )
+from cuprum._subprocess_wait_types import _CollectionContext
 from cuprum.unittests._stream_contract_support import _owned_tasks
 from cuprum.unittests._supervisor_review_support import (
     _posix_only,

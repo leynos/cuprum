@@ -126,8 +126,10 @@ afterwards. It reaps the supervisor through the existing `_Wait4Process` and
 reports the command's pid, exit status, and usage. Every command-attributed
 event, log record, and result field that carries a pid therefore names the
 command. The startup-reclamation diagnostic
-(`cuprum.supervised_reclaim_failed`) names the supervisor instead, because it
-fires during the handshake, before the command pid is known.
+(`cuprum.supervised_reclaim_failed`) names the supervisor instead, because the
+process that did not exit is the supervisor; the host may have recovered a
+`started` record from the channel before reporting, but the command's own pid is
+not the process the diagnostic is about.
 
 ### Cleanup
 
@@ -203,11 +205,13 @@ leave a live command and its descendants unless the host reclaims them. The
 host therefore writes a forced terminate request to the control channel before
 it waits for the supervisor. The frame is buffered if the supervisor is still
 starting and is read when it reaches its wait loop, so the command is cleaned
-up even though the host has stopped reading records. The host then waits two
-seconds for the supervisor to settle, sends `SIGKILL` only as a last resort,
-and closes the channel. A supervisor that outlives that bound is reported by the
-`cuprum.supervised_reclaim_failed` diagnostic rather than passed over in
-silence.
+up even though the host has stopped reading records. The host then spends one
+shared two-second budget on the supervisor: the graceful wait takes at most
+half, the forced wait after `SIGKILL` takes at most the other half, and draining
+any records left on the channel takes whatever remains. The host sends
+`SIGKILL` only as a last resort and closes the channel. A supervisor that
+outlives the budget is reported by the `cuprum.supervised_reclaim_failed`
+diagnostic rather than passed over in silence.
 
 A command the supervisor cannot create keeps its kernel error: a missing
 executable is still `FileNotFoundError`.

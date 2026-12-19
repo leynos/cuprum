@@ -1053,7 +1053,7 @@ differs; injected-double tests assert the double was actually called.
   `f885c50ef`) before pushing them, so CodeRabbit checked the old head and
   could not find the fixes it was asked to confirm. The dispositions were then
   re-posted against the head that actually contains them. Pushing before asking
-  for confirmation is the rule this cost me.
+  for confirmation is the rule this round reinforced.
 - 2026-12-16: Rebased onto `main` at `d4b7b4e4a`. One conflict, in
   `docs/users-guide.md`: both sides added a section at the same point. Both are
   wanted and neither has a table, so both were kept — `main`'s "Choose between
@@ -1133,7 +1133,7 @@ differs; injected-double tests assert the double was actually called.
     startup takes about 0.1 s, so two seconds is ample; no earlier case leaves
     a live worker; and a deliberately planted orphan does not break it either.
   - It reproduces only when `_check_timeout` runs inside `main`, which narrows
-    it to state the full sequence leaves and my per-case probes did not
+    it to state the full sequence leaves and per-case probes did not
     reproduce. Raising the timeout to five seconds did not change it, so it is
     not a scheduling race.
   - A refactor of the two scripts' duplicated helpers was written, measured
@@ -1497,9 +1497,9 @@ it was replaced with
 read end with a grandchild that never drains, so the graceful close cannot
 flush, and then reads the transport's real pipe.
 
-Round 44 closed the review with two corrections of my own. The first was a
-claim I had posted: the shared consumer settle was said to be bounded, and it
-was not. `_settle_consumers` awaited an unbounded `asyncio.gather`, so a reader
+Round 44 closed the review with two corrections. The first corrected a claim
+posted in the review replies: the shared consumer settle was said to be
+bounded, and it was not. `_settle_consumers` awaited an unbounded `asyncio.gather`, so a reader
 that suppresses cancellation held the drain and the caller with it; only the
 expiry paths were bounded. The gather now settles inside `_READER_SETTLE_S`,
 half of `_INCOMPLETE_CLEANUP_DRAIN_S` so the outer allowance always outlasts

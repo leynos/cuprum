@@ -43,6 +43,16 @@ def _stream_names_for(
     stdout, as the direct drain's single-reader test cases expect. A pipeline
     carries its own names, because it has one stderr reader per stage plus a
     final stdout reader and so cannot be labelled by position here.
+
+    Returns
+    -------
+    tuple[CaptureStreamName, ...]
+        The stream identities in direct-run order.
+
+    Raises
+    ------
+    ValueError
+        If the consumer tuple has more readers than the fixed two streams.
     """
     if len(consumers) == 1:
         return ("stdout",)
@@ -100,6 +110,11 @@ async def _gather_within_window(
     list[_CapturedDrain | BaseException | None]
         One entry per input, in input order; an abandoned reader contributes
         ``None``, which the caller decodes to its stream's empty capture.
+
+    Raises
+    ------
+    ValueError
+        If the stream names do not match the consumers one for one.
     """
     names = _stream_names_for(consumers) if stream_names is None else stream_names
     if len(names) != len(consumers):
