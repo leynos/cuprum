@@ -52,6 +52,7 @@ _FAILURE_STATUS = 7
 _CHILD = """
 import json
 import os
+import select
 import signal
 import sys
 import time
@@ -63,13 +64,38 @@ if pid == 0:
     os.setsid()
     with open(os.environ["WORKER_MARKER"], "w", encoding="utf-8") as handle:
         handle.write(str(os.getpid()))
-    os.write(ready_write, b"1")
-    os.close(ready_write)
+    ready_mode = os.environ.get("WORKER_READY_MODE", "ready")
+    if ready_mode == "ready":
+        os.write(ready_write, b"1")
+        os.close(ready_write)
+    elif ready_mode == "stall":
+        time.sleep(60)
+    else:
+        os._exit(0)
     while True:
         time.sleep(60)
 os.close(ready_write)
-os.read(ready_read, 1)
+ready_timeout = float(os.environ.get("READINESS_TIMEOUT_S", "5.0"))
+ready, _, _ = select.select([ready_read], [], [], ready_timeout)
+ready_byte = os.read(ready_read, 1) if ready else b""
 os.close(ready_read)
+if ready_byte != b"1":
+    if not ready:
+        reason = f"worker did not signal readiness within {ready_timeout:g}s"
+    elif ready_byte == b"":
+        reason = "worker exited before signalling readiness"
+    else:
+        reason = f"worker signalled unexpected readiness byte {ready_byte!r}"
+    try:
+        os.kill(pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    try:
+        os.waitpid(pid, 0)
+    except ChildProcessError:
+        pass
+    print(reason, file=sys.stderr, flush=True)
+    raise SystemExit(1)
 if os.environ.get("WRITE_REPORT") == "1":
     fmt = os.environ.get("GC_COVERAGE_FORMAT", "json")
     formats = {

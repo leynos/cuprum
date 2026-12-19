@@ -17,7 +17,7 @@ from cuprum import RunOutputOptions, StdinStream
 from cuprum.sh import StdinSourceError
 from cuprum.unittests._supervised_descendants_support import (
     _linux_only,
-    os_kill_and_wait,
+    _reap_on_failure,
     supervised_context,
     tree_command,
 )
@@ -82,7 +82,5 @@ def test_an_unproven_run_reports_a_producer_that_fails_after_exit(
                 stdin=StdinStream(_produce_then_fail(exited)),
             )
 
-    try:
+    with _reap_on_failure(pid_file, context="unproven-producer worker"):
         asyncio.run(run_case())
-    finally:
-        os_kill_and_wait(pid_file, context="unproven-producer worker")

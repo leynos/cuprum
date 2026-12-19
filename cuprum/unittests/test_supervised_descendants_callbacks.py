@@ -23,7 +23,6 @@ from cuprum.unittests._supervised_descendants_support import (
     _linux_only,
     _reap_on_failure,
     assert_running,
-    kill_recorded_worker,
     supervised_context,
     tree_command,
     wait_dead,
@@ -74,10 +73,8 @@ def test_a_no_timeout_callback_beyond_the_work_window_times_out(
             f"the synthetic work window must be reported; got {excinfo.value.timeout!r}"
         )
 
-    try:
+    with _reap_on_failure(pid_file, context="work-window worker"):
         asyncio.run(run_case())
-    finally:
-        kill_recorded_worker(pid_file, context="work-window worker")
 
 
 def test_finished_callbacks_do_not_hold_a_long_timeout_open(
@@ -118,8 +115,8 @@ def test_finished_callbacks_do_not_hold_a_long_timeout_open(
             ),
         )
 
-    started = time.monotonic()
-    try:
+    with _reap_on_failure(pid_file, context="long-timeout worker"):
+        started = time.monotonic()
         result = asyncio.run(run_case())
         elapsed = time.monotonic() - started
         assert finished, "the active callback must finish, not be cancelled"
@@ -130,8 +127,6 @@ def test_finished_callbacks_do_not_hold_a_long_timeout_open(
             "settled work must not hold the run for its whole budget; "
             f"took {elapsed:.3f}s"
         )
-    finally:
-        kill_recorded_worker(pid_file, context="long-timeout worker")
 
 
 def test_a_parked_fragment_callback_is_bounded(
@@ -181,11 +176,9 @@ def test_a_parked_fragment_callback_is_bounded(
         leftovers = asyncio.all_tasks() - before - {asyncio.current_task()}
         assert not leftovers, f"the run left tasks behind: {leftovers!r}"
 
-    try:
+    with _reap_on_failure(pid_file, context="parked-fragment worker"):
         asyncio.run(run_case())
         assert "partial" in seen, "the fragment callback must have started"
-    finally:
-        kill_recorded_worker(pid_file, context="parked-fragment worker")
 
 
 def test_stream_cancellation_during_settlement_reconciles(

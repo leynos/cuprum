@@ -1,4 +1,4 @@
-"""The inherited-output helper releases every descriptor it acquires.
+"""Shared helpers and fixture readiness contracts for the contract scripts.
 
 ``run_with_inherited_output`` saves both standard descriptors, redirects them
 into one pipe, and reads the pipe back. The setup is several separate
@@ -6,21 +6,36 @@ acquisitions, and the interesting failure is a partial one: a run that raises
 must not leak the read end, and a save that fails must not leak the pipe it was
 about to redirect.
 
-The case counts the process's own descriptors across a raising run rather than
-asserting that some close was attempted, because a leaked descriptor is only
-visible in the count. It runs in a subprocess so the count is not polluted by
-anything else the test session has open.
+The readiness cases run the embedded child fixtures directly, through their
+parent-side handshakes, and require a missing, stalled, or prematurely exiting
+worker to fail within the bound while releasing any worker it started.
 """
 
 from __future__ import annotations
 
-import subprocess  # ruff: ignore[suspicious-subprocess-import] - the case must own a clean descriptor table.
+import os
+import shutil
+import signal
+import subprocess  # ruff: ignore[suspicious-subprocess-import] - the fixtures and probes are fixed argv with no shell expansion.
 import sys
-from pathlib import Path
+import typing as typ
 
 import pytest
 
-ROOT = Path(__file__).resolve().parents[2]
+from scripts.tests.supervised_fixture_support import (
+    ROOT,
+    child_env,
+    collect_output,
+    embedded_child_script,
+    fake_setsid_stub,
+    is_running,
+    release_pid_file,
+    start_fixture,
+    wait_for_exit,
+)
+
+if typ.TYPE_CHECKING:
+    from pathlib import Path
 
 _PROBE = """
 import os
@@ -131,3 +146,153 @@ def test_the_helper_releases_every_descriptor_it_acquires(tmp_path: Path) -> Non
     assert "setup_before=" in result.stdout, (
         f"the probe must report its partial-setup counts; got {result.stdout!r}"
     )
+
+
+_BASH_READY = pytest.mark.skipif(
+    sys.platform != "linux" or shutil.which("setsid") is None,
+    reason="the bash fixture needs Linux setsid",
+)
+_POSIX_SIGNALS = pytest.mark.skipif(
+    not hasattr(signal, "SIGKILL"),
+    reason="the fixture worker needs POSIX signals",
+)
+
+
+@_BASH_READY
+def test_the_bash_fixture_accepts_worker_readiness(tmp_path: Path) -> None:
+    """A worker that publishes its pid after setsid satisfies the fixture."""
+    marker = tmp_path / "success.pid"
+    report = tmp_path / "success.report"
+    process = start_fixture(
+        [
+            "/bin/bash",
+            "-c",
+            embedded_child_script("verify_supervised_bash_contract.py"),
+        ],
+        child_env(marker, report),
+    )
+    try:
+        wait_for_exit(process, timeout=10.0)
+        assert process.returncode == 0, "a ready worker must let the fixture pass"
+        assert marker.exists(), "the fixture must publish its worker pid"
+        assert report.exists(), "the fixture must run its body"
+    finally:
+        release_pid_file(marker)
+    status, stdout, stderr = collect_output(process)
+    assert status == 0, f"the ready fixture must exit zero; got {status}"
+    assert "coverage: 87.5%" in stdout, f"stdout was lost: {stdout!r}"
+    assert "coverage-note" in stderr, f"stderr was lost: {stderr!r}"
+
+
+@_BASH_READY
+@pytest.mark.parametrize(
+    "stub_body",
+    [
+        'printf "%s" "$$" > "$FAKE_SETSID_PID"\nexec sleep 60\n',
+        'printf "%s" "$$" > "$FAKE_SETSID_PID"\nexit 0\n',
+    ],
+    ids=["stall", "exit"],
+)
+def test_the_bash_fixture_fails_without_worker_readiness(
+    tmp_path: Path,
+    stub_body: str,
+) -> None:
+    """A bash worker that never signals readiness fails the fixture."""
+    marker = tmp_path / "unready.pid"
+    report = tmp_path / "unready.report"
+    worker_pid = tmp_path / "setsid.pid"
+    stub = fake_setsid_stub(tmp_path / "bin", stub_body)
+    env = child_env(
+        marker,
+        report,
+        FAKE_SETSID_PID=str(worker_pid),
+        READINESS_POLLS="5",
+        READINESS_POLL_INTERVAL="0.05",
+    )
+    env["PATH"] = f"{stub.parent}{os.pathsep}{env['PATH']}"
+    process = start_fixture(
+        [
+            "/bin/bash",
+            "-c",
+            embedded_child_script("verify_supervised_bash_contract.py"),
+        ],
+        env,
+    )
+    try:
+        wait_for_exit(process, timeout=10.0)
+        status, _stdout, stderr = collect_output(process)
+        assert status != 0, "an unready worker must fail the fixture"
+        assert "did not signal readiness" in stderr, (
+            f"the failure must name readiness; got {stderr!r}"
+        )
+        assert worker_pid.exists(), "the fake worker must have started"
+        started = int(worker_pid.read_text(encoding="utf-8"))
+        assert not is_running(started), (
+            "the fixture must release the unready worker before failing"
+        )
+    finally:
+        release_pid_file(marker)
+        release_pid_file(worker_pid)
+
+
+@_POSIX_SIGNALS
+def test_the_python_fixture_accepts_worker_readiness(tmp_path: Path) -> None:
+    """A worker that writes the readiness byte lets the Python fixture pass."""
+    marker = tmp_path / "python.pid"
+    report = tmp_path / "python.report"
+    child = embedded_child_script("verify_supervised_coverage_contract.py")
+    process = start_fixture(
+        [sys.executable, "-c", child],
+        child_env(marker, report, WORKER_READY_MODE="ready"),
+    )
+    try:
+        wait_for_exit(process, timeout=10.0)
+        assert process.returncode == 0, "a ready worker must let the fixture pass"
+        assert marker.exists(), "the ready worker must publish its pid"
+    finally:
+        release_pid_file(marker)
+    status, stdout, stderr = collect_output(process)
+    assert status == 0, f"the ready fixture must exit zero; got {status}"
+    assert "coverage: 87.5%" in stdout, f"stdout was lost: {stdout!r}"
+    assert "coverage-note" in stderr, f"stderr was lost: {stderr!r}"
+
+
+@_POSIX_SIGNALS
+@pytest.mark.parametrize(
+    ("mode", "reason"),
+    [
+        ("stall", "did not signal readiness"),
+        ("exit", "exited before signalling readiness"),
+    ],
+    ids=["stall", "exit"],
+)
+def test_the_python_fixture_fails_without_worker_readiness(
+    tmp_path: Path,
+    mode: str,
+    reason: str,
+) -> None:
+    """A Python worker that stalls or exits early fails the fixture."""
+    marker = tmp_path / "python-unready.pid"
+    report = tmp_path / "python-unready.report"
+    child = embedded_child_script("verify_supervised_coverage_contract.py")
+    process = start_fixture(
+        [sys.executable, "-c", child],
+        child_env(
+            marker,
+            report,
+            READINESS_TIMEOUT_S="0.2",
+            WORKER_READY_MODE=mode,
+        ),
+    )
+    try:
+        wait_for_exit(process, timeout=10.0)
+        status, _stdout, stderr = collect_output(process)
+        assert status != 0, "an unready worker must fail the fixture"
+        assert reason in stderr, f"the failure must say {reason!r}; got {stderr!r}"
+        assert marker.exists(), "the unready worker must have published its pid"
+        started = int(marker.read_text(encoding="utf-8"))
+        assert not is_running(started), (
+            "the fixture must release the unready worker before failing"
+        )
+    finally:
+        release_pid_file(marker)

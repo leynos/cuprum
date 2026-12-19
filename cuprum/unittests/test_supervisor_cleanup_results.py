@@ -10,6 +10,7 @@ import asyncio
 import dataclasses as dc
 import errno
 import logging
+import math
 import signal
 import typing as typ
 
@@ -581,8 +582,9 @@ def test_a_forced_wait_status_error_settles_on_the_remaining_allowance(
         "the forced-wait settlement must be bounded by the run's remainder, "
         "not handed the full allowance again"
     )
-    assert seen[0] == pytest.approx(0.0), (
-        f"the allowance is spent, so the remainder must be zero; got {seen[0]!r}"
+    assert math.isclose(seen[0], 0.0, rel_tol=0.0, abs_tol=0.0), (
+        "the allowance is spent, so the remainder must be exactly zero; got "
+        f"{seen[0]!r}"
     )
 
 

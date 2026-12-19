@@ -9,16 +9,20 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import dataclasses as dc
+import os
 import sys
 import types
 import typing as typ
 
+import pytest
+
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
+    from pathlib import Path
 
     from cuprum._stream_writer_completion import _WriterCompletion
     from cuprum._subprocess_execution import _SubprocessExecution
-    from cuprum._subprocess_wait_types import _RunTaskOwnership
+    from cuprum._subprocess_wait_types import _DrainPair, _RunTaskOwnership
 
 from cuprum._line_callbacks import _LineActivity
 from cuprum._stream_transport import _stream_transport
@@ -219,3 +223,96 @@ class _StampedDrain:
 
     writer: _WriterCompletion
     error: BaseException | None = None
+
+
+async def _park_until_released(release: asyncio.Event) -> None:
+    """Wait for *release*, absorbing any cancellation along the way.
+
+    A fresh event per turn would leave the task parked after the case sets
+    ``release``: it wakes, finds the flag set on the next turn, and only then
+    exits — or never, if it is parked on a cancellation it absorbed. Waiting on
+    ``release`` itself makes the flag the wake condition.
+    """
+    while not release.is_set():
+        try:
+            await release.wait()
+        except asyncio.CancelledError:
+            continue
+
+
+def _cancel_resistant_reader_task() -> tuple[
+    asyncio.Task[_DrainPair], asyncio.Event, asyncio.Event
+]:
+    """Return a parked reader task, its cancel signal, and its release."""
+    handling = asyncio.Event()
+    release = asyncio.Event()
+
+    async def never_stops() -> _DrainPair:
+        """Absorb every cancellation until the case releases it."""
+        while not release.is_set():
+            try:
+                await release.wait()
+            except asyncio.CancelledError:
+                handling.set()
+        msg = "the released reader owes no capture"
+        raise AssertionError(msg)
+
+    return asyncio.ensure_future(never_stops()), handling, release
+
+
+async def _await_released(
+    task: asyncio.Task[typ.Any],
+    *,
+    sentinel: str | None,
+    label: str,
+) -> None:
+    """Require a released helper task to finish, retrieving its outcome.
+
+    A bare ``asyncio.wait`` only observes the task: a reader that kept
+    running, or that failed for another reason, would pass silently. When
+    *sentinel* names the expected failure the released task must raise it;
+    otherwise the task must complete or be cancelled as arranged.
+    """
+    done, _ = await asyncio.wait({task}, timeout=2.0)
+    assert task in done, f"the released {label} must finish; it stayed pending"
+    if sentinel is not None:
+        with pytest.raises(AssertionError, match=sentinel):
+            await task
+        return
+    try:
+        await task
+    except asyncio.CancelledError:
+        assert task.cancelled(), f"the {label} must be cancelled, not fail"
+
+
+async def _assert_abandonment_released(
+    process: asyncio.subprocess.Process,
+    directory: Path,
+) -> None:
+    """Require both output pipes closed and no spill file left behind."""
+    assert _transport_is_closing(process.stdout), (
+        "the abandoned run's stdout transport must be released"
+    )
+    assert _transport_is_closing(process.stderr), (
+        "the abandoned run's stderr transport must be released"
+    )
+    assert not await asyncio.to_thread(os.listdir, directory), (
+        "the abandoned run's capture spill must be removed"
+    )
+
+
+@contextlib.asynccontextmanager
+async def _reader_reap_scope(
+    reader: asyncio.Task[_DrainPair],
+    release: asyncio.Event,
+) -> cabc.AsyncIterator[None]:
+    """Release a parked reader and await its expected failure afterwards."""
+    try:
+        yield
+    finally:
+        release.set()
+        await _await_released(
+            reader,
+            sentinel="owes no capture",
+            label="reader",
+        )

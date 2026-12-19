@@ -15,7 +15,6 @@ import typing as typ
 
 import pytest
 
-import cuprum._cleanup_windows as windows
 import cuprum._stream_drain_bound as bound
 from cuprum._stream_drain import _settle_consumers
 from cuprum._subprocess_wait_types import _DrainContext
@@ -33,6 +32,9 @@ pytestmark = _posix_only
 # Short enough that a case which must wait it out stays quick, and long enough
 # that a reader parked on an event never finishes inside it by accident.
 _WINDOW_S = 0.05
+# Generous observation bound: with the production bound removed the case must
+# fail promptly instead of waiting on a reader that never settles.
+_OBSERVATION_S = 5.0
 
 
 async def _park_ignoring_cancellation(release: asyncio.Event) -> _CapturedDrain:
@@ -90,16 +92,19 @@ def test_a_reader_that_ignores_cancellation_cannot_hold_the_drain(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The drain returns inside its window, reporting the reader it abandoned."""
-    monkeypatch.setattr(windows, "_READER_SETTLE_S", _WINDOW_S)
+    monkeypatch.setattr(bound, "_READER_SETTLE_S", _WINDOW_S)
     reported: list[object] = []
 
     async def run_case() -> list[_CapturedDrain | BaseException | None]:
         """Settle a reader that will not stop, releasing it afterwards."""
         reader, release = await _parked_reader()
         try:
-            return await _settle_consumers(
-                typ.cast("tuple[_StreamConsumerTask, ...]", (reader,)),
-                context=_context(reported.append),
+            return await asyncio.wait_for(
+                _settle_consumers(
+                    typ.cast("tuple[_StreamConsumerTask, ...]", (reader,)),
+                    context=_context(reported.append),
+                ),
+                timeout=_OBSERVATION_S,
             )
         finally:
             release.set()
@@ -118,7 +123,7 @@ def test_an_abandoned_reader_is_reported_on_the_drain_channel(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """An operator can see a teardown that had to give up on a reader."""
-    monkeypatch.setattr(windows, "_READER_SETTLE_S", _WINDOW_S)
+    monkeypatch.setattr(bound, "_READER_SETTLE_S", _WINDOW_S)
     reports: list[tuple[tuple[str, str], ...]] = []
 
     def record_failure(
@@ -137,9 +142,12 @@ def test_an_abandoned_reader_is_reported_on_the_drain_channel(
         """Settle a reader that will not stop, releasing it afterwards."""
         reader, release = await _parked_reader()
         try:
-            await _settle_consumers(
-                typ.cast("tuple[_StreamConsumerTask, ...]", (reader,)),
-                context=_context(lambda _event: None),
+            await asyncio.wait_for(
+                _settle_consumers(
+                    typ.cast("tuple[_StreamConsumerTask, ...]", (reader,)),
+                    context=_context(lambda _event: None),
+                ),
+                timeout=_OBSERVATION_S,
             )
         finally:
             release.set()
@@ -184,7 +192,7 @@ def test_a_legacy_drain_waits_for_a_reader_that_ignores_cancellation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Only a supervised context abandons a reader; the legacy gather waits."""
-    monkeypatch.setattr(windows, "_READER_SETTLE_S", _WINDOW_S)
+    monkeypatch.setattr(bound, "_READER_SETTLE_S", _WINDOW_S)
     reports: list[object] = []
 
     async def run_case() -> list[_CapturedDrain | BaseException | None]:
@@ -218,7 +226,7 @@ def test_pending_readers_are_reported_under_their_own_stream_names(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A multi-reader drain reports each pending reader by its own stream."""
-    monkeypatch.setattr(windows, "_READER_SETTLE_S", _WINDOW_S)
+    monkeypatch.setattr(bound, "_READER_SETTLE_S", _WINDOW_S)
     reports: list[tuple[tuple[str, str], ...]] = []
 
     def record_failure(
@@ -243,10 +251,13 @@ def test_pending_readers_are_reported_under_their_own_stream_names(
             readers.append(reader)
             releases.append(release)
         try:
-            await _settle_consumers(
-                tuple(readers),
-                stream_names=stream_names,
-                context=_context(lambda _event: None),
+            await asyncio.wait_for(
+                _settle_consumers(
+                    tuple(readers),
+                    stream_names=stream_names,
+                    context=_context(lambda _event: None),
+                ),
+                timeout=_OBSERVATION_S,
             )
         finally:
             for release in releases:

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses as dc
+import logging
 import os
 import sys
 import types
@@ -38,94 +39,47 @@ from cuprum.capture_policy import FileBackedCapture
 from cuprum.sh import ProcessGroupPolicy
 from cuprum.unittests._startup_abandon_support import _execution
 from cuprum.unittests._stream_contract_support import (
+    _assert_abandonment_released,
+    _await_released,
+    _cancel_resistant_reader_task,
     _owned_tasks,
+    _reader_reap_scope,
     _spawn_pipe_holder,
-    _transport_is_closing,
 )
 from cuprum.unittests._supervisor_review_support import _posix_only
 
 pytestmark = _posix_only
 
-
-async def _park_until_released(release: asyncio.Event) -> None:
-    """Wait for *release*, absorbing any cancellation along the way.
-
-    A fresh event per turn would leave the task parked after the case sets
-    ``release``: it wakes, finds the flag set on the next turn, and only then
-    exits — or never, if it is parked on a cancellation it absorbed. Waiting on
-    ``release`` itself makes the flag the wake condition.
-    """
-    while not release.is_set():
-        try:
-            await release.wait()
-        except asyncio.CancelledError:
-            continue
+_SETTLEMENT_LOGGER = "cuprum._subprocess_stream_settlement"
 
 
-def _park_a_reader_that_never_stops() -> tuple[
-    asyncio.Task[_DrainPair], asyncio.Event, asyncio.Event
-]:
-    """Return a cancel-resistant reader, its cancel signal, and its release."""
-    handling = asyncio.Event()
-    release = asyncio.Event()
-
-    async def never_stops() -> _DrainPair:
-        """Absorb every cancellation until the case releases it."""
-        while not release.is_set():
-            try:
-                await release.wait()
-            except asyncio.CancelledError:
-                handling.set()
-        msg = "the released reader owes no capture"
-        raise AssertionError(msg)
-
-    return asyncio.ensure_future(never_stops()), handling, release
-
-
-async def _await_released(
-    task: asyncio.Task[typ.Any],
+def _assert_settlement_abandonment_warning(
+    caplog: pytest.LogCaptureFixture,
     *,
-    sentinel: str | None,
-    label: str,
+    pid: int,
+    allowance_s: float,
 ) -> None:
-    """Require a released helper task to finish, retrieving its outcome.
-
-    A bare ``asyncio.wait`` only observes the task: a reader that kept
-    running, or that failed for another reason, would pass silently. When
-    *sentinel* names the expected failure the released task must raise it;
-    otherwise the task must complete or be cancelled as arranged.
-    """
-    done, _ = await asyncio.wait({task}, timeout=2.0)
-    assert task in done, f"the released {label} must finish; it stayed pending"
-    if sentinel is not None:
-        with pytest.raises(AssertionError, match=sentinel):
-            await task
-        return
-    try:
-        await task
-    except asyncio.CancelledError:
-        assert task.cancelled(), f"the {label} must be cancelled, not fail"
-
-
-async def _assert_abandonment_released(
-    process: asyncio.subprocess.Process,
-    directory: Path,
-) -> None:
-    """Require both output pipes closed and no spill file left behind."""
-    assert _transport_is_closing(process.stdout), (
-        "the abandoned run's stdout transport must be released"
+    """Require one settlement abandonment warning with pid and allowance."""
+    records = [record for record in caplog.records if record.name == _SETTLEMENT_LOGGER]
+    assert len(records) == 1, (
+        f"an abandoned settlement must log exactly one warning; got {records!r}"
     )
-    assert _transport_is_closing(process.stderr), (
-        "the abandoned run's stderr transport must be released"
+    record = records[0]
+    assert record.getMessage() == "reconciliation_abandoned_at_cleanup_allowance", (
+        f"the warning must name the abandonment; got {record.getMessage()!r}"
     )
-    assert not await asyncio.to_thread(os.listdir, directory), (
-        "the abandoned run's capture spill must be removed"
+    assert getattr(record, "cuprum_pid", None) == pid, (
+        "the warning must carry the run pid"
     )
+    assert getattr(record, "cuprum_cleanup_allowance_s", None) == pytest.approx(
+        allowance_s
+    ), "the warning must carry the cleanup allowance that expired"
 
 
 def test_an_abandoned_settlement_releases_captures_and_transports(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     """A reader that never stops cannot hold a spill file or an output pipe.
 
@@ -152,37 +106,42 @@ def test_an_abandoned_settlement_releases_captures_and_transports(
             assert await asyncio.to_thread(os.listdir, tmp_path), (
                 "the primed capture must create a spill"
             )
-            reader, handling, release = _park_a_reader_that_never_stops()
+            reader, handling, release = _cancel_resistant_reader_task()
             tasks = _owned_tasks((reader, None), (sink, None))
             execution = _execution(policy)
             ctx = _CollectionContext(
                 process=process,
                 execution=execution,
                 tasks=tasks,
-                pid=None,
+                pid=4242,
             )
-            try:
+            async with _reader_reap_scope(reader, release):
                 settlement = asyncio.ensure_future(
                     _settle_group_and_reconcile_consumers(
                         process,
                         execution,
                         tasks,
-                        _drain_context(execution, tasks, None, preserve=True),
+                        _drain_context(execution, tasks, 4242, preserve=True),
                     )
                 )
                 await handling.wait()
-                result = await _reclaim_expired_settlement(ctx, settlement)
+                with caplog.at_level(logging.WARNING, logger=_SETTLEMENT_LOGGER):
+                    result = await asyncio.wait_for(
+                        _reclaim_expired_settlement(ctx, settlement),
+                        5.0,
+                    )
                 assert result is None, (
                     "a settlement that never finishes must report an expiry"
                 )
-                await _assert_abandonment_released(process, tmp_path)
-            finally:
-                release.set()
-                await _await_released(
-                    reader,
-                    sentinel="owes no capture",
-                    label="reader",
+                assert not settlement.done(), (
+                    "the inner settlement must stay pending during the warning check"
                 )
+                _assert_settlement_abandonment_warning(
+                    caplog,
+                    pid=4242,
+                    allowance_s=0.05,
+                )
+                await _assert_abandonment_released(process, tmp_path)
 
     asyncio.run(run_case())
 
@@ -233,6 +192,7 @@ def test_a_cancellation_during_release_still_propagates() -> None:
 def test_a_cancelled_production_reconcile_releases_the_run(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     """Caller cancellation before the window expires releases the run.
 
@@ -264,8 +224,8 @@ def test_a_cancelled_production_reconcile_releases_the_run(
         # The holder owns the child, so every step below runs inside it and a
         # failed priming assertion cannot strand the child's sleep.
         async with _spawn_pipe_holder() as process:
-            reader, handling, release = _park_a_reader_that_never_stops()
-            try:
+            reader, handling, release = _cancel_resistant_reader_task()
+            async with _reader_reap_scope(reader, release):
                 sink = build_accumulator(policy, stream="stdout", settings=settings)
                 assert sink is not None, "the file-backed policy must build a sink"
                 await sink.absorb(b"spilled")
@@ -283,7 +243,7 @@ def test_a_cancelled_production_reconcile_releases_the_run(
                     process=process,
                     execution=execution,
                     tasks=tasks,
-                    pid=None,
+                    pid=4242,
                 )
                 reconciliation = asyncio.ensure_future(
                     _reconcile_bounded(ctx, _settle_group_and_reconcile_consumers)
@@ -293,16 +253,20 @@ def test_a_cancelled_production_reconcile_releases_the_run(
                 # state this case is about. A sleep would only usually get here.
                 await asyncio.wait_for(handling.wait(), 5.0)
                 reconciliation.cancel()
-                with pytest.raises(asyncio.CancelledError):
-                    await reconciliation
-                await _assert_abandonment_released(process, tmp_path)
-            finally:
-                release.set()
-                await _await_released(
-                    reader,
-                    sentinel="owes no capture",
-                    label="reader",
+                with (
+                    caplog.at_level(logging.WARNING, logger=_SETTLEMENT_LOGGER),
+                    pytest.raises(asyncio.CancelledError),
+                ):
+                    await asyncio.wait_for(reconciliation, 5.0)
+                assert not reader.done(), (
+                    "the inner settlement must stay pending during the warning check"
                 )
+                _assert_settlement_abandonment_warning(
+                    caplog,
+                    pid=4242,
+                    allowance_s=0.05,
+                )
+                await _assert_abandonment_released(process, tmp_path)
 
     asyncio.run(run_case())
 

@@ -79,7 +79,10 @@ def direct_spawn_config(
     execution : _SubprocessExecution
         The resolved run inputs, process-group policy, and observation.
     opened : collections.abc.Mapping[str, int]
-        Descriptors already opened for file-backed stdio targets.
+        Descriptors already opened for file-backed stdio targets. The builder
+        borrows them; the caller retains ownership and closes them, as
+        ``_spawn_subprocess`` does in a ``finally`` block after the spawn
+        attempt.
 
     Returns
     -------
@@ -110,7 +113,10 @@ def supervised_spawn_config(
     execution : _SubprocessExecution
         The resolved run inputs, process-group policy, deadline, and clock.
     opened : collections.abc.Mapping[str, int]
-        Descriptors already opened for file-backed stdio targets.
+        Descriptors already opened for file-backed stdio targets. The builder
+        borrows them; the caller retains ownership and closes them, as
+        ``_spawn_subprocess`` does in a ``finally`` block after the spawn
+        attempt.
 
     Returns
     -------
