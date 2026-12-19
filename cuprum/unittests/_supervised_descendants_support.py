@@ -255,7 +255,7 @@ async def wait_dead(pid: int, *, context: str) -> None:
     unreaped zombie still answers ``kill(pid, 0)``, so the router asks the
     scheduler state instead, through the same probe the descendant-tree tests
     use. A host that can answer neither way says nothing about the worker, so
-    the case is skipped rather than failed.
+    the case fails rather than silently passing.
     """
     observed = await asyncio.to_thread(_observe_exit_within, pid, _EXIT_WINDOW_S)
     assert observed is not ExitObservation.UNOBSERVABLE, (
