@@ -7891,8 +7891,9 @@ tests would only cover a few examples.
 `consume_stream` over real Unix pipes. It sits beside `windows_tests.rs` rather
 than merging with it: each suite names the platform contract it exercises, and
 the Windows suite keeps the synchronous-handle boundary explicit. The Unix
-steps live in `unix_tests/steps.rs`; the payload table and shared helpers live
-in `unix_tests/support.rs`.
+steps live in `unix_tests/steps/mod.rs`, with the shared downstream-close steps
+in `unix_tests/steps/close.rs`; the payload table and shared helpers live in
+`unix_tests/support.rs`.
 
 Writer closure is always proved behaviourally, by reading the sink to EOF: a
 pipe reports end of input once its last writer drops. The `fd_is_open` writer
