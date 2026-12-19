@@ -13,7 +13,7 @@ import os
 import pathlib as pth
 import stat
 import typing as typ
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 
 import pytest
 
@@ -102,6 +102,15 @@ def _install_path_refusals(
     monkeypatch.setattr(pth.Path, "chmod", record_chmod)
 
 
+@contextmanager
+def _open_output_root(root: pth.Path) -> cabc.Generator[int, None, None]:
+    """Yield a read-only descriptor for *root* and close it on exit."""
+    with closing_descriptor(
+        os.open(root, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    ) as output_fd:
+        yield output_fd
+
+
 @_ANCHORED_ONLY
 def test_hard_linked_backup_is_never_cleared_or_removed(
     monkeypatch: pytest.MonkeyPatch,
@@ -121,9 +130,7 @@ def test_hard_linked_backup_is_never_cleared_or_removed(
     except OSError:
         pytest.skip("hard links are unavailable on this filesystem")
     expected = _signature_of(backup.lstat())
-    with closing_descriptor(
-        os.open(tmp_path, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
-    ) as output_fd:
+    with _open_output_root(tmp_path) as output_fd:
         chmods: list[int] = []
         _install_os_refusals(monkeypatch, backup, chmods)
         _install_path_refusals(monkeypatch, backup, live, chmods)
@@ -153,12 +160,7 @@ def _discard_in(
     expected: _FileSignature,
 ) -> bool:
     """Discard *backup* below *output_root* with its recorded identity."""
-    with closing_descriptor(
-        os.open(
-            output_root,
-            os.O_RDONLY | getattr(os, "O_DIRECTORY", 0),
-        )
-    ) as output_fd:
+    with _open_output_root(output_root) as output_fd:
         return discard_backup(
             backup,
             owner=_BackupOwner(expected, identity(output_fd)),
@@ -204,6 +206,40 @@ def test_missing_backup_is_treated_as_removed(tmp_path: pth.Path) -> None:
     assert removed is True, "an absent backup must count as already removed"
 
 
+def _refuse_parent(
+    real_open: cabc.Callable[..., AbstractContextManager[int | None]],
+    refused: pth.Path,
+) -> cabc.Callable[..., AbstractContextManager[int | None]]:
+    """Build a parent opener that fails for *refused* and delegates otherwise."""
+
+    @contextmanager
+    def fail_parent(
+        root_fd: int,
+        parts: cabc.Sequence[str],
+        *,
+        destination: pth.Path,
+    ) -> cabc.Generator[int | None, None, None]:
+        """Refuse to open *refused*'s parent."""
+        if destination == refused:
+            msg = "parent unreadable"
+            raise PermissionError(msg)
+        with real_open(root_fd, parts, destination=destination) as parent_fd:
+            yield parent_fd
+
+    return fail_parent
+
+
+def _owners_for(
+    backups: dict[pth.Path, pth.Path],
+    parent: tuple[int, int],
+) -> dict[pth.Path, _BackupOwner]:
+    """Build backup owners for *backups* keyed by destination below *parent*."""
+    return {
+        destination: _BackupOwner(_signature_of(backup.lstat()), parent)
+        for destination, backup in backups.items()
+    }
+
+
 @_ANCHORED_ONLY
 def test_discard_backups_continues_after_a_parent_lookup_failure(
     monkeypatch: pytest.MonkeyPatch,
@@ -217,47 +253,19 @@ def test_discard_backups_continues_after_a_parent_lookup_failure(
     second.write_text("second", encoding="utf-8")
     first_destination = tmp_path / "first.json"
     second_destination = tmp_path / "second.json"
+    backups = {first_destination: first, second_destination: second}
     real_open = cleanup_module.open_existing_parent
-
-    @contextmanager
-    def fail_first_parent(
-        root_fd: int,
-        parts: cabc.Sequence[str],
-        *,
-        destination: pth.Path,
-    ) -> cabc.Iterator[int | None]:
-        """Refuse to open the first backup's parent."""
-        if destination == first:
-            msg = "parent unreadable"
-            raise PermissionError(msg)
-        with real_open(root_fd, parts, destination=destination) as parent_fd:
-            yield parent_fd
-
     monkeypatch.setattr(
         cleanup_module,
         "open_existing_parent",
-        fail_first_parent,
+        _refuse_parent(real_open, first),
     )
-    with closing_descriptor(
-        os.open(tmp_path, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
-    ) as output_fd:
-        parent = identity(output_fd)
-        owners = {
-            first_destination: _BackupOwner(
-                _signature_of(first.lstat()),
-                parent,
-            ),
-            second_destination: _BackupOwner(
-                _signature_of(second.lstat()),
-                parent,
-            ),
-        }
+
+    with _open_output_root(tmp_path) as output_fd:
+        owners = _owners_for(backups, identity(output_fd))
         with caplog.at_level(logging.WARNING):
             failed = discard_backups(
-                {
-                    first_destination: first,
-                    second_destination: second,
-                },
+                backups,
                 owners=owners,
                 output_fd=output_fd,
                 output_root=tmp_path,
