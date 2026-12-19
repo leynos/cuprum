@@ -2841,11 +2841,12 @@ Normal terminal states drain queued chunks before iteration stops. `FAILED`
 outranks pending chunks, so a protocol consumer sees the failure rather than a
 silently shortened stream.
 
-A stream ends when every handle to its pipe is closed, not when the Python
-stream object is. `sys.stdout.close()` in a Python child leaves descriptor 1
-open on every platform, so the reader sees `EOF` only when that child exits; a
-child that wants to end stdout early must close the descriptor itself, with
-`os.close(1)` or by redirecting it with `os.dup2()`. A descendant that
+A stream ends when every handle to its pipe is closed, not when the original
+`sys.stdout` stream object is closed. `sys.stdout.close()` in a Python child
+leaves descriptor 1 open on every platform, so the reader sees `EOF` only when
+that child exits; a child that wants to end stdout early must close the
+descriptor itself, with `os.close(1)` or by redirecting it with `os.dup2()`,
+after flushing buffered output or closing `sys.stdout`. A descendant that
 inherited the pipe keeps it open in the same way, and can delay `EOF` past the
 direct child's exit.
 
@@ -2934,11 +2935,12 @@ The two streams also end independently. One may finish while the other and the
 child remain live, and an application may close an unneeded reader with
 `aclose()` without closing the other or stopping the child, while capture
 continues. A stream ends when every _write_ handle to its pipe is closed.
-Closing the Python stream object does not close the descriptor, so a child that
-wants to end stdout early must close descriptor 1 itself, with `os.close(1)` or
-`os.dup2()`. On both platforms, closing the descriptor can end stdout before
-the child exits; a descendant that inherited the pipe keeps it open and can
-delay `EOF` past the direct child's exit.
+Closing the original `sys.stdout` object does not close the descriptor, so a
+child that wants to end stdout early must first flush buffered output or close
+`sys.stdout`, then close descriptor 1 itself with `os.close(1)` or `os.dup2()`.
+On both platforms, closing the descriptor can end stdout before the child
+exits; a descendant that inherited the pipe keeps it open and can delay `EOF`
+past the direct child's exit.
 
 The streams may also need different framing, destinations, consumers, and
 backpressure. Binary stdout and diagnostic stderr are a natural pair; each
