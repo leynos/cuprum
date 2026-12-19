@@ -1,14 +1,6 @@
-"""Unit tests for the keepalive line, its channel, and the watchdog driver.
+"""Exercise the keepalive renderer, notifier and watchdog driver.
 
-``_IdleDiagnostic`` is pure rendering, so the line's bound, its ASCII safety,
-and its separation from an unfinished mirrored line are asserted directly.
-Emission is separated from timing in ``_IdleNotifier``, which is what lets a
-failing callback, a control-flow exception, and an accidentally returned
-coroutine each be pinned without a clock. Only the driver task needs an event
-loop: it is exercised with a short real interval and an ``asyncio.Event`` set
-by the notification it is expected to produce.
-
-The timing rules themselves are pinned in ``test_idle_heartbeat.py``.
+The schedule itself is covered in ``test_idle_heartbeat.py``.
 """
 
 from __future__ import annotations
@@ -220,13 +212,7 @@ def test_accidental_coroutine_return_is_closed_and_reported(
 def test_a_value_returning_callback_silences_the_watchdog(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """Example: the value-return report closes the channel, so it cannot flood.
-
-    The notifier only *reports* the broken return; the monitor is what acts on
-    it, stopping the schedule exactly as it does for a raising callback. Pinned
-    through the monitor because that is the pair the flood came from: a report
-    that left the watchdog running would repeat on every further interval.
-    """
+    """A broken callback must disable the watchdog after the first report."""
     calls = 0
 
     def on_idle(_total: float, _idle: float) -> object:
@@ -245,7 +231,7 @@ def test_a_value_returning_callback_silences_the_watchdog(
         )
         assert monitor is not None, "an interval must build a monitor"
         monitor.clock = clock
-        monitor.launch()
+        monitor.launch(exec_id=None)
         for _ in range(5):
             clock.advance(_INTERVAL)
             monitor.poll()
@@ -276,7 +262,7 @@ def test_controlled_30_60_90_sequence_reports_exactly_twice() -> None:
         monitor = _build_idle_monitor(_INTERVAL, _record(seen), _idle_subject(_PROGRAM))
         assert monitor is not None, "an interval must build a monitor"
         monitor.clock = clock
-        monitor.launch()
+        monitor.launch(exec_id=None)
         clock.advance(_INTERVAL)
         monitor.poll()
         clock.advance(_INTERVAL)
@@ -303,14 +289,12 @@ def test_monitor_polls_only_once_armed_and_due() -> None:
         seen: list[tuple[float, float]] = []
         monitor = _build_idle_monitor(_INTERVAL, _record(seen), _idle_subject(_PROGRAM))
         assert monitor is not None, "an interval must build a monitor"
-        # The clock is replaced before arming so no real second ever elapses;
-        # only ``launch`` reads it to fix the run's zero point.
         clock.advance(5.0)
         monitor.clock = clock
         assert monitor.is_running is False, "a built monitor must not be armed yet"
         monitor.poll()
         assert not seen, "an unlaunched monitor must not notify"
-        monitor.launch()
+        monitor.launch(exec_id=None)
         assert monitor.is_running is True, "launch must arm the heartbeat"
         # Halves are exact in binary floating point, so the poll just before the
         # deadline and the poll on it straddle the boundary by construction.
@@ -344,7 +328,7 @@ def test_monitor_forwards_activity_and_stops_after_a_failure() -> None:
         monitor = _build_idle_monitor(_INTERVAL, on_idle, _idle_subject(_PROGRAM))
         assert monitor is not None, "an interval must build a monitor"
         monitor.clock = clock
-        monitor.launch()
+        monitor.launch(exec_id=None)
         clock.advance(29.0)
         monitor.note_activity()
         clock.advance(_INTERVAL)
@@ -375,7 +359,7 @@ def test_driver_notifies_then_stops_without_leaving_a_task() -> None:
 
         monitor = _build_idle_monitor(0.01, on_idle, _idle_subject(_PROGRAM))
         assert monitor is not None, "an interval must build a monitor"
-        monitor.launch()
+        monitor.launch(exec_id=None)
         await asyncio.wait_for(fired.wait(), _DRIVER_WAIT_S)
         await _stop_idle_monitor(monitor)
         assert monitor.task is None, "the settled driver handle must be cleared"

@@ -1,12 +1,5 @@
 """Run-owned idle heartbeats for quiet children.
 
-A child that produces no output for a whole interval is indistinguishable from
-one that has wedged: the motivating case is a slow ``cargo publish --dry-run``
-whose silence was read as a hang. This module turns that silence into a
-bounded, parent-side keepalive — one line after ``idle_after`` seconds without
-a non-empty read on any monitored stream, and one more on every further
-interval, reset by any output at all.
-
 Nothing here infers *why* a child is quiet. A heartbeat reports the absence of
 observed output, not missing CPU time, a deadlock, or a healthy child; it never
 terminates a process, never extends a timeout, and never feeds a child's
@@ -38,9 +31,12 @@ from cuprum._idle_diagnostic import (
     _report_notification_failure,
 )
 from cuprum._streams import _MirrorCursor
+from cuprum.idle_observation import _IdleObservers
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
+
+    from cuprum.events import ExecId
 
 
 _LOGGER = logging.getLogger("cuprum.idle")
@@ -164,6 +160,7 @@ class _IdleMonitor:
     clock: cabc.Callable[[], float] = time.monotonic
     schedule: _IdleSchedule | None = None
     task: asyncio.Task[None] | None = None
+    observers: _IdleObservers | None = None
 
     @property
     def is_running(self) -> bool:
@@ -171,13 +168,14 @@ class _IdleMonitor:
         schedule = self.schedule
         return schedule is not None and not schedule.is_stopped
 
-    def launch(self) -> None:
+    def launch(self, *, exec_id: ExecId | None) -> None:
         """Arm the heartbeat at the current clock time and drive it here.
 
-        Called once from the run's own event loop, immediately after the first
-        process starts, so the catalogue checks and before-hooks that precede a
-        spawn are never counted as idle time.
+        Supply the command ID or explicitly pass None for an aggregate
+        pipeline. Owned handles arm at settlement. Other runs arm after the
+        first spawn, excluding catalogue checks and before-hooks.
         """
+        self.observers = _IdleObservers(exec_id)
         self.schedule = _IdleSchedule.start(self.interval, self.clock())
         self.task = asyncio.create_task(self.run())
 
@@ -196,6 +194,8 @@ class _IdleMonitor:
         if due is None:
             return
         elapsed_total, elapsed_idle = due
+        if self.observers is not None:
+            self.observers(elapsed_total, elapsed_idle)
         if not self.notify(elapsed_total, elapsed_idle):
             schedule.stop()
 
@@ -287,70 +287,39 @@ def _validate_idle_options(
     interval: float | None,
     on_idle: cabc.Callable[[float, float], None] | None,
 ) -> float | None:
-    """Validate one output options object's idle contract, normalizing it.
+    """Validate the callback and normalize seconds before spawning a child."""
+    if on_idle is not None:
+        _validate_idle_callback(on_idle, interval)
+    return None if interval is None else _resolve_idle_interval(interval)
 
-    The normalized interval is returned rather than merely checked, because it
-    is what the schedule later does arithmetic on: ``_IdleSchedule.start``
-    evaluates ``now + interval``, so a value that converts to a float but is
-    not one — the string ``"30"``, say — would raise ``TypeError`` from inside
-    the run's driver, after the child had already been spawned. Validation is
-    the last point at which that is still the caller's error to see.
 
-    Parameters
-    ----------
-    interval : float | None
-        The requested idle interval in seconds; ``None`` disables idle
-        reporting entirely.
-    on_idle : collections.abc.Callable[[float, float], None] | None
-        The caller's synchronous notification callback, if any.
-
-    Returns
-    -------
-    float | None
-        *interval* as a finite float, or ``None`` when reporting is disabled.
-
-    Raises
-    ------
-    TypeError
-        If *on_idle* is not callable, is detectably asynchronous, or *interval*
-        is not a real number of seconds.
-    ValueError
-        If *interval* is not finite and strictly positive, or *on_idle* was
-        supplied without an interval to schedule it on.
-    """
-    if on_idle is not None and not callable(on_idle):
+def _validate_idle_callback(on_idle: object, interval: float | None) -> None:
+    """Check the callback and its scheduling prerequisite before spawn."""
+    if not callable(on_idle):
         msg = f"on_idle must be callable, got {type(on_idle).__name__}"
         raise TypeError(msg)
     if interval is None:
-        if on_idle is not None:
-            msg = "on_idle requires idle_after to be set"
-            raise ValueError(msg)
-        return None
+        msg = "on_idle requires idle_after to be set"
+        raise ValueError(msg)
     if _is_async_callback(on_idle):
         msg = "on_idle must be a synchronous callback"
         raise TypeError(msg)
-    seconds = _resolve_idle_interval(interval)
-    if seconds <= 0:
-        msg = f"idle_after must be strictly positive, got {interval!r}"
-        raise ValueError(msg)
-    return seconds
 
 
 def _resolve_idle_interval(interval: float) -> float:
-    """Coerce an idle interval to a finite float.
+    """Coerce an idle interval to a finite positive float.
 
     Returns
     -------
     float
-        *interval* as a finite number of seconds.
+        *interval* as a finite positive number of seconds.
 
     Raises
     ------
     TypeError
         If *interval* is not convertible to a float, or overflows one.
     ValueError
-        If *interval* converts to a non-finite value such as ``nan`` or
-        ``inf``.
+        If *interval* converts to a non-finite or non-positive value.
     """
     try:
         seconds = float(interval)
@@ -359,6 +328,9 @@ def _resolve_idle_interval(interval: float) -> float:
         raise TypeError(msg) from exc
     if not math.isfinite(seconds):
         msg = f"idle_after must be finite, got {interval!r}"
+        raise ValueError(msg)
+    if seconds <= 0:
+        msg = f"idle_after must be strictly positive, got {interval!r}"
         raise ValueError(msg)
     return seconds
 

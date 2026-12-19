@@ -216,6 +216,9 @@ and the content boundary.
 - [ADR-038: Containment and workload lifetime boundaries][adr-038] - proposed
   division of responsibility between held launch and caller-owned workload
   accounting.
+- [ADR-039: Isolate structured idle observation][adr-039] - proposed design
+  for context-local structured heartbeat events and failure-isolated metrics
+  and tracing adapters.
 
 ## Requests for comments
 
@@ -328,6 +331,7 @@ and the content boundary.
 [adr-036]: adrs/adr-0036-session-leadership-inseparable-from-process-group-ownership.md
 [adr-037]: adrs/adr-0037-bound-a-live-byte-handles-teardown-for-its-caller.md
 [adr-038]: adrs/adr-0038-containment-and-workload-lifetime-boundaries.md
+[adr-039]: adrs/adr-0039-isolate-structured-idle-observation.md
 [execplan-823]: execplans/issue-823-investigate-import-time-cost-growth-between-beta2-and-beta3.md
 [local-validation]: local-validation-of-github-actions-with-act-and-pytest.md
 [migration-020]: v0-2-0-migration-guide.md

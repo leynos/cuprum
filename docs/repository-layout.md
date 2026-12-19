@@ -69,6 +69,19 @@ _Figure 1: Simplified repository tree for contributor orientation._
 
 _Table 1: Major repository paths and their ownership boundaries._
 
+## Idle heartbeat modules
+
+- `cuprum/idle_observation.py` exposes the frozen `IdleEvent`, `IdleHook`,
+  `observe_idle`, and `IdleRegistration`. Its private `_IdleObservers` owns
+  each watchdog's snapshot and retires failing observers for that run.
+- `cuprum/_idle_heartbeat.py` remains private. It imports the observation
+  channel from `cuprum.idle_observation` and owns timing and dispatch.
+- `cuprum/_idle_diagnostic.py` handles rendering and write failures.
+- `cuprum/adapters/idle.py` supplies `IdleMetricsHook` and `IdleTracingHook`
+  for a caller's collector and span. The
+  [developer guide](developers-guide.md#structured-idle-observation-channel)
+  describes registration, label bounds, and failure handling.
+
 ## Owned running-command handle modules
 
 | Module                                  | Responsibility                                                                                                                                                                                                               |
