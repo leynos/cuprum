@@ -19,14 +19,14 @@ import pytest
 
 from cuprum import (
     _pipeline_native_pump_runtime,
-    _pipeline_pump_entry,
     _pipeline_stream_fds,
     _pipeline_streams,
 )
-from cuprum._testing import (
-    reset_pump_stream_dispatch_for_testing,
-    set_rust_availability_for_testing,
+from cuprum._pipeline_pump_entry import (
+    PipelinePumpAvailability,
+    PipelinePumpBackend,
 )
+from cuprum._testing import set_rust_availability_for_testing
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
@@ -226,34 +226,28 @@ class _RecordingWriter:
 
 
 @pytest.fixture
-def clear_backend_caches(monkeypatch: pytest.MonkeyPatch) -> cabc.Iterator[None]:
-    """Clear and restore backend-selection caches and test hooks.
+def clear_backend_caches() -> cabc.Iterator[None]:
+    """Clear and restore backend-selection caches around one test.
 
-    Resets the Rust availability override, the pump-dispatch test hooks, and
-    the ``_check_rust_available``/``get_stream_backend`` LRU caches before the
-    test runs, then restores the prior state afterwards so backend selection
-    for other tests is unaffected.
+    Resets the Rust availability override and the
+    ``_check_rust_available``/``get_stream_backend`` LRU caches before the
+    test runs, then restores them afterwards so backend selection for other
+    tests is unaffected.
 
     Yields
     ------
     None
-        Control passes to the test while the caches and hooks are cleared.
+        Control passes to the test while the caches are cleared.
     """
     from cuprum import _backend
 
     def reset() -> None:
-        """Reset availability, dispatch, and both backend caches."""
+        """Reset availability and both backend caches."""
         set_rust_availability_for_testing(is_available=None)
-        reset_pump_stream_dispatch_for_testing()
         _backend._check_rust_available.cache_clear()
         _backend.get_stream_backend.cache_clear()
 
     reset()
-    # These tests patch the native submission rather than building a wheel
-    # with the pipeline entry point, so the real capability probe would
-    # decline before the seam each one means to exercise. The dispatch path
-    # itself is what is under test here; the probe has its own coverage.
-    monkeypatch.setattr(_pipeline_pump_entry, "has_pipeline_pump", lambda: True)
     try:
         yield
     finally:
@@ -301,9 +295,11 @@ async def _fake_python_fallback(
     reader: asyncio.StreamReader | None,
     writer: asyncio.StreamWriter | None,
     calls: PumpCallCounts,
+    *,
+    read_size: int | None = None,
 ) -> None:
     """Stand in for the Python pump fallback and record that it ran."""
-    del reader, writer
+    del reader, writer, read_size
     await asyncio.sleep(0)
     calls["python_pump"] += 1
 
@@ -362,17 +358,14 @@ async def _run_with_inline_executor(awaitable: cabc.Awaitable[object]) -> None:
     await _run_with_inline_executor_returning(awaitable)
 
 
-def install_closing_rust_pump(
-    monkeypatch: pytest.MonkeyPatch,
+def closing_rust_pump_backend(
     *,
     downstream_closed: bool = False,
-) -> _ClosingRustPumpDescriptors:
-    """Patch the native pump to consume the writer FD, as Rust does.
+) -> tuple[PipelinePumpBackend, _ClosingRustPumpDescriptors]:
+    """Build a backend whose pump consumes the writer FD, as Rust does.
 
     Parameters
     ----------
-    monkeypatch : pytest.MonkeyPatch
-        Fixture used to replace the native pump entry points.
     downstream_closed : bool
         What the double reports as its terminal outcome. The default is a
         clean transfer, which is what most hop tests model; a post-close
@@ -380,8 +373,9 @@ def install_closing_rust_pump(
 
     Returns
     -------
-    _ClosingRustPumpDescriptors
-        Populated with ``writer_fd``, the descriptor the pump received.
+    tuple[PipelinePumpBackend, _ClosingRustPumpDescriptors]
+        The explicit backend and the record populated with ``writer_fd``,
+        the descriptor the pump received.
     """
     received: _ClosingRustPumpDescriptors = {}
 
@@ -397,15 +391,11 @@ def install_closing_rust_pump(
         os.close(writer_fd)
         return 0, downstream_closed
 
-    import cuprum._streams_rs as streams_rs
-
-    # The pipeline hop submits the pipeline entry point, so the double must
-    # stand in for that one; a probe declining it would silently route these
-    # tests through the Python pump.
-    monkeypatch.setattr(streams_rs, "rust_pump_stream", closing_rust_pump)
-    monkeypatch.setattr(streams_rs, "rust_pump_pipeline_stream", closing_rust_pump)
-    monkeypatch.setattr(streams_rs, "has_pipeline_pump", lambda: True)
-    return received
+    backend = PipelinePumpBackend(
+        PipelinePumpAvailability.AVAILABLE,
+        pump=closing_rust_pump,
+    )
+    return backend, received
 
 
 def bypass_reader_drain(monkeypatch: pytest.MonkeyPatch) -> None:

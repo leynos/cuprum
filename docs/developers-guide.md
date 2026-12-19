@@ -2841,10 +2841,11 @@ exceptions, and cancellation. When that bounded post-close drain reports
 `_release_stream_reader_transport`, which closes the reader transport so an
 early-closed stage's producer normally meets a broken pipe instead of a pipe
 nobody drains. The release is best-effort: it closes only a present, open
-transport, and it suppresses `RuntimeError` and `OSError` at `DEBUG`, because a
-pipeline timeout is still what bounds completion when the producer survives.
-EOF, `DOWNSTREAM_CLOSED`, the writerless drain and cancellation keep their
-earlier behaviour; see
+transport, and a failed `close()` is suppressed with a `WARNING` record,
+because a pipeline timeout is still what bounds completion when the producer
+survives. EOF, `DOWNSTREAM_CLOSED` and the writerless drain keep their earlier
+behaviour; cancellation that interrupts the bounded window also attempts the
+release before propagating; see
 [design section 13.6](cuprum-design.md#136-thread-safety-and-asyncio-integration)
 for the rule and its limits. Tests cover this contract at five levels:
 
@@ -3335,16 +3336,16 @@ Pipeline byte movement is split so each module has one reason to change:
 
 Table 1: pipeline stream modules and their responsibilities
 
-| Module                                  | Owns                                                                                    |
-| --------------------------------------- | --------------------------------------------------------------------------------------- |
-| `_pipeline_streams.py`                  | Backend choice, the Python/Rust pump dispatch, and the ordered hand-off coordinator     |
-| `_pipeline_pump_entry.py`               | The pipeline capability probe and private `rust_pump_pipeline_stream` entry point       |
-| `_pipeline_dispatch_hooks.py`           | Test-only overrides for descriptor extraction, the Rust FD path, and the Python pump    |
-| `_pipeline_stream_results.py`           | Stream-task collection, cancellation, and outcomes                                      |
-| `_pipeline_stream_fds.py`               | Raw-descriptor hand-off for the Rust pump                                               |
-| `_pipeline_stream_native_cleanup.py`    | The hand-off steps the coordinator calls: acquisition, activation, and submission       |
-| `_pipeline_stream_native_drain.py`      | The buffered drain while the pair is held, and each way that window settles or fails    |
-| `_pipeline_stream_native_completion.py` | Post-submission settlement: descriptor cleanup, blocking restoration, and reader resume |
+| Module                                  | Owns                                                                                                                                       |
+| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `_pipeline_streams.py`                  | Backend choice, the Python/Rust pump dispatch, and the ordered hand-off coordinator                                                        |
+| `_pipeline_pump_entry.py`               | Typed pipeline backend resolution (`AVAILABLE`, `ABSENT`, `LOAD_FAILED`) and the private `rust_pump_pipeline_stream` entry point           |
+| `_pipeline_dispatch_hooks.py`           | Explicit dispatch dependency and plan records (`_PumpStreamDispatchDependencies`, `_PumpStreamDispatchPlan`) and `make_pump_dispatch_plan` |
+| `_pipeline_stream_results.py`           | Stream-task collection, cancellation, and outcomes                                                                                         |
+| `_pipeline_stream_fds.py`               | Raw-descriptor hand-off for the Rust pump                                                                                                  |
+| `_pipeline_stream_native_cleanup.py`    | The hand-off steps the coordinator calls: acquisition, activation, and submission                                                          |
+| `_pipeline_stream_native_drain.py`      | The buffered drain while the pair is held, and each way that window settles or fails                                                       |
+| `_pipeline_stream_native_completion.py` | Post-submission settlement: descriptor cleanup, blocking restoration, and reader resume                                                    |
 
 ### Rust pump raw-descriptor lifecycle
 
@@ -3430,21 +3431,23 @@ duplicate and consumes the writer duplicate. After the worker settles, Python
 closes the remaining reader duplicate; it closes the writer duplicate itself
 only when preparation or executor submission fails.
 
-Dispatch falls back to the Python pump only when a step *declines*: descriptor
-acquisition from the paused transport, or blocking activation. Loading the
-native module, duplicating descriptors Cuprum already owns, and rejecting
-executor submission are re-raised after their outcome and rollback. That
-fall-back has one exception, and it is test-only:
-`_permit_test_owned_descriptor_handoff` in `cuprum/_pipeline_streams.py`
-overrules the closing-reader decline — and only that one — when the dispatch
-test seam has installed its own descriptor supply
-(`_PUMP_STREAM_DISPATCH_TEST_HOOKS.raw_fd_extractor` is not `None`). A real
-hand-off derives its worker descriptor from the transport and keeps the
-decline. The permitted verdict carries no resume hook, because nothing was
-paused. That permission depends on the configured test hooks: the stub must be
-cleared with `reset_pump_stream_dispatch_for_testing()`, which the
-`clear_backend_caches` fixture applies around each test in the pump-stream
-dispatch test modules, leaving nothing for a later test to inherit.
+Dispatch falls back to the Python pump when a step *declines*: descriptor
+acquisition from the paused transport, blocking activation, or a missing or
+unloadable native entry point. Loading the native module, duplicating
+descriptors Cuprum already owns, and rejecting executor submission are
+re-raised after their outcome and rollback. That fall-back has one exception,
+for callers that supply descriptors out of band:
+`_permit_test_owned_descriptor_handoff` in `cuprum/_pipeline_dispatch_hooks.py`
+overrules the closing-reader decline — and only that one — when the explicit
+dispatch dependencies carry `permit_closing_reader=True`. Production
+`_PumpStreamDispatchDependencies()` defaults leave it false. A real hand-off
+derives its worker descriptor from the transport and keeps the decline. The
+permitted verdict carries no resume hook, because nothing was paused.
+`make_pump_dispatch_plan()` bundles the resolved backend, dependency record,
+cleanup grace, and read size for one dispatch edge. Tests that need the
+synthetic supply build a plan with their dependency record and pass it to
+`_create_pipe_tasks`, or install it through `install_pump_dispatch_overrides`,
+so no mutable production seam exists for a later test to inherit.
 
 Cancellation is handled explicitly. `run_in_executor` cannot interrupt the
 worker thread running the Rust pump. `_run_rust_pump_with_blocking_fds` shields
@@ -3497,15 +3500,16 @@ the pipeline fail-fast records: a `cuprum_action` of `rust_pump_declined` plus a
 
 Table 1: `cuprum_reason` values and the seam each one reports
 
-| `cuprum_reason`             | Seam that declined                                                        |
-| --------------------------- | ------------------------------------------------------------------------- |
-| `raw_fd_unavailable`        | `_extract_stream_fd` found no descriptor on at least one transport        |
-| `reader_unresumable`        | `pause_reading` exists but `resume_reading` does not, so it is not paused |
-| `reader_pause_failed`       | `pause_reading()` raised, or the transport was already closing            |
-| `blocking_mode_unavailable` | `_BlockingModeGuard.engage` could not switch both descriptors             |
-| `duplicate_fds_unavailable` | the worker's copy of a transport descriptor could not be re-opened        |
-| `platform_unsupported`      | the platform cannot safely use synchronous native pipe I/O                |
-| `pipeline_pump_unavailable` | the installed extension lacks the private pipeline entry point            |
+| `cuprum_reason`             | Seam that declined                                                            |
+| --------------------------- | ----------------------------------------------------------------------------- |
+| `raw_fd_unavailable`        | `_extract_stream_fd` found no descriptor on at least one transport            |
+| `reader_unresumable`        | `pause_reading` exists but `resume_reading` does not, so it is not paused     |
+| `reader_pause_failed`       | `pause_reading()` raised, or the transport was already closing                |
+| `blocking_mode_unavailable` | `_BlockingModeGuard.engage` could not switch both descriptors                 |
+| `duplicate_fds_unavailable` | the worker's copy of a transport descriptor could not be re-opened            |
+| `platform_unsupported`      | the platform cannot safely use synchronous native pipe I/O                    |
+| `pipeline_pump_unavailable` | the installed extension lacks the private pipeline entry point                |
+| `native_load_failed`        | the native extension could not be imported, so it cannot pump a pipelined hop |
 
 These are logged at `DEBUG`, deliberately. A fall-back is a per-hop routing
 decision rather than a fault, so promoting it to a warning would make a
@@ -3553,7 +3557,7 @@ Table 1: metrics emitted by `PumpMetricsHook`
 | `cuprum_rust_pump_held_pairs`                | none      |
 
 `RustPumpDeclineReason` bounds the decline label to its declared values — the
-seven `cuprum_reason` values in the decline-reason table above. The `outcome`
+eight `cuprum_reason` values in the decline-reason table above. The `outcome`
 label is also closed: it is exactly `submitted`, `blocking_setup_failed`,
 `drain_failed`, `drain_cancelled`, `hold_observer_shutdown`,
 `submission_abandoned`, `executor_submission_rejected`, `native_load_failed`,
@@ -4898,17 +4902,25 @@ importing the private modules directly.
   `_log_suppressed_stream_close_error(event, operation, exc)` takes the event
   separately so its log record says which direction failed: the reader release
   reports `stream_reader_release_suppressed`, while writer teardown reports
-  `stream_writer_close_suppressed`. The reader-release machinery is re-exported
-  here from `cuprum/_streams_pump_release.py` so importers are unchanged.
-- `cuprum/_streams_pump_release.py` — the bounded post-close window and the
-  reader release, split out to keep `_streams_pump` within the module-size cap.
-  `_settle_downstream_close` runs one bounded drain and returns
-  `DOWNSTREAM_CLOSED` or `POST_CLOSE_DRAIN_TIMEOUT`; on the timeout,
-  `_release_stream_reader_transport` attempts to close the upstream reader
-  transport. Both pumps settle through it — the pure-Python pump directly, the
-  native pump through `_pump_stream_dispatch` after its worker settles — so the
-  window's length, its outcome, and the release cannot drift between backends.
-  Its records stay on the `cuprum._streams_pump` logger.
+  `stream_writer_close_suppressed`. The settle and reader-release machinery is
+  re-exported here from `cuprum/_streams_pump_settle.py` and
+  `cuprum/_streams_pump_release.py` so importers are unchanged.
+- `cuprum/_streams_pump_settle.py` — the bounded post-close drain and settle
+  policy, split from the transport release to keep `_streams_pump` within the
+  module-size cap. `_settle_downstream_close` requires an explicit `timeout_s`
+  and runs one bounded drain, returning `DOWNSTREAM_CLOSED` or
+  `POST_CLOSE_DRAIN_TIMEOUT`; on the timeout, and on cancellation that
+  interrupts the bounded window before re-raising, it delegates to
+  `_release_stream_reader_transport`. Both pumps settle through it — the
+  pure-Python pump directly, the native pump through `_pump_stream_dispatch`
+  after its worker settles — so the window's length, its outcome, and the
+  release cannot drift between backends. `_streams_pump.py` owns the default
+  window length and re-exports the helpers for existing importers.
+- `cuprum/_streams_pump_release.py` — the best-effort upstream reader
+  transport release and its terminal log records.
+  `_release_stream_reader_transport` takes the discarded-byte count and timeout
+  explicitly; `_attempt_reader_close` emits the bounded records. Its records
+  stay on the `cuprum._streams_pump` logger.
 
   The release is diagnosable at the default log level, because a forced close
   is the cause of a pipeline failure an operator would otherwise see only as a
@@ -7613,10 +7625,18 @@ reader, apply the platform step, and only then call the native entry point.
 `_prepare_rust_pump_call` performs that sequence for both pump entry points
 while Python still owns the writer; the pipeline entry point then transfers the
 writer and returns the pipeline's `(bytes_written, downstream_closed)` pair.
-`_pipeline_pump_entry.has_pipeline_pump()` performs the per-hop capability
-probe, and a missing symbol declines with `pipeline_pump_unavailable` so the
-Python pump carries the hop; a failed direct load closes the writer and emits
-`native_load_failed`. The consume wrapper performs the same argument
+`_pipeline_pump_entry.resolve_pipeline_pump_backend()` performs the per-hop
+capability probe through the loader on each call. It returns a typed
+`PipelinePumpBackend`: `AVAILABLE` with the entry point, `ABSENT` for a wheel
+without the symbol, or `LOAD_FAILED` retaining the original `ImportError`.
+Resolution, loading, and pipeline preparation accept an optional
+`native_loader` callable; production omits it and uses the shared loader, while
+tests inject an explicit loader or backend at the edge rather than patching
+module attributes. Dispatch declines `ABSENT` with `pipeline_pump_unavailable`
+and `LOAD_FAILED` with `native_load_failed` before pausing or duplicating
+descriptors; both let the Python pump carry the hop. A failed direct
+`load_pipeline_pump()` or `_prepare_pipeline_pump_call()` closes the writer and
+emits `native_load_failed`. The consume wrapper performs the same argument
 preparation inline and, on Windows, duplicates the already-validated reader
 before the native call.
 

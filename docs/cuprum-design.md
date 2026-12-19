@@ -4504,16 +4504,19 @@ The Rust extension exposes four functions via PyO3: `rust_pump_stream`,
 callers rely on. `rust_pump_pipeline_stream` is the private pipeline entry
 point: it stops at a downstream close and returns
 `(bytes_written, downstream_closed)`, and pipeline hops route through it when
-`has_pipeline_pump()` reports the installed wheel supports it. A wheel that
-predates that entry point declines each hop with `pipeline_pump_unavailable`
-and falls back to the Python pump. `rust_consume_stream` is implemented,
-tested, and exported for direct internal experimentation, but stdout and stderr
-consumption still uses the Python implementation until ADR-002 Phase 2 lands.
-The Python helper supports native consume on Windows by duplicating the
-caller's CRT descriptor, setting only that duplicate to binary mode, and
-closing it after the synchronous native call. The Windows consume boundary uses
-CRT `_read`; it does not reinterpret a descriptor as a Win32 handle or relax
-the pump's synchronous-handle checks. The platform-specific helpers live in
+`resolve_pipeline_pump_backend()` reports `AVAILABLE`. A wheel that predates
+that entry point resolves as `ABSENT` and declines each hop with
+`pipeline_pump_unavailable`; a native installation that cannot be loaded
+resolves as `LOAD_FAILED` and declines with `native_load_failed`, so a broken
+installation is not disguised as an old wheel. Both declines fall back to the
+Python pump. `rust_consume_stream` is implemented, tested, and exported for
+direct internal experimentation, but stdout and stderr consumption still uses
+the Python implementation until ADR-002 Phase 2 lands. The Python helper
+supports native consume on Windows by duplicating the caller's CRT descriptor,
+setting only that duplicate to binary mode, and closing it after the
+synchronous native call. The Windows consume boundary uses CRT `_read`; it does
+not reinterpret a descriptor as a Win32 handle or relax the pump's
+synchronous-handle checks. The platform-specific helpers live in
 `cuprum/_streams_windows.py`; production use is limited to the extension shim's
 Windows setup and cleanup boundary.
 
@@ -5177,8 +5180,9 @@ status and captured output of every stage remain in `PipelineResult.stages`.
 Nothing is released when the transport is absent, and a `RuntimeError` or
 `OSError` from `close()` is logged at `WARNING` with `reason=close_failed` and
 suppressed so teardown still completes; an already-closing transport may finish
-the closure itself. Only the timeout path releases: EOF, `DOWNSTREAM_CLOSED`,
-the writerless drain and cancellation are unchanged.
+the closure itself. The release runs when the bounded window times out or when
+cancellation interrupts that window; EOF, `DOWNSTREAM_CLOSED`, and the
+writerless drain are unchanged.
 
 The release is best-effort, so it makes the hang unlikely rather than
 impossible. A finite burst can outlast the 0.25 s window before the producer

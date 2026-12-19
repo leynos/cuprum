@@ -8,9 +8,9 @@ import os
 import typing as typ
 
 from cuprum import _pipeline_streams
+from cuprum._pipeline_dispatch_hooks import _PumpStreamDispatchDependencies
 from cuprum._testing import (
-    configure_pump_stream_dispatch_for_testing,
-    reset_pump_stream_dispatch_for_testing,
+    install_pump_dispatch_overrides,
     set_rust_availability_for_testing,
 )
 
@@ -19,22 +19,29 @@ if typ.TYPE_CHECKING:
 
     import pytest
 
+    from cuprum._pipeline_pump_entry import PipelinePumpBackend
+
 
 @contextlib.contextmanager
 def force_synthetic_native_pump_path(
     monkeypatch: pytest.MonkeyPatch,
-) -> cabc.Iterator[None]:
+    *,
+    pipeline_backend: PipelinePumpBackend | None = None,
+) -> cabc.Iterator[_PumpStreamDispatchDependencies]:
     """Route a test-owned pipe pair through the otherwise unsupported native path.
 
     Parameters
     ----------
     monkeypatch
         Pytest patch manager used to scope synthetic platform and dispatch hooks.
+    pipeline_backend
+        Optional explicit native backend; ``None`` probes the installed
+        extension.
 
     Yields
     ------
-    None
-        The active synthetic native-pump path.
+    _PumpStreamDispatchDependencies
+        Dispatch dependencies carrying the synthetic descriptor extractor.
     """
     reader_pipe_fd, writer_pipe_fd = os.pipe()
     extracted_fds: list[int] = []
@@ -66,13 +73,18 @@ def force_synthetic_native_pump_path(
                 lambda: True,
             )
             try:
-                configure_pump_stream_dispatch_for_testing(
-                    raw_fd_extractor=extract_raw_fd
+                dependencies = _PumpStreamDispatchDependencies(
+                    raw_fd_extractor=extract_raw_fd,
+                    permit_closing_reader=True,
+                )
+                install_pump_dispatch_overrides(
+                    scoped_monkeypatch,
+                    pipeline_backend=pipeline_backend,
+                    dependencies=dependencies,
                 )
                 set_rust_availability_for_testing(is_available=True)
-                yield
+                yield dependencies
             finally:
-                reset_pump_stream_dispatch_for_testing()
                 set_rust_availability_for_testing(is_available=None)
     finally:
         for fd in (*extracted_fds, reader_pipe_fd, writer_pipe_fd):

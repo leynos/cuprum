@@ -390,11 +390,4 @@ def rust_consume_stream(
     return native.rust_consume_stream(reader, buffer_size=validated_buffer_size)
 
 
-# Substitution seams for the pipeline entry point, which lives in
-# ``cuprum._pipeline_pump_entry``: tests replace these because this is where
-# every other entry point is replaced. ``None`` means "ask the extension".
-rust_pump_pipeline_stream: cabc.Callable[[int, int], tuple[int, bool]] | None = None
-has_pipeline_pump: cabc.Callable[[], bool] | None = None
-
-
 __all__ = ["rust_consume_stream", "rust_pump_stream"]

@@ -136,11 +136,10 @@ def fixture_recorded_pumps(
         reader: object,
         writer: object,
         *,
-        cleanup_grace_s: float,
-        read_size: int | None = None,
+        dispatch: object,
     ) -> None:
         """Record which pair of handles this hop was given."""
-        del cleanup_grace_s, read_size
+        del dispatch
         await asyncio.sleep(0)
         recorded.append(
             (

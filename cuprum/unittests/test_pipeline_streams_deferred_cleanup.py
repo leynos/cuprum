@@ -22,13 +22,14 @@ from cuprum import (
 from cuprum.pump_observation import observe_pump
 from cuprum.unittests._rust_pump_test_helpers import (
     RecordingGuard,
-    install_fake_pump,
+    fake_pump_backend,
 )
 from cuprum.unittests.test_pipeline_streams_cancellation import _MidTransferContext
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
+    from cuprum._pipeline_pump_entry import PipelinePumpBackend
     from cuprum.pump_events import PumpEvent
 
 
@@ -54,6 +55,7 @@ async def _cancel_until_cleanup_grace_expires(
     context: _MidTransferContext,
     *,
     guard: RecordingGuard | _FailingDeferredGuard,
+    pipeline_backend: PipelinePumpBackend,
 ) -> tuple[_pipeline_stream_native_cleanup._RustPumpState, asyncio.Task[bool]]:
     """Return caller cancellation before releasing a held native worker."""
     reader_fd, writer_fd = os.pipe()
@@ -65,7 +67,10 @@ async def _cancel_until_cleanup_grace_expires(
         cleanup_grace_s=0.01,
     )
     task = asyncio.create_task(
-        _pipeline_streams._run_rust_pump_with_blocking_fds(state=state)
+        _pipeline_streams._run_rust_pump_with_blocking_fds(
+            state=state,
+            pipeline_backend=pipeline_backend,
+        )
     )
     started = await asyncio.to_thread(context.worker_started.wait, 5.0)
     assert started, "the native worker must start before grace expiry is exercised"
@@ -138,7 +143,7 @@ def test_grace_expiry_defers_worker_owned_descriptor_cleanup(
     close_state_fd = mock.Mock(
         wraps=_pipeline_stream_native_completion._close_rust_state_fd
     )
-    install_fake_pump(monkeypatch, _blocking_pump(context, native_fds))
+    backend = fake_pump_backend(_blocking_pump(context, native_fds))
     monkeypatch.setattr(
         _pipeline_stream_native_completion,
         "_close_rust_reader_fd",
@@ -156,6 +161,7 @@ def test_grace_expiry_defers_worker_owned_descriptor_cleanup(
         state, _task = await _cancel_until_cleanup_grace_expires(
             context,
             guard=guard,
+            pipeline_backend=backend,
         )
         assert state.was_deferred, "grace expiry must mark cleanup as deferred"
         assert not events, "worker-owned descriptors must not restore early"
@@ -205,7 +211,7 @@ def test_deferred_callback_suppresses_descriptor_restore_failure(
         worker_finished=threading.Event(),
         release=threading.Event(),
     )
-    install_fake_pump(monkeypatch, _blocking_pump(context, []))
+    backend = fake_pump_backend(_blocking_pump(context, []))
 
     async def exercise() -> None:
         """Run the deferred cleanup through a restore failure."""
@@ -213,6 +219,7 @@ def test_deferred_callback_suppresses_descriptor_restore_failure(
         _state, _task = await _cancel_until_cleanup_grace_expires(
             context,
             guard=guard,
+            pipeline_backend=backend,
         )
         await _release_deferred_worker(context)
 

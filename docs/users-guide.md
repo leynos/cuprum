@@ -5901,6 +5901,7 @@ values:
 | `duplicate_fds_unavailable` | the worker's copy of a transport descriptor could not be opened or duplicated — for example, it had closed, or the process ran out of descriptors |
 | `platform_unsupported`      | Windows Proactor pipes use overlapped handles that synchronous Rust I/O cannot safely use                                                         |
 | `pipeline_pump_unavailable` | the installed extension has no private pipeline entry point, so the hop falls back to the Python pump to stop at a downstream close               |
+| `native_load_failed`        | the native extension could not be imported, so the hop falls back to the Python pump rather than treating a broken installation as an older wheel |
 
 _Table 13: Reasons an inter-stage hop declines the Rust pump._
 

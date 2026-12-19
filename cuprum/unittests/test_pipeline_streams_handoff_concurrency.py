@@ -33,6 +33,10 @@ from cuprum import (
     _pipeline_stream_native_drain,
     _pipeline_streams,
 )
+from cuprum._pipeline_dispatch_hooks import (
+    _PumpStreamDispatchDependencies,
+    make_pump_dispatch_plan,
+)
 from cuprum.adapters.pump_metrics import (
     RUST_PUMP_HELD_PAIRS,
     HeldPairCounterRegistry,
@@ -44,7 +48,7 @@ from cuprum.unittests._pump_stream_dispatch_support import clear_backend_caches
 from cuprum.unittests._rust_pump_test_helpers import (
     RecordingCollector,
     allow_pause,
-    install_fake_pump,
+    fake_pump_backend,
 )
 
 if typ.TYPE_CHECKING:
@@ -174,6 +178,7 @@ class ConcurrentHandoffMachine(RuleBasedStateMachine):
         self._real_duplicate = (
             _pipeline_stream_native_cleanup._duplicate_native_pump_fds
         )
+        self.backend = fake_pump_backend(self._native_pump)
         self._install()
 
     def _install(self) -> None:
@@ -200,7 +205,6 @@ class ConcurrentHandoffMachine(RuleBasedStateMachine):
         ):
             real = getattr(module, name)
             patch.setattr(module, name, _counted_close(real, self.audit))
-        install_fake_pump(patch, self._native_pump)
 
     async def _drain(
         self,
@@ -274,6 +278,10 @@ class ConcurrentHandoffMachine(RuleBasedStateMachine):
                 reader_fd=act.reader_fd,
                 writer_fd=act.writer_fd,
                 cleanup_grace_s=0.5,
+            ),
+            dispatch=make_pump_dispatch_plan(
+                pipeline_backend=self.backend,
+                dependencies=_PumpStreamDispatchDependencies(),
             ),
         )
 

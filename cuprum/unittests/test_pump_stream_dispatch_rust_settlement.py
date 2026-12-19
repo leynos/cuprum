@@ -17,7 +17,11 @@ from cuprum import (
     _pipeline_stream_native_completion,
     _pipeline_streams,
 )
-from cuprum.unittests._pipeline_pump_test_doubles import install_pipeline_pump
+from cuprum._pipeline_dispatch_hooks import (
+    _PumpStreamDispatchDependencies,
+    make_pump_dispatch_plan,
+)
+from cuprum.unittests._pipeline_pump_test_doubles import pipeline_pump_backend
 from cuprum.unittests._pump_stream_dispatch_support import (
     SETTLED_READER,
     _nonblocking_pipe_pair,
@@ -148,7 +152,8 @@ class TestRustPumpSettlement:
             os.close(writer_fd)
             return 0
 
-        install_pipeline_pump(monkeypatch, close_duplicate)
+        backend = pipeline_pump_backend(close_duplicate)
+        dependencies = _PumpStreamDispatchDependencies()
         monkeypatch.setattr(_pipeline_streams, "_close_stream_writer", close_writer)
 
         with _nonblocking_pipe_pair() as (
@@ -167,6 +172,9 @@ class TestRustPumpSettlement:
                             reader_fd=read_fd,
                             writer_fd=write_fd,
                             cleanup_grace_s=0.5,
+                        ),
+                        dispatch=make_pump_dispatch_plan(
+                            pipeline_backend=backend, dependencies=dependencies
                         ),
                     )
                 )
@@ -249,7 +257,8 @@ async def _cancel_before_native_worker_settles(
         wraps=_pipeline_stream_native_completion._close_rust_state_fd
     )
 
-    install_pipeline_pump(monkeypatch, native_pump.retain_writer)
+    backend = pipeline_pump_backend(native_pump.retain_writer)
+    dependencies = _PumpStreamDispatchDependencies()
     monkeypatch.setattr(_pipeline_streams, "_pause_reader_transport", cleanup.pause)
     monkeypatch.setattr(_pipeline_streams, "_drain_reader_buffer", cleanup.drain)
     monkeypatch.setattr(
@@ -286,6 +295,9 @@ async def _cancel_before_native_worker_settles(
                         reader_fd=read_fd,
                         writer_fd=write_fd,
                         cleanup_grace_s=0.5,
+                    ),
+                    dispatch=make_pump_dispatch_plan(
+                        pipeline_backend=backend, dependencies=dependencies
                     ),
                 )
             )

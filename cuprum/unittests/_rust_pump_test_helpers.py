@@ -14,10 +14,8 @@ import asyncio
 import contextlib
 import dataclasses as dc
 import os
-import sys
 import threading
 import time
-import types
 import typing as typ
 
 import pytest
@@ -26,7 +24,14 @@ from cuprum import (
     _pipeline_stream_fds,
     _pipeline_stream_native_cleanup,
     _pipeline_streams,
-    _streams_rs,
+)
+from cuprum._pipeline_dispatch_hooks import (
+    _PumpStreamDispatchDependencies,
+    make_pump_dispatch_plan,
+)
+from cuprum._pipeline_pump_entry import (
+    PipelinePumpAvailability,
+    PipelinePumpBackend,
 )
 from cuprum.pump_events import RustPumpDeclineReason
 from cuprum.pump_observation import _emit_rust_pump_hold
@@ -374,7 +379,16 @@ def decline_on_unsupported_platform(monkeypatch: pytest.MonkeyPatch) -> None:
         lambda: False,
     )
     reader = typ.cast("asyncio.StreamReader", object())
-    asyncio.run(_pipeline_streams._try_rust_pump(reader, None))
+    asyncio.run(
+        _pipeline_streams._try_rust_pump(
+            reader,
+            None,
+            dispatch=make_pump_dispatch_plan(
+                pipeline_backend=PipelinePumpBackend(PipelinePumpAvailability.ABSENT),
+                dependencies=_PumpStreamDispatchDependencies(),
+            ),
+        )
+    )
 
 
 def decline_on_missing_fds(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -385,7 +399,16 @@ def decline_on_missing_fds(monkeypatch: pytest.MonkeyPatch) -> None:
         lambda: True,
     )
     reader = typ.cast("asyncio.StreamReader", object())
-    asyncio.run(_pipeline_streams._try_rust_pump(reader, None))
+    asyncio.run(
+        _pipeline_streams._try_rust_pump(
+            reader,
+            None,
+            dispatch=make_pump_dispatch_plan(
+                pipeline_backend=PipelinePumpBackend(PipelinePumpAvailability.ABSENT),
+                dependencies=_PumpStreamDispatchDependencies(),
+            ),
+        )
+    )
 
 
 def decline_on_pause_failure(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -447,7 +470,9 @@ def decline_on_duplicate_failure(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
-def run_raw_fd_pump() -> _pipeline_streams._RustHopResult:
+def run_raw_fd_pump(
+    pipeline_backend: PipelinePumpBackend | None = None,
+) -> _pipeline_streams._RustHopResult:
     """Drive ``_pump_over_raw_fds`` over a pipe this helper owns."""
     reader = typ.cast("asyncio.StreamReader", object())
     with owned_fds() as (reader_fd, writer_fd):
@@ -459,6 +484,14 @@ def run_raw_fd_pump() -> _pipeline_streams._RustHopResult:
                     reader_fd=reader_fd,
                     writer_fd=writer_fd,
                     cleanup_grace_s=0.5,
+                ),
+                dispatch=make_pump_dispatch_plan(
+                    pipeline_backend=(
+                        pipeline_backend
+                        if pipeline_backend is not None
+                        else PipelinePumpBackend(PipelinePumpAvailability.ABSENT)
+                    ),
+                    dependencies=_PumpStreamDispatchDependencies(),
                 ),
             )
         )
@@ -492,14 +525,41 @@ class PumpTransfer:
     release: threading.Event
 
 
+def fake_pump_backend(
+    pump: cabc.Callable[[int, int], int | tuple[int, bool]],
+) -> PipelinePumpBackend:
+    """Wrap ``pump`` as an available pipeline backend."""
+    return PipelinePumpBackend(
+        PipelinePumpAvailability.AVAILABLE,
+        pump=pipeline_pump_callable(pump),
+    )
+
+
+def pipeline_pump_callable(
+    pump: cabc.Callable[[int, int], int | tuple[int, bool]],
+) -> cabc.Callable[[int, int], tuple[int, bool]]:
+    """Adapt ``pump`` to the pipeline entry point's summary result."""
+
+    def pipeline(
+        reader_fd: int,
+        writer_fd: int,
+        *,
+        buffer_size: int | None = None,
+    ) -> tuple[int, bool]:
+        """Report the double's result in the pipeline entry point's shape."""
+        del buffer_size
+        result = pump(reader_fd, writer_fd)
+        return result if isinstance(result, tuple) else (result, False)
+
+    return pipeline
+
+
 async def run_fake_pump(
     pump: cabc.Callable[[int, int], int],
     *,
     events: list[str],
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Run a fake Rust pump over descriptors owned by this helper."""
-    install_fake_pump(monkeypatch, pump)
     with owned_fds() as (reader_fd, writer_fd):
         state = _pipeline_stream_native_cleanup._RustPumpState(
             reader_fd=reader_fd,
@@ -509,17 +569,17 @@ async def run_fake_pump(
             ),
             resume_reader=None,
         )
-        await _pipeline_streams._run_rust_pump_with_blocking_fds(state=state)
+        await _pipeline_streams._run_rust_pump_with_blocking_fds(
+            state=state,
+            pipeline_backend=fake_pump_backend(pump),
+        )
 
 
 async def cancel_fake_pump(
     transfer: PumpTransfer,
     pump: cabc.Callable[[int, int], int],
-    *,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Cancel a live fake worker, then release it for callback cleanup."""
-    install_fake_pump(monkeypatch, pump)
     with owned_fds() as (reader_fd, writer_fd):
         state = _pipeline_stream_native_cleanup._RustPumpState(
             reader_fd=reader_fd,
@@ -531,7 +591,10 @@ async def cancel_fake_pump(
             resume_reader=None,
         )
         task = asyncio.create_task(
-            _pipeline_streams._run_rust_pump_with_blocking_fds(state=state),
+            _pipeline_streams._run_rust_pump_with_blocking_fds(
+                state=state,
+                pipeline_backend=fake_pump_backend(pump),
+            ),
         )
         started = await asyncio.to_thread(transfer.started.wait, 5.0)
         assert started, "the worker did not start, so cancellation was not mid-transfer"
@@ -562,67 +625,7 @@ def hand_off_successfully(
         "engage",
         lambda **_kwargs: _NoopGuard(),
     )
-    install_fake_pump(monkeypatch, close_writer_and_succeed)
-    return run_raw_fd_pump()
-
-
-class _FakeStreamsModule(types.ModuleType):
-    """A ``cuprum._streams_rs`` stand-in declaring the pump entry point.
-
-    A bare ``ModuleType`` has no such attribute to assign to, so the assignment
-    needs either a type suppression or this declaration. ``setattr`` is not the
-    third option: the lint suite rejects it for a constant attribute name.
-    """
-
-    rust_pump_stream: cabc.Callable[[int, int], int]
-    rust_pump_pipeline_stream: cabc.Callable[[int, int], tuple[int, bool]]
-
-    def has_pipeline_pump(self) -> bool:
-        """Report the pipeline entry point as present, as this stub provides it."""
-        return True
-
-
-def install_fake_pump(
-    monkeypatch: pytest.MonkeyPatch,
-    pump: cabc.Callable[[int, int], int | tuple[int, bool]],
-) -> None:
-    """Replace both native pump entry points with ``pump``.
-
-    A double may report either the standalone byte count or the pipeline's
-    ``(bytes_written, downstream_closed)`` pair. A bare count is reported as a
-    clean transfer; a scenario that needs a close returns the pair.
-    """
-    fake_streams_rs = _FakeStreamsModule("cuprum._streams_rs")
-
-    def pipeline(
-        reader_fd: int,
-        writer_fd: int,
-        *,
-        buffer_size: int | None = None,
-    ) -> tuple[int, bool]:
-        """Report the double's result in the pipeline entry point's shape."""
-        del buffer_size
-        result = pump(reader_fd, writer_fd)
-        return result if isinstance(result, tuple) else (result, False)
-
-    def standalone(
-        reader_fd: int,
-        writer_fd: int,
-        *,
-        buffer_size: int | None = None,
-    ) -> int:
-        """Report the byte count the standalone entry point returns."""
-        del buffer_size
-        result = pump(reader_fd, writer_fd)
-        return result[0] if isinstance(result, tuple) else result
-
-    fake_streams_rs.rust_pump_stream = standalone
-    fake_streams_rs.rust_pump_pipeline_stream = pipeline
-    monkeypatch.setitem(sys.modules, "cuprum._streams_rs", fake_streams_rs)
-    # The entry module consults these before the loaded extension, so the
-    # substituted backend has to be visible there too.
-    monkeypatch.setattr(_streams_rs, "rust_pump_pipeline_stream", pipeline)
-    monkeypatch.setattr(_streams_rs, "has_pipeline_pump", lambda: True)
+    return run_raw_fd_pump(fake_pump_backend(close_writer_and_succeed))
 
 
 def close_writer_and_succeed(reader_fd: int, writer_fd: int) -> tuple[int, bool]:
@@ -651,6 +654,8 @@ def close_writer_and_succeed(reader_fd: int, writer_fd: int) -> tuple[int, bool]
 async def cancel_mid_transfer(
     worker_started: threading.Event,
     release: threading.Event,
+    *,
+    pipeline_backend: PipelinePumpBackend,
 ) -> None:
     """Start the pump, cancel it mid-transfer, then release the worker."""
     with owned_fds() as (reader_fd, writer_fd):
@@ -659,6 +664,7 @@ async def cancel_mid_transfer(
             release,
             reader_fd=reader_fd,
             writer_fd=writer_fd,
+            pipeline_backend=pipeline_backend,
         )
 
 
@@ -668,6 +674,7 @@ async def _drive_cancelled_pump(
     *,
     reader_fd: int,
     writer_fd: int,
+    pipeline_backend: PipelinePumpBackend,
 ) -> None:
     """Cancel an in-flight pump over ``reader_fd``/``writer_fd``."""
     state = _pipeline_stream_native_cleanup._RustPumpState(
@@ -679,7 +686,10 @@ async def _drive_cancelled_pump(
         resume_reader=None,
     )
     task = asyncio.create_task(
-        _pipeline_streams._run_rust_pump_with_blocking_fds(state=state),
+        _pipeline_streams._run_rust_pump_with_blocking_fds(
+            state=state,
+            pipeline_backend=pipeline_backend,
+        ),
     )
     # `Event.wait` reports timeout by returning False rather than raising, so a
     # discarded result would let the cancellation land before the worker ever
@@ -716,8 +726,13 @@ def run_failing_pump_on_a_cancelled_hop(monkeypatch: pytest.MonkeyPatch) -> None
         msg = "the pump failed while the hop was being cancelled"
         raise OSError(msg)
 
-    install_fake_pump(monkeypatch, failing_pump)
-    asyncio.run(cancel_mid_transfer(worker_started, release))
+    asyncio.run(
+        cancel_mid_transfer(
+            worker_started,
+            release,
+            pipeline_backend=fake_pump_backend(failing_pump),
+        )
+    )
 
 
 DECLINE_PATHS: tuple[

@@ -37,8 +37,8 @@ from cuprum.unittests._rust_pump_test_helpers import (
     DECLINE_PATHS,
     RecordingCollector,
     cancel_mid_transfer,
+    fake_pump_backend,
     hand_off_successfully,
-    install_fake_pump,
     run_failing_pump_on_a_cancelled_hop,
 )
 
@@ -253,10 +253,16 @@ def test_a_cancelled_hop_whose_pump_succeeds_records_submission_and_cleanup(
         os.close(writer_fd)
         return 0
 
-    install_fake_pump(monkeypatch, succeeding_pump)
+    backend = fake_pump_backend(succeeding_pump)
     collector = RecordingCollector()
     with observe_pump(PumpMetricsHook(collector)):
-        asyncio.run(cancel_mid_transfer(worker_started, release))
+        asyncio.run(
+            cancel_mid_transfer(
+                worker_started,
+                release,
+                pipeline_backend=backend,
+            )
+        )
 
     assert collector.counters == [
         (

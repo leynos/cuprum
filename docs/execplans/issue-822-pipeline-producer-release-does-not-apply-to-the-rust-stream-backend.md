@@ -7,11 +7,12 @@ be kept up to date as work proceeds.
 
 Status: COMPLETE — the implementation was reworked (see the decision log) to
 follow the approved Coding Plan's private pipeline entry point, keeping the
-standalone pump's drain-to-end-of-input contract. Head `4f0a336da` and the
-pull-request repair round passed the full deterministic gate sequence (recorded
-under EP-M4), and all review findings have been addressed for the pull-request
-round. The residual limit is the release's own: it is best-effort, so a run
-that must settle whatever its producer does still needs a pipeline `timeout=`.
+standalone pump's drain-to-end-of-input contract. The implementation and the
+pull-request repair rounds passed the full deterministic gate sequence
+(recorded under EP-M4 and `Outcomes & retrospective`), and all review findings
+have been addressed for the pull-request round. The residual limit is the
+release's own: it is best-effort, so a run that must settle whatever its
+producer does still needs a pipeline `timeout=`.
 
 Issue: [#822](https://github.com/leynos/cuprum/issues/822).
 
@@ -128,9 +129,10 @@ is introduced.
       so the pipeline hop can report the close verdict without changing that
       contract.
 - [x] EP-M2: Python hand-off wiring. The shared window
-      (`_settle_downstream_close`) and the reader release live in
-      `_streams_pump_release`; `_pump_stream_dispatch` calls the window after a
-      native hop settles, and `_relay_chunks` calls the same helper.
+      (`_settle_downstream_close`) lives in `_streams_pump_settle` and the
+      reader release lives in `_streams_pump_release`; `_pump_stream_dispatch`
+      calls the window after a native hop settles, and `_relay_chunks` calls
+      the same helper.
 - [x] EP-M3: Tests. rstest, pytest, and the unix BDD scenario cover the
       stop-on-close contract; `test_native_pump_early_close_release.py` pins the
       shared window's outcome and release; the stream-backend BDD scenarios
@@ -189,6 +191,19 @@ is introduced.
       the duplication-gate exception to the completion module. The final gate
       results are recorded under `Outcomes & retrospective`.
 
+      The last review round replaced the mutable substitution seams with
+      explicit values at the dispatch edge: `PipelinePumpBackend` carries the
+      resolved capability and pump, `resolve_pipeline_pump_backend` and
+      `_prepare_pipeline_pump_call` accept an optional loader for resolution
+      tests, and tests pass backends through `make_pump_dispatch_plan` rather
+      than patching module globals. It also split the settle policy
+      (`_streams_pump_settle`) from the reader release
+      (`_streams_pump_release`), and moved the broken-pipe splice regression
+      into a child-process probe (`_rust_splice_probe`) so a stuck pump can be
+      terminated and reaped without holding descriptors or worker threads in
+      the test runner. The final gate results are recorded under
+      `Outcomes & retrospective`.
+
 ## Surprises & Discoveries
 
 - The Rust hand-off already owns a `release_reader` seam on `_RustPumpState`,
@@ -232,6 +247,17 @@ is introduced.
   `_pipeline_stream_native_completion`, and extracting helpers from the splice
   rig, restored both modules to a 10.00 health score and kept the touched
   modules under 400 lines.
+
+**Discovery: test-owned descriptor hand-off needs an explicit opt-in.** When
+the mutable dispatch hooks were replaced by `_PumpStreamDispatchDependencies`,
+the old automatic permission for a closing reader (any non-`None`
+`raw_fd_extractor`) became the explicit `permit_closing_reader` flag. The
+synthetic native-pump behaviour support must set it: with a fast-exiting
+producer such as `echo`, the reader transport can already be closing when the
+hop hands off, so without the opt-in the hop declines and the cancellation
+scenario never starts its native worker. The telemetry cancellation behaviour
+test exposed this; the synthetic support and the closing-reader tests now pin
+both the permitted and the default-declined cases.
 
 **Discovery: which read end releases the producer.** The producer's next write
 fails only when *every* read end of its stdout pipe is closed. The native
@@ -290,10 +316,11 @@ while the standalone pump still drains to end of input.
   so the two contracts stay separate. `cuprum-streams` therefore carries a
   `TransferMode`: `DrainToEof` is the standalone default and `StopAtClose` is
   the pipeline one, so the read/write loop and the Linux splice path remain a
-  single loop rather than two copies. The dispatcher probes `has_pipeline_pump`
-  per hop and declines with `pipeline_pump_unavailable` on a wheel that
-  predates the entry point, falling back to the Python pump rather than
-  silently draining a pipeline hop. **Date:** 2026-12-15.
+  single loop rather than two copies. The dispatcher probes the capability per
+  hop (initially through `has_pipeline_pump`, later replaced by the explicit
+  backend decision below) and declines with `pipeline_pump_unavailable` on a
+  wheel that predates the entry point, falling back to the Python pump rather
+  than silently draining a pipeline hop. **Date:** 2026-12-15.
 
 - **Decision:** perform the reader release on the event loop, from
   `_pump_stream_dispatch`, after `_run_rust_pump_with_blocking_fds` has
@@ -316,11 +343,32 @@ while the standalone pump still drains to end of input.
 - **Decision (supersedes the earlier drain-module placement):** the native
   hop's post-submission settle lives in `_pump_stream_dispatch` in
   `cuprum/_pipeline_streams.py`. **Rationale:** `_pipeline_streams.py` sits
-  close to the 400-line cap, so the window and release helpers live in
-  `_streams_pump_release`, while the call stays in the dispatcher — the only
-  frame that holds both the `StreamReader` and the settled worker's result. The
-  drain module settles the hold outcome and releases the unactivated pair
-  before submission; it performs no post-close settlement. **Date:** 2026-12-14.
+  close to the 400-line cap, so the window and release helpers were moved out
+  of it, while the call stays in the dispatcher — the only frame that holds
+  both the `StreamReader` and the settled worker's result. The drain module
+  settles the hold outcome and releases the unactivated pair before submission;
+  it performs no post-close settlement. **Date:** 2026-12-14.
+
+- **Decision (supersedes the single `_streams_pump_release` placement):** the
+  bounded drain policy lives in `cuprum/_streams_pump_settle.py` and the
+  transport release in `cuprum/_streams_pump_release.py`. **Rationale:** the
+  settle module owns the timeout and cancellation policy, while the release
+  module owns only the best-effort close and its terminal diagnostics; keeping
+  the policy and the side-effect adapter separate makes each independently
+  testable and keeps both modules well below the 400-line cap. **Date:**
+  2026-12-19.
+
+- **Decision (supersedes the capability and substitution-hook seam):** the
+  pipeline pump capability is resolved into an explicit immutable
+  `PipelinePumpBackend` (`AVAILABLE`, `ABSENT`, or `LOAD_FAILED`) by
+  `resolve_pipeline_pump_backend`, with an optional loader for tests, and
+  dispatch receives that backend in its immutable dispatch plan. **Rationale:**
+  a mutable module-global hook couples tests to import order and hides the
+  capability state; an explicit value makes the load-failure path a typed
+  state, keeps production resolution at the dispatch edge, and lets tests
+  inject a backend without patching module internals. The direct entry point
+  also accepts an optional loader so its refusal path can be tested without
+  replacing module state. **Date:** 2026-12-19.
 
 - **Decision (compatible with the private pipeline entry point above):** the
   native `PumpSummary` does not cross the Python boundary as a summary type.
@@ -438,15 +486,30 @@ Whitaker, interrogate, duplication, spelling, and actionlint), and `make test`
 (4102 s: 6690 Python tests passed with 33 skipped, 315 nextest tests passed
 with 40 skipped, and the doctests passed). The first `make test` attempt failed
 on the descriptor-reuse spy, which was updated to the tuple contract.
-`make boundary-kani` passed all 13 reviewed harness identities again (Kani
-0.67.0, CBMC 6.8.0; 0 failures in 825 s; log
-`/tmp/boundary-kani-cuprum-issue-822-run15.out`). The inventory check matched
-`tools/kani/HARNESSES`. The focused Rust suite reports the stop-on-close
-contract from both transfer loops and the draining standalone contract, the
-Python modules pin the settle outcome, the release record, and the dispatcher
-wiring (including a negative control that fails when the dispatcher bypasses
-the measured settle), and the extension-gated regression observes a `SUBMITTED`
-native hand-off before asserting the producer exited non-zero.
-`Native contracts (windows-2022)` is the only runner that compiles and executes
-`windows_tests.rs`; `make lint-windows` type-checks that arm but does not run
-it.
+
+The final review round passed the same gates after replacing the mutable
+dispatch hooks with explicit `PipelinePumpBackend`/plan injection, splitting
+the settle and release modules, and moving the splice regression into a child
+process. Local results: `make check-fmt` and `make typecheck` passed;
+`make lint` passed (including the duplication gate after removing the
+now-unmatched `_streams_pump` allowlist entry); `make test` passed in 1998 s
+with all Python sessions green (9103 passed, 45 skipped across 43 sessions; the
+main unit session ran 6695 passed, 33 skipped), 315 nextest tests passed with
+40 skipped, and the doctests passed. Two in-process timing-sensitive tests
+(`test_public_run_releases_the_fallback_pipes_a_descendant_holds` and
+`test_blocked_observer_stops_the_child_writing`) failed once under host load
+and passed alone and on the full rerun. `make markdownlint` passed (51 s,
+including spelling), `make nixie` passed (3 s), `make lint-windows` passed (259
+s), `make test-extension` passed on rerun (272 s; 472 passed, 12 skipped, plus
+40 native-boundary tests; the first attempt failed four 1 s deadline tests
+under host load, all of which passed alone). `make boundary-contract` passed
+(228 s), and `make boundary-kani` passed all 13 reviewed harness identities (54
+s; Kani 0.67.0, CBMC 6.8.0; 0 failures). The focused Rust suite reports the
+stop-on-close contract from both transfer loops and the draining standalone
+contract, the Python modules pin the settle outcome, the release record, and
+the dispatcher wiring (including a negative control that fails when the
+dispatcher bypasses the measured settle), and the extension-gated regression
+observes a `SUBMITTED` native hand-off before asserting the producer exited
+non-zero. `Native contracts (windows-2022)` is the only runner that compiles
+and executes `windows_tests.rs`; `make lint-windows` type-checks that arm but
+does not run it.

@@ -78,6 +78,7 @@ if typ.TYPE_CHECKING:
     import collections.abc as cabc
     import concurrent.futures as cf
 
+    from cuprum._pipeline_pump_entry import PipelinePumpBackend
     from cuprum.pump_span_observation import _PumpHopSpans
 
 _LOGGER = logging.getLogger("cuprum._pipeline_streams")
@@ -291,6 +292,7 @@ def _activate_rust_pump_state(
 def _start_rust_pump_with_cleanup(
     state: _RustPumpState,
     *,
+    pipeline_backend: PipelinePumpBackend,
     runtime: _NativePumpRuntime = _DEFAULT_NATIVE_PUMP_RUNTIME,
 ) -> tuple[cf.Future[tuple[int, bool]], asyncio.Future[None]]:
     """Start the native pump and register its completion-owned cleanup."""
@@ -299,9 +301,7 @@ def _start_rust_pump_with_cleanup(
     # descriptor to leak. The loop comes after, so an import failure is
     # reported as an import failure rather than as a missing event loop.
     try:
-        from cuprum._pipeline_pump_entry import load_pipeline_pump
-
-        rust_pump_stream = load_pipeline_pump()
+        rust_pump_stream = pipeline_backend.require_pump()
     except BaseException:
         _rollback_rust_pump_start(
             state,
@@ -355,6 +355,7 @@ def _start_rust_pump_with_cleanup(
 async def _run_rust_pump_with_blocking_fds(
     *,
     state: _RustPumpState,
+    pipeline_backend: PipelinePumpBackend,
     runtime: _NativePumpRuntime = _DEFAULT_NATIVE_PUMP_RUNTIME,
 ) -> bool:
     """Run the native pump while its executor future owns cleanup.
@@ -375,6 +376,7 @@ async def _run_rust_pump_with_blocking_fds(
     """
     native_pump, cleanup_complete = _start_rust_pump_with_cleanup(
         state,
+        pipeline_backend=pipeline_backend,
         runtime=runtime,
     )
     awaited_native_pump = asyncio.wrap_future(native_pump)

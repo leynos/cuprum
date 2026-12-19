@@ -84,9 +84,7 @@ class _OrderingTracer:
         return _OrderingSpan(self._tracer.start_span(name, attributes), self._events)
 
 
-def test_successful_executor_hop_opens_and_ends_one_span(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_successful_executor_hop_opens_and_ends_one_span() -> None:
     """A successful fast-path transfer records its bounded completion facts."""
     tracer = InMemoryTracer()
 
@@ -96,7 +94,7 @@ def test_successful_executor_hop_opens_and_ends_one_span(
         return 23
 
     with observe_pump_span(tracer):
-        asyncio.run(run_fake_pump(pump, events=[], monkeypatch=monkeypatch))
+        asyncio.run(run_fake_pump(pump, events=[]))
 
     assert len(tracer.spans) == 1, f"expected one hop span, found {tracer.spans}"
     span = tracer.spans[0]
@@ -146,14 +144,11 @@ def test_unregistered_executor_hop_does_not_open_spans(
         run_fake_pump(
             lambda _reader_fd, _writer_fd: 0,
             events=[],
-            monkeypatch=monkeypatch,
         )
     )
 
 
-def test_failed_executor_hop_ends_without_success_fields(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_failed_executor_hop_ends_without_success_fields() -> None:
     """An uncancelled worker failure closes one failed span without byte data."""
     tracer = InMemoryTracer()
 
@@ -164,7 +159,7 @@ def test_failed_executor_hop_ends_without_success_fields(
         raise OSError(msg)
 
     with observe_pump_span(tracer), pytest.raises(OSError, match="worker failed"):
-        asyncio.run(run_fake_pump(pump, events=[], monkeypatch=monkeypatch))
+        asyncio.run(run_fake_pump(pump, events=[]))
 
     assert len(tracer.spans) == 1, f"failed hop must create one span: {tracer.spans}"
     span = tracer.spans[0]
@@ -174,9 +169,7 @@ def test_failed_executor_hop_ends_without_success_fields(
     assert span.status_ok is None, "failed hop span must not be marked ok"
 
 
-def test_rejected_executor_submission_ends_failed_span(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_rejected_executor_submission_ends_failed_span() -> None:
     """A rejected submission closes the already-open hop span as failed."""
     tracer = InMemoryTracer()
 
@@ -194,7 +187,7 @@ def test_rejected_executor_submission_ends_failed_span(
             ),
             pytest.raises(RuntimeError, match="executor rejected"),
         ):
-            await run_fake_pump(pump, events=[], monkeypatch=monkeypatch)
+            await run_fake_pump(pump, events=[])
 
     with observe_pump_span(tracer):
         asyncio.run(reject_submission())
@@ -237,7 +230,7 @@ def test_cancelled_executor_hop_ends_with_expected_outcome(
         return 0
 
     with observe_pump_span(tracer):
-        asyncio.run(cancel_fake_pump(transfer, pump, monkeypatch=monkeypatch))
+        asyncio.run(cancel_fake_pump(transfer, pump))
 
     assert len(tracer.spans) == 1, f"expected one hop span, found {tracer.spans}"
     span = tracer.spans[0]

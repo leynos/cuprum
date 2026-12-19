@@ -21,6 +21,14 @@ from cuprum import (
     _pipeline_stream_native_cleanup,
     _pipeline_streams,
 )
+from cuprum._pipeline_dispatch_hooks import (
+    _PumpStreamDispatchDependencies,
+    make_pump_dispatch_plan,
+)
+from cuprum._pipeline_pump_entry import (
+    PipelinePumpAvailability,
+    PipelinePumpBackend,
+)
 from cuprum.pump_events import (
     PumpEvent,
     RustPumpDeclineReason,
@@ -29,7 +37,7 @@ from cuprum.pump_events import (
 from cuprum.pump_observation import observe_pump
 from cuprum.unittests._rust_pump_test_helpers import (
     close_writer_and_succeed,
-    install_fake_pump,
+    fake_pump_backend,
     owned_fds,
 )
 
@@ -88,6 +96,12 @@ class _DeclineRecorder:
                         reader_fd=reader_fd,
                         writer_fd=writer_fd,
                         cleanup_grace_s=0.5,
+                    ),
+                    dispatch=make_pump_dispatch_plan(
+                        pipeline_backend=PipelinePumpBackend(
+                            PipelinePumpAvailability.ABSENT
+                        ),
+                        dependencies=_PumpStreamDispatchDependencies(),
                     ),
                 )
             )
@@ -174,9 +188,7 @@ def test_fatal_handoff_failure_closes_the_writer_transport(
         "_duplicate_native_pump_fds",
         fail_duplication,
     )
-    # The entry point resolves before the duplication this test fails, so a
-    # callable double has to exist for the failure to be the one under test.
-    install_fake_pump(monkeypatch, close_writer_and_succeed)
+    backend = fake_pump_backend(close_writer_and_succeed)
 
     writer = typ.cast("asyncio.StreamWriter", object())
     reader = typ.cast("asyncio.StreamReader", object())
@@ -190,6 +202,10 @@ def test_fatal_handoff_failure_closes_the_writer_transport(
                         reader_fd=reader_fd,
                         writer_fd=writer_fd,
                         cleanup_grace_s=0.5,
+                    ),
+                    dispatch=make_pump_dispatch_plan(
+                        pipeline_backend=backend,
+                        dependencies=_PumpStreamDispatchDependencies(),
                     ),
                 )
             )

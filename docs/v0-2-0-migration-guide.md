@@ -1676,9 +1676,10 @@ bytes, so the transfer is not the coordinator's to report. An exhaustive
 handler or dashboard over `StreamOperation` must add the value; a filter that
 names only `stream_drain` and `pipeline_transfer` keeps its existing scope and
 simply does not see the settle. The pipeline capability probe also adds
-`RustPumpDeclineReason.PIPELINE_PUMP_UNAVAILABLE` and
+`RustPumpDeclineReason.PIPELINE_PUMP_UNAVAILABLE`,
+`RustPumpDeclineReason.NATIVE_LOAD_FAILED`, and
 `RustPumpHandoffOutcome.PREFIX_DOWNSTREAM_CLOSED`; exhaustive handlers over
-either enum must account for both new values.
+either enum must account for all three new values.
 
 The registration is context-local. Remove the registration by leaving its
 context manager or calling `detach()` on the returned handle. The existing

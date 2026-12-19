@@ -15,9 +15,13 @@ from cuprum import (
     _pipeline_stream_native_cleanup,
     _pipeline_streams,
 )
+from cuprum._pipeline_dispatch_hooks import (
+    _PumpStreamDispatchDependencies,
+    make_pump_dispatch_plan,
+)
 from cuprum.unittests._rust_pump_test_helpers import (
     close_writer_and_succeed,
-    install_fake_pump,
+    fake_pump_backend,
     owned_fds,
 )
 
@@ -164,6 +168,7 @@ class _DuplicateSetupFailure:
 def _exercise_handoff(failure: _DuplicateSetupFailure) -> None:
     """Run the pump over a private pipe and assert its rollback."""
     reader = typ.cast("asyncio.StreamReader", object())
+    backend = fake_pump_backend(close_writer_and_succeed)
     with owned_fds() as (reader_fd, writer_fd):
         handoff = _pipeline_stream_native_cleanup._RustPumpHandoff(
             reader_fd=reader_fd,
@@ -177,6 +182,10 @@ def _exercise_handoff(failure: _DuplicateSetupFailure) -> None:
                         reader=reader,
                         writer=None,
                         handoff=handoff,
+                        dispatch=make_pump_dispatch_plan(
+                            pipeline_backend=backend,
+                            dependencies=_PumpStreamDispatchDependencies(),
+                        ),
                     )
                 )
         else:
@@ -185,6 +194,10 @@ def _exercise_handoff(failure: _DuplicateSetupFailure) -> None:
                     reader=reader,
                     writer=None,
                     handoff=handoff,
+                    dispatch=make_pump_dispatch_plan(
+                        pipeline_backend=backend,
+                        dependencies=_PumpStreamDispatchDependencies(),
+                    ),
                 )
             )
 
@@ -245,10 +258,6 @@ def test_rust_pump_rolls_back_duplicate_setup_failures(
         fault_error=fault_error,
     )
     failure.install(monkeypatch)
-    # The entry point resolves before the failures this case injects, so a
-    # callable double has to exist for them to be the ones under test.
-    install_fake_pump(monkeypatch, close_writer_and_succeed)
-
     _exercise_handoff(failure)
 
     if not duplicate_creation_fails:

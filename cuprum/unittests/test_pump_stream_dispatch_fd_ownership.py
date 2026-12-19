@@ -10,12 +10,16 @@ from unittest import mock
 import pytest
 
 from cuprum import _pipeline_streams
+from cuprum._pipeline_dispatch_hooks import (
+    _PumpStreamDispatchDependencies,
+    make_pump_dispatch_plan,
+)
 from cuprum.unittests._pump_stream_dispatch_support import (
     _nonblocking_pipe_pair,
     _run_with_inline_executor_returning,
     bypass_reader_drain,
     clear_backend_caches,
-    install_closing_rust_pump,
+    closing_rust_pump_backend,
 )
 
 __all__ = ["clear_backend_caches"]
@@ -31,8 +35,9 @@ def test_rust_pump_receives_a_duplicate_not_the_transport_fd(
     The double closes what it receives, as ``rust_pump_stream`` does, so
     handing over the transport's own descriptor would surface as ``EBADF``.
     """
-    received = install_closing_rust_pump(monkeypatch)
+    backend, received = closing_rust_pump_backend()
     bypass_reader_drain(monkeypatch)
+    dependencies = _PumpStreamDispatchDependencies()
 
     with _nonblocking_pipe_pair() as (
         read_fd,
@@ -54,6 +59,9 @@ def test_rust_pump_receives_a_duplicate_not_the_transport_fd(
                         reader_fd=read_fd,
                         writer_fd=write_fd,
                         cleanup_grace_s=0.5,
+                    ),
+                    dispatch=make_pump_dispatch_plan(
+                        pipeline_backend=backend, dependencies=dependencies
                     ),
                 )
             )

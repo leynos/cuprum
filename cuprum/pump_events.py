@@ -40,7 +40,9 @@ class RustPumpDeclineReason(enum.StrEnum):
     exhausted its descriptors. ``PIPELINE_PUMP_UNAVAILABLE`` means the
     installed extension predates the pipeline entry point, so it can only
     drain to end of input; the hop falls back to the Python pump rather than
-    silently keeping a still-writing producer alive.
+    silently keeping a still-writing producer alive. ``NATIVE_LOAD_FAILED``
+    means the installed extension could not be loaded at all, so a broken
+    installation stays distinguishable from an older wheel.
 
     Examples
     --------
@@ -57,6 +59,7 @@ class RustPumpDeclineReason(enum.StrEnum):
     DUPLICATE_FDS_UNAVAILABLE = "duplicate_fds_unavailable"
     PLATFORM_UNSUPPORTED = "platform_unsupported"
     PIPELINE_PUMP_UNAVAILABLE = "pipeline_pump_unavailable"
+    NATIVE_LOAD_FAILED = "native_load_failed"
 
 
 class RustPumpHandoffOutcome(enum.StrEnum):

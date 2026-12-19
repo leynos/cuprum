@@ -19,10 +19,12 @@ from cuprum import (
     _pipeline_streams,
 )
 from cuprum._pipeline_stream_fds import RUST_PUMP_TEARDOWN_FAILED_ACTION
-from cuprum.unittests._rust_pump_test_helpers import install_fake_pump, owned_fds
+from cuprum.unittests._rust_pump_test_helpers import fake_pump_backend, owned_fds
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
+
+    from cuprum._pipeline_pump_entry import PipelinePumpBackend
 
 
 class _FailingRestoreGuard:
@@ -50,6 +52,8 @@ class _CancellationState:
 
 async def _cancel_pump_with_failing_restore(
     state: _CancellationState,
+    *,
+    pipeline_backend: PipelinePumpBackend,
 ) -> None:
     """Cancel a hop and prove it settles within the default grace period."""
     task: asyncio.Task[bool] | None = None
@@ -65,7 +69,10 @@ async def _cancel_pump_with_failing_restore(
                 resume_reader=None,
             )
             task = asyncio.create_task(
-                _pipeline_streams._run_rust_pump_with_blocking_fds(state=pump_state)
+                _pipeline_streams._run_rust_pump_with_blocking_fds(
+                    state=pump_state,
+                    pipeline_backend=pipeline_backend,
+                )
             )
             started = await asyncio.to_thread(state.worker_started.wait, 5.0)
             assert started, "the native-pump stand-in must start before cancellation"
@@ -127,13 +134,13 @@ def _run_cancelled_pump_with_captured_cleanup(
             state=state,
         )
 
-    install_fake_pump(monkeypatch, blocking_pump)
+    backend = fake_pump_backend(blocking_pump)
     monkeypatch.setattr(
         _pipeline_stream_native_cleanup,
         "_await_native_pump_cleanup",
         capture_cleanup_future,
     )
-    asyncio.run(_cancel_pump_with_failing_restore(state))
+    asyncio.run(_cancel_pump_with_failing_restore(state, pipeline_backend=backend))
 
 
 def test_cancellation_settles_when_descriptor_restore_fails(

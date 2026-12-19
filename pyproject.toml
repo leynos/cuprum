@@ -1322,11 +1322,3 @@ members = [
     "cuprum/_idle_diagnostic.py",
 ]
 reason = "Two best-effort diagnostic records share the warning-with-structured-extras shape but name different actions and fields: the shielded-cleanup record carries cuprum_action and cuprum_error_type, while the idle-diagnostic record reports a callback that returned a value. The overlap is the logging idiom, not one operation written twice; a shared emitter would need a mode flag over which action and fields to write, which is the generic utility the adoption boundary forbids."
-
-
-[[tool.duplication_gate.allow]]
-members = [
-    "cuprum/_streams_pump.py",
-    "cuprum/_streams_pump_release.py",
-]
-reason = "The two modules deliberately mirror one private import stanza: _streams_pump re-exports the release helpers so its existing importers are unchanged, and both bind the same shared measurement and observation symbols by design. The executable logic they share is already factored into _measure_stream_operation; only the declarations overlap."

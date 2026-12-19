@@ -30,13 +30,14 @@ from cuprum.adapters.pump_metrics import (
     PumpMetricsHook,
 )
 from cuprum.pump_observation import observe_pump
-from cuprum.unittests._rust_pump_test_helpers import install_fake_pump
+from cuprum.unittests._rust_pump_test_helpers import fake_pump_backend
 from tests.behaviour._synthetic_native_pump_support import (
     force_synthetic_native_pump_path,
 )
 from tests.helpers.catalogue import combine_programs_into_catalogue, python_catalogue
 
 if typ.TYPE_CHECKING:
+    from cuprum._pipeline_pump_entry import PipelinePumpBackend
     from cuprum.program import Program
     from cuprum.pump_events import PumpEvent
     from cuprum.sh import Pipeline
@@ -177,8 +178,8 @@ async def _wait_for_deferred_native_pump_cleanup() -> None:
 def _install_blocked_native_pump(
     monkeypatch: pytest.MonkeyPatch,
     scenario: _CleanupScenario,
-) -> None:
-    """Install worker and descriptor seams that enforce native ownership order."""
+) -> PipelinePumpBackend:
+    """Install worker seams and return the backend enforcing native ownership."""
     original_restore = _pipeline_stream_fds._BlockingModeGuard.restore
     original_close = _pipeline_stream_native_cleanup._close_rust_writer_fd
 
@@ -216,7 +217,7 @@ def _install_blocked_native_pump(
         "_close_rust_writer_fd",
         record_writer_close,
     )
-    install_fake_pump(monkeypatch, blocked_native_pump)
+    return fake_pump_backend(blocked_native_pump)
 
 
 def _assert_cleanup_telemetry(scenario: _CleanupScenario) -> None:
@@ -269,9 +270,9 @@ def test_cancelled_pipeline_reports_native_cleanup_telemetry(
 ) -> None:
     """Public pipeline cancellation emits one ordered native-cleanup lifecycle."""
     scenario = _make_cleanup_scenario()
-    _install_blocked_native_pump(monkeypatch, scenario)
+    backend = _install_blocked_native_pump(monkeypatch, scenario)
     with (
-        force_synthetic_native_pump_path(monkeypatch),
+        force_synthetic_native_pump_path(monkeypatch, pipeline_backend=backend),
         scoped(ScopeConfig(allowlist=scenario.allowlist)),
         observe_pump(scenario.record_cleanup_event),
         observe_pump(PumpMetricsHook(scenario.metrics)),
@@ -286,9 +287,9 @@ def test_cancelled_pipeline_defers_cleanup_after_grace_expiry(
 ) -> None:
     """A public pipeline bounds cancellation without releasing native FDs."""
     scenario = _make_cleanup_scenario()
-    _install_blocked_native_pump(monkeypatch, scenario)
+    backend = _install_blocked_native_pump(monkeypatch, scenario)
     with (
-        force_synthetic_native_pump_path(monkeypatch),
+        force_synthetic_native_pump_path(monkeypatch, pipeline_backend=backend),
         scoped(ScopeConfig(allowlist=scenario.allowlist)),
         observe_pump(scenario.record_cleanup_event),
         observe_pump(PumpMetricsHook(scenario.metrics)),

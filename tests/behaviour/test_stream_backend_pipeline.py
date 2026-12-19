@@ -18,10 +18,7 @@ from pytest_bdd import scenario, then
 
 from cuprum import _rust_backend, sh
 from cuprum._backend import StreamBackend, _check_rust_available, get_stream_backend
-from cuprum._testing import (
-    reset_pump_stream_dispatch_for_testing,
-    set_rust_availability_for_testing,
-)
+from cuprum._testing import set_rust_availability_for_testing
 from cuprum.pump_events import RustPumpHandoffOutcome
 from tests.behaviour._native_pipeline_hand_off import (
     _make_echo_python_pipeline,
@@ -54,12 +51,10 @@ def requires_rust_backend() -> None:
 def reset_stream_dispatch_test_hooks() -> cabc.Iterator[None]:
     """Reset stream-dispatch test hooks before and after each scenario."""
     set_rust_availability_for_testing(is_available=None)
-    reset_pump_stream_dispatch_for_testing()
     _check_rust_available.cache_clear()
     get_stream_backend.cache_clear()
     yield
     set_rust_availability_for_testing(is_available=None)
-    reset_pump_stream_dispatch_for_testing()
     _check_rust_available.cache_clear()
     get_stream_backend.cache_clear()
 

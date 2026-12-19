@@ -15,11 +15,15 @@ import dataclasses as dc
 import os
 import select
 import typing as typ
-from unittest import mock
 
 import pytest
 
 from cuprum import _pipeline_streams
+from cuprum._pipeline_dispatch_hooks import (
+    _PumpStreamDispatchDependencies,
+    make_pump_dispatch_plan,
+)
+from cuprum._pipeline_pump_entry import resolve_pipeline_pump_backend
 from cuprum._testing import set_rust_availability_for_testing
 from cuprum.unittests._pump_stream_dispatch_support import (
     _RecordingWriter,
@@ -198,36 +202,42 @@ async def _exercise_descriptor_reuse() -> _ReuseObservation:
     """Reuse the reader's descriptor number while the buffered drain is held."""
     harness = await _ReuseHarness.create()
     try:
-        import cuprum._streams_rs as streams_rs
 
-        with mock.patch.object(streams_rs, "rust_pump_pipeline_stream", harness.spy):
-            task = asyncio.create_task(
-                _run_with_inline_executor(
-                    _pipeline_streams._pump_stream_dispatch(
-                        harness.reader,
-                        typ.cast("asyncio.StreamWriter", harness.writer),
-                    )
+        class _NativeWithSpy:
+            """Native-module double exposing the recording pump."""
+
+            rust_pump_pipeline_stream = staticmethod(harness.spy)
+
+        backend = resolve_pipeline_pump_backend(native_loader=_NativeWithSpy)
+        dependencies = _PumpStreamDispatchDependencies()
+        task = asyncio.create_task(
+            _run_with_inline_executor(
+                _pipeline_streams._pump_stream_dispatch(
+                    harness.reader,
+                    typ.cast("asyncio.StreamWriter", harness.writer),
+                    dispatch=make_pump_dispatch_plan(
+                        pipeline_backend=backend, dependencies=dependencies
+                    ),
                 )
             )
-            await asyncio.wait_for(harness.drain_started.wait(), timeout=1.0)
-            original_stat = os.fstat(harness.original_read_fd)
-            # Create the replacement while the original number is still held,
-            # so ``os.pipe`` cannot hand back the number being reused.
-            replacement_read_fd, harness.replacement_write_fd = os.pipe()
-            harness.transport.close()
-            # Let the queued connection_lost callback close the descriptor.
-            await asyncio.sleep(0)
-            await asyncio.sleep(0)
-            assert harness.reader_file.closed, (
-                "the transport must release its descriptor"
-            )
-            os.dup2(replacement_read_fd, harness.original_read_fd)
-            os.close(replacement_read_fd)
-            replacement_stat = os.fstat(harness.original_read_fd)
-            replacement_blocking = os.get_blocking(harness.original_read_fd)
-            os.write(harness.replacement_write_fd, _SENTINEL)
-            harness.release.set()
-            await task
+        )
+        await asyncio.wait_for(harness.drain_started.wait(), timeout=1.0)
+        original_stat = os.fstat(harness.original_read_fd)
+        # Create the replacement while the original number is still held,
+        # so ``os.pipe`` cannot hand back the number being reused.
+        replacement_read_fd, harness.replacement_write_fd = os.pipe()
+        harness.transport.close()
+        # Let the queued connection_lost callback close the descriptor.
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        assert harness.reader_file.closed, "the transport must release its descriptor"
+        os.dup2(replacement_read_fd, harness.original_read_fd)
+        os.close(replacement_read_fd)
+        replacement_stat = os.fstat(harness.original_read_fd)
+        replacement_blocking = os.get_blocking(harness.original_read_fd)
+        os.write(harness.replacement_write_fd, _SENTINEL)
+        harness.release.set()
+        await task
 
         assert harness.spy.worker_stat is not None, "the native worker must have run"
         replacement_state = _observe_replacement(harness.original_read_fd)

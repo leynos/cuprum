@@ -12,19 +12,30 @@ import typing as typ
 
 import pytest
 
-from cuprum import _pipeline_pump_entry, _pipeline_streams
-from cuprum._pipeline_stream_fds import _pause_reader_transport, _ReaderPause
-from cuprum._testing import (
-    configure_pump_stream_dispatch_for_testing,
-    set_rust_availability_for_testing,
+from cuprum import _pipeline_streams
+from cuprum._pipeline_dispatch_hooks import (
+    _PumpStreamDispatchDependencies,
+    make_pump_dispatch_plan,
 )
-from cuprum.pump_events import PumpEvent, RustPumpDeclineReason
+from cuprum._pipeline_pump_entry import (
+    PipelinePumpAvailability,
+    PipelinePumpBackend,
+)
+from cuprum._pipeline_stream_fds import _pause_reader_transport, _ReaderPause
+from cuprum._testing import set_rust_availability_for_testing
+from cuprum.pump_events import (
+    PumpEvent,
+    RustPumpDeclineReason,
+    RustPumpHandoffOutcome,
+)
 from cuprum.pump_observation import observe_pump
 from cuprum.unittests._pump_stream_dispatch_support import clear_backend_caches
 
 __all__ = ["clear_backend_caches"]
 
 pytestmark = pytest.mark.usefixtures("clear_backend_caches")
+
+_ABSENT_BACKEND = PipelinePumpBackend(PipelinePumpAvailability.ABSENT)
 
 
 class _DispatchCase(typ.TypedDict):
@@ -94,9 +105,11 @@ class TestPumpStreamDispatch:
         async def fake_pump(
             reader: asyncio.StreamReader | None,
             writer: asyncio.StreamWriter | None,
+            *,
+            read_size: int,
         ) -> None:
             """Stand in for the Python pump and record that it ran."""
-            del reader, writer
+            del reader, writer, read_size
             await asyncio.sleep(0)
             calls["python_pump"] += 1
 
@@ -104,15 +117,22 @@ class TestPumpStreamDispatch:
             """Record that the Rust FD-extraction path was attempted."""
             calls["rust_fd_path_attempts"] += 1
 
-        configure_pump_stream_dispatch_for_testing(
+        dependencies = _PumpStreamDispatchDependencies(
             force_fd_extraction_failure=force_fd_extraction_failure,
             on_rust_fd_path_attempt=on_rust_fd_path_attempt,
             python_pump=fake_pump,
         )
-
         reader = typ.cast("asyncio.StreamReader", object())
         writer = typ.cast("asyncio.StreamWriter", object())
-        asyncio.run(_pipeline_streams._pump_stream_dispatch(reader, writer))
+        asyncio.run(
+            _pipeline_streams._pump_stream_dispatch(
+                reader,
+                writer,
+                dispatch=make_pump_dispatch_plan(
+                    pipeline_backend=_ABSENT_BACKEND, dependencies=dependencies
+                ),
+            )
+        )
 
         assert calls["rust_fd_path_attempts"] == expected_rust_fd_attempts, (
             f"expected {expected_rust_fd_attempts} Rust FD extraction attempt(s), "
@@ -138,9 +158,11 @@ class TestPumpStreamDispatch:
         async def fake_pump(
             reader: asyncio.StreamReader | None,
             writer: asyncio.StreamWriter | None,
+            *,
+            read_size: int,
         ) -> None:
             """Record the fallback pump invocation."""
-            del reader, writer
+            del reader, writer, read_size
             calls["python_pump"] += 1
             await asyncio.sleep(0)
 
@@ -157,7 +179,7 @@ class TestPumpStreamDispatch:
             msg = "unsupported platforms must not extract raw descriptors"
             raise AssertionError(msg)
 
-        configure_pump_stream_dispatch_for_testing(
+        dependencies = _PumpStreamDispatchDependencies(
             on_rust_fd_path_attempt=unexpected_rust_work,
             raw_fd_extractor=unexpected_raw_fd_extraction,
             python_pump=fake_pump,
@@ -165,7 +187,15 @@ class TestPumpStreamDispatch:
         reader = typ.cast("asyncio.StreamReader", object())
         writer = typ.cast("asyncio.StreamWriter", object())
         with observe_pump(events.append):
-            asyncio.run(_pipeline_streams._pump_stream_dispatch(reader, writer))
+            asyncio.run(
+                _pipeline_streams._pump_stream_dispatch(
+                    reader,
+                    writer,
+                    dispatch=make_pump_dispatch_plan(
+                        pipeline_backend=_ABSENT_BACKEND, dependencies=dependencies
+                    ),
+                )
+            )
 
         assert calls["python_pump"] == 1, "the Python pump must handle fallback"
         assert events == [
@@ -186,7 +216,6 @@ class TestPumpStreamDispatch:
             "_native_pump_supported_on_platform",
             lambda: True,
         )
-        monkeypatch.setattr(_pipeline_pump_entry, "has_pipeline_pump", lambda: False)
         set_rust_availability_for_testing(is_available=True)
         calls = {"python_pump": 0, "rust_fd_path_attempts": 0, "extractions": 0}
         events: list[PumpEvent] = []
@@ -200,9 +229,11 @@ class TestPumpStreamDispatch:
         async def fake_pump(
             reader: asyncio.StreamReader | None,
             writer: asyncio.StreamWriter | None,
+            *,
+            read_size: int,
         ) -> None:
             """Record the Python fallback pump invocation."""
-            del reader, writer
+            del reader, writer, read_size
             calls["python_pump"] += 1
             await asyncio.sleep(0)
 
@@ -215,7 +246,7 @@ class TestPumpStreamDispatch:
             msg = "a missing pipeline capability must decline before the hand-off"
             raise AssertionError(msg)
 
-        configure_pump_stream_dispatch_for_testing(
+        dependencies = _PumpStreamDispatchDependencies(
             on_rust_fd_path_attempt=on_rust_fd_path_attempt,
             raw_fd_extractor=extract,
             python_pump=fake_pump,
@@ -233,7 +264,15 @@ class TestPumpStreamDispatch:
         reader = typ.cast("asyncio.StreamReader", object())
         writer = typ.cast("asyncio.StreamWriter", object())
         with observe_pump(events.append):
-            asyncio.run(_pipeline_streams._pump_stream_dispatch(reader, writer))
+            asyncio.run(
+                _pipeline_streams._pump_stream_dispatch(
+                    reader,
+                    writer,
+                    dispatch=make_pump_dispatch_plan(
+                        pipeline_backend=_ABSENT_BACKEND, dependencies=dependencies
+                    ),
+                )
+            )
 
         assert calls == {
             "python_pump": 1,
@@ -246,6 +285,72 @@ class TestPumpStreamDispatch:
                 reason=RustPumpDeclineReason.PIPELINE_PUMP_UNAVAILABLE,
             )
         ], "a missing pipeline capability must emit its bounded decline event"
+
+    def test_dispatch_reports_native_load_failure_separately_from_absent(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A broken native installation is reported as a load failure."""
+        monkeypatch.setenv("CUPRUM_STREAM_BACKEND", "rust")
+        monkeypatch.setattr(
+            _pipeline_streams,
+            "_native_pump_supported_on_platform",
+            lambda: True,
+        )
+        set_rust_availability_for_testing(is_available=True)
+        calls = {"python_pump": 0}
+        events: list[PumpEvent] = []
+
+        async def fake_pump(
+            reader: asyncio.StreamReader | None,
+            writer: asyncio.StreamWriter | None,
+            *,
+            read_size: int,
+        ) -> None:
+            """Record the Python fallback pump invocation."""
+            del reader, writer, read_size
+            calls["python_pump"] += 1
+            await asyncio.sleep(0)
+
+        dependencies = _PumpStreamDispatchDependencies(
+            raw_fd_extractor=lambda _stream: 7,
+            python_pump=fake_pump,
+        )
+        load_error = ImportError("native extension unavailable")
+        backend = PipelinePumpBackend(
+            PipelinePumpAvailability.LOAD_FAILED,
+            load_error=load_error,
+        )
+        reader = typ.cast("asyncio.StreamReader", object())
+        writer = typ.cast("asyncio.StreamWriter", object())
+        with observe_pump(events.append):
+            asyncio.run(
+                _pipeline_streams._pump_stream_dispatch(
+                    reader,
+                    writer,
+                    dispatch=make_pump_dispatch_plan(
+                        pipeline_backend=backend, dependencies=dependencies
+                    ),
+                )
+            )
+
+        assert calls["python_pump"] == 1, (
+            "a native load failure must still fall back to the Python pump"
+        )
+        assert (
+            PumpEvent(
+                phase="declined",
+                reason=RustPumpDeclineReason.NATIVE_LOAD_FAILED,
+            )
+            in events
+        ), f"expected the load-failure decline event, got {events!r}"
+        assert (
+            PumpEvent(
+                phase="handoff",
+                outcome=RustPumpHandoffOutcome.NATIVE_LOAD_FAILED,
+            )
+            in events
+        ), f"expected the load-failure handoff outcome, got {events!r}"
 
     def test_dispatch_raises_import_error_when_rust_forced_but_unavailable(
         self,
@@ -266,18 +371,27 @@ class TestPumpStreamDispatch:
         async def fake_pump(
             reader: asyncio.StreamReader | None,
             writer: asyncio.StreamWriter | None,
+            *,
+            read_size: int,
         ) -> None:
             """Stand in for the Python pump and record that it ran."""
-            del reader, writer
+            del reader, writer, read_size
             await asyncio.sleep(0)
             calls["python_pump"] += 1
 
-        configure_pump_stream_dispatch_for_testing(python_pump=fake_pump)
-
+        dependencies = _PumpStreamDispatchDependencies(python_pump=fake_pump)
         reader = typ.cast("asyncio.StreamReader", object())
         writer = typ.cast("asyncio.StreamWriter", object())
         with pytest.raises(ImportError, match="CUPRUM_STREAM_BACKEND"):
-            asyncio.run(_pipeline_streams._pump_stream_dispatch(reader, writer))
+            asyncio.run(
+                _pipeline_streams._pump_stream_dispatch(
+                    reader,
+                    writer,
+                    dispatch=make_pump_dispatch_plan(
+                        pipeline_backend=_ABSENT_BACKEND, dependencies=dependencies
+                    ),
+                )
+            )
 
         assert calls["python_pump"] == 0, (
             "Python pump should not run when forced Rust is unavailable"
@@ -302,7 +416,7 @@ class TestPumpStreamDispatch:
             observed.append(read_size)
             await asyncio.sleep(0)
 
-        monkeypatch.setattr(_pipeline_streams, "_pump_stream", fake_pump)
+        dependencies = _PumpStreamDispatchDependencies(python_pump=fake_pump)
         reader = typ.cast("asyncio.StreamReader", object())
         writer = typ.cast("asyncio.StreamWriter", object())
 
@@ -310,7 +424,11 @@ class TestPumpStreamDispatch:
             _pipeline_streams._pump_stream_dispatch(
                 reader,
                 writer,
-                read_size=17,
+                dispatch=make_pump_dispatch_plan(
+                    pipeline_backend=_ABSENT_BACKEND,
+                    dependencies=dependencies,
+                    read_size=17,
+                ),
             )
         )
 
@@ -333,12 +451,16 @@ class TestTestOwnedDescriptorHandoff:
 
     def test_closing_pause_stays_declined_without_a_test_extractor(self) -> None:
         """A real hand-off keeps refusing a reader whose transport is closing."""
-        assert (
-            _pipeline_streams._PUMP_STREAM_DISPATCH_TEST_HOOKS.raw_fd_extractor is None
-        ), "this case describes the unstubbed descriptor supply"
+        dependencies = _PumpStreamDispatchDependencies()
+        assert not dependencies.permit_closing_reader, (
+            "production dispatch must not permit a closing reader"
+        )
         closing = self._closing_pause()
 
-        permitted = _pipeline_streams._permit_test_owned_descriptor_handoff(closing)
+        permitted = _pipeline_streams._permit_test_owned_descriptor_handoff(
+            closing,
+            permit_closing_reader=dependencies.permit_closing_reader,
+        )
 
         assert permitted is closing, (
             "without a stubbed supply the decline must pass through untouched"
@@ -350,12 +472,13 @@ class TestTestOwnedDescriptorHandoff:
 
     def test_closing_pause_is_permitted_for_a_test_owned_extractor(self) -> None:
         """The seam lends its own descriptors, so the closing veto cannot apply."""
-        configure_pump_stream_dispatch_for_testing(
-            raw_fd_extractor=lambda _stream: 7,
+        dependencies = _PumpStreamDispatchDependencies(
+            raw_fd_extractor=lambda _s: 7,
+            permit_closing_reader=True,
         )
-
         permitted = _pipeline_streams._permit_test_owned_descriptor_handoff(
-            self._closing_pause()
+            self._closing_pause(),
+            permit_closing_reader=dependencies.permit_closing_reader,
         )
 
         assert permitted.may_hand_off, "a stubbed supply must permit the hand-off"
@@ -374,9 +497,6 @@ class TestTestOwnedDescriptorHandoff:
         the transport inspection that produces it would leave them green. This
         case closes an actual transport and gives its pause to the seam.
         """
-        configure_pump_stream_dispatch_for_testing(
-            raw_fd_extractor=lambda _stream: 7,
-        )
 
         async def exercise() -> _ReaderPause:
             """Close a live read-pipe transport and take the pause it yields."""
@@ -400,7 +520,10 @@ class TestTestOwnedDescriptorHandoff:
         )
         assert not pause.may_hand_off, "a closing transport must first decline"
 
-        permitted = _pipeline_streams._permit_test_owned_descriptor_handoff(pause)
+        permitted = _pipeline_streams._permit_test_owned_descriptor_handoff(
+            pause,
+            permit_closing_reader=True,
+        )
 
         assert permitted.may_hand_off, (
             "the stubbed descriptor supply must overrule the closing decline"

@@ -19,6 +19,14 @@ from cuprum import (
     _pipeline_stream_native_cleanup,
     _pipeline_streams,
 )
+from cuprum._pipeline_dispatch_hooks import (
+    _PumpStreamDispatchDependencies,
+    make_pump_dispatch_plan,
+)
+from cuprum._pipeline_pump_entry import (
+    PipelinePumpAvailability,
+    PipelinePumpBackend,
+)
 from cuprum.adapters.pump_metrics import (
     RUST_PUMP_HELD_PAIRS,
     HeldPairCounterRegistry,
@@ -108,6 +116,7 @@ class HoldSignalHarness:
         self,
         *,
         state: _pipeline_stream_native_cleanup._RustPumpState,
+        **_kwargs: object,
     ) -> None:
         """Record a submission that a shutdown signal must prevent."""
         del state
@@ -155,6 +164,12 @@ class HoldSignalHarness:
                         reader=SETTLED_READER,
                         writer=None,
                         handoff=handoff,
+                        dispatch=make_pump_dispatch_plan(
+                            pipeline_backend=PipelinePumpBackend(
+                                PipelinePumpAvailability.ABSENT
+                            ),
+                            dependencies=_PumpStreamDispatchDependencies(),
+                        ),
                     )
                 )
             os.fstat(reader_fd)

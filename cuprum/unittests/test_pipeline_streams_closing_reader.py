@@ -9,6 +9,14 @@ import typing as typ
 import pytest
 
 from cuprum import _pipeline_stream_native_cleanup, _pipeline_streams
+from cuprum._pipeline_dispatch_hooks import (
+    _PumpStreamDispatchDependencies,
+    make_pump_dispatch_plan,
+)
+from cuprum._pipeline_pump_entry import (
+    PipelinePumpAvailability,
+    PipelinePumpBackend,
+)
 from cuprum._pipeline_stream_fds import _pause_reader_transport, _ReaderPause
 from cuprum._testing import set_rust_availability_for_testing
 from cuprum.pump_events import PumpEvent, RustPumpDeclineReason
@@ -28,6 +36,11 @@ if typ.TYPE_CHECKING:
 __all__ = ["clear_backend_caches"]
 
 _PREFIX = b"buffered prefix"
+
+_AVAILABLE_BACKEND = PipelinePumpBackend(
+    PipelinePumpAvailability.AVAILABLE,
+    pump=lambda _reader_fd, _writer_fd: (0, False),
+)
 
 
 @pytest.fixture
@@ -134,6 +147,10 @@ def test_real_eof_closing_transport_completes_the_python_fallback(
             await _pipeline_streams._pump_stream_dispatch(
                 reader,
                 typ.cast("asyncio.StreamWriter", writer),
+                dispatch=make_pump_dispatch_plan(
+                    pipeline_backend=_AVAILABLE_BACKEND,
+                    dependencies=_PumpStreamDispatchDependencies(),
+                ),
             )
         finally:
             transport.close()
@@ -211,6 +228,10 @@ def test_closing_reader_dispatch_falls_back_without_acquiring(
         await _pipeline_streams._pump_stream_dispatch(
             reader,
             typ.cast("asyncio.StreamWriter", writer),
+            dispatch=make_pump_dispatch_plan(
+                pipeline_backend=_AVAILABLE_BACKEND,
+                dependencies=_PumpStreamDispatchDependencies(),
+            ),
         )
         return reader_transport, bytes(writer.written), writer.eof, writer.closed
 

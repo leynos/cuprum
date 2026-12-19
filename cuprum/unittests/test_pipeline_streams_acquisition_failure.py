@@ -26,6 +26,14 @@ from cuprum import (
     scoped,
     sh,
 )
+from cuprum._pipeline_dispatch_hooks import (
+    _PumpStreamDispatchDependencies,
+    make_pump_dispatch_plan,
+)
+from cuprum._pipeline_pump_entry import (
+    PipelinePumpAvailability,
+    PipelinePumpBackend,
+)
 from cuprum._testing import set_rust_availability_for_testing
 from cuprum.adapters.pump_metrics import (
     RUST_PUMP_HANDOFF_TOTAL,
@@ -92,6 +100,13 @@ def test_acquisition_failure_skips_drain_and_falls_back(
         await _pipeline_streams._pump_stream_dispatch(
             reader,
             typ.cast("asyncio.StreamWriter", writer),
+            dispatch=make_pump_dispatch_plan(
+                pipeline_backend=PipelinePumpBackend(
+                    PipelinePumpAvailability.AVAILABLE,
+                    pump=lambda _reader_fd, _writer_fd: (0, False),
+                ),
+                dependencies=_PumpStreamDispatchDependencies(),
+            ),
         )
         return (
             reader_transport.pause_calls,
@@ -224,6 +239,12 @@ class _DrainFailureHarness:
                     reader=SETTLED_READER,
                     writer=None,
                     handoff=handoff,
+                    dispatch=make_pump_dispatch_plan(
+                        pipeline_backend=PipelinePumpBackend(
+                            PipelinePumpAvailability.ABSENT
+                        ),
+                        dependencies=_PumpStreamDispatchDependencies(),
+                    ),
                 )
             except BaseException as exc:
                 observed.append(exc)
@@ -354,6 +375,12 @@ def test_blocking_setup_failure_releases_the_hold(
                     reader=SETTLED_READER,
                     writer=None,
                     handoff=handoff,
+                    dispatch=make_pump_dispatch_plan(
+                        pipeline_backend=PipelinePumpBackend(
+                            PipelinePumpAvailability.ABSENT
+                        ),
+                        dependencies=_PumpStreamDispatchDependencies(),
+                    ),
                 )
             )
 
@@ -379,6 +406,7 @@ def test_submission_releases_the_hold_before_native_work_starts(
     def record_submission(
         *,
         state: _pipeline_stream_native_cleanup._RustPumpState,
+        **_kwargs: object,
     ) -> None:
         """Record the hold and release the pair the callback would own."""
         held_at_submission.append(
@@ -407,6 +435,12 @@ def test_submission_releases_the_hold_before_native_work_starts(
                     reader=SETTLED_READER,
                     writer=None,
                     handoff=handoff,
+                    dispatch=make_pump_dispatch_plan(
+                        pipeline_backend=PipelinePumpBackend(
+                            PipelinePumpAvailability.ABSENT
+                        ),
+                        dependencies=_PumpStreamDispatchDependencies(),
+                    ),
                 )
             )
 
@@ -554,6 +588,12 @@ def test_a_state_construction_failure_rolls_back_the_activated_pair(
                     reader=SETTLED_READER,
                     writer=None,
                     handoff=handoff,
+                    dispatch=make_pump_dispatch_plan(
+                        pipeline_backend=PipelinePumpBackend(
+                            PipelinePumpAvailability.ABSENT
+                        ),
+                        dependencies=_PumpStreamDispatchDependencies(),
+                    ),
                 )
             )
 

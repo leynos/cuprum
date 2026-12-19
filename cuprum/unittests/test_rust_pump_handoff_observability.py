@@ -7,7 +7,6 @@ import concurrent.futures as cf
 import contextlib
 import logging
 import os
-import sys
 import typing as typ
 from unittest import mock
 
@@ -18,16 +17,24 @@ from cuprum import (
     _pipeline_stream_native_cleanup,
     _pipeline_streams,
 )
+from cuprum._pipeline_dispatch_hooks import (
+    _PumpStreamDispatchDependencies,
+    make_pump_dispatch_plan,
+)
 from cuprum._pipeline_native_pump_runtime import _NativePumpRuntime
+from cuprum._pipeline_pump_entry import (
+    PipelinePumpAvailability,
+    PipelinePumpBackend,
+)
 from cuprum.adapters.pump_metrics import RUST_PUMP_HANDOFF_TOTAL, PumpMetricsHook
 from cuprum.pump_events import PumpEvent, RustPumpHandoffOutcome
 from cuprum.pump_observation import observe_pump
-from cuprum.unittests._pipeline_pump_test_doubles import install_pipeline_pump
+from cuprum.unittests._pipeline_pump_test_doubles import pipeline_pump_backend
 from cuprum.unittests._pump_stream_dispatch_support import SETTLED_READER
 from cuprum.unittests._rust_pump_test_helpers import (
     RecordingCollector,
     close_writer_and_succeed,
-    install_fake_pump,
+    fake_pump_backend,
 )
 
 if typ.TYPE_CHECKING:
@@ -159,6 +166,12 @@ def test_blocking_setup_failure_emits_its_bounded_handoff_outcome(
                     writer_fd=writer_fd,
                     cleanup_grace_s=0.5,
                 ),
+                dispatch=make_pump_dispatch_plan(
+                    pipeline_backend=PipelinePumpBackend(
+                        PipelinePumpAvailability.ABSENT
+                    ),
+                    dependencies=_PumpStreamDispatchDependencies(),
+                ),
             )
         )
         os.fstat(writer_fd)
@@ -177,7 +190,7 @@ def test_duplicate_writer_failure_emits_one_bounded_outcome(
 ) -> None:
     """A failed duplicate records its outcome without transferring ownership."""
     caplog.set_level(logging.DEBUG, logger="cuprum._pipeline_streams")
-    install_fake_pump(monkeypatch, close_writer_and_succeed)
+    backend = fake_pump_backend(close_writer_and_succeed)
     events: list[PumpEvent] = []
     collector = RecordingCollector()
     restore = mock.Mock()
@@ -205,7 +218,10 @@ def test_duplicate_writer_failure_emits_one_bounded_outcome(
             """Start the hand-off from a running event loop."""
             await asyncio.sleep(0)
             with pytest.raises(_DuplicateWriterError, match="cannot be duplicated"):
-                _pipeline_stream_native_cleanup._start_rust_pump_with_cleanup(state)
+                _pipeline_stream_native_cleanup._start_rust_pump_with_cleanup(
+                    state,
+                    pipeline_backend=backend,
+                )
 
         asyncio.run(start_with_duplicate_failure())
         os.fstat(writer_fd)
@@ -241,7 +257,7 @@ def test_executor_rejection_emits_no_submitted_outcome(
 ) -> None:
     """A rejected submission records only the rejection outcome."""
     events: list[PumpEvent] = []
-    install_fake_pump(monkeypatch, close_writer_and_succeed)
+    backend = fake_pump_backend(close_writer_and_succeed)
 
     async def reject_submission(
         state: _pipeline_stream_native_cleanup._RustPumpState,
@@ -251,6 +267,7 @@ def test_executor_rejection_emits_no_submitted_outcome(
         runtime = _NativePumpRuntime(_RejectingNativePumpExecutor(), set())
         _pipeline_stream_native_cleanup._start_rust_pump_with_cleanup(
             state,
+            pipeline_backend=backend,
             runtime=runtime,
         )
 
@@ -279,10 +296,17 @@ def test_module_import_failure_restores_and_closes_state_before_emitting(
             restore,
         )
         state.resume_reader = resume_reader
-        monkeypatch.setitem(sys.modules, "cuprum._streams_rs", None)
+        load_error = ModuleNotFoundError("No module named 'cuprum._streams_rs'")
+        backend = PipelinePumpBackend(
+            PipelinePumpAvailability.LOAD_FAILED,
+            load_error=load_error,
+        )
 
         with pytest.raises(ModuleNotFoundError):
-            _pipeline_stream_native_cleanup._start_rust_pump_with_cleanup(state)
+            _pipeline_stream_native_cleanup._start_rust_pump_with_cleanup(
+                state,
+                pipeline_backend=backend,
+            )
 
         for state_fd in (state.reader_fd, state.writer_fd):
             with pytest.raises(OSError, match="Bad file descriptor"):
@@ -309,6 +333,8 @@ def test_accepted_submission_emits_submitted_after_the_worker_accepts(
         os.close(writer_fd)
         return 0
 
+    backend = pipeline_pump_backend(close_received_duplicate)
+
     async def accept_submission(
         state: _pipeline_stream_native_cleanup._RustPumpState,
     ) -> bool:
@@ -317,6 +343,7 @@ def test_accepted_submission_emits_submitted_after_the_worker_accepts(
         future, cleanup_complete = (
             _pipeline_stream_native_cleanup._start_rust_pump_with_cleanup(
                 state,
+                pipeline_backend=backend,
                 runtime=runtime,
             )
         )
@@ -327,7 +354,6 @@ def test_accepted_submission_emits_submitted_after_the_worker_accepts(
         )
         return True
 
-    install_pipeline_pump(monkeypatch, close_received_duplicate)
     with _pipe_fds() as (reader_fd, writer_fd), observe_pump(events.append):
         assert asyncio.run(accept_submission(_state(reader_fd, writer_fd))) is True
         os.fstat(writer_fd)

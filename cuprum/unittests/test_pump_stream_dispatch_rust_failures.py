@@ -15,7 +15,16 @@ from cuprum import (
     _pipeline_stream_fds,
     _pipeline_streams,
 )
-from cuprum.unittests._pipeline_pump_test_doubles import install_pipeline_pump
+from cuprum._pipeline_dispatch_hooks import (
+    _PumpStreamDispatchDependencies,
+    make_pump_dispatch_plan,
+)
+from cuprum._pipeline_pump_entry import (
+    PipelinePumpAvailability,
+    PipelinePumpBackend,
+    resolve_pipeline_pump_backend,
+)
+from cuprum.unittests._pipeline_pump_test_doubles import pipeline_pump_backend
 from cuprum.unittests._pump_stream_dispatch_support import (
     SETTLED_READER,
     _nonblocking_pipe_pair,
@@ -43,8 +52,8 @@ def _install_recording_native_failure(
     monkeypatch: pytest.MonkeyPatch,
     call_order: list[str],
     close_writer: mock.AsyncMock,
-) -> None:
-    """Install native-pump failure doubles that record cleanup ordering."""
+) -> PipelinePumpBackend:
+    """Install native-pump failure doubles and return their backend."""
 
     def pause_reader(
         reader: asyncio.StreamReader,
@@ -98,7 +107,7 @@ def _install_recording_native_failure(
     )
     monkeypatch.setattr(_pipeline_streams, "_close_stream_writer", close_writer)
 
-    install_pipeline_pump(monkeypatch, fail_rust_pump)
+    return pipeline_pump_backend(fail_rust_pump)
 
 
 class _NativeLoadFailureExecutor:
@@ -175,6 +184,12 @@ class TestRustPumpFailures:
                         writer_fd=2,
                         cleanup_grace_s=0.5,
                     ),
+                    dispatch=make_pump_dispatch_plan(
+                        pipeline_backend=PipelinePumpBackend(
+                            PipelinePumpAvailability.ABSENT
+                        ),
+                        dependencies=_PumpStreamDispatchDependencies(),
+                    ),
                 )
             )
 
@@ -195,7 +210,9 @@ class TestRustPumpFailures:
         """
         call_order: list[str] = []
         close_writer = mock.AsyncMock()
-        _install_recording_native_failure(monkeypatch, call_order, close_writer)
+        backend = _install_recording_native_failure(
+            monkeypatch, call_order, close_writer
+        )
 
         with _nonblocking_pipe_pair() as (
             read_fd,
@@ -214,6 +231,10 @@ class TestRustPumpFailures:
                                 reader_fd=read_fd,
                                 writer_fd=write_fd,
                                 cleanup_grace_s=0.5,
+                            ),
+                            dispatch=make_pump_dispatch_plan(
+                                pipeline_backend=backend,
+                                dependencies=_PumpStreamDispatchDependencies(),
                             ),
                         )
                     )
@@ -256,13 +277,9 @@ class TestRustPumpFailures:
 
         monkeypatch.setattr(os, "dup", record_dup)
 
-        import cuprum._streams_rs as streams_rs
-
         def fail_native_load() -> object:
             """Model an unavailable native extension import."""
             raise ImportError(_NATIVE_LOAD_FAILURE_MESSAGE)
-
-        monkeypatch.setattr(streams_rs, "_load_native", fail_native_load)
 
         with _nonblocking_pipe_pair() as (
             read_fd,
@@ -281,6 +298,12 @@ class TestRustPumpFailures:
                                 reader_fd=read_fd,
                                 writer_fd=write_fd,
                                 cleanup_grace_s=0.5,
+                            ),
+                            dispatch=make_pump_dispatch_plan(
+                                pipeline_backend=resolve_pipeline_pump_backend(
+                                    native_loader=fail_native_load
+                                ),
+                                dependencies=_PumpStreamDispatchDependencies(),
                             ),
                         )
                     )

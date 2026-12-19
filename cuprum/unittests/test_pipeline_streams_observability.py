@@ -26,6 +26,14 @@ import typing as typ
 import pytest
 
 from cuprum import _pipeline_streams
+from cuprum._pipeline_dispatch_hooks import (
+    _PumpStreamDispatchDependencies,
+    make_pump_dispatch_plan,
+)
+from cuprum._pipeline_pump_entry import (
+    PipelinePumpAvailability,
+    PipelinePumpBackend,
+)
 from cuprum._pipeline_stream_fds import (
     RUST_PUMP_TEARDOWN_FAILED_ACTION,
     _pause_reader_transport,
@@ -336,6 +344,12 @@ def test_a_writer_close_that_fails_after_the_pump_is_recorded(
                     reader_fd=-1,
                     writer_fd=-1,
                     cleanup_grace_s=0.5,
+                ),
+                dispatch=make_pump_dispatch_plan(
+                    pipeline_backend=PipelinePumpBackend(
+                        PipelinePumpAvailability.ABSENT
+                    ),
+                    dependencies=_PumpStreamDispatchDependencies(),
                 ),
             )
         )

@@ -15,9 +15,7 @@ import dataclasses as dc
 import gc
 import logging
 import os
-import sys
 import threading
-import types
 import typing as typ
 
 import pytest
@@ -30,10 +28,10 @@ from cuprum import (
 )
 from cuprum.pump_events import RustPumpHandoffOutcome
 from cuprum.pump_observation import observe_pump
+from cuprum.unittests._rust_pump_test_helpers import fake_pump_backend
 
 if typ.TYPE_CHECKING:
-    import collections.abc as cabc
-
+    from cuprum._pipeline_pump_entry import PipelinePumpBackend
     from cuprum.pump_events import PumpEvent
 
 
@@ -67,17 +65,6 @@ class _MidTransferContext:
     release: threading.Event
 
 
-class _FakeStreamsRs(types.ModuleType):
-    """Fake ``cuprum._streams_rs`` module with both pump entry points."""
-
-    rust_pump_stream: cabc.Callable[[int, int], int]
-    rust_pump_pipeline_stream: cabc.Callable[[int, int], tuple[int, bool]]
-
-    def _load_native(self) -> object:
-        """Return this shim, as the real loader returns the native module."""
-        return self
-
-
 def _isolate_native_pump_runtime(monkeypatch: pytest.MonkeyPatch) -> None:
     """Give one test its own native-pump executor and retention set.
 
@@ -98,25 +85,10 @@ def _isolate_native_pump_runtime(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
-def _install_fake_pump(
-    monkeypatch: pytest.MonkeyPatch,
-    pump: cabc.Callable[[int, int], int],
-) -> None:
-    """Replace the Rust pump entry point with ``pump``."""
-    fake_streams_rs = _FakeStreamsRs("cuprum._streams_rs")
-
-    def pipeline(reader_fd: int, writer_fd: int) -> tuple[int, bool]:
-        """Report the double's byte count with a clean-transfer verdict."""
-        return pump(reader_fd, writer_fd), False
-
-    fake_streams_rs.rust_pump_stream = pump
-    fake_streams_rs.rust_pump_pipeline_stream = pipeline
-    monkeypatch.setitem(sys.modules, "cuprum._streams_rs", fake_streams_rs)
-
-
 async def _cancel_mid_transfer(
     context: _MidTransferContext,
     *,
+    pipeline_backend: PipelinePumpBackend,
     cancellations: int = 1,
 ) -> None:
     """Start a pipeline pump, cancel it mid-transfer, then release its worker."""
@@ -132,7 +104,10 @@ async def _cancel_mid_transfer(
             resume_reader=None,
         )
         task = asyncio.create_task(
-            _pipeline_streams._run_rust_pump_with_blocking_fds(state=state)
+            _pipeline_streams._run_rust_pump_with_blocking_fds(
+                state=state,
+                pipeline_backend=pipeline_backend,
+            )
         )
         started = await asyncio.to_thread(
             context.worker_started.wait, _WORKER_DEADLINE_S
@@ -197,10 +172,10 @@ def test_cancellation_restores_descriptors_only_after_worker_returns(
         return 0
 
     _isolate_native_pump_runtime(monkeypatch)
-    _install_fake_pump(monkeypatch, blocking_pump)
     asyncio.run(
         _cancel_mid_transfer(
             context,
+            pipeline_backend=fake_pump_backend(blocking_pump),
             cancellations=cancellations,
         )
     )
@@ -251,13 +226,13 @@ def test_cancellation_records_native_pump_cleanup_lifecycle(
         return 0
 
     _isolate_native_pump_runtime(monkeypatch)
-    _install_fake_pump(monkeypatch, blocking_pump)
+    backend = fake_pump_backend(blocking_pump)
     caplog.set_level(
         logging.DEBUG,
         logger=_pipeline_streams.__name__,
     )
     with observe_pump(pump_events.append):
-        asyncio.run(_cancel_mid_transfer(context))
+        asyncio.run(_cancel_mid_transfer(context, pipeline_backend=backend))
 
     assert [event.phase for event in pump_events] == [
         "handoff",
@@ -360,7 +335,7 @@ def test_a_failing_pump_on_a_cancelled_hop_reports_the_cancellation(
         raise OSError(msg)
 
     _isolate_native_pump_runtime(monkeypatch)
-    _install_fake_pump(monkeypatch, failing_pump)
+    backend = fake_pump_backend(failing_pump)
 
     with (
         caplog.at_level(logging.ERROR, logger="asyncio"),
@@ -370,6 +345,7 @@ def test_a_failing_pump_on_a_cancelled_hop_reports_the_cancellation(
         asyncio.run(
             _cancel_mid_transfer(
                 context,
+                pipeline_backend=backend,
             )
         )
         # Force collection of the executor future while capture is still live.

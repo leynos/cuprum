@@ -10,48 +10,113 @@ behaviour depends on a flag.
 
 Both entry points share the argument validation, descriptor hand-off, GIL
 release, and error mapping in :mod:`cuprum._streams_rs`; only the terminal
-result differs. Every symbol is looked up on that module at call time, so a
-caller that substitutes the native backend still reaches these functions.
+result differs. The native pipeline pump is resolved from the loader on each
+probe rather than cached module state, so an unavailable or unloadable
+extension is reported as an explicit capability result to the dispatcher.
 """
 
 from __future__ import annotations
 
-import typing as typ
+import collections.abc as cabc
+import dataclasses as dc
+import enum
 
 from cuprum import _streams_rs
 from cuprum._constants import NATIVE_PUMP_BUFFER_SIZE
 from cuprum.pump_events import RustPumpHandoffOutcome
 
-if typ.TYPE_CHECKING:
-    import collections.abc as cabc
-    import types
+type _NativeLoader = cabc.Callable[[], object]
 
 
-def _live_shim() -> types.ModuleType:
-    """Return the shim module currently installed under its import name.
+class PipelinePumpAvailability(enum.Enum):
+    """Whether the installed extension can pump a pipeline hop.
 
-    ``import cuprum._streams_rs`` yields whatever object the import system
-    has bound, and a caller that substitutes ``sys.modules`` is asking for
-    that substitute. Reading the live entry rather than a module-level import
-    keeps this module honest about which backend it is talking to.
-
-    Returns
-    -------
-    types.ModuleType
-        The module the import system currently serves for that name.
+    ``ABSENT`` is an older wheel that lacks the entry point and must fall
+    back per hop. ``LOAD_FAILED`` is an environment failure: it is kept
+    distinct so dispatch can report ``NATIVE_LOAD_FAILED`` instead of
+    disguising a broken installation as an old wheel.
     """
-    import importlib
 
-    return importlib.import_module("cuprum._streams_rs")
+    AVAILABLE = "available"
+    ABSENT = "absent"
+    LOAD_FAILED = "load_failed"
 
 
-def load_pipeline_pump() -> cabc.Callable[[int, int], tuple[int, bool]]:
+@dc.dataclass(frozen=True, slots=True)
+class PipelinePumpBackend:
+    """Resolved pipeline pump and its availability for one dispatch hop."""
+
+    availability: PipelinePumpAvailability
+    pump: cabc.Callable[[int, int], tuple[int, bool]] | None = None
+    load_error: ImportError | None = None
+
+    def __post_init__(self) -> None:
+        """Reject a capability state that contradicts its payload."""
+        if (
+            self.availability is PipelinePumpAvailability.AVAILABLE
+            and self.pump is None
+        ):
+            msg = "an available pipeline backend must carry its pump entry point"
+            raise ValueError(msg)
+        if (
+            self.availability is PipelinePumpAvailability.LOAD_FAILED
+            and self.load_error is None
+        ):
+            msg = "a failed pipeline backend must retain its load error"
+            raise ValueError(msg)
+
+    def require_pump(self) -> cabc.Callable[[int, int], tuple[int, bool]]:
+        """Return the available pump or raise its capability-specific error.
+
+        ``LOAD_FAILED`` re-raises the original import failure so callers that
+        own descriptors take the native-load-failure cleanup path; an absent
+        entry point raises :class:`TypeError`, matching
+        :func:`load_pipeline_pump`.
+
+        Returns
+        -------
+        collections.abc.Callable[[int, int], tuple[int, bool]]
+            The native pipeline pump taking ``(reader_fd, writer_fd)``.
+
+        Raises
+        ------
+        ImportError
+            If the installed native extension could not be loaded.
+        TypeError
+            If the installed extension has no pipeline pump entry point.
+        """
+        if self.availability is PipelinePumpAvailability.LOAD_FAILED:
+            if self.load_error is not None:
+                raise self.load_error
+            msg = "the Rust pipeline extension could not be loaded"
+            raise ImportError(msg)
+        pump = self.pump
+        if self.availability is not PipelinePumpAvailability.AVAILABLE or pump is None:
+            msg = "the installed Rust extension has no pipeline pump entry point"
+            raise TypeError(msg)
+        return pump
+
+
+def _optional_pipeline_pump(
+    native_loader: _NativeLoader,
+) -> cabc.Callable[[int, int], tuple[int, bool]] | None:
+    """Return the loaded pipeline entry point, or ``None`` if the wheel lacks it."""
+    native = native_loader()
+    pump = getattr(native, "rust_pump_pipeline_stream", None)
+    return pump if callable(pump) else None
+
+
+def load_pipeline_pump(
+    *,
+    native_loader: _NativeLoader | None = None,
+) -> cabc.Callable[[int, int], tuple[int, bool]]:
     """Return the pipeline entry point, raising if this wheel predates it.
 
-    Going through ``_load_native`` rather than importing the name keeps the
-    loader the single seam that decides whether the extension is available:
-    a failure to load stays a load failure, and a test that replaces the
-    loader observes every entry point consistently.
+    Parameters
+    ----------
+    native_loader : collections.abc.Callable[[], object] | None
+        Loader for the native module; ``None`` uses the production loader
+        wired at this edge.
 
     Returns
     -------
@@ -61,67 +126,55 @@ def load_pipeline_pump() -> cabc.Callable[[int, int], tuple[int, bool]]:
 
     Raises
     ------
+    ImportError
+        If the installed native extension could not be loaded.
     TypeError
         If the installed extension predates the pipeline entry point.
     """
-    # A test that substitutes this module's own attribute is asking for that
-    # callable, and a bound attribute is also what every other entry point in
-    # this module uses. Consult it first, then fall back to the loaded
-    # extension so the loader stays the seam for a real installation.
-    # Import the shim module on every call rather than holding the reference
-    # imported at module load: a missing shim must surface as a load failure
-    # here, which is the contract the caller's rollback relies on.
-    native_shim = _live_shim()
-
-    # A substituted module attribute is the caller's stand-in for this
-    # installation; a real substitution also covers the raw backend, which is
-    # what an older wheel would lack. The shim is imported per call so a
-    # missing module still surfaces here as a load failure.
-    substituted = getattr(native_shim, "rust_pump_pipeline_stream", None)
-    if callable(substituted):
-        return substituted
-    native = native_shim._load_native()
-    pipeline_pump = getattr(native, "rust_pump_pipeline_stream", None)
-    if not callable(pipeline_pump):
-        msg = "the installed Rust extension has no pipeline pump entry point"
-        raise TypeError(msg)
-    return pipeline_pump
+    backend = resolve_pipeline_pump_backend(native_loader=native_loader)
+    if (
+        backend.availability is PipelinePumpAvailability.AVAILABLE
+        and backend.pump is not None
+    ):
+        return backend.pump
+    if backend.availability is PipelinePumpAvailability.LOAD_FAILED:
+        if backend.load_error is not None:
+            raise backend.load_error
+        msg = "the Rust pipeline extension could not be loaded"
+        raise ImportError(msg)
+    msg = "the installed Rust extension has no pipeline pump entry point"
+    raise TypeError(msg)
 
 
-def has_pipeline_pump() -> bool:
-    """Report whether the installed extension has the pipeline entry point.
+def resolve_pipeline_pump_backend(
+    *,
+    native_loader: _NativeLoader | None = None,
+) -> PipelinePumpBackend:
+    """Resolve the installed pipeline backend without hiding load failures.
 
-    An older wheel predates it, and a mixed installation must fall back rather
-    than silently keep the standalone pump's draining contract on a hop that
-    needs the stopping one. Probing is therefore a capability check, not a
-    pre-flight for an error the caller could catch: a missing symbol is a
-    normal, expected state.
+    Parameters
+    ----------
+    native_loader : collections.abc.Callable[[], object] | None
+        Loader for the native module; ``None`` uses the shared
+        ``_streams_rs`` loader wired at the production edge.
 
     Returns
     -------
-    bool
-        ``True`` when ``rust_pump_pipeline_stream`` is present. A module that
-        cannot be imported at all reports ``False``, because the caller's
-        fallback path needs no distinction between "absent" and "unusable".
+    PipelinePumpBackend
+        ``AVAILABLE`` with the callable, ``ABSENT`` for an older wheel, or
+        ``LOAD_FAILED`` when the native module cannot be imported.
     """
-    # A substituted wrapper attribute is the caller's answer for this
-    # installation; otherwise ask the loaded extension, which is what a real
-    # older wheel would lack.
+    loader = _streams_rs._load_native if native_loader is None else native_loader
     try:
-        native_shim = _live_shim()
-    except ImportError:
-        return False
-
-    forced = getattr(native_shim, "has_pipeline_pump", None)
-    if forced is not None:
-        return bool(forced())
-    if getattr(native_shim, "rust_pump_pipeline_stream", None) is not None:
-        return True
-    try:
-        native = native_shim._load_native()
-    except ImportError:
-        return False
-    return callable(getattr(native, "rust_pump_pipeline_stream", None))
+        pump = _optional_pipeline_pump(loader)
+    except ImportError as exc:
+        return PipelinePumpBackend(
+            PipelinePumpAvailability.LOAD_FAILED,
+            load_error=exc,
+        )
+    if pump is None:
+        return PipelinePumpBackend(PipelinePumpAvailability.ABSENT)
+    return PipelinePumpBackend(PipelinePumpAvailability.AVAILABLE, pump)
 
 
 def rust_pump_pipeline_stream(
@@ -154,10 +207,10 @@ def rust_pump_pipeline_stream(
         close rather than at end of input.
 
     If the installed extension predates this entry point, the call refuses
-    rather than silently draining the source: probe :func:`has_pipeline_pump`
-    first when the wheel's vintage is not known. Every other failure
-    propagates unchanged from the shared preparation and writer-transfer
-    helpers.
+    rather than silently draining the source:
+    :func:`resolve_pipeline_pump_backend` reports that state for dispatch.
+    Every other failure propagates unchanged from the shared preparation and
+    writer-transfer helpers.
     """
     prepared = _prepare_pipeline_pump_call(
         reader_fd=reader_fd,
@@ -172,26 +225,18 @@ def _prepare_pipeline_pump_call(
     reader_fd: int,
     writer_fd: int,
     buffer_size: int,
+    native_loader: _NativeLoader | None = None,
 ) -> _streams_rs._PreparedPipelinePumpCall:
     """Prepare the pipeline entry point, closing the writer on any refusal."""
-    native_pump = _streams_rs.rust_pump_pipeline_stream
-    if native_pump is None:
-        try:
-            native = _streams_rs._load_native()
-        except BaseException:
-            _streams_rs._close_writer_after_pre_native_failure(writer_fd)
-            _streams_rs._emit_rust_pump_handoff_outcome(
-                RustPumpHandoffOutcome.NATIVE_LOAD_FAILED
-            )
-            raise
-        native_pump = getattr(native, "rust_pump_pipeline_stream", None)
-    if not callable(native_pump):
+    backend = resolve_pipeline_pump_backend(native_loader=native_loader)
+    try:
+        native_pump = backend.require_pump()
+    except BaseException:
         _streams_rs._close_writer_after_pre_native_failure(writer_fd)
         _streams_rs._emit_rust_pump_handoff_outcome(
             RustPumpHandoffOutcome.NATIVE_LOAD_FAILED
         )
-        msg = "the installed Rust extension has no pipeline pump entry point"
-        raise TypeError(msg)
+        raise
     prepared = _streams_rs._prepare_rust_pump_call(
         reader_fd=reader_fd,
         writer_fd=writer_fd,
@@ -205,7 +250,9 @@ def _prepare_pipeline_pump_call(
 
 
 __all__ = [
-    "has_pipeline_pump",
+    "PipelinePumpAvailability",
+    "PipelinePumpBackend",
     "load_pipeline_pump",
+    "resolve_pipeline_pump_backend",
     "rust_pump_pipeline_stream",
 ]

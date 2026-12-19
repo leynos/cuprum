@@ -19,9 +19,9 @@ an already-closing transport may complete the closure itself, and a producer
 that handles the broken pipe without exiting keeps running. Use a configured
 pipeline timeout when completion must be bounded whatever the producer does.
 
-The bounded-window helpers and reader release live in
-``cuprum/_streams_pump_release.py`` and are re-exported here so importers of
-this module keep their existing surface.
+The bounded-window helpers live in ``cuprum/_streams_pump_settle.py`` and the
+transport release in ``cuprum/_streams_pump_release.py``; both are re-exported
+here so importers of this module keep their existing surface.
 
 Consumed by ``cuprum._streams`` (which re-exports this surface) and the pipeline
 execution layer. ``_pump_stream`` closes any supplied writer once relay
@@ -39,23 +39,18 @@ import logging
 import typing as typ
 
 from cuprum._streams_pump_release import (
-    _POST_CLOSE_DRAIN_TIMEOUT_S as _POST_CLOSE_DRAIN_TIMEOUT_S,
+    _release_stream_reader_transport as _release_reader_transport,
 )
-from cuprum._streams_pump_release import _READ_SIZE as _READ_SIZE
-from cuprum._streams_pump_release import (
-    _drain_stream_reader as _drain_stream_reader,
+from cuprum._streams_pump_settle import (
+    _drain_stream_reader as _drain_reader_to_eof,
 )
-from cuprum._streams_pump_release import (
-    _drain_stream_reader_bounded_result as _drain_stream_reader_bounded_result,
+from cuprum._streams_pump_settle import (
+    _drain_stream_reader_bounded_result as _drain_reader_bounded_result,
 )
-from cuprum._streams_pump_release import _DrainProgress as _DrainProgress
-from cuprum._streams_pump_release import (
-    _release_stream_reader_transport as _release_stream_reader_transport,
+from cuprum._streams_pump_settle import _DrainProgress as _DrainProgress
+from cuprum._streams_pump_settle import (
+    _settle_downstream_close as _settle_close_window,
 )
-from cuprum._streams_pump_release import (
-    _settle_downstream_close as _settle_downstream_close,
-)
-from cuprum._streams_pump_release import _settle_native_hop as _settle_native_hop
 from cuprum.pump_observation import _current_pump_event_exec_id
 from cuprum.stream_events import StreamOperation, StreamOperationOutcome
 from cuprum.stream_observation import (
@@ -70,6 +65,8 @@ if typ.TYPE_CHECKING:
     from cuprum.stream_observation import _StreamOperationMeasurement
 
 _LOGGER = logging.getLogger(__name__)
+_READ_SIZE = 65536
+_POST_CLOSE_DRAIN_TIMEOUT_S = 0.25
 # One event name per direction, so an operator can tell a writer teardown from
 # the reader release that makes a still-writing producer fail. The reader
 # release itself lives in ``_streams_pump_release``; this module keeps the
@@ -113,6 +110,89 @@ class _WriteOutcome(enum.Enum):
 
     OPEN = "open"
     CLOSED = "closed"
+
+
+async def _settle_native_hop(
+    reader: asyncio.StreamReader,
+    *,
+    read_size: int = _READ_SIZE,
+    timeout_s: float = _POST_CLOSE_DRAIN_TIMEOUT_S,
+) -> StreamOperationOutcome:
+    """Settle a native hop's reader as its own observed operation."""
+
+    async def settle(
+        measurement: _StreamOperationMeasurement | None,
+    ) -> StreamOperationOutcome:
+        """Run the bounded window under the caller's measurement."""
+        return await _settle_downstream_close(
+            reader,
+            read_size=read_size,
+            timeout_s=timeout_s,
+            measurement=measurement,
+        )
+
+    return await _measure_stream_operation(
+        StreamOperation.NATIVE_HOP_SETTLE,
+        exec_id=_current_pump_event_exec_id(),
+        work=settle,
+    )
+
+
+async def _settle_downstream_close(
+    reader: asyncio.StreamReader,
+    *,
+    read_size: int = _READ_SIZE,
+    timeout_s: float = _POST_CLOSE_DRAIN_TIMEOUT_S,
+    measurement: _StreamOperationMeasurement | None = None,
+) -> StreamOperationOutcome:
+    """Settle an upstream reader after its downstream stopped reading."""
+    return await _settle_close_window(
+        reader,
+        read_size=read_size,
+        timeout_s=timeout_s,
+        measurement=measurement,
+    )
+
+
+async def _drain_stream_reader(
+    reader: asyncio.StreamReader,
+    progress: _DrainProgress,
+    *,
+    read_size: int = _READ_SIZE,
+) -> int:
+    """Consume the reader to EOF, discarding the data and returning byte count."""
+    return await _drain_reader_to_eof(reader, progress, read_size=read_size)
+
+
+async def _drain_stream_reader_bounded_result(
+    reader: asyncio.StreamReader,
+    *,
+    read_size: int = _READ_SIZE,
+    timeout_s: float = _POST_CLOSE_DRAIN_TIMEOUT_S,
+    progress: _DrainProgress | None = None,
+) -> tuple[int, bool]:
+    """Drain after closure and report its partial byte count and timeout state."""
+    return await _drain_reader_bounded_result(
+        reader,
+        read_size=read_size,
+        timeout_s=timeout_s,
+        progress=progress,
+    )
+
+
+def _release_stream_reader_transport(
+    reader: asyncio.StreamReader,
+    *,
+    discarded_bytes: int | None = None,
+    timeout_s: float | None = None,
+) -> None:
+    """Close an upstream reader whose bounded post-close drain timed out."""
+    resolved_timeout = _POST_CLOSE_DRAIN_TIMEOUT_S if timeout_s is None else timeout_s
+    _release_reader_transport(
+        reader,
+        discarded_bytes=discarded_bytes,
+        timeout_s=resolved_timeout,
+    )
 
 
 async def _pump_stream(

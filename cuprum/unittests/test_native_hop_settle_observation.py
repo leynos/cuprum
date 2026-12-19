@@ -19,6 +19,10 @@ from unittest import mock
 import pytest
 
 from cuprum import _pipeline_stream_fds, _pipeline_streams
+from cuprum._pipeline_dispatch_hooks import (
+    _PumpStreamDispatchDependencies,
+    make_pump_dispatch_plan,
+)
 from cuprum.stream_events import (
     StreamOperation,
     StreamOperationEvent,
@@ -30,7 +34,7 @@ from cuprum.unittests._pump_stream_dispatch_support import (
     _run_with_inline_executor_returning,
     bypass_reader_drain,
     clear_backend_caches,
-    install_closing_rust_pump,
+    closing_rust_pump_backend,
 )
 
 __all__ = ["clear_backend_caches"]
@@ -75,7 +79,7 @@ def _settled_native_hop(
     # The worker reports a downstream close, which is the only case that
     # warrants a post-close window: a clean transfer has nothing left to
     # settle and must not be reported as a close.
-    install_closing_rust_pump(monkeypatch, downstream_closed=True)
+    backend, _received = closing_rust_pump_backend(downstream_closed=True)
     bypass_reader_drain(monkeypatch)
     events: list[StreamOperationEvent] = []
 
@@ -88,16 +92,20 @@ def _settled_native_hop(
         del read_write_fd, write_read_fd
         writer = mock.MagicMock(spec=asyncio.StreamWriter)
         writer.wait_closed = mock.AsyncMock()
-        monkeypatch.setattr(
-            _pipeline_streams,
-            "_extract_stream_fd",
-            lambda stream: read_fd if stream is reader else write_fd,
+        dependencies = _PumpStreamDispatchDependencies(
+            raw_fd_extractor=lambda stream: read_fd if stream is reader else write_fd,
         )
 
         async def dispatch() -> bool:
             """Run the dispatcher under an observing hook."""
             with observe_stream_operation(events.append):
-                await _pipeline_streams._pump_stream_dispatch(reader, writer)
+                await _pipeline_streams._pump_stream_dispatch(
+                    reader,
+                    writer,
+                    dispatch=make_pump_dispatch_plan(
+                        pipeline_backend=backend, dependencies=dependencies
+                    ),
+                )
             return True
 
         handled = asyncio.run(_run_with_inline_executor_returning(dispatch()))
@@ -176,7 +184,7 @@ def test_a_clean_transfer_is_not_reported_as_a_downstream_close(
     ``downstream_closed`` for it would be a false record an operator would
     read as a consumer that hung up.
     """
-    install_closing_rust_pump(monkeypatch)
+    backend, _received = closing_rust_pump_backend()
     bypass_reader_drain(monkeypatch)
     events: list[StreamOperationEvent] = []
     reader = typ.cast("asyncio.StreamReader", _FinishedReader([b"payload"]))
@@ -190,16 +198,20 @@ def test_a_clean_transfer_is_not_reported_as_a_downstream_close(
         del read_write_fd, write_read_fd
         writer = mock.MagicMock(spec=asyncio.StreamWriter)
         writer.wait_closed = mock.AsyncMock()
-        monkeypatch.setattr(
-            _pipeline_streams,
-            "_extract_stream_fd",
-            lambda stream: read_fd if stream is reader else write_fd,
+        dependencies = _PumpStreamDispatchDependencies(
+            raw_fd_extractor=lambda stream: read_fd if stream is reader else write_fd,
         )
 
         async def dispatch() -> None:
             """Run the dispatcher under an observing hook."""
             with observe_stream_operation(events.append):
-                await _pipeline_streams._pump_stream_dispatch(reader, writer)
+                await _pipeline_streams._pump_stream_dispatch(
+                    reader,
+                    writer,
+                    dispatch=make_pump_dispatch_plan(
+                        pipeline_backend=backend, dependencies=dependencies
+                    ),
+                )
 
         asyncio.run(_run_with_inline_executor_returning(dispatch()))
 
@@ -224,7 +236,7 @@ def test_a_prefix_close_settles_without_submitting_a_worker(
     start until the worker settled, which is the hang this path exists to
     prevent. The hop must release the pair and settle from the coordinator.
     """
-    received = install_closing_rust_pump(monkeypatch)
+    backend, received = closing_rust_pump_backend()
     events: list[StreamOperationEvent] = []
     reader = typ.cast("asyncio.StreamReader", _StallingAfterPrefix([b"payload"]))
 
@@ -247,10 +259,8 @@ def test_a_prefix_close_settles_without_submitting_a_worker(
         del read_write_fd, write_read_fd
         writer = mock.MagicMock(spec=asyncio.StreamWriter)
         writer.wait_closed = mock.AsyncMock()
-        monkeypatch.setattr(
-            _pipeline_streams,
-            "_extract_stream_fd",
-            lambda stream: read_fd if stream is reader else write_fd,
+        dependencies = _PumpStreamDispatchDependencies(
+            raw_fd_extractor=lambda stream: read_fd if stream is reader else write_fd,
         )
         monkeypatch.setattr(
             _pipeline_streams,
@@ -261,7 +271,13 @@ def test_a_prefix_close_settles_without_submitting_a_worker(
         async def dispatch() -> None:
             """Run the dispatcher under an observing hook."""
             with observe_stream_operation(events.append):
-                await _pipeline_streams._pump_stream_dispatch(reader, writer)
+                await _pipeline_streams._pump_stream_dispatch(
+                    reader,
+                    writer,
+                    dispatch=make_pump_dispatch_plan(
+                        pipeline_backend=backend, dependencies=dependencies
+                    ),
+                )
 
         asyncio.run(_run_with_inline_executor_returning(dispatch()))
 
