@@ -165,7 +165,7 @@ def test_pipeline_python_releases_continuing_producer() -> None:
     """The Python backend settles a producer whose consumer exits early."""
 
 
-@pytest.mark.skipif(sys.platform == "nt", reason="requires POSIX native hand-off")
+@pytest.mark.skipif(sys.platform == "win32", reason="requires POSIX native hand-off")
 @pytest.mark.usefixtures("requires_rust_backend")
 @scenario(
     "../features/stream_backend_pipeline.feature",
@@ -175,7 +175,7 @@ def test_pipeline_rust_releases_continuing_producer() -> None:
     """The Rust backend submits native pumping and releases the producer."""
 
 
-@pytest.mark.skipif(sys.platform == "nt", reason="requires POSIX native hand-off")
+@pytest.mark.skipif(sys.platform == "win32", reason="requires POSIX native hand-off")
 @pytest.mark.usefixtures("requires_rust_backend")
 @scenario(
     "../features/stream_backend_pipeline.feature",
