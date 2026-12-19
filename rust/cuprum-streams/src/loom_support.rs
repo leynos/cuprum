@@ -3,7 +3,20 @@
 //! The lifecycle model belongs to the Python integration crate, but its I/O
 //! outcomes must drive the same private state machine as production pumping.
 
-use crate::pump_machine::{Flow, PumpState, WriteEvent, advance};
+use crate::pump_machine::{Flow, PumpState, TransferMode, WriteEvent, advance_with};
+
+/// Advance the production machine in the pipeline's stop-at-close mode.
+///
+/// The Loom model's `DownstreamClosed` outcome is the pipeline hop stopping at
+/// an early close, so the model must exercise `StopAtClose` rather than the
+/// standalone pump's draining default.
+fn advance<E>(
+    state: &mut PumpState,
+    read_len: usize,
+    write_once: impl FnOnce() -> Result<WriteEvent, E>,
+) -> Result<Flow, E> {
+    advance_with(state, read_len, TransferMode::StopAtClose, write_once)
+}
 
 /// Exercise the production transition sequence for successful native I/O.
 pub fn drive_successful_pump() {

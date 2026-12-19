@@ -81,8 +81,11 @@ def build_python_catalogue_env() -> PythonCatalogue:
 # A producer that never stops on its own: the pipeline can settle only once the
 # pump is finished with its stdout. A released pipe exits with 42 through
 # os._exit so interpreter shutdown cannot replace the status with a flush
-# failure, and other failures keep their ordinary status.
+# failure. Windows reports a closed pipe as OSError(EINVAL) from the CRT
+# rather than BrokenPipeError, so both errnos are accepted and other failures
+# keep their ordinary status.
 _CONTINUING_PRODUCER_CODE = """
+import errno
 import os
 import sys
 
@@ -91,7 +94,9 @@ try:
     while True:
         sys.stdout.buffer.write(chunk)
         sys.stdout.buffer.flush()
-except BrokenPipeError:
+except OSError as error:
+    if error.errno not in (errno.EINVAL, errno.EPIPE):
+        raise
     os._exit(42)
 """.strip()
 
