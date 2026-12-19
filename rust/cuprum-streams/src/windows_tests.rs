@@ -319,6 +319,10 @@ fn public_draining_pump_consumes_the_reader_after_the_writer_breaks() {
         summary.bytes_written, 0,
         "no bytes reach a downstream that hung up before the first write",
     );
+    assert!(
+        !summary.downstream_closed,
+        "a draining pump must not report a stop-at-close verdict",
+    );
     let remaining = read_to_eof(&source_reader).expect("source read should succeed");
     assert!(
         remaining.is_empty(),

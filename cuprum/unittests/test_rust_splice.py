@@ -169,11 +169,15 @@ class TestSpliceOptimization:
                 )
             finally:
                 # A regressed drain leaves the pump reading src_read_fd. Stop
-                # the producer, let the pump reach end of input, and join both
-                # threads before _pipe_pair closes a descriptor still in use.
+                # the producer so it closes its write end, let the pump reach
+                # end of input, and join both threads before _pipe_pair releases
+                # any descriptor still in use.
                 stop_writer.set()
-                if pump_thread.is_alive():
-                    writer_thread.join(timeout=5.0)
+                writer_thread.join(timeout=5.0)
+                pump_thread.join(timeout=5.0)
+                # A pump that neither returns nor drains can only be unblocked
+                # by releasing the reader; do so only after both joins above
+                # were given their chance to finish cleanly.
                 _safe_close(src_read_fd)
                 writer_thread.join(timeout=5.0)
                 pump_thread.join(timeout=5.0)

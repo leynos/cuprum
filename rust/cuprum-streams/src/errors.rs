@@ -19,11 +19,13 @@ use thiserror::Error;
 pub struct PumpSummary {
     /// Bytes the downstream writer accepted before the transfer ended.
     pub bytes_written: u64,
-    /// Whether the transfer ended because the downstream stopped reading.
+    /// Whether the transfer stopped at a downstream close without draining.
     ///
-    /// `false` means the reader reached end of input with the writer still
-    /// open. `true` means a write failed with a broken pipe or connection
-    /// reset, so the pump stopped without draining the rest of the reader.
+    /// `true` means a write failed with a broken pipe or connection reset and
+    /// the pump stopped without draining the rest of the reader. `false`
+    /// means it did not stop there: either the reader reached end of input
+    /// with the writer still open, or a draining transfer consumed the
+    /// reader to end of input after the downstream closed.
     pub downstream_closed: bool,
 }
 
