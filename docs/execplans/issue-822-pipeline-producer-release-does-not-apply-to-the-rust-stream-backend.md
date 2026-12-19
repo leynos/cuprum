@@ -5,13 +5,13 @@ This ExecPlan is a living document. The sections `Constraints`, `Tolerances`,
 `Outcomes & retrospective`, `Conformance basis`, and `Verification plan` must
 be kept up to date as work proceeds.
 
-Status: IN PROGRESS — the implementation was reworked (see the decision log) to
+Status: COMPLETE — the implementation was reworked (see the decision log) to
 follow the approved Coding Plan's private pipeline entry point, keeping the
-standalone pump's drain-to-end-of-input contract. The review-repair round is
-complete; the full deterministic gate sequence is being re-run for this head
-before pull-request CI. The residual limit is the release's own: it is
-best-effort, so a run that must settle whatever its producer does still needs a
-pipeline `timeout=`.
+standalone pump's drain-to-end-of-input contract. Head `4f0a336da` passed the
+full deterministic gate sequence (recorded under EP-M4), and review repairs are
+in place for the pull-request round. The residual limit is the release's own:
+it is best-effort, so a run that must settle whatever its producer does still
+needs a pipeline `timeout=`.
 
 Issue: [#822](https://github.com/leynos/cuprum/issues/822).
 
@@ -112,9 +112,9 @@ is introduced.
   `(bytes_written, downstream_closed)` for the pipeline coordinator, which
   already owns the reader it must release.
 - **Splice path divergence.** The Linux splice fast path has its own broken-pipe
-  branch. Mitigation: both paths return the same `PumpSummary`, and both stop
-  at the close; the splice drain is removed with the read/write drain so the
-  two cannot drift.
+  branch. Mitigation: both paths return the same `PumpSummary` and carry the
+  same `TransferMode`; their transfer decisions live in shared helpers so the
+  draining and stop-at-close modes cannot drift.
 
 ## Progress
 
@@ -144,11 +144,20 @@ is introduced.
       `windows_tests.rs` is compiled and run by `Native contracts
       (windows-2022)`, which caught a tail assertion that had only ever passed
       on the Unix fallback; it now pins the exact unread tail.
-- [ ] EP-M4: Full gates and review. The review repairs are in place;
-      `make check-fmt`, `make lint`, `make typecheck`, `make test`,
-      `make markdownlint`, `make nixie`, `make lint-windows`,
-      `make test-extension`, and `make boundary-contract` must be re-confirmed
-      sequentially for the final head, followed by the pull-request workflows.
+- [x] EP-M4: Full gates and review. Head `4f0a336da` passed the nine-gate
+      sequence: `make check-fmt` (2 s), `make typecheck` (1 s), `make lint`
+      (804 s, including Clippy, Whitaker, and spelling), `make markdownlint`
+      (33 s), `make nixie` (1 s), `make lint-windows` (1 s, warm cache after
+      the 427 s run on `77e8dbba3`), `make test-extension` (233 s), and
+      `make boundary-contract` (412 s). `make test` passed on its rerun
+      (1979 s: 6681 Python tests passed with 33 skipped, 315 nextest tests
+      passed with 40 skipped, and the doctests passed). Its first run on this
+      head failed only on a pre-existing timing-sensitive Hypothesis property
+      in `test_byte_teardown_bound_properties.py` (`FlakyFailure`: a 0.019 s
+      budget was overrun by host scheduling delay); the branch does not touch
+      that module, and the rerun passed. `make boundary-kani` passed all 13
+      reviewed harness identities (Kani 0.67.0 / CBMC 6.8.0, 0 failures, 629 s).
+      Reviews and pull-request workflows are tracked on PR #849.
 
 ## Surprises & Discoveries
 
@@ -165,6 +174,27 @@ is introduced.
   outcomes rather than duplicated.
 - The transfer loop is shared by both the read/write fallback and (through
   `pump_stream_files`) the splice path, but the splice path has its own loop.
+- **The BDD drain scenario kept the standalone contract.** After the
+  stop-at-close change, the Unix BDD scenario for the standalone `pump_stream`
+  failed because it expected a `DownstreamClosed` verdict. The public pump
+  drains, so its scenario keeps `the pump logged the broken-pipe drain` and
+  `the source is drained to end of input`; only the pipeline scenario asserts
+  `the pump stopped before draining the source`. The close steps shared by both
+  scenarios live in `unix_tests/steps/close.rs`.
+- **Clippy's module naming shaped the test layout.** Adding the
+  `unix_tests/steps/close.rs` child made `steps.rs` a self-named module file,
+  which `clippy::self_named_module_files` rejects, so the parent moved to
+  `unix_tests/steps/mod.rs`. Passing the pump entry points through wrapper
+  closures also tripped `clippy::redundant_closure`; the step helpers now take
+  the function items directly.
+- **A pre-existing timing property can flake under host load.** The
+  `test_byte_teardown_bound_properties.py` Hypothesis properties assert a
+  wall-clock bound with 20 ms of scheduling slack; one run on this head
+  exceeded it by less than a millisecond and Hypothesis reported a
+  `FlakyFailure` it could not reproduce. The module is untouched by this branch
+  and passed on the rerun. The spelling gate likewise caught a non-oxendict
+  `-isable` spelling in a new test docstring; en-GB-oxendict requires
+  `recognizable`.
 
 **Discovery: which read end releases the producer.** The producer's next write
 fails only when *every* read end of its stdout pipe is closed. The native
@@ -307,15 +337,19 @@ shared across backends; it does not remove the need for a deadline.
 ## Conformance basis
 
 - Users' guide § "When a stage stops reading early" (`docs/users-guide.md`):
-  the paragraph that currently exempts the native hand-off must be rewritten to
-  state the shared rule and its residual limits.
-- Design § 13.6 (`docs/cuprum-design.md:4641`): the paragraph beginning "The
-  native Rust transfer loop does not" must be replaced with the new rule.
-- Developers' guide: the stream-pump contract and the pump-hand-off sections
-  gain the typed close and the release.
-- Migration guide (`docs/v0-2-0-migration-guide.md`): the behaviour change for
-  Rust-backend pipelines that previously waited for a producer.
-- `CHANGELOG.md`: an entry under the next unreleased section.
+  states the shared rule for both backends, the best-effort caveat, the
+  `WARNING` diagnostics, and the pipeline `timeout=` as the bound of last
+  resort.
+- Design § 13.6 (`docs/cuprum-design.md`): records the native transfer rule,
+  the release ordering and grace-expiry exception, and the `native_hop_settle`
+  measurement.
+- Developers' guide: documents the typed close, the two transfer contracts,
+  the shared release helper, and the Unix behavioural step layout.
+- Migration guide (`docs/v0-2-0-migration-guide.md`): records the behaviour
+  change for Rust-backend pipelines that previously waited for a producer.
+- ADR-0002 (`docs/adrs/adr-0002-additional-rust-components.md`): its addendum
+  records the native pipeline stop-at-close lifecycle decision.
+- `CHANGELOG.md`: carries the entry under the next unreleased section.
 
 ## Verification plan
 
@@ -323,13 +357,18 @@ Acceptance commands, run in order, each logged under
 `/tmp/<gate>-cuprum-<branch>.out`:
 
 1. `make check-fmt`
-2. `make lint`
-3. `make typecheck`
+2. `make typecheck`
+3. `make lint`
 4. `make test`
 5. `make markdownlint`
 6. `make nixie` (if any Mermaid diagram changes)
+7. `make lint-windows`
+8. `make test-extension`
+9. `make boundary-contract`
+10. `make boundary-kani` for the proof evidence (the hosted `extended` job
+    runs the same target).
 
-Rust-specific focused commands before the full gates:
+Rust-specific focused commands:
 
 - `cd rust && cargo nextest run -p cuprum-streams` (via the Makefile's
   `RUST_DEBUG_CARGO` route if a direct run is not configured).
@@ -337,21 +376,29 @@ Rust-specific focused commands before the full gates:
 
 New regressions:
 
-- Rust: a broken downstream stops the pump and reports `downstream_closed`
-  with the bytes accepted before the close; a normal transfer reports
-  `downstream_closed == false`; the splice path reports the same.
+- Rust: the pipeline `pump_pipeline_stream` stops at a broken downstream
+  before draining the source and reports `downstream_closed: true` with the
+  bytes accepted before the close; the standalone `pump_stream` drains the
+  source to end of input and reports `downstream_closed: false`; a normal
+  transfer reports `downstream_closed == false`; the splice path honours the
+  same `TransferMode`.
 - Python: a native hand-off whose worker reports a downstream close releases
   the upstream reader transport exactly once; a normal hand-off does not.
 - Behaviour: the continuing-producer pipeline settles within its deadline under
-  the Rust backend on Linux (the exact scenario that today times out).
+  the Rust backend on Linux (the exact scenario that times out with the old
+  drain).
 
-Outcome of this plan's acceptance: the final sequential gate run for the
-review-repair head is recorded in the ExecPlan progress section once complete.
-The focused Rust suite reports the stop-on-close contract from both transfer
-loops, the new Python modules pin the settle outcome, the release record, and
-the dispatcher wiring (including a negative control that fails when the
-dispatcher bypasses the measured settle), and the extension-gated regression
-observes a `SUBMITTED` native hand-off before asserting the producer exited
-non-zero. `Native contracts (windows-2022)` is the only runner that compiles
-and executes `windows_tests.rs`; `make lint-windows` type-checks that arm but
-does not run it.
+Outcome of this plan's acceptance: head `4f0a336da` passed the nine
+deterministic gates recorded under EP-M4, and `make boundary-kani` passed all
+13 reviewed harness identities (7 `cuprum-native-io` and 6 `cuprum-streams`;
+Kani 0.67.0, CBMC 6.8.0; 0 failures in 629 s; log
+`/tmp/boundary-kani-cuprum-822.out`). The inventory check matched
+`tools/kani/HARNESSES`. The focused Rust suite reports the stop-on-close
+contract from both transfer loops and the draining standalone contract, the
+Python modules pin the settle outcome, the release record, and the dispatcher
+wiring (including a negative control that fails when the dispatcher bypasses
+the measured settle), and the extension-gated regression observes a `SUBMITTED`
+native hand-off before asserting the producer exited non-zero.
+`Native contracts (windows-2022)` is the only runner that compiles and executes
+`windows_tests.rs`; `make lint-windows` type-checks that arm but does not run
+it.
