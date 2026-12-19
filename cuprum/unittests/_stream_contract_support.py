@@ -16,6 +16,8 @@ import typing as typ
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
+    from cuprum._stream_writer_completion import _WriterCompletion
+    from cuprum._subprocess_execution import _SubprocessExecution
     from cuprum._subprocess_wait_types import _RunTaskOwnership
 
 from cuprum._line_callbacks import _LineActivity
@@ -175,3 +177,45 @@ class _RecordingTimeout:
         self.timeout = timeout
         self.called = True
         raise _RecordedTimeoutError
+
+
+@dc.dataclass
+class _ControlledClock:
+    """A monotonic clock the stream cases advance by hand, without waiting."""
+
+    now: float = 100.0
+
+    def __call__(self) -> float:
+        """Return the case's current instant."""
+        return self.now
+
+
+def _worked_execution(started: float, completed: float) -> _SubprocessExecution:
+    """Return a supervised execution whose callback finished at *completed*.
+
+    Returns
+    -------
+    _SubprocessExecution
+        A run with no configured timeout, so the work window is the fixed
+        five-second settle measured from ``started``.
+    """
+    activity = _LineActivity()
+    activity.last_completed = completed
+    return typ.cast(
+        "_SubprocessExecution",
+        types.SimpleNamespace(
+            timeout=None,
+            started_at=started,
+            on_line=object(),
+            line_activity=activity,
+            supervises_descendants=True,
+        ),
+    )
+
+
+@dc.dataclass
+class _StampedDrain:
+    """A settle subject that reports how the production drain stamped it."""
+
+    writer: _WriterCompletion
+    error: BaseException | None = None

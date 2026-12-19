@@ -9,6 +9,7 @@ settled before the allowance.
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
 import types
 import typing as typ
@@ -84,6 +85,44 @@ class _RetainedSettle:
         return self.task.exception()
 
 
+async def _parked_reconciliation(
+    started: asyncio.Event,
+    release: asyncio.Event,
+    *_args: object,
+) -> _DrainPair:
+    """Park past cancellation until the case releases the reconciliation."""
+    started.set()
+    while not release.is_set():
+        try:
+            await release.wait()
+        except asyncio.CancelledError:
+            continue
+    msg = "the released reconciliation owes no drains"
+    raise AssertionError(msg)
+
+
+def _assert_abandonment_warning(caplog: pytest.LogCaptureFixture) -> None:
+    """Require exactly one abandonment warning carrying pid and allowance."""
+    records = [
+        record
+        for record in caplog.records
+        if record.name == "cuprum._subprocess_stream_direct"
+    ]
+    assert len(records) == 1, (
+        f"an abandoned reconciliation must log exactly one warning; got {records!r}"
+    )
+    record = records[0]
+    assert record.getMessage() == "reconciliation_abandoned_at_cleanup_allowance", (
+        f"the warning must name the abandonment; got {record.getMessage()!r}"
+    )
+    assert getattr(record, "cuprum_pid", None) == 4242, (
+        "the warning must carry the run pid"
+    )
+    assert getattr(record, "cuprum_cleanup_allowance_s", None) == pytest.approx(2.0), (
+        "the warning must carry the cleanup allowance"
+    )
+
+
 def _bare_execution() -> _SubprocessExecution:
     """Return a supervised execution bundle with no capture configured.
 
@@ -156,39 +195,20 @@ def test_the_exit_route_abandons_a_reconciliation_that_never_finishes(
         """Park the reconcile past the allowance and require it to return."""
         started = asyncio.Event()
         release = asyncio.Event()
-        closed: list[bool] = []
-
-        class _Sink:
-            """A capture accumulator that records its own cleanup."""
-
-            async def cleanup(self) -> None:
-                """Record that the abandonment closed this sink."""
-                closed.append(True)
-
-            def close(self) -> None:
-                """Accept the synchronous close this path never asks for."""
-
-        async def reconcile(*_args: object) -> _DrainPair:
-            """Park past cancellation, so only the allowance can end the wait."""
-            started.set()
-            while not release.is_set():
-                try:
-                    await release.wait()
-                except asyncio.CancelledError:
-                    continue
-            msg = "the released reconciliation owes no drains"
-            raise AssertionError(msg)
-
+        sink = _RecordingSink()
         ctx = _CollectionContext(
             process=typ.cast("asyncio.subprocess.Process", None),
             execution=_bare_execution(),
-            tasks=_owned_tasks((None, None), (typ.cast("object", _Sink()), None)),
+            tasks=_owned_tasks((None, None), (typ.cast("object", sink), None)),
             pid=4242,
         )
         allowance_before = _allowance()
         try:
             reconciliation = asyncio.ensure_future(
-                _reconcile_within_allowance(ctx, reconcile)
+                _reconcile_within_allowance(
+                    ctx,
+                    functools.partial(_parked_reconciliation, started, release),
+                )
             )
             await started.wait()
             done, _ = await asyncio.wait(
@@ -201,7 +221,7 @@ def test_the_exit_route_abandons_a_reconciliation_that_never_finishes(
             assert reconciliation.result() is None, (
                 "an abandoned reconciliation reports no drains"
             )
-            assert closed, "the abandoned reconciliation must close its sinks"
+            assert sink.closed, "the abandoned reconciliation must close its sinks"
         finally:
             release.set()
             # Bounded teardown: the reconciliation is still parked behind its
@@ -217,24 +237,7 @@ def test_the_exit_route_abandons_a_reconciliation_that_never_finishes(
         )
 
     asyncio.run(run_case())
-    records = [
-        record
-        for record in caplog.records
-        if record.name == "cuprum._subprocess_stream_direct"
-    ]
-    assert len(records) == 1, (
-        f"an abandoned reconciliation must log exactly one warning; got {records!r}"
-    )
-    record = records[0]
-    assert record.getMessage() == "reconciliation_abandoned_at_cleanup_allowance", (
-        f"the warning must name the abandonment; got {record.getMessage()!r}"
-    )
-    assert getattr(record, "cuprum_pid", None) == 4242, (
-        "the warning must carry the run pid"
-    )
-    assert getattr(record, "cuprum_cleanup_allowance_s", None) == pytest.approx(2.0), (
-        "the warning must carry the cleanup allowance"
-    )
+    _assert_abandonment_warning(caplog)
 
 
 def _allowance() -> float:

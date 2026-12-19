@@ -71,6 +71,21 @@ def _stub_supervisor_process_state(
     monkeypatch.setattr(runtime, "close_standard_streams", lambda _protected: None)
 
 
+class _StartupDelegate:
+    """A delegate whose stdio release is a no-op for cancellation cases."""
+
+    pid = 4_000_777
+    stdin = None
+    stdout = None
+    stderr = None
+
+    def close_output_transports(self) -> None:
+        """Accept the stdio release a failed startup performs."""
+
+    def kill(self) -> None:
+        """Accept a forced kill that is never needed."""
+
+
 def test_restoring_the_handlers_closes_both_wake_up_endpoints() -> None:
     """The wake-up pipe is released in full, not left half open.
 
@@ -118,6 +133,13 @@ def test_failed_write_end_relocation_closes_the_relocated_read_end(
     """A failed write-end relocation must not leak the relocated read end."""
     seen: list[int] = []
     relocated: list[int] = []
+    real_close = os.close
+    closed: list[int] = []
+
+    def recording_close(fd: int) -> None:
+        """Record each close so a double close is visible."""
+        closed.append(fd)
+        real_close(fd)
 
     def relocate_then_fail(fd: int) -> int:
         """Relocate the read end, then refuse the write end."""
@@ -130,6 +152,7 @@ def test_failed_write_end_relocation_closes_the_relocated_read_end(
         relocated.append(new_fd)
         return new_fd
 
+    monkeypatch.setattr(os, "close", recording_close)
     monkeypatch.setattr(_supervisor_signals, "above_standard", relocate_then_fail)
 
     try:
@@ -139,6 +162,11 @@ def test_failed_write_end_relocation_closes_the_relocated_read_end(
         for fd in (seen[0], relocated[0], seen[1]):
             with pytest.raises(OSError, match="Bad file descriptor"):
                 os.fstat(fd)
+        for fd in (seen[0], relocated[0], seen[1]):
+            assert closed.count(fd) == 1, (
+                f"descriptor {fd} must be closed once, not {closed.count(fd)} "
+                f"times; closes={closed!r}"
+            )
     finally:
         for fd in (*seen, *relocated):
             with contextlib.suppress(OSError):
@@ -527,28 +555,13 @@ def test_a_cancelled_startup_reclaim_still_reports_its_outcome(
     from cuprum._supervisor_spawn import (
         _FailedStartup,
         _reclaim_unstarted_supervisor,
-        _SupervisedSpawnConfig,
     )
-
-    class _Delegate:
-        """A delegate whose stdio release is a no-op for this case."""
-
-        pid = 4_000_777
-        stdin = None
-        stdout = None
-        stderr = None
-
-        def close_output_transports(self) -> None:
-            """Accept the stdio release a failed startup performs."""
-
-        def kill(self) -> None:
-            """Accept a forced kill that is never needed."""
 
     entered = asyncio.Event()
     release = asyncio.Event()
 
     async def slow_reclaim(
-        delegate: _Delegate,
+        delegate: _StartupDelegate,
         _control: object,
         *,
         context: _supervisor_reclaim._ReclaimContext,
@@ -565,21 +578,11 @@ def test_a_cancelled_startup_reclaim_still_reports_its_outcome(
 
     monkeypatch.setattr(_supervisor_reclaim, "_reclaim_supervisor", slow_reclaim)
     parent_sock, child_sock = socket.socketpair()
-    config = _SupervisedSpawnConfig(
-        argv=("/bin/true",),
-        stdin=None,
-        stdout=None,
-        stderr=None,
-        pipes=frozenset(),
-        env=None,
-        cwd=None,
-        grace=0.1,
-    )
     failed = _FailedStartup(
-        typ.cast("asyncio.subprocess.Process", _Delegate()),
+        typ.cast("asyncio.subprocess.Process", _StartupDelegate()),
         parent_sock,
         typ.cast("typ.Any", None),
-        config,
+        _spawn_config(),
     )
 
     async def run_case() -> None:

@@ -44,7 +44,9 @@ BACKEND_ENV = "CUPRUM_REQUIRE_RUST_EXTENSION"
 SUPPORT_PATHS = frozenset({
     "conftest.py",
     "tests/helpers/__init__.py",
+    "tests/helpers/docs.py",
     "tests/helpers/macos_lifecycle.py",
+    "tests/helpers/markdown.py",
     "tests/helpers/live_byte_support.py",
     "tests/helpers/required_outcomes.py",
     "tests/helpers/catalogue.py",
@@ -52,6 +54,7 @@ SUPPORT_PATHS = frozenset({
     "tests/helpers/execution.py",
     "tests/helpers/process_exit.py",
     "tests/helpers/process_state.py",
+    "tests/helpers/pipe_holding_child_support.py",
     "tests/helpers/timeouts.py",
     "cuprum/unittests/_adapter_test_support.py",
     "cuprum/unittests/_cqrs_fixtures.py",
