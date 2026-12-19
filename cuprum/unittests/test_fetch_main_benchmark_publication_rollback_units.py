@@ -166,9 +166,18 @@ def test_revalidation_rejects_an_unremovable_foreign_symlink(
     assert destination.is_symlink(), "the symlink must be preserved"
 
 
-def _restore_pass(state: _RollbackState) -> _RollbackPass:
-    """Build a rollback pass with no recorded destinations."""
-    return _RollbackPass(published={}, previous={}, backups={}, state=state)
+def _restore_pass(
+    state: _RollbackState,
+    backup_signatures: dict[pth.Path, _FileSignature] | None = None,
+) -> _RollbackPass:
+    """Build a rollback pass for a direct restore test."""
+    return _RollbackPass(
+        published={},
+        previous={},
+        backups={},
+        state=state,
+        backup_signatures=backup_signatures or {},
+    )
 
 
 def _write_a_and_signature(
@@ -190,6 +199,8 @@ def test_restore_abandons_when_final_revalidation_fails(
     destination, published = _write_a_and_signature(tmp_path)
     backup = tmp_path / "backup.json"
     backup.write_text("original", encoding="utf-8")
+    backup_signature = _file_signature(backup, follow_symlinks=False)
+    assert backup_signature is not None, "the backup fixture must be inspectable"
     state = _RollbackState()
     real_copy = _copy_with_metadata
 
@@ -198,9 +209,10 @@ def test_restore_abandons_when_final_revalidation_fails(
         sink: typ.IO[bytes],
         *,
         path: pth.Path,
+        expected: _FileSignature | None,
     ) -> None:
         """Let another writer take the destination after the copy finishes."""
-        real_copy(source, sink, path=path)
+        real_copy(source, sink, path=path, expected=expected)
         destination.write_text("foreign", encoding="utf-8")
 
     monkeypatch.setattr(
@@ -213,7 +225,12 @@ def test_restore_abandons_when_final_revalidation_fails(
         lambda _source, target: replaced.append(target),
     )
 
-    _restore_backup(destination, backup, published, _restore_pass(state))
+    _restore_backup(
+        destination,
+        backup,
+        published,
+        _restore_pass(state, {destination: backup_signature}),
+    )
 
     assert not replaced, "the rename must not run once ownership is lost"
     assert destination.read_text(encoding="utf-8") == "foreign", (
@@ -255,6 +272,8 @@ def test_backup_open_failure_still_cleans_up_its_temporary(
     destination, published = _write_a_and_signature(tmp_path)
     backup = tmp_path / "backup.json"
     backup.write_text("original", encoding="utf-8")
+    backup_signature = _file_signature(backup, follow_symlinks=False)
+    assert backup_signature is not None, "the backup fixture must be inspectable"
     state = _RollbackState()
     real_open = os.open
 
@@ -273,7 +292,12 @@ def test_backup_open_failure_still_cleans_up_its_temporary(
 
     monkeypatch.setattr(os, "open", refuse_backup_open)
 
-    _restore_backup(destination, backup, published, _restore_pass(state))
+    _restore_backup(
+        destination,
+        backup,
+        published,
+        _restore_pass(state, {destination: backup_signature}),
+    )
 
     assert state.failures, "the backup-open failure must be recorded"
     assert not list(tmp_path.glob(".cuprum-*.restore")), (
@@ -294,6 +318,8 @@ def _run_rollback_with_racing_writer(
     destination, published = _write_a_and_signature(tmp_path)
     backup = tmp_path / "backup.json"
     backup.write_text("original", encoding="utf-8")
+    backup_signature = _file_signature(backup, follow_symlinks=False)
+    assert backup_signature is not None, "the backup fixture must be inspectable"
     state = _RollbackState()
     real_signature = ownership._file_signature
 
@@ -319,6 +345,7 @@ def _run_rollback_with_racing_writer(
             previous={},
             backups={destination: backup} if with_backup else {},
             state=state,
+            backup_signatures=({destination: backup_signature} if with_backup else {}),
         )
     )
     return destination, state
@@ -358,6 +385,8 @@ def test_unremovable_restore_temporary_is_named_in_the_report(
     destination, published = _write_a_and_signature(tmp_path)
     backup = tmp_path / "backup.json"
     backup.write_text("original", encoding="utf-8")
+    backup_signature = _file_signature(backup, follow_symlinks=False)
+    assert backup_signature is not None, "the backup fixture must be inspectable"
     state = _RollbackState()
     real_unlink = pth.Path.unlink
 
@@ -383,7 +412,12 @@ def test_unremovable_restore_temporary_is_named_in_the_report(
         fail_rename,
     )
 
-    _restore_backup(destination, backup, published, _restore_pass(state))
+    _restore_backup(
+        destination,
+        backup,
+        published,
+        _restore_pass(state, {destination: backup_signature}),
+    )
 
     messages = [str(failure) for failure in state.failures]
     assert any(".restore" in message for message in messages), (
@@ -421,26 +455,11 @@ def test_published_destination_is_owned_by_its_staged_signature(
     )
 
 
-@_ANCHORED_ONLY
-@pytest.mark.parametrize("with_backup", [True, False], ids=["restore", "unlink"])
-def test_rollback_recheck_guards_both_destructive_paths(
+def _install_recheck_race(
     monkeypatch: pytest.MonkeyPatch,
-    tmp_path: pth.Path,
-    *,
-    with_backup: bool,
+    existing: pth.Path,
 ) -> None:
-    """A writer that takes a destination mid-rollback keeps its file.
-
-    This is the extraction-level guard for both destructive paths: a restore
-    and an unlink each recheck ownership immediately before acting. Removing
-    either recheck makes this test fail, because rollback would then overwrite
-    or remove the writer's file and report the destination settled.
-    """
-    output_dir = tmp_path / "output"
-    output_dir.mkdir()
-    existing = output_dir / "a.json"
-    if with_backup:
-        existing.write_text("keep", encoding="utf-8")
+    """Install a publication failure and a writer racing a.json's recheck."""
     race = {"armed": False, "raced": False}
     real_signature = ownership._file_signature
 
@@ -476,19 +495,13 @@ def test_rollback_recheck_guards_both_destructive_paths(
         racing_signature,
     )
 
-    with pytest.raises(
-        RollbackIncompleteError,
-        match="rollback incomplete",
-    ) as caught:
-        extract_artefact_archive(
-            archive_bytes=_zip_bytes({
-                "a.json": b'{"new": true}',
-                "b.json": b'{"second": true}',
-            }),
-            output_dir=output_dir,
-            limits=_limits(),
-        )
 
+def _assert_retained_race_report(
+    output_dir: pth.Path,
+    existing: pth.Path,
+    caught: pytest.ExceptionInfo[RollbackIncompleteError],
+) -> None:
+    """Assert the racing writer's file and reporting survive rollback."""
     assert existing.read_text(encoding="utf-8") == "foreign", (
         "rollback must leave the writer's file in place"
     )
@@ -506,3 +519,41 @@ def test_rollback_recheck_guards_both_destructive_paths(
     assert str(existing) in unresolved["pending"], (
         "the retained manifest must name the destination the writer took"
     )
+
+
+@_ANCHORED_ONLY
+@pytest.mark.parametrize("with_backup", [True, False], ids=["restore", "unlink"])
+def test_rollback_recheck_guards_both_destructive_paths(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: pth.Path,
+    *,
+    with_backup: bool,
+) -> None:
+    """A writer that takes a destination mid-rollback keeps its file.
+
+    This is the extraction-level guard for both destructive paths: a restore
+    and an unlink each recheck ownership immediately before acting. Removing
+    either recheck makes this test fail, because rollback would then overwrite
+    or remove the writer's file and report the destination settled.
+    """
+    output_dir = tmp_path / "output"
+    output_dir.mkdir()
+    existing = output_dir / "a.json"
+    if with_backup:
+        existing.write_text("keep", encoding="utf-8")
+    _install_recheck_race(monkeypatch, existing)
+
+    with pytest.raises(
+        RollbackIncompleteError,
+        match="rollback incomplete",
+    ) as caught:
+        extract_artefact_archive(
+            archive_bytes=_zip_bytes({
+                "a.json": b'{"new": true}',
+                "b.json": b'{"second": true}',
+            }),
+            output_dir=output_dir,
+            limits=_limits(),
+        )
+
+    _assert_retained_race_report(output_dir, existing, caught)

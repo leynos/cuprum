@@ -229,11 +229,21 @@ def record_staged_signatures(
     payload_fd: int,
     record: _PublishRecord,
 ) -> None:
-    """Record each staged payload's signature as its destination's ownership.
+    """Record each staged payload's pre-publication signature.
 
-    The publication rename moves the staged inode under the destination's name
-    without changing its content, so the signature observed here is also the
-    signature the destination carries once published.
+    This is the signature observed before publication. Commit may apply a
+    replaced destination's mode before renaming the payload, so the published
+    file's ownership signature is refreshed by commit; this observation is
+    not necessarily the signature the destination finally carries.
+
+    Parameters
+    ----------
+    outputs : collections.abc.Sequence[StagedOutput]
+        Staged payloads whose signatures are recorded.
+    payload_fd : int
+        Borrowed descriptor for the private payload directory.
+    record : _PublishRecord
+        Publication record receiving each staged destination's signature.
 
     Raises
     ------

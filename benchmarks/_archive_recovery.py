@@ -10,13 +10,16 @@ from __future__ import annotations
 
 import typing as typ
 
-from benchmarks._archive_fs import close_descriptor
-from benchmarks._archive_manifests import (
-    UnresolvedDestinations,
+from benchmarks._archive_fs import close_descriptor, identity
+from benchmarks._archive_manifest_directory import (
     backup_manifest_exists,
     create_manifest_directory,
-    existing_backups,
     open_manifest_directory,
+)
+from benchmarks._archive_manifests import (
+    ManifestTarget,
+    UnresolvedDestinations,
+    existing_backups,
     write_backup_manifest,
     write_unresolved_manifest,
 )
@@ -102,7 +105,7 @@ class RollbackIncompleteError(RuntimeError):
                     "the existing manifest must be checked"
                 )
             case _:
-                recovery = "no recovery manifest could be written"
+                recovery = f"the backup manifest could not be written: {manifest_path}"
         super().__init__(
             f"rollback incomplete; recovery files retained in "
             f"{staging_dir} ({recovery}){detail}{trouble_detail}"
@@ -110,12 +113,13 @@ class RollbackIncompleteError(RuntimeError):
 
 
 def _manifest_directory_for_recovery(
+    record: _PublishRecord,
     context: _RecoveryContext,
     note_failure: _NoteFailure,
 ) -> int | None:
     """Open or create the recovery-manifest directory through the staging fd."""
     try:
-        return create_manifest_directory(context.staging_fd)
+        manifest_fd = create_manifest_directory(context.staging_fd)
     except FileExistsError:
         try:
             return open_manifest_directory(context.staging_fd)
@@ -125,6 +129,26 @@ def _manifest_directory_for_recovery(
     except BaseException as exc:  # ruff: ignore[blind-except] - best-effort reporting
         note_failure("manifest directory", exc)
         return None
+    if record.manifest_identity is None:
+        try:
+            record.manifest_identity = identity(manifest_fd)
+        except BaseException as exc:  # ruff: ignore[blind-except] - best-effort reporting
+            note_failure("manifest directory", exc)
+            try:
+                close_descriptor(manifest_fd)
+            except OSError as close_error:
+                note_failure("manifest directory", close_error)
+            return None
+    return manifest_fd
+
+
+def _manifest_target(context: _RecoveryContext) -> ManifestTarget:
+    """Build the pinned root target for manifest durability."""
+    return ManifestTarget(
+        output_root=context.output_root,
+        output_fd=context.output_root_fd,
+        output_identity=context.output_root_identity,
+    )
 
 
 def _refresh_backup_manifest(
@@ -159,7 +183,7 @@ def _refresh_backup_manifest(
             present,
             manifest_fd=manifest_fd,
             staging_fd=context.staging_fd,
-            output_root=context.output_root,
+            target=_manifest_target(context),
         )
     except BaseException as exc:  # ruff: ignore[blind-except] - staging must be retained
         note_failure("backup manifest", exc)
@@ -193,7 +217,7 @@ def _close_manifest_directory(
     """Close the recovery-manifest descriptor, recording a close failure."""
     try:
         close_descriptor(manifest_fd)
-    except OSError as exc:
+    except BaseException as exc:  # ruff: ignore[blind-except] - best-effort reporting
         note_failure("manifest directory", exc)
 
 
@@ -208,7 +232,7 @@ def _write_unresolved_manifest(
         write_unresolved_manifest(
             manifest_fd=manifest_fd,
             staging_fd=context.staging_fd,
-            output_root=context.output_root,
+            target=_manifest_target(context),
             outputs=outputs,
         )
     except BaseException as exc:  # ruff: ignore[blind-except] - staging must be retained
@@ -249,7 +273,11 @@ def raise_incomplete(
     # possibly listing backups that rollback has already discarded.
     refreshed = False
     uninspectable: tuple[pth.Path, ...] = ()
-    manifest_fd = _manifest_directory_for_recovery(context, note_failure)
+    manifest_fd = _manifest_directory_for_recovery(
+        record,
+        context,
+        note_failure,
+    )
     try:
         refreshed, uninspectable = _refresh_backup_manifest(
             record,

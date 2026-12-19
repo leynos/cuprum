@@ -152,6 +152,30 @@ def _prepared_output_root(
         yield prepared
 
 
+def _extract_locked(
+    contents: StagingContents,
+    *,
+    output_root: pth.Path,
+    token_factory: TokenFactory,
+) -> tuple[pth.Path, ...]:
+    """Lock the output directory and publish validated *contents*."""
+    # The prepared root descriptor is held across the lock acquisition, so no
+    # path lookup can substitute a different directory in between. The lock
+    # then spans the reservation checks, staging, every publication move, and
+    # staging cleanup so cooperating extractors cannot interleave.
+    prepared_root = _prepared_output_root(output_root)
+    with prepared_root as prepared:
+        lock_handle = output_directory_lock_handle(output_root, prepared=prepared)
+        with lock_handle as locked:
+            outputs = _publish_archive(
+                contents,
+                output_root=output_root,
+                locked=locked,
+                token_factory=token_factory,
+            )
+    return tuple(output.destination for output in outputs)
+
+
 def _publish_archive(
     contents: StagingContents,
     *,
@@ -198,6 +222,7 @@ def _publish_archive(
                 staging_fd=staging.staging_fd,
                 token_factory=token_factory,
                 on_retired=staging.retire,
+                on_manifest_created=staging.claim_manifest,
             ),
         )
     return outputs
@@ -318,18 +343,8 @@ def extract_artefact_archive(
         # Resolve once, so the record check and publication agree on the root.
         output_root = _resolved_output_root(output_dir)
         _require_contents_containable(contents, output_root=output_root)
-        # The prepared root descriptor is held across the lock acquisition, so
-        # no path lookup can substitute a different directory in between. The
-        # lock then spans the reservation checks, staging, every publication
-        # move, and staging cleanup so cooperating extractors cannot interleave.
-        prepared_root = _prepared_output_root(output_root)
-        with prepared_root as prepared:
-            lock_handle = output_directory_lock_handle(output_root, prepared=prepared)
-            with lock_handle as locked:
-                outputs = _publish_archive(
-                    contents,
-                    output_root=output_root,
-                    locked=locked,
-                    token_factory=token_factory,
-                )
-    return tuple(output.destination for output in outputs)
+        return _extract_locked(
+            contents,
+            output_root=output_root,
+            token_factory=token_factory,
+        )

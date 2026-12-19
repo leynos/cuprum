@@ -41,6 +41,7 @@ from benchmarks._archive_exclusive import (
 )
 from benchmarks._archive_fs import (
     closing_descriptor,
+    identity,
     open_file_descriptor,
 )
 from benchmarks._archive_leaf import open_regular_path
@@ -64,6 +65,7 @@ from benchmarks._archive_state import (
     _PublishRecord,
     _RecoveryContext,
     _RollbackState,
+    _signature_of,
 )
 
 __all__ = [
@@ -94,6 +96,9 @@ class _RollbackPass:
     backups: cabc.Mapping[pth.Path, pth.Path]
     state: _RollbackState
     token_factory: TokenFactory = secrets.token_hex
+    backup_signatures: cabc.Mapping[pth.Path, _FileSignature] = dc.field(
+        default_factory=dict
+    )
 
 
 def _restore_temporary(
@@ -119,13 +124,27 @@ def _copy_with_metadata(
     sink: typ.IO[bytes],
     *,
     path: pth.Path,
+    expected: _FileSignature | None,
 ) -> None:
-    """Copy *source* into *sink*, then apply and flush the source's metadata."""
+    """Copy *source* into *sink*, then apply and flush the source's metadata.
+
+    Raises
+    ------
+    ValueError
+        If *expected* is unavailable or does not match the opened backup's
+        signature.
+    """
     descriptor, source_stat = open_regular_path(source)
     with (
         closing_descriptor(descriptor),
         open_file_descriptor(descriptor, mode="rb") as stream,
     ):
+        if expected is None:
+            msg = f"backup signature unavailable for restore: {source}"
+            raise ValueError(msg)
+        if _signature_of(source_stat) != expected:
+            msg = f"backup changed before restore: {source}"
+            raise ValueError(msg)
         shutil.copyfileobj(stream, sink, length=_COPY_CHUNK_BYTES)
         sink.flush()
         apply_source_metadata(path, sink.fileno(), source_stat)
@@ -180,6 +199,7 @@ def _restore_backup(
     state = rollback.state
     created = False
     temporary: pth.Path | None = None
+    claimed: tuple[int, int] | None = None
 
     def claim() -> None:
         """Record that the restore temporary exists and must be cleaned up."""
@@ -194,17 +214,29 @@ def _restore_backup(
         # Ownership is recorded as soon as the exclusive open returns, before
         # the backup opens, so a backup-open failure still leaves it tracked.
         sink = _open_exclusive(temporary, on_created=claim)
-        with sink:
-            _copy_with_metadata(backup, sink, path=temporary)
+        sink_fd = sink.fileno()
+        with closing_descriptor(sink_fd), sink:
+            claimed = identity(sink_fd)
+            _copy_with_metadata(
+                backup,
+                sink,
+                path=temporary,
+                expected=rollback.backup_signatures.get(destination),
+            )
         if _recheck_owned(destination, signature, state):
             _replace_path(temporary, destination)
+            created = False
             state.restored.add(destination)
     except (OSError, ValueError) as exc:
         state.failures.append(exc)
         state.failed.add(destination)
     finally:
         if created and temporary is not None:
-            _discard_restore_temporary(temporary, state)
+            _discard_restore_temporary(
+                temporary,
+                state,
+                expected=claimed,
+            )
 
 
 def _collect_unlink_failure(
@@ -323,13 +355,14 @@ def recover_publication(
         backups=record.backups,
         state=state,
         token_factory=token_factory,
+        backup_signatures=record.backup_signatures,
     )
     try:
         _rollback_outputs(rollback)
     except BaseException as rollback_error:  # ruff: ignore[blind-except] - must retain staging.
         state.failures.append(rollback_error)
         try:
-            _sync_rollback_directories(record, state)
+            _sync_rollback_directories(record, state, context)
         except BaseException as sync_error:  # ruff: ignore[blind-except] - must retain staging.
             state.failures.append(sync_error)
         raise_incomplete(record, state, context)

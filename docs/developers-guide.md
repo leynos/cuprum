@@ -4872,16 +4872,21 @@ all-target preflight, then backs up every existing destination, then replaces
 each one; `benchmarks/_archive_rollback.py` undoes whatever landed when a later
 step fails.
 
-- Every staged payload is already destination-local: it is created exclusively
-  in the private staging payload directory under the pinned staging descriptor,
-  flushed and fsynced before it can be published, and its ownership signature
-  is recorded there. The publication rename moves that inode under the
-  destination's name, so the recorded signature is also the destination's
-  signature once published. Each destination is replaced atomically on its own;
-  the output set is not atomic as a whole, so a reader that does not take the
-  extraction lock can observe the new first file and the old second file while
-  a publication is in progress. A failure during publication rolls back every
-  destination this run replaced.
+- Every staged payload is created exclusively in the private staging payload
+  directory under the pinned staging descriptor, which resides on the
+  output-root filesystem, flushed and fsynced before it can be published, and
+  its ownership signature is recorded there. The publication rename moves that
+  inode under the destination's name, so the recorded signature is also the
+  destination's signature once published. A destination on a separate mount is
+  not rejected during preflight: the final rename crosses filesystems, fails
+  with `EXDEV`, and that error propagates from `Publisher.replace` without a
+  fallback. Each destination is replaced atomically on its own; the output set
+  is not atomic as a whole, so a reader that does not take the extraction lock
+  can observe the new first file and the old second file while a publication is
+  in progress. A failure during publication attempts to roll back every
+  destination this run replaced; rollback is ownership-checked and best-effort,
+  and a destination whose ownership changed or whose restore fails is reported
+  as unresolved rather than claimed restored.
 - An existing destination is hard-linked (or copied where hard links are
   unsupported) into a backup beside itself through the destination parent's
   verified descriptor, so a directory replaced after preflight cannot redirect
@@ -4906,7 +4911,9 @@ step fails.
   recorded signature stays accurate without a post-rename change.
 - On success every backup is removed except one that is itself a published
   destination, which is left alone. On failure each destination this run
-  replaced is restored from its backup or removed when it had none, and the
+  replaced is restored from its backup or removed when it had none, subject to
+  the ownership checks above; a destination whose ownership changed or whose
+  restore fails is left unresolved and reported, with staging retained. The
   directories the run actually created are removed only while their identity is
   unchanged.
 - Backups, the manifests, replacements, and rollback changes are flushed and
@@ -4950,10 +4957,12 @@ step fails.
   invariants under generated failure points.
 
 Content validation finishes before publication starts. A publication error can
-still leave earlier files replaced; the transaction is what restores them.
-Directory descriptors prevent symlink redirection, but they cannot prevent a
-verified directory from being moved after the last check or a file from being
-replaced after publication.
+still leave earlier files replaced; the transaction attempts to restore them
+under the ownership checks described above, and reports any destination it
+could not settle as unresolved while retaining staging. Directory descriptors
+prevent symlink redirection, but they cannot prevent a verified directory from
+being moved after the last check or a file from being replaced after
+publication.
 
 #### Concurrency guarantee
 
@@ -5024,7 +5033,9 @@ The behavioural contracts that matter when changing extraction are:
 - Staged members are published only after every member validates, through
   verified directory descriptors, after an all-target preflight, and as one
   transaction: destination-local backups are written before the first rename,
-  and every destination this run replaced is restored or removed on failure.
+  and every destination this run replaced is restored or removed on failure
+  under ownership checks; a destination that cannot be verified or restored is
+  reported unresolved and its staging retained.
 - An incomplete rollback retains the staging directory and its backups rather
   than discarding the only recoverable copy. Its recovery manifests are
   best-effort: the backup manifest can be stale, and `backup/unresolved.json`

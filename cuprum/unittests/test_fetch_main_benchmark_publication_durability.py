@@ -13,6 +13,10 @@ import typing as typ
 
 import pytest
 
+import benchmarks._archive_fs as archive_fs
+from benchmarks._archive_manifests import (
+    ManifestTarget,
+)
 from benchmarks._archive_manifests import (
     write_backup_manifest as _real_write_backup_manifest,
 )
@@ -40,6 +44,11 @@ if typ.TYPE_CHECKING:
     import collections.abc as cabc
     import pathlib as pth
 
+_ANCHORED_ONLY = pytest.mark.skipif(
+    not archive_fs.operations_available(),
+    reason="anchored directory operations are unavailable",
+)
+
 
 def _two_member_archive() -> bytes:
     """Return an archive with two baseline members."""
@@ -49,6 +58,7 @@ def _two_member_archive() -> bytes:
     })
 
 
+@_ANCHORED_ONLY
 def test_rollback_syncs_each_changed_directory(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: pth.Path,
@@ -85,6 +95,7 @@ def test_rollback_syncs_each_changed_directory(
     )
 
 
+@_ANCHORED_ONLY
 def test_rollback_sync_failure_retains_staging(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: pth.Path,
@@ -126,6 +137,7 @@ def test_rollback_sync_failure_retains_staging(
     )
 
 
+@_ANCHORED_ONLY
 def test_backup_directories_are_synced_before_the_manifest(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: pth.Path,
@@ -136,7 +148,11 @@ def test_backup_directories_are_synced_before_the_manifest(
     (output_dir / "a.json").write_text("keep", encoding="utf-8")
     events: list[tuple[str, pth.Path | None]] = []
 
-    def record_sync(directories: cabc.Iterable[pth.Path]) -> None:
+    def record_sync(
+        _root_fd: int,
+        _root: pth.Path,
+        directories: cabc.Mapping[pth.Path, tuple[int, int]],
+    ) -> None:
         """Record each directory that would be synced."""
         events.extend(("sync", directory.resolve()) for directory in directories)
 
@@ -145,7 +161,7 @@ def test_backup_directories_are_synced_before_the_manifest(
         *,
         manifest_fd: int,
         staging_fd: int,
-        output_root: pth.Path,
+        target: ManifestTarget,
     ) -> None:
         """Record the manifest write and delegate to the real writer."""
         events.append(("manifest", None))
@@ -153,11 +169,11 @@ def test_backup_directories_are_synced_before_the_manifest(
             backups,
             manifest_fd=manifest_fd,
             staging_fd=staging_fd,
-            output_root=output_root,
+            target=target,
         )
 
     monkeypatch.setattr(
-        "benchmarks._archive_commit._sync_directories",
+        "benchmarks._archive_commit._sync_verified_directories",
         record_sync,
     )
     monkeypatch.setattr(
@@ -179,6 +195,7 @@ def test_backup_directories_are_synced_before_the_manifest(
     )
 
 
+@_ANCHORED_ONLY
 def test_interrupted_rollback_sync_retains_staging(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: pth.Path,
@@ -210,6 +227,7 @@ def test_interrupted_rollback_sync_retains_staging(
     )
 
 
+@_ANCHORED_ONLY
 def test_partial_restore_syncs_the_completed_restore(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: pth.Path,
@@ -264,6 +282,7 @@ def test_partial_restore_syncs_the_completed_restore(
     )
 
 
+@_ANCHORED_ONLY
 @pytest.mark.skipif(
     os.name == "nt",
     reason="Windows skips the backup inode fsync in _sync_file",
@@ -341,6 +360,7 @@ def test_hard_linked_backup_is_synced_before_replacement(
     )
 
 
+@_ANCHORED_ONLY
 def test_interrupted_rollback_sync_reports_every_unsynced_directory(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: pth.Path,

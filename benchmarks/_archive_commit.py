@@ -18,7 +18,6 @@ import os
 import secrets
 import typing as typ
 
-from benchmarks._archive_cleanup import _sync_directories
 from benchmarks._archive_durability import discard_settled_backups
 from benchmarks._archive_fs import (
     closing_descriptor,
@@ -29,8 +28,9 @@ from benchmarks._archive_leaf import (
     open_regular_at,
     require_regular_leaf,
 )
+from benchmarks._archive_manifest_directory import create_manifest_directory
 from benchmarks._archive_manifests import (
-    create_manifest_directory,
+    ManifestTarget,
     write_backup_manifest,
 )
 from benchmarks._archive_preparation import _BackupRequest, _prepare_backup
@@ -48,6 +48,7 @@ from benchmarks._archive_state import (
     _RecoveryContext,
     _signature_of,
 )
+from benchmarks._archive_sync import _sync_verified_directories
 from benchmarks._archive_walk import (
     _ChainRequest,
     open_directory_chain,
@@ -87,6 +88,7 @@ def _record_and_back_up(
         planned.setdefault(output.destination.parent, set()).add(
             output.destination.name
         )
+    reserved = {parent: frozenset(names) for parent, names in planned.items()}
     for output in outputs:
         relative = output.destination.relative_to(output_root)
         with open_existing_parent(
@@ -108,11 +110,28 @@ def _record_and_back_up(
                     parent_fd=parent_fd,
                     destination=output.destination,
                     record=record,
-                    reserved=frozenset(planned.get(output.destination.parent, ())),
+                    reserved=reserved.get(output.destination.parent, frozenset()),
                     token_factory=publication.token_factory,
                 )
             )
-    _sync_directories({backup.parent for backup in record.backups.values()})
+    _sync_backup_parents(target, record)
+
+
+def _sync_backup_parents(
+    target: PublicationTarget,
+    record: _PublishRecord,
+) -> None:
+    """Sync the verified directories holding prepared backups."""
+    directories = {
+        record.backups[destination].parent: record.backup_parents[destination]
+        for destination in record.backups
+        if destination in record.backup_parents
+    }
+    _sync_verified_directories(
+        target.output_fd,
+        target.output_root,
+        directories,
+    )
 
 
 def _apply_staged_mode(
@@ -142,12 +161,10 @@ def _apply_staged_mode(
             output.payload_parts[-1],
             destination=output.destination,
         )
-        try:
+        with closing_descriptor(descriptor):
             if previous is not None:
                 os.fchmod(descriptor, previous.mode)
             return _signature_of(os.fstat(descriptor))
-        finally:
-            os.close(descriptor)
 
 
 def _publish_one(
@@ -187,10 +204,18 @@ def _publish_all(
     """Replace every destination, syncing the directories that changed."""
     for output in outputs:
         _publish_one(publisher, output, record)
-    _sync_directories({
-        *(destination.parent for destination in record.published),
-        *(directory.parent for directory in record.created),
-    })
+    target = publisher.target
+    directories = {**record.published_parents}
+    for path, observed in record.created.items():
+        directories.setdefault(path, observed)
+        parent_observed = record.created_parents.get(path)
+        if parent_observed is not None:
+            directories.setdefault(path.parent, parent_observed)
+    _sync_verified_directories(
+        target.output_fd,
+        target.output_root,
+        directories,
+    )
 
 
 def _publisher(
@@ -201,15 +226,27 @@ def _publisher(
 ) -> Publisher:
     """Build the publisher that records created directories into *record*."""
 
-    def record_created(parts: tuple[str, ...], observed: tuple[int, int]) -> None:
-        """Record a directory this publication created and its identity."""
-        record.created[target.output_root.joinpath(*parts)] = observed
+    def record_created(
+        parts: tuple[str, ...],
+        observed: tuple[int, int],
+        parent_observed: tuple[int, int],
+    ) -> None:
+        """Record a directory this publication created, its identity, and parent."""
+        path = target.output_root.joinpath(*parts)
+        record.created[path] = observed
+        record.created_parents[path] = parent_observed
+
+    def record_parent(directory: pth.Path, observed: tuple[int, int]) -> None:
+        """Record the verified identity of a directory that received a rename."""
+        record.published_parents[directory] = observed
 
     return Publisher(
         target=target,
         expected_root=identity(target.output_fd),
         on_retired=on_retired if on_retired is not None else _ignore,
         on_created=record_created,
+        on_parent=record_parent,
+        expected=record.expected,
     )
 
 
@@ -233,6 +270,9 @@ class Publication:
         Source of generated backup and restore sibling basenames.
     on_retired : collections.abc.Callable[[str], None] or None
         Called with each payload basename after its rename succeeds.
+    on_manifest_created : collections.abc.Callable[[tuple[int, int]], None] or None
+        Called with the recovery-manifest directory's identity once it is
+        created, so staging cleanup can verify ownership before removal.
     """
 
     target: PublicationTarget
@@ -241,6 +281,7 @@ class Publication:
     staging_fd: int
     token_factory: TokenFactory = secrets.token_hex
     on_retired: cabc.Callable[[str], None] | None = None
+    on_manifest_created: cabc.Callable[[tuple[int, int]], None] | None = None
 
 
 def commit_outputs(
@@ -280,6 +321,12 @@ def commit_outputs(
     """  # ruff: ignore[docstring-extraneous-exception] - callers surface these.
     target = publication.target
     record = publication.record
+    root_identity = identity(target.output_fd)
+    manifest_target = ManifestTarget(
+        output_root=target.output_root,
+        output_fd=target.output_fd,
+        output_identity=root_identity,
+    )
     publisher = _publisher(
         target=target,
         record=record,
@@ -288,29 +335,58 @@ def commit_outputs(
     try:
         publisher.preflight(outputs)
         _record_and_back_up(outputs, publication)
-        with closing_descriptor(
-            create_manifest_directory(publication.staging_fd)
-        ) as manifest_fd:
-            write_backup_manifest(
-                record.backups,
-                manifest_fd=manifest_fd,
-                staging_fd=publication.staging_fd,
-                output_root=target.output_root,
-            )
+        _write_backup_manifest(publication, manifest_target)
         _publish_all(publisher, outputs, record)
     except BaseException as exc:
         recover_publication(
             record,
-            context=_RecoveryContext(
-                staging_dir=publication.staging_dir,
-                staging_fd=publication.staging_fd,
-                output_root=target.output_root,
-                cause=exc,
-            ),
+            context=_recovery_context(publication, root_identity, exc),
             token_factory=publication.token_factory,
         )
         raise
     # Every destination is published, so no backup is needed any more. A
     # backup that cannot be removed is reported by `discard_backups` and kept
     # in the record's remaining inventory.
-    discard_settled_backups(record)
+    discard_settled_backups(
+        record,
+        output_fd=target.output_fd,
+        output_root=target.output_root,
+    )
+
+
+def _write_backup_manifest(
+    publication: Publication,
+    manifest_target: ManifestTarget,
+) -> None:
+    """Create the manifest directory and write the backup manifest."""
+    record = publication.record
+    with closing_descriptor(
+        create_manifest_directory(publication.staging_fd)
+    ) as manifest_fd:
+        manifest_identity = identity(manifest_fd)
+        record.manifest_identity = manifest_identity
+        if publication.on_manifest_created is not None:
+            publication.on_manifest_created(manifest_identity)
+        write_backup_manifest(
+            record.backups,
+            manifest_fd=manifest_fd,
+            staging_fd=publication.staging_fd,
+            target=manifest_target,
+        )
+
+
+def _recovery_context(
+    publication: Publication,
+    root_identity: tuple[int, int],
+    cause: BaseException,
+) -> _RecoveryContext:
+    """Build the recovery context for a failed publication transaction."""
+    target = publication.target
+    return _RecoveryContext(
+        staging_dir=publication.staging_dir,
+        staging_fd=publication.staging_fd,
+        output_root=target.output_root,
+        output_root_fd=target.output_fd,
+        output_root_identity=root_identity,
+        cause=cause,
+    )

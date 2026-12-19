@@ -71,7 +71,22 @@ def leaf_mode(parent_fd: int, name: str) -> int | None:
 
 
 def require_regular_leaf(mode: int | None, *, destination: pth.Path) -> None:
-    """Reject an existing leaf that is not a regular file."""
+    """Reject an existing leaf that is not a regular file.
+
+    Parameters
+    ----------
+    mode : int or None
+        Leaf's mode from :func:`leaf_mode`. ``None`` means the leaf is
+        absent, which is accepted because publication creates a new entry.
+    destination : pathlib.Path
+        Destination named in the rejection.
+
+    Raises
+    ------
+    ValueError
+        If *mode* is present and is not a regular file, such as a symlink,
+        FIFO, socket, device, or directory.
+    """
     if mode is not None and not stat.S_ISREG(mode):
         msg = _NOT_REGULAR.format(destination=destination)
         raise ValueError(msg)
@@ -133,9 +148,17 @@ def open_regular_at(
         raise
     try:
         return descriptor, _regular_status(descriptor, destination=destination)
-    except BaseException:
-        os.close(descriptor)
+    except BaseException as error:
+        _close_after_rejection(error, descriptor)
         raise
+
+
+def _close_after_rejection(error: BaseException, descriptor: int) -> None:
+    """Close *descriptor* after a rejection, noting a close failure on *error*."""
+    try:
+        os.close(descriptor)
+    except OSError as close_error:
+        error.add_note(f"descriptor {descriptor} could not be closed: {close_error}")
 
 
 def open_regular_path(path: pth.Path) -> tuple[int, os.stat_result]:
@@ -165,6 +188,6 @@ def open_regular_path(path: pth.Path) -> tuple[int, os.stat_result]:
         raise
     try:
         return descriptor, _regular_status(descriptor, destination=path)
-    except BaseException:
-        os.close(descriptor)
+    except BaseException as error:
+        _close_after_rejection(error, descriptor)
         raise

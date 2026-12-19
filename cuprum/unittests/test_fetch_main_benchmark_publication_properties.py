@@ -254,6 +254,9 @@ def _assert_backup_partition(statuses: list[str], *, use_signatures: bool) -> No
         assert present_set == expected_present, (
             f"unexpected present backups for statuses {statuses!r}"
         )
+        assert present == {
+            destination: mapping[destination] for destination in expected_present
+        }, f"each present destination must map to its own backup: {present!r}"
         assert uninspectable_set == expected_uninspectable, (
             f"unexpected uninspectable backups for statuses {statuses!r}"
         )

@@ -54,6 +54,9 @@ class StagingArea:
         Basenames of the payload files this extraction created. Cleanup removes
         exactly these, so a file another writer placed in the private staging
         directory is never removed.
+    manifest_identity : tuple[int, int] or None
+        Device and inode identity of the recovery-manifest directory once this
+        extraction has claimed it.
     """
 
     root_fd: int
@@ -61,6 +64,11 @@ class StagingArea:
     staging_fd: int
     payload_fd: int
     owned: list[str] = dc.field(default_factory=list)
+    manifest_identity: tuple[int, int] | None = None
+
+    def claim_manifest(self, observed: tuple[int, int]) -> None:
+        """Record the identity of the recovery-manifest directory this run made."""
+        self.manifest_identity = observed
 
     def retire(self, name: str) -> None:
         """Stop treating a payload basename as owned once it has moved.

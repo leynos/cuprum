@@ -29,7 +29,7 @@ from benchmarks._archive_fs import (
     remove_entry,
     remove_owned_entries,
 )
-from benchmarks._archive_manifests import remove_manifest_directory
+from benchmarks._archive_manifest_directory import remove_manifest_directory
 from benchmarks._archive_recovery import RollbackIncompleteError
 from benchmarks._artefact_staging_create import (
     PAYLOAD_DIRECTORY_NAME,
@@ -80,7 +80,10 @@ def _cleanup_after_failure(area: StagingArea, error: BaseException) -> None:
     # must not survive a payload unlink error that the staging tree still
     # allows us to remove.
     try:
-        remove_manifest_directory(area.staging_fd)
+        remove_manifest_directory(
+            area.staging_fd,
+            expected=area.manifest_identity,
+        )
     except OSError as cleanup_error:
         error.add_note(
             f"staging recovery manifests could not be removed: {cleanup_error}"
@@ -95,7 +98,10 @@ def _cleanup_after_success(area: StagingArea) -> None:
     """Remove the private staging tree, reporting any failure."""
     remove_owned_entries(area.payload_fd, area.owned)
     _remove_payload_entry(area)
-    remove_manifest_directory(area.staging_fd)
+    remove_manifest_directory(
+        area.staging_fd,
+        expected=area.manifest_identity,
+    )
     _remove_staging_entry(area)
 
 

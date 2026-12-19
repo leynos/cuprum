@@ -15,6 +15,7 @@ import typing as typ
 
 import pytest
 
+import benchmarks._archive_cleanup as cleanup_module
 from benchmarks._archive_ownership import (
     _replace_path as _real_replace_path,
 )
@@ -46,6 +47,7 @@ if typ.TYPE_CHECKING:
 
 _REAL_UNLINK = pth.Path.unlink
 _REAL_LSTAT = pth.Path.lstat
+_REAL_UNLINK_BACKUP = cleanup_module._unlink_backup_entry
 
 
 def _two_member_archive() -> bytes:
@@ -80,12 +82,12 @@ def _refuse_output_unlink(self: pth.Path, *, missing_ok: bool = False) -> None:
     _REAL_UNLINK(self, missing_ok=missing_ok)
 
 
-def _refuse_backup_unlink(self: pth.Path, *, missing_ok: bool = False) -> None:
+def _refuse_backup_unlink(parent_fd: int, name: str) -> None:
     """Refuse to unlink recovery backups."""
-    if ".backup" in self.name:
+    if ".backup" in name:
         msg = "busy"
         raise OSError(msg)
-    _REAL_UNLINK(self, missing_ok=missing_ok)
+    _REAL_UNLINK_BACKUP(parent_fd, name)
 
 
 def _is_a_restore(
@@ -249,12 +251,19 @@ def test_unresolved_manifest_failure_still_retains_staging(
         _raise_oserror,
     )
 
-    with pytest.raises(RollbackIncompleteError, match="rollback incomplete"):
+    with pytest.raises(
+        RollbackIncompleteError,
+        match="rollback incomplete",
+    ) as caught:
         extract_artefact_archive(
             archive_bytes=_two_member_archive(),
             output_dir=output_dir,
             limits=_limits(),
         )
+    assert any(
+        "unresolved manifest failed (OSError: no space left)" in failure
+        for failure in caught.value.failures
+    ), "the unresolved-manifest failure must be reported in the recovery error"
 
     staging = _single_staging_dir(output_dir)
     assert (staging / "backup" / "manifest.json").exists(), (
@@ -312,7 +321,11 @@ def test_leftover_backup_is_reported(
     output_dir.mkdir()
     existing = output_dir / "a.json"
     existing.write_text("keep", encoding="utf-8")
-    monkeypatch.setattr(pth.Path, "unlink", _refuse_backup_unlink)
+    monkeypatch.setattr(
+        cleanup_module,
+        "_unlink_backup_entry",
+        _refuse_backup_unlink,
+    )
 
     with caplog.at_level(logging.WARNING):
         extract_artefact_archive(
@@ -440,12 +453,19 @@ def test_interrupted_manifest_update_retains_staging(
         _raise_interrupt,
     )
 
-    with pytest.raises(RollbackIncompleteError, match="rollback incomplete"):
+    with pytest.raises(
+        RollbackIncompleteError,
+        match="rollback incomplete",
+    ) as caught:
         extract_artefact_archive(
             archive_bytes=_two_member_archive(),
             output_dir=output_dir,
             limits=_limits(),
         )
+    assert any(
+        "unresolved manifest failed (KeyboardInterrupt: )" in failure
+        for failure in caught.value.failures
+    ), "the interrupted unresolved-manifest write must be reported"
 
     _single_staging_dir(output_dir)
 
