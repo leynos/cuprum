@@ -36,7 +36,7 @@ def test_lookup_reads_the_current_shim_after_module_import(
     """
 
     def pipeline(reader_fd: int, writer_fd: int) -> tuple[int, bool]:
-        """Return a recognisable verdict so identity can be asserted."""
+        """Return a recognizable verdict so identity can be asserted."""
         del reader_fd, writer_fd
         return 7, True
 
