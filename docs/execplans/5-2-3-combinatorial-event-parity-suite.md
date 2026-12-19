@@ -147,7 +147,7 @@ The original ceilings were 2,400 net code lines and 26 non-ExecPlan files. The
 change exceeded both, the overrun was escalated rather than waived, and the
 repository owner authorized raising the ceilings to the figures above on
 2026-12-18 (D25). Measured at the rebased head (merge base `9a3cf2b0e`) the
-change is 8,714 net code lines over 45 code files and 51 non-ExecPlan files, so
+change is 8,741 net code lines over 46 code files and 52 non-ExecPlan files, so
 it is within both amended limits. Documentation (188 of 220), snapshots (8 of
 80) and configuration (0 of 20) were within their unchanged limits. The
 measured table, the budget account, and what was done to limit duplication,
@@ -400,6 +400,22 @@ Other triggers:
       skipped); the background command then hit its time limit during a final
       doctest crate, so `make test-rust` was run separately on the same head
       and exited 0 with 312 of 312 Nextest tests and every doctest crate passed.
+- [x] (2026-12-19) ExecPlan completeness assessment
+      `5-2-3-execplan-2026-12-19-16` and the resumed CodeRabbit review on
+      `c25106cba` (D28): `cuprum/unittests/test_line_event_emission_parity.py`
+      was 414 lines against the 400-line cap, so the fixture-population guards
+      and their helper moved to
+      `cuprum/unittests/test_line_event_emission_hoist_guards.py` (222 lines;
+      the parity module is 219) with no change in collected tests. The whole
+      local `make test` was then run as one command on the repaired tree and
+      exited 0: Python 8,995 passed, 360 skipped, 0 failed and 0 errors over 43
+      sessions (6 warnings), Nextest 312 of 312 with 40 skipped, and every
+      doctest crate passed. Two documentary findings from the resumed review
+      were also corrected: the wall-clock observation now qualifies the
+      `SafeCmd.lines()` exception, and the historical procedure writes its
+      driver to `$SCRATCH/drive.py` before validating. The budget figures now
+      read code 8,741 net lines over 46 files, unit tests 1,643 over 13
+      modules, added Python 8,727 (2,507 docstring), and 52 non-ExecPlan files.
 
 ## Surprises & discoveries
 
@@ -461,11 +477,14 @@ Other triggers:
 - Observation: two hooks sharing one recorder made traces nondeterministic.
   Impact: every hook has its own recorder.
 - Observation: the wall clock is read once per event _plus_ once per spawned
-  child. Evidence: a counting clock saw 12 reads for 11 events in a command and
-  19 for 17 in a pipeline; the unowned readings equal the result's `started_at`
-  values exactly. The reads are `wall_clock_started_at` in
+  child — except a `SafeCmd.lines()` run, which takes no spawn-time wall-clock
+  reading and publishes `started_at` at its `0.0` default (D13). Evidence: a
+  counting clock saw 12 reads for 11 events in a command and 19 for 17 in a
+  pipeline; the unowned readings equal the result's `started_at` values
+  exactly. The reads are `wall_clock_started_at` in
   `cuprum/_subprocess_execution.py` and `cuprum/_pipeline_spawn.py`, and exist
-  in `7b86b904`. Impact: `INV-TIME` carries that term.
+  in `7b86b904`. Impact: `INV-TIME` carries that term, with the `lines()`
+  exception recorded in D13 and T4.
 - Observation: with capture, echo, and `on_line` all off, streams are bound to
   `/dev/null` and no line event exists, but lifecycle events still carry pids.
   Impact: the silent mode is a real cell, and pids need a witness outside
@@ -862,12 +881,12 @@ take effect when the user approves the plan.
   the overrun had been recorded as an escalation, not waived, on the basis that
   accepting or re-baselining it was the repository owner's decision. The owner
   authorized the exception; the rebased head (merge base `9a3cf2b0e`) measures
-  8,714 net code lines over 45 code files and 51 non-ExecPlan files, so it is
+  8,741 net code lines over 46 code files and 52 non-ExecPlan files, so it is
   within both amended ceilings. The documentation (188 of 220), snapshot (8 of
   80) and configuration (0 of 20) ceilings are unchanged and were already met.
   The account recorded in `Outcomes & retrospective` states where the budget
-  went — 6,695 lines in the harness helpers, 1,616 in unit tests, 366 in
-  behaviour tests, 37 in the feature, with 4,501 of the 8,699 added Python
+  went — 6,695 lines in the harness helpers, 1,643 in unit tests, 366 in
+  behaviour tests, 37 in the feature, with 4,511 of the 8,727 added Python
   lines executable and the rest docstrings, blank lines and comments — and what
   was done to limit duplication, reinvention and unnecessary code: the
   duplication gate passes with no exception; the 43 fault installers share
@@ -917,6 +936,26 @@ take effect when the user approves the plan.
   match that docstring edit: code 8,714 net lines, harness 6,695, added Python
   8,699 (2,495 docstring); documentation is 188 net lines after the two
   documentation edits and remains within its unchanged 220-line ceiling.
+- D28. Decision (2026-12-19, assessment repair): the ExecPlan completeness
+  assessment `5-2-3-execplan-2026-12-19-16` on `c25106cba` returned not clear
+  with two findings, both accepted.
+  `cuprum/unittests/test_line_event_emission_parity.py` was 414 lines against
+  the 400-line per-file cap, so the fixture-population guards
+  (`TestEveryHoistedFieldIsPopulated` and its shared constants and emission
+  helper) moved to `cuprum/unittests/test_line_event_emission_hoist_guards.py`
+  (222 lines), leaving the parity module at 219 lines; the collected test count
+  is unchanged. The whole local `make test` was then run again as one command
+  on the repaired tree and exited 0: Python 8,995 passed, 360 skipped, 0 failed
+  and 0 errors over 43 sessions (6 warnings), Nextest 312 of 312 with 40
+  skipped, and every doctest crate passed. That single-command run closes the
+  gap left when the earlier background invocation hit its tool time limit
+  during a final doctest crate; `Outcomes & retrospective` records it. The
+  budget figures move to code 8,741 net lines over 46 files, 1,643 unit-test
+  lines over 13 modules, 8,727 added Python lines (2,507 docstring) and 52
+  non-ExecPlan files. Two documentary findings from the resumed CodeRabbit
+  review on `c25106cba` were also corrected: the wall-clock observation now
+  carries the `lines()` exception, and the historical procedure writes its
+  driver to `$SCRATCH/drive.py` before validating.
 
 ## Outcomes & retrospective
 
@@ -937,10 +976,10 @@ a quiet host, not because they implicated the change.
 The `Tolerances` size ceilings were exceeded under the original 2,400 net code
 lines and 26 non-ExecPlan files, escalated, and raised by the repository owner
 to 10,000 lines and 60 files on 2026-12-18 (D25). Measured at the rebased head
-(merge base `9a3cf2b0e`) the change is 8,714 net code lines over 45 code files
-and 51 non-ExecPlan files, inside both amended limits. Documentation (188 of
+(merge base `9a3cf2b0e`) the change is 8,741 net code lines over 46 code files
+and 52 non-ExecPlan files, inside both amended limits. Documentation (188 of
 220), snapshots (8 of 80) and configuration (0 of 20) are within their
-unchanged limits. Of the 8,699 added Python lines, 4,501 are executable and the
+unchanged limits. Of the 8,727 added Python lines, 4,511 are executable and the
 rest is the NumPy docstrings that `interrogate --fail-under 100` forces and the
 splitting that the 400-line module cap forces. No section was cut and no check
 dropped to fit. The budget account — where the lines went and what was done to
@@ -995,14 +1034,16 @@ paragraphs below.
    at load average 5.99. The `6a8194841` figure stands as the run it was; the
    later run is the one that covers the sequence comparison.
 
-   On the current head `dcbfaea95` the whole local `make test` was run again.
-   The Python suite ran to completion and reported **8,995 passed, 360 skipped,
-   0 failed and 0 errors** across 43 sessions, with 6 warnings; the Nextest run
-   passed **312 of 312** with 40 skipped. The background command hit its time
-   limit during a final doctest crate, so `make test-rust` was run separately
-   on the same head and exited 0, with 312 of 312 Nextest tests and every
-   doctest crate passing. Hosted CI run 50347962936 on `dcbfaea95` passed all
-   18 checks.
+   On the repaired tree (the D28 split and documentation corrections) the whole
+   local `make test` was run again as one command and exited 0: the Python
+   suite reported **8,995 passed, 360 skipped, 0 failed and 0 errors** across
+   43 sessions, with 6 warnings; the Nextest run passed **312 of 312** with 40
+   skipped; and every doctest crate passed. An earlier background invocation on
+   `dcbfaea95` had hit its tool time limit during a final doctest crate after
+   its Python and Nextest phases had passed, and a separate `make test-rust`
+   then exited 0; the single-command run on the repaired tree supersedes that
+   evidence and reconciles this plan with it. Hosted CI run 50432348892 on
+   `c25106cba` passed all 18 checks.
 
    Earlier runs of the same code were not green, and the difference was the
    host. At load average 128.75 the suite ran 5,836 passed and 8 failed; at
@@ -1069,18 +1110,18 @@ What changed from the plan:
 
   | Category                             | Limit              | Measured                | Verdict |
   | ------------------------------------ | ------------------ | ----------------------- | ------- |
-  | Code (`*.py`, `*.feature`)           | 10,000 (was 2,400) | 8,714 net over 45 files | within  |
+  | Code (`*.py`, `*.feature`)           | 10,000 (was 2,400) | 8,741 net over 46 files | within  |
   | Documentation (`*.md`, no ExecPlans) | 220                | 188 net over 5 files    | within  |
   | Snapshots (`*.ambr`)                 | 80                 | 8 net over 1 file       | within  |
   | Configuration                        | 20                 | 0                       | within  |
-  | Non-ExecPlan files                   | 60 (was 26)        | 51                      | within  |
+  | Non-ExecPlan files                   | 60 (was 26)        | 52                      | within  |
 
   **How the budget was spent.** No production code changed: the diff is tests
-  and documentation. Of the 8,714 net code lines, 6,695 are the 30 harness
-  modules under `tests/helpers/event_parity/`, 1,616 are 12 unit-test modules
-  (1,638 added less 22 deleted), 366 are the two behaviour modules, and 37 are
-  the feature file. Of the 8,699 added Python lines, 1,485 are blank, 218
-  comments, 2,495 docstring and 4,501 executable. The cell count is still
+  and documentation. Of the 8,741 net code lines, 6,695 are the 30 harness
+  modules under `tests/helpers/event_parity/`, 1,643 are 13 unit-test modules
+  (1,666 added less 23 deleted), 366 are the two behaviour modules, and 37 are
+  the feature file. Of the 8,727 added Python lines, 1,491 are blank, 218
+  comments, 2,507 docstring and 4,511 executable. The cell count is still
   exactly the plan's 96 plus the 16 D12 items, so nothing was added to the
   matrix; what grew is what the checks see. Six review rounds demanded checks
   that had been missing — T4/T5 and then T6, the iterator and overlap
@@ -1114,16 +1155,17 @@ What changed from the plan:
   `_stream_drain_support`) and production internals rather than copying them.
   `_readings_outside`/`_expected_starts` were extracted to clear a CodeScene
   complexity finding, and the sorted-multiset comparison became a
-  `collections.Counter`. Five line-cap splits (`backend_pin.py`,
+  `collections.Counter`. Six line-cap splits (`backend_pin.py`,
   `callback_faults.py`, `emitter_faults.py`, `stamp_buffer.py`,
-  `test_line_event_emission_metadata_props.py`) were forced by the 400-line
-  rule and add a little import and docstring overhead rather than reducing
-  lines. Before implementation, planning reductions had already merged matrix
-  modules and dropped the workload-generation module, hand-maintained field
-  lists, the backend slice and the committed trace (D2). There was no later
-  pruning pass over the harness; "unnecessary" was judged case by case in
-  review, for example replacing the vacuous partial-hoist control and the
-  sorted-multiset comparison.
+  `test_line_event_emission_metadata_props.py`,
+  `test_line_event_emission_hoist_guards.py`) were forced by the 400-line rule
+  and add a little import and docstring overhead rather than reducing lines.
+  Before implementation, planning reductions had already merged matrix modules
+  and dropped the workload-generation module, hand-maintained field lists, the
+  backend slice and the committed trace (D2). There was no later pruning pass
+  over the harness; "unnecessary" was judged case by case in review, for
+  example replacing the vacuous partial-hoist control and the sorted-multiset
+  comparison.
 
 The strongest red evidence remains EP-M1's: five hoisted fields were compared
 only as `None == None`, so a production change that emptied any of them passed
@@ -1784,10 +1826,14 @@ Working directory: the repository root of this branch's worktree. Run
 `/tmp/$ACTION-cuprum-5-2-3-combinatorial-event-parity-suite.out`.
 
 Historical validation (EP-M3), from a scratch directory outside the repository.
-The driver is a scratch file, not committed; it is reproduced here so the run
-can be repeated:
+The driver is a scratch file, not committed; the procedure writes it to
+`$SCRATCH/drive.py` so the run can be repeated:
 
-```python
+```bash
+set -euo pipefail
+REPO=$PWD
+SCRATCH=$(mktemp -d)
+cat > "$SCRATCH/drive.py" <<'PY'
 """Run the committed event-parity specification against one cuprum tree."""
 
 import argparse
@@ -1825,13 +1871,7 @@ for cell in cells:
         sys.exit(f"{cell.cell_id}: injected clock never read")
     failed += bool(report.violations)
     print(cell.cell_id, len(report.violations), dict(report.examined))
-print(f"{args.tree.name}: {len(cells)} items, {failed} with violations")
-```
-
-```bash
-set -euo pipefail
-REPO=$PWD
-SCRATCH=$(mktemp -d)
+PY
 test "$(git rev-parse 71aaf3ebe^)" = 7b86b904b99140c041c28a6258efd4fb4c8d6186
 test "$(git rev-parse c0e871fc5^)" = 4419c7c65ca514d52f10a034dd6756173500542a
 test "$(git diff --name-only 71aaf3ebe^ 71aaf3ebe -- cuprum ':!cuprum/unittests')" \
@@ -2487,3 +2527,15 @@ The repair's checks, all run sequentially:
   360 skipped; Nextest 312 of 312; doctests passing on a separate
   `make test-rust`). No production code changed and the cell count remains 96
   plus 16.
+- 2026-12-19: assessment repair (D28). The completeness assessment
+  `5-2-3-execplan-2026-12-19-16` and the resumed CodeRabbit review on
+  `c25106cba` found the 414-line parity test module over the 400-line cap and
+  the full `make test` exit status not established as a single command. The
+  fixture-population guards moved to
+  `cuprum/unittests/test_line_event_emission_hoist_guards.py`, the whole local
+  `make test` was rerun as one command and exited 0 (Python 8,995 passed, 360
+  skipped; Nextest 312 of 312; every doctest), the wall-clock observation
+  gained the `lines()` exception, and the historical procedure now writes its
+  driver to `$SCRATCH/drive.py`. Budget figures now read code 8,741 net lines
+  over 46 files, unit tests 1,643 over 13 modules, added Python 8,727 (2,507
+  docstring), and 52 non-ExecPlan files.
