@@ -76,7 +76,7 @@ pub(super) fn rust_pump_stream(
 ) -> PyResult<u64> {
     run_pump(
         py,
-        PumpRequest {
+        &PumpRequest {
             reader_fd,
             writer_fd,
             buffer_size,
@@ -112,7 +112,7 @@ pub(super) fn rust_pump_pipeline_stream(
 ) -> PyResult<(u64, bool)> {
     run_pump(
         py,
-        PumpRequest {
+        &PumpRequest {
             reader_fd,
             writer_fd,
             buffer_size,
@@ -132,7 +132,7 @@ struct PumpRequest {
 /// Share the descriptor hand-off and GIL release between both pump entry points.
 fn run_pump(
     py: Python<'_>,
-    request: PumpRequest,
+    request: &PumpRequest,
     pump: impl FnOnce(
         &cuprum_native_io::BorrowedStream<'_>,
         cuprum_native_io::OwnedStream,
@@ -141,11 +141,9 @@ fn run_pump(
     + Send
     + 'static,
 ) -> PyResult<PumpSummary> {
-    let PumpRequest {
-        reader_fd,
-        writer_fd,
-        buffer_size,
-    } = request;
+    let reader_fd = request.reader_fd;
+    let writer_fd = request.writer_fd;
+    let buffer_size = request.buffer_size;
     run_stream_operation(py, reader_fd, buffer_size, || {
         let writer_raw: super::PlatformFd = convert_fd(writer_fd)?;
         // SAFETY: `_streams_rs` transfers its duplicate exactly once.
