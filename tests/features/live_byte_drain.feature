@@ -36,3 +36,10 @@ Feature: Concurrent live-byte drain
     Then stdout reports READER_CLOSED
     And stderr reports EOF
     And the child exited successfully
+
+  Scenario: Draining returns while the child waits for input
+    Given a child that closes both streams and keeps waiting for input
+    When the caller drains before releasing the child's input
+    Then both streams report EOF
+    And the child is still running when the drain returns
+    And the child exited successfully

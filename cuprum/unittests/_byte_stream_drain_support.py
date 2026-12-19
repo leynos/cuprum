@@ -14,6 +14,8 @@ suite runs on, so the constant is never the only evidence.
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import io
 import typing as typ
 
 from cuprum import StdinStream
@@ -37,10 +39,12 @@ __all__ = [
     "SMALL_BOUND",
     "STDERR_FIRST",
     "STDOUT_FIRST",
+    "FailingSink",
     "collect",
     "discard",
     "start",
     "start_held",
+    "stop_pending",
     "wait_until_claimed",
 ]
 
@@ -192,3 +196,28 @@ async def wait_until_claimed(reader: ByteStreamReader) -> None:
             "the holding consumer never claimed its reader"
         )
         await asyncio.sleep(0.01)
+
+
+class FailingSink(io.StringIO):
+    """A text sink whose write always fails, failing the drain that echoes."""
+
+    def write(self, _text: str) -> int:
+        """Fail the echo write."""
+        message = "sink failed"
+        raise ValueError(message)
+
+
+async def stop_pending(task: asyncio.Future[typ.Any] | None) -> None:
+    """Cancel *task* if still pending and await its cleanup.
+
+    Parameters
+    ----------
+    task : asyncio.Future[typing.Any] | None
+        The task to stop, or ``None`` when no task was started.
+    """
+    if task is None:
+        return
+    if not task.done():
+        task.cancel()
+    with contextlib.suppress(asyncio.CancelledError, Exception):
+        await task

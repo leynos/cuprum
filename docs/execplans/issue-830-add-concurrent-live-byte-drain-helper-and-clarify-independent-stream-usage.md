@@ -20,12 +20,14 @@ is live: its queue waits for capacity rather than dropping a byte, so a
 consumer that stops reading applies backpressure all the way to the child.
 
 That losslessness is a deadlock hazard for the most natural way to read the
-documented example. A child that writes more than one pipe buffer to stderr
-before it writes anything to stdout cannot make progress until somebody reads
-stderr, and the parent is waiting for stdout to reach end-of-stream. The
-current users' guide shows exactly that shape and then warns, in prose, to read
-concurrently. An adopter who copies the example gets a silent hang rather than
-an error; that is what
+documented example. A child that writes more to stderr than the whole unread
+slack — the live queue, asyncio's transport buffer, and the operating system's
+pipe — before it writes anything to stdout cannot make progress until somebody
+reads stderr, and a parent reading stdout first waits for stdout to reach
+end-of-stream. The slack threshold must be measured on the host running the
+suite rather than assumed. The current users' guide shows the stdout-first
+shape and then warns, in prose, to read concurrently. An adopter who copies the
+example gets a silent hang rather than an error; that is what
 [leynos/ishiban#117](https://github.com/leynos/ishiban/issues/117) reported
 against `cuprum==0.2.0b3`.
 
@@ -164,7 +166,8 @@ needed no budget increase, and the split-module style there is reused here.
 - [x] (2026-12-16) Milestone 2: 16 unit contracts, the claim stateful model with
   a measured negative control, seven cancellation and contention cases, five
   supervised real-child scenarios including the Ishiban regression and a
-  sequential-reader control, and five Gherkin scenarios.
+  sequential-reader control, and five Gherkin scenarios (a sixth was added in
+  the final review round).
 - [x] (2026-12-16) Milestone 3: the users' guide's `drain()` lead, mechanism
   explanation, API-choice table, deadline recipe, independent-reader section,
   interactive and `gather()` examples, and fail-closed capture example;
@@ -233,6 +236,22 @@ needed no budget increase, and the split-module style there is reused here.
   except `coverage`, whose one failure was the unrelated
   `test_concurrent_adopters_keep_each_other_reentrant` in
   `tests/test_ci_environment_lock_ancestry_contract.py`; the new head reruns it.
+- [x] (2026-12-19) Final hosted review round: fixed the supervisor's
+  already-cancelling mark so an independently raised ordinary failure is not
+  discarded, qualified the timeout recipe for cooperative consumers, made the
+  bounded-capture guard reject `storage_failed` and limited its completeness
+  claim, stored the held-child wait result, added a held-child BDD scenario,
+  wrapped cancellation tests in handle contexts, and added the missing
+  verification: manual-read failure claim release, direct supervisor ordering
+  and containment cases, failing task-factory cleanup, a joined-consumer
+  cancellation assertion, deadline expiry during drain and across wait, a
+  deterministic settlement race, concurrent `kill()`, large simultaneous drain,
+  malformed/split ordered bytes, bounded and spilled capture, a Hypothesis
+  property over arbitrary chunk lists, model close/release coverage, and
+  committed non-atomic, release-after-refusal, and stale double-release
+  negative controls. The sequential control now waits for observed stderr
+  backpressure before marking readiness, and `_consume` releases its chunk
+  local between callbacks.
 - [ ] Milestone 4: final gate pass, draft pull request readiness, merge.
 
 ### Standing dispositions
@@ -341,8 +360,11 @@ needed no budget increase, and the split-module style there is reused here.
 - Decision: `drain()` takes no `timeout` parameter. Rationale: the issue asks
   for one elapsed-time budget rather than a second clock, and
   `wait(timeout=...)` is wait-relative by contract. The supported recipe is an
-  outer `asyncio.timeout()` around the owned context, which the guide will
-  publish; the helper reuses the existing machinery exactly.
+  outer `asyncio.timeout()` around the owned context, which the guide
+  publishes; the helper reuses the existing machinery exactly. The recipe
+  requires cooperative consumers: a consumer that suppresses cancellation
+  leaves the shielded join without a deadline, so expiry need not stop or
+  settle the child until that consumer returns.
 - Decision: a `FizzBee` model is not used; `command -v fizzbee` fails on this
   host. A Hypothesis `RuleBasedStateMachine` over the claim gate is the
   justified equivalent, and Loom and Kani are recorded as non-applicable
@@ -350,6 +372,19 @@ needed no budget increase, and the split-module style there is reused here.
 - Decision: amend ADR-032 in place with a dated amendment rather than
   publishing a new ADR. Rationale: the issue directs an amendment, and the
   decision refines ADR-032's own subject rather than replacing it.
+- Decision (2026-12-19): tolerate the exceeded code-size, documentation-size
+  and file-count budgets recorded below as a documented scope extension. At the
+  reviewed head `718d9e45e` the comparison found 38 non-ExecPlan files and
+  3,660 net lines under `cuprum/**` and `tests/**`, over the 24-file and
+  900-line triggers; documentation was 696 net lines against 700 and
+  configuration 2 against 25. The review repair added verification modules for
+  the missing contracts, bringing the working comparison to 45 non-ExecPlan
+  files (35 code files), 4,887 net code lines, 722 documentation lines, and 1
+  configuration line. The overage consists of split modules, behavioural and
+  property verification, and documentation examples required by the issue and
+  review rounds; no interface, dependency, or architecture trigger is exceeded.
+  The disposition is recorded here before completion rather than silently
+  raising the budgets.
 
 - Measured on this host: the live queue's bound is *not* the whole unread
   slack. With `max_buffered_bytes=1024`, a 128 KiB stderr payload still lets a
@@ -588,13 +623,14 @@ checks are green.
 
 Obligations, with the method that discharges each:
 
-1. Concurrency of delivery. Invariant: with both consumers supplied, no
-   consumer is awaited while the other stream has a chunk waiting and its
-   producer is parked. Method: the real-child scenarios, which use a queue
-   bound small enough that the child cannot complete without both streams being
-   serviced. Non-vacuity: the scenario's own red state — the same child under
-   the sequential order hangs — is executed as a negative control and must time
-   out under the supervisor before the helper lands.
+1. Concurrency of delivery. Invariant: with both consumers supplied, a slow
+   consumer on one stream does not stop delivery on the other stream. A
+   producer may park on a full queue while its consumer is awaited, which is
+   the intended backpressure. Method: the real-child scenarios, which use a
+   queue bound small enough that the child cannot complete without both streams
+   being serviced. Non-vacuity: the scenario's own red state — the same child
+   under a stdout-first sequential read hangs — is executed as a negative
+   control and must time out under the supervisor.
 2. Per-stream order and exact bytes. Invariant: the bytes delivered to a
    consumer, concatenated, equal the child's bytes for that stream, in order.
    Method: the deterministic unit table with many chunks plus a Hypothesis
@@ -621,10 +657,11 @@ Obligations, with the method that discharges each:
    `None`, leaves stdin open, and signals nothing. Method: a real-child
    scenario with a barrier after the drain, plus a `wait()` issued afterwards
    that reports the unchanged outcome.
-7. No new unbounded retention. Invariant: `buffered_bytes` returns to zero
-   between callbacks and no payload is accumulated by the helper. Method: the
-   unit cases assert the reader's counter after each callback and assert that
-   the helper holds no reference to delivered chunks.
+7. No new unbounded retention. Invariant: the queue never exceeds its bound,
+   and the helper releases its chunk reference before awaiting the next read,
+   so no payload accumulates between callbacks. Method: the unit cases assert
+   the reader's bound after each callback and compare traced peak growth with
+   the payload size.
 8. Documentation accuracy. Invariant: every published example executes and its
    assertions hold. Method: the documentation gate.
 
@@ -645,11 +682,13 @@ applied before re-running that gate only.
 
 ## Artefacts and notes
 
-The Ishiban reproduction, adapted for the regression, is a child that writes
-`e * 1_000_000` to stderr, flushes, then writes four bytes to stdout. Under
-`max_buffered_bytes=1024` the child cannot finish until stderr is being read,
-so any implementation that reads one stream to end-of-stream first fails the
-scenario by timing out under the supervisor rather than by asserting.
+The Ishiban reproduction, adapted for the regression, is a child that writes an
+8 MiB payload to stderr, flushes, then writes four bytes to stdout under
+`max_buffered_bytes=1024`. The payload exceeds the whole unread slack measured
+on this host, so the child cannot finish until stderr is being read. The
+supervised control reads stdout first and is expected to time out; reading
+stderr first would let this child finish, so the control does not claim that
+every sequential reader fails.
 
 ## Revision note
 

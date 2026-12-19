@@ -17,6 +17,7 @@ from cuprum import StreamClaimedError, StreamClosure
 from tests.behaviour._live_byte_drain_stories import (
     closed_then_drained,
     competing_drains,
+    drain_closed_outputs_while_held,
     drain_held_while_observing,
 )
 from tests.behaviour._live_byte_drain_support import (
@@ -25,6 +26,7 @@ from tests.behaviour._live_byte_drain_support import (
     Observation,
     child_both_short,
     child_held,
+    child_held_closed_outputs,
     child_stderr_first,
     drain_both,
     drain_stdout_only,
@@ -56,6 +58,15 @@ def given_held() -> Child:
 def given_both_short() -> Child:
     """Return the child that writes both streams and exits at once."""
     return child_both_short()
+
+
+@given(
+    "a child that closes both streams and keeps waiting for input",
+    target_fixture="child",
+)
+def given_held_closed_outputs() -> Child:
+    """Return the child whose streams end while stdin stays open."""
+    return child_held_closed_outputs()
 
 
 @when(
@@ -98,6 +109,15 @@ def when_competing_drains(child: Child) -> Observation:
 def when_closed_then_drained(child: Child) -> Observation:
     """Close stdout, then drain both streams."""
     return asyncio.run(closed_then_drained(child))
+
+
+@when(
+    "the caller drains before releasing the child's input",
+    target_fixture="observation",
+)
+def when_drain_closed_outputs(child: Child) -> Observation:
+    """Drain the closed-output child while its stdin remains held."""
+    return asyncio.run(drain_closed_outputs_while_held(child))
 
 
 @then("both streams report EOF")
@@ -167,6 +187,17 @@ def then_child_running(observation: Observation) -> None:
     )
     assert not observation.settled_at_drain, (
         "the run must not have settled while the drain was still running"
+    )
+
+
+@then("the child is still running when the drain returns")
+def then_child_running_after_drain(observation: Observation) -> None:
+    """Assert the child was alive once the drain returned, before input release."""
+    assert observation.running_after_drain, (
+        "the child must still be running when drain() returns"
+    )
+    assert not observation.settled_after_drain, (
+        "the run must remain unsettled while the child still waits for input"
     )
 
 
@@ -254,3 +285,11 @@ def test_second_drain_is_refused() -> None:
 )
 def test_draining_reports_a_closed_stream() -> None:
     """Declare and gate the closed-stream scenario."""
+
+
+@scenario(
+    "../features/live_byte_drain.feature",
+    "Draining returns while the child waits for input",
+)
+def test_draining_returns_while_child_waits() -> None:
+    """Declare and gate the live-child-after-drain scenario."""

@@ -13,7 +13,7 @@ handle retains the existing owned lifecycle and settles to a
 
 Amended 2026-12-16: the handle gains `drain()`, a concurrent drain of both
 readers with exclusive ownership and explicit failure handling. See the
-2026-12-16 amendment below.
+2026-12-16 amendments below.
 
 ## Date
 
@@ -292,6 +292,7 @@ discarding close separately.
 `test_close_after_eof_keeps_the_clean_terminal_state` pins the discarding close
 by reaching `EOF` with a queued chunk and asserting the queue is empty
 afterwards ([#834](https://github.com/leynos/cuprum/issues/834)).
+
 ### Amendment (2026-12-16): a handle-level concurrent drain
 
 The accepted decision left the *choreography* of reading both streams to the
@@ -349,9 +350,13 @@ expiry. The caller's own cancellation still propagates as `CancelledError`.
 No timeout parameter was added. `wait(timeout=...)` is wait-relative by
 contract, so passing the same relative value to a drain and then to a wait
 would not be one total budget. The supported recipe is an outer
-`asyncio.timeout()` around the owned context, whose expiry cancels the whole
-interaction and therefore stops and settles the child; the guide publishes it.
-This keeps `drain()` clear of the deadline redesign tracked separately.
+`asyncio.timeout()` around the owned context, which the guide publishes; it
+requires cooperative consumers. With cooperative consumers, expiry cancels the
+whole interaction and the context exit stops and settles the child. A consumer
+that suppresses cancellation and keeps waiting leaves the shielded worker join
+without a deadline, so the drain cannot return to the context exit and expiry
+need not stop or settle the child. This keeps `drain()` clear of the deadline
+redesign tracked separately.
 
 The independent readers remain available and first-class, as this ADR required,
 with one ownership rule added: overlapping reads of one reader now raise

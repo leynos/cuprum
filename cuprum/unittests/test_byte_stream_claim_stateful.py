@@ -19,6 +19,7 @@ the justified equivalent for a pure, synchronous, single-loop predicate.
 
 from __future__ import annotations
 
+import asyncio
 import typing as typ
 
 import pytest
@@ -51,6 +52,8 @@ class _ClaimModel:
         """Start with both readers free and no drain open."""
         self.stdout = _StreamClaim.FREE
         self.stderr = _StreamClaim.FREE
+        self.closed_stdout = False
+        self.closed_stderr = False
         self.drain_open = False
         self.manual_reads = 0
         self.refusals = 0
@@ -83,6 +86,10 @@ class _ClaimModel:
         self.drain_open = False
         self.releases += 1
 
+    def close(self, stream: str) -> None:
+        """Record that *stream*'s reader was closed."""
+        setattr(self, f"closed_{stream}", True)
+
 
 class _ClaimMachine(RuleBasedStateMachine):
     """Drive the real claim helpers and compare them with the model."""
@@ -94,15 +101,34 @@ class _ClaimMachine(RuleBasedStateMachine):
         self.stderr = ByteStreamReader(EchoStream.STDERR, _ByteQueue(16))
         self.model = _ClaimModel()
 
-    @rule(stream=st.sampled_from(("stdout", "stderr")))
-    def take_manual(self, stream: str) -> None:
+    claim_for_drain = staticmethod(_claim_for_drain)
+    release_drain_claims = staticmethod(_release_drain_claims)
+    take_manual_claim = staticmethod(_take_manual_claim)
+    release_manual_claim = staticmethod(_release_manual_claim)
+
+    def assert_matches_model(self) -> None:
+        """Require every real slot to equal the model's state."""
+        assert self.stdout._claim is self.model.stdout, (
+            f"stdout claim drifted: {self.stdout._claim!r} != {self.model.stdout!r}"
+        )
+        assert self.stderr._claim is self.model.stderr, (
+            f"stderr claim drifted: {self.stderr._claim!r} != {self.model.stderr!r}"
+        )
+        assert self.stdout._closed is self.model.closed_stdout, (
+            "stdout closed state drifted from the model"
+        )
+        assert self.stderr._closed is self.model.closed_stderr, (
+            "stderr closed state drifted from the model"
+        )
+
+    def apply_take_manual(self, stream: str) -> None:
         """Attempt one manual claim, as ``__anext__`` would."""
         reader = getattr(self, stream)
         expected = self.model.take_manual(stream)
         accepted = True
         named_stream: object = None
         try:
-            _take_manual_claim(reader)
+            self.take_manual_claim(reader)
         except StreamClaimedError as error:
             accepted = False
             named_stream = error.stream
@@ -114,18 +140,28 @@ class _ClaimMachine(RuleBasedStateMachine):
             assert named_stream is reader.stream, (
                 "the refusal must name the conflicting stream"
             )
+        self.assert_matches_model()
 
-    @rule()
-    def release_manual(self) -> None:
+    @rule(stream=st.sampled_from(("stdout", "stderr")))
+    def take_manual(self, stream: str) -> None:
+        """Hypothesis step for a manual-claim attempt."""
+        self.apply_take_manual(stream)
+
+    def apply_release_manual(self) -> None:
         """Release a manual claim, as a returning read would."""
         for stream, reader in (("stdout", self.stdout), ("stderr", self.stderr)):
             if getattr(self.model, stream) is _StreamClaim.MANUAL:
-                _release_manual_claim(reader)
+                self.release_manual_claim(reader)
                 setattr(self.model, stream, _StreamClaim.FREE)
+        self.assert_matches_model()
 
     @rule()
-    def claim_drain(self) -> None:
-        """Attempt one drain acquisition over both readers."""
+    def release_manual(self) -> None:
+        """Hypothesis step for a manual release."""
+        self.apply_release_manual()
+
+    def apply_claim_drain(self) -> bool:
+        """Attempt one drain acquisition; return whether it was refused."""
         expected = (
             self.model.stdout is _StreamClaim.FREE
             and self.model.stderr is _StreamClaim.FREE
@@ -133,36 +169,58 @@ class _ClaimMachine(RuleBasedStateMachine):
         before = (self.stdout._claim, self.stderr._claim)
         refused = False
         try:
-            _claim_for_drain((self.stdout, self.stderr))
+            self.claim_for_drain((self.stdout, self.stderr))
         except StreamClaimedError:
             refused = True
         assert refused is not expected, (
             f"the gate's decision ({'refused' if refused else 'accepted'}) "
-            f"disagrees with the model"
+            "disagrees with the model"
         )
         if refused:
             after = (self.stdout._claim, self.stderr._claim)
             assert after == before, (
                 "a refused drain must leave both claims exactly as it found them"
             )
-            return
+            self.assert_matches_model()
+            return True
         self.model.open_drain()
+        self.assert_matches_model()
+        return False
+
+    @rule()
+    def claim_drain(self) -> None:
+        """Hypothesis step for a drain acquisition."""
+        _refused = self.apply_claim_drain()
+
+    def apply_release_drain(self) -> None:
+        """Release whatever drain claim is outstanding."""
+        self.release_drain_claims((self.stdout, self.stderr))
+        self.model.release_drain()
+        self.assert_matches_model()
 
     @rule()
     def release_drain(self) -> None:
-        """Release whatever drain claim is outstanding."""
-        _release_drain_claims((self.stdout, self.stderr))
-        self.model.release_drain()
+        """Hypothesis step for a drain release."""
+        self.apply_release_drain()
+
+    def apply_close(self, stream: str) -> None:
+        """Close one reader, leaving its claim slot untouched."""
+        if getattr(self.model, f"closed_{stream}"):
+            return
+        reader = getattr(self, stream)
+        asyncio.run(reader.aclose())
+        self.model.close(stream)
+        self.assert_matches_model()
+
+    @rule(stream=st.sampled_from(("stdout", "stderr")))
+    def close_reader(self, stream: str) -> None:
+        """Hypothesis step for closing a reader."""
+        self.apply_close(stream)
 
     @invariant()
     def _claims_match_the_model(self) -> None:
         """Require the real slots to equal the model's, so no state was invented."""
-        assert self.stdout._claim is self.model.stdout, (
-            f"stdout claim drifted: {self.stdout._claim!r} != {self.model.stdout!r}"
-        )
-        assert self.stderr._claim is self.model.stderr, (
-            f"stderr claim drifted: {self.stderr._claim!r} != {self.model.stderr!r}"
-        )
+        self.assert_matches_model()
 
 
 def test_claim_gate_matches_its_model() -> None:

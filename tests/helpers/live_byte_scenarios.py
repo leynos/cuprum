@@ -40,6 +40,7 @@ from tests.helpers.live_byte_descendant_scenarios import (
 )
 from tests.helpers.live_byte_drain_scenarios import (
     drain_both_consumers,
+    drain_large_simultaneous,
     drain_omitted_consumers,
     drain_one_consumer,
     drain_stdout_first_child,
@@ -358,6 +359,7 @@ _SCENARIOS = {
     "descendant_own_group": descendant_own_group,
     "descendant_inherit": descendant_inherit,
     "drain_both_consumers": drain_both_consumers,
+    "drain_large_simultaneous": drain_large_simultaneous,
     "drain_stdout_first_child": drain_stdout_first_child,
     "drain_one_consumer": drain_one_consumer,
     "drain_omitted_consumers": drain_omitted_consumers,

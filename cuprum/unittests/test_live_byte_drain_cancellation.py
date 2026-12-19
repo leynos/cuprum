@@ -31,6 +31,9 @@ from cuprum.unittests._byte_stream_drain_support import (
 from cuprum.unittests._byte_stream_drain_support import discard as _quiet
 from cuprum.unittests._byte_stream_drain_support import start_held as _start_held
 from cuprum.unittests._byte_stream_drain_support import (
+    stop_pending as _stop_pending,
+)
+from cuprum.unittests._byte_stream_drain_support import (
     wait_until_claimed as _wait_until_claimed,
 )
 from cuprum.unittests._live_byte_stream_support import _PYTHON
@@ -66,25 +69,28 @@ def test_repeated_cancellation_of_a_drain_leaves_both_readers_free() -> None:
     async def scenario() -> None:
         """Cancel a drain repeatedly, then prove a fresh drain is accepted."""
         handle, release = await _held_handle()
-        try:
-            running = asyncio.ensure_future(handle.drain(stdout=_quiet))
-            await _wait_until_claimed(handle.stdout)
-            running.cancel()
-            await asyncio.sleep(0)
-            running.cancel()
-            with pytest.raises(asyncio.CancelledError):
-                await asyncio.wait_for(running, _AWAIT_TIMEOUT_S)
-            release()
-            closures = await asyncio.wait_for(
-                handle.drain(stdout=_quiet),
-                _AWAIT_TIMEOUT_S,
-            )
-            assert closures.stdout is StreamClosure.EOF, (
-                f"stdout ended as {closures.stdout!r}"
-            )
-            await asyncio.wait_for(handle.wait(), _AWAIT_TIMEOUT_S)
-        finally:
-            release()
+        running: asyncio.Future[typ.Any] | None = None
+        async with handle:
+            try:
+                running = asyncio.ensure_future(handle.drain(stdout=_quiet))
+                await _wait_until_claimed(handle.stdout)
+                running.cancel()
+                await asyncio.sleep(0)
+                running.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await asyncio.wait_for(running, _AWAIT_TIMEOUT_S)
+                release()
+                closures = await asyncio.wait_for(
+                    handle.drain(stdout=_quiet),
+                    _AWAIT_TIMEOUT_S,
+                )
+                assert closures.stdout is StreamClosure.EOF, (
+                    f"stdout ended as {closures.stdout!r}"
+                )
+                await asyncio.wait_for(handle.wait(), _AWAIT_TIMEOUT_S)
+            finally:
+                await _stop_pending(running)
+                release()
 
     asyncio.run(scenario())
 
@@ -170,19 +176,51 @@ def test_terminate_during_a_drain_settles_and_reports_closures() -> None:
     async def scenario() -> None:
         """Start a drain on a held child, then terminate it."""
         handle, release = await _held_handle()
-        try:
-            running = asyncio.ensure_future(handle.drain(stdout=_quiet))
-            await _wait_until_claimed(handle.stdout)
-            result = await asyncio.wait_for(handle.terminate(), _AWAIT_TIMEOUT_S)
-            closures = await asyncio.wait_for(running, _AWAIT_TIMEOUT_S)
-            expected = {1} if sys.platform == "win32" else {-15, -9}
-            assert result.exit_code in expected, result.exit_code
-            assert closures.stdout in {
-                StreamClosure.EOF,
-                StreamClosure.TRUNCATED_BY_SETTLEMENT,
-            }, f"a terminated drain must report a real closure, got {closures.stdout!r}"
-        finally:
-            release()
+        running: asyncio.Future[typ.Any] | None = None
+        async with handle:
+            try:
+                running = asyncio.ensure_future(handle.drain(stdout=_quiet))
+                await _wait_until_claimed(handle.stdout)
+                result = await asyncio.wait_for(handle.terminate(), _AWAIT_TIMEOUT_S)
+                closures = await asyncio.wait_for(running, _AWAIT_TIMEOUT_S)
+                expected = {1} if sys.platform == "win32" else {-15, -9}
+                assert result.exit_code in expected, result.exit_code
+                assert closures.stdout in {
+                    StreamClosure.EOF,
+                    StreamClosure.TRUNCATED_BY_SETTLEMENT,
+                }, (
+                    "a terminated drain must report a real closure, got "
+                    f"{closures.stdout!r}"
+                )
+            finally:
+                await _stop_pending(running)
+                release()
+
+    asyncio.run(scenario())
+
+
+def test_kill_during_a_drain_settles_and_reports_closures() -> None:
+    """``kill()`` may interrupt a drain; the drain still reports closures."""
+
+    async def scenario() -> None:
+        """Start a drain on a held child, then force-stop it."""
+        handle, release = await _held_handle()
+        running: asyncio.Future[typ.Any] | None = None
+        async with handle:
+            try:
+                running = asyncio.ensure_future(handle.drain(stdout=_quiet))
+                await _wait_until_claimed(handle.stdout)
+                result = await asyncio.wait_for(handle.kill(), _AWAIT_TIMEOUT_S)
+                closures = await asyncio.wait_for(running, _AWAIT_TIMEOUT_S)
+                expected = {1} if sys.platform == "win32" else {-9}
+                assert result.exit_code in expected, result.exit_code
+                assert closures.stdout in {
+                    StreamClosure.EOF,
+                    StreamClosure.TRUNCATED_BY_SETTLEMENT,
+                }, f"a killed drain must report a real closure, got {closures.stdout!r}"
+            finally:
+                await _stop_pending(running)
+                release()
 
     asyncio.run(scenario())
 
@@ -292,25 +330,28 @@ def test_two_simultaneous_drains_contend_and_exactly_one_is_refused() -> None:
     async def scenario() -> None:
         """Start one drain, then attempt a second while the first is in flight."""
         handle, release = await _held_handle()
-        try:
-            first = asyncio.ensure_future(handle.drain(stdout=_quiet))
-            # Let the first drain claim both readers before the second is made.
-            await _wait_until_claimed(handle.stdout)
-            with pytest.raises(StreamClaimedError):
+        first: asyncio.Future[typ.Any] | None = None
+        async with handle:
+            try:
+                first = asyncio.ensure_future(handle.drain(stdout=_quiet))
+                # Let the first drain claim both readers before the second is made.
+                await _wait_until_claimed(handle.stdout)
+                with pytest.raises(StreamClaimedError):
+                    await asyncio.wait_for(
+                        handle.drain(stderr=_quiet),
+                        _AWAIT_TIMEOUT_S,
+                    )
+                release()
+                closures = await asyncio.wait_for(first, _AWAIT_TIMEOUT_S)
+                assert closures.both_ended_cleanly(), (
+                    f"the winning drain must finish cleanly, got {closures!r}"
+                )
                 await asyncio.wait_for(
-                    handle.drain(stderr=_quiet),
+                    handle.wait(timeout=_AWAIT_TIMEOUT_S),
                     _AWAIT_TIMEOUT_S,
                 )
-            release()
-            closures = await asyncio.wait_for(first, _AWAIT_TIMEOUT_S)
-            assert closures.both_ended_cleanly(), (
-                f"the winning drain must finish cleanly, got {closures!r}"
-            )
-            await asyncio.wait_for(
-                handle.wait(timeout=_AWAIT_TIMEOUT_S),
-                _AWAIT_TIMEOUT_S,
-            )
-        finally:
-            release()
+            finally:
+                await _stop_pending(first)
+                release()
 
     asyncio.run(scenario())

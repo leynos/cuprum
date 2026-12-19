@@ -132,18 +132,19 @@ class _Supervisor:
             self._cancel_others(finished)
 
     def _cancel_others(self, finished: asyncio.Task[None]) -> None:
-        """Cancel every running sibling that has not already been cancelled.
+        """Cancel every running sibling the supervisor has not already stopped.
 
-        A sibling already cancelling is left alone: a second ``cancel()``
-        request would interrupt whatever asynchronous cleanup it is running.
-        It is still marked as ours, because its cancellation is the drain's
-        doing and must not be reported as the cause.
+        A sibling already cancelling is left alone and not marked as ours: a
+        second ``cancel()`` request would interrupt whatever asynchronous
+        cleanup it is running, and its ending remains its own account. Marking
+        it as ours would hide an ordinary exception it raises while unwinding.
         """
         for task in self.tasks:
-            if task is not finished and not task.done():
+            if task is finished or task.done():
+                continue
+            if not task.cancelling():
                 self._cancelled_by_us.add(task)
-                if not task.cancelling():
-                    task.cancel()
+                task.cancel()
 
     def failure(self) -> BaseException | None:
         """Return the failure to raise, or ``None`` for a clean drain.

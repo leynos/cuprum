@@ -9,7 +9,6 @@ live beside them in ``test_byte_stream_drain.py``.
 from __future__ import annotations
 
 import asyncio
-import io
 import tracemalloc
 import typing as typ
 
@@ -32,10 +31,10 @@ from cuprum.unittests._byte_stream_drain_support import (
 from cuprum.unittests._byte_stream_drain_support import (
     PAYLOAD as _PAYLOAD,
 )
-from cuprum.unittests._byte_stream_drain_support import start as _start
 from cuprum.unittests._byte_stream_drain_support import (
-    wait_until_claimed as _wait_until_claimed,
+    FailingSink as _FailingSink,
 )
+from cuprum.unittests._byte_stream_drain_support import start as _start
 from cuprum.unittests._live_byte_stream_support import _PYTHON
 
 if typ.TYPE_CHECKING:
@@ -288,19 +287,36 @@ def test_caller_cancellation_propagates_and_releases_the_claims() -> None:
     """Cancelling the drain stops both tasks, releases both readers, and raises."""
 
     async def scenario() -> None:
-        """Cancel a drain that is waiting on a quiet child, then drain again."""
+        """Cancel a drain whose consumer is parked, then drain again."""
         code = (
             "import sys, time\n"
             "sys.stdout.buffer.write(b'out')\n"
             "sys.stdout.buffer.flush()\n"
             "time.sleep(1.0)\n"
         )
+        entered = asyncio.Event()
+        stopped = asyncio.Event()
+
+        async def blocking(_chunk: ByteChunk) -> None:
+            """Park until the drain cancels this consumer's worker."""
+            entered.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                stopped.set()
+
         async with await _start(code) as handle:
-            running = asyncio.ensure_future(handle.drain())
-            await _wait_until_claimed(handle.stdout)
+            running = asyncio.ensure_future(handle.drain(stdout=blocking))
+            await asyncio.wait_for(entered.wait(), _AWAIT_TIMEOUT_S)
             running.cancel()
-            with pytest.raises(asyncio.CancelledError):
-                await running
+            with pytest.raises(asyncio.CancelledError) as raised:
+                await asyncio.wait_for(running, _AWAIT_TIMEOUT_S)
+            assert stopped.is_set(), (
+                "the consumer's cleanup must finish before drain() raises"
+            )
+            assert isinstance(raised.value, asyncio.CancelledError), (
+                "the caller's cancellation must propagate unchanged"
+            )
             # Both claims must be free again: a second drain has to be accepted.
             await asyncio.wait_for(handle.drain(), _AWAIT_TIMEOUT_S)
             await asyncio.wait_for(handle.wait(), _AWAIT_TIMEOUT_S)
@@ -352,12 +368,3 @@ def test_drain_retains_nothing_between_callbacks() -> None:
         f"the helper must not retain the payload: traced peak growth was {peak} "
         f"bytes for {_PAYLOAD} bytes of stdout"
     )
-
-
-class _FailingSink(io.StringIO):
-    """A text sink whose write always fails, failing the drain that echoes."""
-
-    def write(self, _text: str) -> int:
-        """Fail the echo write."""
-        message = "sink failed"
-        raise ValueError(message)

@@ -3218,6 +3218,7 @@ assertions stay separate from the mocked invocation assertions.
 | `RedactionError`                                            | A redaction rule failed; nothing was exported unredacted. Check the rule it names.                                                                                              |
 | `RunningEventLoopError`                                     | A `*_sync()` method was called from a coroutine; await `run()` or `run_bytes()` there instead.                                                                                  |
 | `LiveStreamError`                                           | A live byte reader's drain failed; the original error is chained as `__cause__`.                                                                                                |
+| `StreamClaimedError`                                        | Another live consumer owns the reader; inspect `.stream` and `.owner`, and let the in-flight read or drain finish first.                                                        |
 | `SignalAfterExitError`                                      | The child has already exited; treat the recorded outcome as the command's ending.                                                                                               |
 | `UnsupportedSignalError`                                    | Use `terminate()` or `kill()`, which use the platform's own signals.                                                                                                            |
 | Non-zero `exit_code`                                        | Use captured stderr and the tool's documented exit codes.                                                                                                                       |
@@ -4231,10 +4232,14 @@ async def bounded() -> bytes:
 assert asyncio.run(bounded()) == b"ready"
 ```
 
-The outer timeout is a cancellation of the whole interaction: when it expires,
-the context exits, which stops and settles the child, and the caller sees
-`TimeoutError`. A cancelled `drain()` does not return a `StreamClosures` pair;
-to learn how each stream actually ended, read `handle.stdout.closure` and
+The outer timeout is a cancellation of the whole interaction. With cooperative
+consumers, when it expires the context exits, which stops and settles the
+child, and the caller sees `TimeoutError`. That guarantee requires cooperative
+consumers: a consumer that catches `asyncio.CancelledError` and keeps awaiting
+I/O keeps its worker alive, and `drain()` joins its workers without a deadline,
+so the drain can fail to return to the context exit and expiry need not stop or
+settle the child. A cancelled `drain()` does not return a `StreamClosures`
+pair; to learn how each stream actually ended, read `handle.stdout.closure` and
 `handle.stderr.closure` after the context exits. That cancellation can truncate
 either stream, so a closure read after a timeout may be
 `TRUNCATED_BY_SETTLEMENT`. Cleanup remains best-effort within the limits
@@ -4837,14 +4842,27 @@ A bound is a decision about what the _result_ keeps. It never shortens what a
 pipeline stage hands to the stage after it, and it never shortens the mirrored
 copy an echo sink receives; those read the child's own pipe.
 
-For an application that cannot tolerate a truncated capture — a signature
-check, a checksum, a parser that must see the closing delimiter — the record is
-the fail-closed signal. A bound that dropped anything sets `truncated`, so the
-check is to require a record for the stream and then refuse a truncated one.
-This is stronger than inspecting `result.stdout`: text capture returns `None`
-for a stream that was not captured, for one spilled to a file, and for a
-bounded capture whose retained tail is empty, so a missing payload is not by
-itself proof of a complete one.
+For an application that cannot tolerate a truncated or incomplete capture — a
+signature check, a checksum, a parser that must see the closing delimiter — the
+record is the fail-closed signal. A bound that dropped anything sets
+`truncated`, and a failed spill route sets `storage_failed` even when
+`truncated` is false. Require a record for the stream, refuse a truncated one,
+and refuse one whose storage failed. This is stronger than inspecting
+`result.stdout`: text capture returns `None` for a stream that was not
+captured, for one spilled to a file, and for a bounded capture whose retained
+tail is empty, so a missing payload is not by itself proof of a complete one.
+
+The guard below proves those capture-condition fields only; it does not prove
+that a spilled payload is still readable. A file-backed record can report
+`storage == "file"` and no `storage_failed` while its owned file was removed
+before the run returned unless `keep_file=True` was used, and a later read can
+still fail with `OSError`. Check `storage`, `path`, and `owned` for a
+file-backed policy and handle read failures; for the in-memory policy
+demonstrated here, refusing `truncated` and `storage_failed` is the
+completeness check. The check is deliberately fail-closed: a memory-backed
+capture whose spill failed at creation sets `storage_failed` and is rejected
+even though its text is complete, because the requested storage policy did not
+succeed.
 
 <!-- tested-example: users-guide-fail-closed-capture -->
 
@@ -4864,12 +4882,14 @@ result = command.run_sync(output=options)
 
 
 def require_complete_stdout(records):
-    """Return the stdout record, refusing a missing or truncated capture."""
+    """Return the stdout record, refusing missing, truncated, or failed storage."""
     record = {captured.stream: captured for captured in records}.get("stdout")
     if record is None:
         raise ValueError("stdout was not captured")
     if record.truncated:
         raise ValueError(f"stdout capture dropped {record.dropped_bytes} bytes")
+    if record.storage_failed:
+        raise ValueError("stdout capture storage failed; the capture is incomplete")
     return record
 
 
@@ -4885,6 +4905,7 @@ else:  # pragma: no cover - the bound must truncate this stream
 complete = command.run_sync(output=RunOutputOptions(capture_stderr=False))
 record = require_complete_stdout(complete.captures)
 assert record.truncated is False
+assert record.storage_failed is False
 assert complete.stdout == "abcdefghij"
 ```
 
@@ -4895,7 +4916,8 @@ them, so a truncated `CapturedStream` can accompany a live `EOF`; conversely, a
 because settlement discards from the live queue and not from capture. Check the
 record for the result and the closure for the live observation, and never infer
 one from the other. `dropped_bytes` and `truncated` describe what the policy
-kept; `captures` is empty when the run captured nothing at all.
+kept; `storage_failed` describes whether its spill route failed; `captures` is
+empty when the run captured nothing at all.
 
 Because the head of the stream is gone, a bounded _text_ capture can only be
 trimmed back to a character boundary for encodings whose boundaries survive
