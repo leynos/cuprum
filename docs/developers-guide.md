@@ -10603,12 +10603,11 @@ The subprocess execution implementation is split by lifecycle concern across
 `cuprum/_subprocess_stream_recovery.py`, `cuprum/_subprocess_stream_wait.py`,
 `cuprum/_subprocess_stream_settlement.py`,
 `cuprum/_subprocess_stream_reconcile.py`, `cuprum/_subprocess_stdin_hold.py`,
-`cuprum/_stream_drain_bound.py`,
-`cuprum/_cleanup_windows.py`, `cuprum/_stream_capture_finalize.py`,
-`cuprum/_stream_late_io.py`, `cuprum/_stream_writer_completion.py`,
-`cuprum/_process_owner_seams.py`, `cuprum/_stdio_binding_guards.py`,
-`cuprum/_stdio_diagnostics.py`, `cuprum/stdio_events.py`,
-`cuprum/_subprocess_timeout.py`,
+`cuprum/_stream_drain_bound.py`, `cuprum/_cleanup_windows.py`,
+`cuprum/_stream_capture_finalize.py`, `cuprum/_stream_late_io.py`,
+`cuprum/_stream_writer_completion.py`, `cuprum/_process_owner_seams.py`,
+`cuprum/_stdio_binding_guards.py`, `cuprum/_stdio_diagnostics.py`,
+`cuprum/stdio_events.py`, `cuprum/_subprocess_timeout.py`,
 `cuprum/_subprocess_deadline.py`, `cuprum/_subprocess_rendezvous.py`,
 `cuprum/_subprocess_task_outcomes.py`, `cuprum/_stream_consumer_errors.py`,
 `cuprum/_subprocess_wait.py`, `cuprum/_stream_drain.py`,
@@ -10655,16 +10654,17 @@ expired. `_subprocess_stream_settlement.py` reaches the reader window through
 `_stream_drain`, and reads `_INCOMPLETE_CLEANUP_DRAIN_S` for its own
 caller-cancellation wait; `_subprocess_task_outcomes.py` and
 `_subprocess_stdin_reclaim.py` use `_observation_clock` and
-`_retrieve_task_outcome` from the same leaf. `cuprum/_subprocess_stream_reconcile.py` owns the
-policy split that chooses a bounded streamed reconciliation for a supervised
-run and an unbounded one for every other policy.
-`_subprocess_stream_settlement.py` owns the reconciliation that follows a
-collection expiry, including the bounded caller-cancellation wait: a settlement
-that suppresses cancellation is abandoned after `_INCOMPLETE_CLEANUP_DRAIN_S`
-rather than holding the caller's cancellation indefinitely. Abandonment also
-runs `_release_abandoned_run`, which closes the spill files and the parent-side
-output pipes itself, because the settlement's own teardown — the only other
-place those are closed — never runs once the settlement is abandoned.
+`_retrieve_task_outcome` from the same leaf.
+`cuprum/_subprocess_stream_reconcile.py` owns the policy split that chooses a
+bounded streamed reconciliation for a supervised run and an unbounded one for
+every other policy. `_subprocess_stream_settlement.py` owns the reconciliation
+that follows a collection expiry, including the bounded caller-cancellation
+wait: a settlement that suppresses cancellation is abandoned after
+`_INCOMPLETE_CLEANUP_DRAIN_S` rather than holding the caller's cancellation
+indefinitely. Abandonment also runs `_release_abandoned_run`, which closes the
+spill files and the parent-side output pipes itself, because the settlement's
+own teardown — the only other place those are closed — never runs once the
+settlement is abandoned.
 
 Every allowance in that module applies only to `SUPERVISE_DESCENDANTS`. The
 direct exit and post-exit routes reach `_reconcile_shielded`, whose supervised
