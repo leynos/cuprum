@@ -147,8 +147,8 @@ The original ceilings were 2,400 net code lines and 26 non-ExecPlan files. The
 change exceeded both, the overrun was escalated rather than waived, and the
 repository owner authorized raising the ceilings to the figures above on
 2026-12-18 (D25). Measured at the rebased head (merge base `9a3cf2b0e`) the
-change is 8,712 net code lines over 45 code files and 51 non-ExecPlan files, so
-it is within both amended limits. Documentation (180 of 220), snapshots (8 of
+change is 8,714 net code lines over 45 code files and 51 non-ExecPlan files, so
+it is within both amended limits. Documentation (188 of 220), snapshots (8 of
 80) and configuration (0 of 20) were within their unchanged limits. The
 measured table, the budget account, and what was done to limit duplication,
 reinvention and unnecessary code are in `Outcomes & retrospective`.
@@ -382,6 +382,24 @@ Other triggers:
       application; both now assert exact counts, the drain replacement counting
       each of its calls. Table 3's `awaitable_dropped` and final-drain rows are
       reconciled with the per-cell rule sets in `fault_tables.py`.
+- [x] (2026-12-19) CodeRabbit review repair on `dcbfaea95`, five documentary
+      findings (D27): all 30 harness files listed in
+      `docs/repository-layout.md`, `set -euo pipefail` on the historical
+      procedure, the 118-item matrix breakdown corrected to 112 specification
+      items plus six guard items, the `lines()` clock account aligned across
+      the observation, D13, `INV-TIME` and T4, and `docs/contents.md` updated
+      to describe the two pairs of historical trees. On `dcbfaea95` the
+      eight-module focused run collected 236 items and passed in 11.11 s pinned
+      to two processors at load average 9.43-11.20 (slowest item 0.61 s; an
+      earlier run at load average about 20 took 12.48 s, slowest 0.70 s). The
+      150-run stability loop on `dcbfaea95` — 100 unpinned and 50 pinned runs
+      — passed 150 of 150 with zero failures, each reporting 118 matrix items.
+      The full local `make test` on `dcbfaea95` ran the Python suite to
+      completion at 8,995 passed, 360 skipped, 0 failed and 0 errors over 43
+      sessions (6 warnings), and its Nextest run passed 312 of 312 (40
+      skipped); the background command then hit its time limit during a final
+      doctest crate, so `make test-rust` was run separately on the same head
+      and exited 0 with 312 of 312 Nextest tests and every doctest crate passed.
 
 ## Surprises & discoveries
 
@@ -476,12 +494,13 @@ Other triggers:
   matches no workload text, so the literal rule reports it as unattributable in
   addition to LINES. Impact: `line_altered` and `cr_kept` now predict
   `LINES, LITERAL` (D14).
-- Observation: the `lines()` driver publishes a placeholder `started_at`.
-  Evidence: `CommandResult.started_at` is `0.0` for a `lines()` run, because
-  the line-stream result assembly does not carry the start reference the spawn
-  took, while every other path reports a real wall-clock start. Impact: T4 is
-  checked in full where a start is reported, and line iteration is checked only
-  for stray readings (D13). The production gap is recorded as a residual, not
+- Observation: the `lines()` driver takes no spawn-time wall-clock reading and
+  publishes a placeholder `started_at`. Evidence: `SafeCmd.lines()` reads the
+  monotonic clock at spawn for its per-line `at` stamps and publishes no
+  wall-clock start: `CommandResult.started_at` is its `0.0` default, while
+  every other path reports a real wall-clock start. Impact: T4 is checked in
+  full where a real start is reported, and line iteration is checked only for
+  stray readings (D13). The production gap is recorded as a residual, not
   changed (C1).
 - Observation: an emitter-field fault composed before its block does not see
   it. Evidence: the property's negative control composed its callback before
@@ -664,13 +683,14 @@ take effect when the user approves the plan.
 - D13. Decision (2026-12-14, review repair): T4's start-value comparison is
   applied only where a result reports a real start. A command and a pipeline
   report the wall-clock instant their child was spawned; a byte run reports the
-  same field on its own result class; a `lines()` run reports `0.0`, because
-  `cuprum._line_stream`'s result assembly does not carry the start reference
-  the spawn took. The last is a production inconsistency, not a test choice: C1
-  forbids changing it here, so the harness records it as a residual and still
-  checks that line iteration leaves no stray reading. Rationale: buying a
-  uniform rule by exempting the field would hide the very relation T4 exists to
-  check everywhere it can be checked.
+  same field on its own result class; a `lines()` run takes no spawn-time
+  wall-clock reading at all, only the monotonic reading its per-line `at`
+  stamps use, and publishes `started_at` at its `0.0` default. The last is a
+  production inconsistency, not a test choice: C1 forbids changing it here, so
+  the harness records it as a residual and still checks that line iteration
+  leaves no stray reading. Rationale: buying a uniform rule by exempting the
+  field would hide the very relation T4 exists to check everywhere it can be
+  checked.
 - D14. Decision (2026-12-14, review repair): three rows of Table 3 were
   mispredicted and the table is corrected in place, with the reason recorded
   here as the `Prediction` tolerance requires. `line_dropped` trips
@@ -842,12 +862,12 @@ take effect when the user approves the plan.
   the overrun had been recorded as an escalation, not waived, on the basis that
   accepting or re-baselining it was the repository owner's decision. The owner
   authorized the exception; the rebased head (merge base `9a3cf2b0e`) measures
-  8,712 net code lines over 45 code files and 51 non-ExecPlan files, so it is
-  within both amended ceilings. The documentation (180 of 220), snapshot (8 of
+  8,714 net code lines over 45 code files and 51 non-ExecPlan files, so it is
+  within both amended ceilings. The documentation (188 of 220), snapshot (8 of
   80) and configuration (0 of 20) ceilings are unchanged and were already met.
   The account recorded in `Outcomes & retrospective` states where the budget
-  went — 6,693 lines in the harness helpers, 1,616 in unit tests, 366 in
-  behaviour tests, 37 in the feature, with 4,501 of the 8,697 added Python
+  went — 6,695 lines in the harness helpers, 1,616 in unit tests, 366 in
+  behaviour tests, 37 in the feature, with 4,501 of the 8,699 added Python
   lines executable and the rest docstrings, blank lines and comments — and what
   was done to limit duplication, reinvention and unnecessary code: the
   duplication gate passes with no exception; the 43 fault installers share
@@ -873,6 +893,30 @@ take effect when the user approves the plan.
   reference-style definitions, and the hyphen in an adverb phrase was removed.
   The new buffer took `hook_faults.py` past the 400-line cap, so it lives in
   `stamp_buffer.py`, shared by both the swap fault and its control.
+- D27. Decision (2026-12-19, CodeRabbit review repair): five documentary
+  findings on `dcbfaea95` are corrected without touching production code or
+  changing the matrix. `docs/repository-layout.md` Table 5 now lists all 30
+  files under `tests/helpers/event_parity/`, adding `__init__.py`,
+  `backend_pin.py`, `iterator_witness.py`, `byte_capture.py`, `fault_tables.py`
+  and `property_checks.py` with jobs read from their module docstrings. The
+  historical-procedure shell block now starts `set -euo pipefail`, so a failed
+  isolation `test` stops before any tree is archived or run; the pipeline to
+  `tee` still reports a failing `validate` run because `pipefail` is kept.
+  Criterion 1's matrix breakdown now reads 112 specification items plus six
+  guard items (four guards and two parametrizations of the awaitable-dispatch
+  guard), which is the 118 items pytest collects. The `lines()` clock account
+  now says everywhere — the observation, D13, `INV-TIME` and T4 — that
+  `SafeCmd.lines()` takes no spawn-time wall-clock reading (it takes only the
+  monotonic reading its per-line `at` stamps use) and publishes `started_at` at
+  its `0.0` default, so T4 is checked in full where a real start is reported
+  and checked for stray readings only on a `lines()` run. `docs/contents.md`
+  now describes the implementation and the two pairs of historical trees rather
+  than an approval-gated plan compared with a record captured before 5.2.1.
+  `time_rules.py`'s module docstring, which said "Five clauses", now lists all
+  six and the `lines()` exception, and the measured budget figures move to
+  match that docstring edit: code 8,714 net lines, harness 6,695, added Python
+  8,699 (2,495 docstring); documentation is 188 net lines after the two
+  documentation edits and remains within its unchanged 220-line ceiling.
 
 ## Outcomes & retrospective
 
@@ -880,21 +924,23 @@ Complete, within the size limits amended by the repository owner (D25).
 Criteria 1-6 hold as stated below. Criterion 6's `Run time` half holds on the
 measurement the trigger specifies — 12.21 s for 233 items pinned to two
 processors, with the heavier-contention figures recorded beside it and their
-load (D20) — and its `make test` half passed in full at `81b9a422b`, the head
-that carries the sequence comparison: **5,846 passed, 307 skipped, 2 warnings,
-zero failures** for the Python suite, 312 of 312 nextest tests, and every
-doctest, at load average 5.99, exiting 0. Earlier runs on the same code had
-failed deadline-sensitive concurrency tests at load average 40 and 128.75;
-those are recorded here because they show why the green run needed a quiet
-host, not because they implicated the change.
+load (D20); on `dcbfaea95` the eight modules are 236 items and take 11.11 s
+pinned at load average 9.43-11.20 (slowest 0.61 s), or 12.48 s at load average
+about 20 (slowest 0.70 s) — and its `make test` half passed in full at
+`81b9a422b`, the head that carries the sequence comparison: **5,846 passed, 307
+skipped, 2 warnings, zero failures** for the Python suite, 312 of 312 nextest
+tests, and every doctest, at load average 5.99, exiting 0. Earlier runs on the
+same code had failed deadline-sensitive concurrency tests at load average 40
+and 128.75; those are recorded here because they show why the green run needed
+a quiet host, not because they implicated the change.
 
 The `Tolerances` size ceilings were exceeded under the original 2,400 net code
 lines and 26 non-ExecPlan files, escalated, and raised by the repository owner
 to 10,000 lines and 60 files on 2026-12-18 (D25). Measured at the rebased head
-(merge base `9a3cf2b0e`) the change is 8,712 net code lines over 45 code files
-and 51 non-ExecPlan files, inside both amended limits. Documentation (180 of
+(merge base `9a3cf2b0e`) the change is 8,714 net code lines over 45 code files
+and 51 non-ExecPlan files, inside both amended limits. Documentation (188 of
 220), snapshots (8 of 80) and configuration (0 of 20) are within their
-unchanged limits. Of the 8,697 added Python lines, 4,501 are executable and the
+unchanged limits. Of the 8,699 added Python lines, 4,501 are executable and the
 rest is the NumPy docstrings that `interrogate --fail-under 100` forces and the
 splitting that the 400-line module cap forces. No section was cut and no check
 dropped to fit. The budget account — where the lines went and what was done to
@@ -902,10 +948,12 @@ keep duplication, reinvention and unnecessary code down — is in the table and
 paragraphs below.
 
 1. `make test`'s Python suite runs the matrix module, which collects 118 items
-   (the 112 specification items and four guards), plus the seeded-fault,
-   property, echo-witness, split-label, and behavioural modules — 229 items
-   together, all of which pass as one focused run. The whole suite passes as
-   well; see criterion 6 for the run and its load.
+   (the 112 specification items and six guard items: four guards and two
+   parametrizations of the awaitable-dispatch guard), plus the seeded-fault,
+   property, echo-witness, split-label, start-swap, and checker-hardening
+   modules — 236 items together across the eight event-parity modules, all of
+   which pass as one focused run. The whole suite passes as well; see criterion
+   6 for the run and its load.
 2. Editing `_LineEventEmitter.emit_line` to pass `env=None` now fails three
    focused tests naming `env`; before this work nothing failed. The same holds
    for `cwd`, `env_mode`, `resolved_path`, and `capture_mode` (EP-M1).
@@ -920,10 +968,13 @@ paragraphs below.
    the measurement it names. The suite is eight event-parity modules, not four:
    the matrix, the seeded faults, the properties, the echo witness, the split
    labels, the start-swap control, the checker-hardening controls, and the
-   behaviour module, 233 items in all. Pinned to two processors they took 12.21
-   s at load average 10.76 on 2026-12-15 — inside the plan's 60-second budget —
-   and the slowest single item was 0.82 s, well inside the ten-second trigger.
-   An earlier run at load average 132 took about 112 s, but that was the
+   behaviour module, 236 items at `dcbfaea95` (233 at the 2026-12-15 run).
+   Pinned to two processors the 236 items took 11.11 s at load average
+   9.43-11.20 on 2026-12-19 (12.48 s at load average about 20; the 233-item run
+   took 12.21 s at load average 10.76 on 2026-12-15) — inside the plan's
+   60-second budget — and the slowest single item was 0.61 s (0.70 s at load
+   about 20; 0.82 s on 2026-12-15), well inside the ten-second trigger. An
+   earlier run at load average 132 took about 112 s, but that was the
    then-current four modules and 165 items, not this set; it is recorded with
    its load (D20) as an observation about the host rather than as a breach of
    the trigger, because a bare interpreter spawn alone cost about 470 ms there
@@ -944,6 +995,15 @@ paragraphs below.
    at load average 5.99. The `6a8194841` figure stands as the run it was; the
    later run is the one that covers the sequence comparison.
 
+   On the current head `dcbfaea95` the whole local `make test` was run again.
+   The Python suite ran to completion and reported **8,995 passed, 360 skipped,
+   0 failed and 0 errors** across 43 sessions, with 6 warnings; the Nextest run
+   passed **312 of 312** with 40 skipped. The background command hit its time
+   limit during a final doctest crate, so `make test-rust` was run separately
+   on the same head and exited 0, with 312 of 312 Nextest tests and every
+   doctest crate passing. Hosted CI run 50347962936 on `dcbfaea95` passed all
+   18 checks.
+
    Earlier runs of the same code were not green, and the difference was the
    host. At load average 128.75 the suite ran 5,836 passed and 8 failed; at
    about 40 it ran 5,843 passed and 1 failed, the failure a test that gives
@@ -960,14 +1020,16 @@ paragraphs below.
 What changed from the plan:
 
 - **Module split.** The harness became fifteen modules under
-  `tests/helpers/event_parity/`, not the four the plan sketched (it is 27 after
-  the three review repairs, which split eleven more; `echo_witness.py` is the
-  last). The repository caps every `tests/helpers/` module at 400 lines, and
-  the specification, the runner, and the faults each outgrew that. The split is
-  by job: matrix, workload, runner (with hooks, support, dispatch, types),
-  spec, checks, rules (with field and mode rules and the echo witness), and
-  faults (with hook faults and support). Each module's docstring names its job,
-  and `docs/repository-layout.md` lists them.
+  `tests/helpers/event_parity/`, not the four the plan sketched (it is 30
+  files, 29 non-`__init__` modules, after the review repairs, which split the
+  rest; `property_checks.py` and `fault_tables.py` are among the last). The
+  repository caps every `tests/helpers/` module at 400 lines, and the
+  specification, the runner, and the faults each outgrew that. The split is by
+  job: matrix, workload, runner (with hooks, support, dispatch, types), spec,
+  checks, rules (with field, time, and mode rules and the echo, iterator, and
+  byte-capture witnesses), and faults (with hook, callback, emitter, and
+  support parts). Each module's docstring names its job, and
+  `docs/repository-layout.md` lists them.
 - **The `start`-count and lifecycle rules were added to `lines`.** The plan put
   a per-stage "exactly one plan/start/exit/settled" check inside `lines`; that
   is where it lives, and it is what makes a skipped drain visible without a
@@ -1007,18 +1069,18 @@ What changed from the plan:
 
   | Category                             | Limit              | Measured                | Verdict |
   | ------------------------------------ | ------------------ | ----------------------- | ------- |
-  | Code (`*.py`, `*.feature`)           | 10,000 (was 2,400) | 8,712 net over 45 files | within  |
-  | Documentation (`*.md`, no ExecPlans) | 220                | 180 net over 5 files    | within  |
+  | Code (`*.py`, `*.feature`)           | 10,000 (was 2,400) | 8,714 net over 45 files | within  |
+  | Documentation (`*.md`, no ExecPlans) | 220                | 188 net over 5 files    | within  |
   | Snapshots (`*.ambr`)                 | 80                 | 8 net over 1 file       | within  |
   | Configuration                        | 20                 | 0                       | within  |
   | Non-ExecPlan files                   | 60 (was 26)        | 51                      | within  |
 
   **How the budget was spent.** No production code changed: the diff is tests
-  and documentation. Of the 8,712 net code lines, 6,693 are the 30 harness
+  and documentation. Of the 8,714 net code lines, 6,695 are the 30 harness
   modules under `tests/helpers/event_parity/`, 1,616 are 12 unit-test modules
   (1,638 added less 22 deleted), 366 are the two behaviour modules, and 37 are
-  the feature file. Of the 8,697 added Python lines, 1,485 are blank, 218
-  comments, 2,493 docstring and 4,501 executable. The cell count is still
+  the feature file. Of the 8,699 added Python lines, 1,485 are blank, 218
+  comments, 2,495 docstring and 4,501 executable. The cell count is still
   exactly the plan's 96 plus the 16 D12 items, so nothing was added to the
   matrix; what grew is what the checks see. Six review rounds demanded checks
   that had been missing — T4/T5 and then T6, the iterator and overlap
@@ -1332,7 +1394,9 @@ least one item exactly there.
   (REQ-SPEC)
 - `INV-TIME` (all cells): each distinct event's timestamp is a distinct reading
   of the run's wall clock; the readings no event carries number exactly one per
-  stage and equal the result's `started_at` values; and timestamps strictly
+  stage and equal the result's `started_at` values, except for a `lines()` run,
+  which takes no spawn-time wall-clock reading, publishes `started_at` `0.0`,
+  and is checked only for stray readings (D13); and timestamps strictly
   increase within each (stage, stream). (REQ-SPEC)
 - `INV-HOOK` (`mixed` cells): both hooks record the same event _objects_ for
   each (stage, phase), in the same order. (REQ-SPEC)
@@ -1378,7 +1442,7 @@ behavioural feature (EP-M5) observes the same semantics with the real clock.
 | T1     | Every `timestamp` is a reading of the wall clock, not of the monotonic clock.                                                                                                                                      | TIME    |
 | T2     | Each emission takes one fresh reading: distinct events carry distinct readings, and every hook of one emission sees the same event.                                                                                | TIME    |
 | T3     | Readings are taken at emission, so timestamps strictly increase within each (stage, stream).                                                                                                                       | TIME    |
-| T4     | The only other wall-clock reads are one per stage, and they equal the result's `started_at` values.                                                                                                                | TIME    |
+| T4     | The only other wall-clock reads are one per stage, and they equal the result's `started_at` values; a `lines()` run takes no spawn-time wall-clock reading and is checked only for stray readings (D13).           | TIME    |
 | T5     | A callback's `LineEvent.at` is non-negative and non-decreasing within each (stage, stream), measured from that stage's own start.                                                                                  | TIME    |
 | T6     | The k-th emission carries the k-th post-spawn reading in the order the hook observed emissions; no order between stdout and stderr is fixed, so this is a reading sequence, not the reading of a named line (D19). | TIME    |
 
@@ -1765,7 +1829,7 @@ print(f"{args.tree.name}: {len(cells)} items, {failed} with violations")
 ```
 
 ```bash
-set -o pipefail
+set -euo pipefail
 REPO=$PWD
 SCRATCH=$(mktemp -d)
 test "$(git rev-parse 71aaf3ebe^)" = 7b86b904b99140c041c28a6258efd4fb4c8d6186
@@ -2410,3 +2474,16 @@ The repair's checks, all run sequentially:
   doctest), with the earlier red runs kept and attributed to host load. No
   production code outside `cuprum/unittests/` changed, and the cell count
   remains 96 plus 16.
+- 2026-12-19: CodeRabbit review repair (D27). Five documentary findings on
+  `dcbfaea95` were corrected: the repository-layout table lists all 30 harness
+  files; the historical procedure stops on a failed isolation check; the matrix
+  breakdown is 112 specification items plus six guard items; the `lines()`
+  clock account is consistent across the observation, D13, `INV-TIME` and T4;
+  and the contents index describes the two pairs of historical trees. The
+  `time_rules.py` module docstring now lists all six clauses and the `lines()`
+  exception. Outcomes now carry the current-head focused run (236 items, 11.11
+  s pinned), the 150-run stability loop on `dcbfaea95` (150 of 150 passing),
+  and the full local `make test` evidence on `dcbfaea95` (Python 8,995 passed,
+  360 skipped; Nextest 312 of 312; doctests passing on a separate
+  `make test-rust`). No production code changed and the cell count remains 96
+  plus 16.

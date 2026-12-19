@@ -1,12 +1,14 @@
 """The time rule: wall-clock readings, the results' starts, and ``at`` stamps.
 
 Split from :mod:`tests.helpers.event_parity.rules` so each module stays within
-the repository's file-size ceiling. Five clauses are checked, per Table 2 of
-the plan: T1 every timestamp is a wall-clock reading, T2 each emission takes a
+the repository's file-size ceiling. Six clauses are checked, per Table 2 of the
+plan: T1 every timestamp is a wall-clock reading, T2 each emission takes a
 fresh reading, T3 timestamps increase per (stage, stream), T4 the readings no
-event carries are one per stage and equal the results' ``started_at`` values,
-and T5 a callback's ``LineEvent.at`` is non-negative and non-decreasing per
-(stage, stream).
+event carries are one per stage and equal the results' ``started_at`` values
+(except a ``lines()`` run, which takes no spawn-time wall-clock reading and is
+checked only for stray readings, D13), T5 a callback's ``LineEvent.at`` is
+non-negative and non-decreasing per (stage, stream), and T6 the k-th emission
+carries the k-th post-spawn reading.
 """
 
 from __future__ import annotations

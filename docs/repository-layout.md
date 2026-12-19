@@ -183,6 +183,7 @@ event-parity suite (roadmap item 5.2.3). They split by job:
 
 | Module                | Job                                                                                                  |
 | --------------------- | ---------------------------------------------------------------------------------------------------- |
+| `__init__.py`         | the package docstring: test-only harness, module division, and historical-tree import rule           |
 | `matrix.py`           | the cell matrix: `HookKind`, `Subject`, `OutputMode`, `Cell`, and the items                          |
 | `workload.py`         | the child scripts, literal lines, witness file, and command builders                                 |
 | `runner.py`           | `run_cell` and `fresh_workdir`: one real run per cell, returning a `CellRun`                         |
@@ -190,6 +191,7 @@ event-parity suite (roadmap item 5.2.3). They split by job:
 | `runner_support.py`   | preparing and running a cell: commands, context, clocks, and results                                 |
 | `runner_dispatch.py`  | dispatching a cell's subject to the public entry point that runs it                                  |
 | `runner_types.py`     | `StageWitness`, `JournalEntry`, `_Journal`, and `CellRun`                                            |
+| `backend_pin.py`      | pins the pure-Python stream backend for one cell run (D11)                                           |
 | `spec.py`             | the vocabulary and non-circular event attribution                                                    |
 | `expectation.py`      | the fixed literals one cell is judged against, and `build_expectation`                               |
 | `checks.py`           | `check`, `applies`, and `render`: run each rule where it has content, and render a failure           |
@@ -198,6 +200,8 @@ event-parity suite (roadmap item 5.2.3). They split by job:
 | `field_rules.py`      | the field and literal rules, and their helpers                                                       |
 | `mode_rules.py`       | the mode rule: capture, echo, callback, iterator, and overlap each witness themselves                |
 | `echo_witness.py`     | the echo witness: the shared sink is one interleaving of every contributor, each once                |
+| `iterator_witness.py` | the `lines()` iterator witness: per-stream order and the whole-delivery multiset                     |
+| `byte_capture.py`     | the byte-mode capture witness: raw bytes rather than decoded text                                    |
 | `faults.py`           | the whole-factory, clock, mode and line fault installers, and `installed`                            |
 | `emitter_faults.py`   | the emitter-field fault installers, split from `faults.py` to stay under the line cap                |
 | `hook_faults.py`      | the hook, drain, and stamp fault installers                                                          |
@@ -205,8 +209,10 @@ event-parity suite (roadmap item 5.2.3). They split by job:
 | `callback_faults.py`  | the caller-callback fault installers, split from `hook_faults.py` to stay under the line cap         |
 | `faults_support.py`   | the shared counter, emitter wrapper, module lookups, and seam types                                  |
 | `fault_rows.py`       | the seeded-fault tables: each row's cell, predicted rules, and application count                     |
+| `fault_tables.py`     | the mode-coupled and skipped-drain fault tables, split from `fault_rows.py`                          |
 | `property_inputs.py`  | the Hypothesis strategies, the oracle values, and the class labels                                   |
 | `property_support.py` | the synthesized observation, stand-ins, and field reader the property drives                         |
+| `property_checks.py`  | the oracle comparison shared by the generated property and its negative control                      |
 
 _Table 5: The event-parity harness modules and their jobs._
 
