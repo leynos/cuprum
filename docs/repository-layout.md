@@ -197,8 +197,8 @@ under both routes.
 ## Supervised-descendant modules
 
 `ProcessGroupPolicy.SUPERVISE_DESCENDANTS` runs a per-run child-subreaper
-supervisor. Its modules, and the group-teardown modules the policy shares, own
-one responsibility each:
+supervisor. Its modules, the process-group ownership seams the policy shares,
+and the shared teardown modules own one responsibility each:
 
 | Module                                    | Responsibility                                                                                   |
 | ----------------------------------------- | ------------------------------------------------------------------------------------------------ |
@@ -237,10 +237,15 @@ one responsibility each:
 | `cuprum/_cleanup_windows.py`              | The shared cleanup windows, observation clock, and task-outcome retrieval leaf                   |
 | `cuprum/_process_owner_seams.py`          | Typed protocols for processes that publish owners' own readings and actions                      |
 | `cuprum/_shielded_cleanup.py`             | The cancellation-safe cleanup primitive every teardown route runs under                          |
+| `cuprum/_process_group.py`                | The liveness probe, the backoff poll, and the capped wait                                        |
+| `cuprum/_process_signal.py`               | The signal target and the settlement decision                                                    |
+| `cuprum/_process_lifecycle.py`            | The two-phase escalation and the fail-fast stage selection                                       |
+| `cuprum/_teardown_policy.py`              | The grace period and the per-process ownership record                                            |
+| `cuprum/_subprocess_context.py`           | The policy-to-spawn-argument conversion (`_ownership_spawn_kwargs`)                              |
 | `cuprum/_group_teardown.py`               | The unsettled-teardown reports and the `group_teardown` execution event                          |
 | `cuprum/_signal_reporting.py`             | The signal-target wrapper `signal_target_or_report` and its refusal report                       |
 
-_Table 5: The supervised-descendant and shared teardown modules._
+_Table 6: Supervised-descendant, process-group ownership, and teardown modules._
 
 The internals, the ownership rules, and the test seams are described under
 [supervised descendant internals][dg-supervised].

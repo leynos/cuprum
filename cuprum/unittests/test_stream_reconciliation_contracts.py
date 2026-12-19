@@ -241,65 +241,66 @@ def test_the_production_reconcile_settles_readers_on_twice_cancellation() -> Non
     asyncio.run(run_case())
 
 
+async def _expire_reconcile(*_args: object) -> _DrainPair:
+    """Stand in for a reconciliation that never returns its drains."""
+    await asyncio.sleep(0)
+    return typ.cast("_DrainPair", None)
+
+
+async def _expire_with_settled_capture() -> None:
+    """Expire reconciliation with one stream complete and one cancelled."""
+    kept = asyncio.ensure_future(
+        asyncio.sleep(0, result=types.SimpleNamespace(payload="kept"))
+    )
+    await kept
+    gone = asyncio.ensure_future(asyncio.sleep(3600))
+    gone.cancel()
+    tasks = typ.cast(
+        "_RunTaskOwnership",
+        types.SimpleNamespace(consumers=(kept, gone), stdin_task=None),
+    )
+    ctx = _CollectionContext(
+        process=typ.cast("asyncio.subprocess.Process", None),
+        execution=typ.cast(
+            "_SubprocessExecution",
+            types.SimpleNamespace(
+                timeout=None,
+                # The bounded settlement, and so the recovery this case
+                # exercises, is the supervised route's.
+                supervises_descendants=True,
+                capture_stdout=None,
+                capture_stderr=None,
+                capture_bytes=False,
+                observation=None,
+            ),
+        ),
+        tasks=tasks,
+        pid=None,
+    )
+    with pytest.raises(_RecordedTimeoutError):
+        await _reconcile_collection_timeout(
+            ctx,
+            _expire_reconcile,
+            _CollectionTimeout(
+                exc=_CollectionExpiredError(preserve=False),
+                expiry=_CollectionExpiry(preserve=False),
+                policy=_reconcile_policy(ctx.execution),
+            ),
+        )
+    await asyncio.gather(gone, return_exceptions=True)
+
+
 def test_an_expired_reconciliation_reports_settled_capture(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A completed stream's text must survive an expired reconciliation."""
     handler = _RecordingTimeout()
-
-    async def expire(*_args: object) -> _DrainPair:
-        """Stand in for a reconciliation that never returns its drains."""
-        await asyncio.sleep(0)
-        return typ.cast("_DrainPair", None)
-
-    async def run_case() -> None:
-        """Expire reconciliation with one stream complete and one cancelled."""
-        kept = asyncio.ensure_future(
-            asyncio.sleep(0, result=types.SimpleNamespace(payload="kept"))
-        )
-        await kept
-        gone = asyncio.ensure_future(asyncio.sleep(3600))
-        gone.cancel()
-        tasks = typ.cast(
-            "_RunTaskOwnership",
-            types.SimpleNamespace(consumers=(kept, gone), stdin_task=None),
-        )
-        ctx = _CollectionContext(
-            process=typ.cast("asyncio.subprocess.Process", None),
-            execution=typ.cast(
-                "_SubprocessExecution",
-                types.SimpleNamespace(
-                    timeout=None,
-                    # The bounded settlement, and so the recovery this case
-                    # exercises, is the supervised route's.
-                    supervises_descendants=True,
-                    capture_stdout=None,
-                    capture_stderr=None,
-                    capture_bytes=False,
-                    observation=None,
-                ),
-            ),
-            tasks=tasks,
-            pid=None,
-        )
-        with pytest.raises(_RecordedTimeoutError):
-            await _reconcile_collection_timeout(
-                ctx,
-                expire,
-                _CollectionTimeout(
-                    exc=_CollectionExpiredError(preserve=False),
-                    expiry=_CollectionExpiry(preserve=False),
-                    policy=_reconcile_policy(ctx.execution),
-                ),
-            )
-        await asyncio.gather(gone, return_exceptions=True)
-
-    monkeypatch.setattr(
-        "cuprum._subprocess_stream_reconcile._reconcile_bounded",
-        expire,
-    )
     # The recovery module owns `_drain_context`'s binding for the settled-payload
     # read, so this is the one its `_cancel_and_collect_settled_payloads` resolves.
+    monkeypatch.setattr(
+        "cuprum._subprocess_stream_reconcile._reconcile_bounded",
+        _expire_reconcile,
+    )
     monkeypatch.setattr(
         "cuprum._subprocess_stream_recovery._drain_context",
         lambda *_args, **_kwargs: types.SimpleNamespace(
@@ -310,7 +311,7 @@ def test_an_expired_reconciliation_reports_settled_capture(
         "cuprum._subprocess_stream_reconcile._handle_stream_timeout",
         handler,
     )
-    asyncio.run(run_case())
+    asyncio.run(_expire_with_settled_capture())
 
     assert handler.called, "the timeout handler must have received the expiry"
     assert handler.stdout_text == "kept", (

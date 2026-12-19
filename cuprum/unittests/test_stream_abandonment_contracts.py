@@ -605,6 +605,79 @@ def test_a_cancellation_during_the_stdin_close_is_not_swallowed(
     asyncio.run(run_case())
 
 
+async def _abandon_then_absorb_late_chunk(
+    tmp_path: Path,
+    policy: FileBackedCapture,
+    settings: _DecodeSettings,
+) -> list[str]:
+    """Abandon a parked reconcile, then hand the capture a late chunk.
+
+    Returns
+    -------
+    list[str]
+        The spill directory's contents afterwards.
+    """
+    sink = build_accumulator(policy, stream="stdout", settings=settings)
+    assert sink is not None, "the file-backed policy must build a sink"
+    await sink.absorb(b"small")
+    assert await asyncio.to_thread(os.listdir, tmp_path) == [], (
+        "the capture must still be in memory when it is abandoned"
+    )
+    release = asyncio.Event()
+
+    async def parked() -> _DrainPair:
+        """Park until released, absorbing every cancellation."""
+        while not release.is_set():
+            try:
+                await release.wait()
+            except asyncio.CancelledError:
+                continue
+        msg = "the released reader owes no capture"
+        raise AssertionError(msg)
+
+    reader = asyncio.ensure_future(parked())
+    tasks = _owned_tasks((reader, None), (sink, None))
+    execution = dc.replace(
+        _execution(policy),
+        process_group=ProcessGroupPolicy.SUPERVISE_DESCENDANTS,
+    )
+    # A real holder rather than an absent process: the reconcile now settles
+    # its readers inside the cleanup window and goes on to release this run's
+    # output transports, which needs a process to release from.
+    async with _spawn_pipe_holder() as process:
+        ctx = _CollectionContext(
+            process=process,
+            execution=execution,
+            tasks=tasks,
+            pid=None,
+        )
+        try:
+            drains = await _reconcile_bounded(
+                ctx,
+                _settle_group_and_reconcile_consumers,
+            )
+            # The reconcile no longer expires: the drain bounds its own wait,
+            # abandons the parked reader inside that window, and reports the
+            # run rather than hanging until the outer allowance runs out. The
+            # reader still survives the abandonment, which is what the late
+            # chunk exercises.
+            assert drains is not None, (
+                "a reconcile whose reader is abandoned must still report "
+                f"the run's drains; got {drains!r}"
+            )
+            # The reader survives the abandonment and takes one more chunk,
+            # exactly as a callback that ignored cancellation would.
+            await sink.absorb(b"x" * 4096)
+            return typ.cast("list[str]", await asyncio.to_thread(os.listdir, tmp_path))
+        finally:
+            release.set()
+            await _await_released(
+                reader,
+                sentinel="owes no capture",
+                label="reader",
+            )
+
+
 def test_an_abandoned_runs_late_chunk_creates_no_spill_file(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -624,79 +697,9 @@ def test_an_abandoned_runs_late_chunk_creates_no_spill_file(
         0.05,
     )
 
-    async def run_case() -> list[str]:
-        """Abandon a parked reconcile, then hand the capture a late chunk.
-
-        Returns
-        -------
-        list[str]
-            The spill directory's contents afterwards.
-        """
-        sink = build_accumulator(policy, stream="stdout", settings=settings)
-        assert sink is not None, "the file-backed policy must build a sink"
-        await sink.absorb(b"small")
-        assert await asyncio.to_thread(os.listdir, tmp_path) == [], (
-            "the capture must still be in memory when it is abandoned"
-        )
-        release = asyncio.Event()
-
-        async def parked() -> _DrainPair:
-            """Park until released, absorbing every cancellation."""
-            while not release.is_set():
-                try:
-                    await release.wait()
-                except asyncio.CancelledError:
-                    continue
-            msg = "the released reader owes no capture"
-            raise AssertionError(msg)
-
-        reader = asyncio.ensure_future(parked())
-        tasks = _owned_tasks((reader, None), (sink, None))
-        execution = dc.replace(
-            _execution(policy),
-            process_group=ProcessGroupPolicy.SUPERVISE_DESCENDANTS,
-        )
-        # A real holder rather than an absent process: the reconcile now
-        # settles its readers inside the cleanup window and goes on to release
-        # this run's output transports, which needs a process to release from.
-        async with _spawn_pipe_holder() as process:
-            ctx = _CollectionContext(
-                process=process,
-                execution=execution,
-                tasks=tasks,
-                pid=None,
-            )
-            try:
-                drains = await _reconcile_bounded(
-                    ctx,
-                    _settle_group_and_reconcile_consumers,
-                )
-                # The reconcile no longer expires: the drain bounds its own
-                # wait, abandons the parked reader inside that window, and
-                # reports the run rather than hanging until the outer
-                # allowance runs out. The reader still survives the
-                # abandonment, which is what the late chunk exercises.
-                assert drains is not None, (
-                    "a reconcile whose reader is abandoned must still report "
-                    f"the run's drains; got {drains!r}"
-                )
-                # The reader survives the abandonment and takes one more chunk,
-                # exactly as a callback that ignored cancellation would.
-                await sink.absorb(b"x" * 4096)
-                return typ.cast(
-                    "list[str]", await asyncio.to_thread(os.listdir, tmp_path)
-                )
-            finally:
-                release.set()
-                await _await_released(
-                    reader,
-                    sentinel="owes no capture",
-                    label="reader",
-                )
-
-    assert asyncio.run(run_case()) == [], (
-        "a chunk absorbed after abandonment must not create a spill file"
-    )
+    assert (
+        asyncio.run(_abandon_then_absorb_late_chunk(tmp_path, policy, settings)) == []
+    ), "a chunk absorbed after abandonment must not create a spill file"
 
 
 def test_a_failed_release_step_is_reported_at_warning_with_its_pid(

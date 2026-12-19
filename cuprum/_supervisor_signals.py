@@ -89,20 +89,25 @@ def install_signal_handlers(flags: dict[str, bool]) -> _WakeUpPipe:
     _WakeUpPipe
         Both ends of the wake-up pipe.
     """
-    read_fd, write_fd = os.pipe()
+    raw_read, raw_write = os.pipe()
+    # A host that left one of its standard descriptors closed can make the
+    # request memfd reuse that number; after it is closed the wake-up pipe
+    # would otherwise reuse the same slot and be closed by
+    # ``close_standard_streams``. Keep both ends above the standard streams.
+    # ``above_standard`` takes ownership of its argument in every outcome, so
+    # each relocation is rolled back by closing only what it did not close.
+    try:
+        read_fd = above_standard(raw_read)
+    except BaseException:
+        os.close(raw_write)
+        raise
+    try:
+        write_fd = above_standard(raw_write)
+    except BaseException:
+        os.close(read_fd)
+        raise
     pipe = _WakeUpPipe(read_fd, write_fd)
     try:
-        # A host that left one of its standard descriptors closed can make the
-        # request memfd reuse that number; after it is closed the wake-up pipe
-        # would otherwise reuse the same slot and be closed by
-        # ``close_standard_streams``. Keep both ends above the standard streams.
-        # Each relocation is recorded on ``pipe`` before the next can fail, so
-        # the rollback below closes a relocated read end even when relocating
-        # the write end raises.
-        relocated_read = above_standard(read_fd)
-        pipe = _WakeUpPipe(relocated_read, write_fd)
-        relocated_write = above_standard(write_fd)
-        pipe = _WakeUpPipe(relocated_read, relocated_write)
         os.set_blocking(pipe.write_fd, False)
 
         def _terminate(_number: int, _frame: object) -> None:
