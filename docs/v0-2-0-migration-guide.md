@@ -273,6 +273,16 @@ best-effort, so a pipeline that must end whatever its producer does still needs
 a `timeout=`. See
 [When a stage stops reading early](users-guide.md#when-a-stage-stops-reading-early).
 
+The release now applies under the Rust stream backend as well as the
+pure-Python one. In beta3 the window was a property of the Python pump only, so
+a producer whose consumer exited early on a Rust-backend hop kept that hop busy
+until the pipeline's own `timeout=` — or for ever without one. Such a pipeline
+now settles on both backends, and the same `ok == False` consequence applies.
+Code that relied on the Rust backend's earlier behaviour to leave a producer
+running has none to rely on now. The release is best-effort, so a pipeline
+whose completion must remain bounded even when the producer ignores the broken
+pipe still needs its own `timeout=`.
+
 ### GitHub Actions group titles no longer include arguments
 
 In beta2, a single command's log group was titled with its program and every
@@ -1658,6 +1668,17 @@ duration histogram. It uses only the closed `operation` and `outcome` labels;
 payloads, read sizes, paths, process identifiers, and exception text are not
 labels. Observer and collector failures are logged and suppressed, so enabling
 observation does not change command or pipeline execution behaviour.
+
+A native Rust hop now reports a third operation value, `native_hop_settle`, for
+the bounded post-close window the coordinator runs after its worker has
+settled. It is not a `pipeline_transfer`: the Rust worker wrote the hop's
+bytes, so the transfer is not the coordinator's to report. An exhaustive
+handler or dashboard over `StreamOperation` must add the value; a filter that
+names only `stream_drain` and `pipeline_transfer` keeps its existing scope and
+simply does not see the settle. The pipeline capability probe also adds
+`RustPumpDeclineReason.PIPELINE_PUMP_UNAVAILABLE` and
+`RustPumpHandoffOutcome.PREFIX_DOWNSTREAM_CLOSED`; exhaustive handlers over
+either enum must account for both new values.
 
 The registration is context-local. Remove the registration by leaving its
 context manager or calling `detach()` on the returned handle. The existing

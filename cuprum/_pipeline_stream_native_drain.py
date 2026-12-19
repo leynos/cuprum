@@ -55,8 +55,8 @@ def _release_unactivated_pair(
 async def _drain_before_rust_pump_submission(
     worker_fds: _NativePumpWorkerFds,
     reader_pause: _ReaderPause,
-    drain: cabc.Callable[[], cabc.Awaitable[None]],
-) -> None:
+    drain: cabc.Callable[[], cabc.Awaitable[bool]],
+) -> bool:
     """Drain the buffered prefix while holding the acquired pair.
 
     A failed or cancelled drain never falls back: the pair closes, the reader
@@ -71,6 +71,13 @@ async def _drain_before_rust_pump_submission(
     published, before the drain began. Publishing that acquisition is a
     separate guarded step: the observer's signal is not a drain failure, and
     reporting it as one would hide the drain never having started.
+
+    Returns
+    -------
+    bool
+        Whether the drained prefix found the downstream already gone. The
+        caller must not submit a worker then: the close is already known, and
+        the bounded settle is the only thing left to run.
 
     Raises
     ------
@@ -89,7 +96,7 @@ async def _drain_before_rust_pump_submission(
         )
         raise
     try:
-        await drain()
+        downstream_closed = await drain()
     except asyncio.CancelledError:
         _release_unactivated_pair(
             worker_fds,
@@ -104,3 +111,4 @@ async def _drain_before_rust_pump_submission(
             RustPumpHandoffOutcome.DRAIN_FAILED,
         )
         raise
+    return downstream_closed

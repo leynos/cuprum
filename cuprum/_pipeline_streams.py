@@ -24,7 +24,7 @@ emitted, which takes precedence because shutdown signals must still travel.
 from __future__ import annotations
 
 import asyncio
-import dataclasses as dc
+import enum
 import functools
 import logging
 import os
@@ -32,6 +32,7 @@ import typing as typ
 
 from cuprum import _pipeline_stream_cleanup_observation as _pump_obs
 from cuprum._backend import StreamBackend, get_stream_backend
+from cuprum._pipeline_dispatch_hooks import _PUMP_STREAM_DISPATCH_TEST_HOOKS
 from cuprum._pipeline_native_pump_types import (
     _DEFAULT_NATIVE_PUMP_CLEANUP_GRACE,
     _RustPumpHandoff,
@@ -54,15 +55,14 @@ from cuprum._pipeline_stream_native_cleanup import (
 )
 from cuprum._pipeline_stream_native_drain import (
     _drain_before_rust_pump_submission,
+    _release_unactivated_pair,
 )
 from cuprum._streams import _close_stream_writer, _pump_stream
-from cuprum._streams_pump import _current_read_size
+from cuprum._streams_pump import _current_read_size, _settle_native_hop
 from cuprum.pump_events import RustPumpDeclineReason, RustPumpHandoffOutcome
 from cuprum.pump_observation import _emit_rust_pump_handoff_outcome
 
 if typ.TYPE_CHECKING:
-    import collections.abc as cabc
-
     from cuprum._pipeline_types import _StageObservation
 
 
@@ -90,59 +90,22 @@ def _native_pump_supported_on_platform() -> bool:
     return os.name != "nt"
 
 
-@dc.dataclass(slots=True)
-class _PumpStreamDispatchTestHooks:
-    """Test-only overrides for stream dispatch."""
+def _pipeline_pump_available() -> bool:
+    """Return whether the installed extension can pump a pipeline hop.
 
-    force_fd_extraction_failure: bool = False
-    on_rust_fd_path_attempt: cabc.Callable[[], None] | None = None
-    raw_fd_extractor: (
-        cabc.Callable[[asyncio.StreamReader | asyncio.StreamWriter | None], int | None]
-        | None
-    ) = None
-    python_pump: (
-        cabc.Callable[
-            [asyncio.StreamReader | None, asyncio.StreamWriter | None],
-            cabc.Awaitable[None],
-        ]
-        | None
-    ) = None
+    A wheel that predates the pipeline entry point can only drain to end of
+    input, which is the wrong contract for a hop that must release a
+    still-writing producer, so the decision is a per-hop routing one rather
+    than a process-wide verdict on an otherwise working extension.
 
+    Returns
+    -------
+    bool
+        Whether the pipeline entry point is callable.
+    """
+    from cuprum._pipeline_pump_entry import has_pipeline_pump
 
-_PUMP_STREAM_DISPATCH_TEST_HOOKS = _PumpStreamDispatchTestHooks()
-
-
-def configure_pump_stream_dispatch_for_testing(
-    *,
-    force_fd_extraction_failure: bool = False,
-    on_rust_fd_path_attempt: cabc.Callable[[], None] | None = None,
-    raw_fd_extractor: (
-        cabc.Callable[[asyncio.StreamReader | asyncio.StreamWriter | None], int | None]
-        | None
-    ) = None,
-    python_pump: (
-        cabc.Callable[
-            [asyncio.StreamReader | None, asyncio.StreamWriter | None],
-            cabc.Awaitable[None],
-        ]
-        | None
-    ) = None,
-) -> None:
-    """Configure explicit test hooks for ``_pump_stream_dispatch``."""
-    _PUMP_STREAM_DISPATCH_TEST_HOOKS.force_fd_extraction_failure = (
-        force_fd_extraction_failure
-    )
-    _PUMP_STREAM_DISPATCH_TEST_HOOKS.on_rust_fd_path_attempt = on_rust_fd_path_attempt
-    _PUMP_STREAM_DISPATCH_TEST_HOOKS.raw_fd_extractor = raw_fd_extractor
-    _PUMP_STREAM_DISPATCH_TEST_HOOKS.python_pump = python_pump
-
-
-def reset_pump_stream_dispatch_for_testing() -> None:
-    """Reset ``_pump_stream_dispatch`` test hooks to defaults."""
-    _PUMP_STREAM_DISPATCH_TEST_HOOKS.force_fd_extraction_failure = False
-    _PUMP_STREAM_DISPATCH_TEST_HOOKS.on_rust_fd_path_attempt = None
-    _PUMP_STREAM_DISPATCH_TEST_HOOKS.raw_fd_extractor = None
-    _PUMP_STREAM_DISPATCH_TEST_HOOKS.python_pump = None
+    return has_pipeline_pump()
 
 
 async def _run_rust_pump(
@@ -150,7 +113,7 @@ async def _run_rust_pump(
     reader: asyncio.StreamReader,
     writer: asyncio.StreamWriter | None,
     handoff: _RustPumpHandoff,
-) -> bool:
+) -> _RustHopResult:
     """Run the Rust pump while the executor future owns native cleanup."""
     try:
         handled = await _pump_over_raw_fds(
@@ -169,13 +132,13 @@ async def _run_rust_pump(
         with _suppressed_teardown_failure(_LOGGER, "writer_close", OSError):
             await _close_stream_writer(writer)
         raise
-    if not handled:
-        return False
+    if handled is _RustHopResult.DECLINED:
+        return _RustHopResult.DECLINED
     # Rust closed only its duplicate, so the transport descriptor is still
     # valid: close it through asyncio to signal EOF downstream.
     with _suppressed_teardown_failure(_LOGGER, "writer_close", OSError):
         await _close_stream_writer(writer)
-    return True
+    return handled
 
 
 def _permit_test_owned_descriptor_handoff(reader_pause: _ReaderPause) -> _ReaderPause:
@@ -205,7 +168,7 @@ async def _pump_over_raw_fds(
     reader: asyncio.StreamReader,
     writer: asyncio.StreamWriter | None,
     handoff: _RustPumpHandoff,
-) -> bool:
+) -> _RustHopResult:
     """Transfer a hop after acquiring the reader and descriptor hand-off."""
     reader_pause = _pause_reader_transport(reader)
     reader_pause = _permit_test_owned_descriptor_handoff(reader_pause)
@@ -213,7 +176,7 @@ async def _pump_over_raw_fds(
         _log_rust_pump_declined(
             reader_pause.decline_reason or RustPumpDeclineReason.READER_PAUSE_FAILED,
         )
-        return False
+        return _RustHopResult.DECLINED
     # Acquire the worker descriptors before the first await. The hand-off
     # carries descriptor numbers, so opening them after the buffered drain
     # would let a transport that closed during that await release its number
@@ -233,25 +196,37 @@ async def _pump_over_raw_fds(
         )
         _log_rust_pump_declined(RustPumpDeclineReason.DUPLICATE_FDS_UNAVAILABLE)
         _emit_rust_pump_handoff_outcome(RustPumpHandoffOutcome.DUPLICATE_WRITER_FAILED)
-        return False
+        return _RustHopResult.DECLINED
         # The pair is held across the drain, and released on every failing path.
-    await _drain_before_rust_pump_submission(
+    prefix_closed = await _drain_before_rust_pump_submission(
         worker_fds,
         reader_pause,
         lambda: _drain_reader_buffer(reader, writer),
     )
+    if prefix_closed is True:
+        # The close is already known, so submitting a worker would only make
+        # it block on a read nothing will satisfy. Release the pair we just
+        # acquired and let the dispatcher run the bounded settle instead.
+        _release_unactivated_pair(
+            worker_fds,
+            reader_pause,
+            RustPumpHandoffOutcome.PREFIX_DOWNSTREAM_CLOSED,
+        )
+        return _RustHopResult.DOWNSTREAM_CLOSED
     # These duplicates outlive the caller-facing task: only the completion
     # callback may restore their blocking mode, after native I/O stops.
     state = _activate_rust_pump_state_or_release(worker_fds, reader_pause, handoff)
     if state is None:
         _log_rust_pump_declined(RustPumpDeclineReason.BLOCKING_MODE_UNAVAILABLE)
         _emit_rust_pump_handoff_outcome(RustPumpHandoffOutcome.BLOCKING_SETUP_FAILED)
-        return False
+        return _RustHopResult.DECLINED
 
     # Activation owns the pair now; the release rolls it back if interrupted.
     _release_activated_rust_pump_hold(state)
-    await _run_rust_pump_with_blocking_fds(state=state)
-    return True
+    closed = await _run_rust_pump_with_blocking_fds(state=state)
+    if closed:
+        return _RustHopResult.DOWNSTREAM_CLOSED
+    return _RustHopResult.TRANSFERRED
 
 
 async def _settle_paused_reader_callbacks() -> None:
@@ -265,24 +240,36 @@ async def _settle_paused_reader_callbacks() -> None:
 async def _drain_reader_buffer(
     reader: asyncio.StreamReader,
     writer: asyncio.StreamWriter | None,
-) -> None:
-    """Deliver asyncio-buffered bytes before handing its descriptor to Rust."""
+) -> bool:
+    """Deliver asyncio-buffered bytes before handing its descriptor to Rust.
+
+    Returns
+    -------
+    bool
+        Whether the write found the downstream already gone. A pipeline hop
+        must not submit a worker then: the worker's next read is the
+        unbounded one this whole path exists to avoid, so the close has to be
+        settled from here instead.
+    """
     await _settle_paused_reader_callbacks()
     # The raw descriptor cannot replay bytes the StreamReader already owns.
     # ``getattr`` leaves the native path available on compatible reader types
     # without this CPython implementation detail.
     buffered: bytearray | None = getattr(reader, "_buffer", None)
     if not buffered:
-        return
+        return False
+    downstream_closed = False
     try:
         if writer is not None:
             writer.write(bytes(buffered))
             await writer.drain()
     except (BrokenPipeError, ConnectionResetError):
-        # A closed downstream has a known discard outcome; the native worker
-        # still drains the unread descriptor so the upstream cannot block.
-        pass
-    buffered.clear()
+        # The close is reported, not swallowed: on the pipeline contract the
+        # worker would otherwise block on a read nothing will ever satisfy.
+        downstream_closed = True
+    finally:
+        buffered.clear()
+    return downstream_closed
 
 
 async def _run_python_pump(
@@ -299,23 +286,37 @@ async def _run_python_pump(
     await _pump_stream(reader, writer, read_size=read_size)
 
 
+class _RustHopResult(enum.StrEnum):
+    """What a Rust pump attempt did to the hop.
+
+    A closed set rather than a pair of booleans: "handled" and "ended on a
+    downstream close" are not independent, because a declined hop was never
+    the worker's to settle. Encoding them separately would let a caller reach
+    a state that cannot occur.
+    """
+
+    DECLINED = "declined"
+    TRANSFERRED = "transferred"
+    DOWNSTREAM_CLOSED = "downstream_closed"
+
+
 async def _try_rust_pump(
     reader: asyncio.StreamReader,
     writer: asyncio.StreamWriter | None,
     *,
     cleanup_grace_s: float = _DEFAULT_NATIVE_PUMP_CLEANUP_GRACE,
-) -> bool:
+) -> _RustHopResult:
     """Attempt to route the pipe hop through the Rust pump."""
     if not _native_pump_supported_on_platform():
         _log_rust_pump_declined(RustPumpDeclineReason.PLATFORM_UNSUPPORTED)
-        return False
+        return _RustHopResult.DECLINED
 
     rust_fd_attempt_hook = _PUMP_STREAM_DISPATCH_TEST_HOOKS.on_rust_fd_path_attempt
     if rust_fd_attempt_hook is not None:
         rust_fd_attempt_hook()
 
     if _PUMP_STREAM_DISPATCH_TEST_HOOKS.force_fd_extraction_failure:
-        return False
+        return _RustHopResult.DECLINED
 
     extract_raw_fd = _PUMP_STREAM_DISPATCH_TEST_HOOKS.raw_fd_extractor
     extractor = _extract_stream_fd if extract_raw_fd is None else extract_raw_fd
@@ -324,7 +325,14 @@ async def _try_rust_pump(
 
     if reader_fd is None or writer_fd is None:
         _log_rust_pump_declined(RustPumpDeclineReason.RAW_FD_UNAVAILABLE)
-        return False
+        return _RustHopResult.DECLINED
+
+    # Probe after extraction, so a hop that has no descriptors reports that
+    # rather than the capability, and before pausing or duplicating anything,
+    # so an older wheel's draining pump never takes ownership of this hop.
+    if not _pipeline_pump_available():
+        _log_rust_pump_declined(RustPumpDeclineReason.PIPELINE_PUMP_UNAVAILABLE)
+        return _RustHopResult.DECLINED
 
     return await _run_rust_pump(
         reader=reader,
@@ -351,11 +359,22 @@ async def _pump_stream_dispatch(
         return
 
     backend = get_stream_backend()
-    if backend is StreamBackend.RUST and await _try_rust_pump(
-        reader,
-        writer,
-        cleanup_grace_s=cleanup_grace_s,
-    ):
+    hop_result = (
+        await _try_rust_pump(reader, writer, cleanup_grace_s=cleanup_grace_s)
+        if backend is StreamBackend.RUST
+        else _RustHopResult.DECLINED
+    )
+    if hop_result is not _RustHopResult.DECLINED:
+        # The native worker has settled, so its reader duplicates are gone and
+        # only this transport's descriptor is left. A clean transfer already
+        # reached end of input, so there is nothing to drain and no reader to
+        # release: skipping the window keeps the reported outcome truthful
+        # rather than calling an ordinary EOF a downstream close. A hop the
+        # worker stopped short of spends the window and then closes the
+        # reader, so a still-writing producer meets a broken pipe exactly as
+        # it does after a Python hop.
+        if hop_result is _RustHopResult.DOWNSTREAM_CLOSED:
+            await _settle_native_hop(reader, read_size=active_read_size)
         return
 
     await _run_python_pump(reader, writer, read_size=active_read_size)

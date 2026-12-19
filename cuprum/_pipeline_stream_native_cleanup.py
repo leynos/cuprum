@@ -45,9 +45,11 @@ from cuprum._pipeline_stream_fds import (
 )
 from cuprum._pipeline_stream_native_completion import (
     _await_native_pump_cleanup,
+    _close_native_pump_fds,
     _close_rust_pump_state_fds,
     _complete_rust_pump,
     _consume_native_pump_result,
+    _invoke_rust_pump,
     _restore_rust_pump_state,
 )
 from cuprum._pipeline_stream_native_drain import (
@@ -90,16 +92,6 @@ def _duplicate_native_pump_fds(state: _RustPumpState) -> _NativePumpFds:
         _close_rust_reader_fd(reader_fd)
         raise
     return _NativePumpFds(reader_fd=reader_fd, writer_fd=writer_fd)
-
-
-def _close_native_pump_fds(native_fds: _NativePumpFds | None) -> None:
-    """Release the native descriptors when executor submission never began."""
-    if native_fds is None:
-        return
-    try:
-        _close_rust_reader_fd(native_fds.reader_fd)
-    finally:
-        _close_rust_writer_fd(native_fds.writer_fd)
 
 
 def _rollback_rust_pump_start(
@@ -151,14 +143,24 @@ def _open_rust_pump_hop_spans() -> _PumpHopSpans:
 
 def _submit_rust_pump(
     runtime: _NativePumpRuntime,
-    rust_pump_stream: cabc.Callable[[int, int], int],
+    rust_pump_stream: cabc.Callable[[int, int], tuple[int, bool]],
     native_fds: _NativePumpFds,
-) -> tuple[cf.Future[int], contextvars.Context]:
+) -> tuple[cf.Future[tuple[int, bool]], contextvars.Context]:
     """Submit native pumping and retain the callback's trace context."""
     worker_context = contextvars.copy_context()
     completion_context = contextvars.copy_context()
+
+    def submit_worker(reader_fd: int, writer_fd: int) -> tuple[int, bool]:
+        """Run the validated pump inside the captured worker context."""
+        return worker_context.run(
+            _invoke_rust_pump,
+            rust_pump_stream,
+            reader_fd,
+            writer_fd,
+        )
+
     native_pump = runtime.executor.submit(
-        functools.partial(worker_context.run, rust_pump_stream),
+        submit_worker,
         native_fds.reader_fd,
         native_fds.writer_fd,
     )
@@ -290,10 +292,16 @@ def _start_rust_pump_with_cleanup(
     state: _RustPumpState,
     *,
     runtime: _NativePumpRuntime = _DEFAULT_NATIVE_PUMP_RUNTIME,
-) -> tuple[cf.Future[int], asyncio.Future[None]]:
+) -> tuple[cf.Future[tuple[int, bool]], asyncio.Future[None]]:
     """Start the native pump and register its completion-owned cleanup."""
+    # Resolve the entry point before duplicating anything: a wheel that
+    # predates it, or one that cannot be imported at all, must fail with no
+    # descriptor to leak. The loop comes after, so an import failure is
+    # reported as an import failure rather than as a missing event loop.
     try:
-        from cuprum._streams_rs import rust_pump_stream
+        from cuprum._pipeline_pump_entry import load_pipeline_pump
+
+        rust_pump_stream = load_pipeline_pump()
     except BaseException:
         _rollback_rust_pump_start(
             state,
@@ -348,8 +356,23 @@ async def _run_rust_pump_with_blocking_fds(
     *,
     state: _RustPumpState,
     runtime: _NativePumpRuntime = _DEFAULT_NATIVE_PUMP_RUNTIME,
-) -> None:
-    """Run the native pump while its executor future owns cleanup."""
+) -> bool:
+    """Run the native pump while its executor future owns cleanup.
+
+    Returns
+    -------
+    bool
+        Whether the worker stopped on a downstream close. ``False`` means the
+        transfer reached end of input, which needs no post-close window: the
+        reader is already exhausted and releasing it would be a no-op with a
+        misleading record.
+
+    Raises
+    ------
+    asyncio.CancelledError
+        When the caller cancels the wait; the worker's cleanup is still awaited
+        before the cancellation propagates.
+    """
     native_pump, cleanup_complete = _start_rust_pump_with_cleanup(
         state,
         runtime=runtime,
@@ -371,3 +394,4 @@ async def _run_rust_pump_with_blocking_fds(
         await asyncio.shield(cleanup_complete)
         raise
     await asyncio.shield(cleanup_complete)
+    return state.downstream_closed

@@ -54,7 +54,7 @@ async def _cancel_until_cleanup_grace_expires(
     context: _MidTransferContext,
     *,
     guard: RecordingGuard | _FailingDeferredGuard,
-) -> tuple[_pipeline_stream_native_cleanup._RustPumpState, asyncio.Task[None]]:
+) -> tuple[_pipeline_stream_native_cleanup._RustPumpState, asyncio.Task[bool]]:
     """Return caller cancellation before releasing a held native worker."""
     reader_fd, writer_fd = os.pipe()
     state = _pipeline_stream_native_cleanup._RustPumpState(

@@ -23,6 +23,7 @@ import typing as typ
 import pytest
 
 from cuprum import (
+    _pipeline_native_pump_runtime,
     _pipeline_stream_fds,
     _pipeline_stream_native_cleanup,
     _pipeline_streams,
@@ -48,6 +49,14 @@ class _RecordingGuard:
         self.events.append("restored")
 
 
+# The worker is submitted to the process-wide native-pump executor, whose
+# threads can be busy for seconds while the rest of the suite runs. This is a
+# liveness budget, not a timing assertion: the test fails only if the worker
+# never starts, so a generous bound costs nothing and avoids a false failure
+# under load.
+_WORKER_DEADLINE_S = 60.0
+
+
 @dc.dataclass
 class _MidTransferContext:
     """Coordination objects shared by a cancellation-transfer test."""
@@ -59,9 +68,34 @@ class _MidTransferContext:
 
 
 class _FakeStreamsRs(types.ModuleType):
-    """Fake ``cuprum._streams_rs`` module with the pump entry point."""
+    """Fake ``cuprum._streams_rs`` module with both pump entry points."""
 
     rust_pump_stream: cabc.Callable[[int, int], int]
+    rust_pump_pipeline_stream: cabc.Callable[[int, int], tuple[int, bool]]
+
+    def _load_native(self) -> object:
+        """Return this shim, as the real loader returns the native module."""
+        return self
+
+
+def _isolate_native_pump_runtime(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Give one test its own native-pump executor and retention set.
+
+    A cancelled hop's worker keeps running until its double releases, so the
+    process-wide pool would hand a later test a thread still blocked in the
+    previous test's wait. Isolating the runtime keeps every test's workers its
+    own, which is what the cancellation contract is actually about.
+    """
+    monkeypatch.setattr(
+        _pipeline_native_pump_runtime._DEFAULT_NATIVE_PUMP_RUNTIME,
+        "executor",
+        _pipeline_native_pump_runtime._PooledNativePumpExecutor(),
+    )
+    monkeypatch.setattr(
+        _pipeline_native_pump_runtime._DEFAULT_NATIVE_PUMP_RUNTIME,
+        "retained_futures",
+        set(),
+    )
 
 
 def _install_fake_pump(
@@ -70,7 +104,13 @@ def _install_fake_pump(
 ) -> None:
     """Replace the Rust pump entry point with ``pump``."""
     fake_streams_rs = _FakeStreamsRs("cuprum._streams_rs")
+
+    def pipeline(reader_fd: int, writer_fd: int) -> tuple[int, bool]:
+        """Report the double's byte count with a clean-transfer verdict."""
+        return pump(reader_fd, writer_fd), False
+
     fake_streams_rs.rust_pump_stream = pump
+    fake_streams_rs.rust_pump_pipeline_stream = pipeline
     monkeypatch.setitem(sys.modules, "cuprum._streams_rs", fake_streams_rs)
 
 
@@ -94,9 +134,11 @@ async def _cancel_mid_transfer(
         task = asyncio.create_task(
             _pipeline_streams._run_rust_pump_with_blocking_fds(state=state)
         )
-        started = await asyncio.to_thread(context.worker_started.wait, 5.0)
+        started = await asyncio.to_thread(
+            context.worker_started.wait, _WORKER_DEADLINE_S
+        )
         assert started, (
-            "the pump worker did not start within 5s, so cancellation would "
+            "the pump worker did not start within the deadline, so cancellation would "
             "not be mid-transfer"
         )
         for _ in range(cancellations):
@@ -149,11 +191,12 @@ def test_cancellation_restores_descriptors_only_after_worker_returns(
         """Block until released, standing in for an in-flight Rust transfer."""
         del reader_fd, writer_fd
         worker_started.set()
-        release_waits.append(release.wait(timeout=5.0))
+        release_waits.append(release.wait(timeout=_WORKER_DEADLINE_S))
         events.append("worker_returned")
         worker_finished.set()
         return 0
 
+    _isolate_native_pump_runtime(monkeypatch)
     _install_fake_pump(monkeypatch, blocking_pump)
     asyncio.run(
         _cancel_mid_transfer(
@@ -203,10 +246,11 @@ def test_cancellation_records_native_pump_cleanup_lifecycle(
         """Block until cancellation releases the native-pump stand-in."""
         del reader_fd, writer_fd
         worker_started.set()
-        release.wait(timeout=5.0)
+        release.wait(timeout=_WORKER_DEADLINE_S)
         worker_finished.set()
         return 0
 
+    _isolate_native_pump_runtime(monkeypatch)
     _install_fake_pump(monkeypatch, blocking_pump)
     caplog.set_level(
         logging.DEBUG,
@@ -309,12 +353,13 @@ def test_a_failing_pump_on_a_cancelled_hop_reports_the_cancellation(
         """Fail after the cancellation has been delivered."""
         del reader_fd, writer_fd
         worker_started.set()
-        release_waits.append(release.wait(timeout=5.0))
+        release_waits.append(release.wait(timeout=_WORKER_DEADLINE_S))
         events.append("worker_returned")
         worker_finished.set()
         msg = "the pump failed while the hop was being cancelled"
         raise OSError(msg)
 
+    _isolate_native_pump_runtime(monkeypatch)
     _install_fake_pump(monkeypatch, failing_pump)
 
     with (

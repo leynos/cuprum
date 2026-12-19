@@ -7,14 +7,14 @@ use tracing::Level;
 use crate::{
     BufferSize,
     consume_stream_files,
-    io_utils::{classify_write, read_stream},
-    pump_machine::WriteEvent,
+    io_utils::classify_write,
+    pump_machine::{TransferMode, WriteEvent},
     pump_stream_files_readwrite,
     test_support::{make_pipe, read_all_from, unwrap_ok, write_all_to},
 };
 use crate::{
     buffer::ALLOCATION_FAILED_CATEGORY,
-    errors::PumpError,
+    errors::{PumpError, PumpSummary},
     io_utils::operation_span,
     tracing_capture::capture,
 };
@@ -71,8 +71,17 @@ fn pump_records_span_fields_under_error_filter() {
     let reader = source_read;
     let writer = sink_write;
     let captured = capture(Level::ERROR, || {
-        match pump_stream_files_readwrite(&reader, &writer, BufferSize(64)) {
-            Ok(total) => assert_eq!(total, u64::try_from(payload.len()).unwrap_or(u64::MAX)),
+        match pump_stream_files_readwrite(
+            &reader,
+            &writer,
+            BufferSize(64),
+            TransferMode::StopAtClose,
+        ) {
+            Ok(summary) => assert_eq!(
+                summary.bytes_written,
+                u64::try_from(payload.len()).unwrap_or(u64::MAX),
+                "the pump must count every delivered byte",
+            ),
             Err(err) => panic!("pump over pipes failed: {err:?}"),
         }
     });
@@ -169,8 +178,16 @@ fn allocation_failure_inside_the_pump_span_keeps_its_context() {
     let (reader, _reader_writer) = unwrap_ok(make_pipe());
     let (_sink_reader, writer) = unwrap_ok(make_pipe());
     let captured = capture(Level::ERROR, || {
-        match pump_stream_files_readwrite(&reader, &writer, BufferSize(usize::MAX)) {
-            Ok(total) => panic!("an unallocatable buffer must fail the pump, moved {total}"),
+        match pump_stream_files_readwrite(
+            &reader,
+            &writer,
+            BufferSize(usize::MAX),
+            TransferMode::StopAtClose,
+        ) {
+            Ok(summary) => panic!(
+                "an unallocatable buffer must fail the pump, moved {}",
+                summary.bytes_written
+            ),
             Err(error) => assert!(
                 matches!(error, PumpError::BufferAllocationFailed),
                 "the pump must propagate the allocation failure, got {error:?}",
@@ -225,38 +242,52 @@ fn classify_write_propagates_a_fatal_error() {
     }
 }
 
-/// A broken writer still drains the reader before the pump reports completion.
+/// A broken writer stops the pump and leaves the reader for the caller.
 #[rstest]
 #[cfg(not(miri))]
-fn pump_drains_the_reader_after_the_writer_breaks() {
+fn pump_stops_the_reader_after_the_writer_breaks() {
     // The downstream stage hangs up before the pump writes anything, which is
     // the real-world `head`-style early exit. The loop must latch the writer
-    // closed, keep draining the upstream reader to EOF, and report success
-    // with the bytes that actually reached the sink — none, here.
+    // closed, stop, and report the close with the bytes that actually reached
+    // the sink — none, here. It must not keep draining: the caller releases
+    // the upstream reader, which is what lets a still-writing producer fail.
     let (source_read, source_write) = crate::test_support::unwrap_ok(make_pipe());
     let (sink_read, sink_write) = crate::test_support::unwrap_ok(make_pipe());
     let payload = b"payload-written-after-the-downstream-hangs-up";
     crate::test_support::unwrap_ok(write_all_to(&source_write, payload));
-    // Close the source's write end so the read loop can reach EOF.
-    drop(source_write);
-    // Close the sink's read end so every write fails with a broken pipe.
+    // Keep the source's write end open: the pump must stop on the broken sink,
+    // not because the source reached end of input.
     drop(sink_read);
 
     let reader = source_read;
     let writer = sink_write;
-    // A small buffer forces several read iterations, so the drain path runs
-    // repeatedly after the writer has latched closed rather than just once.
-    let mut total = 0_u64;
+    // A small buffer would have forced several read iterations, so a transfer
+    // that kept reading would consume the payload rather than leave it.
+    let mut pumped = None;
     let captured = capture(Level::DEBUG, || {
-        total = match pump_stream_files_readwrite(&reader, &writer, BufferSize(8)) {
-            Ok(delivered) => delivered,
-            Err(err) => panic!("a broken downstream pipe must not fail the pump: {err:?}"),
-        };
+        pumped = Some(
+            match pump_stream_files_readwrite(
+                &reader,
+                &writer,
+                BufferSize(8),
+                TransferMode::StopAtClose,
+            ) {
+                Ok(delivered) => delivered,
+                Err(err) => panic!("a broken downstream pipe must not fail the pump: {err:?}"),
+            },
+        );
     });
+    let Some(summary) = pumped else {
+        panic!("the pump must run inside the capture closure");
+    };
 
     assert_eq!(
-        total, 0,
-        "no bytes reach a downstream that hung up before the first write",
+        summary,
+        PumpSummary {
+            bytes_written: 0,
+            downstream_closed: true,
+        },
+        "no bytes reach a downstream that hung up, and the close must be reported",
     );
 
     // The latch closing is an operational event, not just internal state: the
@@ -265,22 +296,90 @@ fn pump_drains_the_reader_after_the_writer_breaks() {
     assert!(
         captured.event_matches(
             Level::DEBUG,
-            "broken pipe; draining reader",
+            "downstream closed; stopping transfer",
             &[("bytes_transferred", "0")],
         ),
         "the writer-close latch must report the hang-up by name, with the zero byte total that \
          reached the hung-up downstream",
     );
 
-    // The reader must have been drained to EOF: a further read returns zero
-    // rather than the bytes the pump skipped.
-    let mut buffer = [0_u8; 8];
-    let remaining = match read_stream(&reader, &mut buffer) {
-        Ok(remaining) => remaining,
-        Err(err) => panic!("reading the drained source failed: {err:?}"),
+    // The pump stopped after the one chunk it read before the write failed, so
+    // the reader holds the rest of the payload. Close the source's write end
+    // first, or reading to EOF would block on a pipe that still has a writer.
+    // A pump that drained instead of stopping would have consumed the whole
+    // payload, leaving nothing here — and, with the write end held open during
+    // the pump, would have blocked outright.
+    drop(source_write);
+    let leftover = crate::test_support::unwrap_ok(read_all_from(&reader));
+    assert!(
+        !leftover.is_empty() && payload.ends_with(&leftover),
+        concat!(
+            "the pump must stop short of end of input, leaving the unread tail; ",
+            "leftover {} bytes of a {}-byte payload",
+        ),
+        leftover.len(),
+        payload.len(),
+    );
+}
+
+/// A standalone draining pump consumes the reader after a broken writer.
+///
+/// The read/write loop must keep reading after the write latches closed when
+/// the transfer mode is `DrainToEof`: with a still-open source writer, stopping
+/// early would leave the tail unread and keep the upstream producer blocked on
+/// a full pipe.
+#[rstest]
+#[cfg(not(miri))]
+fn pump_drains_the_reader_after_the_writer_breaks() {
+    let (source_read, source_write) = crate::test_support::unwrap_ok(make_pipe());
+    let (sink_read, sink_write) = crate::test_support::unwrap_ok(make_pipe());
+    let payload = b"payload-written-after-the-downstream-hangs-up";
+    crate::test_support::unwrap_ok(write_all_to(&source_write, payload));
+    // Close the source so the draining loop reaches EOF after the failed write.
+    drop(source_write);
+    drop(sink_read);
+
+    let reader = source_read;
+    let writer = sink_write;
+    let mut pumped = None;
+    let captured = capture(Level::DEBUG, || {
+        pumped = Some(
+            match pump_stream_files_readwrite(
+                &reader,
+                &writer,
+                BufferSize(8),
+                TransferMode::DrainToEof,
+            ) {
+                Ok(summary) => summary,
+                Err(err) => panic!("a broken downstream pipe must not fail the pump: {err:?}"),
+            },
+        );
+    });
+    let Some(summary) = pumped else {
+        panic!("the pump must run inside the capture closure");
     };
+
     assert_eq!(
-        remaining, 0,
-        "the pump must drain the upstream reader to EOF after the writer breaks",
+        summary,
+        PumpSummary {
+            bytes_written: 0,
+            downstream_closed: false,
+        },
+        "a draining pump reports no stop-at-close verdict",
+    );
+    assert!(
+        captured.event_matches(
+            Level::DEBUG,
+            "broken pipe; draining reader",
+            &[("bytes_transferred", "0")],
+        ),
+        "the draining mode must report the broken pipe by name",
+    );
+
+    let leftover = crate::test_support::unwrap_ok(read_all_from(&reader));
+    assert!(
+        leftover.is_empty(),
+        "the draining pump must consume the source to end of input, leaving {} bytes",
+        leftover.len(),
     );
 }

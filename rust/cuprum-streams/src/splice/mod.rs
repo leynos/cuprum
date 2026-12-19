@@ -8,18 +8,30 @@
 //!
 //! The `try_splice_pump` function attempts to use splice for data transfer:
 //!
-//! - Returns `Some(Ok(bytes))` when splice succeeds and transfers all data
+//! - Returns `Some(Ok(summary))` when splice runs, reporting the bytes moved and whether the
+//!   transfer ended on a downstream close
 //! - Returns `Some(Err(e))` for fatal I/O errors that should propagate
 //! - Returns `None` when splice is not supported, signalling fallback needed
 //!
 //! Splice requires at least one pipe endpoint. Regular files, most sockets,
 //! and other file descriptor types return `EINVAL` and trigger the fallback.
+//!
+//! A broken downstream is handled according to the transfer mode, exactly as
+//! on the read/write path. `StopAtClose` stops the loop and leaves the reader
+//! to the caller: draining there would keep the upstream read end open for as
+//! long as the producer keeps writing, which is the hold a pipeline hop must
+//! be able to release. `DrainToEof` instead consumes the reader to end of
+//! input for standalone callers.
 
 use std::io;
 
 use cuprum_native_io::{AsStream, BorrowedStream, borrow};
 
-use crate::{errors::PumpError, io_utils::read_raw_fd};
+use crate::{
+    errors::{PumpError, PumpSummary},
+    io_utils::read_raw_fd,
+    pump_machine::TransferMode,
+};
 
 /// Attempt to pump data using `splice()`. Returns None if splice is not supported.
 ///
@@ -31,14 +43,16 @@ use crate::{errors::PumpError, io_utils::read_raw_fd};
 ///
 /// # Returns
 ///
-/// - `Some(Ok(bytes))`: Successfully transferred `bytes` using splice
+/// - `Some(Ok(summary))`: The transfer ran, and the summary reports the bytes moved and whether a
+///   downstream close ended it
 /// - `Some(Err(e))`: Fatal I/O error occurred
 /// - `None`: splice not supported for these FDs; caller should use read/write
 pub(crate) fn try_splice_pump(
     reader: &impl AsStream,
     writer: &impl AsStream,
     chunk_size: usize,
-) -> Option<Result<u64, PumpError>> {
+    mode: TransferMode,
+) -> Option<Result<PumpSummary, PumpError>> {
     let reader_fd = borrow(reader);
     let writer_fd = borrow(writer);
 
@@ -51,7 +65,15 @@ pub(crate) fn try_splice_pump(
         tracing::debug!("splice unsupported for these descriptors; using read/write fallback");
         return None;
     }
-    Some(splice_loop(reader_fd, writer_fd, chunk_size, first))
+    Some(splice_loop(
+        SpliceEnds {
+            source: reader_fd,
+            sink: writer_fd,
+        },
+        chunk_size,
+        first,
+        mode,
+    ))
 }
 
 /// Perform a single splice call, retrying on `EINTR`.
@@ -91,80 +113,125 @@ fn splice_once_with(
     }
 }
 
-/// Splice until EOF or error, starting from a pre-computed first outcome.
+/// The two descriptor ends one splice transfer moves bytes between.
+///
+/// Grouped rather than passed separately so the loop's parameters stay a
+/// readable set of distinct facts instead of two interchangeable descriptors.
+#[derive(Clone, Copy)]
+struct SpliceEnds<'a> {
+    source: BorrowedStream<'a>,
+    sink: BorrowedStream<'a>,
+}
+
+/// Splice until EOF, downstream close, or error, from a pre-computed first
+/// outcome.
 ///
 /// This is the single canonical accumulation loop: every iteration —
 /// including the first, whose outcome the caller supplies after the
 /// support-detection check — is handled by the same `Ok(0)` / `Ok(n)` /
-/// non-fatal / fatal arms. A non-fatal write error (broken pipe) drains the
-/// reader so upstream does not block, then reports the bytes transferred so
-/// far.
+/// non-fatal / fatal arms. A non-fatal write error (broken pipe) ends the
+/// transfer; whether the reader is then drained or left to the caller is the
+/// transfer mode's decision, and the two contracts differ only there.
 fn splice_loop(
-    fd_in: BorrowedStream<'_>,
-    fd_out: BorrowedStream<'_>,
+    ends: SpliceEnds<'_>,
     chunk_size: usize,
     first: Result<usize, PumpError>,
-) -> Result<u64, PumpError> {
+    mode: TransferMode,
+) -> Result<PumpSummary, PumpError> {
     accumulate_splices(
         first,
-        || splice_once(fd_in, fd_out, chunk_size),
-        || drain_reader(fd_in, chunk_size),
+        || splice_once(ends.source, ends.sink, chunk_size),
+        mode,
+        || drain_reader(ends.source, chunk_size),
     )
+}
+
+/// Consume the reader to end of input, discarding what is read.
+///
+/// This is the standalone pump's post-close behaviour: it returns only once
+/// the source is exhausted, so a caller that relies on the pump consuming the
+/// reader keeps working. A pipeline hop never reaches it, because holding the
+/// read end open is precisely the hold that starves a still-writing producer.
+fn drain_reader(fd_in: BorrowedStream<'_>, chunk_size: usize) -> Result<(), PumpError> {
+    let mut buf = crate::buffer::allocate_buffer(chunk_size)?;
+    loop {
+        if read_raw_fd(fd_in, &mut buf)? == 0 {
+            return Ok(());
+        }
+    }
 }
 
 /// Accumulate transferred bytes across splice outcomes until EOF or error.
 ///
-/// This holds the loop's control flow with its side effects injected: `next`
-/// yields each subsequent outcome (`splice_once` in production) and `drain`
-/// empties the reader after a broken pipe (`drain_reader` in production).
-/// Injecting them lets the accumulation and `Ok(0)` / `Ok(n)` / non-fatal /
-/// fatal transitions be property-tested without real descriptors, while
-/// production wiring keeps the single canonical loop.
+/// This holds the loop's control flow with its side effect injected: `next`
+/// yields each subsequent outcome (`splice_once` in production). Injecting it
+/// lets the accumulation and the `Ok(0)` / `Ok(n)` / non-fatal / fatal
+/// transitions be property-tested without real descriptors, while production
+/// wiring keeps the single canonical loop.
+///
+/// A non-fatal write error ends the transfer with `downstream_closed` set and
+/// the bytes spliced so far retained. What happens to the reader next is the
+/// transfer mode's decision, and it is the only difference between the two
+/// contracts this loop serves: `StopAtClose` leaves the reader to the caller,
+/// which releases it, while `DrainToEof` consumes it through `drain` so a
+/// standalone caller still sees the whole source.
 fn accumulate_splices(
     first: Result<usize, PumpError>,
     mut next: impl FnMut() -> Result<usize, PumpError>,
+    mode: TransferMode,
     mut drain: impl FnMut() -> Result<(), PumpError>,
-) -> Result<u64, PumpError> {
+) -> Result<PumpSummary, PumpError> {
     let mut total = 0_u64;
     let mut outcome = first;
 
     loop {
         match outcome {
             Ok(0) => break, // EOF
-            Ok(n) => {
-                let chunk = u64::try_from(n).map_err(|_| PumpError::LengthOverflow)?;
-                total = total.checked_add(chunk).ok_or(PumpError::LengthOverflow)?;
-            }
+            Ok(n) => total = accumulate_chunk(total, n)?,
             Err(e) if e.is_nonfatal_write() => {
-                // Broken pipe: drain reader and return bytes written so far.
-                tracing::debug!(bytes_transferred = total, "broken pipe; draining reader");
-                drain()?;
-                break;
+                return finish_after_close(total, mode, &mut drain);
             }
             Err(e) => return Err(e),
         }
         outcome = next();
     }
 
-    Ok(total)
+    Ok(PumpSummary {
+        bytes_written: total,
+        downstream_closed: false,
+    })
 }
 
-/// Drain remaining data from reader after broken pipe.
-///
-/// This matches the behaviour of the read/write fallback: when the writer
-/// breaks, we continue reading until EOF to ensure the upstream process
-/// does not block on a full pipe buffer. The drain routes through the
-/// canonical raw-fd read helper, so interrupted reads (`EINTR`) retry
-/// instead of silently ending the drain, end of file terminates it, and
-/// any other error propagates.
-fn drain_reader(fd_in: BorrowedStream<'_>, chunk_size: usize) -> Result<(), PumpError> {
-    let mut buf = crate::buffer::allocate_buffer(chunk_size)?;
-    loop {
-        let n = read_raw_fd(fd_in, &mut buf)?;
-        if n == 0 {
-            return Ok(());
-        }
+/// Add one splice outcome's byte count to the running total.
+fn accumulate_chunk(total: u64, read: usize) -> Result<u64, PumpError> {
+    let chunk = u64::try_from(read).map_err(|_| PumpError::LengthOverflow)?;
+    total.checked_add(chunk).ok_or(PumpError::LengthOverflow)
+}
+
+/// Apply the transfer mode's post-close rule and build the final summary.
+fn finish_after_close(
+    total: u64,
+    mode: TransferMode,
+    drain: &mut impl FnMut() -> Result<(), PumpError>,
+) -> Result<PumpSummary, PumpError> {
+    if mode == TransferMode::StopAtClose {
+        // Downstream gone: stop, report the bytes delivered, and let the
+        // caller release the reader.
+        tracing::debug!(
+            bytes_transferred = total,
+            "downstream closed; stopping transfer"
+        );
+        return Ok(PumpSummary {
+            bytes_written: total,
+            downstream_closed: true,
+        });
     }
+    tracing::debug!(bytes_transferred = total, "broken pipe; draining reader");
+    drain()?;
+    Ok(PumpSummary {
+        bytes_written: total,
+        downstream_closed: false,
+    })
 }
 
 /// Check if error indicates splice is not supported for these file descriptors.

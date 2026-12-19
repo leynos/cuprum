@@ -15,7 +15,9 @@ from cuprum import (
     _pipeline_stream_fds,
     _pipeline_streams,
 )
+from cuprum.unittests._pipeline_pump_test_doubles import install_pipeline_pump
 from cuprum.unittests._pump_stream_dispatch_support import (
+    SETTLED_READER,
     _nonblocking_pipe_pair,
     _run_with_inline_executor,
     clear_backend_caches,
@@ -96,9 +98,7 @@ def _install_recording_native_failure(
     )
     monkeypatch.setattr(_pipeline_streams, "_close_stream_writer", close_writer)
 
-    import cuprum._streams_rs as streams_rs
-
-    monkeypatch.setattr(streams_rs, "rust_pump_stream", fail_rust_pump)
+    install_pipeline_pump(monkeypatch, fail_rust_pump)
 
 
 class _NativeLoadFailureExecutor:
@@ -168,7 +168,7 @@ class TestRustPumpFailures:
         with pytest.raises(_DrainBaseException, match=_DRAIN_FAILURE_MESSAGE):
             asyncio.run(
                 _pipeline_streams._run_rust_pump(
-                    reader=typ.cast("asyncio.StreamReader", object()),
+                    reader=SETTLED_READER,
                     writer=None,
                     handoff=_pipeline_streams._RustPumpHandoff(
                         reader_fd=1,
@@ -208,7 +208,7 @@ class TestRustPumpFailures:
                 asyncio.run(
                     _run_with_inline_executor(
                         _pipeline_streams._run_rust_pump(
-                            reader=typ.cast("asyncio.StreamReader", object()),
+                            reader=SETTLED_READER,
                             writer=None,
                             handoff=_pipeline_streams._RustPumpHandoff(
                                 reader_fd=read_fd,
@@ -239,7 +239,12 @@ class TestRustPumpFailures:
         self,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """A native-load failure should close every state and native duplicate."""
+        """A native-load failure must leave no descriptor open.
+
+        The entry point is resolved before any duplicate is made, so a wheel
+        that cannot load fails with nothing to leak; the loop below asserts
+        that whatever ``os.dup`` did produce is closed.
+        """
         duplicated_fds: list[int] = []
         original_dup = os.dup
 
@@ -270,7 +275,7 @@ class TestRustPumpFailures:
                 asyncio.run(
                     _run_with_native_load_failure(
                         _pipeline_streams._run_rust_pump(
-                            reader=typ.cast("asyncio.StreamReader", object()),
+                            reader=SETTLED_READER,
                             writer=None,
                             handoff=_pipeline_streams._RustPumpHandoff(
                                 reader_fd=read_fd,
@@ -281,9 +286,6 @@ class TestRustPumpFailures:
                     )
                 )
 
-            assert duplicated_fds, (
-                "native pumping should create state and native duplicates"
-            )
             for duplicated_fd in duplicated_fds:
                 with pytest.raises(OSError, match="Bad file descriptor"):
                     os.fstat(duplicated_fd)

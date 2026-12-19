@@ -19,6 +19,7 @@ import pytest
 
 from cuprum import (
     _pipeline_native_pump_runtime,
+    _pipeline_pump_entry,
     _pipeline_stream_fds,
     _pipeline_streams,
 )
@@ -124,6 +125,37 @@ class _ReaderWithoutPause:
         """Attach a pause-free transport built from the given descriptor."""
         self.transport = _TransportWithoutPause(fd)
 
+    async def read(self, size: int) -> bytes:
+        """Report end of input, so a post-pump settle finishes at once."""
+        del size
+        return b""
+
+
+class _SettledReader:
+    """A reader that already reached end of input.
+
+    After a native hop settles, the dispatcher runs the shared bounded window
+    over the transport's reader. A hop that delivered its whole payload leaves
+    that reader at end of input, so the window returns immediately and releases
+    nothing. Tests that drive the hand-off seams directly use this to stand in
+    for a reader the pump finished with, without a real pipe.
+    """
+
+    async def read(self, size: int) -> bytes:
+        """Report end of input, whatever size the caller asks for."""
+        del size
+        return b""
+
+
+SETTLED_READER: asyncio.StreamReader = typ.cast(
+    "asyncio.StreamReader", _SettledReader()
+)
+"""The one stateless reader double for a hop that finished cleanly.
+
+Typed as the seam's parameter so a test can pass it wherever a real reader is
+expected; it implements only the ``read`` the bounded window calls.
+"""
+
 
 class _WriterWithoutPause:
     """Test writer object holding a transport without pause support."""
@@ -194,7 +226,7 @@ class _RecordingWriter:
 
 
 @pytest.fixture
-def clear_backend_caches() -> cabc.Iterator[None]:
+def clear_backend_caches(monkeypatch: pytest.MonkeyPatch) -> cabc.Iterator[None]:
     """Clear and restore backend-selection caches and test hooks.
 
     Resets the Rust availability override, the pump-dispatch test hooks, and
@@ -217,8 +249,15 @@ def clear_backend_caches() -> cabc.Iterator[None]:
         _backend.get_stream_backend.cache_clear()
 
     reset()
-    yield
-    reset()
+    # These tests patch the native submission rather than building a wheel
+    # with the pipeline entry point, so the real capability probe would
+    # decline before the seam each one means to exercise. The dispatch path
+    # itself is what is under test here; the probe has its own coverage.
+    monkeypatch.setattr(_pipeline_pump_entry, "has_pipeline_pump", lambda: True)
+    try:
+        yield
+    finally:
+        reset()
 
 
 def _make_blocking_fd_spy(
@@ -325,13 +364,19 @@ async def _run_with_inline_executor(awaitable: cabc.Awaitable[object]) -> None:
 
 def install_closing_rust_pump(
     monkeypatch: pytest.MonkeyPatch,
+    *,
+    downstream_closed: bool = False,
 ) -> _ClosingRustPumpDescriptors:
     """Patch the native pump to consume the writer FD, as Rust does.
 
     Parameters
     ----------
     monkeypatch : pytest.MonkeyPatch
-        Fixture used to replace ``rust_pump_stream``.
+        Fixture used to replace the native pump entry points.
+    downstream_closed : bool
+        What the double reports as its terminal outcome. The default is a
+        clean transfer, which is what most hop tests model; a post-close
+        scenario passes ``True`` so the dispatcher runs the bounded settle.
 
     Returns
     -------
@@ -340,16 +385,26 @@ def install_closing_rust_pump(
     """
     received: _ClosingRustPumpDescriptors = {}
 
-    def closing_rust_pump(reader_fd: int, writer_fd: int) -> int:
+    def closing_rust_pump(
+        reader_fd: int,
+        writer_fd: int,
+        *,
+        buffer_size: int | None = None,
+    ) -> tuple[int, bool]:
         """Record the writer descriptor and close it, mirroring ``OwnedFd``."""
-        del reader_fd
+        del reader_fd, buffer_size
         received["writer_fd"] = writer_fd
         os.close(writer_fd)
-        return 0
+        return 0, downstream_closed
 
     import cuprum._streams_rs as streams_rs
 
+    # The pipeline hop submits the pipeline entry point, so the double must
+    # stand in for that one; a probe declining it would silently route these
+    # tests through the Python pump.
     monkeypatch.setattr(streams_rs, "rust_pump_stream", closing_rust_pump)
+    monkeypatch.setattr(streams_rs, "rust_pump_pipeline_stream", closing_rust_pump)
+    monkeypatch.setattr(streams_rs, "has_pipeline_pump", lambda: True)
     return received
 
 

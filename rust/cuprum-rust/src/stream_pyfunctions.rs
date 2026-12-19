@@ -1,5 +1,7 @@
 //! Contain the Python stream exports and their generated `PyO3` wrappers.
 
+use cuprum_streams::PumpSummary;
+
 use super::{
     BufferSize,
     PumpError,
@@ -10,6 +12,7 @@ use super::{
     RustStreamError,
     consume_stream,
     convert_fd,
+    pump_pipeline_stream,
     pump_stream,
     pyfunction,
     validate_buffer_size,
@@ -48,6 +51,13 @@ where
 
 /// Pump bytes between file descriptors outside the GIL.
 ///
+/// Returns the transferred byte count and drains the reader to end of input
+/// after a downstream close, which is this standalone entry point's
+/// established contract: a caller relies on it to consume the source whatever
+/// the destination does. An inter-stage pipeline hop uses
+/// [`rust_pump_pipeline_stream`] instead, because it must release a
+/// still-writing producer rather than hold the read end open.
+///
 /// # Parameters
 /// - `reader_fd`: File descriptor for the upstream stdout.
 /// - `writer_fd`: File descriptor for the downstream stdin.
@@ -64,6 +74,76 @@ pub(super) fn rust_pump_stream(
     writer_fd: i64,
     buffer_size: i64,
 ) -> PyResult<u64> {
+    run_pump(
+        py,
+        &PumpRequest {
+            reader_fd,
+            writer_fd,
+            buffer_size,
+        },
+        |source, writer, size| pump_stream(source, writer, size),
+    )
+    .map(|summary| summary.bytes_written)
+}
+
+/// Pump one pipeline hop outside the GIL, stopping at a downstream close.
+///
+/// Returns `(bytes_written, downstream_closed)`. A downstream close ends the
+/// transfer at once rather than draining the reader, so the coordinator that
+/// still owns the reader can release it and a producer that keeps writing
+/// meets a broken pipe. This is a private pipeline entry point: it exists so
+/// the standalone [`rust_pump_stream`] can keep its draining contract.
+///
+/// # Parameters
+/// - `reader_fd`: File descriptor for the upstream stdout.
+/// - `writer_fd`: File descriptor for the downstream stdin.
+/// - `buffer_size`: Size of the internal transfer buffer in bytes.
+///
+/// # Errors
+/// Returns a Python `ValueError` for invalid buffer sizes and `OSError` for
+/// I/O failures.
+#[pyfunction]
+#[pyo3(signature = (reader_fd, writer_fd, buffer_size = 65536))]
+pub(super) fn rust_pump_pipeline_stream(
+    py: Python<'_>,
+    reader_fd: i64,
+    writer_fd: i64,
+    buffer_size: i64,
+) -> PyResult<(u64, bool)> {
+    run_pump(
+        py,
+        &PumpRequest {
+            reader_fd,
+            writer_fd,
+            buffer_size,
+        },
+        |source, writer, size| pump_pipeline_stream(source, writer, size),
+    )
+    .map(|summary| (summary.bytes_written, summary.downstream_closed))
+}
+
+/// Descriptor arguments shared by both Python pump entry points.
+struct PumpRequest {
+    reader_fd: i64,
+    writer_fd: i64,
+    buffer_size: i64,
+}
+
+/// Share the descriptor hand-off and GIL release between both pump entry points.
+fn run_pump(
+    py: Python<'_>,
+    request: &PumpRequest,
+    pump: impl FnOnce(
+        &cuprum_native_io::BorrowedStream<'_>,
+        cuprum_native_io::OwnedStream,
+        BufferSize,
+    ) -> Result<PumpSummary, PumpError>
+    + Send
+    + 'static,
+) -> PyResult<PumpSummary> {
+    let reader_fd = request.reader_fd;
+    let writer_fd = request.writer_fd;
+    let buffer_size = request.buffer_size;
     run_stream_operation(py, reader_fd, buffer_size, || {
         let writer_raw: super::PlatformFd = convert_fd(writer_fd)?;
         // SAFETY: `_streams_rs` transfers its duplicate exactly once.
@@ -75,7 +155,7 @@ pub(super) fn rust_pump_stream(
             // the worker and cleanup finish, including cancellation. On
             // Unix, the borrow only lasts for this synchronous operation.
             let source = unsafe { cuprum_native_io::borrow_reader(reader.0) };
-            pump_stream(&source, writer, validated_buffer_size)
+            pump(&source, writer, validated_buffer_size)
         })
     })
 }

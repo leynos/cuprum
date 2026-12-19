@@ -32,7 +32,10 @@ from cuprum.adapters.pump_metrics import (
 )
 from cuprum.pump_events import PumpEvent, RustPumpHandoffOutcome
 from cuprum.pump_observation import observe_pump
-from cuprum.unittests._pump_stream_dispatch_support import clear_backend_caches
+from cuprum.unittests._pump_stream_dispatch_support import (
+    SETTLED_READER,
+    clear_backend_caches,
+)
 from cuprum.unittests._rust_pump_test_helpers import (
     RecordingCollector,
     allow_pause,
@@ -112,10 +115,12 @@ class _ScheduleRunner:
         ):
             self.observed.append(event.outcome)
 
-    async def drive(self, reader_fd: int, writer_fd: int) -> bool:
+    async def drive(
+        self, reader_fd: int, writer_fd: int
+    ) -> _pipeline_streams._RustHopResult:
         """Drive the real coordinator over the descriptors a test owns."""
         return await _pipeline_streams._pump_over_raw_fds(
-            reader=typ.cast("asyncio.StreamReader", object()),
+            reader=SETTLED_READER,
             writer=None,
             handoff=_pipeline_stream_native_cleanup._RustPumpHandoff(
                 reader_fd=reader_fd,
@@ -169,7 +174,7 @@ class _ScheduleRunner:
         *,
         engage: cabc.Callable[..., object] | None = None,
         guard_init: cabc.Callable[..., typ.NoReturn] | None = None,
-    ) -> bool:
+    ) -> _pipeline_streams._RustHopResult:
         """Run one hand-off to its settlement and report what it returned."""
         with (
             self._patched(drain, engage=engage, guard_init=guard_init),
@@ -274,9 +279,10 @@ class HandoffSettlementMachine(RuleBasedStateMachine):
     @rule()
     def refused_activation(self) -> None:
         """Fall back to Python when blocking mode is refused."""
-        assert self.runner.run(_drain_completes, engage=fail_engage) is False, (
-            "a blocking-mode refusal must let the Python pump carry the hop"
-        )
+        assert (
+            self.runner.run(_drain_completes, engage=fail_engage)
+            is _pipeline_streams._RustHopResult.DECLINED
+        ), "a blocking-mode refusal must let the Python pump carry the hop"
         self._settled(RustPumpHandoffOutcome.BLOCKING_SETUP_FAILED)
 
     @rule()

@@ -77,8 +77,13 @@ const SCENARIOS: &[ScenarioExpectation] = &[
         requires_writer_probe: false,
     },
     ScenarioExpectation {
-        title: "Pump drains the reader after the destination hangs up",
-        binding: "pump_drains_the_reader_after_the_destination_hangs_up",
+        title: "Pipeline pump stops when the destination hangs up",
+        binding: "pipeline_pump_stops_when_the_destination_hangs_up",
+        requires_writer_probe: false,
+    },
+    ScenarioExpectation {
+        title: "Drain pump consumes the source when the destination hangs up",
+        binding: "drain_pump_consumes_the_source_when_the_destination_hangs_up",
         requires_writer_probe: false,
     },
     ScenarioExpectation {
@@ -142,7 +147,8 @@ struct StreamContext {
     pump_outcome: Slot<ObservedPump>,
     /// The text [`crate::consume_stream`] returned.
     consumed: Slot<String>,
-    /// Whether the pump's `DEBUG` capture carried the hang-up diagnostic.
+    /// Whether the pump's `DEBUG` capture carried the downstream-close
+    /// diagnostic.
     hangup_logged: Slot<bool>,
     /// How often the unwinding reader's `as_fd` was called.
     read_calls: Slot<u32>,
@@ -211,9 +217,15 @@ fn consume_replaces_a_truncated_trailing_sequence(context: StreamContext) { let 
 
 #[scenario(
     path = "tests/features/public_stream_entry_points.feature",
-    name = "Pump drains the reader after the destination hangs up"
+    name = "Pipeline pump stops when the destination hangs up"
 )]
-fn pump_drains_the_reader_after_the_destination_hangs_up(context: StreamContext) {
+fn pipeline_pump_stops_when_the_destination_hangs_up(context: StreamContext) { let _ = context; }
+
+#[scenario(
+    path = "tests/features/public_stream_entry_points.feature",
+    name = "Drain pump consumes the source when the destination hangs up"
+)]
+fn drain_pump_consumes_the_source_when_the_destination_hangs_up(context: StreamContext) {
     let _ = context;
 }
 

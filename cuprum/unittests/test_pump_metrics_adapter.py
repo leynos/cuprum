@@ -13,7 +13,7 @@ import typing as typ
 
 import pytest
 
-from cuprum import observe
+from cuprum import _pipeline_streams, observe
 from cuprum.adapters.metrics_adapter import InMemoryMetrics, MetricsHook
 from cuprum.adapters.pump_metrics import (
     RUST_PUMP_CLEANUP_TOTAL,
@@ -168,7 +168,9 @@ def test_a_successful_hand_off_records_submitted_outcome(
     with observe_pump(PumpMetricsHook(collector)):
         handled = hand_off_successfully(monkeypatch)
 
-    assert handled is True, "the fixture must drive a hop the Rust pump handles"
+    assert handled is not _pipeline_streams._RustHopResult.DECLINED, (
+        "the fixture must drive a hop the Rust pump handles"
+    )
     assert collector.counters == [
         (
             RUST_PUMP_HANDOFF_TOTAL,

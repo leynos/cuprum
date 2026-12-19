@@ -22,7 +22,9 @@ from cuprum._testing import (
     configure_pump_stream_dispatch_for_testing,
     set_rust_availability_for_testing,
 )
+from cuprum.unittests._pipeline_pump_test_doubles import install_pipeline_pump
 from cuprum.unittests._pump_stream_dispatch_support import (
+    SETTLED_READER,
     PumpCallCounts,
     _fake_python_fallback,
     _make_blocking_fd_spy,
@@ -100,7 +102,7 @@ class TestPumpStreamDispatch:
             write_fd,
         ):
             del read_write_fd, write_read_fd
-            reader = typ.cast("asyncio.StreamReader", object())
+            reader = SETTLED_READER
             writer = mock.MagicMock(spec=asyncio.StreamWriter)
             writer.wait_closed = mock.AsyncMock()
             monkeypatch.setattr(
@@ -125,11 +127,8 @@ class TestPumpStreamDispatch:
                 await asyncio.sleep(0)
                 calls["python_pump"] += 1
 
-            import cuprum._streams_rs as streams_rs
-
-            monkeypatch.setattr(
-                streams_rs,
-                "rust_pump_stream",
+            install_pipeline_pump(
+                monkeypatch,
                 _make_blocking_fd_spy(calls, read_fd, write_fd),
             )
             configure_pump_stream_dispatch_for_testing(python_pump=fake_python_pump)
@@ -246,13 +245,7 @@ class TestPumpStreamDispatch:
                 os.close(writer_fd)
                 return 0
 
-            import cuprum._streams_rs as streams_rs
-
-            monkeypatch.setattr(
-                streams_rs,
-                "rust_pump_stream",
-                fake_rust_pump_stream,
-            )
+            install_pipeline_pump(monkeypatch, fake_rust_pump_stream)
             monkeypatch.setattr(
                 _pipeline_streams,
                 "_close_stream_writer",

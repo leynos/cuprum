@@ -9,7 +9,7 @@ use cuprum_native_io::PlatformFd;
 use cuprum_streams::consume_crt_stream;
 use cuprum_streams::{BufferSize, PumpError};
 #[cfg(unix)]
-use cuprum_streams::{consume_stream, pump_stream};
+use cuprum_streams::{consume_stream, pump_pipeline_stream, pump_stream};
 use pyo3::prelude::*;
 use thiserror::Error;
 
@@ -95,7 +95,7 @@ mod stream_pyfunctions;
 #[path = "stream_pyfunctions_windows.rs"]
 mod stream_pyfunctions;
 
-use stream_pyfunctions::{rust_consume_stream, rust_pump_stream};
+use stream_pyfunctions::{rust_consume_stream, rust_pump_pipeline_stream, rust_pump_stream};
 
 #[cfg(any(unix, windows))]
 fn convert_fd(value: i64) -> Result<PlatformFd, RustStreamError> {
@@ -172,6 +172,7 @@ fn convert_platform_fd(value: i64) -> Result<PlatformFd, &'static str> {
 fn _rust_backend_native(py: Python<'_>, module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(is_available, module)?)?;
     module.add_function(wrap_pyfunction!(rust_pump_stream, module)?)?;
+    module.add_function(wrap_pyfunction!(rust_pump_pipeline_stream, module)?)?;
     module.add_function(wrap_pyfunction!(rust_consume_stream, module)?)?;
     module.add("__doc__", "Cuprum optional Rust backend.")?;
     module.add("__package__", "cuprum")?;

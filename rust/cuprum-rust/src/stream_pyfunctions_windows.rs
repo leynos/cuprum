@@ -60,6 +60,38 @@ pub(super) fn rust_pump_stream(
     reject_transferred_windows_writer(writer)
 }
 
+/// Validate the arguments for pumping a pipeline hop between Windows handles.
+///
+/// This boundary rejects the Windows raw-handle operation for the same reason
+/// its standalone counterpart does, and the pipeline entry point must exist on
+/// every platform because the module registers it unconditionally.
+///
+/// # Parameters
+/// - `reader_fd`: Windows handle for the upstream stdout.
+/// - `writer_fd`: Windows handle for the downstream stdin.
+/// - `buffer_size`: Size of the internal transfer buffer in bytes.
+///
+/// # Errors
+/// Returns a Python `ValueError` for invalid arguments and `OSError` when the
+/// Windows raw-handle operation is rejected.
+#[pyfunction]
+#[pyo3(signature = (reader_fd, writer_fd, buffer_size = 65536))]
+pub(super) fn rust_pump_pipeline_stream(
+    _py: Python<'_>,
+    reader_fd: i64,
+    writer_fd: i64,
+    buffer_size: i64,
+) -> PyResult<(u64, bool)> {
+    let writer_raw = convert_fd(writer_fd)?;
+    // SAFETY: this PyO3 entry point accepts a valid, uniquely owned Windows
+    // writer transfer. Generic ownership does not assert that the rejected
+    // handle supports synchronous I/O.
+    let writer = unsafe { OwnedStream::from_raw_handle(writer_raw as RawHandle) };
+    validate_buffer_size(buffer_size)?;
+    convert_fd(reader_fd)?;
+    reject_transferred_windows_writer(writer)
+}
+
 /// Validate the arguments for consuming a Windows CRT file descriptor.
 ///
 /// The caller's descriptor is never read directly. It is duplicated here,

@@ -12,7 +12,7 @@ import typing as typ
 
 import pytest
 
-from cuprum import _pipeline_streams
+from cuprum import _pipeline_pump_entry, _pipeline_streams
 from cuprum._pipeline_stream_fds import _pause_reader_transport, _ReaderPause
 from cuprum._testing import (
     configure_pump_stream_dispatch_for_testing,
@@ -174,6 +174,78 @@ class TestPumpStreamDispatch:
                 reason=RustPumpDeclineReason.PLATFORM_UNSUPPORTED,
             )
         ], "platform rejection must emit one bounded decline event"
+
+    def test_dispatch_declines_missing_pipeline_capability_before_handoff(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A wheel without the pipeline entry falls back before touching FDs."""
+        monkeypatch.setenv("CUPRUM_STREAM_BACKEND", "rust")
+        monkeypatch.setattr(
+            _pipeline_streams,
+            "_native_pump_supported_on_platform",
+            lambda: True,
+        )
+        monkeypatch.setattr(_pipeline_pump_entry, "has_pipeline_pump", lambda: False)
+        set_rust_availability_for_testing(is_available=True)
+        calls = {"python_pump": 0, "rust_fd_path_attempts": 0, "extractions": 0}
+        events: list[PumpEvent] = []
+
+        def extract(stream: asyncio.StreamReader | asyncio.StreamWriter | None) -> int:
+            """Record descriptor extraction and return a stand-in FD."""
+            del stream
+            calls["extractions"] += 1
+            return 7
+
+        async def fake_pump(
+            reader: asyncio.StreamReader | None,
+            writer: asyncio.StreamWriter | None,
+        ) -> None:
+            """Record the Python fallback pump invocation."""
+            del reader, writer
+            calls["python_pump"] += 1
+            await asyncio.sleep(0)
+
+        def on_rust_fd_path_attempt() -> None:
+            """Record that extraction was reached before the capability veto."""
+            calls["rust_fd_path_attempts"] += 1
+
+        def unexpected_handoff(*_args: object, **_kwargs: object) -> typ.NoReturn:
+            """Fail if a missing capability still pauses or duplicates descriptors."""
+            msg = "a missing pipeline capability must decline before the hand-off"
+            raise AssertionError(msg)
+
+        configure_pump_stream_dispatch_for_testing(
+            on_rust_fd_path_attempt=on_rust_fd_path_attempt,
+            raw_fd_extractor=extract,
+            python_pump=fake_pump,
+        )
+        monkeypatch.setattr(
+            _pipeline_streams,
+            "_pause_reader_transport",
+            unexpected_handoff,
+        )
+        monkeypatch.setattr(
+            _pipeline_streams,
+            "_acquire_rust_pump_worker_fds",
+            unexpected_handoff,
+        )
+        reader = typ.cast("asyncio.StreamReader", object())
+        writer = typ.cast("asyncio.StreamWriter", object())
+        with observe_pump(events.append):
+            asyncio.run(_pipeline_streams._pump_stream_dispatch(reader, writer))
+
+        assert calls == {
+            "python_pump": 1,
+            "rust_fd_path_attempts": 1,
+            "extractions": 2,
+        }, f"unexpected capability-fallback dispatch work: {calls!r}"
+        assert events == [
+            PumpEvent(
+                phase="declined",
+                reason=RustPumpDeclineReason.PIPELINE_PUMP_UNAVAILABLE,
+            )
+        ], "a missing pipeline capability must emit its bounded decline event"
 
     def test_dispatch_raises_import_error_when_rust_forced_but_unavailable(
         self,

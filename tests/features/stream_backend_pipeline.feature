@@ -43,6 +43,35 @@ Feature: Pipeline execution with stream backend selection
     And the early consumer reports completion and exits successfully
     And the Python pump fallback is used
 
+  Scenario: A continuing producer settles under the Python backend
+    Given the stream backend is set to python
+    And a continuing producer piped into an early-exiting consumer
+    When I run the pipeline asynchronously under a watchdog without a timeout
+    Then the pipeline settles within its deadline
+    And the early consumer reports completion and exits successfully
+    And the released producer exits with the broken-pipe status
+    And the pipeline reports the producer as its failure
+
+  Scenario: A continuing producer settles under the Rust backend
+    Given the stream backend is set to rust
+    And a continuing producer piped into an early-exiting consumer
+    When I run the pipeline asynchronously under a watchdog without a timeout
+    Then the pipeline settles within its deadline
+    And the early consumer reports completion and exits successfully
+    And the native pump is submitted for the hop
+    And the released producer exits with the broken-pipe status
+    And the pipeline reports the producer as its failure
+
+  Scenario: A continuing producer settles under the auto backend
+    Given the stream backend is set to auto
+    And a continuing producer piped into an early-exiting consumer
+    When I run the pipeline asynchronously under a watchdog without a timeout
+    Then the pipeline settles within its deadline
+    And the early consumer reports completion and exits successfully
+    And the native pump is submitted for the hop
+    And the released producer exits with the broken-pipe status
+    And the pipeline reports the producer as its failure
+
   Scenario: Pipeline raises when Rust is forced but unavailable
     Given the stream backend is set to rust
     And the Rust extension is not available for pipeline execution

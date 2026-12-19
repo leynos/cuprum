@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import errno
 import os
 import threading
 import typing as typ
@@ -150,9 +151,12 @@ def feed_source_pipe(
     consumer can drain the pipe without the write blocking on a full buffer —
     important when the host pipe capacity is smaller than the payload. The
     writer always closes ``write_fd`` once the payload is drained, and is always
-    joined on exit. If the body raises, ``cancel_fd`` (the consumer's read end)
-    is closed first so a writer stalled on a full pipe cannot deadlock the join.
-    Any error raised inside the writer thread is re-raised after cleanup.
+    joined on exit. On exit ``cancel_fd`` (the consumer's read end) is closed
+    before the join, so a writer stalled on a full pipe — which is exactly what
+    happens when the consumer stops reading early — is released with a broken
+    pipe instead of deadlocking the join. That broken pipe is treated as the
+    expected cancellation; any other error raised inside the writer thread is
+    re-raised after cleanup.
 
     Parameters
     ----------
@@ -162,8 +166,8 @@ def feed_source_pipe(
     payload : bytes
         The bytes written into ``write_fd``.
     cancel_fd : int
-        The consumer's read-end descriptor. Closed if the ``with`` body raises,
-        breaking a writer stalled on a full pipe so the join cannot deadlock.
+        The consumer's read-end descriptor. Closed on exit, before the join, so
+        a writer stalled on a full pipe is released so the join cannot deadlock.
 
     Yields
     ------
@@ -183,13 +187,26 @@ def feed_source_pipe(
     thread.start()
     try:
         yield
-    except BaseException:
-        _safe_close(cancel_fd)
-        raise
     finally:
+        # Close the read end before joining so a writer that the body stopped
+        # reading from is released rather than blocking the join. A body that
+        # already closed it makes this a no-op, and the writer's resulting
+        # EPIPE is filtered out of ``errors`` below. A writer that already
+        # finished is likewise unaffected.
+        _safe_close(cancel_fd)
         _join_or_raise(thread, "feed_source_pipe writer")
-    if errors:
-        raise errors[0]
+    # A broken pipe here is the expected outcome of releasing the reader; any
+    # other writer failure is a real fault worth propagating.
+    unexpected = [
+        error
+        for error in errors
+        if not (
+            isinstance(error, OSError)
+            and error.errno in {errno.EPIPE, errno.ECONNRESET}
+        )
+    ]
+    if unexpected:
+        raise unexpected[0]
 
 
 def pump_payload_through_pipes(

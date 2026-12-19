@@ -4302,6 +4302,7 @@ flowchart TD
     subgraph Rust Pathway
         H[cuprum._streams_rs]
         I[rust_pump_stream]
+        I2[rust_pump_pipeline_stream]
         J[rust_consume_stream implemented, not integrated]
     end
 
@@ -4313,6 +4314,7 @@ flowchart TD
     E --> F
     E --> G
     H --> I
+    H --> I2
     H -. exposes .-> J
     J -. Phase 2 candidate .-> G
 ```
@@ -4452,18 +4454,24 @@ per-line events to the published `CommandResult` and `StopAsyncIteration`.*
 
 ### 13.3 API Boundary
 
-The Rust extension exposes three functions via PyO3. As of 4.2.2,
-`rust_pump_stream`, `rust_consume_stream`, and `is_available` are implemented.
-Only `rust_pump_stream` is currently routed by production dispatch.
-`rust_consume_stream` is implemented, tested, and exported for direct internal
-experimentation, but stdout and stderr consumption still uses the Python
-implementation until ADR-002 Phase 2 lands. The Python helper supports native
-consume on Windows by duplicating the caller's CRT descriptor, setting only
-that duplicate to binary mode, and closing it after the synchronous native
-call. The Windows consume boundary uses CRT `_read`; it does not reinterpret a
-descriptor as a Win32 handle or relax the pump's synchronous-handle checks. The
-platform-specific helpers live in `cuprum/_streams_windows.py`; production use
-is limited to the extension shim's Windows setup and cleanup boundary.
+The Rust extension exposes four functions via PyO3: `rust_pump_stream`,
+`rust_pump_pipeline_stream`, `rust_consume_stream`, and `is_available`.
+`rust_pump_stream` preserves the standalone drain-to-EOF contract that existing
+callers rely on. `rust_pump_pipeline_stream` is the private pipeline entry
+point: it stops at a downstream close and returns
+`(bytes_written, downstream_closed)`, and pipeline hops route through it when
+`has_pipeline_pump()` reports the installed wheel supports it. A wheel that
+predates that entry point declines each hop with `pipeline_pump_unavailable`
+and falls back to the Python pump. `rust_consume_stream` is implemented,
+tested, and exported for direct internal experimentation, but stdout and stderr
+consumption still uses the Python implementation until ADR-002 Phase 2 lands.
+The Python helper supports native consume on Windows by duplicating the
+caller's CRT descriptor, setting only that duplicate to binary mode, and
+closing it after the synchronous native call. The Windows consume boundary uses
+CRT `_read`; it does not reinterpret a descriptor as a Win32 handle or relax
+the pump's synchronous-handle checks. The platform-specific helpers live in
+`cuprum/_streams_windows.py`; production use is limited to the extension shim's
+Windows setup and cleanup boundary.
 
 #### Python adapter argument policy
 
@@ -4571,6 +4579,22 @@ def rust_pump_stream(
         When an I/O error occurs during transfer. Expected broken-pipe
         conditions are swallowed while the reader continues draining.
 
+    """
+    ...
+
+
+def rust_pump_pipeline_stream(
+    reader_fd: int,
+    writer_fd: int,
+    *,
+    buffer_size: int = 65536,
+) -> tuple[int, bool]:
+    """Pump one pipeline hop, stopping at a downstream close.
+
+    The private pipeline entry point shares ``rust_pump_stream``'s argument
+    policy and writer hand-off. Unlike the standalone pump, it stops when the
+    downstream closes and reports that outcome so the coordinator can run the
+    bounded settle and release the upstream reader.
     """
     ...
 
@@ -4820,9 +4844,11 @@ including the upstream-reader release after a post-close drain timeout
 described in [section 13.6](#136-thread-safety-and-asyncio-integration). The
 `python` backend, an `auto` resolution that falls back, and every declined or
 unprepared native hand-off all reach the same `_pump_stream` entry point, so
-every path that selects it shares that rule. A successful native hand-off does
-not, for the reason given in that section: its transfer loop has no bounded
-drain window to expire.
+every path that selects it shares that rule. A successful native hop settles
+through the same bounded window, but after its worker has settled: the native
+transfer stops at the downstream close, and the dispatcher runs the window once
+the worker's reader duplicates are gone, so the reader release happens on both
+backends by the same rule.
 
 Final stdout and stderr consumption currently bypasses this Rust dispatch
 pathway. `rust_consume_stream()` remains a Phase 2 candidate behind the ADR-002
@@ -4911,7 +4937,7 @@ flowchart TD
     D --> H["Use cuprum._streams
 (_pump_stream / _consume_stream)"]
     F --> I["Use cuprum._streams_rs
-(rust_pump_stream for pipeline pump)"]
+(rust_pump_pipeline_stream for pipeline hops)"]
 
     H --> J["Return result to caller"]
     I --> J
@@ -5038,11 +5064,11 @@ which drives `_pump_over_raw_fds` under the pause and blocking-mode lifecycle
 described below and closes the writer only once the pump has returned.
 
 The layering matters, and this example used to get it wrong. Awaiting
-`_try_rust_pump` and *then* calling `rust_pump_stream` would run the native
-pump twice, and extracting the descriptors in the dispatcher would restore
-their state before `_run_rust_pump_with_blocking_fds` had let the worker thread
-finish with them — which is the exact hazard that its completion callback
-exists to prevent.
+`_try_rust_pump` and *then* calling the native pump entry point would run the
+native pump twice, and extracting the descriptors in the dispatcher would
+restore their state before `_run_rust_pump_with_blocking_fds` had let the
+worker thread finish with them — which is the exact hazard that its completion
+callback exists to prevent.
 
 Error propagation from Rust to Python uses standard exception mechanisms. The
 Rust extension raises `OSError` for I/O failures, matching the behaviour of
@@ -5105,10 +5131,10 @@ failure, so fail-fast may terminate stages still running, including a
 downstream stage that had stopped reading but not yet exited; the recorded
 status and captured output of every stage remain in `PipelineResult.stages`.
 Nothing is released when the transport is absent, and a `RuntimeError` or
-`OSError` from `close()` is logged at `DEBUG` and suppressed so teardown still
-completes; an already-closing transport may finish the closure itself. Only the
-timeout path releases: EOF, `DOWNSTREAM_CLOSED`, the writerless drain and
-cancellation are unchanged.
+`OSError` from `close()` is logged at `WARNING` with `reason=close_failed` and
+suppressed so teardown still completes; an already-closing transport may finish
+the closure itself. Only the timeout path releases: EOF, `DOWNSTREAM_CLOSED`,
+the writerless drain and cancellation are unchanged.
 
 The release is best-effort, so it makes the hang unlikely rather than
 impossible. A finite burst can outlast the 0.25 s window before the producer
@@ -5118,13 +5144,46 @@ running. A run that must settle whatever the producer does needs its own
 pipeline timeout; the release shortens the common case, it does not replace
 that deadline.
 
-Every hop that falls back to the Python pump inherits this rule, since all of
-them reach `_pump_stream` (see [section 13.4](#134-fallback-strategy)). The
-native Rust transfer loop does not: it drains the reader for the whole
-transfer, so an early downstream close has no bounded window to expire and no
-timeout branch from which to release. A producer that never stops writing
-therefore keeps a native hop busy for as long as it writes; that path is
-outside this change's scope.
+Every hop inherits this rule, whichever backend carries it. A hop that falls
+back to the Python pump reaches `_pump_stream` (see
+[section 13.4](#134-fallback-strategy)); a successful native Rust hand-off
+reaches the same window once its worker has settled. The two differ in *when*
+the window runs, not in what it does. The native transfer loop stops at the
+first downstream close and reports the bytes it delivered, rather than draining
+the reader to end of input: draining would keep the upstream read end open for
+as long as the producer writes. Once the worker settles, the completion
+callback closes the worker's reader duplicates and resumes the transport, and
+`_pump_stream_dispatch` runs `_settle_downstream_close` against that transport
+only when the worker reports a downstream close. A clean transfer already
+reached end of input, so the dispatcher skips settlement entirely: no
+`native_hop_settle` event is emitted and nothing is released. A hop the worker
+stopped short of spends the 0.25 s window and then releases the reader, so a
+still-writing producer meets a broken pipe exactly as it does after a Python
+hop. The release is best-effort on both paths, and a pipeline `timeout` remains
+the bound of last resort.
+
+The window cannot run earlier, and the ordering is a correctness requirement
+rather than a simplification. Before the hop's cleanup grace expires, nothing
+outside the worker may close the transport while the worker holds its
+duplicates: the producer's next write fails only when *every* read end of its
+stdout pipe is closed, and the worker's worker-owned duplicate and the `os.dup`
+it lends to Rust keep the pipe readable regardless of what happens to the
+transport's descriptor. Closing the transport mid-transfer would therefore
+release nothing and race a live descriptor. If the grace expires first, the
+caller does close the paused reader transport so it cannot outlive its loop,
+but that close leaves the worker's duplicates open, so the pipe stays readable
+and the release still waits on settlement. The window runs after settlement,
+when the duplicates are provably gone.
+
+Observability follows the same split. The native hop runs its window through
+`_settle_native_hop`, which measures it as a `native_hop_settle` stream
+operation, separate from the pure-Python `pipeline_transfer` because the worker
+wrote the hop's bytes and the coordinator must not report a transfer it did not
+perform. The release itself — the forced close that can make a producer fail
+and, through fail-fast, stop other stages — is reported at `WARNING`, so an
+operator can attribute a broken-pipe pipeline failure without raising the log
+level. Its records carry only bounded fields: the operation, the window length,
+and the discarded byte count.
 
 #### Raw descriptor lifecycle
 
@@ -5247,7 +5306,10 @@ The implementation uses the following splice flags:
 The splice implementation handles errors as follows:
 
 - `EINVAL`: FD type not supported; fall back to read/write
-- `EPIPE` / `ECONNRESET`: Broken pipe; drain reader and return bytes written
+- `EPIPE` / `ECONNRESET`: Broken pipe; end the write phase. The pipeline
+  transfer stops and reports the bytes written with `downstream_closed` set,
+  leaving the reader for the caller; the standalone pump drains the reader to
+  end of input and reports `downstream_closed` false
 - `EBADF` / `ESPIPE` / other errors: Propagate to caller as `OSError`
 
 #### Stream instrumentation
@@ -5316,10 +5378,11 @@ reach the machine at all.
 Keeping the decision `io::Error`-free is what makes it verifiable: proptests
 fold random event scripts through `advance`, and Kani proves the same
 invariants — the total is monotonic, the writer never reopens once latched, a
-closed writer drains without accruing bytes, and the loop stops exactly on a
-zero-length read — over unbounded byte counts and arbitrary starting states.
-That is deliberately unlike the splice path, whose `io::Error` values are not
-Kani-tractable; the developers' guide records the commands and the bounds.
+closed writer accrues no further bytes and stops the loop, and the loop stops
+exactly on end of input or a downstream close — over unbounded byte counts and
+arbitrary starting states. That is deliberately unlike the splice path, whose
+`io::Error` values are not Kani-tractable; the developers' guide records the
+commands and the bounds.
 
 ### 13.8 Build and Distribution
 

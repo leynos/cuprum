@@ -134,7 +134,7 @@ class _HeldHandoff:
         self.marker = object()
         self.started = asyncio.Event()
         self.gate = asyncio.Event()
-        self.task: asyncio.Task[bool] | None = None
+        self.task: asyncio.Task[_pipeline_streams._RustHopResult] | None = None
         self.worker_fds: tuple[int, int] | None = None
         self.native_fds: tuple[int, int] | None = None
         self.outcomes: list[RustPumpHandoffOutcome] = []
@@ -259,13 +259,13 @@ class ConcurrentHandoffMachine(RuleBasedStateMachine):
             self.loop.run_until_complete(operation)
 
     @staticmethod
-    def _task_of(act: _HeldHandoff) -> asyncio.Task[bool]:
+    def _task_of(act: _HeldHandoff) -> asyncio.Task[_pipeline_streams._RustHopResult]:
         """Return the act's task, which every settlement path requires."""
         task = act.task
         assert task is not None, "an act is settled only after it was started"
         return task
 
-    async def _drive(self, act: _HeldHandoff) -> bool:
+    async def _drive(self, act: _HeldHandoff) -> _pipeline_streams._RustHopResult:
         """Drive the real coordinator over the descriptors the act owns."""
         return await _pipeline_streams._pump_over_raw_fds(
             reader=typ.cast("asyncio.StreamReader", act.marker),

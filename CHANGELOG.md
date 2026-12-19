@@ -176,6 +176,27 @@ _Applications upgrading from 0.2.0-beta3 should follow
   relied on `"./name"` falling back to `PATH` must opt into an intentional
   bare-name lookup by binding `"name"` instead; see
   [Upgrading from 0.2.0-beta3](docs/v0-2-0-migration-guide.md#upgrading-from-020-beta3).
+- **A Rust-backend hop now releases an early-closed producer:** a pipeline whose
+  later stage exits before an earlier one finishes writing can settle under the
+  Rust stream backend instead of running until its own `timeout=`. The native
+  pipeline transfer stops at the downstream close and the dispatcher runs the
+  same bounded post-close window the pure-Python pump runs, so when that window
+  expires Cuprum attempts to close the reader transport and a still-writing
+  producer meets a broken pipe under either backend when the close succeeds.
+  The release remains best-effort, so a pipeline whose completion must be
+  bounded whatever its producer does still needs its own `timeout=`. The
+  standalone `rust_pump_stream` entry point still drains its source to end of
+  input and returns the byte count, and an ordinary downstream close remains a
+  success rather than an error
+  ([#822](https://github.com/leynos/cuprum/issues/822)).
+- **A forced reader release is visible without debug logging:** the release
+  that can make a pipeline stage fail now logs `stream_reader_released` or
+  `stream_reader_release_skipped` at `WARNING` on `cuprum._streams_pump`,
+  carrying the operation, the window length, and the discarded byte count.
+  `observe_stream_operation` also gains the `native_hop_settle` operation, so a
+  native Rust hop's post-close window is observed like the pure-Python pump's
+  rather than being reported as a transfer the coordinator did not perform
+  ([#822](https://github.com/leynos/cuprum/issues/822)).
 
 - **Public docstrings no longer promise behaviour the code does not have:**
   two claims were wrong, and both were reproduced verbatim by Sphinx-generated

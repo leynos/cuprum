@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import asyncio
 import os
-import typing as typ
 
 import pytest
 
@@ -18,7 +17,9 @@ from cuprum import (
     _pipeline_stream_native_cleanup,
     _pipeline_streams,
 )
+from cuprum.unittests._pipeline_pump_test_doubles import install_pipeline_pump
 from cuprum.unittests._pump_stream_dispatch_support import (
+    SETTLED_READER,
     _run_with_inline_executor,
     clear_backend_caches,
 )
@@ -88,8 +89,6 @@ class _OrderingRecorder:
 
     def install(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Install every double that records one step of the hand-off."""
-        import cuprum._streams_rs as streams_rs
-
         monkeypatch.setattr(
             _pipeline_streams,
             "_pause_reader_transport",
@@ -111,7 +110,7 @@ class _OrderingRecorder:
             "_restore_stream_fd_blocking",
             self.restore,
         )
-        monkeypatch.setattr(streams_rs, "rust_pump_stream", self.submit)
+        install_pipeline_pump(monkeypatch, self.submit)
 
 
 def _run_pump(reader_fd: int, writer_fd: int) -> None:
@@ -119,7 +118,7 @@ def _run_pump(reader_fd: int, writer_fd: int) -> None:
     asyncio.run(
         _run_with_inline_executor(
             _pipeline_streams._run_rust_pump(
-                reader=typ.cast("asyncio.StreamReader", object()),
+                reader=SETTLED_READER,
                 writer=None,
                 handoff=_pipeline_streams._RustPumpHandoff(
                     reader_fd=reader_fd,
@@ -185,16 +184,14 @@ class TestAcquisitionOrder:
 
         monkeypatch.setattr(_pipeline_streams, "_drain_reader_buffer", held_drain)
 
-        import cuprum._streams_rs as streams_rs
-
-        monkeypatch.setattr(streams_rs, "rust_pump_stream", record_submission)
+        install_pipeline_pump(monkeypatch, record_submission)
 
         async def exercise(reader_fd: int, writer_fd: int) -> None:
             """Start the pump, observe the held drain, then release it."""
             task = asyncio.create_task(
                 _run_with_inline_executor(
                     _pipeline_streams._run_rust_pump(
-                        reader=typ.cast("asyncio.StreamReader", object()),
+                        reader=SETTLED_READER,
                         writer=None,
                         handoff=_pipeline_streams._RustPumpHandoff(
                             reader_fd=reader_fd,

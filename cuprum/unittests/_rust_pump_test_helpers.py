@@ -26,6 +26,7 @@ from cuprum import (
     _pipeline_stream_fds,
     _pipeline_stream_native_cleanup,
     _pipeline_streams,
+    _streams_rs,
 )
 from cuprum.pump_events import RustPumpDeclineReason
 from cuprum.pump_observation import _emit_rust_pump_hold
@@ -407,7 +408,7 @@ def _decline_on_blocking_refusal(
     allow_pause(monkeypatch, may_hand_off=True)
     monkeypatch.setattr(_pipeline_stream_fds._BlockingModeGuard, "engage", engage)
     handled = run_raw_fd_pump()
-    assert handled is False, (
+    assert handled is _pipeline_streams._RustHopResult.DECLINED, (
         "a blocking-mode refusal must decline the fast path and fall back to "
         f"the Python pump, found handled={handled!r}"
     )
@@ -440,13 +441,13 @@ def decline_on_duplicate_failure(monkeypatch: pytest.MonkeyPatch) -> None:
         lambda **_kwargs: None,
     )
     handled = run_raw_fd_pump()
-    assert handled is False, (
+    assert handled is _pipeline_streams._RustHopResult.DECLINED, (
         "a duplicate-setup failure must decline the fast path and fall back to "
         f"the Python pump, found handled={handled!r}"
     )
 
 
-def run_raw_fd_pump() -> bool:
+def run_raw_fd_pump() -> _pipeline_streams._RustHopResult:
     """Drive ``_pump_over_raw_fds`` over a pipe this helper owns."""
     reader = typ.cast("asyncio.StreamReader", object())
     with owned_fds() as (reader_fd, writer_fd):
@@ -541,7 +542,9 @@ async def cancel_fake_pump(
             await task
 
 
-def hand_off_successfully(monkeypatch: pytest.MonkeyPatch) -> bool:
+def hand_off_successfully(
+    monkeypatch: pytest.MonkeyPatch,
+) -> _pipeline_streams._RustHopResult:
     """Drive a hop that the Rust pump accepts and completes.
 
     Every seam the decline paths exercise is made to succeed, so the hop
@@ -572,19 +575,57 @@ class _FakeStreamsModule(types.ModuleType):
     """
 
     rust_pump_stream: cabc.Callable[[int, int], int]
+    rust_pump_pipeline_stream: cabc.Callable[[int, int], tuple[int, bool]]
+
+    def has_pipeline_pump(self) -> bool:
+        """Report the pipeline entry point as present, as this stub provides it."""
+        return True
 
 
 def install_fake_pump(
     monkeypatch: pytest.MonkeyPatch,
-    pump: cabc.Callable[[int, int], int],
+    pump: cabc.Callable[[int, int], int | tuple[int, bool]],
 ) -> None:
-    """Replace the Rust pump entry point with ``pump``."""
+    """Replace both native pump entry points with ``pump``.
+
+    A double may report either the standalone byte count or the pipeline's
+    ``(bytes_written, downstream_closed)`` pair. A bare count is reported as a
+    clean transfer; a scenario that needs a close returns the pair.
+    """
     fake_streams_rs = _FakeStreamsModule("cuprum._streams_rs")
-    fake_streams_rs.rust_pump_stream = pump
+
+    def pipeline(
+        reader_fd: int,
+        writer_fd: int,
+        *,
+        buffer_size: int | None = None,
+    ) -> tuple[int, bool]:
+        """Report the double's result in the pipeline entry point's shape."""
+        del buffer_size
+        result = pump(reader_fd, writer_fd)
+        return result if isinstance(result, tuple) else (result, False)
+
+    def standalone(
+        reader_fd: int,
+        writer_fd: int,
+        *,
+        buffer_size: int | None = None,
+    ) -> int:
+        """Report the byte count the standalone entry point returns."""
+        del buffer_size
+        result = pump(reader_fd, writer_fd)
+        return result[0] if isinstance(result, tuple) else result
+
+    fake_streams_rs.rust_pump_stream = standalone
+    fake_streams_rs.rust_pump_pipeline_stream = pipeline
     monkeypatch.setitem(sys.modules, "cuprum._streams_rs", fake_streams_rs)
+    # The entry module consults these before the loaded extension, so the
+    # substituted backend has to be visible there too.
+    monkeypatch.setattr(_streams_rs, "rust_pump_pipeline_stream", pipeline)
+    monkeypatch.setattr(_streams_rs, "has_pipeline_pump", lambda: True)
 
 
-def close_writer_and_succeed(reader_fd: int, writer_fd: int) -> int:
+def close_writer_and_succeed(reader_fd: int, writer_fd: int) -> tuple[int, bool]:
     """Complete a pump, closing the writer it adopts as the real worker does.
 
     The native worker borrows its reader and owns its writer: the writer is
@@ -595,12 +636,16 @@ def close_writer_and_succeed(reader_fd: int, writer_fd: int) -> int:
 
     Returns
     -------
-    int
-        The byte count a completing pump reports, which is zero here.
+    tuple[int, bool]
+        The byte count a completing pump reports, which is zero here, and
+        whether the transfer ended on a downstream close. A clean transfer
+        reports ``False``: the post-close window only exists for a hop that
+        stopped short, and claiming a close here would have every clean hop
+        settle a reader that is already at end of input.
     """
     del reader_fd
     os.close(writer_fd)
-    return 0
+    return 0, False
 
 
 async def cancel_mid_transfer(

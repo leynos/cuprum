@@ -82,7 +82,7 @@ class _ReuseSpy:
         self.worker_stat: os.stat_result | None = None
         self.worker_leaked = b""
 
-    def __call__(self, reader_fd: int, writer_fd: int) -> int:
+    def __call__(self, reader_fd: int, writer_fd: int) -> tuple[int, bool]:
         """Record the worker's pipe and prove it holds no replacement bytes."""
         self.worker_stat = os.fstat(reader_fd)
         was_blocking = os.get_blocking(reader_fd)
@@ -96,7 +96,7 @@ class _ReuseSpy:
             os.set_blocking(reader_fd, was_blocking)
         # The native pump consumes its writer duplicate.
         os.close(writer_fd)
-        return 0
+        return 0, False
 
 
 @dc.dataclass(frozen=True, slots=True)
@@ -200,7 +200,7 @@ async def _exercise_descriptor_reuse() -> _ReuseObservation:
     try:
         import cuprum._streams_rs as streams_rs
 
-        with mock.patch.object(streams_rs, "rust_pump_stream", harness.spy):
+        with mock.patch.object(streams_rs, "rust_pump_pipeline_stream", harness.spy):
             task = asyncio.create_task(
                 _run_with_inline_executor(
                     _pipeline_streams._pump_stream_dispatch(

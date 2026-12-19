@@ -89,7 +89,9 @@ def test_run_rust_pump_falls_back_and_resumes_when_blocking_fails(
             )
         )
 
-    assert handled is False, "a blocking-toggle failure must fall back to Python"
+    assert handled is _pipeline_streams._RustHopResult.DECLINED, (
+        "a blocking-toggle failure must fall back to Python"
+    )
     assert resume_calls["count"] == 1, "the reader must be resumed on fallback"
 
 
@@ -128,7 +130,9 @@ def test_pump_over_raw_fds_falls_back_when_pause_fails(
             )
         )
 
-    assert handled is False, "a failed pause must report the Python-fallback signal"
+    assert handled is _pipeline_streams._RustHopResult.DECLINED, (
+        "a failed pause must report the Python-fallback signal"
+    )
     assert engaged["count"] == 0, (
         "a failed pause must return before engaging blocking mode"
     )

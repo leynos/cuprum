@@ -35,7 +35,12 @@ from cuprum.adapters.pump_metrics import (
 )
 from cuprum.pump_events import PumpEvent, RustPumpHandoffOutcome
 from cuprum.pump_observation import observe_pump
+from cuprum.unittests._pipeline_acquisition_support import (
+    HoldSignalHarness,
+    assert_fds_closed,
+)
 from cuprum.unittests._pump_stream_dispatch_support import (
+    SETTLED_READER,
     _FdTransport,
     _nonblocking_pipe_pair,
     _RecordingWriter,
@@ -216,7 +221,7 @@ class _DrainFailureHarness:
             """Record the exception the hand-off raises inside the loop."""
             try:
                 await _pipeline_streams._run_rust_pump(
-                    reader=typ.cast("asyncio.StreamReader", object()),
+                    reader=SETTLED_READER,
                     writer=None,
                     handoff=handoff,
                 )
@@ -346,13 +351,15 @@ def test_blocking_setup_failure_releases_the_hold(
         ):
             handled = asyncio.run(
                 _pipeline_streams._run_rust_pump(
-                    reader=typ.cast("asyncio.StreamReader", object()),
+                    reader=SETTLED_READER,
                     writer=None,
                     handoff=handoff,
                 )
             )
 
-    assert handled is False, "a refused activation must keep the Python fallback"
+    assert handled is _pipeline_streams._RustHopResult.DECLINED, (
+        "a refused activation must keep the Python fallback"
+    )
     assert collector.gauge_values(RUST_PUMP_HELD_PAIRS) == [1.0, 0.0], (
         "the activation exit must release the hold exactly once"
     )
@@ -397,13 +404,15 @@ def test_submission_releases_the_hold_before_native_work_starts(
         with observe_pump(PumpMetricsHook(collector, registry=registry)):
             handled = asyncio.run(
                 _pipeline_streams._run_rust_pump(
-                    reader=typ.cast("asyncio.StreamReader", object()),
+                    reader=SETTLED_READER,
                     writer=None,
                     handoff=handoff,
                 )
             )
 
-    assert handled is True, "an activation that succeeds must report the hand-off"
+    assert handled is not _pipeline_streams._RustHopResult.DECLINED, (
+        "an activation that succeeds must report the hand-off"
+    )
     assert held_at_submission == [0.0], (
         "the coordinator must hold nothing once the worker owns the pair"
     )
@@ -412,149 +421,11 @@ def test_submission_releases_the_hold_before_native_work_starts(
     )
 
 
-def _assert_fds_closed(fds: list[int]) -> None:
-    """Assert every descriptor in ``fds`` has been closed."""
-    for fd in fds:
-        with pytest.raises(OSError, match="Bad file descriptor"):
-            os.fstat(fd)
-
-
-class _HoldSignalHarness:
-    """Drive a shutdown signal raised by a hold observer through the hand-off."""
-
-    def __init__(self, *, delta: int) -> None:
-        """Capture the hold transition whose observer raises the signal."""
-        self.delta = delta
-        self.resume_calls = 0
-        self.submissions = 0
-        self.restores = 0
-        self.acquired: list[int] = []
-        self.events: list[PumpEvent] = []
-        self.collector = RecordingCollector()
-        self.registry = HeldPairCounterRegistry()
-        self._original_open = (
-            _pipeline_stream_native_cleanup._open_native_pump_worker_fds
-        )
-        self._original_restore = (
-            _pipeline_stream_native_cleanup._restore_rust_pump_state
-        )
-
-    def install(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Install the pause, drain, submission, and rollback seams."""
-        monkeypatch.setattr(
-            _pipeline_streams,
-            "_pause_reader_transport",
-            self.pause_reader,
-        )
-        monkeypatch.setattr(_pipeline_streams, "_drain_reader_buffer", self.drain)
-        monkeypatch.setattr(
-            _pipeline_streams,
-            "_run_rust_pump_with_blocking_fds",
-            self.record_submission,
-        )
-        monkeypatch.setattr(
-            _pipeline_stream_native_cleanup,
-            "_open_native_pump_worker_fds",
-            self.record_open,
-        )
-        monkeypatch.setattr(
-            _pipeline_stream_native_cleanup,
-            "_restore_rust_pump_state",
-            self.record_restore,
-        )
-
-    def pause_reader(
-        self,
-        reader: asyncio.StreamReader,
-    ) -> _pipeline_stream_fds._ReaderPause:
-        """Return a pause whose resume records restoration of the reader."""
-        del reader
-        return _pipeline_stream_fds._ReaderPause(resume=self.resume)
-
-    def resume(self) -> None:
-        """Record restoration of the paused reader."""
-        self.resume_calls += 1
-
-    async def drain(
-        self,
-        reader: asyncio.StreamReader,
-        writer: asyncio.StreamWriter | None,
-    ) -> None:
-        """Complete the buffered drain so the hand-off reaches activation."""
-        del reader, writer
-        await asyncio.sleep(0)
-
-    async def record_submission(
-        self,
-        *,
-        state: _pipeline_stream_native_cleanup._RustPumpState,
-    ) -> None:
-        """Record a submission that a shutdown signal must prevent."""
-        del state
-        self.submissions += 1
-
-    def record_open(
-        self,
-        **kwargs: int,
-    ) -> _pipeline_stream_fds._NativePumpWorkerFds | None:
-        """Record the worker pair the acquisition actually opened."""
-        worker_fds = self._original_open(**kwargs)
-        if worker_fds is not None:
-            self.acquired.extend([worker_fds.reader_fd, worker_fds.writer_fd])
-        return worker_fds
-
-    def record_restore(
-        self,
-        state: _pipeline_stream_native_cleanup._RustPumpState,
-    ) -> None:
-        """Record the blocking-mode restoration a rollback performs."""
-        self.restores += 1
-        self._original_restore(state)
-
-    def raise_signal(self, event: PumpEvent) -> None:
-        """Raise the shutdown signal on the configured hold transition."""
-        if event.phase == "handoff_hold" and event.held_delta == self.delta:
-            raise KeyboardInterrupt
-
-    def run(self) -> None:
-        """Run the hand-off and assert the signal left nothing stranded."""
-        with owned_fds() as (reader_fd, writer_fd):
-            handoff = _pipeline_stream_native_cleanup._RustPumpHandoff(
-                reader_fd=reader_fd,
-                writer_fd=writer_fd,
-                cleanup_grace_s=0.5,
-            )
-            with (
-                observe_pump(self.raise_signal),
-                observe_pump(PumpMetricsHook(self.collector, registry=self.registry)),
-                observe_pump(self.events.append),
-                pytest.raises(KeyboardInterrupt),
-            ):
-                asyncio.run(
-                    _pipeline_streams._run_rust_pump(
-                        reader=typ.cast("asyncio.StreamReader", object()),
-                        writer=None,
-                        handoff=handoff,
-                    )
-                )
-            os.fstat(reader_fd)
-            os.fstat(writer_fd)
-
-        assert self.resume_calls == 1, "the signal must resume the paused reader once"
-        assert self.submissions == 0, "the signal must prevent the submission"
-        assert len(self.acquired) == 2, "acquisition must open both worker descriptors"
-        _assert_fds_closed(self.acquired)
-        assert self.collector.gauge_values(RUST_PUMP_HELD_PAIRS) == [1.0, 0.0], (
-            "the release must still reach the metrics hook registered after the "
-            "observer that raised"
-        )
-
-
 def test_a_shutdown_signal_at_acquisition_releases_the_pair(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A signal raised while the acquisition is published closes the pair."""
-    harness = _HoldSignalHarness(delta=1)
+    harness = HoldSignalHarness(delta=1)
     harness.install(monkeypatch)
 
     harness.run()
@@ -569,7 +440,7 @@ def test_a_shutdown_signal_at_release_rolls_back_the_activated_pair(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A signal raised after activation restores the pair before it travels."""
-    harness = _HoldSignalHarness(delta=-1)
+    harness = HoldSignalHarness(delta=-1)
     harness.install(monkeypatch)
 
     harness.run()
@@ -607,7 +478,14 @@ class _UnexpectedActivationFailure:
             "_pause_reader_transport",
             lambda _reader: _pipeline_stream_fds._ReaderPause(resume=self.resume),
         )
-        monkeypatch.setattr(_pipeline_streams, "_drain_reader_buffer", mock.AsyncMock())
+        monkeypatch.setattr(
+            _pipeline_streams,
+            "_drain_reader_buffer",
+            # The drain reports whether the prefix found the downstream gone;
+            # this act models a clean prefix, so the answer is an explicit
+            # False rather than an AsyncMock's truthy sentinel.
+            mock.AsyncMock(return_value=False),
+        )
         monkeypatch.setattr(
             _pipeline_stream_native_cleanup,
             "_open_native_pump_worker_fds",
@@ -673,7 +551,7 @@ def test_a_state_construction_failure_rolls_back_the_activated_pair(
         ):
             asyncio.run(
                 _pipeline_streams._run_rust_pump(
-                    reader=typ.cast("asyncio.StreamReader", object()),
+                    reader=SETTLED_READER,
                     writer=None,
                     handoff=handoff,
                 )
@@ -686,7 +564,7 @@ def test_a_state_construction_failure_rolls_back_the_activated_pair(
         "a state construction failure must resume the reader"
     )
     assert len(failure.acquired) == 2, "acquisition must open both worker descriptors"
-    _assert_fds_closed(failure.acquired)
+    assert_fds_closed(failure.acquired)
     assert failure.close_calls == dict.fromkeys(failure.acquired, 1), (
         "each owned descriptor must close exactly once"
     )
