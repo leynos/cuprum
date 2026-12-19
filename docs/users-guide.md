@@ -5850,6 +5850,7 @@ values:
 | `blocking_mode_unavailable` | the descriptors could not be switched to the blocking mode the pump requires                                                                      |
 | `duplicate_fds_unavailable` | the worker's copy of a transport descriptor could not be opened or duplicated — for example, it had closed, or the process ran out of descriptors |
 | `platform_unsupported`      | Windows Proactor pipes use overlapped handles that synchronous Rust I/O cannot safely use                                                         |
+| `pipeline_pump_unavailable` | the installed extension has no private pipeline entry point, so the hop falls back to the Python pump to stop at a downstream close               |
 
 _Table 13: Reasons an inter-stage hop declines the Rust pump._
 
@@ -6153,11 +6154,12 @@ The `outcome` label on `cuprum_rust_pump_handoff_total` is closed to exactly
 `hold_observer_shutdown`, `submission_abandoned`,
 `executor_submission_rejected`, `native_load_failed`,
 `buffer_validation_failed`, `platform_writer_transfer_failed`,
-`native_io_failed`, `duplicate_writer_failed`, `reader_preparation_failed`, and
-`windows_raw_handle_rejected`. The last value represents the deliberate Windows
-raw-handle rejection exposed by the Python shim. `outcome` is the only label on
-this counter. Descriptor numbers, Windows handle values, errno values,
-exception types, exception messages, and tracebacks never become metric labels.
+`native_io_failed`, `duplicate_writer_failed`, `reader_preparation_failed`,
+`prefix_downstream_closed`, and `windows_raw_handle_rejected`. The last value
+represents the deliberate Windows raw-handle rejection exposed by the Python
+shim. `outcome` is the only label on this counter. Descriptor numbers, Windows
+handle values, errno values, exception types, exception messages, and
+tracebacks never become metric labels.
 
 The `reason` label takes exactly the values in Table 13, plus `unknown`, and
 nothing else. Table 13's values are published as the `RustPumpDeclineReason`

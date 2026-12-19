@@ -1655,11 +1655,14 @@ observation does not change command or pipeline execution behaviour.
 
 A native Rust hop now reports a third operation value, `native_hop_settle`, for
 the bounded post-close window the coordinator runs after its worker has
-settled. It is not a `pipeline_transfer`: the Rust worker wrote the hop's
-bytes, so the transfer is not the coordinator's to report. An exhaustive
-handler or dashboard over `StreamOperation` must add the value; a filter that
-names only `stream_drain` and `pipeline_transfer` keeps its existing scope and
-simply does not see the settle.
+settled. The pipeline capability probe also adds
+`RustPumpDeclineReason.PIPELINE_PUMP_UNAVAILABLE` and
+`RustPumpHandoffOutcome.PREFIX_DOWNSTREAM_CLOSED`; exhaustive handlers over
+either enum must account for both new values. It is not a `pipeline_transfer`:
+the Rust worker wrote the hop's bytes, so the transfer is not the coordinator's
+to report. An exhaustive handler or dashboard over `StreamOperation` must add
+the value; a filter that names only `stream_drain` and `pipeline_transfer`
+keeps its existing scope and simply does not see the settle.
 
 The registration is context-local. Remove the registration by leaving its
 context manager or calling `detach()` on the returned handle. The existing

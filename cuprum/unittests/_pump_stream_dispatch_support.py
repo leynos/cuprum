@@ -19,10 +19,10 @@ import pytest
 
 from cuprum import (
     _pipeline_native_pump_runtime,
+    _pipeline_pump_entry,
     _pipeline_stream_fds,
     _pipeline_streams,
 )
-from cuprum._pipeline_dispatch_hooks import set_pipeline_pump_available_for_testing
 from cuprum._testing import (
     reset_pump_stream_dispatch_for_testing,
     set_rust_availability_for_testing,
@@ -226,7 +226,7 @@ class _RecordingWriter:
 
 
 @pytest.fixture
-def clear_backend_caches() -> cabc.Iterator[None]:
+def clear_backend_caches(monkeypatch: pytest.MonkeyPatch) -> cabc.Iterator[None]:
     """Clear and restore backend-selection caches and test hooks.
 
     Resets the Rust availability override, the pump-dispatch test hooks, and
@@ -253,11 +253,10 @@ def clear_backend_caches() -> cabc.Iterator[None]:
     # with the pipeline entry point, so the real capability probe would
     # decline before the seam each one means to exercise. The dispatch path
     # itself is what is under test here; the probe has its own coverage.
-    set_pipeline_pump_available_for_testing(available=True)
+    monkeypatch.setattr(_pipeline_pump_entry, "has_pipeline_pump", lambda: True)
     try:
         yield
     finally:
-        set_pipeline_pump_available_for_testing(available=None)
         reset()
 
 

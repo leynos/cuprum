@@ -38,7 +38,7 @@ class _CompletedPumpFuture(typ.Protocol):
         """Return the worker exception after it settles, if any."""
 
     def result(self) -> tuple[int, bool]:
-        """Return the byte total and whether the downstream closed."""
+        """Return the validated byte total and downstream-close verdict."""
 
 
 @dc.dataclass(frozen=True, slots=True)
@@ -66,11 +66,9 @@ def _classify_pump_outcome(
         return outcome, None
     if state.was_cancelled:
         return PumpHopOutcome.CANCELLED, None
-    result = completed.result()
-    # A worker reports the pipeline entry point's `(bytes_written, closed)`
-    # pair, but a double or an older callable may still report a bare count;
-    # the span only needs the byte total either way.
-    bytes_written = result[0] if isinstance(result, tuple) else result
+    # ``_invoke_rust_pump`` validated the pipeline entry point's
+    # ``(bytes_written, downstream_closed)`` pair at the native boundary.
+    bytes_written, _ = completed.result()
     return PumpHopOutcome.SUCCEEDED, bytes_written
 
 

@@ -100,10 +100,19 @@ except OSError as error:
     os._exit(42)
 """.strip()
 
-# Reads one byte and exits successfully, closing the hop while the producer is
-# still writing.
+# The consumer reads more than the pump's buffered prefix can hold before it
+# exits. The native hand-off drains that prefix before submitting a worker, so
+# reading past it guarantees the consumer closes only after a native worker is
+# running; otherwise a close during the prefix drain legitimately takes the
+# prefix-close path and emits no SUBMITTED hand-off event.
+_EARLY_CLOSE_CONSUMER_READ_BYTES = 512 * 1024
+
+# Reads the prefix-exceeding payload and exits successfully, closing the hop
+# while the producer is still writing.
 _EARLY_EXITING_CONSUMER_CODE = (
-    "import sys; sys.stdin.buffer.read(1); sys.stdout.write('done')"
+    "import sys; "
+    f"sys.stdin.buffer.read({_EARLY_CLOSE_CONSUMER_READ_BYTES}); "
+    "sys.stdout.write('done')"
 )
 
 

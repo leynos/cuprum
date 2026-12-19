@@ -63,6 +63,8 @@ from cuprum.pump_events import RustPumpDeclineReason, RustPumpHandoffOutcome
 from cuprum.pump_observation import _emit_rust_pump_handoff_outcome
 
 if typ.TYPE_CHECKING:
+    import collections.abc as cabc
+
     from cuprum._pipeline_types import _StageObservation
 
 
@@ -90,7 +92,9 @@ def _native_pump_supported_on_platform() -> bool:
     return os.name != "nt"
 
 
-def _pipeline_pump_available() -> bool:
+def _pipeline_pump_available(
+    probe: cabc.Callable[[], bool] | None = None,
+) -> bool:
     """Return whether the installed extension can pump a pipeline hop.
 
     A wheel that predates the pipeline entry point can only drain to end of
@@ -98,14 +102,19 @@ def _pipeline_pump_available() -> bool:
     still-writing producer, so the decision is a per-hop routing one rather
     than a process-wide verdict on an otherwise working extension.
 
+    Parameters
+    ----------
+    probe : collections.abc.Callable[[], bool] | None
+        Optional capability probe for callers that inject the extension seam;
+        ``None`` probes the installed extension.
+
     Returns
     -------
     bool
         Whether the pipeline entry point is callable.
     """
-    override = _PUMP_STREAM_DISPATCH_TEST_HOOKS.pipeline_pump_available
-    if override is not None:
-        return override
+    if probe is not None:
+        return probe()
     from cuprum._pipeline_pump_entry import has_pipeline_pump
 
     return has_pipeline_pump()
@@ -308,6 +317,7 @@ async def _try_rust_pump(
     writer: asyncio.StreamWriter | None,
     *,
     cleanup_grace_s: float = _DEFAULT_NATIVE_PUMP_CLEANUP_GRACE,
+    pipeline_pump_probe: cabc.Callable[[], bool] | None = None,
 ) -> _RustHopResult:
     """Attempt to route the pipe hop through the Rust pump."""
     if not _native_pump_supported_on_platform():
@@ -333,7 +343,7 @@ async def _try_rust_pump(
     # Probe after extraction, so a hop that has no descriptors reports that
     # rather than the capability, and before pausing or duplicating anything,
     # so an older wheel's draining pump never takes ownership of this hop.
-    if not _pipeline_pump_available():
+    if not _pipeline_pump_available(pipeline_pump_probe):
         _log_rust_pump_declined(RustPumpDeclineReason.PIPELINE_PUMP_UNAVAILABLE)
         return _RustHopResult.DECLINED
 

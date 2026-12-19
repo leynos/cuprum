@@ -82,15 +82,11 @@ def _finalize_native_pump_resources(
     """Release callback-owned descriptors after shared terminal handling."""
     # Record the close verdict while the result is still readable: the
     # coordinator decides between an ordinary settle and a release from it,
-    # after this callback has already closed every duplicate. A callback that
-    # raised here would skip the descriptor cleanup below, so the read is
-    # guarded: an unexpected result shape only costs the verdict.
+    # after this callback has already closed every duplicate. ``_invoke_rust_pump``
+    # validated the pair when the worker returned, so the result is always a
+    # two-element tuple here.
     if not completed.cancelled() and completed.exception() is None:
-        try:
-            result = completed.result()
-            cleanup.state.downstream_closed = bool(result[1])
-        except (IndexError, TypeError):
-            _LOGGER.debug("native_pump_result_unexpected")
+        cleanup.state.downstream_closed = completed.result()[1]
     try:
         _close_rust_reader_fd(cleanup.native_fds.reader_fd)
     finally:

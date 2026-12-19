@@ -107,14 +107,20 @@ def has_pipeline_pump() -> bool:
     # A substituted wrapper attribute is the caller's answer for this
     # installation; otherwise ask the loaded extension, which is what a real
     # older wheel would lack.
-    native_shim = _live_shim()
+    try:
+        native_shim = _live_shim()
+    except ImportError:
+        return False
 
     forced = getattr(native_shim, "has_pipeline_pump", None)
     if forced is not None:
         return bool(forced())
     if getattr(native_shim, "rust_pump_pipeline_stream", None) is not None:
         return True
-    native = native_shim._load_native()
+    try:
+        native = native_shim._load_native()
+    except ImportError:
+        return False
     return callable(getattr(native, "rust_pump_pipeline_stream", None))
 
 
@@ -170,7 +176,14 @@ def _prepare_pipeline_pump_call(
     """Prepare the pipeline entry point, closing the writer on any refusal."""
     native_pump = _streams_rs.rust_pump_pipeline_stream
     if native_pump is None:
-        native = _streams_rs._load_native()
+        try:
+            native = _streams_rs._load_native()
+        except BaseException:
+            _streams_rs._close_writer_after_pre_native_failure(writer_fd)
+            _streams_rs._emit_rust_pump_handoff_outcome(
+                RustPumpHandoffOutcome.NATIVE_LOAD_FAILED
+            )
+            raise
         native_pump = getattr(native, "rust_pump_pipeline_stream", None)
     if not callable(native_pump):
         _streams_rs._close_writer_after_pre_native_failure(writer_fd)

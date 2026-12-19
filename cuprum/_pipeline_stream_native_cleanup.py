@@ -79,6 +79,7 @@ if typ.TYPE_CHECKING:
     from cuprum.pump_span_observation import _PumpHopSpans
 
 _LOGGER = logging.getLogger("cuprum._pipeline_streams")
+_PIPELINE_PUMP_RESULT_ARITY = 2
 
 
 def _duplicate_native_pump_fds(state: _RustPumpState) -> _NativePumpFds:
@@ -149,6 +150,35 @@ def _open_rust_pump_hop_spans() -> _PumpHopSpans:
     })
 
 
+def _invoke_rust_pump(
+    rust_pump_stream: cabc.Callable[[int, int], tuple[int, bool]],
+    reader_fd: int,
+    writer_fd: int,
+) -> tuple[int, bool]:
+    """Invoke the pipeline entry point and validate its result shape once."""
+    result = rust_pump_stream(reader_fd, writer_fd)
+    if not (isinstance(result, tuple) and len(result) == _PIPELINE_PUMP_RESULT_ARITY):
+        msg = (
+            "the Rust pipeline pump must return a "
+            f"(bytes_written, downstream_closed) pair, got {type(result).__name__}"
+        )
+        raise TypeError(msg)
+    bytes_written, downstream_closed = result
+    if not isinstance(bytes_written, int) or isinstance(bytes_written, bool):
+        msg = (
+            "the Rust pipeline pump byte count must be an int, got "
+            f"{type(bytes_written).__name__}"
+        )
+        raise TypeError(msg)
+    if not isinstance(downstream_closed, bool):
+        msg = (
+            "the Rust pipeline pump close verdict must be a bool, got "
+            f"{type(downstream_closed).__name__}"
+        )
+        raise TypeError(msg)
+    return bytes_written, downstream_closed
+
+
 def _submit_rust_pump(
     runtime: _NativePumpRuntime,
     rust_pump_stream: cabc.Callable[[int, int], tuple[int, bool]],
@@ -158,7 +188,7 @@ def _submit_rust_pump(
     worker_context = contextvars.copy_context()
     completion_context = contextvars.copy_context()
     native_pump = runtime.executor.submit(
-        functools.partial(worker_context.run, rust_pump_stream),
+        functools.partial(worker_context.run, _invoke_rust_pump, rust_pump_stream),
         native_fds.reader_fd,
         native_fds.writer_fd,
     )

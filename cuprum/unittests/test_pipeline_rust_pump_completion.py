@@ -66,7 +66,7 @@ async def _assert_all_pump_outcomes() -> None:
     loop = asyncio.get_running_loop()
 
     succeeded = loop.create_future()
-    succeeded.set_result(29)
+    succeeded.set_result((29, False))
     assert _classify_pump_outcome(succeeded, _CompletionState(was_cancelled=False)) == (
         PumpHopOutcome.SUCCEEDED,
         29,
@@ -104,7 +104,7 @@ async def _assert_cleanup_after_span_control_flow() -> None:
     await asyncio.sleep(0)
     loop = asyncio.get_running_loop()
     completed = loop.create_future()
-    completed.set_result(0)
+    completed.set_result((0, False))
     cleanup_complete = loop.create_future()
     state = _CompletionState(was_cancelled=False)
     restored: list[_CompletionState] = []

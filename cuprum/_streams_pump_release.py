@@ -130,12 +130,27 @@ async def _settle_downstream_close(
         ``DOWNSTREAM_CLOSED`` when the bounded drain reached end of input, or
         ``POST_CLOSE_DRAIN_TIMEOUT`` when it timed out and the reader release
         was attempted.
+
+    Raises
+    ------
+    asyncio.CancelledError
+        When the caller cancels the drain; the reader is released best-effort
+        and the cancellation propagates.
     """
-    discarded_bytes, timed_out = await _drain_stream_reader_bounded_result(
-        reader,
-        read_size=read_size,
-        measurement=measurement,
-    )
+    progress = _DrainProgress(measurement=measurement)
+    try:
+        discarded_bytes, timed_out = await _drain_stream_reader_bounded_result(
+            reader,
+            read_size=read_size,
+            measurement=measurement,
+            progress=progress,
+        )
+    except asyncio.CancelledError:
+        _release_stream_reader_transport(
+            reader,
+            discarded_bytes=progress.discarded_bytes,
+        )
+        raise
     _LOGGER.debug(
         "stream_downstream_closed discarded_bytes=%s",
         discarded_bytes,
@@ -167,9 +182,20 @@ async def _drain_stream_reader_bounded_result(
     *,
     read_size: int = _READ_SIZE,
     measurement: _StreamOperationMeasurement | None = None,
+    progress: _DrainProgress | None = None,
 ) -> tuple[int, bool]:
-    """Drain after closure and report its partial byte count and timeout state."""
-    progress = _DrainProgress(measurement=measurement)
+    """Drain after closure and report its partial byte count and timeout state.
+
+    The caller may supply its own ``progress`` record so a cancellation raised
+    out of this helper still knows how many bytes the drain discarded.
+
+    Returns
+    -------
+    tuple[int, bool]
+        The bytes discarded so far and whether the bounded window timed out.
+    """
+    if progress is None:
+        progress = _DrainProgress(measurement=measurement)
     try:
         discarded_bytes = await asyncio.wait_for(
             _drain_stream_reader(reader, progress, read_size=read_size),
@@ -211,13 +237,13 @@ def _release_stream_reader_transport(
     completes without error and repeated calls are safe. The reader itself is
     not reused afterwards; closing it discards any bytes still unread.
 
-    Both terminal results are reported at ``WARNING``. A forced close is the
-    cause of a failure an operator would otherwise see only as a broken-pipe
-    pipeline stage, so it must be diagnosable without raising the log level; a
-    skipped close is the case where the intended release did not happen at all,
-    and is equally worth seeing. The failure mode is routine and recoverable,
-    so this is not an error, and the fields are bounded — no payload, path, or
-    descriptor number.
+    All three terminal results are reported at ``WARNING``. A forced close is
+    the cause of a failure an operator would otherwise see only as a
+    broken-pipe pipeline stage, so it must be diagnosable without raising the
+    log level; a skipped or failed close is the case where the intended release
+    did not happen at all, and is equally worth seeing. The failure mode is
+    routine and recoverable, so this is not an error, and the fields are
+    bounded — no payload, path, or descriptor number.
 
     Parameters
     ----------
@@ -257,13 +283,14 @@ def _attempt_reader_close(
     try:
         close()
     except (RuntimeError, OSError) as exc:
-        _LOGGER.debug(
-            "%s operation=close error=%s",
+        _LOGGER.warning(
+            "%s operation=close reason=close_failed error=%s",
             _READER_RELEASE_EVENT,
             type(exc).__name__,
             exc_info=(type(exc), exc, exc.__traceback__),
             extra={
-                "cuprum_operation": "close",
+                **context,
+                "cuprum_reason": "close_failed",
                 "cuprum_error_type": type(exc).__name__,
             },
         )
