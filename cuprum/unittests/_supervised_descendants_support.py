@@ -373,6 +373,7 @@ async def _reap_on_failure_async(
     A case already running a loop cannot use the synchronous helper: its
     fallback reaps through ``asyncio.run``, which refuses to nest.
     """
+    _ = context
     try:
         yield
     finally:
@@ -389,7 +390,8 @@ async def _reap_on_failure_async(
             if running:
                 with contextlib.suppress(ProcessLookupError):
                     os.kill(pid, signal.SIGKILL)
-            await wait_dead(pid, context=context)
+            # Best-effort wait: cleanup must never replace an active failure.
+            await asyncio.to_thread(_observe_exit_within, pid, _EXIT_WINDOW_S)
 
 
 __all__ = [

@@ -1528,3 +1528,21 @@ legitimate `0.0` completion. Reclaim reporting now separates a confirmed
 pre-command failure from an unknown startup outcome: only a failure record from
 a pre-command stage suppresses `supervised_record_missing`, so a silent exit
 after a command may have been created is reported as unproven cleanup.
+
+Round 46 cleared the hosted CodeScene findings and the remaining review
+contracts. The six flagged test modules were split or had helpers extracted so
+every touched Python file measures 10.00 locally: the supervisor descriptor
+contracts became descriptor, process, raw-cleanup, and reclaim-report modules;
+the pipe-window contracts became pipe-window, work-window, and late-EOF
+modules; and the large reconciliation, abandonment, allowance, and startup
+cases delegate to focused helpers. The maturin wheel snapshot now lists the
+five new package modules. The macOS lifecycle manifest and workflow paths cover
+the split modules and their transitive support helpers, including
+`tests/helpers/pipe_holding_child_support.py`. The five omitted process-group
+ownership rows return to the repository-layout module table, whose captions are
+renumbered. `install_signal_handlers` now relocates each wake-up descriptor
+separately so a failed write-end relocation closes the relocated read end once
+without closing a stale descriptor twice; its regression records `os.close`
+calls. The async fallback worker cleanup now waits best-effort so it cannot
+replace an active failure, and the developer guide describes the manifest's
+Linux-only deselections.

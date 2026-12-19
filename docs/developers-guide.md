@@ -1026,16 +1026,19 @@ reports as a failure rather than a pass.
 #### The selection and its guard
 
 `tests/helpers/macos_lifecycle.py` is the single declaration. `TARGETS` names
-the twenty modules: the probe and the #720 descendant regression, then the
-process-group ownership, signal, cancellation, deadline, and detached-launch
-families. `REQUIRED_PASSING` names the seven cases whose passing is the
-acceptance evidence: the three `[ps]` probe cases and the four cancellation
-cases. `DESELECTED` records every case the leg does not run, with a reason:
+the modules: the probe and the #720 descendant regression, then the
+process-group ownership, signal, cancellation, deadline, detached-launch, and
+supervised-descendant contract families. `REQUIRED_PASSING` names the seven
+cases whose passing is the acceptance evidence: the three `[ps]` probe cases
+and the four cancellation cases. `DESELECTED` records every case the leg does
+not run, with a reason:
 
 - The `[procfs]` parameter of each probe case skips on Darwin because there is
   no procfs to read. The `[ps]` parameter of the same case runs and is required.
 - `test_the_launch_leaves_no_descriptor_behind` counts `/proc/self/fd`, which
   Darwin does not provide. A portable readiness helper is tracked in #738.
+- Five supervised-descendant cases require Linux-only host facilities and are
+  deselected on Darwin with that reason.
 - Eighteen Rust-backend arms of `test_direct_start_ownership.py` and
   `test_pipeline_post_exit_deadline.py` need the compiled extension this leg
   deliberately does not build. The Python-backend arm of each case runs and is
@@ -3276,6 +3279,9 @@ The deterministic contracts live in `test_supervisor_cleanup_contracts.py`,
 `test_supervisor_cleanup_rounds.py`, `test_supervisor_cleanup_scan.py`,
 `test_supervisor_cleanup_results.py`, `test_supervisor_spawn_contracts.py`,
 `test_supervisor_descriptor_contracts.py`,
+`test_supervisor_process_contracts.py`,
+`test_supervisor_raw_cleanup_contracts.py`,
+`test_supervisor_reclaim_report_contracts.py`,
 `test_supervisor_protocol_frames.py`, and
 `test_supervisor_protocol_records.py`. The real-process cases live in the
 `test_supervised_descendants_*` modules and use the shared helpers in

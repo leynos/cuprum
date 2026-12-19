@@ -55,7 +55,8 @@ class Deselection:
 #: The modules the advisory leg runs. The first two carry the acceptance
 #: criteria: the probe's ``ps`` route and the issue #720 descendant regression.
 #: The rest pin the POSIX promises around them — process-group ownership,
-#: cancellation, deadline teardown, and detached launch.
+#: cancellation, deadline teardown, detached launch, and the supervised-
+#: descendant contracts.
 TARGETS: typ.Final[tuple[str, ...]] = (
     "cuprum/unittests/test_process_exit_probe.py",
     "cuprum/unittests/test_cancelled_run_descendant_tree.py",
@@ -83,6 +84,9 @@ TARGETS: typ.Final[tuple[str, ...]] = (
     "cuprum/unittests/test_supervisor_cleanup_results.py",
     "cuprum/unittests/test_supervisor_spawn_contracts.py",
     "cuprum/unittests/test_supervisor_descriptor_contracts.py",
+    "cuprum/unittests/test_supervisor_process_contracts.py",
+    "cuprum/unittests/test_supervisor_raw_cleanup_contracts.py",
+    "cuprum/unittests/test_supervisor_reclaim_report_contracts.py",
     "cuprum/unittests/test_supervisor_protocol_frames.py",
     "cuprum/unittests/test_supervisor_protocol_frames_properties.py",
     "cuprum/unittests/test_supervisor_protocol_records.py",
@@ -91,6 +95,8 @@ TARGETS: typ.Final[tuple[str, ...]] = (
     "cuprum/unittests/test_stream_cancellation_contracts.py",
     "cuprum/unittests/test_stream_reconciliation_contracts.py",
     "cuprum/unittests/test_stream_pipe_window_contracts.py",
+    "cuprum/unittests/test_stream_work_window_contracts.py",
+    "cuprum/unittests/test_stream_late_eof_contracts.py",
     "cuprum/unittests/test_stream_abandonment_contracts.py",
     "cuprum/unittests/test_stream_allowance_contracts.py",
 )
@@ -102,6 +108,7 @@ _PIPELINE_DEADLINE_MODULE = "cuprum/unittests/test_pipeline_post_exit_deadline.p
 _DETACHED_LIFECYCLE_MODULE = "cuprum/unittests/test_detached_launch_lifecycle.py"
 _POLICY_MODULE = "cuprum/unittests/test_process_group_policy.py"
 _DESCRIPTOR_MODULE = "cuprum/unittests/test_supervisor_descriptor_contracts.py"
+_RAW_CLEANUP_MODULE = "cuprum/unittests/test_supervisor_raw_cleanup_contracts.py"
 _SPAWN_MODULE = "cuprum/unittests/test_supervisor_spawn_contracts.py"
 
 _NO_PROCFS = (
@@ -267,7 +274,7 @@ DESELECTED: typ.Final[tuple[Deselection, ...]] = (
     ),
     Deselection(
         _node(
-            _DESCRIPTOR_MODULE,
+            _RAW_CLEANUP_MODULE,
             "test_attachment_failure_sends_a_forced_terminate",
         ),
         _LINUX_SUPERVISION,
