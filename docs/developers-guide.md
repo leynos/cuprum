@@ -3184,7 +3184,7 @@ reclaims a descendant which leaves the command's session or group. It applies
 to collected `run()`, `run_sync()`, and their byte counterparts; `lines()`,
 pipelines, owned handles, and detached launch reject it before any spawn. The
 decision and its alternatives are recorded in
-[ADR-039](adrs/adr-0039-opt-in-supervised-descendants.md), and the public
+[ADR-040](adrs/adr-0040-opt-in-supervised-descendants.md), and the public
 behaviour is described in the design document's
 [Supervised descendants](cuprum-design.md#supervised-descendants) section.
 
@@ -11154,13 +11154,14 @@ The subprocess execution implementation is split by lifecycle concern across
 `cuprum/_subprocess_stdin_write.py`, `cuprum/_subprocess_stream_exit.py`,
 `cuprum/_subprocess_stream_deadline.py`, `cuprum/_subprocess_stream_direct.py`,
 `cuprum/_subprocess_stream_recovery.py`, `cuprum/_subprocess_stream_wait.py`,
-`cuprum/_subprocess_stream_settlement.py`, `cuprum/_subprocess_stream_reconcile.py`,
-`cuprum/_subprocess_stdin_hold.py`, `cuprum/_stream_drain_bound.py`,
+`cuprum/_subprocess_stream_settlement.py`,
+`cuprum/_subprocess_stream_reconcile.py`, `cuprum/_subprocess_stdin_hold.py`,
+`cuprum/_stream_drain_bound.py`,
 `cuprum/_cleanup_windows.py`, `cuprum/_stream_capture_finalize.py`,
 `cuprum/_stream_late_io.py`, `cuprum/_stream_writer_completion.py`,
 `cuprum/_process_owner_seams.py`, `cuprum/_stdio_binding_guards.py`,
-`cuprum/_stdio_diagnostics.py`,
-`cuprum/stdio_events.py`, `cuprum/_subprocess_timeout.py`,
+`cuprum/_stdio_diagnostics.py`, `cuprum/stdio_events.py`,
+`cuprum/_subprocess_timeout.py`,
 `cuprum/_subprocess_deadline.py`, `cuprum/_subprocess_rendezvous.py`,
 `cuprum/_subprocess_task_outcomes.py`, `cuprum/_stream_consumer_errors.py`,
 `cuprum/_subprocess_wait.py`, `cuprum/_stream_drain.py`,
