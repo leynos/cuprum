@@ -184,6 +184,8 @@ async def _close_child_stdin(ctx: _CollectionContext) -> None:
     forced release there is the same best-effort abort a completed close makes
     of an already-closed pipe.
     """
+    # Imported here to keep the stdin module off the load path of the pipeline
+    # internals; a module-level import would cycle at load time.
     from cuprum._subprocess_stdin import _abort_stdin_transport, _close_stdin
 
     stdin = getattr(ctx.process, "stdin", None)
