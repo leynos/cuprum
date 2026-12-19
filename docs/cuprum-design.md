@@ -5175,10 +5175,10 @@ failure, so fail-fast may terminate stages still running, including a
 downstream stage that had stopped reading but not yet exited; the recorded
 status and captured output of every stage remain in `PipelineResult.stages`.
 Nothing is released when the transport is absent, and a `RuntimeError` or
-`OSError` from `close()` is logged at `DEBUG` and suppressed so teardown still
-completes; an already-closing transport may finish the closure itself. Only the
-timeout path releases: EOF, `DOWNSTREAM_CLOSED`, the writerless drain and
-cancellation are unchanged.
+`OSError` from `close()` is logged at `WARNING` with `reason=close_failed` and
+suppressed so teardown still completes; an already-closing transport may finish
+the closure itself. Only the timeout path releases: EOF, `DOWNSTREAM_CLOSED`,
+the writerless drain and cancellation are unchanged.
 
 The release is best-effort, so it makes the hang unlikely rather than
 impossible. A finite burst can outlast the 0.25 s window before the producer
