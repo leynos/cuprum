@@ -9,20 +9,27 @@ records survive a deadline or a malformed frame.
 from __future__ import annotations
 
 import asyncio
+import dataclasses as dc
+import errno
 import logging
 import time
 import typing as typ
 
+import pytest
+
 if typ.TYPE_CHECKING:
-    import pytest
+    import socket
 
     from cuprum._supervisor_channel import _AsyncFrameReader
 
+from cuprum import TimeoutExpired
+from cuprum._supervisor_protocol import encode_frame
 from cuprum._supervisor_reclaim import (
     _reclaim_supervisor,
     _ReclaimContext,
     report_reclaim,
 )
+from cuprum._supervisor_spawn import spawn_supervised_process
 from cuprum.unittests._supervisor_review_support import (
     _COMMAND_PID,
     _SUPERVISOR_PID,
@@ -32,12 +39,198 @@ from cuprum.unittests._supervisor_review_support import (
     _MalformedThenEndReader,
     _posix_only,
     _ReapedDelegate,
+    _spawn_config,
     _StartedThenEndReader,
     _StartedThenStallsReader,
     _UnreapableDelegate,
 )
 
 pytestmark = _posix_only
+
+
+class _ReclaimSupervisorDelegate:
+    """A supervisor delegate that has already been reaped."""
+
+    pid = _SUPERVISOR_PID
+    stdin = None
+    stdout = None
+    stderr = None
+
+    def close_output_transports(self) -> None:
+        """Accept the failed-startup stdio release."""
+
+    def kill(self) -> None:
+        """Accept a forced kill that is never needed."""
+
+    async def wait(self) -> int:
+        """Report the supervisor's own status at once."""
+        await asyncio.sleep(0)
+        return 0
+
+
+def _frame_started(pid: int) -> bytes:
+    """Encode a started record naming *pid*."""
+    return encode_frame({"type": "started", "pid": pid})
+
+
+def _frame_pre_command_failure() -> bytes:
+    """Encode a spawn-stage failure, which confirms no command existed."""
+    return encode_frame({
+        "type": "error",
+        "stage": "spawn",
+        "errno": errno.ENOENT,
+        "message": "no such file or directory",
+        "filename": None,
+    })
+
+
+def _patch_supervisor_start(
+    monkeypatch: pytest.MonkeyPatch,
+    parent: socket.socket,
+) -> None:
+    """Make the production spawn path use *parent* and a reaped supervisor."""
+
+    async def start(_config: object) -> tuple[object, socket.socket]:
+        """Return a delegate whose supervisor has already been reaped."""
+        await asyncio.sleep(0)
+        return _ReclaimSupervisorDelegate(), parent
+
+    monkeypatch.setattr("cuprum._supervisor_spawn._start_with_deadline", start)
+
+
+class _OverrunningSupervisor:
+    """A supervisor whose graceful wait outlives the shared budget."""
+
+    pid = _SUPERVISOR_PID
+
+    def __init__(self, clock: list[float]) -> None:
+        """Share *clock* with the wait that exhausts the deadline."""
+        self.clock = clock
+        self.killed = False
+        self.wait_calls = 0
+
+    def kill(self) -> None:
+        """Record the forced kill."""
+        self.killed = True
+
+    async def wait(self) -> int:
+        """Exhaust the deadline during the graceful wait."""
+        self.wait_calls += 1
+        if self.wait_calls == 1:
+            self.clock[0] += 0.3
+            raise TimeoutError
+        msg = "the forced wait must not run after the deadline"
+        raise AssertionError(msg)
+
+
+@_posix_only
+def test_a_pre_command_failure_reclaims_without_a_missing_record(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    socket_pair: tuple[socket.socket, socket.socket],
+) -> None:
+    """A confirmed pre-command failure keeps its error and reports no gap.
+
+    The production spawn path reads the supervisor's failure record, records
+    that no command could exist, and reclaims the supervisor. Reporting must
+    suppress the missing-record warning because there is no subtree whose
+    cleanup could be unproven, and the caller's own ``FileNotFoundError`` must
+    reach it unchanged.
+    """
+    parent, child = socket_pair
+    child.sendall(_frame_pre_command_failure())
+    child.close()
+    _patch_supervisor_start(monkeypatch, parent)
+
+    with (
+        caplog.at_level(logging.WARNING, logger="cuprum._group_teardown"),
+        pytest.raises(FileNotFoundError),
+    ):
+        asyncio.run(spawn_supervised_process(_spawn_config()))
+
+    assert "cuprum.supervised_record_missing" not in caplog.text, (
+        "a confirmed pre-command failure must not report missing cleanup; got "
+        f"{caplog.messages!r}"
+    )
+
+
+@_posix_only
+def test_a_silent_startup_exit_reports_an_unknown_command_pid(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    socket_pair: tuple[socket.socket, socket.socket],
+) -> None:
+    """A silent startup exit keeps its error and reports unknown cleanup."""
+    parent, child = socket_pair
+    child.close()
+    _patch_supervisor_start(monkeypatch, parent)
+
+    with (
+        caplog.at_level(logging.WARNING, logger="cuprum._group_teardown"),
+        pytest.raises(RuntimeError, match="exited before reporting"),
+    ):
+        asyncio.run(spawn_supervised_process(_spawn_config()))
+
+    assert "cuprum.supervised_record_missing" in caplog.text, (
+        f"a silent startup exit must report unproven cleanup; got {caplog.messages!r}"
+    )
+    assert "pid=None" in caplog.text, (
+        "no started record was recovered, so the command pid must be unknown; "
+        f"got {caplog.messages!r}"
+    )
+
+
+@_posix_only
+def test_a_reaped_startup_recovers_the_command_pid_for_its_report(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    socket_pair: tuple[socket.socket, socket.socket],
+) -> None:
+    """A record recovered during reclaim names the command in the report.
+
+    The handshake times out before it reads the started record, so the host
+    does not know the command existed. The reclaim drains the channel and
+    recovers that record; the missing-record report must name the recovered
+    command rather than leaving the pid unknown or naming the supervisor.
+    """
+    parent, child = socket_pair
+    _patch_supervisor_start(monkeypatch, parent)
+
+    async def case() -> None:
+        """Delay the started record until after the handshake has expired."""
+
+        async def publish() -> None:
+            """Send the started record, then close the control channel."""
+            await asyncio.sleep(0.15)
+            child.sendall(_frame_started(_COMMAND_PID))
+            child.close()
+
+        publisher = asyncio.ensure_future(publish())
+        config = dc.replace(
+            _spawn_config(),
+            deadline=time.monotonic() + 0.05,
+            configured_timeout=0.05,
+        )
+        try:
+            with pytest.raises(TimeoutExpired):
+                await spawn_supervised_process(config)
+        finally:
+            await asyncio.gather(publisher, return_exceptions=True)
+
+    with caplog.at_level(logging.WARNING, logger="cuprum._group_teardown"):
+        asyncio.run(case())
+
+    assert "cuprum.supervised_record_missing" in caplog.text, (
+        "a recovered command without a final record must be reported; got "
+        f"{caplog.messages!r}"
+    )
+    assert f"pid={_COMMAND_PID}" in caplog.text, (
+        f"the report must name the recovered command pid; got {caplog.messages!r}"
+    )
+    assert f"pid={_SUPERVISOR_PID}" not in caplog.text, (
+        "the supervisor's own pid must not be reported as the command's; got "
+        f"{caplog.messages!r}"
+    )
 
 
 def _reclaim_and_report(
@@ -77,6 +270,31 @@ def test_an_unreapable_supervisor_is_reported(
     assert elapsed < 0.4, (
         "the reclaim must stay within its shared budget; "
         f"took {elapsed:.3f}s for a 0.2s budget"
+    )
+
+
+def test_a_late_graceful_wait_leaves_no_fresh_forced_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A graceful wait that exhausts the shared deadline skips the forced wait."""
+    monkeypatch.setattr("cuprum._supervisor_reclaim._RECLAIM_TIMEOUT_S", 0.2)
+    clock = [100.0]
+    monkeypatch.setattr("cuprum._supervisor_reclaim._monotonic", lambda: clock[0])
+    delegate = _OverrunningSupervisor(clock)
+
+    result = asyncio.run(
+        _reclaim_supervisor(
+            typ.cast("asyncio.subprocess.Process", delegate),
+        )
+    )
+
+    assert result.status is None, (
+        f"an expired reclaim must have no status; got {result.status!r}"
+    )
+    assert delegate.killed, "the expired graceful wait must send the forced kill"
+    assert delegate.wait_calls == 1, (
+        "the forced wait must not receive a fresh half-budget after the deadline; "
+        f"the supervisor was waited for {delegate.wait_calls} times"
     )
 
 

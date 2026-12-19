@@ -45,6 +45,11 @@ if typ.TYPE_CHECKING:
 _RECLAIM_TIMEOUT_S = 2.0
 
 
+def _monotonic() -> float:
+    """Return the running loop's monotonic clock."""
+    return asyncio.get_running_loop().time()
+
+
 def _request_termination(control: socket.socket) -> None:
     """Ask a supervisor to clean up, ignoring a channel that is already gone.
 
@@ -245,14 +250,18 @@ async def _reap_within_budget(
         The supervisor's status and the records it published, either of which
         may be missing.
     """
-    loop = asyncio.get_running_loop()
-    deadline = loop.time() + _RECLAIM_TIMEOUT_S
+    deadline = _monotonic() + _RECLAIM_TIMEOUT_S
     # The budget is split evenly between the graceful wait and the forced wait
     # after SIGKILL, so the two together never exceed the one deadline. A
     # supervisor that settles early leaves the rest of the budget to the
     # record drain below.
     half = _RECLAIM_TIMEOUT_S / 2
-    status = await _reap_or_kill(delegate, grace_s=half, forced_s=half)
+    status = await _reap_or_kill(
+        delegate,
+        grace_s=half,
+        forced_s=half,
+        deadline=deadline,
+    )
     if status is None or reader is None:
         return status, _ReclaimedRecords()
     # The drain gets only what the reap left of the shared budget, so a channel
@@ -260,7 +269,7 @@ async def _reap_within_budget(
     # A reaped supervisor keeps its status even when its records went unread.
     # The reap may already have spent the whole budget; a negative remainder
     # then expires at once, which is the intended "no time left to read" case.
-    remaining = max(0.0, deadline - loop.time())
+    remaining = max(0.0, deadline - _monotonic())
     # The drain writes into a record the caller owns, so whatever it recovered
     # before the deadline expires survives the cancellation of its coroutine.
     # Replacing the result with an empty one would discard a started record the
@@ -280,24 +289,30 @@ async def _reap_or_kill(
     *,
     grace_s: float,
     forced_s: float,
+    deadline: float,
 ) -> int | None:
     """Reap the supervisor, killing it once if the graceful wait expires.
 
     *grace_s* and *forced_s* are the shares of the reclaim budget each wait
-    may spend, so the caller's shared deadline bounds both waits combined.
+    may spend, capped by the absolute *deadline* so a late first wait cannot
+    leave the forced wait a fresh half-budget.
 
     Returns
     -------
     int | None
         The supervisor's status, or ``None`` when even the forced wait expired.
     """
+    grace_timeout = max(0.0, min(grace_s, deadline - _monotonic()))
     try:
-        return await asyncio.wait_for(delegate.wait(), grace_s)
+        return await asyncio.wait_for(delegate.wait(), grace_timeout)
     except TimeoutError:
         with contextlib.suppress(OSError):
             delegate.kill()
+    forced_timeout = max(0.0, min(forced_s, deadline - _monotonic()))
+    if forced_timeout <= 0.0:
+        return None
     try:
-        return await asyncio.wait_for(delegate.wait(), forced_s)
+        return await asyncio.wait_for(delegate.wait(), forced_timeout)
     except TimeoutError:
         return None
 

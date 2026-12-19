@@ -20,10 +20,10 @@ from cuprum import (
 )
 from cuprum.unittests._supervised_descendants_support import (
     _linux_only,
+    _reap_on_failure,
     _reap_on_failure_async,
     assert_running,
     captured_text,
-    kill_recorded_worker,
     start_tree,
     supervised_context,
     tree_command,
@@ -178,10 +178,8 @@ def test_a_lost_final_record_bounds_a_survivor_holding_the_pipes(
             output=RunOutputOptions(capture=True),
         )
 
-    try:
+    with _reap_on_failure(pid_file, context="lost-final worker"):
         result = asyncio.run(run_case())
         assert result.exit_code == 0, (
             f"the command's status must survive a lost final record; got {result!r}"
         )
-    finally:
-        kill_recorded_worker(pid_file, context="lost-final worker")

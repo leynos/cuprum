@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import dataclasses as dc
+import logging
 import os
 import signal
 import sys
@@ -45,6 +46,8 @@ if typ.TYPE_CHECKING:
     from pathlib import Path
 
     from cuprum.sh import CommandResult, SafeCmd
+
+_LOGGER = logging.getLogger(__name__)
 
 # Child subreaping is a Linux facility, and the policy is refused elsewhere.
 _linux_only = pytest.mark.skipif(
@@ -255,12 +258,12 @@ async def wait_dead(pid: int, *, context: str) -> None:
     unreaped zombie still answers ``kill(pid, 0)``, so the router asks the
     scheduler state instead, through the same probe the descendant-tree tests
     use. A host that can answer neither way says nothing about the worker, so
-    the case fails rather than silently passing.
+    the explicit exit assertion skips rather than failing on an unobservable
+    host.
     """
     observed = await asyncio.to_thread(_observe_exit_within, pid, _EXIT_WINDOW_S)
-    assert observed is not ExitObservation.UNOBSERVABLE, (
-        f"{context}: the host cannot observe whether pid {pid} exited"
-    )
+    if observed is ExitObservation.UNOBSERVABLE:
+        pytest.skip(f"{context}: the host cannot observe whether pid {pid} exited")
     assert observed is ExitObservation.EXITED, (
         f"{context}: process {pid} must have exited; observed {observed.name}"
     )
@@ -276,9 +279,8 @@ async def wait_reaped(pid: int, *, context: str) -> None:
     for ``ProcessLookupError``, which only a reaped pid produces.
     """
     reaped = await asyncio.to_thread(_reaped_within, pid, _EXIT_WINDOW_S)
-    assert reaped is not None, (
-        f"{context}: the host cannot observe whether pid {pid} was reaped"
-    )
+    if reaped is None:
+        pytest.skip(f"{context}: the host cannot observe whether pid {pid} was reaped")
     assert reaped, (
         f"{context}: process {pid} must be reaped, not merely exited; an "
         "unreaped zombie still answers a null signal"
@@ -311,38 +313,122 @@ def _observe_exit_within(pid: int, seconds: float) -> ExitObservation:
     return observed
 
 
+def _read_recorded_pid(pid_file: Path, *, context: str) -> int | None:
+    """Return the pid recorded in *pid_file*, or ``None`` when it is absent.
+
+    Returns
+    -------
+    int | None
+        The recorded positive pid, or ``None`` when no file exists.
+
+    Raises
+    ------
+    RuntimeError
+        If the file exists but is empty or does not contain a positive pid.
+    """
+    try:
+        contents = pid_file.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None
+    stripped = contents.strip()
+    if not stripped:
+        msg = f"{context}: pid file {pid_file} is empty"
+        raise RuntimeError(msg)
+    try:
+        pid = int(stripped)
+    except ValueError as error:
+        msg = f"{context}: pid file {pid_file} is malformed: {stripped!r}"
+        raise RuntimeError(msg) from error
+    if pid <= 0:
+        msg = f"{context}: pid file {pid_file} names invalid pid {pid}"
+        raise RuntimeError(msg)
+    return pid
+
+
 def os_kill_and_wait(pid_file: Path, *, context: str) -> None:
     """Kill the worker recorded in *pid_file*, then require it to exit.
 
     Readiness is the pid file itself, so an absent file means the worker never
-    armed and there is nothing to clean up. The kill is best-effort: the run
-    under test may already have removed the worker.
+    armed and there is nothing to clean up. A file that exists but is empty,
+    malformed, unreadable, cannot be observed, or whose worker survives
+    ``SIGKILL`` is a cleanup failure and is raised rather than reported as
+    success.
     """
     kill_recorded_worker(pid_file, context=context)
+
+
+def _observe_cleanup_state(
+    pid: int,
+    *,
+    context: str,
+    phase: str,
+) -> ExitObservation:
+    """Return the worker's cleanup state, raising when it is unobservable."""
+    observed = observe_exit(pid)
+    if observed is ExitObservation.UNOBSERVABLE:
+        msg = f"{context}: cannot observe process {pid} {phase} cleanup"
+        raise RuntimeError(msg)
+    return observed
+
+
+def _require_cleanup_exit(
+    pid: int,
+    *,
+    context: str,
+) -> None:
+    """Require the worker to be observed exited, raising on failure."""
+    final = _observe_exit_within(pid, _EXIT_WINDOW_S)
+    if final is ExitObservation.UNOBSERVABLE:
+        msg = f"{context}: cannot observe process {pid} after cleanup"
+        raise RuntimeError(msg)
+    if final is ExitObservation.RUNNING:
+        msg = f"{context}: process {pid} survived SIGKILL"
+        raise RuntimeError(msg)
+
+
+def _stop_recorded_worker(pid: int, *, context: str) -> None:
+    """Signal a running recorded worker and require it to exit."""
+    observed = _observe_cleanup_state(pid, context=context, phase="before")
+    if observed is ExitObservation.RUNNING:
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(pid, signal.SIGKILL)
+    _require_cleanup_exit(pid, context=context)
 
 
 def kill_recorded_worker(pid_file: Path, *, context: str) -> int | None:
     """Kill a recorded worker if it is still running and return its pid.
 
-    This is a cleanup helper for ``finally`` blocks. It never skips and never
-    raises for a missing pid file; a still-running survivor is signalled and
-    then waited for best-effort so an active assertion failure is never
-    replaced by a cleanup outcome.
+    This is a cleanup helper for ``finally`` blocks. An absent pid file means
+    the worker never armed and returns ``None``. Any other failure to read,
+    parse, observe, or signal the worker is raised so cleanup errors are never
+    silently converted into success; the shared fallback contexts report such
+    an error beside an active test failure instead of replacing it.
 
     Returns
     -------
     int | None
         The recorded pid, or ``None`` when the worker never wrote its file.
     """
-    _ = context
-    if not pid_file.exists():
+    pid = _read_recorded_pid(pid_file, context=context)
+    if pid is None:
         return None
-    pid = int(pid_file.read_text())
-    if observe_exit(pid) is ExitObservation.RUNNING:
-        with contextlib.suppress(ProcessLookupError):
-            os.kill(pid, signal.SIGKILL)
-    _observe_exit_within(pid, _EXIT_WINDOW_S)
+    _stop_recorded_worker(pid, context=context)
     return pid
+
+
+def _report_cleanup_error(
+    context: str,
+    error: BaseException,
+    active: BaseException,
+) -> None:
+    """Record a cleanup error beside the test failure it must not replace."""
+    _LOGGER.warning(
+        "supervised worker cleanup failed context=%s error=%s: %s",
+        context,
+        type(error).__name__,
+        error,
+    )
+    active.add_note(f"cleanup failed for {context}: {type(error).__name__}: {error}")
 
 
 @contextlib.contextmanager
@@ -351,15 +437,20 @@ def _reap_on_failure(pid_file: Path, *, context: str) -> cabc.Iterator[None]:
 
     A run that returns unexpectedly, or an assertion that fails before the
     case reaches its own cleanup, would otherwise leave the sessioned worker
-    alive for the rest of the session. The fallback only kills a survivor, so
-    a case that already proved the worker dead is unaffected; a case that
-    asserts the worker is gone does so inside this context, before the
-    fallback can mask a leak.
+    alive for the rest of the session. A cleanup error is reported beside an
+    active failure without replacing it; a successful body still raises it so
+    cleanup cannot silently fail. A case that asserts the worker is gone does
+    so inside this context, before the fallback can mask a leak.
     """
     try:
         yield
-    finally:
-        os_kill_and_wait(pid_file, context=context)
+    except BaseException as active:
+        try:
+            os_kill_and_wait(pid_file, context=context)
+        except Exception as error:  # ruff: ignore[blind-except] - preserve the active failure.
+            _report_cleanup_error(context, error, active)
+        raise
+    os_kill_and_wait(pid_file, context=context)
 
 
 @contextlib.asynccontextmanager
@@ -371,27 +462,19 @@ async def _reap_on_failure_async(
     """Give an async case the same fallback reap as the sync helper.
 
     A case already running a loop cannot use the synchronous helper: its
-    fallback reaps through ``asyncio.run``, which refuses to nest.
+    fallback reaps through ``asyncio.run``, which refuses to nest. Cleanup runs
+    off the loop and follows the sync helper's failure rules: a cleanup error
+    is reported beside an active failure, and raised when the body succeeded.
     """
-    _ = context
     try:
         yield
-    finally:
-        # File IO goes to a thread: this runs on the case's own event loop,
-        # and a blocking read here would stall the loop the reap is settling.
-        contents = await asyncio.to_thread(
-            lambda: pid_file.read_text(encoding="utf-8") if pid_file.exists() else ""
-        )
-        if contents:
-            pid = int(contents)
-            running = await asyncio.to_thread(
-                lambda: observe_exit(pid) is ExitObservation.RUNNING
-            )
-            if running:
-                with contextlib.suppress(ProcessLookupError):
-                    os.kill(pid, signal.SIGKILL)
-            # Best-effort wait: cleanup must never replace an active failure.
-            await asyncio.to_thread(_observe_exit_within, pid, _EXIT_WINDOW_S)
+    except BaseException as active:
+        try:
+            await asyncio.to_thread(os_kill_and_wait, pid_file, context=context)
+        except Exception as error:  # ruff: ignore[blind-except] - preserve the active failure.
+            _report_cleanup_error(context, error, active)
+        raise
+    await asyncio.to_thread(os_kill_and_wait, pid_file, context=context)
 
 
 __all__ = [

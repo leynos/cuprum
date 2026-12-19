@@ -25,19 +25,22 @@ _LAST_STANDARD_FD = 2
 def above_standard(descriptor: int) -> int:
     """Move *descriptor* above the three standard streams when necessary.
 
-    The function takes ownership of *descriptor* in every outcome: it is
-    closed once relocated, and also when relocation fails, so a caller that
-    hands a descriptor over never has to close it again.
+    The function consumes the input descriptor and returns the descriptor the
+    caller now owns and must close. When the input is already above 2 it is
+    returned unchanged; otherwise it is duplicated above 2 and the input is
+    closed. If relocation fails, the input is closed and the error propagates.
 
     Parameters
     ----------
     descriptor : int
-        The open descriptor to keep out of the standard-stream slots.
+        The open descriptor to keep out of the standard-stream slots. The
+        function consumes it.
 
     Returns
     -------
     int
-        A descriptor number above 2.
+        A descriptor number above 2, which the caller must close. It may be
+        the unchanged input descriptor.
 
     Raises
     ------

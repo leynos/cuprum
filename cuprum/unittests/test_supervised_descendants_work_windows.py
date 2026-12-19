@@ -20,7 +20,7 @@ from cuprum import (
 )
 from cuprum.unittests._supervised_descendants_support import (
     _linux_only,
-    os_kill_and_wait,
+    _reap_on_failure,
     supervised_context,
     tree_command,
 )
@@ -83,7 +83,7 @@ def test_a_lost_final_record_keeps_on_time_work(
             ),
         )
 
-    try:
+    with _reap_on_failure(pid_file, context="lost-final on-time worker"):
         result = asyncio.run(run_case())
         assert started, "the callback must have started"
         assert set(completed) == {"leader-ready", "worker-ready"}, (
@@ -97,8 +97,6 @@ def test_a_lost_final_record_keeps_on_time_work(
         assert result.exit_code == 0, (
             f"on-time work must survive an unproven cleanup; got {result!r}"
         )
-    finally:
-        os_kill_and_wait(pid_file, context="lost-final on-time worker")
 
 
 def test_a_lost_final_record_without_a_timeout_settles_callback_work(
@@ -139,7 +137,7 @@ def test_a_lost_final_record_without_a_timeout_settles_callback_work(
             ),
         )
 
-    try:
+    with _reap_on_failure(pid_file, context="no-timeout worker"):
         result = asyncio.run(run_case())
         assert started, "the callback must have started"
         # Both ready lines must complete: a drain that settled after one would
@@ -151,8 +149,6 @@ def test_a_lost_final_record_without_a_timeout_settles_callback_work(
         assert result.exit_code == 0, (
             f"the command's result must survive the callback work; got {result!r}"
         )
-    finally:
-        os_kill_and_wait(pid_file, context="no-timeout worker")
 
 
 def _record_pipe_window(
@@ -244,7 +240,7 @@ def test_a_callback_can_start_during_the_eof_window(
             ),
         )
 
-    try:
+    with _reap_on_failure(pid_file, context="eof-start worker"):
         result = asyncio.run(run_case())
         assert "late-line" in ran, "the late line callback must have run"
         late_start = next(
@@ -263,5 +259,3 @@ def test_a_callback_can_start_during_the_eof_window(
         assert result.exit_code == 0, (
             f"the callback must finish within its budget; got {result!r}"
         )
-    finally:
-        os_kill_and_wait(pid_file, context="eof-start worker")

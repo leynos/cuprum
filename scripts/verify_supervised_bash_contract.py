@@ -53,7 +53,19 @@ _FAILURE_STATUS = 7
 _CHILD = r"""
 trap '' TERM
 setsid sh -c 'echo "$$" > "$1"; exec sleep 60' sh "$WORKER_MARKER" &
-while [ ! -s "$WORKER_MARKER" ]; do sleep 0.01; done
+worker=$!
+polls=${READINESS_POLLS:-100}
+interval=${READINESS_POLL_INTERVAL:-0.05}
+while [ ! -s "$WORKER_MARKER" ]; do
+    if [ "$polls" -le 0 ]; then
+        printf 'the bash worker did not signal readiness within its bound\n' >&2
+        kill -KILL "$worker" 2>/dev/null || true
+        wait "$worker" 2>/dev/null || true
+        exit 1
+    fi
+    polls=$((polls - 1))
+    sleep "$interval"
+done
 printf 'coverage: 87.5%%\n'
 printf 'coverage-note\n' >&2
 printf '{"percent": 87.5}\n' > "$GC_COVERAGE_OUTPUT"

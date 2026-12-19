@@ -1555,3 +1555,24 @@ monkeypatches `sys.platform` but still needs `os.memfd_create`; the case is now
 marked Linux-only and deselected with the other supervised cases, which the
 manifest gathers through `_supervision_deselections`, and the developer guide
 counts six Linux-only deselections.
+
+Round 48 closed the remaining follow-up threads. The bounded settlement now
+reports its own abandonment on both outer paths — a caller-cancellation
+allowance that expires and an expired reclaim window — through one shared
+reporter that the direct route also uses, with regressions that keep the inner
+settlement pending while asserting the warning and patch `_READER_SETTLE_S`
+where `_stream_drain_bound` reads it. The exit reconciliation gained a
+production-path parked-reader case that checks the inner drain's
+`ConsumerAbandoned` report without forcing the outer warning. Reclaim reporting
+gained production-path tests through `spawn_supervised_process` for a confirmed
+pre-command failure, a silent startup exit, and a recovered started record
+without a final record. The worker-readiness fixtures in the two supervised
+contract scripts now bound their parent waits, treat EOF as a failure, and have
+regression tests for readiness, a stalled worker, and an early-exiting worker.
+The supervised-descendant test helpers now skip explicit exit assertions on an
+unobservable host, treat unreadable, empty, malformed, unobservable, or
+unsignallable cleanup as an error rather than success, and report that error
+beside an active test failure in both fallback contexts; direct cleanup callers
+now use those contexts. The reclaim grace and forced waits share one deadline,
+`above_standard` and the spawn builders document descriptor ownership, and the
+forced-wait remainder is asserted exactly.

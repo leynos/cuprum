@@ -40,6 +40,27 @@ from cuprum._subprocess_wait import _drain_context
 
 _LOGGER = logging.getLogger(__name__)
 
+
+def _report_abandoned_settlement(
+    logger: logging.Logger,
+    *,
+    pid: int | None,
+    allowance_s: float,
+) -> None:
+    """Report a settlement abandoned when its cleanup allowance expired.
+
+    The record intentionally omits captured payloads and exception text: those
+    belong to the caller's output, not to a bounded warning.
+    """
+    logger.warning(
+        "reconciliation_abandoned_at_cleanup_allowance",
+        extra={
+            "cuprum_pid": pid,
+            "cuprum_cleanup_allowance_s": allowance_s,
+        },
+    )
+
+
 if typ.TYPE_CHECKING:
     from cuprum._subprocess_execution import _SubprocessExecution
     from cuprum._subprocess_stream_reconcile import _Reconcile
@@ -110,6 +131,11 @@ async def _reconcile_bounded(
         _cancel_settlement(settle, ctx.tasks)
         await _await_settlement_after_cancellation(settle)
         if not settle.done():
+            _report_abandoned_settlement(
+                _LOGGER,
+                pid=ctx.pid,
+                allowance_s=_INCOMPLETE_CLEANUP_DRAIN_S,
+            )
             await _release_abandoned_run(ctx)
         raise
     finally:
@@ -184,8 +210,12 @@ async def _reclaim_expired_settlement(
             # and let the run report an incomplete cleanup; `wait_for` would
             # instead wait for the cancelled settlement to finish, which a
             # reader that ignores cancellation never does.
-            _cancel_settlement(settle, ctx.tasks)
-            await _release_abandoned_run(ctx)
+            await _abandon_settlement(
+                settle,
+                ctx,
+                logger=_LOGGER,
+                allowance_s=_INCOMPLETE_CLEANUP_DRAIN_S,
+            )
 
 
 async def _settle_within_window(
@@ -257,3 +287,20 @@ def _cancel_settlement(
     """Cancel the settlement and every run-owned consumer again."""
     settle.cancel()
     _cancel_consumers(tasks)
+
+
+async def _abandon_settlement(
+    settle: asyncio.Future[typ.Any],
+    ctx: _CollectionContext,
+    *,
+    logger: logging.Logger,
+    allowance_s: float,
+) -> None:
+    """Report, cancel, and release a settlement abandoned at its allowance."""
+    _report_abandoned_settlement(
+        logger,
+        pid=ctx.pid,
+        allowance_s=allowance_s,
+    )
+    _cancel_settlement(settle, ctx.tasks)
+    await _release_abandoned_run(ctx)
