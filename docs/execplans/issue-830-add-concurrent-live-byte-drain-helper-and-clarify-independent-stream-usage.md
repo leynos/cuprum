@@ -225,8 +225,14 @@ needed no budget increase, and the split-module style there is reused here.
   own measured early-closure paragraph (both descriptor-close behaviour on
   Windows and the Python stream-object distinction are now stated
   consistently), and the newly exported `collector` helper needed a full
-  NumPy-style docstring. Both are applied. GitHub CI on `7fdef2822` is green
-  except two checks still running at the time of the edit.
+  NumPy-style docstring. Both are applied, pushed as `b694a3ecf`. A final
+  review pass on that commit asked for two users' guide wording refinements:
+  closing the original `sys.stdout` object is distinguished from an owning
+  wrapper, and a child must flush buffered output or close `sys.stdout` before
+  closing descriptor 1. Both are applied. CI on `7fdef2822` passed every check
+  except `coverage`, whose one failure was the unrelated
+  `test_concurrent_adopters_keep_each_other_reentrant` in
+  `tests/test_ci_environment_lock_ancestry_contract.py`; the new head reruns it.
 - [ ] Milestone 4: final gate pass, draft pull request readiness, merge.
 
 ### Standing dispositions
