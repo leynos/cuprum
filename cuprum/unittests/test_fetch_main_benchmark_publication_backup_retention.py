@@ -12,12 +12,27 @@ import logging
 import os
 import pathlib as pth
 import stat
+import typing as typ
+from contextlib import contextmanager
 
 import pytest
 
-from benchmarks._archive_cleanup import discard_backup
-from benchmarks._archive_fs import identity
+import benchmarks._archive_cleanup as cleanup_module
+from benchmarks._archive_cleanup import discard_backup, discard_backups
+from benchmarks._archive_fs import (
+    closing_descriptor,
+    identity,
+    operations_available,
+)
 from benchmarks._archive_state import _BackupOwner, _FileSignature, _signature_of
+
+if typ.TYPE_CHECKING:
+    import collections.abc as cabc
+
+_ANCHORED_ONLY = pytest.mark.skipif(
+    not operations_available(),
+    reason="anchored directory operations are unavailable",
+)
 
 
 def _install_os_refusals(
@@ -87,6 +102,7 @@ def _install_path_refusals(
     monkeypatch.setattr(pth.Path, "chmod", record_chmod)
 
 
+@_ANCHORED_ONLY
 def test_hard_linked_backup_is_never_cleared_or_removed(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: pth.Path,
@@ -105,12 +121,13 @@ def test_hard_linked_backup_is_never_cleared_or_removed(
     except OSError:
         pytest.skip("hard links are unavailable on this filesystem")
     expected = _signature_of(backup.lstat())
-    output_fd = os.open(tmp_path, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
-    chmods: list[int] = []
-    _install_os_refusals(monkeypatch, backup, chmods)
-    _install_path_refusals(monkeypatch, backup, live, chmods)
+    with closing_descriptor(
+        os.open(tmp_path, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    ) as output_fd:
+        chmods: list[int] = []
+        _install_os_refusals(monkeypatch, backup, chmods)
+        _install_path_refusals(monkeypatch, backup, live, chmods)
 
-    try:
         with caplog.at_level(logging.WARNING):
             removed = discard_backup(
                 backup,
@@ -118,8 +135,6 @@ def test_hard_linked_backup_is_never_cleared_or_removed(
                 output_fd=output_fd,
                 output_root=tmp_path,
             )
-    finally:
-        os.close(output_fd)
 
     assert removed is False, "a hard-linked backup must not be reported removed"
     assert backup.exists(), "the shared inode must survive"
@@ -138,21 +153,21 @@ def _discard_in(
     expected: _FileSignature,
 ) -> bool:
     """Discard *backup* below *output_root* with its recorded identity."""
-    output_fd = os.open(
-        output_root,
-        os.O_RDONLY | getattr(os, "O_DIRECTORY", 0),
-    )
-    try:
+    with closing_descriptor(
+        os.open(
+            output_root,
+            os.O_RDONLY | getattr(os, "O_DIRECTORY", 0),
+        )
+    ) as output_fd:
         return discard_backup(
             backup,
             owner=_BackupOwner(expected, identity(output_fd)),
             output_fd=output_fd,
             output_root=output_root,
         )
-    finally:
-        os.close(output_fd)
 
 
+@_ANCHORED_ONLY
 def test_replaced_backup_entry_is_left_untouched(
     tmp_path: pth.Path,
     caplog: pytest.LogCaptureFixture,
@@ -177,6 +192,7 @@ def test_replaced_backup_entry_is_left_untouched(
     ), "the changed backup must be reported"
 
 
+@_ANCHORED_ONLY
 def test_missing_backup_is_treated_as_removed(tmp_path: pth.Path) -> None:
     """An already-absent backup path is reported as gone."""
     removed = _discard_in(
@@ -186,3 +202,80 @@ def test_missing_backup_is_treated_as_removed(tmp_path: pth.Path) -> None:
     )
 
     assert removed is True, "an absent backup must count as already removed"
+
+
+@_ANCHORED_ONLY
+def test_discard_backups_continues_after_a_parent_lookup_failure(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: pth.Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """One unreadable backup parent must not strand the remaining backups."""
+    first = tmp_path / "first.backup"
+    second = tmp_path / "second.backup"
+    first.write_text("first", encoding="utf-8")
+    second.write_text("second", encoding="utf-8")
+    first_destination = tmp_path / "first.json"
+    second_destination = tmp_path / "second.json"
+    real_open = cleanup_module.open_existing_parent
+
+    @contextmanager
+    def fail_first_parent(
+        root_fd: int,
+        parts: cabc.Sequence[str],
+        *,
+        destination: pth.Path,
+    ) -> cabc.Iterator[int | None]:
+        """Refuse to open the first backup's parent."""
+        if destination == first:
+            msg = "parent unreadable"
+            raise PermissionError(msg)
+        with real_open(root_fd, parts, destination=destination) as parent_fd:
+            yield parent_fd
+
+    monkeypatch.setattr(
+        cleanup_module,
+        "open_existing_parent",
+        fail_first_parent,
+    )
+    with closing_descriptor(
+        os.open(tmp_path, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    ) as output_fd:
+        parent = identity(output_fd)
+        owners = {
+            first_destination: _BackupOwner(
+                _signature_of(first.lstat()),
+                parent,
+            ),
+            second_destination: _BackupOwner(
+                _signature_of(second.lstat()),
+                parent,
+            ),
+        }
+        with caplog.at_level(logging.WARNING):
+            failed = discard_backups(
+                {
+                    first_destination: first,
+                    second_destination: second,
+                },
+                owners=owners,
+                output_fd=output_fd,
+                output_root=tmp_path,
+            )
+
+    assert failed == {first_destination: first}, (
+        "only the backup whose parent lookup failed must remain"
+    )
+    assert first.exists(), "the unreadable backup must be retained"
+    assert not second.exists(), "the next backup must still be removed"
+    reported = [record.getMessage() for record in caplog.records]
+    detail = (
+        "the original failure must name the backup, destination, and cause; "
+        f"{reported!r}"
+    )
+    assert any(
+        str(first) in message
+        and str(first_destination) in message
+        and "parent unreadable" in message
+        for message in reported
+    ), detail

@@ -159,35 +159,3 @@ def _close_after_rejection(error: BaseException, descriptor: int) -> None:
         os.close(descriptor)
     except OSError as close_error:
         error.add_note(f"descriptor {descriptor} could not be closed: {close_error}")
-
-
-def open_regular_path(path: pth.Path) -> tuple[int, os.stat_result]:
-    """Open an existing regular file by path for reading.
-
-    Parameters
-    ----------
-    path : pathlib.Path
-        File to open without following a final link.
-
-    Returns
-    -------
-    tuple[int, os.stat_result]
-        The new descriptor the caller must close, and its status.
-
-    Raises
-    ------
-    ValueError
-        If the entry is not a regular file.
-    OSError
-        If the entry cannot be opened or inspected.
-    """  # ruff: ignore[docstring-extraneous-exception] - helpers reject non-regular entries.
-    try:
-        descriptor = os.open(path, _READ_OPEN)
-    except OSError as error:
-        _reject_link(path, error)
-        raise
-    try:
-        return descriptor, _regular_status(descriptor, destination=path)
-    except BaseException as error:
-        _close_after_rejection(error, descriptor)
-        raise

@@ -140,11 +140,31 @@ _BACKUP_STATUSES = (
 )
 
 
+def _symlinks_supported() -> bool:
+    """Probe once whether this host can create a symbolic link."""
+    with tempfile.TemporaryDirectory() as tmp:
+        target = pth.Path(tmp) / "target"
+        target.write_bytes(b"")
+        link = pth.Path(tmp) / "link"
+        try:
+            link.symlink_to(target)
+        except OSError:
+            return False
+    return True
+
+
+_SUPPORTED_BACKUP_STATUSES = tuple(
+    status
+    for status in _BACKUP_STATUSES
+    if status != "symlink" or _symlinks_supported()
+)
+
+
 @st.composite
 def _backup_cases(draw: st.DrawFn) -> tuple[list[str], bool]:
     """Generate backup entry states and whether recorded identities are used."""
     count = draw(st.integers(min_value=0, max_value=4))
-    statuses = [draw(st.sampled_from(_BACKUP_STATUSES)) for _ in range(count)]
+    statuses = [draw(st.sampled_from(_SUPPORTED_BACKUP_STATUSES)) for _ in range(count)]
     return statuses, draw(st.booleans())
 
 

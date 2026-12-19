@@ -67,7 +67,7 @@ def test_keyboard_interrupt_rolls_back_publication(
             raise KeyboardInterrupt
         real_install(request, source_fd, destination_fd)
 
-    patch_install(monkeypatch, interrupt_second)
+    installed = patch_install(monkeypatch, interrupt_second)
 
     with pytest.raises(KeyboardInterrupt):
         extract_artefact_archive(
@@ -76,6 +76,9 @@ def test_keyboard_interrupt_rolls_back_publication(
             limits=_limits(),
         )
 
+    assert installed == ["a.json"], (
+        "only the member renamed before the interrupt may be recorded"
+    )
     assert existing.read_text(encoding="utf-8") == "keep", (
         "the interrupted publication should restore the earlier destination"
     )

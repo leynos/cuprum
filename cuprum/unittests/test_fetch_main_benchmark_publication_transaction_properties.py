@@ -27,6 +27,7 @@ import benchmarks._archive_durability as durability_module
 import benchmarks._archive_fs as archive_fs
 import benchmarks._archive_publication as publication_module
 import benchmarks._archive_rollback as rollback_module
+import benchmarks._archive_rollback_sync as rollback_sync_module
 from benchmarks._archive_rollback import RollbackIncompleteError
 from benchmarks._artefact_archive import extract_artefact_archive
 from cuprum.unittests._artefact_archive_support import (
@@ -39,10 +40,12 @@ from cuprum.unittests._artefact_archive_support import (
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
+    from benchmarks._archive_directory_cleanup import CreatedDirectoryRemoval
     from benchmarks._archive_manifests import ManifestTarget
     from benchmarks._archive_ownership import _OwnershipRecheck
     from benchmarks._archive_preparation import _BackupRequest
     from benchmarks._archive_publication import StagedOutput, _InstallRequest
+    from benchmarks._archive_restore import _BackupRead
     from benchmarks._archive_state import _BackupOwner, _FileSignature
 
 _ANCHORED_ONLY = pytest.mark.skipif(
@@ -152,8 +155,9 @@ class _Observation:
     modes: dict[str, int | None]
     destinations: dict[str, pth.Path]
     staging_dirs: tuple[pth.Path, ...]
-    manifest_backups: frozenset[pth.Path] | None
+    manifest_backups: dict[pth.Path, str] | None
     backup_files: frozenset[pth.Path]
+    backup_contents: dict[pth.Path, str]
     restore_files: tuple[pth.Path, ...]
     nested_exists: bool
 
@@ -172,10 +176,14 @@ def _patch_commit_preparation(
         harness.commit_step("prepare-backup")
         real_prepare(request)
 
-    def create_manifest_directory(staging_fd: int) -> int:
+    def create_manifest_directory(
+        staging_fd: int,
+        *,
+        on_created: cabc.Callable[[tuple[int, int]], None] | None = None,
+    ) -> int:
         """Trace manifest-directory creation before delegating."""
         harness.commit_step("create-manifest-directory")
-        return real_create_manifest(staging_fd)
+        return real_create_manifest(staging_fd, on_created=on_created)
 
     def write_backup_manifest(
         backups: cabc.Mapping[pth.Path, pth.Path],
@@ -220,6 +228,7 @@ def _patch_commit_publish(
         *,
         payload_fd: int,
         previous: _FileSignature | None,
+        expected_identity: tuple[int, int],
     ) -> _FileSignature:
         """Trace mode application before delegating."""
         harness.commit_step("apply-staged-mode")
@@ -227,6 +236,7 @@ def _patch_commit_publish(
             output,
             payload_fd=payload_fd,
             previous=previous,
+            expected_identity=expected_identity,
         )
 
     def install(
@@ -279,47 +289,54 @@ def _patch_rollback_outputs(
     """Install rollback output tracing wrappers."""
     real_still_owned = rollback_module._still_owned
     real_copy = rollback_module._copy_with_metadata
-    real_replace = rollback_module._replace_path
-    real_unlink = pth.Path.unlink
+    real_replace = rollback_module._replace_entry
+    real_unlink = rollback_module._unlink_entry
 
     def still_owned(
+        parent_fd: int,
+        name: str,
+        *,
         destination: pth.Path,
         signature: _FileSignature | None,
     ) -> _OwnershipRecheck:
         """Trace an ownership recheck before delegating."""
         harness.rollback_step("still-owned")
-        return real_still_owned(destination, signature)
+        return real_still_owned(
+            parent_fd,
+            name,
+            destination=destination,
+            signature=signature,
+        )
 
     def copy_with_metadata(
-        source: pth.Path,
+        source: _BackupRead,
         sink: typ.IO[bytes],
         *,
-        path: pth.Path,
-        expected: _FileSignature | None,
+        temporary: pth.Path,
     ) -> None:
         """Trace a restore copy before delegating."""
         harness.rollback_step("copy-with-metadata")
-        real_copy(source, sink, path=path, expected=expected)
+        real_copy(source, sink, temporary=temporary)
 
-    def replace_path(source: pth.Path, destination: pth.Path) -> None:
+    def replace_entry(
+        parent_fd: int,
+        source_name: str,
+        destination: pth.Path,
+    ) -> None:
         """Trace a restore rename before delegating."""
         harness.rollback_step("replace-path")
-        real_replace(source, destination)
+        real_replace(parent_fd, source_name, destination)
 
-    def unlink(
-        self: pth.Path,
-        *,
-        missing_ok: bool = False,
-    ) -> None:
+    def unlink_entry(parent_fd: int, destination: pth.Path) -> None:
         """Trace unlink of a member destination before delegating."""
-        if self in harness.destinations:
+        if destination in harness.destinations:
             harness.rollback_step("unlink-destination")
-        real_unlink(self, missing_ok=missing_ok)
+        real_unlink(parent_fd, destination)
 
     monkeypatch.setattr(rollback_module, "_still_owned", still_owned)
     monkeypatch.setattr(rollback_module, "_copy_with_metadata", copy_with_metadata)
-    monkeypatch.setattr(rollback_module, "_replace_path", replace_path)
-    monkeypatch.setattr(pth.Path, "unlink", unlink)
+    monkeypatch.setattr(rollback_module, "_replace_entry", replace_entry)
+    monkeypatch.setattr(rollback_module, "_unlink_entry", unlink_entry)
 
 
 def _patch_rollback_cleanup(
@@ -327,15 +344,15 @@ def _patch_rollback_cleanup(
     harness: _Harness,
 ) -> None:
     """Install rollback durability and cleanup tracing wrappers."""
-    real_sync_directory = durability_module._sync_directory
+    real_sync_directory = rollback_sync_module._sync_directory_descriptor
     real_discard = durability_module.discard_backup
     real_remove_created = durability_module.remove_created_directories
     real_sync_created_parents = durability_module._sync_verified_directories
 
-    def sync_directory(directory: pth.Path) -> None:
+    def sync_directory(descriptor: int, *, directory: pth.Path) -> None:
         """Trace a rollback directory sync before delegating."""
         harness.rollback_step("sync-rollback-directory")
-        real_sync_directory(directory)
+        real_sync_directory(descriptor, directory=directory)
 
     def discard_backup(
         backup: pth.Path,
@@ -354,11 +371,11 @@ def _patch_rollback_cleanup(
         )
 
     def remove_created_directories(
-        directories: cabc.Mapping[pth.Path, tuple[int, int]],
+        directories: cabc.Mapping[pth.Path, tuple[int, int] | None],
         *,
         root_fd: int,
         output_root: pth.Path,
-    ) -> set[pth.Path]:
+    ) -> CreatedDirectoryRemoval:
         """Trace created-directory removal before delegating."""
         harness.rollback_step("remove-created-directories")
         return real_remove_created(
@@ -376,7 +393,11 @@ def _patch_rollback_cleanup(
         harness.rollback_step("sync-created-parents")
         real_sync_created_parents(root_fd, root, parents)
 
-    monkeypatch.setattr(durability_module, "_sync_directory", sync_directory)
+    monkeypatch.setattr(
+        rollback_sync_module,
+        "_sync_directory_descriptor",
+        sync_directory,
+    )
     monkeypatch.setattr(durability_module, "discard_backup", discard_backup)
     monkeypatch.setattr(
         durability_module,
@@ -401,8 +422,8 @@ def _seed_existing(output_root: pth.Path, scenario: _Scenario) -> None:
 
 def _manifest_backups(
     staging_dirs: tuple[pth.Path, ...],
-) -> frozenset[pth.Path] | None:
-    """Read named backup paths, or ``None`` when the manifest is missing."""
+) -> dict[pth.Path, str] | None:
+    """Read the backup-to-destination map, or ``None`` when it is missing."""
     if len(staging_dirs) != 1:
         return None
     manifest_path = staging_dirs[0] / "backup" / "manifest.json"
@@ -411,7 +432,7 @@ def _manifest_backups(
     except FileNotFoundError:
         return None
     manifest = json.loads(content)
-    return frozenset(pth.Path(key) for key in manifest)
+    return {pth.Path(key): value for key, value in manifest.items()}
 
 
 def _observe(
@@ -440,6 +461,7 @@ def _observe(
             if path.name.startswith(".artefact-") and path.is_dir()
         )
     )
+    backup_files = frozenset(output_root.rglob(".cuprum-*.backup"))
     return _Observation(
         operations=tuple(harness.operations),
         error=error,
@@ -448,7 +470,10 @@ def _observe(
         destinations=destinations,
         staging_dirs=staging_dirs,
         manifest_backups=_manifest_backups(staging_dirs),
-        backup_files=frozenset(output_root.rglob(".cuprum-*.backup")),
+        backup_files=backup_files,
+        backup_contents={
+            backup: backup.read_text(encoding="utf-8") for backup in backup_files
+        },
         restore_files=tuple(output_root.rglob(".cuprum-*.restore")),
         nested_exists=(output_root / "nested").exists(),
     )
@@ -573,14 +598,18 @@ def _assert_incomplete_rollback(
     # A consumed backup was deleted and removed from the record before the
     # refreshed manifest was written, so the manifest names exactly the backups
     # still on disk and never lists a consumed one.
-    assert observation.manifest_backups is not None, (
+    manifest_backups = observation.manifest_backups
+    assert manifest_backups is not None, (
         "incomplete recovery must retain a backup manifest"
     )
-    assert observation.manifest_backups == observation.backup_files, (
+    assert set(manifest_backups) == observation.backup_files, (
         "the backup manifest must name exactly the backups still on disk; "
-        f"manifest={observation.manifest_backups!r}, "
-        f"disk={observation.backup_files!r}"
+        f"manifest={manifest_backups!r}, disk={observation.backup_files!r}"
     )
+    for backup, destination_name in manifest_backups.items():
+        assert observation.backup_contents[backup] == _old_content(destination_name), (
+            f"backup {backup} must hold the original bytes of {destination_name}"
+        )
 
 
 @_ANCHORED_ONLY

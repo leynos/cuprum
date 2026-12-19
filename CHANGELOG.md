@@ -139,8 +139,11 @@ _Applications upgrading from 0.2.0-beta3 should follow
   `backup/manifest.json`, mapping each backup to its destination, and
   `backup/unresolved.json`, naming the outputs left pending; both are
   best-effort and either may be absent or stale if writing it fails. It then
-  raises `RollbackIncompleteError` chained to the original failure. A refresh
-  also keeps a destination's original permission bits
+  raises `RollbackIncompleteError` chained to the original failure. Staging
+  cleanup runs after publication returns: a failure there raises `OSError` with
+  the new outputs still installed and does not roll back publication, and
+  backup removal is best-effort, so a backup whose removal fails may remain on
+  disk. A refresh also keeps a destination's original permission bits
   ([#785](https://github.com/leynos/cuprum/issues/785)).
 
 - **A configured timeout is one budget from the spawn onwards, not one per

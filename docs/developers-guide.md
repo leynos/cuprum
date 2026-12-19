@@ -4905,17 +4905,22 @@ step fails.
 - Ownership is decided from an inode, size, modification-time, and
   permission-mode signature. Rollback refuses to overwrite a foreign writer, a
   mode change, or a symlink, and reports the destination as unresolved instead.
-  A replaced destination's recorded permission mode is applied to the staged
-  inode before the rename, and the signature recorded for publication is that
-  inode's, so a refresh cannot widen a file the operator had restricted and the
-  recorded signature stays accurate without a post-rename change.
-- On success every backup is removed except one that is itself a published
-  destination, which is left alone. On failure each destination this run
-  replaced is restored from its backup or removed when it had none, subject to
-  the ownership checks above; a destination whose ownership changed or whose
-  restore fails is left unresolved and reported, with staging retained. The
-  directories the run actually created are removed only while their identity is
-  unchanged.
+  The signature has a stated limit: a writer that rewrites the file in place
+  while preserving its inode, size, modification time, and mode cannot be
+  distinguished from the published file, so rollback may still treat that file
+  as owned. Change time is not included because a rename updates it. A replaced
+  destination's recorded permission mode is applied to the staged inode before
+  the rename, and the signature recorded for publication is that inode's, so a
+  refresh cannot widen a file the operator had restricted and the recorded
+  signature stays accurate without a post-rename change.
+- On success every backup that can be removed is removed, except one that is
+  itself a published destination, which is left alone; backup removal is
+  best-effort, so a backup whose removal fails is reported and retained. On
+  failure each destination this run replaced is restored from its backup or
+  removed when it had none, subject to the ownership checks above; a
+  destination whose ownership changed or whose restore fails is left unresolved
+  and reported, with staging retained. The directories the run actually created
+  are removed only while their identity is unchanged.
 - Backups, the manifests, replacements, and rollback changes are flushed and
   their directories synced by the durability pass in
   `benchmarks/_archive_durability.py`, which also drops settled backups. This
@@ -4949,6 +4954,9 @@ step fails.
   failed directory sync in the output root, still reads as incomplete recovery
   rather than a silent success. An interrupt during the rollback sync marks
   destinations in every directory the loop had not yet reached as pending.
+  Settled backup removal, created-directory removal, and the surviving-parent
+  sync are all attempted even when one fails; any failure among them is
+  reported as incomplete recovery and staging is retained.
 - The transaction's generated properties live in
   `cuprum/unittests/test_fetch_main_benchmark_publication_properties.py` and
   `cuprum/unittests/test_fetch_main_benchmark_publication_transaction_properties.py`;
@@ -4959,10 +4967,13 @@ step fails.
 Content validation finishes before publication starts. A publication error can
 still leave earlier files replaced; the transaction attempts to restore them
 under the ownership checks described above, and reports any destination it
-could not settle as unresolved while retaining staging. Directory descriptors
-prevent symlink redirection, but they cannot prevent a verified directory from
-being moved after the last check or a file from being replaced after
-publication.
+could not settle as unresolved while retaining staging. Staging cleanup runs
+only after publication succeeds: a staging-cleanup failure raises `OSError`
+with the new outputs installed and does not roll back publication, and backup
+removal is best-effort, so a retained backup may remain on disk. Directory
+descriptors prevent symlink redirection, but they cannot prevent a verified
+directory from being moved after the last check or a file from being replaced
+after publication.
 
 #### Concurrency guarantee
 

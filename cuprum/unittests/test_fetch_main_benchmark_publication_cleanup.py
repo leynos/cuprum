@@ -8,11 +8,15 @@ replacement of a recovery manifest.
 from __future__ import annotations
 
 import os
+import stat
 import typing as typ
 
 import pytest
 
 import benchmarks._archive_cleanup as cleanup_module
+import benchmarks._archive_fs as archive_fs
+import benchmarks._archive_manifest_directory as manifest_directory_module
+import benchmarks._archive_walk as archive_walk
 from benchmarks._archive_exclusive import _open_exclusive
 from benchmarks._archive_fs import closing_descriptor, identity
 from benchmarks._archive_manifest_directory import open_manifest_directory
@@ -33,8 +37,8 @@ if typ.TYPE_CHECKING:
     import pathlib as pth
 
 _ANCHORED_ONLY = pytest.mark.skipif(
-    os.name != "posix",
-    reason="anchored directory descriptors are POSIX-only",
+    not archive_fs.operations_available(),
+    reason="anchored directory operations are unavailable",
 )
 
 
@@ -48,6 +52,7 @@ def _assert_staging_and_temporaries_removed(output_dir: pth.Path) -> None:
     )
 
 
+@_ANCHORED_ONLY
 def test_backup_manifest_write_failure_publishes_nothing(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: pth.Path,
@@ -84,6 +89,7 @@ def test_backup_manifest_write_failure_publishes_nothing(
     _assert_staging_and_temporaries_removed(output_dir)
 
 
+@_ANCHORED_ONLY
 def test_backup_copy_failure_cleans_up_prepared_state(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: pth.Path,
@@ -107,7 +113,7 @@ def test_backup_copy_failure_cleans_up_prepared_state(
 
     monkeypatch.setattr("benchmarks._archive_preparation.os.link", fail_link)
     monkeypatch.setattr(
-        "benchmarks._archive_preparation.shutil.copyfileobj",
+        "benchmarks._archive_backup_copy.shutil.copyfileobj",
         fail_copy,
     )
 
@@ -124,6 +130,7 @@ def test_backup_copy_failure_cleans_up_prepared_state(
     _assert_staging_and_temporaries_removed(output_dir)
 
 
+@_ANCHORED_ONLY
 def test_read_only_backup_copy_is_cleared_before_removal(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: pth.Path,
@@ -132,29 +139,31 @@ def test_read_only_backup_copy_is_cleared_before_removal(
 
     Windows refuses to delete a read-only file until its attribute is cleared;
     the cleanup path is exercised here with the same refusal on any platform.
+    The unlink stub checks the backup's actual mode, so a chmod that pre-authorizes
+    removal without changing the mode would fail this test.
     """
     output_dir = tmp_path / "output"
     output_dir.mkdir()
     existing = output_dir / "a.json"
     existing.write_text("keep", encoding="utf-8")
-    cleared = {"backup": False}
-    requested: list[int] = []
+    existing.chmod(0o400)
+    observed_modes: list[int] = []
     real_unlink = cleanup_module._unlink_backup_entry
-    real_clear = cleanup_module._clear_read_only_backup
+
+    def backup_mode(parent_fd: int, name: str) -> int:
+        """Return the copied backup's current permission bits."""
+        status = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+        return stat.S_IMODE(status.st_mode)
 
     def windows_unlink(parent_fd: int, name: str) -> None:
-        """Refuse to remove a backup until its read-only bit is cleared."""
-        if ".backup" in name and not cleared["backup"]:
-            msg = "read-only"
-            raise PermissionError(msg)
-        real_unlink(parent_fd, name)
-
-    def record_chmod(parent_fd: int, name: str) -> None:
-        """Record that the backup's read-only bit was cleared."""
+        """Refuse to remove a backup until its mode is exactly 0o600."""
         if ".backup" in name:
-            requested.append(0o600)
-            cleared["backup"] = True
-        real_clear(parent_fd, name)
+            mode = backup_mode(parent_fd, name)
+            observed_modes.append(mode)
+            if mode != 0o600:
+                msg = "read-only"
+                raise PermissionError(msg)
+        real_unlink(parent_fd, name)
 
     def fail_link(*_args: object, **_kwargs: object) -> None:
         """Force the copied-backup fallback."""
@@ -162,7 +171,6 @@ def test_read_only_backup_copy_is_cleared_before_removal(
         raise OSError(msg)
 
     monkeypatch.setattr(cleanup_module, "_unlink_backup_entry", windows_unlink)
-    monkeypatch.setattr(cleanup_module, "_clear_read_only_backup", record_chmod)
     monkeypatch.setattr("benchmarks._archive_preparation.os.link", fail_link)
 
     extract_artefact_archive(
@@ -171,8 +179,10 @@ def test_read_only_backup_copy_is_cleared_before_removal(
         limits=_limits(),
     )
 
-    assert requested == [0o600], "the backup must be writable with owner-only mode"
-    assert cleared["backup"], "the copied backup must have its mode cleared"
+    assert 0o400 in observed_modes, "the first unlink must see the read-only mode"
+    assert observed_modes[-1] == 0o600, (
+        "the retry after clearing must see the backup's owner-only writable mode"
+    )
     assert existing.read_text(encoding="utf-8") == '{"new": true}', (
         "publication should succeed after clearing the backup"
     )
@@ -295,6 +305,7 @@ def test_manifest_write_syncs_the_parent_directory(
     )
 
 
+@_ANCHORED_ONLY
 def test_publication_syncs_parents_of_created_directories(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: pth.Path,
@@ -355,6 +366,7 @@ def test_open_exclusive_closes_the_descriptor_when_the_sink_fails(
     assert not path.exists(), "the partially created file must be removed"
 
 
+@_ANCHORED_ONLY
 def test_backup_copy_is_created_exclusively_with_owner_only_permissions(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: pth.Path,
@@ -400,6 +412,7 @@ def test_backup_copy_is_created_exclusively_with_owner_only_permissions(
     assert mode == 0o600, "the backup must be owner-only while it is copied"
 
 
+@_ANCHORED_ONLY
 def test_occupied_backup_candidate_is_not_claimed(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: pth.Path,
@@ -442,19 +455,33 @@ def test_occupied_backup_candidate_is_not_claimed(
     )
 
 
+@_ANCHORED_ONLY
 def test_foreign_created_directory_is_not_claimed(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: pth.Path,
 ) -> None:
-    """A directory another writer created first survives a failed run.
+    """A directory another writer creates first survives a failed run.
 
-    Directory creation records only the components this run actually created,
-    so a directory that already existed is never removed by cleanup.
+    The foreign directory appears after the walk saw it missing but before the
+    create call, so only the components this run actually created are claimed.
     """
     output_dir = tmp_path / "output"
     output_dir.mkdir()
     nested = output_dir / "nested"
-    nested.mkdir()
+    real_create = archive_walk.create_directory_entry
+    raced = {"done": False}
+
+    def create_foreign(parent_fd: int, name: str) -> bool:
+        """Create the directory as another writer before delegating."""
+        if name == "nested" and not raced["done"]:
+            os.mkdir(name, dir_fd=parent_fd)
+            raced["done"] = True
+        return real_create(parent_fd, name)
+
+    monkeypatch.setattr(
+        "benchmarks._archive_walk.create_directory_entry",
+        create_foreign,
+    )
     patch_install(monkeypatch, fail_on("b.json"))
 
     with pytest.raises(OSError, match="publication failed"):
@@ -467,12 +494,14 @@ def test_foreign_created_directory_is_not_claimed(
             limits=_limits(),
         )
 
+    assert raced["done"], "the foreign creation must race the create call"
     assert nested.is_dir(), "the foreign directory must be preserved"
     assert not any(nested.iterdir()), (
         "the rolled-back member must be removed from the foreign directory"
     )
 
 
+@_ANCHORED_ONLY
 def test_publication_failure_removes_created_directories(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: pth.Path,
@@ -493,3 +522,41 @@ def test_publication_failure_removes_created_directories(
         "the directory created for the published member must be removed"
     )
     assert not list(output_dir.rglob(".cuprum-*")), "no prepared temporary may remain"
+
+
+@_ANCHORED_ONLY
+def test_manifest_directory_identity_is_claimed_before_sync_failure(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: pth.Path,
+) -> None:
+    """A staging sync failure still leaves the created directory claimed."""
+    staging_dir = tmp_path / "staging"
+    staging_dir.mkdir()
+    captured: list[tuple[int, int]] = []
+
+    def fail_sync(_descriptor: int) -> None:
+        """Fail the staging-directory sync after creation."""
+        msg = "sync failed"
+        raise OSError(msg)
+
+    monkeypatch.setattr(
+        manifest_directory_module,
+        "_sync_manifest_descriptor",
+        fail_sync,
+    )
+    with (
+        closing_descriptor(
+            os.open(staging_dir, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+        ) as staging_fd,
+        pytest.raises(OSError, match="sync failed"),
+    ):
+        manifest_directory_module.create_manifest_directory(
+            staging_fd,
+            on_created=captured.append,
+        )
+
+    assert len(captured) == 1, "the created manifest directory must be claimed"
+    status = (staging_dir / "backup").stat()
+    assert captured[0] == (status.st_dev, status.st_ino), (
+        "the claimed identity must be the created manifest directory's"
+    )

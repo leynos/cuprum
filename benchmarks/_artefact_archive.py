@@ -13,8 +13,9 @@ publication: every member is staged under the pinned descriptors first, every
 replaced destination is backed up before the first rename, and a failure while
 publishing restores what this run replaced. A failure while removing the
 staging tree after publication succeeds raises ``OSError`` with the new outputs
-installed and the original backups already discarded. Recovery manifests are
-best-effort: either may be absent or stale when writing it fails.
+installed and does not roll back publication; backup removal is best-effort,
+so a retained backup may remain on disk. Recovery manifests are best-effort:
+either may be absent or stale when writing it fails.
 :mod:`benchmarks._archive_rollback` owns that recovery and
 :mod:`benchmarks._archive_publication` owns the containment each rename needs.
 """
@@ -326,8 +327,9 @@ def extract_artefact_archive(
         If the output-directory lock cannot be acquired, publication fails, or
         removing the staging tree fails after publication succeeds. A
         publication failure rolls back every destination this run replaced; a
-        staging-cleanup failure leaves the new outputs installed and the
-        original backups already discarded.
+        staging-cleanup failure leaves the new outputs installed and does not
+        roll back publication. Backup removal is best-effort, so a retained
+        backup may remain on disk.
     RollbackIncompleteError
         If rollback cannot restore an original destination, remove a newly
         published file, establish ownership because another writer intervened,

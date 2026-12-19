@@ -65,16 +65,21 @@ class StagedOutput:
 type PayloadRetired = cabc.Callable[[str], None]
 
 #: Callback invoked with each directory publication created, by root-relative
-#: components, its device/inode identity, and its parent's identity, so the
-#: caller can remove and sync exactly what it made.
+#: components, its device/inode identity (``None`` immediately after creation
+#: before the identity is known), and its parent's identity, so the caller can
+#: remove and sync exactly what it made.
 type DirectoryCreated = cabc.Callable[
-    [tuple[str, ...], tuple[int, int], tuple[int, int]],
+    [tuple[str, ...], tuple[int, int] | None, tuple[int, int]],
     None,
 ]
 
-#: Callback invoked with a verified destination parent directory and its
-#: identity before the rename, so the caller can sync exactly that directory.
-type ParentVerified = cabc.Callable[[pth.Path, tuple[int, int]], None]
+#: Callback invoked with the destination about to be installed, its verified
+#: parent directory, and that directory's identity before the rename, so the
+#: caller can attribute the rename and sync exactly that directory.
+type ParentVerified = cabc.Callable[
+    [pth.Path, pth.Path, tuple[int, int]],
+    None,
+]
 
 
 @dc.dataclass(frozen=True, slots=True)
@@ -209,8 +214,9 @@ class Publisher:
         directory this publication created, so a failed run can remove what
         it made.
     on_parent : ParentVerified or None
-        Called with each verified destination parent and its identity before
-        the rename, so commit can sync the directory that received it.
+        Called with each destination, its verified parent directory, and that
+        directory's identity before the rename, so commit can attribute the
+        rename and sync the directory that received it.
     expected : collections.abc.Mapping[pathlib.Path, _FileSignature or None]
         Signature each destination is expected to have during preparation.
         Every output's own destination is rechecked through the verified
@@ -331,7 +337,7 @@ class Publisher:
                     leaf=relative.parts[-1],
                 )
                 if self.on_parent is not None:
-                    self.on_parent(parent, identity(parent_fd))
+                    self.on_parent(output.destination, parent, identity(parent_fd))
                 self.install(
                     _InstallRequest(output.destination, output.payload_parts[-1]),
                     source_fd=source_fd,

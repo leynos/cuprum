@@ -1,30 +1,27 @@
 """Durability and settled-backup cleanup for benchmark artefact rollback.
 
 Once rollback has restored or removed the destinations it owns, the changed
-directories are synced and only then are the backups that protected them
-discarded. This module owns that post-decision pass: a backup is held until
-its restored destination's directory sync returns, and every cleanup failure
-or interruption is recorded so recovery retains staging instead of escaping
-to ordinary staging cleanup.
+directories are synced through identity-verified descriptors and only then are
+the backups that protected them discarded. This module owns that post-decision
+pass: a backup is held until its restored destination's directory sync returns,
+and every cleanup failure, including a backup that cannot be removed, or
+interruption is recorded so recovery retains staging instead of escaping to
+ordinary staging cleanup.
 """
 
 from __future__ import annotations
 
-import errno
 import typing as typ
 
 from benchmarks._archive_cleanup import (
     discard_backup,
     discard_backups,
-    remove_created_directories,
 )
+from benchmarks._archive_directory_cleanup import remove_created_directories
 from benchmarks._archive_recovery import raise_incomplete
+from benchmarks._archive_rollback_sync import _sync_rollback_directories
 from benchmarks._archive_state import _BackupOwner
-from benchmarks._archive_sync import (
-    _sync_directory,
-    _sync_directory_descriptor,
-    _sync_verified_directories,
-)
+from benchmarks._archive_sync import _sync_verified_directories
 
 __all__ = ["discard_settled_backups", "finalize_recovery"]
 
@@ -37,103 +34,6 @@ if typ.TYPE_CHECKING:
         _RecoveryContext,
         _RollbackState,
     )
-
-
-def _affected_in(state: _RollbackState, directory: pth.Path) -> set[pth.Path]:
-    """Return destinations whose parent is *directory*."""
-    return {
-        destination for destination in state.changed if destination.parent == directory
-    }
-
-
-def _mark_unresolved(state: _RollbackState, affected: cabc.Set[pth.Path]) -> None:
-    """Record *affected* destinations as neither failed nor resolved."""
-    state.failed.update(affected)
-    state.resolved.difference_update(affected)
-
-
-def _fail_directory_sync(
-    state: _RollbackState,
-    directory: pth.Path,
-    failure: BaseException,
-) -> None:
-    """Record a directory's failed probe or sync and its affected restores."""
-    state.failures.append(failure)
-    _mark_unresolved(state, _affected_in(state, directory))
-
-
-def _sync_one_rollback_directory(
-    state: _RollbackState,
-    directory: pth.Path,
-    context: _RecoveryContext,
-) -> None:
-    """Sync one rollback directory, recording whether its restores are durable."""
-    try:
-        _sync_directory(directory)
-    except FileNotFoundError:
-        msg = f"rollback directory is no longer a directory: {directory}"
-        _fail_directory_sync(state, directory, OSError(msg))
-        return
-    except OSError as exc:
-        # The root pathname can be replaced by a symlink or another entry after
-        # its descriptor is pinned; the pinned descriptor still names the root
-        # whose entries changed, so sync it directly rather than failing the
-        # rollback over the redirected name.
-        if directory != context.output_root or exc.errno not in {
-            errno.ENOTDIR,
-            errno.ELOOP,
-        }:
-            _fail_directory_sync(state, directory, exc)
-            return
-        try:
-            _sync_directory_descriptor(
-                context.output_root_fd,
-                directory=directory,
-            )
-        except OSError as descriptor_error:
-            _fail_directory_sync(state, directory, descriptor_error)
-            return
-    # The sync has returned, so this directory's restores are durable. The
-    # backups those restores no longer need are discarded by a separate step,
-    # so this pass only records durability.
-    state.synced.add(directory)
-
-
-def _sync_rollback_directories(
-    record: _PublishRecord,
-    state: _RollbackState,
-    context: _RecoveryContext,
-) -> None:
-    """Sync every directory changed by rollback, recording sync failures.
-
-    The pass records which directories are durable in ``state.synced``; it
-    performs no cleanup, so an interruption leaves every backup in place.
-    """
-    try:
-        directories = {destination.parent for destination in state.changed}
-        directories.update(directory.parent for directory in record.created)
-        ordered = sorted(
-            directories,
-            key=lambda path: len(path.parts),
-            reverse=True,
-        )
-        for directory in ordered:
-            _sync_one_rollback_directory(state, directory, context)
-    except BaseException as exc:
-        # An interrupt is not an ordinary failure: every restored destination
-        # whose directory has not completed its sync must be reported. This
-        # handler spans the whole pass, so an interrupt raised while the
-        # directory set is being built is covered too. Directories that did
-        # complete are recorded in `state.synced` and stay resolved.
-        state.failures.append(exc)
-        unsynced = {
-            destination
-            for destination in state.changed
-            if destination.parent not in state.synced
-        }
-        _mark_unresolved(state, unsynced)
-        state.restored.difference_update(unsynced)
-        raise
 
 
 def _backup_owner(
@@ -190,7 +90,7 @@ def discard_settled_backups(
     *,
     output_fd: int,
     output_root: pth.Path,
-) -> None:
+) -> dict[pth.Path, pth.Path]:
     """Discard every backup that is not itself a published destination.
 
     Called once the transaction has finished either way: committed, or rolled
@@ -213,6 +113,13 @@ def discard_settled_backups(
         Borrowed descriptor for the pinned output root.
     output_root : pathlib.Path
         Resolved output root the backups are relative to.
+
+    Returns
+    -------
+    dict[pathlib.Path, pathlib.Path]
+        Destinations whose settled backup could not be removed, mapped to that
+        backup. Successful commit cleanup treats this as a warning; rollback
+        reports any remaining entry as incomplete cleanup.
     """
     pending = {
         destination: backup
@@ -231,6 +138,7 @@ def discard_settled_backups(
     for destination in pending:
         if destination not in failed:
             _forget_backup(record, destination)
+    return failed
 
 
 def _removed_parent_identities(
@@ -271,31 +179,70 @@ def _discard_after_sync(
         state.failures.append(exc)
 
 
+def _backup_cleanup_failure(
+    failed: cabc.Mapping[pth.Path, pth.Path],
+) -> OSError | None:
+    """Describe retained settled backups as a failure, if any remain."""
+    if not failed:
+        return None
+    retained = ", ".join(
+        f"{backup} for {destination}"
+        for destination, backup in sorted(
+            failed.items(),
+            key=lambda item: str(item[0]),
+        )
+    )
+    return OSError(f"cannot remove settled recovery backups: {retained}")
+
+
 def _clean_up_after_rollback(
     record: _PublishRecord,
     context: _RecoveryContext,
-) -> None:
-    """Discard settled backups, remove created directories, and sync parents."""
-    # A staged payload that never landed is still staging ownership, which
-    # the staging cleanup removes; it is not a failure of the rolled-back
-    # outputs.
-    discard_settled_backups(
-        record,
-        output_fd=context.output_root_fd,
-        output_root=context.output_root,
-    )
-    removed = remove_created_directories(
-        record.created,
-        root_fd=context.output_root_fd,
-        output_root=context.output_root,
-    )
-    parents = _removed_parent_identities(record, context, removed)
-    if parents:
-        _sync_verified_directories(
-            context.output_root_fd,
-            context.output_root,
-            parents,
+) -> list[BaseException]:
+    """Discard settled backups, remove created directories, and sync parents.
+
+    Every step is attempted even when an earlier one reports a failure, and
+    each failure is returned so ``finalize_recovery`` can report all of them.
+
+    Returns
+    -------
+    list[BaseException]
+        Failures raised by the cleanup steps, in the order attempted.
+    """
+    errors: list[BaseException] = []
+    try:
+        failed = discard_settled_backups(
+            record,
+            output_fd=context.output_root_fd,
+            output_root=context.output_root,
         )
+    except BaseException as exc:  # ruff: ignore[blind-except] - report and continue.
+        errors.append(exc)
+    else:
+        backup_failure = _backup_cleanup_failure(failed)
+        if backup_failure is not None:
+            errors.append(backup_failure)
+    try:
+        removal = remove_created_directories(
+            record.created,
+            root_fd=context.output_root_fd,
+            output_root=context.output_root,
+        )
+    except BaseException as exc:  # ruff: ignore[blind-except] - report and continue.
+        errors.append(exc)
+        return errors
+    errors.extend(error for _, error in removal.failures)
+    parents = _removed_parent_identities(record, context, removal.removed)
+    if parents:
+        try:
+            _sync_verified_directories(
+                context.output_root_fd,
+                context.output_root,
+                parents,
+            )
+        except BaseException as exc:  # ruff: ignore[blind-except] - report all.
+            errors.append(exc)
+    return errors
 
 
 def finalize_recovery(
@@ -305,9 +252,10 @@ def finalize_recovery(
 ) -> None:
     """Sync a complete rollback, clean up, and retain staging on any failure.
 
-    Every cleanup step is guarded so an interruption or failed parent sync is
-    recorded and reported through :func:`raise_incomplete`, retaining staging
-    with the backups that remain after whatever cleanup already completed.
+    Every cleanup step is guarded so an interruption, a failed parent sync, or
+    a backup that cannot be discarded is recorded and reported through
+    :func:`raise_incomplete`, retaining staging with the backups that remain
+    after whatever cleanup already completed.
     """
     try:
         _sync_rollback_directories(record, state, context)
@@ -321,7 +269,10 @@ def finalize_recovery(
     if state.failures:
         raise_incomplete(record, state, context)
     try:
-        _clean_up_after_rollback(record, context)
+        cleanup_errors = _clean_up_after_rollback(record, context)
     except BaseException as exc:  # ruff: ignore[blind-except] - interruptions must retain staging.
         state.failures.append(exc)
+        raise_incomplete(record, state, context)
+    if cleanup_errors:
+        state.failures.extend(cleanup_errors)
         raise_incomplete(record, state, context)

@@ -221,7 +221,7 @@ def _record_link_and_copy(
 
     monkeypatch.setattr("benchmarks._archive_preparation.os.link", record_link)
     monkeypatch.setattr(
-        "benchmarks._archive_preparation.shutil.copyfileobj",
+        "benchmarks._archive_backup_copy.shutil.copyfileobj",
         record_copy,
     )
 
@@ -305,14 +305,17 @@ def test_signature_failure_before_publish_preserves_existing(
     existing = output_dir / "a.json"
     existing.write_text("keep", encoding="utf-8")
 
-    def refuse_staged_signature(*_args: object, **_kwargs: object) -> _FileSignature:
+    def refuse_staged_observation(
+        *_args: object,
+        **_kwargs: object,
+    ) -> tuple[_FileSignature, tuple[int, int]]:
         """Fail when inspecting a staged payload."""
         msg = "signature unavailable"
         raise OSError(msg)
 
     monkeypatch.setattr(
-        "benchmarks._artefact_member_staging._staged_signature",
-        refuse_staged_signature,
+        "benchmarks._artefact_member_staging._staged_observation",
+        refuse_staged_observation,
     )
 
     with pytest.raises(OSError, match="signature unavailable"):
@@ -350,11 +353,17 @@ def test_failure_during_mode_application_restores_backup(
         *,
         payload_fd: int,
         previous: _FileSignature | None,
+        expected_identity: tuple[int, int],
     ) -> _FileSignature:
         """Interrupt the mode application for the second destination."""
         if output.destination.name == "b.json":
             raise KeyboardInterrupt
-        return real_apply(output, payload_fd=payload_fd, previous=previous)
+        return real_apply(
+            output,
+            payload_fd=payload_fd,
+            previous=previous,
+            expected_identity=expected_identity,
+        )
 
     monkeypatch.setattr(
         commit_module,
@@ -464,7 +473,7 @@ def test_publication_falls_back_to_copy_without_hard_links(
 
     monkeypatch.setattr("benchmarks._archive_preparation.os.link", fail_link)
     monkeypatch.setattr(
-        "benchmarks._archive_preparation.shutil.copyfileobj",
+        "benchmarks._archive_backup_copy.shutil.copyfileobj",
         record_copy,
     )
 

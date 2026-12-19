@@ -9,6 +9,7 @@ mode.
 from __future__ import annotations
 
 import dataclasses as dc
+import errno
 import os
 import stat
 import typing as typ
@@ -47,6 +48,9 @@ class _PublishRecord:
 
     expected: dict[pth.Path, _FileSignature | None] = dc.field(default_factory=dict)
     staged: dict[pth.Path, _FileSignature] = dc.field(default_factory=dict)
+    #: Device and inode identity of each staged payload, recorded at staging so
+    #: publication can reject a payload entry replaced before its rename.
+    staged_identities: dict[pth.Path, tuple[int, int]] = dc.field(default_factory=dict)
     previous: dict[pth.Path, _FileSignature | None] = dc.field(default_factory=dict)
     published: dict[pth.Path, _FileSignature | None] = dc.field(default_factory=dict)
     backups: dict[pth.Path, pth.Path] = dc.field(default_factory=dict)
@@ -62,8 +66,10 @@ class _PublishRecord:
     #: keyed by directory path.
     published_parents: dict[pth.Path, tuple[int, int]] = dc.field(default_factory=dict)
     #: Directories publication created, mapped to the device/inode identity
-    #: observed at creation so cleanup removes only the entry this run made.
-    created: dict[pth.Path, tuple[int, int]] = dc.field(default_factory=dict)
+    #: observed at creation. ``None`` records a creation whose identity could
+    #: not be established, so cleanup retains and reports it instead of
+    #: removing it by name.
+    created: dict[pth.Path, tuple[int, int] | None] = dc.field(default_factory=dict)
     #: Parent directory identity recorded when each created directory appeared.
     created_parents: dict[pth.Path, tuple[int, int]] = dc.field(default_factory=dict)
 
@@ -113,6 +119,27 @@ class _RecoveryContext:
     output_root_fd: int
     output_root_identity: tuple[int, int]
     cause: BaseException
+
+
+def _record_unique_identity(
+    recorded: dict[pth.Path, tuple[int, int]],
+    path: pth.Path,
+    observed: tuple[int, int],
+    *,
+    subject: str,
+) -> None:
+    """Record *observed*, rejecting a conflicting identity for *path*.
+
+    Raises
+    ------
+    OSError
+        If *path* already has a different recorded identity.
+    """
+    previous = recorded.get(path)
+    if previous is not None and previous != observed:
+        msg = f"{subject} changed identity during publication: {path}"
+        raise OSError(errno.ESTALE, msg, str(path))
+    recorded[path] = observed
 
 
 def _signature_of(file_stat: os.stat_result) -> _FileSignature:

@@ -8,7 +8,6 @@ verified through the pinned output root.
 
 from __future__ import annotations
 
-import errno
 import logging
 import os
 import stat
@@ -231,12 +230,23 @@ def discard_backups(
     failed: dict[pth.Path, pth.Path] = {}
     for destination, backup in backups.items():
         owner = owners.get(destination, _BackupOwner(None, None))
-        if not discard_backup(
-            backup,
-            owner=owner,
-            output_fd=output_fd,
-            output_root=output_root,
-        ):
+        try:
+            removed = discard_backup(
+                backup,
+                owner=owner,
+                output_fd=output_fd,
+                output_root=output_root,
+            )
+        except (OSError, ValueError) as exc:
+            failed[destination] = backup
+            _logger.warning(
+                "cannot remove recovery backup %s for destination %s: %s",
+                backup,
+                destination,
+                exc,
+            )
+            continue
+        if not removed:
             failed[destination] = backup
             _logger.warning(
                 "cannot remove recovery backup %s for destination %s",
@@ -271,115 +281,3 @@ def missing_directories(
         missing.add(current)
         current = current.parent
     return missing
-
-
-def remove_created_directories(
-    directories: cabc.Mapping[pth.Path, tuple[int, int]],
-    *,
-    root_fd: int,
-    output_root: pth.Path,
-) -> set[pth.Path]:
-    """Remove *directories*, deepest first, when they are empty and unchanged.
-
-    Parameters
-    ----------
-    directories : collections.abc.Mapping[pathlib.Path, tuple[int, int]]
-        Directories created by publication, mapped to the device/inode identity
-        recorded at creation. A directory whose current identity differs, is
-        already absent, or is non-empty is left in place. Unexpected removal
-        failures are reported after every directory has been attempted.
-    root_fd : int
-        Borrowed descriptor for the pinned output root.
-    output_root : pathlib.Path
-        Resolved output root *directories* are relative to.
-
-    Returns
-    -------
-    set[pathlib.Path]
-        The directories this call removed.
-
-    Raises
-    ------
-    OSError
-        If removing an owned empty directory failed for a reason other than
-        absence, a changed identity, or a non-empty directory.
-    """  # ruff: ignore[docstring-extraneous-exception] - failures are collected.
-    removed: set[pth.Path] = set()
-    unexpected: list[tuple[pth.Path, OSError]] = []
-    for directory, expected in sorted(
-        directories.items(),
-        key=lambda item: len(item[0].parts),
-        reverse=True,
-    ):
-        try:
-            did_remove = _remove_created_directory(
-                directory,
-                expected,
-                root_fd=root_fd,
-                output_root=output_root,
-            )
-        except OSError as exc:
-            unexpected.append((directory, exc))
-            continue
-        if did_remove:
-            removed.add(directory)
-    _raise_removal_errors(unexpected)
-    return removed
-
-
-def _raise_removal_errors(unexpected: list[tuple[pth.Path, OSError]]) -> None:
-    """Raise the first removal error with every other attached as a note."""
-    if not unexpected:
-        return
-    _, first_error = unexpected[0]
-    for other_directory, other_error in unexpected[1:]:
-        first_error.add_note(
-            f"also cannot remove created directory {other_directory}: {other_error}"
-        )
-    raise first_error
-
-
-def _rmdir_owned_entry(
-    parent_fd: int,
-    name: str,
-    expected: tuple[int, int],
-) -> bool:
-    """Remove *name* below *parent_fd* when it is the unchanged empty entry."""
-    try:
-        status = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
-    except FileNotFoundError:
-        return False
-    if (status.st_dev, status.st_ino) != expected:
-        return False
-    try:
-        os.rmdir(name, dir_fd=parent_fd)
-    except FileNotFoundError:
-        return False
-    except OSError as exc:
-        if exc.errno in {errno.ENOTEMPTY, errno.EEXIST}:
-            return False
-        raise
-    return True
-
-
-def _remove_created_directory(
-    directory: pth.Path,
-    expected: tuple[int, int],
-    *,
-    root_fd: int,
-    output_root: pth.Path,
-) -> bool:
-    """Remove one created directory, returning whether it was removed."""
-    try:
-        relative = directory.relative_to(output_root)
-    except ValueError as exc:
-        msg = f"created directory is outside the output root: {directory}"
-        raise OSError(errno.EINVAL, msg, str(directory)) from exc
-    with open_existing_parent(
-        root_fd,
-        relative.parts[:-1],
-        destination=directory,
-    ) as parent_fd:
-        if parent_fd is None:
-            return False
-        return _rmdir_owned_entry(parent_fd, directory.name, expected)
