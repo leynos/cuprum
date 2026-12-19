@@ -749,12 +749,8 @@ def test_a_failed_release_step_is_reported_at_warning_with_its_pid(
     assert "capture finalisation" in message, (
         f"the record must name the failed step; got {message!r}"
     )
-    assert "4000011" in message, (
-        f"the record must name the run's pid; got {message!r}"
-    )
-    assert "OSError" in message, (
-        f"the record must name the error type; got {message!r}"
-    )
+    assert "4000011" in message, f"the record must name the run's pid; got {message!r}"
+    assert "OSError" in message, f"the record must name the error type; got {message!r}"
     assert records[0].exc_info is not None, (
         "the warning must keep the traceback for the failure"
     )

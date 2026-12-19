@@ -5,9 +5,9 @@ when `main` took that number for the standalone-stdin policy, from 0035 the
 same day when `main` took that number for the worktree-environment policy, from
 0036 on 2026-12-16 when `main` took it for the session-leadership decision, and
 from 0037 the same day when `main` took it for the byte-handle teardown bound,
-from 0038 on 2026-12-17 when `main` took it for the containment and
-workload lifetime boundaries decision, and from 0039 on 2026-12-19 when `main`
-took it for the structured idle-observation decision.
+from 0038 on 2026-12-17 when `main` took it for the containment and workload
+lifetime boundaries decision, and from 0039 on 2026-12-19 when `main` took it
+for the structured idle-observation decision.
 
 ## Status
 
@@ -129,8 +129,8 @@ event, log record, and result field that carries a pid therefore names the
 command. The startup-reclamation diagnostic
 (`cuprum.supervised_reclaim_failed`) names the supervisor instead, because the
 process that did not exit is the supervisor; the host may have recovered a
-`started` record from the channel before reporting, but the command's own pid is
-not the process the diagnostic is about.
+`started` record from the channel before reporting, but the command's own pid
+is not the process the diagnostic is about.
 
 ### Cleanup
 
@@ -208,8 +208,8 @@ it waits for the supervisor. The frame is buffered if the supervisor is still
 starting and is read when it reaches its wait loop, so the command is cleaned
 up even though the host has stopped reading records. The host then spends one
 shared two-second budget on the supervisor: the graceful wait takes at most
-half, the forced wait after `SIGKILL` takes at most the other half, and draining
-any records left on the channel takes whatever remains. The host sends
+half, the forced wait after `SIGKILL` takes at most the other half, and
+draining any records left on the channel takes whatever remains. The host sends
 `SIGKILL` only as a last resort and closes the channel. A supervisor that
 outlives the budget is reported by the `cuprum.supervised_reclaim_failed`
 diagnostic rather than passed over in silence.
