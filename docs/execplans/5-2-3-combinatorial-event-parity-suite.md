@@ -147,7 +147,7 @@ The original ceilings were 2,400 net code lines and 26 non-ExecPlan files. The
 change exceeded both, the overrun was escalated rather than waived, and the
 repository owner authorized raising the ceilings to the figures above on
 2026-12-18 (D25). Measured at the rebased head (merge base `9a3cf2b0e`) the
-change is 8,741 net code lines over 46 code files and 52 non-ExecPlan files, so
+change is 8,852 net code lines over 46 code files and 52 non-ExecPlan files, so
 it is within both amended limits. Documentation (188 of 220), snapshots (8 of
 80) and configuration (0 of 20) were within their unchanged limits. The
 measured table, the budget account, and what was done to limit duplication,
@@ -423,6 +423,16 @@ Other triggers:
       summary and added per-cell expected-outcome validation (`bool(args.fault)
       and not cell.is_silent`), with a non-zero exit after the summary so
       `set -euo pipefail` stops the validation and fault loops.
+- [x] (2026-12-19) Pre-merge check repair (D30): the
+      `Testing (Property / Proof)`
+      warning was resolved by adding three Hypothesis property tests for
+      `_is_interleaving` to `cuprum/unittests/test_event_parity_echo_witness.py`
+      (valid shuffles accepted, mutations rejected, exhaustive oracle
+      agreement). The eight event-parity modules now collect 239 items; the
+      focused pinned run passed all 239 (114.39 s at load average 74-92; D20).
+      Budget figures updated to 8,852 net code lines over 46 files, 1,754
+      unit-test lines over 13 modules, 8,838 added Python (2,513 docstring),
+      and 52 non-ExecPlan files.
 
 ## Surprises & discoveries
 
@@ -976,6 +986,22 @@ take effect when the user approves the plan.
   validation or fault loop. This corrects the repeat procedure only; the
   recorded historical passes remain as recorded (D2).
 
+- D30. Decision (2026-12-19, pre-merge check repair): the
+  `Testing (Property / Proof)` pre-merge warning asked for a Hypothesis
+  property test of the multi-contributor echo interleaving invariant.
+  `_is_interleaving` now has three property tests in
+  `cuprum/unittests/test_event_parity_echo_witness.py`: generated valid
+  shuffles are accepted, generated mutations (duplicate, omit, truncate,
+  append) are rejected, and the witness agrees with an exhaustive brute-force
+  shuffle oracle on arbitrary candidates. The eight event-parity modules now
+  collect 239 items (236 at `dcbfaea95`); the pinned run on this head passed
+  239 items in 114.39 s at load average 74-92 (D20; the 236-item run at load
+  average 9.43-11.20 took 11.11 s; the three added property tests took 3.30 s
+  alone in the focused module). Budget figures now read code 8,852 net lines
+  over 46 files, unit tests 1,754 over 13 modules, 8,838 added Python lines
+  (1,510 blank, 220 comments, 2,513 docstring, 4,595 executable), and 52
+  non-ExecPlan files.
+
 ## Outcomes & retrospective
 
 Complete, within the size limits amended by the repository owner (D25).
@@ -984,21 +1010,23 @@ measurement the trigger specifies — 12.21 s for 233 items pinned to two
 processors, with the heavier-contention figures recorded beside it and their
 load (D20); on `dcbfaea95` the eight modules are 236 items and take 11.11 s
 pinned at load average 9.43-11.20 (slowest 0.61 s), or 12.48 s at load average
-about 20 (slowest 0.70 s) — and its `make test` half passed in full at
-`81b9a422b`, the head that carries the sequence comparison: **5,846 passed, 307
-skipped, 2 warnings, zero failures** for the Python suite, 312 of 312 nextest
-tests, and every doctest, at load average 5.99, exiting 0. Earlier runs on the
-same code had failed deadline-sensitive concurrency tests at load average 40
-and 128.75; those are recorded here because they show why the green run needed
-a quiet host, not because they implicated the change.
+about 20 (slowest 0.70 s), and the current head's 239 items took 114.39 s
+pinned at load average 74-92 (the three added property tests are covered by
+D30) — and its `make test` half passed in full at `81b9a422b`, the head that
+carries the sequence comparison: **5,846 passed, 307 skipped, 2 warnings, zero
+failures** for the Python suite, 312 of 312 nextest tests, and every doctest,
+at load average 5.99, exiting 0. Earlier runs on the same code had failed
+deadline-sensitive concurrency tests at load average 40 and 128.75; those are
+recorded here because they show why the green run needed a quiet host, not
+because they implicated the change.
 
 The `Tolerances` size ceilings were exceeded under the original 2,400 net code
 lines and 26 non-ExecPlan files, escalated, and raised by the repository owner
 to 10,000 lines and 60 files on 2026-12-18 (D25). Measured at the rebased head
-(merge base `9a3cf2b0e`) the change is 8,741 net code lines over 46 code files
+(merge base `9a3cf2b0e`) the change is 8,852 net code lines over 46 code files
 and 52 non-ExecPlan files, inside both amended limits. Documentation (188 of
 220), snapshots (8 of 80) and configuration (0 of 20) are within their
-unchanged limits. Of the 8,727 added Python lines, 4,511 are executable and the
+unchanged limits. Of the 8,838 added Python lines, 4,595 are executable and the
 rest is the NumPy docstrings that `interrogate --fail-under 100` forces and the
 splitting that the 400-line module cap forces. No section was cut and no check
 dropped to fit. The budget account — where the lines went and what was done to
@@ -1009,7 +1037,8 @@ paragraphs below.
    (the 112 specification items and six guard items: four guards and two
    parametrizations of the awaitable-dispatch guard), plus the seeded-fault,
    property, echo-witness, split-label, start-swap, and checker-hardening
-   modules — 236 items together across the eight event-parity modules, all of
+   modules — 239 items together across the eight event-parity modules on the
+   current head (236 before the three echo-witness property tests), all of
    which pass as one focused run. The whole suite passes as well; see criterion
    6 for the run and its load.
 2. Editing `_LineEventEmitter.emit_line` to pass `env=None` now fails three
@@ -1026,12 +1055,15 @@ paragraphs below.
    the measurement it names. The suite is eight event-parity modules, not four:
    the matrix, the seeded faults, the properties, the echo witness, the split
    labels, the start-swap control, the checker-hardening controls, and the
-   behaviour module, 236 items at `dcbfaea95` (233 at the 2026-12-15 run).
-   Pinned to two processors the 236 items took 11.11 s at load average
-   9.43-11.20 on 2026-12-19 (12.48 s at load average about 20; the 233-item run
-   took 12.21 s at load average 10.76 on 2026-12-15) — inside the plan's
-   60-second budget — and the slowest single item was 0.61 s (0.70 s at load
-   about 20; 0.82 s on 2026-12-15), well inside the ten-second trigger. An
+   behaviour module, 239 items on the current head (236 at `dcbfaea95`; 233 at
+   the 2026-12-15 run). Pinned to two processors the 236 items took 11.11 s at
+   load average 9.43-11.20 on 2026-12-19 (12.48 s at load average about 20; the
+   233-item run took 12.21 s at load average 10.76 on 2026-12-15) — inside the
+   plan's 60-second budget — and the slowest single item was 0.61 s (0.70 s at
+   load about 20; 0.82 s on 2026-12-15), well inside the ten-second trigger.
+   The 239-item run on the current head took 114.39 s at load average 74-92;
+   recorded with its load (D20) as host contention — the three added property
+   tests took 3.30 s alone in the focused module — not a change-size effect. An
    earlier run at load average 132 took about 112 s, but that was the
    then-current four modules and 165 items, not this set; it is recorded with
    its load (D20) as an observation about the host rather than as a breach of
@@ -1129,18 +1161,18 @@ What changed from the plan:
 
   | Category                             | Limit              | Measured                | Verdict |
   | ------------------------------------ | ------------------ | ----------------------- | ------- |
-  | Code (`*.py`, `*.feature`)           | 10,000 (was 2,400) | 8,741 net over 46 files | within  |
+  | Code (`*.py`, `*.feature`)           | 10,000 (was 2,400) | 8,852 net over 46 files | within  |
   | Documentation (`*.md`, no ExecPlans) | 220                | 188 net over 5 files    | within  |
   | Snapshots (`*.ambr`)                 | 80                 | 8 net over 1 file       | within  |
   | Configuration                        | 20                 | 0                       | within  |
   | Non-ExecPlan files                   | 60 (was 26)        | 52                      | within  |
 
   **How the budget was spent.** No production code changed: the diff is tests
-  and documentation. Of the 8,741 net code lines, 6,695 are the 30 harness
-  modules under `tests/helpers/event_parity/`, 1,643 are 13 unit-test modules
-  (1,666 added less 23 deleted), 366 are the two behaviour modules, and 37 are
-  the feature file. Of the 8,727 added Python lines, 1,491 are blank, 218
-  comments, 2,507 docstring and 4,511 executable. The cell count is still
+  and documentation. Of the 8,852 net code lines, 6,695 are the 30 harness
+  modules under `tests/helpers/event_parity/`, 1,754 are 13 unit-test modules
+  (1,777 added less 23 deleted), 366 are the two behaviour modules, and 37 are
+  the feature file. Of the 8,838 added Python lines, 1,510 are blank, 220
+  comments, 2,513 docstring and 4,595 executable. The cell count is still
   exactly the plan's 96 plus the 16 D12 items, so nothing was added to the
   matrix; what grew is what the checks see. Six review rounds demanded checks
   that had been missing — T4/T5 and then T6, the iterator and overlap
@@ -2575,3 +2607,11 @@ The repair's checks, all run sequentially:
   expected outcome (zero violations on a clean run; violations in every
   non-silent cell and none in a silent cell with a fault), and a mismatch exits
   non-zero after the summary so `set -euo pipefail` stops the loops.
+- 2026-12-19: pre-merge check repair (D30). The `Testing (Property / Proof)`
+  warning was resolved with three Hypothesis property tests for
+  `_is_interleaving` in `cuprum/unittests/test_event_parity_echo_witness.py`
+  (valid shuffles accepted, mutations rejected, exhaustive oracle agreement).
+  The eight event-parity modules now collect 239 items and the pinned hidden
+  run passed all 239 in 114.39 s at load average 74-92 (D20). Budget figures
+  now read code 8,852 net lines over 46 files, unit tests 1,754 over 13
+  modules, added Python 8,838 (2,513 docstring), and 52 non-ExecPlan files.

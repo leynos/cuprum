@@ -13,13 +13,63 @@ rewrite cannot pass by accident.
 
 from __future__ import annotations
 
+import string
+
 import pytest
+from hypothesis import HealthCheck, given, settings
+from hypothesis import strategies as st
 
 from tests.helpers.event_parity.echo_witness import (
     _ECHO_MISMATCH,
     _echo_problems,
     _is_interleaving,
 )
+
+_PROPERTY_SETTINGS = settings(
+    max_examples=80,
+    deadline=None,
+    derandomize=True,
+    suppress_health_check=[HealthCheck.too_slow],
+)
+
+# Distinct alphabets keep the two contributors' characters distinguishable, so
+# a same-length reordering is a real change to the sink.
+_LOWERCASE = st.sampled_from(string.ascii_lowercase)
+_DIGITS = st.sampled_from(string.digits)
+_CONTRIBUTOR_A = st.text(alphabet=_LOWERCASE, min_size=1, max_size=4)
+_CONTRIBUTOR_B = st.text(alphabet=_DIGITS, min_size=1, max_size=4)
+_ANY_CHARACTER = st.sampled_from(string.ascii_lowercase + string.digits)
+
+
+@st.composite
+def _interleaved_pair(draw: st.DrawFn) -> tuple[str, tuple[str, str]]:
+    """Draw two contributor texts and a valid shuffle of their characters."""
+    first = draw(_CONTRIBUTOR_A)
+    second = draw(_CONTRIBUTOR_B)
+    total = len(first) + len(second)
+    mask = draw(st.lists(st.booleans(), min_size=total, max_size=total))
+    remaining = (first, second)
+    taken = [0, 0]
+    chosen: list[str] = []
+    for prefer_first in mask:
+        index = 0 if prefer_first else 1
+        if taken[index] >= len(remaining[index]):
+            index = 1 - index
+        chosen.append(remaining[index][taken[index]])
+        taken[index] += 1
+    return "".join(chosen), (first, second)
+
+
+def _all_interleavings(first: str, second: str) -> set[str]:
+    """Return every interleaving of two contributor texts, by brute force."""
+    if not first:
+        return {second}
+    if not second:
+        return {first}
+    return {first[0] + rest for rest in _all_interleavings(first[1:], second)} | {
+        second[0] + rest for rest in _all_interleavings(first, second[1:])
+    }
+
 
 # Two contributors whose texts cannot be confused: no line text in the workload
 # is a substring of another, and these keep that property for the control.
@@ -115,4 +165,65 @@ def test_text_no_contribution_wrote_is_rejected() -> None:
 
     assert not _is_interleaving(echoed, (_A, _B)), (
         "a sink carrying text no contribution wrote must be rejected"
+    )
+
+
+@_PROPERTY_SETTINGS
+@given(pair=_interleaved_pair())
+def test_every_generated_interleaving_is_accepted(
+    pair: tuple[str, tuple[str, str]],
+) -> None:
+    """Any generated shuffle of two non-empty contributors is an interleaving."""
+    echoed, contributors = pair
+
+    assert _is_interleaving(echoed, contributors), (
+        f"a valid interleaving of {contributors!r} must be accepted: {echoed!r}"
+    )
+
+
+@st.composite
+def _candidate_pair(draw: st.DrawFn) -> tuple[str, tuple[str, str]]:
+    """Draw two contributor texts and an arbitrary candidate sink for them."""
+    first = draw(_CONTRIBUTOR_A)
+    second = draw(_CONTRIBUTOR_B)
+    length = len(first) + len(second)
+    candidate = draw(st.text(alphabet=_ANY_CHARACTER, min_size=0, max_size=length))
+    return candidate, (first, second)
+
+
+@_PROPERTY_SETTINGS
+@given(pair=_candidate_pair())
+def test_interleaving_matches_the_exhaustive_oracle(
+    pair: tuple[str, tuple[str, str]],
+) -> None:
+    """The witness agrees with brute-force membership in the shuffle set."""
+    candidate, contributors = pair
+    expected = candidate in _all_interleavings(*contributors)
+
+    assert _is_interleaving(candidate, contributors) == expected, (
+        f"witness disagreed with the exhaustive oracle for {candidate!r} "
+        f"against {contributors!r}"
+    )
+
+
+@_PROPERTY_SETTINGS
+@given(pair=_interleaved_pair())
+def test_generated_mutations_of_an_interleaving_are_rejected(
+    pair: tuple[str, tuple[str, str]],
+) -> None:
+    """Duplicating, omitting, truncating, or extending breaks the invariant."""
+    echoed, (first, second) = pair
+
+    assert not _is_interleaving(echoed, (first, second, first)), (
+        f"duplicating a contributor in {pair!r} must be rejected"
+    )
+    assert not _is_interleaving(echoed, (first,)), (
+        f"omitting a contributor from {pair!r} must be rejected"
+    )
+    if len(first) > 1:
+        assert not _is_interleaving(echoed, (first[:-1], second)), (
+            f"truncating a contributor in {pair!r} must be rejected"
+        )
+    assert not _is_interleaving(echoed + first[0], (first, second)), (
+        f"appending text to {pair!r} must be rejected"
     )
