@@ -546,3 +546,11 @@ doctests passed), `make markdownlint` (70 s, including spelling), `make nixie`
 12 skipped, plus 40 boundary-parity tests), `make boundary-contract` (479 s),
 and `make boundary-kani` (1015 s; all 13 reviewed harnesses passed, Kani
 0.67.0, CBMC 6.8.0).
+
+The hosted CI merge with `main` at `18c5d5c27` then exposed a merge-dependent
+failure: the new `cuprum/unittests/test_idle_observation.py` imported
+`RecordingCollector` from the deleted `_rust_pump_test_helpers` module. After
+rebasing onto that target, the import now points at
+`_pump_metrics_test_helpers`, and the missing docstring that the interrogate
+gate reported on the nested cancellation helper was added. `make check-fmt` and
+`make typecheck` pass on the rebased head.

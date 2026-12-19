@@ -106,6 +106,7 @@ class TestPumpStreamDispatch:
             task_holder: list[asyncio.Task[None]] = []
 
             async def wait_for_callbacks() -> None:
+                """Cancel the settlement wait before its callback completes."""
                 loop.call_soon(task_holder[0].cancel)
                 await _pipeline_streams._settle_paused_reader_callbacks()
 
