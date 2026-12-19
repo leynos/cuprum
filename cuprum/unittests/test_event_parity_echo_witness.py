@@ -8,7 +8,9 @@ neither: two copies of one contributor's text with another omitted left both
 sums unchanged, so the witness passed a sink it should have rejected. These
 tests pin the interleaving comparison against deterministic positive and
 negative controls, each naming the contribution it is about so that a general
-rewrite cannot pass by accident.
+rewrite cannot pass by accident. Generated cases also cover ambiguous choices
+when both contributors share a leading character, and a same-length sink that
+duplicates one contributor while omitting another.
 """
 
 from __future__ import annotations
@@ -39,15 +41,11 @@ _DIGITS = st.sampled_from(string.digits)
 _CONTRIBUTOR_A = st.text(alphabet=_LOWERCASE, min_size=1, max_size=4)
 _CONTRIBUTOR_B = st.text(alphabet=_DIGITS, min_size=1, max_size=4)
 _ANY_CHARACTER = st.sampled_from(string.ascii_lowercase + string.digits)
+_SHARED_SUFFIX = st.text(alphabet=_ANY_CHARACTER, min_size=1, max_size=3)
 
 
-@st.composite
-def _interleaved_pair(draw: st.DrawFn) -> tuple[str, tuple[str, str]]:
-    """Draw two contributor texts and a valid shuffle of their characters."""
-    first = draw(_CONTRIBUTOR_A)
-    second = draw(_CONTRIBUTOR_B)
-    total = len(first) + len(second)
-    mask = draw(st.lists(st.booleans(), min_size=total, max_size=total))
+def _shuffle(first: str, second: str, mask: list[bool]) -> str:
+    """Return the interleaving of two texts selected by a boolean mask."""
     remaining = (first, second)
     taken = [0, 0]
     chosen: list[str] = []
@@ -57,7 +55,33 @@ def _interleaved_pair(draw: st.DrawFn) -> tuple[str, tuple[str, str]]:
             index = 1 - index
         chosen.append(remaining[index][taken[index]])
         taken[index] += 1
-    return "".join(chosen), (first, second)
+    return "".join(chosen)
+
+
+@st.composite
+def _interleaved_pair(draw: st.DrawFn) -> tuple[str, tuple[str, str]]:
+    """Draw two contributor texts and a valid shuffle of their characters."""
+    first = draw(_CONTRIBUTOR_A)
+    second = draw(_CONTRIBUTOR_B)
+    total = len(first) + len(second)
+    mask = draw(st.lists(st.booleans(), min_size=total, max_size=total))
+    return _shuffle(first, second, mask), (first, second)
+
+
+@st.composite
+def _ambiguous_contributors(draw: st.DrawFn) -> tuple[str, str]:
+    """Draw two shared-alphabet contributors with the same leading character."""
+    lead = draw(_ANY_CHARACTER)
+    return lead + draw(_SHARED_SUFFIX), lead + draw(_SHARED_SUFFIX)
+
+
+@st.composite
+def _ambiguous_interleaved_pair(draw: st.DrawFn) -> tuple[str, tuple[str, str]]:
+    """Draw ambiguous contributors and a valid shuffle of their text."""
+    first, second = draw(_ambiguous_contributors())
+    total = len(first) + len(second)
+    mask = draw(st.lists(st.booleans(), min_size=total, max_size=total))
+    return _shuffle(first, second, mask), (first, second)
 
 
 def _all_interleavings(first: str, second: str) -> set[str]:
@@ -103,6 +127,13 @@ _B = "b-one\nb-two\n"
             (_A, _B),
             "each contribution split into two, alternating",
             id="split-contributions",
+        ),
+        pytest.param(
+            "acab",
+            ("ab", "ac"),
+            "two contributions with the same leading character, interleaved "
+            "so a greedy match that takes from the wrong contributor fails",
+            id="ambiguous-leading-character",
         ),
     ],
 )
@@ -181,11 +212,24 @@ def test_every_generated_interleaving_is_accepted(
     )
 
 
+@_PROPERTY_SETTINGS
+@given(pair=_ambiguous_interleaved_pair())
+def test_shared_alphabet_interleavings_are_accepted(
+    pair: tuple[str, tuple[str, str]],
+) -> None:
+    """Shared alphabets make the witness choose between matching characters."""
+    echoed, contributors = pair
+
+    assert _is_interleaving(echoed, contributors), (
+        f"a valid shared-alphabet interleaving of {contributors!r} must be "
+        f"accepted: {echoed!r}"
+    )
+
+
 @st.composite
 def _candidate_pair(draw: st.DrawFn) -> tuple[str, tuple[str, str]]:
-    """Draw two contributor texts and an arbitrary candidate sink for them."""
-    first = draw(_CONTRIBUTOR_A)
-    second = draw(_CONTRIBUTOR_B)
+    """Draw two contributors and an arbitrary candidate sink for them."""
+    first, second = draw(_ambiguous_contributors())
     length = len(first) + len(second)
     candidate = draw(st.text(alphabet=_ANY_CHARACTER, min_size=0, max_size=length))
     return candidate, (first, second)
@@ -226,4 +270,35 @@ def test_generated_mutations_of_an_interleaving_are_rejected(
         )
     assert not _is_interleaving(echoed + first[0], (first, second)), (
         f"appending text to {pair!r} must be rejected"
+    )
+
+
+@st.composite
+def _same_length_distinct_pair(draw: st.DrawFn) -> tuple[str, str]:
+    """Draw two different contributors of the same length."""
+    length = draw(st.integers(min_value=1, max_value=4))
+    first = draw(st.text(alphabet=_LOWERCASE, min_size=length, max_size=length))
+    second = draw(
+        st.text(alphabet=_LOWERCASE, min_size=length, max_size=length).filter(
+            lambda text: text != first
+        )
+    )
+    return first, second
+
+
+@_PROPERTY_SETTINGS
+@given(pair=_same_length_distinct_pair())
+def test_generated_same_length_duplicates_are_rejected(
+    pair: tuple[str, str],
+) -> None:
+    """A duplicate replacing an omitted equal-length contributor must fail."""
+    first, second = pair
+    echoed = first + first
+
+    assert not _is_interleaving(echoed, (first, second)), (
+        f"a sink duplicating {first!r} and omitting {second!r} must be rejected "
+        "even though its length matches the expected total"
+    )
+    assert _echo_problems(echoed, (first, second), wants=True) == _ECHO_MISMATCH, (
+        "a same-length duplicate-and-omit sink must be reported by the witness"
     )

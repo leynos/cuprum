@@ -148,7 +148,7 @@ change exceeded both, the overrun was escalated rather than waived, and the
 repository owner authorized raising the ceilings to the figures above on
 2026-12-18 (D25). Measured at the rebased head (merge base `f6056beb1`, the
 current `origin/main`; it was `9a3cf2b0e` before the 2026-12-19 rebase) the
-change is 8,852 net code lines over 46 code files and 52 non-ExecPlan files, so
+change is 8,927 net code lines over 46 code files and 52 non-ExecPlan files, so
 it is within both amended limits. Documentation (188 of 220), snapshots (8 of
 80) and configuration (0 of 20) were within their unchanged limits. The
 measured table, the budget account, and what was done to limit duplication,
@@ -433,7 +433,24 @@ Other triggers:
       focused pinned run passed all 239 (114.39 s at load average 74-92; D20).
       Budget figures updated to 8,852 net code lines over 46 files, 1,754
       unit-test lines over 13 modules, 8,838 added Python (2,513 docstring),
-      and 52 non-ExecPlan files.
+      and 52 non-ExecPlan files. That run was on `9f087cc57`, before the
+      rebase; D31 records the repair and remeasurement on the rebased tree.
+- [x] (2026-12-19) Assessment repair (D31): completeness assessment
+      `5-2-3-execplan-2026-12-19-19` on `3ade4f3bf` found the echo properties
+      never required a choice between contributors sharing a character, and
+      no generated same-length duplicate-and-omit case. Added shared-alphabet
+      strategies, the fixed `acab` case for `("ab", "ac")`, and a generated
+      same-length duplicate-and-omit property; the oracle property now draws
+      shared-alphabet contributors. The echo-witness module has 14 tests (304
+      lines) and the eight event-parity modules collect 242 items; the pinned
+      run on the repaired tree passed all 242 in 10.74 s at load average
+      12.86-15.31 (inside the 60-second threshold; D20). Budget figures updated
+      to 8,927 net code lines over 46 files, 1,829 unit-test lines over 13
+      modules, 8,913 added Python (1,524 blank, 220 comments, 2,521 docstring,
+      4,648 executable), and 52 non-ExecPlan files. The full local `make test`
+      on this tree exited 0 as one command: Python 9,022 passed, 360 skipped,
+      0 failed, 0 errors over 43 sessions (6 warnings); Nextest 312/312 with 40
+      skipped; every doctest crate passed.
 
 ## Surprises & discoveries
 
@@ -995,13 +1012,40 @@ take effect when the user approves the plan.
   shuffles are accepted, generated mutations (duplicate, omit, truncate,
   append) are rejected, and the witness agrees with an exhaustive brute-force
   shuffle oracle on arbitrary candidates. The eight event-parity modules now
-  collect 239 items (236 at `dcbfaea95`); the pinned run on this head passed
-  239 items in 114.39 s at load average 74-92 (D20; the 236-item run at load
-  average 9.43-11.20 took 11.11 s; the three added property tests took 3.30 s
-  alone in the focused module). Budget figures now read code 8,852 net lines
-  over 46 files, unit tests 1,754 over 13 modules, 8,838 added Python lines
-  (1,510 blank, 220 comments, 2,513 docstring, 4,595 executable), and 52
-  non-ExecPlan files.
+  collect 239 items (236 at `dcbfaea95`); the pinned run on `9f087cc57`, before
+  the rebase, passed 239 items in 114.39 s at load average 74-92 (D20; the
+  236-item run at load average 9.43-11.20 took 11.11 s; the three added
+  property tests took 3.30 s alone in the focused module). Budget figures then
+  read code 8,852 net lines over 46 files, unit tests 1,754 over 13 modules,
+  8,838 added Python lines (1,510 blank, 220 comments, 2,513 docstring, 4,595
+  executable), and 52 non-ExecPlan files. D31 records the post-assessment
+  repair and the remeasurement on the rebased tree.
+
+- D31. Decision (2026-12-19, assessment repair): completeness assessment
+  `5-2-3-execplan-2026-12-19-19` on `3ade4f3bf` returned NOT CLEAR on two
+  points. First, the generated echo properties drew each contributor from a
+  disjoint alphabet, so they never required choosing between two contributors
+  with the same next character; a greedy implementation could pass them and
+  still reject the valid interleaving `acab` of `("ab", "ac")`, and the
+  generated mutation checks always changed the expected total length instead of
+  modelling the same-length duplicate-and-omit case. The echo-witness module
+  now adds shared-alphabet contributors with a common leading character, a
+  shared-alphabet valid-shuffle property, the fixed `acab` case, an oracle
+  property drawing shared-alphabet contributors, and a generated same-length
+  duplicate-and-omit property; the disjoint-alphabet valid-shuffle and mutation
+  properties remain. Second, acceptance evidence for the rebased tree was
+  incomplete: the earlier 239-item run was on `9f087cc57` before the rebase,
+  took 114.39 s at load average 74-92, and the full local gate predated both
+  D30 and the rebase. On the repaired tree the pinned eight-module suite passed
+  242 items in 10.74 s at load average 12.86-15.31 (inside the 60-second
+  threshold), and the full local `make test` was rerun on this tree as one
+  command and exited 0: Python 9,022 passed, 360 skipped, 0 failed and 0 errors
+  over 43 sessions (6 warnings; the 27-test rise over the 8,995 pre-rebase run
+  is 24 tests brought in by the rebase and the 3 new echo tests), Nextest 312
+  of 312 with 40 skipped, and every doctest crate passed. Budget figures now
+  read code 8,927 net lines over 46 files, unit tests 1,829 over 13 modules,
+  8,913 added Python lines (1,524 blank, 220 comments, 2,521 docstring, 4,648
+  executable), and 52 non-ExecPlan files.
 
 ## Outcomes & retrospective
 
@@ -1011,10 +1055,11 @@ measurement the trigger specifies — 12.21 s for 233 items pinned to two
 processors, with the heavier-contention figures recorded beside it and their
 load (D20); on `dcbfaea95` the eight modules are 236 items and take 11.11 s
 pinned at load average 9.43-11.20 (slowest 0.61 s), or 12.48 s at load average
-about 20 (slowest 0.70 s), and the current head's 239 items took 114.39 s
-pinned at load average 74-92 (the three added property tests are covered by
-D30) — and its `make test` half passed in full at `81b9a422b`, the head that
-carries the sequence comparison: **5,846 passed, 307 skipped, 2 warnings, zero
+about 20 (slowest 0.70 s), the 239 items on `9f087cc57` took 114.39 s pinned at
+load average 74-92 (D30), and the repaired rebased head's 242 items took 10.74
+s pinned at load average 12.86-15.31 (D31, back inside the 60-second threshold)
+— and its `make test` half passed in full at `81b9a422b`, the head that carries
+the sequence comparison: **5,846 passed, 307 skipped, 2 warnings, zero
 failures** for the Python suite, 312 of 312 nextest tests, and every doctest,
 at load average 5.99, exiting 0. Earlier runs on the same code had failed
 deadline-sensitive concurrency tests at load average 40 and 128.75; those are
@@ -1024,10 +1069,10 @@ because they implicated the change.
 The `Tolerances` size ceilings were exceeded under the original 2,400 net code
 lines and 26 non-ExecPlan files, escalated, and raised by the repository owner
 to 10,000 lines and 60 files on 2026-12-18 (D25). Measured at the rebased head
-(merge base `f6056beb1`) the change is 8,852 net code lines over 46 code files
+(merge base `f6056beb1`) the change is 8,927 net code lines over 46 code files
 and 52 non-ExecPlan files, inside both amended limits. Documentation (188 of
 220), snapshots (8 of 80) and configuration (0 of 20) are within their
-unchanged limits. Of the 8,838 added Python lines, 4,595 are executable and the
+unchanged limits. Of the 8,913 added Python lines, 4,648 are executable and the
 rest is the NumPy docstrings that `interrogate --fail-under 100` forces and the
 splitting that the 400-line module cap forces. No section was cut and no check
 dropped to fit. The budget account — where the lines went and what was done to
@@ -1038,10 +1083,10 @@ paragraphs below.
    (the 112 specification items and six guard items: four guards and two
    parametrizations of the awaitable-dispatch guard), plus the seeded-fault,
    property, echo-witness, split-label, start-swap, and checker-hardening
-   modules — 239 items together across the eight event-parity modules on the
-   current head (236 before the three echo-witness property tests), all of
-   which pass as one focused run. The whole suite passes as well; see criterion
-   6 for the run and its load.
+   modules — 242 items together across the eight event-parity modules on the
+   current head (239 before the D31 tests; 236 before D30), all of which pass
+   as one focused run. The whole suite passes as well; see criterion 6 for the
+   run and its load.
 2. Editing `_LineEventEmitter.emit_line` to pass `env=None` now fails three
    focused tests naming `env`; before this work nothing failed. The same holds
    for `cwd`, `env_mode`, `resolved_path`, and `capture_mode` (EP-M1).
@@ -1056,22 +1101,27 @@ paragraphs below.
    the measurement it names. The suite is eight event-parity modules, not four:
    the matrix, the seeded faults, the properties, the echo witness, the split
    labels, the start-swap control, the checker-hardening controls, and the
-   behaviour module, 239 items on the current head (236 at `dcbfaea95`; 233 at
-   the 2026-12-15 run). Pinned to two processors the 236 items took 11.11 s at
-   load average 9.43-11.20 on 2026-12-19 (12.48 s at load average about 20; the
-   233-item run took 12.21 s at load average 10.76 on 2026-12-15) — inside the
-   plan's 60-second budget — and the slowest single item was 0.61 s (0.70 s at
-   load about 20; 0.82 s on 2026-12-15), well inside the ten-second trigger.
-   The 239-item run on the current head took 114.39 s at load average 74-92;
-   recorded with its load (D20) as host contention — the three added property
-   tests took 3.30 s alone in the focused module — not a change-size effect. An
-   earlier run at load average 132 took about 112 s, but that was the
-   then-current four modules and 165 items, not this set; it is recorded with
-   its load (D20) as an observation about the host rather than as a breach of
-   the trigger, because a bare interpreter spawn alone cost about 470 ms there
-   against about 30 ms idle and only about 10 seconds of the elapsed time was
-   user CPU. The suite spawns a real child per cell, so its wall time tracks
-   spawn cost, not the size of the change. Hosted CI ran the same commit
+   behaviour module, 242 items on the current head (239 at `9f087cc57`; 236 at
+   `dcbfaea95`; 233 at the 2026-12-15 run). Pinned to two processors the 236
+   items took 11.11 s at load average 9.43-11.20 on 2026-12-19 (12.48 s at load
+   average about 20; the 233-item run took 12.21 s at load average 10.76 on
+   2026-12-15) — inside the plan's 60-second budget — and the slowest single
+   item was 0.61 s (0.70 s at load about 20; 0.82 s on 2026-12-15), well inside
+   the ten-second trigger. The 239-item run on `9f087cc57` took 114.39 s at
+   load average 74-92; recorded with its load (D20) as host contention — the
+   three added property tests took 3.30 s alone in the focused module — not a
+   change-size effect. The repaired rebased tree's 242 items took 10.74 s
+   pinned at load average 12.86-15.31 (D31), back inside the 60-second
+   threshold. On the repaired rebased tree the whole local `make test` was run
+   as one command and exited 0: **9,022 passed, 360 skipped, 6 warnings, zero
+   failures** for the Python suite, 312 of 312 nextest tests, and every
+   doctest. An earlier run at load average 132 took about 112 s, but that was
+   the then-current four modules and 165 items, not this set; it is recorded
+   with its load (D20) as an observation about the host rather than as a breach
+   of the trigger, because a bare interpreter spawn alone cost about 470 ms
+   there against about 30 ms idle and only about 10 seconds of the elapsed time
+   was user CPU. The suite spawns a real child per cell, so its wall time
+   tracks spawn cost, not the size of the change. Hosted CI ran the same commit
    (`8846fd550`, whose tree is byte-identical to the one that local run used)
    and passed every Python test job.
 
@@ -1096,6 +1146,14 @@ paragraphs below.
    then exited 0; the single-command run on the repaired tree supersedes that
    evidence and reconciles this plan with it. Hosted CI run 50432348892 on
    `c25106cba` passed all 18 checks.
+
+   On the repaired rebased tree (D31's shared-alphabet echo tests and the
+   documentation update) the whole local `make test` was run as one command and
+   exited 0: the Python suite reported **9,022 passed, 360 skipped, 0 failed
+   and 0 errors** across 43 sessions, with 6 warnings; the Nextest run passed
+   **312 of 312** with 40 skipped; and every doctest crate passed. The 27-test
+   rise over the 8,995 pre-rebase run is 24 tests brought in by the rebase and
+   the 3 new echo tests.
 
    Earlier runs of the same code were not green, and the difference was the
    host. At load average 128.75 the suite ran 5,836 passed and 8 failed; at
@@ -1162,18 +1220,18 @@ What changed from the plan:
 
   | Category                             | Limit              | Measured                | Verdict |
   | ------------------------------------ | ------------------ | ----------------------- | ------- |
-  | Code (`*.py`, `*.feature`)           | 10,000 (was 2,400) | 8,852 net over 46 files | within  |
+  | Code (`*.py`, `*.feature`)           | 10,000 (was 2,400) | 8,927 net over 46 files | within  |
   | Documentation (`*.md`, no ExecPlans) | 220                | 188 net over 5 files    | within  |
   | Snapshots (`*.ambr`)                 | 80                 | 8 net over 1 file       | within  |
   | Configuration                        | 20                 | 0                       | within  |
   | Non-ExecPlan files                   | 60 (was 26)        | 52                      | within  |
 
   **How the budget was spent.** No production code changed: the diff is tests
-  and documentation. Of the 8,852 net code lines, 6,695 are the 30 harness
-  modules under `tests/helpers/event_parity/`, 1,754 are 13 unit-test modules
-  (1,777 added less 23 deleted), 366 are the two behaviour modules, and 37 are
-  the feature file. Of the 8,838 added Python lines, 1,510 are blank, 220
-  comments, 2,513 docstring and 4,595 executable. The cell count is still
+  and documentation. Of the 8,927 net code lines, 6,695 are the 30 harness
+  modules under `tests/helpers/event_parity/`, 1,829 are 13 unit-test modules
+  (1,852 added less 23 deleted), 366 are the two behaviour modules, and 37 are
+  the feature file. Of the 8,913 added Python lines, 1,524 are blank, 220
+  comments, 2,521 docstring and 4,648 executable. The cell count is still
   exactly the plan's 96 plus the 16 D12 items, so nothing was added to the
   matrix; what grew is what the checks see. Six review rounds demanded checks
   that had been missing — T4/T5 and then T6, the iterator and overlap
@@ -2619,3 +2677,16 @@ The repair's checks, all run sequentially:
 - 2026-12-19: rebase. The branch was rebased onto `origin/main` at `f6056beb1`
   (two commits beyond `9a3cf2b0e`); the branch's diff and the budget figures
   are unchanged against the new base.
+- 2026-12-19: assessment repair (D31). Completeness assessment
+  `5-2-3-execplan-2026-12-19-19` on `3ade4f3bf` returned NOT CLEAR: the echo
+  properties used disjoint alphabets and always changed total length in the
+  mutation checks, and evidence for the rebased tree was incomplete. Added
+  shared-alphabet strategies, the fixed `acab` case for `("ab", "ac")`, a
+  generated same-length duplicate-and-omit property, and an oracle property
+  drawing shared-alphabet contributors. The eight event-parity modules now
+  collect 242 items; the pinned run on the repaired tree passed all 242 in
+  10.74 s at load average 12.86-15.31 (D20). The full local `make test` on the
+  repaired tree exited 0 as one command (Python 9,022 passed, 360 skipped;
+  Nextest 312 of 312; every doctest). Budget figures now read code 8,927 net
+  lines over 46 files, unit tests 1,829 over 13 modules, added Python 8,913
+  (2,521 docstring), and 52 non-ExecPlan files.
