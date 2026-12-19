@@ -6,20 +6,20 @@
 //! keeps draining according to the transfer mode, and the stopping loop stops
 //! exactly on end of input or a downstream close.
 //!
-//! They exercise [`advance`](super::advance) rather than the private `step`,
-//! because `advance` is where the write precondition lives. Proving `step`
-//! alone would establish nothing about a closed writer: the narrowed
-//! `Transition` type makes an invalid combination unrepresentable, so the
-//! guarantee is that `advance` never builds one — which is a property of
-//! `advance`.
+//! They exercise [`advance_with`](super::advance_with) rather than the private
+//! `step`, because the shared transition policy is where the write
+//! precondition lives. Proving `step` alone would establish nothing about a
+//! closed writer: the narrowed `Transition` type makes an invalid combination
+//! unrepresentable, so the guarantee is that `advance_with` never builds
+//! one — which is a property of `advance_with`.
 //!
-//! Every proof reaches `advance` through [`drive`](super::drive), the helper it
-//! shares with the proptest harness: `drive` supplies the write closure and
-//! reports whether `advance` actually called it. Calling `advance` directly
-//! here would let the proofs and the proptests drift into driving the machine
-//! differently, and the "was the write invoked?" observable — the one a dropped
-//! precondition would change without changing the resulting state — would have
-//! to be rebuilt in each proof.
+//! Every proof reaches `advance_with` through [`drive`](super::drive), the
+//! helper it shares with the proptest harness: `drive` supplies the write
+//! closure and reports whether `advance_with` actually called it. Calling
+//! `advance_with` directly here would let the proofs and the proptests drift
+//! into driving the machine differently, and the "was the write invoked?"
+//! observable — the one a dropped precondition would change without changing
+//! the resulting state — would have to be rebuilt in each proof.
 //!
 //! That premise is not itself provable here, since no proof can observe a
 //! transition it is unable to spell. It is pinned instead by the compile-fail

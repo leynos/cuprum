@@ -14,6 +14,7 @@ from cuprum._pipeline_rust_pump_completion import (
     _complete_rust_pump,
     _RustPumpCompletionHooks,
 )
+from cuprum._pipeline_stream_native_cleanup import _invoke_rust_pump
 from cuprum.pump_span_events import PumpHopOutcome
 from cuprum.pump_span_observation import _close_pump_hop_spans, _PumpHopSpans
 
@@ -137,3 +138,27 @@ async def _assert_cleanup_after_span_control_flow() -> None:
     assert span.ended is True, "span finalization must still run before propagating"
     assert restored == [state], "descriptor state must restore after span failure"
     assert cleanup_complete.done(), "cancellation cleanup waiter must always settle"
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        pytest.param(0, id="bare-count"),
+        pytest.param((1,), id="short-tuple"),
+        pytest.param((1, False, 2), id="long-tuple"),
+        pytest.param((True, False), id="bool-count"),
+        pytest.param((1, 0), id="non-bool-verdict"),
+    ],
+)
+def test_invoke_rust_pump_rejects_unexpected_result_shapes(result: object) -> None:
+    """The native boundary validates the pipeline pump's result pair once."""
+
+    def pump(reader_fd: int, writer_fd: int) -> object:
+        """Return the malformed result under test."""
+        del reader_fd, writer_fd
+        return result
+
+    with pytest.raises(TypeError, match="Rust pipeline pump"):
+        _invoke_rust_pump(
+            typ.cast("cabc.Callable[[int, int], tuple[int, bool]]", pump), 1, 2
+        )
