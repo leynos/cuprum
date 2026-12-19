@@ -42,6 +42,7 @@ class _BrokenPipeRig:
     _CHUNK_BYTES = 8192
 
     def __init__(self) -> None:
+        """Open both pipe pairs and record test-owned descriptors."""
         self._src_read_fd, self._src_write_fd = os.pipe()
         self._dst_read_fd, self._dst_write_fd = os.pipe()
         self._test_fds = {self._src_read_fd, self._dst_read_fd}
@@ -93,27 +94,51 @@ class _BrokenPipeRig:
 
     def run_pump(self) -> tuple[int, bool]:
         """Run the pipeline pump to completion and release the producer."""
+        self._start_pump_thread()
+        return self._collect_pump_outcome()
+
+    def _start_pump_thread(self) -> None:
+        """Start the pump thread, releasing the rig if it cannot start."""
         self._pump_thread = threading.Thread(target=self._pump, daemon=True)
         try:
             self._pump_thread.start()
         except BaseException:
-            _safe_close(self._src_read_fd)
-            _safe_close(self._dst_write_fd)
-            self._stop_writer.set()
-            if self._writer_thread is not None:
-                self._writer_thread.join(self._JOIN_TIMEOUT_S)
+            self._abort_started_rig()
             raise
-        # Rust adopts the writer descriptor on every native entry path.
-        self._test_fds.discard(self._dst_write_fd)
-        assert self._join_within_timeout(self._pump_thread), (
-            "the pump must return at a broken pipe, not drain the reader"
-        )
-        self._close_test_fd(self._src_read_fd)
+
+    def _abort_started_rig(self) -> None:
+        """Release descriptors and join the producer after a failed start."""
+        _safe_close(self._src_read_fd)
+        _safe_close(self._dst_write_fd)
+        self._stop_writer.set()
+        if self._writer_thread is not None:
+            self._writer_thread.join(self._JOIN_TIMEOUT_S)
+
+    def _require_pump_thread(self) -> threading.Thread:
+        """Return the started pump thread or explain its absence."""
+        pump_thread = self._pump_thread
+        if pump_thread is None:
+            msg = "the pump thread was not started"
+            raise RuntimeError(msg)
+        return pump_thread
+
+    def _require_writer_thread(self) -> threading.Thread:
+        """Return the started producer thread or explain its absence."""
         writer_thread = self._writer_thread
         if writer_thread is None:
             msg = "the producer thread was not started"
             raise RuntimeError(msg)
-        assert self._join_within_timeout(writer_thread), (
+        return writer_thread
+
+    def _collect_pump_outcome(self) -> tuple[int, bool]:
+        """Join both threads, release producer ownership, and return the result."""
+        # Rust adopts the writer descriptor on every native entry path.
+        self._test_fds.discard(self._dst_write_fd)
+        assert self._join_within_timeout(self._require_pump_thread()), (
+            "the pump must return at a broken pipe, not drain the reader"
+        )
+        self._close_test_fd(self._src_read_fd)
+        assert self._join_within_timeout(self._require_writer_thread()), (
             "releasing the reader must release the producer"
         )
         if self._pump_error is not None:
@@ -135,6 +160,7 @@ class _BrokenPipeRig:
             self._pump_error = error
 
     def __exit__(self, *_exc: object) -> None:
+        """Stop the producer, join both threads, and release test descriptors."""
         self._stop_writer.set()
         if self._pump_thread is not None:
             if self._pump_thread.is_alive():

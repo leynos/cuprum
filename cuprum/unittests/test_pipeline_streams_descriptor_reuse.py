@@ -82,7 +82,7 @@ class _ReuseSpy:
         self.worker_stat: os.stat_result | None = None
         self.worker_leaked = b""
 
-    def __call__(self, reader_fd: int, writer_fd: int) -> int:
+    def __call__(self, reader_fd: int, writer_fd: int) -> tuple[int, bool]:
         """Record the worker's pipe and prove it holds no replacement bytes."""
         self.worker_stat = os.fstat(reader_fd)
         was_blocking = os.get_blocking(reader_fd)
@@ -96,7 +96,7 @@ class _ReuseSpy:
             os.set_blocking(reader_fd, was_blocking)
         # The native pump consumes its writer duplicate.
         os.close(writer_fd)
-        return 0
+        return 0, False
 
 
 @dc.dataclass(frozen=True, slots=True)
