@@ -419,18 +419,11 @@ def test_an_expiry_reclaims_a_parked_stdin_writer_before_it_releases(
 
 
 def test_an_abandoned_run_closes_stdin() -> None:
-    """A producer parked after cancellation cannot leave stdin open.
-
-    The writer's own close lives in the frame that finishes the write, so a
-    producer that suppresses cancellation inside ``__anext__`` never reaches
-    it. The abandonment release closes stdin itself, and the close aborts the
-    transport when the reader end never drains. The real pipe is checked while
-    the producer is still parked.
-    """
+    """The abandonment release closes the child's real stdin transport."""
     from cuprum._subprocess_stream_settlement import _release_abandoned_run
 
     async def run_case() -> bool:
-        """Park a producer in ``__anext__`` and read the stdin transport."""
+        """Release an abandoned run and report whether its stdin closed."""
         process = await asyncio.create_subprocess_exec(
             sys.executable,
             "-c",
@@ -441,7 +434,6 @@ def test_an_abandoned_run_closes_stdin() -> None:
         )
         stdin = process.stdin
         assert stdin is not None, "the case needs a real stdin pipe"
-        release = asyncio.Event()
         ctx = _CollectionContext(
             process=process,
             execution=typ.cast(
@@ -455,7 +447,6 @@ def test_an_abandoned_run_closes_stdin() -> None:
             await _release_abandoned_run(ctx)
             return stdin.is_closing()
         finally:
-            release.set()
             process.kill()
             await process.wait()
 
