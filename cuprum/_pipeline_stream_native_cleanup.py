@@ -187,8 +187,18 @@ def _submit_rust_pump(
     """Submit native pumping and retain the callback's trace context."""
     worker_context = contextvars.copy_context()
     completion_context = contextvars.copy_context()
+
+    def submit_worker(reader_fd: int, writer_fd: int) -> tuple[int, bool]:
+        """Run the validated pump inside the captured worker context."""
+        return worker_context.run(
+            _invoke_rust_pump,
+            rust_pump_stream,
+            reader_fd,
+            writer_fd,
+        )
+
     native_pump = runtime.executor.submit(
-        functools.partial(worker_context.run, _invoke_rust_pump, rust_pump_stream),
+        submit_worker,
         native_fds.reader_fd,
         native_fds.writer_fd,
     )
