@@ -10,7 +10,7 @@ mod close;
 
 use std::{
     cell::Cell,
-    os::fd::AsRawFd,
+    os::fd::{AsRawFd, OwnedFd},
     panic::{AssertUnwindSafe, catch_unwind},
 };
 
@@ -41,6 +41,9 @@ use super::{
     },
 };
 use crate::{
+    BufferSize,
+    PumpError,
+    PumpSummary,
     consume_stream,
     pump_pipeline_stream,
     pump_stream,
@@ -127,10 +130,12 @@ fn a_panicking_reader_over_a_live_descriptor(context: &StreamContext) -> StepRes
     Ok(())
 }
 
-#[when("the public pipeline pump runs with buffer size {size}")]
-pub(super) fn the_public_pipeline_pump_runs(
+/// Run one public pump entry point and record its outcome and close log.
+fn run_public_pump(
     context: &StreamContext,
     size: isize,
+    log_message: &'static str,
+    pump: impl FnOnce(&OwnedFd, OwnedFd, BufferSize) -> Result<PumpSummary, PumpError>,
 ) -> StepResult<(), String> {
     let buffer_size = buffer_size(size)?;
     let writer = take(&context.sink_writer, "sink writer")?;
@@ -138,40 +143,42 @@ pub(super) fn the_public_pipeline_pump_runs(
     let captured = capture(Level::DEBUG, || {
         pumped = context
             .reader
-            .with_ref(|reader| pump_pipeline_stream(reader, writer, buffer_size));
+            .with_ref(|reader| pump(reader, writer, buffer_size));
     });
     let result = pumped
         .ok_or_else(|| "no borrowed reader was recorded; a Given step must run first".to_owned())?;
     context.hangup_logged.set(captured.event_matches(
         Level::DEBUG,
-        "downstream closed; stopping transfer",
+        log_message,
         &[("bytes_transferred", "0")],
     ));
     context.pump_outcome.set(observe_pump(result));
     Ok(())
 }
 
+#[when("the public pipeline pump runs with buffer size {size}")]
+pub(super) fn the_public_pipeline_pump_runs(
+    context: &StreamContext,
+    size: isize,
+) -> StepResult<(), String> {
+    run_public_pump(
+        context,
+        size,
+        "downstream closed; stopping transfer",
+        |reader, writer, buffer_size| pump_pipeline_stream(reader, writer, buffer_size),
+    )
+}
+
 #[when("the public pump runs with buffer size {size}")]
 pub(super) fn the_public_pump_runs(context: &StreamContext, size: isize) -> StepResult<(), String> {
-    let buffer_size = buffer_size(size)?;
-    let writer = take(&context.sink_writer, "sink writer")?;
-    let mut pumped = None;
-    let captured = capture(Level::DEBUG, || {
-        pumped = context
-            .reader
-            .with_ref(|reader| pump_stream(reader, writer, buffer_size));
-    });
-    let result = pumped
-        .ok_or_else(|| "no borrowed reader was recorded; a Given step must run first".to_owned())?;
     // The standalone pump drains after a broken downstream; its debug event
     // names that behaviour, not the pipeline's stop-at-close one.
-    context.hangup_logged.set(captured.event_matches(
-        Level::DEBUG,
+    run_public_pump(
+        context,
+        size,
         "broken pipe; draining reader",
-        &[("bytes_transferred", "0")],
-    ));
-    context.pump_outcome.set(observe_pump(result));
-    Ok(())
+        |reader, writer, buffer_size| pump_stream(reader, writer, buffer_size),
+    )
 }
 
 #[when("the public consume runs with buffer size {size}")]
