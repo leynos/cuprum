@@ -109,7 +109,7 @@ async def _release_abandoned_run(ctx: _CollectionContext) -> None:
     cancelled: asyncio.CancelledError | None = None
     stdin, captures, transports = _release_steps(ctx)
     error = await _run_release(
-        "capture finalisation",
+        "capture finalization",
         ctx.pid,
         lambda: _shielded_cleanup(captures()),
     )

@@ -551,8 +551,8 @@ def test_a_cancelled_startup_reclaim_still_reports_its_outcome(
         delegate: _Delegate,
         _control: object,
         *,
-        context: object,
-    ) -> object:
+        context: _supervisor_reclaim._ReclaimContext,
+    ) -> _supervisor_reclaim._ReclaimResult:
         """Wait until the case releases it, then report no status."""
         entered.set()
         await release.wait()

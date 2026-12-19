@@ -368,6 +368,19 @@ def _final(
     )
 
 
+def _final_with(field: str, value: object) -> _Final:
+    """Return *field* set on an otherwise clean final record."""
+    match field:
+        case "survivors":
+            return _final(survivors=typ.cast("tuple[int, ...]", value))
+        case "signals_failed":
+            return _final(signals_failed=typ.cast("tuple[int, ...]", value))
+        case "reap_failures":
+            return _final(reap_failures=typ.cast("tuple[int, ...]", value))
+        case _:
+            return _final(budget_expired=bool(value))
+
+
 @pytest.mark.parametrize(
     ("field", "value"),
     [
@@ -384,7 +397,7 @@ def test_has_cleanup_diagnostics_is_true_for_each_field_alone(
     """Each cleanup diagnostic on its own makes the final record incomplete."""
     from cuprum._supervisor_diagnostics import _has_cleanup_diagnostics
 
-    final = _final(**{field: value})
+    final = _final_with(field, value)
 
     assert _has_cleanup_diagnostics(final), (
         f"a final record with only {field}={value!r} must be incomplete"
@@ -474,7 +487,11 @@ def test_close_and_unlink_spill_closes_the_handle_and_removes_the_path(
             self._inner.close()
             closed.append(True)
 
-    asyncio.run(_close_and_unlink_spill(_SpillIo(), _RecordingHandle(handle)))
+    asyncio.run(
+        _close_and_unlink_spill(
+            _SpillIo(), typ.cast("typ.IO[bytes]", _RecordingHandle(handle))
+        )
+    )
 
     assert closed, "the spill handle must be closed"
     assert not path.exists(), "the spill path must be removed"
