@@ -193,9 +193,10 @@ and the content boundary.
 - [ADR-040: Opt-in supervised descendants][adr-040] - accepted decision to add
   the Linux-only `ProcessGroupPolicy.SUPERVISE_DESCENDANTS`, which runs a
   dedicated child-subreaper supervisor so a descendant that leaves the
-  command's session or group is still stopped and reaped on timeout,
-  cancellation, and ordinary exit, with signals delivered only to unreaped
-  direct children.
+  command's session or group is the target of bounded stop-and-reap cleanup on
+  timeout, cancellation, and ordinary exit; a descendant can still survive the
+  cleanup allowance or be reparented outside the supervisor and escape
+  detection, and signals are delivered only to unreaped direct children.
 - [ADR-031: Retain default nextest scheduling][adr-031] - accepted decision to
   keep nextest's default ordering, grouping, and concurrency, closing #606 as
   superseded because ADR-027 removed the `compile_tests` binaries it proposed

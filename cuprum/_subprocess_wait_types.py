@@ -155,6 +155,9 @@ class _CollectionContext:
 
     *activity* is the run's mutable line tracker. It changes as callbacks start
     and end, so it is carried here rather than on the frozen configuration.
+    *exited_at* is the child exit reading the wait already recorded, carried
+    through so a post-exit timeout preserves it instead of taking a fresh clock
+    reading after cleanup.
     """
 
     process: asyncio.subprocess.Process
@@ -162,6 +165,7 @@ class _CollectionContext:
     tasks: _RunTaskOwnership
     pid: int | None
     activity: typ.Any = None
+    exited_at: float | None = None
 
 
 class _CollectionExpiredError(TimeoutError):

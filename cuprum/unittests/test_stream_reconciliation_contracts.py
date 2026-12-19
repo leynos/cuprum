@@ -58,6 +58,35 @@ from cuprum.unittests._supervisor_review_support import (
     _posix_only,
 )
 
+_READER_READY_S = 5.0
+_ABANDON_OBSERVATION_S = 10.0
+
+
+async def _wait_for_readers_to_cancel(
+    reconciliation: asyncio.Task[typ.Any],
+    cancelling: asyncio.Event,
+) -> None:
+    """Require reader cancellation to start before *reconciliation* returns."""
+    ready = asyncio.ensure_future(cancelling.wait())
+    try:
+        done, _ = await asyncio.wait(
+            {ready, reconciliation},
+            timeout=_READER_READY_S,
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+    finally:
+        if not ready.done():
+            ready.cancel()
+        await asyncio.gather(ready, return_exceptions=True)
+    assert ready in done, (
+        "the readers must start cancelling before the reconciliation returns "
+        f"or the {_READER_READY_S}s bound expires; done={done!r}"
+    )
+    assert reconciliation not in done, (
+        "the reconciliation must wait for its readers rather than finishing "
+        "before their cancellation starts"
+    )
+
 
 def test_the_production_reconcile_settles_captures_and_transports(
     tmp_path: Path,
@@ -99,8 +128,8 @@ def test_the_production_reconcile_settles_captures_and_transports(
             reconciliation = asyncio.ensure_future(
                 _reconcile_bounded(ctx, _settle_group_and_reconcile_consumers)
             )
-            await cancelling.wait()
             try:
+                await _wait_for_readers_to_cancel(reconciliation, cancelling)
                 await _cancel_twice(reconciliation)
                 released.set()
                 with pytest.raises(asyncio.CancelledError):
@@ -118,11 +147,18 @@ def test_the_production_reconcile_settles_captures_and_transports(
                     "the capture spill must be removed at return"
                 )
             finally:
-                # Released on every path, including a `_cancel_twice` that
-                # raises on a regression: otherwise both readers stay parked
-                # and `asyncio.run` hangs cancelling them instead of reporting
-                # the failure. `Event.set` is idempotent.
+                # Released on every path, including a failed observation:
+                # otherwise both readers stay parked and `asyncio.run` hangs
+                # cancelling them instead of reporting the failure. `Event.set`
+                # is idempotent.
                 released.set()
+                if not reconciliation.done():
+                    reconciliation.cancel()
+                await asyncio.gather(
+                    reconciliation,
+                    *consumers,
+                    return_exceptions=True,
+                )
 
     asyncio.run(run_case())
 
@@ -169,7 +205,7 @@ async def _cancel_twice_and_release(
     released: asyncio.Event,
 ) -> None:
     """Cancel the reconcile twice, prove the readers are parked, then release."""
-    await readers_cancelling.wait()
+    await _wait_for_readers_to_cancel(reconciliation, readers_cancelling)
     for _ in range(2):
         reconciliation.cancel()
         for _ in range(5):
@@ -276,6 +312,7 @@ async def _expire_with_settled_capture() -> None:
         ),
         tasks=tasks,
         pid=None,
+        exited_at=106.5,
     )
     with pytest.raises(_RecordedTimeoutError):
         await _reconcile_collection_timeout(
@@ -321,6 +358,9 @@ def test_an_expired_reconciliation_reports_settled_capture(
         "the cancelled stream must contribute its empty capture; "
         f"got {handler.stderr_text!r}"
     )
+    assert handler.exited_at == pytest.approx(106.5), (
+        f"the recorded exit time must survive reconciliation; got {handler.exited_at!r}"
+    )
 
 
 def test_a_cancelled_consumer_is_abandoned_within_the_cleanup_window() -> None:
@@ -329,16 +369,16 @@ def test_a_cancelled_consumer_is_abandoned_within_the_cleanup_window() -> None:
     async def run_case() -> tuple[bool, asyncio.Task[_DrainPair]]:
         """Cancel the wait, then leave the reader parked past the window."""
         started = asyncio.Event()
+        release = asyncio.Event()
 
         async def consume() -> _DrainPair:
-            """Park for ever, ignoring the cancellation the drain sends."""
+            """Park until released, ignoring the cancellation the drain sends."""
             started.set()
             try:
-                await asyncio.Event().wait()
+                await release.wait()
             except asyncio.CancelledError:
-                await asyncio.Event().wait()
-            msg = "the reader must be cancelled"
-            raise AssertionError(msg)
+                await release.wait()
+            return typ.cast("_DrainPair", None)
 
         ctx = _CollectionContext(
             process=typ.cast("asyncio.subprocess.Process", None),
@@ -365,16 +405,28 @@ def test_a_cancelled_consumer_is_abandoned_within_the_cleanup_window() -> None:
         )
         await started.wait()
         task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await asyncio.wait_for(task, 10.0)
-        return True, task
+        try:
+            done, _ = await asyncio.wait(
+                {task},
+                timeout=_ABANDON_OBSERVATION_S,
+            )
+            assert task in done, (
+                "the drain must finish after the first cancellation; it stayed "
+                f"pending past {_ABANDON_OBSERVATION_S}s"
+            )
+            with pytest.raises(asyncio.CancelledError):
+                task.result()
+            return True, task
+        finally:
+            release.set()
+            await asyncio.gather(task, return_exceptions=True)
 
     started_at = time.monotonic()
     finished, task = asyncio.run(run_case())
     elapsed = time.monotonic() - started_at
 
     assert finished, "the cancelled wait must return rather than hang"
-    assert elapsed < 10.0, (
+    assert elapsed < _ABANDON_OBSERVATION_S, (
         f"the cancelled consumer must be abandoned, not awaited; took {elapsed:.3f}s"
     )
     assert task.done(), "the wait must be settled when the caller receives it"

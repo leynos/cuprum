@@ -156,11 +156,11 @@ def _control_socket(descriptor_fd: int) -> tuple[socket.socket, socket.socket]:
     try:
         return socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
     except OSError as error:
+        os.close(descriptor_fd)
         _LOGGER.warning(
             "cuprum.supervisor_unavailable stage=socketpair errno=%r",
             error.errno,
         )
-        os.close(descriptor_fd)
         raise
     except BaseException:
         os.close(descriptor_fd)

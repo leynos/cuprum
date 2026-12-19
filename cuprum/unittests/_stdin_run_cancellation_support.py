@@ -266,6 +266,8 @@ def _install_post_exit_probe(monkeypatch: pytest.MonkeyPatch) -> _CancellationPr
     async def tracked_await_writer(
         execution: _SubprocessExecution,
         stdin_task: asyncio.Task[None],
+        *,
+        exited_at: float | None = None,
     ) -> None:
         """Report the window occupied, then await the writer for real.
 
@@ -277,7 +279,7 @@ def _install_post_exit_probe(monkeypatch: pytest.MonkeyPatch) -> _CancellationPr
         """
         await _let_writer_reach_its_park(stdin_task)
         _report_window_opened(probe, stdin_task)
-        await real_await_writer(execution, stdin_task)
+        await real_await_writer(execution, stdin_task, exited_at=exited_at)
 
     # Both resolution sites. A run takes one path or the other, so only one of
     # the two wrappers is ever entered per test; patching both is what makes

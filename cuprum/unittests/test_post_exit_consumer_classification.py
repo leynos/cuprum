@@ -28,7 +28,7 @@ from cuprum._subprocess_task_outcomes import (
     _await_consumer_outcomes,
     _wait_for_consumer_completion,
 )
-from cuprum._subprocess_wait_types import _RunTaskOwnership
+from cuprum._subprocess_wait_types import _CollectionContext, _RunTaskOwnership
 from cuprum.unittests._rendezvous_support import CallbackError
 
 if typ.TYPE_CHECKING:
@@ -244,10 +244,12 @@ def test_run_collection_classifies_a_settled_consumer(
         _settle_during_wait(monkeypatch, stdout, outcome)
         process = typ.cast("asyncio.subprocess.Process", object())
         await _collect_stream_output(
-            process,
-            execution,
-            _ownership((stdout, stderr)),
-            4242,
+            _CollectionContext(
+                process,
+                execution,
+                _ownership((stdout, stderr)),
+                4242,
+            )
         )
 
     with pytest.raises(ConsumerCancelledError):

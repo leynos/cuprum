@@ -40,6 +40,8 @@ pytestmark = _posix_only
 _EOF_WINDOW_S = 0.05
 _LATE_EOF_CALLBACK_AT = 4.5
 _LATE_EOF_PIPE_RELEASED_AT = 4.6
+_ADVANCE_DEADLINE_S = 5.0
+_MAX_ADVANCE_STEPS = 1000
 
 
 @dc.dataclass
@@ -80,7 +82,19 @@ async def _advance_clock_until_done(
     started during the last step and waits a short real interval for the drain
     to return an empty round and judge its expiry.
     """
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + _ADVANCE_DEADLINE_S
+    steps = 0
     while not drain.done():
+        assert steps < _MAX_ADVANCE_STEPS, (
+            "the drain must expire within the step bound; it is still pending "
+            f"after {steps} steps"
+        )
+        assert loop.time() < deadline, (
+            "the drain must expire while the controlled clock advances; it is "
+            f"still pending after {_ADVANCE_DEADLINE_S}s"
+        )
+        steps += 1
         clock.now += 0.02
         await asyncio.wait({drain}, timeout=0.01)
 
@@ -157,6 +171,7 @@ def test_late_eof_after_in_budget_work_reports_success(
     import cuprum._subprocess_stream_deadline as deadline_mod
     from cuprum._stream_capture_finalize import (
         _finalize_captures_and_raise_if_io_finished_late,
+        _LateIoFinalization,
     )
 
     monkeypatch.setattr(deadline_mod, "_INCOMPLETE_CLEANUP_DRAIN_S", _EOF_WINDOW_S)
@@ -187,9 +202,11 @@ def test_late_eof_after_in_budget_work_reports_success(
     # rather than a timeout.
     asyncio.run(
         _finalize_captures_and_raise_if_io_finished_late(
-            execution,
-            run.stamped.writer,
-            typ.cast("_DrainPair", None),
-            (None, None),
+            _LateIoFinalization(
+                execution,
+                run.stamped.writer,
+                typ.cast("_DrainPair", None),
+                (None, None),
+            )
         )
     )

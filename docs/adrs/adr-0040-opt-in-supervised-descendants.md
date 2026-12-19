@@ -13,9 +13,10 @@ for the structured idle-observation decision.
 
 Accepted on 2026-12-07. Cuprum adds `ProcessGroupPolicy.SUPERVISE_DESCENDANTS`:
 a Linux-only policy that gives a collected `run()` a dedicated child-subreaper
-supervisor, which stops and reaps the command's whole descendant subtree on
-timeout, cancellation, and ordinary exit. `INHERIT`, `OWN_GROUP`, and detached
-launch are unchanged.
+supervisor, which makes bounded attempts to stop and reap the command's
+descendant subtree on timeout, cancellation, and ordinary exit; a descendant
+can still survive the cleanup allowance or be reparented outside the supervisor
+and escape detection. `INHERIT`, `OWN_GROUP`, and detached launch are unchanged.
 
 ## Date
 
@@ -188,9 +189,12 @@ supervisor and waits a final second, then records
 ### Ordinary exit and detachment
 
 A process that must outlive its launcher is an explicit detached launch
-(ADR-028), not a managed run. Under `SUPERVISE_DESCENDANTS`, a descendant still
-running when the command exits is stopped and reaped. This is the policy's
-contract, stated in the users' guide and in the enum's documentation.
+(ADR-028), not a managed run. Under `SUPERVISE_DESCENDANTS`, ordinary exit
+starts cleanup for a descendant still running when the command exits, and
+cleanup makes bounded attempts to stop and reap it before the run returns. A
+descendant that cannot be reaped within the allowance, or that is reparented
+outside the supervisor, can still survive or escape detection. This is the
+policy's contract, stated in the users' guide and in the enum's documentation.
 
 ### Startup failure and reclamation
 
@@ -231,9 +235,10 @@ keeps pids, survivor lists, and free-form error text out of metric labels.
 
 ### Goals
 
-- Timeout and cancellation stop and reap a descendant that left the command's
-  session or process group.
-- Ordinary exit stops surviving descendants before the run returns.
+- Timeout and cancellation make bounded attempts to stop and reap a descendant
+  that left the command's session or process group; an unreapable descendant
+  can remain a reported survivor.
+- Ordinary exit starts cleanup for surviving descendants before the run returns.
 - Cleanup signals only an unreaped direct child of the supervisor.
 - The command's result, output, timeout, and cancellation behaviour is
   unchanged.
@@ -270,8 +275,9 @@ keeps pids, survivor lists, and free-form error text out of metric labels.
 
 ### Positive
 
-- The gap between "the group" and "the process tree" is closed for the adopter
-  that needs it, without changing any existing policy.
+- The gap between "the group" and "the process tree" is closed for the
+  descendants the supervisor can still observe and reap, without changing any
+  existing policy.
 - The identity argument is stronger than a group signal's: every delivery names
   an unreaped child, so a recycled identifier cannot be signalled.
 - Unsupported routes and platforms fail loudly instead of accepting an option
@@ -281,6 +287,8 @@ keeps pids, survivor lists, and free-form error text out of metric labels.
 
 - A supervised run has a visible extra process while it runs.
 - Cleanup on ordinary exit is a new semantic: managed runs under this policy
-  do not leave descendants running.
+  make bounded attempts to stop and reap descendants instead of deliberately
+  leaving them running; a descendant can still survive the cleanup allowance or
+  be reparented outside the supervisor and escape detection.
 - The supervisor protocol and its diagnostics are maintenance surface that the
   existing policies do not have.

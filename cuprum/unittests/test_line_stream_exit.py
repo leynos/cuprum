@@ -140,13 +140,12 @@ class _FailedExitTestDouble:
         self,
         _error: TimeoutError,
         *,
-        stdout_text: str | None,
-        stderr_text: str | None,
+        payloads: tuple[str | None, str | None],
         timeout: float | None,
     ) -> None:
         """Record translated timeout output and stop the test path."""
         del timeout
-        self.timeout_calls.append((stdout_text, stderr_text))
+        self.timeout_calls.append(payloads)
         raise _TimeoutHandledError
 
     def install(self, monkeypatch: pytest.MonkeyPatch) -> None:

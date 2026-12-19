@@ -26,6 +26,7 @@ from cuprum._subprocess_wait_types import (
     _CollectionExpiredError,
 )
 from cuprum.unittests._stream_contract_support import (
+    _ControlledClock,
     _owned_tasks,
     _StampedDrain,
     _worked_execution,
@@ -140,13 +141,18 @@ def test_a_cancelled_writer_is_late_even_when_it_recorded_an_on_time_finish() ->
     )
 
 
-async def _drain_past_the_window(unproven: bool) -> _StampedDrain:
-    """Run the production drain for a run whose work outlasts the window.
+async def _drain_with_clock(
+    *,
+    unproven: bool,
+    command_started: float,
+    drain_entry: float,
+    completed: float,
+) -> _StampedDrain:
+    """Run the production drain on a controlled clock.
 
-    The consumer is already finished when the drain starts, so no work is in
-    flight and the drain settles at once. The only thing the case is about is
-    the instant the drain stamps on the writer, which the post-drain late-work
-    checks later judge the work against.
+    The command-start and drain-entry instants differ deliberately, so the
+    stamp the drain writes can be checked against the drain-entry instant
+    rather than against the command's start.
 
     Returns
     -------
@@ -159,18 +165,15 @@ async def _drain_past_the_window(unproven: bool) -> _StampedDrain:
         await asyncio.sleep(0)
         return typ.cast("_DrainPair", None)
 
-    clock = asyncio.get_running_loop().time
-    now = clock()
+    clock = _ControlledClock(now=drain_entry)
     activity = _LineActivity()
-    # Line work that completed well past the fixed settle window, as caller
-    # work does when a run has no configured timeout.
-    activity.last_completed = now + _INCOMPLETE_WORK_SETTLE_S + 10.0
+    activity.last_completed = completed
     writer = _WriterCompletion(finished_at=0.0)
     execution = typ.cast(
         "_SubprocessExecution",
         types.SimpleNamespace(
             timeout=None,
-            started_at=now,
+            started_at=command_started,
             on_line=object(),
             line_activity=activity,
             observation=types.SimpleNamespace(monotonic_clock=clock),
@@ -198,7 +201,14 @@ def test_a_proven_drain_leaves_unbounded_work_without_a_deadline() -> None:
     survivor, so a run with ``timeout=None`` has no work deadline at all and a
     callback that finishes later must not be reported as a timeout.
     """
-    stamped = asyncio.run(_drain_past_the_window(unproven=False))
+    stamped = asyncio.run(
+        _drain_with_clock(
+            unproven=False,
+            command_started=100.0,
+            drain_entry=110.0,
+            completed=121.0,
+        )
+    )
 
     assert stamped.error is None, (
         "a proven drain must not expire while its work is still within budget"
@@ -209,24 +219,38 @@ def test_a_proven_drain_leaves_unbounded_work_without_a_deadline() -> None:
 
 
 def test_the_production_drain_stamps_unproven_work() -> None:
-    """The drain deliberately stamps an unproven run's work window start.
+    """The drain stamps the drain-entry instant, not the command start.
 
     The post-drain late-work checks cannot recover that instant themselves: the
     drain names it locally and they run after the frame has gone. This case
-    pins the stamp on the path that needs it, so removing it cannot pass as an
-    unrelated change to the proven route.
+    distinguishes the two candidate clocks: command start is 100 and drain
+    entry is 110, so a completion at 111 is past the window derived from
+    command start but inside the window derived from drain entry.
     """
-    stamped = asyncio.run(_drain_past_the_window(unproven=True))
+    command_started = 100.0
+    drain_entry = 110.0
+    completed = 111.0
+    stamped = asyncio.run(
+        _drain_with_clock(
+            unproven=True,
+            command_started=command_started,
+            drain_entry=drain_entry,
+            completed=completed,
+        )
+    )
     started = stamped.writer.work_started
 
-    assert started is not None, (
-        "an unproven drain must stamp the work window the late checks read"
+    assert started == pytest.approx(drain_entry), (
+        "an unproven drain must stamp the drain-entry instant; expected "
+        f"{drain_entry!r}, got {started!r}"
     )
-    completed = started + _INCOMPLETE_WORK_SETTLE_S + 1.0
-    assert _io_finished_late(
-        _worked_execution(started, completed),
+    assert not _io_finished_late(
+        _worked_execution(drain_entry, completed),
         stamped.writer,
-    ), "unproven work past its stamped window must be judged late"
+    ), (
+        "a completion at 111 is inside the window measured from drain entry "
+        "but would be late against the command start at 100"
+    )
 
 
 def test_a_done_writer_is_not_late_before_its_callback_runs() -> None:

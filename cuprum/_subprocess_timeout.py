@@ -330,18 +330,20 @@ def _translate_run_timeout(
 def _handle_stream_timeout(
     exc: TimeoutError,
     *,
-    stdout_text: _StreamPayload | None,
-    stderr_text: _StreamPayload | None,
+    payloads: _StreamPayloadPair,
     timeout: float | None,
+    exited_at: float | None = None,
 ) -> typ.NoReturn:
     """Raise ``_SubprocessTimeoutError`` carrying pre-drained stream output.
 
     The caller drains the stream consumers exactly once and passes the decoded
-    stdout/stderr here, so a timeout preserves whatever output was captured
+    stdout/stderr pair here, so a timeout preserves whatever output was captured
     before it fired. ``timeout`` is carried metadata, not a deadline this
     function awaits on; it records the timeout the caller configured so it can
-    populate the raised error. The function is synchronous, so ``ASYNC109`` does
-    not apply to that parameter name.
+    populate the raised error. ``exited_at`` preserves an exit reading the
+    caller already observed; a fresh clock reading is used only when the path
+    has no exit observation to carry. The function is synchronous, so
+    ``ASYNC109`` does not apply to that parameter name.
 
     Raises
     ------
@@ -353,9 +355,9 @@ def _handle_stream_timeout(
     raise _SubprocessTimeoutError(
         _SubprocessTimeoutDetails(
             timeout=_require_timeout(timeout, exc),
-            stdout=stdout_text,
-            stderr=stderr_text,
-            exited_at=time.perf_counter(),
+            stdout=payloads[0],
+            stderr=payloads[1],
+            exited_at=time.perf_counter() if exited_at is None else exited_at,
         ),
     ) from exc
 

@@ -112,9 +112,9 @@ def _raise_stream_timeout(
     """Raise the stream timeout carrying the collected payloads."""
     _handle_stream_timeout(
         exc,
-        stdout_text=stdout_text,
-        stderr_text=stderr_text,
+        payloads=(stdout_text, stderr_text),
         timeout=_reported_timeout(ctx.execution),
+        exited_at=ctx.exited_at,
     )
 
 

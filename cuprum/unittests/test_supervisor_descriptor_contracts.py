@@ -7,6 +7,7 @@ ownership of standard streams above the relocation floor.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import errno
 import os
 import socket
@@ -15,6 +16,7 @@ import pytest
 
 from cuprum._supervisor_fds import above_standard
 from cuprum._supervisor_spawn import (
+    _control_socket,
     _start_supervisor,
     _SupervisedSpawnConfig,
 )
@@ -111,6 +113,41 @@ def test_above_standard_leaves_high_descriptors_alone() -> None:
         )
     finally:
         os.close(read_fd)
+        os.close(write_fd)
+
+
+@_posix_only
+def test_control_socket_closes_the_request_descriptor_before_warning(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A failing logger must not prevent the request descriptor's closure."""
+    read_fd, write_fd = os.pipe()
+
+    def fail_socketpair(*_args: object, **_kwargs: object) -> object:
+        """Refuse the control socket pair."""
+        raise OSError(errno.EMFILE, "no sockets")
+
+    def fail_warning(*_args: object, **_kwargs: object) -> None:
+        """Raise from the warning after the descriptor should be closed."""
+        msg = "logger failed"
+        raise RuntimeError(msg)
+
+    monkeypatch.setattr(
+        "cuprum._supervisor_spawn.socket.socketpair",
+        fail_socketpair,
+    )
+    monkeypatch.setattr(
+        "cuprum._supervisor_spawn._LOGGER.warning",
+        fail_warning,
+    )
+    try:
+        with pytest.raises(RuntimeError, match="logger failed"):
+            _control_socket(read_fd)
+        with pytest.raises(OSError, match=r"Bad file descriptor"):
+            os.fstat(read_fd)
+    finally:
+        with contextlib.suppress(OSError):
+            os.close(read_fd)
         os.close(write_fd)
 
 
