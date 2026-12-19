@@ -104,14 +104,17 @@ Violating one of these requires escalation, not a workaround.
   a new directory directly under `tests/` would not, and no guard would notice.
 - C9. Tests must not depend on real-time sleeps, real-time thresholds, a
   non-decreasing system clock, or the relative order of stdout and stderr,
-  which Cuprum does not guarantee. One bounded wait is a _child_ implementation
-  detail and is not asserted on: the concurrent workload's child writes its
-  witness and then polls for its peer's witness file for up to 10 seconds from
-  its own start, exiting with an error before writing output if the deadline
-  passes. A peer that starts within that window lets the child proceed; a peer
-  that starts later fails the cell through the overlap and output rules rather
-  than passing silently, because the witness is written before the wait. No
-  test asserts on the interval (review repair G4).
+  which Cuprum does not guarantee. The one explicit exception is the concurrent
+  workload's bounded child-side peer wait, which can fail a cell when its peer
+  does not appear: the child writes its own witness, sets a deadline 10 seconds
+  later, then loops while the peer's witness file is absent, exiting with an
+  error once the deadline has passed and sleeping briefly between checks. The
+  existence check runs before the deadline check, so a peer whose witness is
+  present at a check lets the child proceed even if the deadline has just
+  passed; a missing peer fails the cell through the overlap and output rules
+  rather than hanging until pytest-timeout, and the witness is written before
+  the wait so the failure is visible. No test asserts on the interval (review
+  repair G4).
 - C10. Python 3.12 is the oldest supported interpreter. CI runs the suite on
   3.12 and 3.14, coverage on its own interpreter, and an experimental 3.15 leg
   after merge; nothing may depend on one version.
@@ -151,7 +154,7 @@ change exceeded both, the overrun was escalated rather than waived, and the
 repository owner authorized raising the ceilings to the figures above on
 2026-12-18 (D25). Measured at the rebased head (merge base `f6056beb1`, the
 current `origin/main`; it was `9a3cf2b0e` before the 2026-12-19 rebase) the
-change is 8,943 net code lines over 46 code files and 52 non-ExecPlan files, so
+change is 8,946 net code lines over 46 code files and 52 non-ExecPlan files, so
 it is within both amended limits. Documentation (188 of 220), snapshots (8 of
 80) and configuration (0 of 20) were within their unchanged limits. The
 measured table, the budget account, and what was done to limit duplication,
@@ -467,6 +470,18 @@ Other triggers:
       46 files, 1,843 unit-test lines over 13 modules, 8,929 added Python
       (1,524 blank, 220 comments, 2,524 docstring, 4,661 executable), and 52
       non-ExecPlan files.
+- [x] (2026-12-19) CodeRabbit review follow-up (D33): the confirmation reply on
+      the peer-deadline thread noted that C9 did not make the real-time
+      exception explicit and that the description did not match the loop
+      (deadline set after the witness write; existence checked before the
+      deadline). C9 and the `concurrent_script` docstring now state the
+      exception and describe the loop exactly. The pinned rerun passed all 242
+      in 12.65 s at load average 50.56-52.68, and the full local `make test`
+      passed at `8bbe4fdc2` as one command (Python 9,022 passed, 360 skipped;
+      Nextest 312/312; every doctest). Budget figures updated to 8,946 net code
+      lines over 46 files, 1,843 unit-test lines over 13 modules, 8,932 added
+      Python (1,524 blank, 220 comments, 2,527 docstring, 4,661 executable),
+      and 52 non-ExecPlan files.
 
 ## Surprises & discoveries
 
@@ -1083,6 +1098,28 @@ take effect when the user approves the plan.
   modules, 8,929 added Python lines (1,524 blank, 220 comments, 2,524
   docstring, 4,661 executable), and 52 non-ExecPlan files.
 
+- D33. Decision (2026-12-19, CodeRabbit review follow-up): the confirmation
+  reply on the peer-deadline thread (r4988178187) noted that the D32 wording
+  still did not match the loop: C9 forbade real-time thresholds without stating
+  this cell's exception, `concurrent_script` sets its deadline after writing
+  the witness rather than at process start, and the loop checks for the peer
+  before the deadline so a witness observed after ten seconds can still let the
+  child proceed. C9 now declares the bounded child-side peer wait as its one
+  explicit exception and both C9 and the `concurrent_script` docstring describe
+  the loop exactly: write the witness, set a deadline 10 seconds later, loop
+  while the peer's witness file is absent, exit with an error once the deadline
+  passes, and sleep briefly between checks; the existence check precedes the
+  deadline check, and no test asserts on the interval. The pinned rerun on the
+  D33 tree passed 242 items in 12.65 s at load average 50.56-52.68. The full
+  local `make test` passed at `8bbe4fdc2` as one command: Python 9,022 passed,
+  360 skipped, 0 failed and 0 errors over 43 sessions (6 warnings); Nextest 312
+  of 312 with 40 skipped; every doctest crate passed; exit 0. D33 changes only
+  the `concurrent_script` docstring in `workload.py` and this plan relative to
+  `8bbe4fdc2`, so the executable code is unchanged. Budget figures now read
+  code 8,946 net lines over 46 files, harness 6,700, unit tests 1,843 over 13
+  modules, 8,932 added Python lines (1,524 blank, 220 comments, 2,527
+  docstring, 4,661 executable), and 52 non-ExecPlan files.
+
 ## Outcomes & retrospective
 
 Complete, within the size limits amended by the repository owner (D25).
@@ -1106,10 +1143,10 @@ host, not because they implicated the change.
 The `Tolerances` size ceilings were exceeded under the original 2,400 net code
 lines and 26 non-ExecPlan files, escalated, and raised by the repository owner
 to 10,000 lines and 60 files on 2026-12-18 (D25). Measured at the rebased head
-(merge base `f6056beb1`) the change is 8,943 net code lines over 46 code files
+(merge base `f6056beb1`) the change is 8,946 net code lines over 46 code files
 and 52 non-ExecPlan files, inside both amended limits. Documentation (188 of
 220), snapshots (8 of 80) and configuration (0 of 20) are within their
-unchanged limits. Of the 8,929 added Python lines, 4,661 are executable and the
+unchanged limits. Of the 8,932 added Python lines, 4,661 are executable and the
 rest is the NumPy docstrings that `interrogate --fail-under 100` forces and the
 splitting that the 400-line module cap forces. No section was cut and no check
 dropped to fit. The budget account — where the lines went and what was done to
@@ -1257,18 +1294,18 @@ What changed from the plan:
 
   | Category                             | Limit              | Measured                | Verdict |
   | ------------------------------------ | ------------------ | ----------------------- | ------- |
-  | Code (`*.py`, `*.feature`)           | 10,000 (was 2,400) | 8,943 net over 46 files | within  |
+  | Code (`*.py`, `*.feature`)           | 10,000 (was 2,400) | 8,946 net over 46 files | within  |
   | Documentation (`*.md`, no ExecPlans) | 220                | 188 net over 5 files    | within  |
   | Snapshots (`*.ambr`)                 | 80                 | 8 net over 1 file       | within  |
   | Configuration                        | 20                 | 0                       | within  |
   | Non-ExecPlan files                   | 60 (was 26)        | 52                      | within  |
 
   **How the budget was spent.** No production code changed: the diff is tests
-  and documentation. Of the 8,943 net code lines, 6,697 are the 30 harness
+  and documentation. Of the 8,946 net code lines, 6,700 are the 30 harness
   modules under `tests/helpers/event_parity/`, 1,843 are 13 unit-test modules
   (1,866 added less 23 deleted), 366 are the two behaviour modules, and 37 are
-  the feature file. Of the 8,929 added Python lines, 1,524 are blank, 220
-  comments, 2,524 docstring and 4,661 executable. The cell count is still
+  the feature file. Of the 8,932 added Python lines, 1,524 are blank, 220
+  comments, 2,527 docstring and 4,661 executable. The cell count is still
   exactly the plan's 96 plus the 16 D12 items, so nothing was added to the
   matrix; what grew is what the checks see. Six review rounds demanded checks
   that had been missing — T4/T5 and then T6, the iterator and overlap
@@ -2738,4 +2775,17 @@ The repair's checks, all run sequentially:
   the pinned rerun passed all 242 in 52.20 s at load average 57.92-63.29.
   Budget figures now read code 8,943 net lines over 46 files, unit tests 1,843
   over 13 modules, added Python 8,929 (2,524 docstring), and 52 non-ExecPlan
+  files.
+- 2026-12-19: CodeRabbit review follow-up (D33). The confirmation reply on the
+  peer-deadline thread noted that C9 lacked an explicit real-time exception and
+  that the description did not match the loop's order. C9 and the
+  `concurrent_script` docstring now state the exception and describe the loop
+  exactly (write witness, set deadline 10 seconds later, check existence before
+  deadline, exit with error if the deadline passes). The eight event-parity
+  modules still collect 242 items and the pinned rerun passed all 242 in 12.65
+  s at load average 50.56-52.68; the full local `make test` passed at
+  `8bbe4fdc2` (Python 9,022 passed, 360 skipped; Nextest 312/312; every
+  doctest), and D33 changes only the docstring and plan relative to that head.
+  Budget figures now read code 8,946 net lines over 46 files, unit tests 1,843
+  over 13 modules, added Python 8,932 (2,527 docstring), and 52 non-ExecPlan
   files.
