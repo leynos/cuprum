@@ -6,7 +6,9 @@ callback produces against the generic :meth:`_StageObservation.emit` oracle.
 
 They pass before *and* after the hoist: payload characterization alone is the
 contract the hoist must not break, not the red test. The red assertions live in
-the preparation-cost module beside this one.
+the preparation-cost module beside this one, and the guards that require the
+fixture to populate every hoisted field live in
+:mod:`cuprum.unittests.test_line_event_emission_hoist_guards`.
 
 The comparison reads ``dataclasses.fields`` values directly rather than
 ``dataclasses.asdict``: the latter recurses into read-only mappings and can

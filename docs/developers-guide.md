@@ -2755,6 +2755,84 @@ reaches the detector; `test_settled_hook_dispatch.py` covers terminal dispatch,
 and `tests/behaviour/test_observe_hook_dispatch_behaviour.py` carries the
 scenario-level contract.
 
+### Proving event parity across hooks and output modes
+
+The per-line event optimizations of roadmap items 5.2.1 and 5.2.2 promised that
+nothing observable changed. Checking each one in its own corner does not test
+that promise across the combinations a caller can choose: a defect that set
+`env=None` on every line event once passed the whole suite. The
+[event-parity suite](repository-layout.md#event-parity-harness) closes that gap
+by running a matrix of real children and judging every line event against one
+specification.
+
+A *cell* is one (subject, hook kind, output mode) triple. The core matrix is
+the full Cartesian product of four hook kinds (`sync`, `async`, `awaitable`,
+`mixed`), eight output modes (capture, echo, and a caller line callback, each
+on or off), and three subjects (a command, a two-stage pipeline, and
+`SafeCmd.lines()`): 96 cells. Sixteen more items cover byte mode and
+overlapping concurrent runs. Each item spawns real children, so a cell that
+passes proves the behaviour of the production path, not of a double.
+
+The specification is a set of rules in `tests/helpers/event_parity/`, each
+returning the violations it found and the number of items it examined. A rule
+must examine at least one item exactly where `applies` says it has content, so
+a rule that silently stopped examining its subject is caught rather than
+reporting a clean run over nothing. The rules consult the tree under test —
+`dataclasses.fields(ExecEvent)` and the members of `ExecPhase` — so one checker
+judges every revision without branching on which it is:
+
+- **field**: every line event equals its own stage's `start` event outside
+  `phase`, `line`, and `timestamp`. `start` is built by the generic `emit`,
+  which neither optimization changed, so it is a trustworthy reference; the
+  field set is read off `ExecEvent`, so a field added later is covered without
+  editing a list.
+- **literal**: the fixed fields carry the workload's own literals — programme,
+  argv, cwd, env, project, capture mode, tags, and pid — and each child's
+  witness file proves it really ran in that directory under that environment.
+  This is the only rule that sees a tag the emitter and `emit` got wrong
+  together.
+- **lines**: each hook's lines are the literal lines, once each, in order; each
+  stage emits one `plan`, `start`, `exit`, and `settled`. Because the awaitable
+  hook parks past `exit`, this is also the waiting check.
+- **time**: each event's timestamp is a distinct fresh reading of the injected
+  wall clock, strictly increasing within a (stage, stream), and the k-th
+  emission carries the k-th reading taken after the per-stage spawn reads. That
+  last relation ties an event to the reading its own emission took, in the
+  order the hooks observed the emissions; it fixes no order between stdout and
+  stderr, which Cuprum does not guarantee. The separate monotonic clock lets a
+  line stamped from the wrong clock be named as such.
+- **hook**: a mixed cell's two hooks receive the same event objects.
+- **order**: with a synchronous hook and a callback, each line reaches the hook
+  then the callback.
+- **mode**: capture, echo, and the callback each leave their own trace, present
+  exactly when the mode was on.
+
+A failing cell prints a short report naming the cell, rule, field, event,
+expected value, and actual value. To read a failure, start at the `field`: a
+`field` rule failure means the emitter dropped or changed a value its stage's
+`start` carries; a `literal` failure means a value disagrees with the workload;
+a `lines` or `time` failure means the lines themselves diverged. Each rule has
+a seeded fault that must be rejected, which is what makes a passing run
+evidence.
+
+To add a hook kind or mode, extend the enums in `matrix.py`; the product grows
+and `INV-COVER` fails until the new cells exist. A new field the workload can
+populate needs a table row in `field_rules.py` and a seeded fault in
+`faults.py`; a field only the emitter drops is covered by the `field` rule
+without any edit. The historical validation (roadmap item 5.2.3) ran the same
+harness against the trees before and after each optimization, judged each
+optimization within its own pair of single-commit trees, and is recorded in
+[the design document][event-parity-design] and
+`docs/execplans/5-2-3-combinatorial-event-parity-suite.md`. It ran three times
+as the checker was repaired, and the passes are not interchangeable: the first
+compared each line event with its stage's `start` event and checked the
+literals for every field but `env_mode`, whose literal it had no row for; it
+covered line semantics and which clock readings occur, and read the stage tags
+from the event under test rather than checking them. The second added the
+`env_mode` literal, the independent attribution, T4, and T5; only the third
+added T6, so the reading-sequence relation rests on that pass alone. All three
+passes found zero violations.
+
 Stream pumping continues to drain the upstream reader after
 `_write_to_stream_writer` reports `_WriteOutcome.CLOSED`. `_pump_stream` closes
 the writer in a `finally` block, so writer cleanup runs after success,
@@ -12111,3 +12189,4 @@ the raw records are under `docs/profiling/issue-823-import-time/`, including
 [execplan-823]: execplans/issue-823-investigate-import-time-cost-growth-between-beta2-and-beta3.md
 [facade-import-cost]: #package-root-import-cost-and-lazy-re-exports
 [issue-823]: https://github.com/leynos/cuprum/issues/823
+[event-parity-design]: cuprum-design.md#813-structured-execution-events-observe-hooks

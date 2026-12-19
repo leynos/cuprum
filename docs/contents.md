@@ -257,6 +257,10 @@ and the content boundary.
     - implementation and validation for roadmap item 5.2.2. The per-line
       `inspect.isawaitable` call is removed, with the evidence under
       `profiling/5-2-2-observe-hook-dispatch/`.
+  - [Combinatorial event-parity plan][execplan-5-2-3] - implementation and
+    validation for roadmap item 5.2.3: a hook-type and output-mode matrix
+    checked by one event specification and run against both pairs of historical
+    trees, before and after items 5.2.1 and 5.2.2.
   - [Bounded teardown plan][execplan-832] - implementation and validation for
     issue #832's opt-in, caller-facing bound on a live byte handle's teardown.
   - [Import-time cost plan][execplan-823] - attribution of the beta2-to-beta3
@@ -325,6 +329,7 @@ and the content boundary.
 [adr-032]: adrs/adr-0032-owned-live-byte-streams.md
 [adr-033]: adrs/adr-0033-owned-handle-lifetime-budget.md
 [adr-034]: adrs/adr-0034-default-standalone-command-stdin-to-end-of-file.md
+[execplan-5-2-3]: execplans/5-2-3-combinatorial-event-parity-suite.md
 [execplan-777]: execplans/issue-777-audition-validated-integer-crates-at-the-buffersize-boundary.md
 [execplan-832]: execplans/issue-832-offer-a-bounded-supervised-teardown-for-start-bytes.md
 [adr-035]: adrs/adr-0035-serialize-worktree-project-environment-access.md

@@ -176,6 +176,55 @@ dispatcher against it, are described under
 
 [dispatch-oracle]: developers-guide.md#verifying-dispatch-against-a-specification-oracle
 
+## Event parity harness
+
+The modules under `tests/helpers/event_parity/` run the combinatorial
+event-parity suite (roadmap item 5.2.3). They split by job:
+
+| Module                | Job                                                                                                  |
+| --------------------- | ---------------------------------------------------------------------------------------------------- |
+| `__init__.py`         | the package docstring: test-only harness, module division, and historical-tree import rule           |
+| `matrix.py`           | the cell matrix: `HookKind`, `Subject`, `OutputMode`, `Cell`, and the items                          |
+| `workload.py`         | the child scripts, literal lines, witness file, and command builders                                 |
+| `runner.py`           | `run_cell` and `fresh_workdir`: one real run per cell, returning a `CellRun`                         |
+| `runner_hooks.py`     | the recorders, the parking awaitable hook, and the injected step clocks                              |
+| `runner_support.py`   | preparing and running a cell: commands, context, clocks, and results                                 |
+| `runner_dispatch.py`  | dispatching a cell's subject to the public entry point that runs it                                  |
+| `runner_types.py`     | `StageWitness`, `JournalEntry`, `_Journal`, and `CellRun`                                            |
+| `backend_pin.py`      | pins the pure-Python stream backend for one cell run (D11)                                           |
+| `spec.py`             | the vocabulary and non-circular event attribution                                                    |
+| `expectation.py`      | the fixed literals one cell is judged against, and `build_expectation`                               |
+| `checks.py`           | `check`, `applies`, and `render`: run each rule where it has content, and render a failure           |
+| `rules.py`            | the lines, hook, and order rules                                                                     |
+| `time_rules.py`       | the time rule: T1–T6, including unused readings, the start-reading sequence, and each `LineEvent.at` |
+| `field_rules.py`      | the field and literal rules, and their helpers                                                       |
+| `mode_rules.py`       | the mode rule: capture, echo, callback, iterator, and overlap each witness themselves                |
+| `echo_witness.py`     | the echo witness: the shared sink is one interleaving of every contributor, each once                |
+| `iterator_witness.py` | the `lines()` iterator witness: per-stream order and the whole-delivery multiset                     |
+| `byte_capture.py`     | the byte-mode capture witness: raw bytes rather than decoded text                                    |
+| `faults.py`           | the whole-factory, clock, mode and line fault installers, and `installed`                            |
+| `emitter_faults.py`   | the emitter-field fault installers, split from `faults.py` to stay under the line cap                |
+| `hook_faults.py`      | the hook, drain, and stamp fault installers                                                          |
+| `stamp_buffer.py`     | the event buffer shared by the stamp-swap fault and its buffering-only control                       |
+| `callback_faults.py`  | the caller-callback fault installers, split from `hook_faults.py` to stay under the line cap         |
+| `faults_support.py`   | the shared counter, emitter wrapper, module lookups, and seam types                                  |
+| `fault_rows.py`       | the seeded-fault tables: each row's cell, predicted rules, and application count                     |
+| `fault_tables.py`     | the mode-coupled and skipped-drain fault tables, split from `fault_rows.py`                          |
+| `property_inputs.py`  | the Hypothesis strategies, the oracle values, and the class labels                                   |
+| `property_support.py` | the synthesized observation, stand-ins, and field reader the property drives                         |
+| `property_checks.py`  | the oracle comparison shared by the generated property and its negative control                      |
+
+_Table 5: The event-parity harness modules and their jobs._
+
+The suite is run by `cuprum/unittests/test_event_parity_matrix.py` (the matrix),
+`test_event_parity_seeded_faults.py` (the fault rejections),
+`test_event_parity_properties.py` (the generated workloads), and
+`tests/behaviour/test_event_parity_behaviour.py` (the public-API feature,
+`tests/features/event_parity.feature`). The specification and the procedure for
+reading a failure are in the [developers' guide][event-parity-guide].
+
+[event-parity-guide]: developers-guide.md#proving-event-parity-across-hooks-and-output-modes
+
 ## Live-byte supervised scenario modules
 
 | Module                                            | Responsibility                                                        |
@@ -188,7 +237,7 @@ dispatcher against it, are described under
 | `tests/helpers/live_byte_orphan_scenario.py`      | Windows orphan-pipe rescue regression.                                |
 | `tests/helpers/live_byte_support.py`              | Shared probes the scenario modules use.                               |
 
-_Table 5: The supervised live-byte scenario modules and their jobs._
+_Table 6: The supervised live-byte scenario modules and their jobs._
 
 `CUPRUM_LIVE_SCENARIO_WAIT_ROUTE=fallback` makes the dispatcher select the
 asyncio reaping route instead of `wait4`, which is how the POSIX scenarios run

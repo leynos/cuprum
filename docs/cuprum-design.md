@@ -2472,6 +2472,50 @@ implemented with the following decisions:
   lambda or a decorated wrapper that returns a coroutine, so it could at best
   select a fast path, never establish correctness.
 
+**The optimizations are proved equivalent, not merely asserted.** Roadmap item
+5.2.3 adds a combinatorial event-parity suite in `tests/helpers/event_parity/`
+that runs a matrix of real children — the full product of four hook kinds,
+eight output modes, and three subjects, plus byte mode and concurrent runs —
+and judges every line event against one specification: that it equals its
+stage's `start` event outside the line fields, carries the workload's literals,
+arrives once in order, and is stamped with its own fresh reading of the
+injected wall clock. The reading relation is checked in sequence, not only as a
+set: the k-th emission must carry the k-th reading the injected clock took
+after the per-stage spawn reads are removed, so two events that exchange their
+readings are rejected even though every reading is still a fresh, distinct one
+that the result's `started_at` accounts for. Each optimization was judged
+within its own pair of single-commit trees (`7b86b904`/`71aaf3ebe` for 5.2.1,
+`4419c7c6`/`c0e871fc5` for 5.2.2): both trees satisfy the clauses their runs
+checked, in every cell, so by that determination each pair emits the same
+values for the fields the item names. Which clauses those were is part of the
+result, and the pairs were re-run three times as the checker was repaired. The
+first pass compared every line event with its stage's `start` event and checked
+the literals for all fields but `env_mode`, whose literal it had no row for; it
+covered the line semantics and which clock readings occur, but not their
+multiplicities, because its time rule compared the readings as a set. It also
+copied the pipeline stage tags from the event it was judging, so it establishes
+nothing about those tags. The second added the `env_mode` literal, the
+independent tag expectation and attribution, T4 as a multiset, and T5 on `at`,
+plus the exact witnesses. The third, and only the third, added the
+reading-sequence relation (T6) described above, together with the iterator,
+raw-byte, and pinned-backend checks. So the sequence relation is established by
+the third pass alone, and the earlier passes' identical figures show that the
+stricter checker found nothing the looser ones missed — they do not extend what
+the looser ones proved. The timestamp clause is the one relation that is not a
+per-field literal: it ties each event to the reading taken for that emission in
+the order the hooks observed the events, so two trees emit the same timestamp
+for the same emitted event. It does not order stdout against stderr — Cuprum
+does not guarantee that — so a named line on each stream may carry either
+reading depending on which stream the run drained first; both are the correct
+reading of the emission that delivered it. The wall-clock invariant carries a
+per-child term as well as a per-event one, because `wall_clock_started_at` is
+read once when a child is spawned, over and above the once-per-event reading a
+line takes. `SafeCmd.lines()` is the exception: it takes no spawn-time
+wall-clock reading, and its result reports `started_at` as `0.0` (execution
+plan Decision D13; tracked as issue #846). The full commands, counts, and
+results are in [the developers' guide][event-parity-guide] and the completed
+execution plan `docs/execplans/5-2-3-combinatorial-event-parity-suite.md`.
+
 ### 8.1.4 Timeouts
 
 This section describes Cuprum's timeout behaviour and the resolution order used
@@ -6496,3 +6540,5 @@ lifecycle the two public handles share, so neither reimplements a stop, a
 signal, or the shielded teardown. `cuprum._streams` and
 `cuprum._subprocess_streams` re-export the moved names, so the existing import
 paths and test seams keep working.
+
+[event-parity-guide]: developers-guide.md#proving-event-parity-across-hooks-and-output-modes
