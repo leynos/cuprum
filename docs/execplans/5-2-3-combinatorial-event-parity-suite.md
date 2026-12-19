@@ -146,7 +146,8 @@ The survey behind these figures is in `Context and orientation`.
 The original ceilings were 2,400 net code lines and 26 non-ExecPlan files. The
 change exceeded both, the overrun was escalated rather than waived, and the
 repository owner authorized raising the ceilings to the figures above on
-2026-12-18 (D25). Measured at the rebased head (merge base `9a3cf2b0e`) the
+2026-12-18 (D25). Measured at the rebased head (merge base `f6056beb1`, the
+current `origin/main`; it was `9a3cf2b0e` before the 2026-12-19 rebase) the
 change is 8,852 net code lines over 46 code files and 52 non-ExecPlan files, so
 it is within both amended limits. Documentation (188 of 220), snapshots (8 of
 80) and configuration (0 of 20) were within their unchanged limits. The
@@ -1023,7 +1024,7 @@ because they implicated the change.
 The `Tolerances` size ceilings were exceeded under the original 2,400 net code
 lines and 26 non-ExecPlan files, escalated, and raised by the repository owner
 to 10,000 lines and 60 files on 2026-12-18 (D25). Measured at the rebased head
-(merge base `9a3cf2b0e`) the change is 8,852 net code lines over 46 code files
+(merge base `f6056beb1`) the change is 8,852 net code lines over 46 code files
 and 52 non-ExecPlan files, inside both amended limits. Documentation (188 of
 220), snapshots (8 of 80) and configuration (0 of 20) are within their
 unchanged limits. Of the 8,838 added Python lines, 4,595 are executable and the
@@ -1144,10 +1145,10 @@ What changed from the plan:
   overrun was escalated rather than waived, and on 2026-12-18 the owner
   authorized raising the ceilings to 10,000 net code lines and 60 non-ExecPlan
   files (D25). Measured against the merge base of this head with `origin/main`
-  (`9a3cf2b0e`), the change is within the amended limits. The figure is a
-  point-in-time measurement: it moves whenever a further repair lands, so the
-  number below is the one this head was measured at rather than a constant.
-  Reproduce it with:
+  (`f6056beb1`, after the 2026-12-19 rebase from `9a3cf2b0e`), the change is
+  within the amended limits. The figure is a point-in-time measurement: it
+  moves whenever a further repair lands, so the number below is the one this
+  head was measured at rather than a constant. Reproduce it with:
 
   ```bash
   BASE=$(git merge-base HEAD origin/main)
@@ -2615,3 +2616,6 @@ The repair's checks, all run sequentially:
   run passed all 239 in 114.39 s at load average 74-92 (D20). Budget figures
   now read code 8,852 net lines over 46 files, unit tests 1,754 over 13
   modules, added Python 8,838 (2,513 docstring), and 52 non-ExecPlan files.
+- 2026-12-19: rebase. The branch was rebased onto `origin/main` at `f6056beb1`
+  (two commits beyond `9a3cf2b0e`); the branch's diff and the budget figures
+  are unchanged against the new base.
