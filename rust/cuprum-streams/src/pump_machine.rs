@@ -131,28 +131,40 @@ pub(crate) enum Flow {
 /// assert!(state.writer_open(), "a completed write keeps the writer open");
 /// ```
 ///
-/// A broken pipe latches the writer closed and stops the loop, so a
-/// zero-length read never happens because the loop never reads again:
+/// A broken pipe latches the writer closed and, in the pipeline's
+/// `StopAtClose` mode, stops the loop. The caller supplies the read length, so
+/// the machine does not prevent a read; it prevents a write and tells the
+/// caller's loop to stop reading:
 ///
 /// ```rust,ignore
-/// let flow = advance(&mut state, 4, || {
+/// let flow = advance_with(&mut state, 4, TransferMode::StopAtClose, || {
 ///     Ok::<_, Infallible>(WriteEvent::Closed { bytes: 2 })
 /// })?;
 /// assert_eq!(flow, Flow::DownstreamClosed, "a broken pipe stops the loop");
 /// assert!(!state.writer_open(), "a broken pipe latches the writer closed");
 /// assert_eq!(state.total_written(), 2, "the bytes written before the close accrue");
 ///
-/// // The writer is closed, so this closure is never called, and the chunk is
-/// // never read: no read happens once the writer has latched.
+/// // The caller reports a 4-byte read while the writer is latched closed;
+/// // StopAtClose returns without invoking the write closure.
 /// assert_eq!(
-///     advance(&mut state, 4, || unreachable!("a closed writer is never written to"))?,
+///     advance_with(
+///         &mut state,
+///         4,
+///         TransferMode::StopAtClose,
+///         || unreachable!("a closed writer is never written to"),
+///     )?,
 ///     Flow::DownstreamClosed,
 ///     "a closed writer reports the downstream close",
 /// );
 /// assert_eq!(state.total_written(), 2, "a stopped loop adds nothing");
 ///
 /// assert_eq!(
-///     advance(&mut state, 0, || unreachable!())?,
+///     advance_with(
+///         &mut state,
+///         0,
+///         TransferMode::StopAtClose,
+///         || unreachable!("EOF never writes"),
+///     )?,
 ///     Flow::Stop,
 ///     "a zero-length read is end of input",
 /// );

@@ -82,6 +82,72 @@ mod ownership_tests;
 ///     let _apply = pump_machine::step;
 /// }
 /// ```
+///
+/// Both post-close transfer modes are checked here, because the machine's own
+/// examples live on a `#[cfg(test)]` helper that rustdoc does not compile:
+///
+/// ```
+/// #[path = "pump_machine.rs"]
+/// mod pump_machine;
+///
+/// use std::convert::Infallible;
+///
+/// use pump_machine::{Flow, PumpState, TransferMode, WriteEvent, advance_with};
+///
+/// fn main() -> Result<(), Infallible> {
+///     let mut draining = PumpState::start();
+///     let first = advance_with(&mut draining, 4, TransferMode::DrainToEof, || {
+///         Ok::<_, Infallible>(WriteEvent::Closed { bytes: 2 })
+///     })?;
+///     assert_eq!(
+///         first,
+///         Flow::DownstreamClosed,
+///         "the latching write ends its own iteration",
+///     );
+///     let next = advance_with(
+///         &mut draining,
+///         4,
+///         TransferMode::DrainToEof,
+///         || -> Result<WriteEvent, Infallible> {
+///             unreachable!("a latched writer is never written to")
+///         },
+///     )?;
+///     assert_eq!(
+///         next,
+///         Flow::Continue,
+///         "drain-to-EOF keeps reading without writing after the close",
+///     );
+///
+///     let mut stopping = PumpState::start();
+///     let closed = advance_with(&mut stopping, 4, TransferMode::StopAtClose, || {
+///         Ok::<_, Infallible>(WriteEvent::Closed { bytes: 2 })
+///     })?;
+///     assert_eq!(
+///         closed,
+///         Flow::DownstreamClosed,
+///         "the latching write still reports the close",
+///     );
+///     let stopped = advance_with(
+///         &mut stopping,
+///         4,
+///         TransferMode::StopAtClose,
+///         || -> Result<WriteEvent, Infallible> {
+///             unreachable!("a latched writer is never written to")
+///         },
+///     )?;
+///     assert_eq!(
+///         stopped,
+///         Flow::DownstreamClosed,
+///         "stop-at-close keeps the loop stopped for the caller to release",
+///     );
+///     assert_eq!(
+///         stopping.total_written(),
+///         2,
+///         "a stopped loop adds no bytes after the close",
+///     );
+///     Ok(())
+/// }
+/// ```
 mod pump_machine;
 
 #[cfg(target_os = "linux")]

@@ -19,6 +19,7 @@ from cuprum._streams import _POST_CLOSE_DRAIN_TIMEOUT_S, _pump_stream
 from cuprum._streams_pump import (
     _relay_chunks,
     _release_stream_reader_transport,
+    _settle_downstream_close,
 )
 from cuprum.stream_events import StreamOperationOutcome
 from cuprum.unittests._stream_pump_support import (
@@ -128,7 +129,7 @@ def test_release_suppresses_transport_close_errors(
             typ.cast("asyncio.StreamWriter", writer),
         )
 
-    with caplog.at_level(logging.DEBUG, logger="cuprum._streams_pump"):
+    with caplog.at_level(logging.WARNING, logger="cuprum._streams_pump"):
         asyncio.run(asyncio.wait_for(exercise(), timeout=_EXERCISE_TIMEOUT_S))
 
     assert transport.close_calls == 1, (
@@ -141,7 +142,28 @@ def test_release_suppresses_transport_close_errors(
         for record in caplog.records
         if "stream_reader_release_suppressed" in record.message
     ]
-    assert suppressed, "a suppressed reader close must be reported at DEBUG"
+    assert len(suppressed) == 1, (
+        "a failed reader close must emit one WARNING record, got "
+        f"{[record.message for record in suppressed]}"
+    )
+    record = suppressed[0]
+    assert record.levelno == logging.WARNING, (
+        f"a failed release must be visible at WARNING, got level {record.levelno}"
+    )
+    fields = vars(record)
+    assert fields["cuprum_reason"] == "close_failed", (
+        "the failed release must name its fixed failure reason"
+    )
+    assert fields["cuprum_timeout_s"] == _POST_CLOSE_DRAIN_TIMEOUT_S, (
+        "the failed release must carry the bounded window length"
+    )
+    assert isinstance(fields["cuprum_discarded_bytes"], int), (
+        "the failed release must report the discarded byte count, got "
+        f"{fields['cuprum_discarded_bytes']!r}"
+    )
+    assert fields["cuprum_error_type"] == type(error).__name__, (
+        "the failed release must name the exception type"
+    )
 
 
 def test_release_tolerates_a_reader_without_transport() -> None:
@@ -220,4 +242,52 @@ def test_release_reports_a_skipped_close_at_warning(
     )
     assert vars(skipped[0])["cuprum_reason"] == "no_transport", (
         "the skipped release must name why it could not close the reader"
+    )
+
+
+class _SignallingStallReader:
+    """Reader that emits one chunk, then signals once its next read stalls."""
+
+    def __init__(self, transport: _RecordingTransport) -> None:
+        """Attach *transport* and prepare the stall signal."""
+        self.transport = transport
+        self.stalled = asyncio.Event()
+        self.read_calls = 0
+
+    async def read(self, _: int) -> bytes:
+        """Return one chunk, then announce the stall before waiting forever."""
+        self.read_calls += 1
+        if self.read_calls == 1:
+            return b"prefix"
+        self.stalled.set()
+        await asyncio.sleep(3600)
+        return b"more"
+
+
+def test_cancelled_post_close_drain_releases_upstream_reader() -> None:
+    """Cancellation during the bounded drain still releases the reader."""
+
+    async def exercise() -> _RecordingTransport:
+        """Cancel a stalled settle and report the transport it released."""
+        transport = _RecordingTransport()
+        reader = _SignallingStallReader(transport)
+        task = asyncio.create_task(
+            _settle_downstream_close(
+                typ.cast("asyncio.StreamReader", reader),
+                read_size=64,
+            )
+        )
+        try:
+            await asyncio.wait_for(reader.stalled.wait(), timeout=_EXERCISE_TIMEOUT_S)
+        finally:
+            task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        return transport
+
+    transport = asyncio.run(asyncio.wait_for(exercise(), timeout=_EXERCISE_TIMEOUT_S))
+
+    assert transport.close_calls == 1, (
+        "cancellation must release the upstream reader exactly once, got "
+        f"{transport.close_calls} close calls"
     )

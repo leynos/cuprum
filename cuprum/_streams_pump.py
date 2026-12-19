@@ -19,6 +19,10 @@ an already-closing transport may complete the closure itself, and a producer
 that handles the broken pipe without exiting keeps running. Use a configured
 pipeline timeout when completion must be bounded whatever the producer does.
 
+The bounded-window helpers and reader release live in
+``cuprum/_streams_pump_release.py`` and are re-exported here so importers of
+this module keep their existing surface.
+
 Consumed by ``cuprum._streams`` (which re-exports this surface) and the pipeline
 execution layer. ``_pump_stream`` closes any supplied writer once relay
 completes or when no reader is supplied, so callers must not reuse the writer

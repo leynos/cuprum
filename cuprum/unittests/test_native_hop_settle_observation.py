@@ -224,7 +224,7 @@ def test_a_prefix_close_settles_without_submitting_a_worker(
     start until the worker settled, which is the hang this path exists to
     prevent. The hop must release the pair and settle from the coordinator.
     """
-    install_closing_rust_pump(monkeypatch)
+    received = install_closing_rust_pump(monkeypatch)
     events: list[StreamOperationEvent] = []
     reader = typ.cast("asyncio.StreamReader", _StallingAfterPrefix([b"payload"]))
 
@@ -273,4 +273,8 @@ def test_a_prefix_close_settles_without_submitting_a_worker(
     assert len(settles) == 1, (
         "a prefix close must still run exactly one bounded settle, got "
         f"{[event.outcome for event in settles]}"
+    )
+    assert not received, (
+        "a prefix close must release the pair without submitting a native "
+        f"worker, but the pump double received {received!r}"
     )

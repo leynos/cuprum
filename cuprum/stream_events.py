@@ -1,4 +1,8 @@
-"""Aggregate completion events for pure-Python stream operations."""
+"""Aggregate completion events for completed stream operations.
+
+The operations include pure-Python drains and pipeline transfers, and the
+bounded post-close settle of a native pipeline hop.
+"""
 
 from __future__ import annotations
 

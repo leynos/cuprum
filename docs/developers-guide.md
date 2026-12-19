@@ -3338,6 +3338,8 @@ Table 1: pipeline stream modules and their responsibilities
 | Module                                  | Owns                                                                                    |
 | --------------------------------------- | --------------------------------------------------------------------------------------- |
 | `_pipeline_streams.py`                  | Backend choice, the Python/Rust pump dispatch, and the ordered hand-off coordinator     |
+| `_pipeline_pump_entry.py`               | The pipeline capability probe and private `rust_pump_pipeline_stream` entry point       |
+| `_pipeline_dispatch_hooks.py`           | Test-only overrides for descriptor extraction, the Rust FD path, and the Python pump    |
 | `_pipeline_stream_results.py`           | Stream-task collection, cancellation, and outcomes                                      |
 | `_pipeline_stream_fds.py`               | Raw-descriptor hand-off for the Rust pump                                               |
 | `_pipeline_stream_native_cleanup.py`    | The hand-off steps the coordinator calls: acquisition, activation, and submission       |
@@ -3503,6 +3505,7 @@ Table 1: `cuprum_reason` values and the seam each one reports
 | `blocking_mode_unavailable` | `_BlockingModeGuard.engage` could not switch both descriptors             |
 | `duplicate_fds_unavailable` | the worker's copy of a transport descriptor could not be re-opened        |
 | `platform_unsupported`      | the platform cannot safely use synchronous native pipe I/O                |
+| `pipeline_pump_unavailable` | the installed extension lacks the private pipeline entry point            |
 
 These are logged at `DEBUG`, deliberately. A fall-back is a per-hop routing
 decision rather than a fault, so promoting it to a warning would make a
@@ -3550,20 +3553,21 @@ Table 1: metrics emitted by `PumpMetricsHook`
 | `cuprum_rust_pump_held_pairs`                | none      |
 
 `RustPumpDeclineReason` bounds the decline label to its declared values — the
-six `cuprum_reason` values in the decline-reason table above. The `outcome`
+seven `cuprum_reason` values in the decline-reason table above. The `outcome`
 label is also closed: it is exactly `submitted`, `blocking_setup_failed`,
 `drain_failed`, `drain_cancelled`, `hold_observer_shutdown`,
 `submission_abandoned`, `executor_submission_rejected`, `native_load_failed`,
 `buffer_validation_failed`, `platform_writer_transfer_failed`,
-`native_io_failed`, `duplicate_writer_failed`, `reader_preparation_failed`, or
-`windows_raw_handle_rejected`. The last value records the deliberate Windows
-raw-handle rejection exposed by the Python shim. The hand-off counter
-increments once for each such outcome, including a successful submission.
-`outcome` is the only label on the hand-off counter. Descriptor numbers,
-Windows handle values, errno values, exception types, exception messages, and
-tracebacks are never metric labels. Observer failures are logged and do not
-alter the successful fallback or the caller's cancellation.
-[ADR-008](adrs/adr-0008-rust-pump-observation-channel.md) records the decision.
+`native_io_failed`, `duplicate_writer_failed`, `reader_preparation_failed`,
+`prefix_downstream_closed`, or `windows_raw_handle_rejected`. The last value
+records the deliberate Windows raw-handle rejection exposed by the Python shim.
+The hand-off counter increments once for each such outcome, including a
+successful submission. `outcome` is the only label on the hand-off counter.
+Descriptor numbers, Windows handle values, errno values, exception types,
+exception messages, and tracebacks are never metric labels. Observer failures
+are logged and do not alter the successful fallback or the caller's
+cancellation. [ADR-008](adrs/adr-0008-rust-pump-observation-channel.md) records
+the decision.
 
 `cuprum_rust_pump_held_pairs` is the channel's only gauge. The coordinator
 emits a `handoff_hold` event with `held_delta=1` after acquisition and before
@@ -4912,11 +4916,11 @@ importing the private modules directly.
   fields — no payload, path, or descriptor number — carrying
   `cuprum_operation="close"`, `cuprum_timeout_s`, and `cuprum_discarded_bytes`:
 
-  | Event                              | Meaning                                                     |
-  | ---------------------------------- | ----------------------------------------------------------- |
-  | `stream_reader_released`           | The transport was closed; the producer meets a broken pipe. |
-  | `stream_reader_release_skipped`    | No transport, or one already closing: nothing was released. |
-  | `stream_reader_release_suppressed` | `close()` raised; logged at `DEBUG` and suppressed.         |
+  | Event                              | Meaning                                                             |
+  | ---------------------------------- | ------------------------------------------------------------------- |
+  | `stream_reader_released`           | The transport was closed; the producer meets a broken pipe.         |
+  | `stream_reader_release_skipped`    | No transport, or one already closing: nothing was released.         |
+  | `stream_reader_release_suppressed` | `close()` raised; logged with `reason=close_failed` and suppressed. |
 
   *Table: terminal records emitted by the bounded post-close reader release.*
 
@@ -7600,14 +7604,21 @@ still blocked in native I/O cannot keep the interpreter from shutting down.
 
 ### Python adapter argument contract
 
-`rust_pump_stream` and `rust_consume_stream` in `cuprum/_streams_rs.py` share
-one argument policy. The checks themselves live in
-`cuprum/_stream_argument_policy.py`, so neither wrapper can drift from the
-other. Both load the native module, validate `buffer_size`, validate the raw
+`rust_pump_stream` and `rust_consume_stream` in `cuprum/_streams_rs.py`, and
+the private `rust_pump_pipeline_stream` in `cuprum/_pipeline_pump_entry.py`,
+share one argument policy. The checks themselves live in
+`cuprum/_stream_argument_policy.py`, so the wrappers cannot drift from one
+another. They load the native module, validate `buffer_size`, validate the raw
 reader, apply the platform step, and only then call the native entry point.
-`_prepare_rust_pump_call` performs that sequence for the pump while Python
-still owns the writer. The consume wrapper performs the same sequence inline
-and, on Windows, duplicates the already-validated reader before the native call.
+`_prepare_rust_pump_call` performs that sequence for both pump entry points
+while Python still owns the writer; the pipeline entry point then transfers the
+writer and returns the pipeline's `(bytes_written, downstream_closed)` pair.
+`_pipeline_pump_entry.has_pipeline_pump()` performs the per-hop capability
+probe, and a missing symbol declines with `pipeline_pump_unavailable` so the
+Python pump carries the hop; a failed direct load closes the writer and emits
+`native_load_failed`. The consume wrapper performs the same argument
+preparation inline and, on Windows, duplicates the already-validated reader
+before the native call.
 
 Table 1: shared stream adapter argument checks
 

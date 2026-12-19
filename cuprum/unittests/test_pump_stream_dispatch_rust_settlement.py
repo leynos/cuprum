@@ -38,7 +38,7 @@ class _HeldNativePump:
 
     def __init__(self) -> None:
         """Create a pending future controlled by the test."""
-        self.future: cf.Future[int] = cf.Future()
+        self.future: cf.Future[tuple[int, bool]] = cf.Future()
         self.submitted = asyncio.Event()
         self.received_fds: list[int] = []
 
@@ -56,7 +56,7 @@ class _HeldNativePump:
         self,
         function: object,
         *args: object,
-    ) -> cf.Future[int]:
+    ) -> cf.Future[tuple[int, bool]]:
         """Start native work and defer publication of its completion."""
         typ.cast("cabc.Callable[..., object]", function)(*args)
         self.submitted.set()
@@ -189,7 +189,7 @@ async def _settle_cancelled_native_pump_and_verify_descriptor_ownership(
         assert reused_writer_fd == settlement.native_pump.received_fds[0], (
             "the native duplicate's numeric slot should be available for reuse"
         )
-        settlement.native_pump.future.set_result(0)
+        settlement.native_pump.future.set_result((0, False))
         await asyncio.wait_for(settlement.cleanup.finished.wait(), timeout=0.5)
 
         assert settlement.cleanup.order == ["pause", "drain", "restore", "resume"], (
