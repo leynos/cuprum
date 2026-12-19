@@ -10,11 +10,22 @@ The reader owns no task and no pipe. Its lifecycle is the queue's: closing the
 reader releases that stream's queue, and settlement releases it if the consumer
 never does. That split is what lets a caller close one stream while the other
 and the child remain live.
+
+It also owns nothing but a claim token, because exactly one consumer may read
+it at a time. The token is ``FREE`` between reads, ``MANUAL`` while one
+``__anext__`` is awaiting the queue, and ``DRAIN`` for the whole of one
+``RunningBytesCommand.drain``. The rules live in
+:mod:`cuprum._byte_stream.claim`; the reader only carries the slot.
 """
 
 import typing as typ
 
 from cuprum._byte_stream.byte_queue import _ByteQueue
+from cuprum._byte_stream.claim import (
+    _release_manual_claim,
+    _StreamClaim,
+    _take_manual_claim,
+)
 from cuprum._process_handle_errors import LiveStreamError
 from cuprum.byte_streams import ByteChunk, StreamClosure
 from cuprum.echo_events import EchoStream
@@ -36,8 +47,14 @@ class ByteStreamReader:
     reader; it does not stop the child, the other stream, or the capture.
 
     The reader is not thread-safe and must be used from the event loop that
-    runs the command. One consumer per reader is supported; a second concurrent
-    consumer would split the stream between them.
+    runs the command. One consumer per reader is supported: a second concurrent
+    consumer would split the stream between them, so it is refused with
+    :class:`~cuprum.sh.StreamClaimedError` rather than silently shared. The
+    refusal covers genuine overlap only — a helper drain running while a manual
+    read is in flight, two overlapping helper drains, or two manual reads
+    awaiting the same reader. Finishing one manual loop and then calling
+    ``drain()`` is supported, because the manual claim is held only while a read
+    is awaiting the queue.
 
     Examples
     --------
@@ -46,7 +63,7 @@ class ByteStreamReader:
     >>> assert handle.stdout.at_eof
     """
 
-    __slots__ = ("_closed", "_queue", "_sequence", "_stream")
+    __slots__ = ("_claim", "_closed", "_queue", "_sequence", "_stream")
 
     def __init__(self, stream: EchoStream, queue: _ByteQueue) -> None:
         """Bind one stream name to the queue that feeds it."""
@@ -54,6 +71,7 @@ class ByteStreamReader:
         self._queue = queue
         self._sequence = 0
         self._closed = False
+        self._claim = _StreamClaim.FREE
 
     @property
     def stream(self) -> EchoStream:
@@ -139,7 +157,37 @@ class ByteStreamReader:
         LiveStreamError
             When the terminal state is ``FAILED``. The original failure is
             chained as ``__cause__``.
-        """  # ruff: ignore[docstring-extraneous-exception] - the terminal helper raises it for this method
+        StreamClaimedError
+            When ``drain()`` owns this reader, or another manual read is
+            already awaiting it.
+        """  # ruff: ignore[docstring-extraneous-exception] - the terminal and claim helpers raise for this method
+        _take_manual_claim(self)
+        try:
+            return await self._read_chunk()
+        finally:
+            _release_manual_claim(self)
+
+    async def _read_chunk(self) -> ByteChunk:
+        """Take the next chunk without consulting the claim.
+
+        The claim belongs to whoever owns this reader: the manual path holds a
+        manual claim, and ``drain()`` holds a drain claim for its whole run. So
+        the read itself is claim-agnostic and the ownership decision happens
+        once, at the boundary, rather than again for every chunk.
+
+        Returns
+        -------
+        ByteChunk
+            The next chunk, with this stream's name and sequence number.
+
+        Raises
+        ------
+        StopAsyncIteration
+            When the reader was closed, or when its terminal state was reached
+            and every queued chunk had been consumed.
+        LiveStreamError
+            When the terminal state is ``FAILED``, chained to its cause.
+        """  # ruff: ignore[docstring-extraneous-exception] - the terminal helper raises
         if self._closed:
             raise StopAsyncIteration
         data = await self._queue.get()

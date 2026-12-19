@@ -6421,25 +6421,90 @@ changes who waits and not who reaps. The default path is untouched: with the
 field left `None`, `RunningBytesCommand.__aexit__` delegates to the shared base
 and nothing in this section runs.
 
+#### 13.11.5b A concurrent drain over both readers
+
+`RunningBytesCommand.drain(stdout=..., stderr=...)` is the supported way to
+observe both streams at once. Reading one to end-of-stream before the other
+deadlocks a child that filled the unread stream first, because the lossless
+queue applies backpressure; the helper services both readers concurrently,
+which is exactly the choreography the guide used to leave to the caller. It
+returns a `StreamClosures` pair with each reader's actual terminal closure.
+
+The helper adds no delivery machinery. It consumes the two existing
+`ByteStreamReader` objects through a claim-free read, so the queues, the single
+drain fan-out, capture, echo, and settlement are untouched. A consumer is
+awaited before the next chunk on its stream, so per-stream order holds and a
+slow consumer simply applies its own backpressure. An omitted consumer discards
+that stream's chunks without changing capture or echo.
+
+It deliberately does not settle. Settlement — section 13.11.5 — releases the
+live queues before waiting for the child and can therefore truncate delivery,
+so a helper that called `wait()` or released the queues would corrupt a
+concurrent drain. The caller obtains the result from `wait()` after draining.
+
+Ownership is a small claim gate. Each reader carries one token: `FREE` between
+reads, `MANUAL` across one `__anext__` queue await, and `DRAIN` for a whole
+helper call. A drain checks every reader before mutating any, so acquisition is
+all-or-nothing and a refusal leaves both readers as it found them. A conflict
+raises `StreamClaimedError`. The manual token is held only while a read is
+awaiting, so finishing a manual loop and then draining is supported; an idle
+manual iterator is not identifiable and the guide states that rather than
+pretending otherwise.
+
+The supervisor is explicit rather than a `TaskGroup`. Measured on CPython
+3.15.2, a `TaskGroup` whose child raises `asyncio.CancelledError` does not
+cancel its siblings and never exits, and `asyncio.wait(FIRST_EXCEPTION)`
+ignores cancelled futures. Either would strand a sibling on a queue. Instead,
+one task per stream is created, a done callback cancels the sibling on an
+exception or a cancellation, and both tasks are joined under
+`_shielded_cleanup` before the claims are released. A real exception outranks a
+conversion of a consumer's own cancellation, which in turn outranks a task that
+ended cancelled, so the sibling a failure cancels cannot mask it. A consumer's
+own exception propagates unchanged; a `FAILED` reader propagates as
+`LiveStreamError`; and a consumer that ends cancelled while the caller was not
+cancelled is reported as `ConsumerCancelledError` with the original
+cancellation chained, so an enclosing `asyncio.timeout()` cannot read it as its
+own expiry.
+
+No timeout parameter exists on the helper. `wait(timeout=...)` is wait-relative
+by contract, so the supported single budget is an outer `asyncio.timeout()`
+around the owned context, which cancels the interaction and thereby stops and
+settles the child. That guarantee is cooperative: a consumer that catches
+`asyncio.CancelledError` and keeps awaiting I/O keeps its worker alive, and
+`_join_workers` has no ceiling, so the drain's claims stay held until that I/O
+returns. The supervisor avoids *adding* cancellation requests to a worker that
+is already cancelling, precisely so a consumer's cleanup is not interrupted,
+but it cannot force a non-cooperative consumer to finish. This keeps the helper
+clear of the deadline redesign tracked separately.
+
 #### 13.11.6 Module boundaries
 
 - `cuprum/byte_streams.py` owns the public vocabulary: `ByteChunk`,
-  `StreamClosure`, and the re-exported reader.
+  `StreamClosure`, `StreamClosures`, `ByteConsumer`, and the re-exported reader.
 - `cuprum/_byte_stream/byte_queue.py` owns the lossless, byte-bounded queue and
   its terminal state.
 - `cuprum/_byte_stream/reader.py` owns `ByteStreamReader`, the iterator,
-  closure, and capacity-wait surface over one queue.
+  closure, and capacity-wait surface over one queue, and carries the claim slot.
+- `cuprum/_byte_stream/claim.py` owns the claim token, the manual-claim rules,
+  and the all-or-nothing drain acquisition.
+- `cuprum/_byte_stream/drain.py` owns the concurrent drain and its failure
+  classification.
+- `cuprum/_byte_stream/supervisor.py` owns the drain's worker supervisor: the
+  per-worker ending record, the sibling cancellation it causes, the
+  loop-escaping-exception containment, and the rule choosing which failure to
+  report. It is separate so neither module nears the 400-line ceiling.
 - `cuprum/_byte_stream/wiring.py` builds the per-stream taps the stream spawn
   attaches, and owns the read-size cap decision.
 - `cuprum/_byte_stream/owned_start.py` owns `start_bytes()` and the spawn that
   reuses the text handle's preparation.
-- `cuprum/_byte_stream/handle.py` owns `RunningBytesCommand`.
+- `cuprum/_byte_stream/handle.py` owns `RunningBytesCommand` and delegates
+  `drain()` to `cuprum/_byte_stream/drain.py`.
 - `cuprum/_byte_stream/settlement.py` owns the bytes result assembly, the
   settlement release point, the late-failure reconciliation, and the transport
   release.
-- `cuprum/_process_handle_errors.py` owns `LiveStreamError`, beside the signal
-  refusals, so the public facade can re-export it without importing the byte
-  package.
+- `cuprum/_process_handle_errors.py` owns `LiveStreamError` and
+  `StreamClaimedError`, beside the signal refusals, so the public facade can
+  re-export them without importing the byte package.
 
 The core stream modules were split to stay inside the 400-line ceiling, along
 the seams the byte work exposed rather than around it: `cuprum/_stream_tap.py`

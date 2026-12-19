@@ -58,6 +58,9 @@ from cuprum._process_handle_errors import (
     SignalAfterExitError as SignalAfterExitError,
 )
 from cuprum._process_handle_errors import (
+    StreamClaimedError as StreamClaimedError,
+)
+from cuprum._process_handle_errors import (
     UnsupportedSignalError as UnsupportedSignalError,
 )
 from cuprum._sink_lifecycle import _outcome_for_error as _outcome_for_error
@@ -67,7 +70,9 @@ from cuprum._stream_consumer_errors import (
 )
 from cuprum._subprocess_context import _resolve_timeout as _resolve_timeout
 from cuprum.byte_streams import ByteChunk as ByteChunk
+from cuprum.byte_streams import ByteConsumer as ByteConsumer
 from cuprum.byte_streams import StreamClosure as StreamClosure
+from cuprum.byte_streams import StreamClosures as StreamClosures
 from cuprum.capture_policy import (
     BoundedCapture,
     CapturedStream,
@@ -147,6 +152,7 @@ __all__ = [
     "BoundedCapture",
     "BoundedDelivery",
     "ByteChunk",
+    "ByteConsumer",
     "ByteStreamReader",
     "BytesCommandResult",
     "BytesPipelineResult",
@@ -181,7 +187,9 @@ __all__ = [
     "StdinSourceError",
     "StdinStream",
     "StdioTarget",
+    "StreamClaimedError",
     "StreamClosure",
+    "StreamClosures",
     "StreamOutput",
     "TextDecoding",
     "TimeoutExpired",

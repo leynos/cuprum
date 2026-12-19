@@ -2623,7 +2623,30 @@ per-stream sequence number — while the child is still running.
 
 `start_bytes()` is new in 0.2.0-beta3; earlier prereleases do not provide it.
 
-<!-- tested-example: live-byte-streams -->
+#### Consume both streams with `drain()`
+
+`handle.drain()` is new in 0.2.0-beta4. It consumes both live readers
+concurrently and returns each stream's terminal `StreamClosure`. It is the
+supported way to read a child whose protocol uses both streams, because reading
+one to end-of-stream before the other can deadlock the child. That is worth
+explaining before showing the code.
+
+stdout and stderr are independent operating-system streams, each with a finite
+capacity. Cuprum deliberately delivers live bytes losslessly: while a reader is
+live, its queue waits for space rather than dropping a byte, so a consumer that
+stops reading applies backpressure to the child. A child that fills stderr
+before it writes anything to stdout therefore cannot progress until stderr is
+being read, and a parent that awaits stdout's end-of-stream first waits
+forever. The guideline ("consume each stream concurrently") is correct, but it
+is easy to read past, and a sequential example invites the hang.
+
+`drain()` removes that avoidable deadlock by servicing both live streams at
+once, including a stream the caller does not want. It cannot guarantee progress
+if something else in the process prevents it — an application callback that
+blocks, a stdin protocol the child never satisfies, a descendant holding a pipe
+open — but it removes the one ordering hazard the library itself creates.
+
+<!-- tested-example: live-byte-drain -->
 
 ```python
 import asyncio
@@ -2631,40 +2654,161 @@ import sys
 
 from cuprum import Program, ProgramCatalogue, StreamClosure, sh
 
-catalogue = ProgramCatalogue.from_programs(sys.executable, name="live-bytes")
+catalogue = ProgramCatalogue.from_programs(sys.executable, name="live-drain")
 python = sh.make(Program(sys.executable), catalogue=catalogue)
+# Fill stderr well past the queue bound, then write four bytes to stdout.
 CHILD = (
     "import sys\n"
-    "sys.stdout.buffer.write(b'\\xff\\xfe')\n"
-    "sys.stdout.buffer.flush()\n"
-    "sys.stderr.buffer.write(b'note')\n"
-    "sys.stderr.buffer.flush()\n"
+    "sys.stderr.write('e' * 200_000)\n"
+    "sys.stderr.flush()\n"
+    "sys.stdout.write('done')\n"
+    "sys.stdout.flush()\n"
 )
 
 
-async def read_live() -> tuple[bytes, bytes]:
-    async with await python("-c", CHILD).start_bytes() as handle:
-        stdout = bytearray()
-        async for chunk in handle.stdout:
-            stdout.extend(chunk.data)
-        assert handle.stdout.at_eof
-        assert handle.stdout.closure is StreamClosure.EOF
-        stderr = bytearray()
-        async for chunk in handle.stderr:
-            stderr.extend(chunk.data)
-        result = await handle.wait()
-        assert result.stdout == bytes(stdout)
-        assert result.stderr == bytes(stderr)
-        return bytes(stdout), bytes(stderr)
+async def drain_both() -> tuple[bytes, int]:
+    async with asyncio.timeout(10):
+        async with await python("-c", CHILD).start_bytes(
+            max_buffered_bytes=1024
+        ) as handle:
+            out, err = bytearray(), bytearray()
+
+            async def take_stdout(chunk):
+                out.extend(chunk.data)
+
+            async def take_stderr(chunk):
+                err.extend(chunk.data)
+
+            closures = await handle.drain(stdout=take_stdout, stderr=take_stderr)
+            # Both streams reached their own end; the child may still be running.
+            assert closures.stdout is StreamClosure.EOF
+            assert closures.stderr is StreamClosure.EOF
+            assert closures.both_ended_cleanly()
+            result = await handle.wait()
+            assert result.stdout == bytes(out)
+            assert result.stderr == bytes(err)
+            return bytes(out), len(err)
 
 
-assert asyncio.run(read_live()) == (b"\xff\xfe", b"note")
+assert asyncio.run(drain_both()) == (b"done", 200_000)
 ```
 
-Consume each stream concurrently when both may produce more than a pipe buffer;
-reading one to end-of-file first is safe only while the other cannot fill its
-pipe and block the child. `asyncio.gather()` over two reader loops is the
-straightforward shape for a protocol that uses both streams.
+Each consumer is an asynchronous callable taking the `ByteChunk` and returning
+an awaitable of `None`. It is awaited before the next chunk is taken on that
+stream, so per-stream order holds and a slow consumer applies its own
+backpressure. The four call shapes are all supported:
+
+| Call                                     | Behaviour                                      |
+| ---------------------------------------- | ---------------------------------------------- |
+| `await handle.drain()`                   | Consume and discard both streams concurrently. |
+| `await handle.drain(stdout=consumer)`    | Deliver stdout, consume and discard stderr.    |
+| `await handle.drain(stderr=consumer)`    | The converse.                                  |
+| `await handle.drain(stdout=a, stderr=b)` | Deliver each stream to its own consumer.       |
+
+An omitted consumer discards that stream's chunks. Discarding changes nothing
+else: capture, echo, and their policies are untouched, and a bounded live queue
+does not bound a full capture or any memory a caller's own callback retains.
+
+`drain()` returns only once both readers have stopped and every invoked
+callback has completed. Inspect the `StreamClosures` before trusting the data:
+`EOF` means that stream delivered everything the drain received, while
+`READER_CLOSED` and `TRUNCATED_BY_SETTLEMENT` mean it did not. A reader that
+had already ended or been closed reports the closure it reached earlier, so the
+pair describes the readers, not proof that this call delivered every historical
+byte. Ordinary exhaustion alone does not establish a clean end-of-file.
+
+`drain()` does not settle the run. It does not call `wait()`, close stdin,
+signal the child, or release the live queues, so a clean drain means both
+streams reached their own end — not that the child has exited. Call `wait()`
+afterwards for the byte result. Starting a `wait()` _before_ or _during_ a
+drain is a settlement, and can truncate live delivery; when complete live
+delivery matters, drain first. The child's exit and the two stream ends are
+three distinct events.
+
+#### Choose between `run_bytes()`, settlement, and `drain()`
+
+The three shapes answer different questions:
+
+| Shape                          | Use it when                                                                                                                      |
+| ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------- |
+| `run_bytes()`                  | The child's completed output is all that is needed. It waits for the child and returns a `BytesCommandResult`.                   |
+| `start_bytes()` then `wait()`  | The child must be held and controlled, but lossless live delivery is not required. A `wait()` that starts first is a settlement. |
+| `start_bytes()` then `drain()` | Ordinary concurrent live observation is required, with the result still available from `wait()` afterwards.                      |
+
+`wait()` is settlement, not a lossless drain: it releases the live queues so a
+stalled consumer cannot hold the child open, and bytes that no longer fit are
+discarded from the reader and reported as `TRUNCATED_BY_SETTLEMENT`. That is
+the right trade when the result is all that matters; it is the wrong one when
+the live observation must be complete.
+
+#### Bound the whole interaction
+
+`drain()` takes no timeout of its own. `wait(timeout=...)` bounds one caller's
+wait and starts its clock at that call, so passing the same relative value to a
+drain and then to a wait is not one total budget. When a single deadline must
+cover both, enclose the owned context in an outer `asyncio.timeout()`:
+
+<!-- tested-example: live-byte-drain-deadline -->
+
+```python
+import asyncio
+import sys
+
+from cuprum import Program, ProgramCatalogue, sh
+
+catalogue = ProgramCatalogue.from_programs(sys.executable, name="live-deadline")
+python = sh.make(Program(sys.executable), catalogue=catalogue)
+CHILD = "import sys\nsys.stdout.write('ready')\nsys.stdout.flush()\n"
+
+
+async def bounded() -> bytes:
+    async with asyncio.timeout(10):
+        async with await python("-c", CHILD).start_bytes() as handle:
+            out = bytearray()
+
+            async def take(chunk):
+                out.extend(chunk.data)
+
+            await handle.drain(stdout=take)
+            result = await handle.wait()
+            assert result.ok
+    return bytes(out)
+
+
+assert asyncio.run(bounded()) == b"ready"
+```
+
+The outer timeout is a cancellation of the whole interaction: when it expires,
+the context exits, which stops and settles the child, and the caller sees
+`TimeoutError`. A cancelled `drain()` does not return a `StreamClosures` pair;
+to learn how each stream actually ended, read `handle.stdout.closure` and
+`handle.stderr.closure` after the context exits. That cancellation can truncate
+either stream, so a closure read after a timeout may be
+`TRUNCATED_BY_SETTLEMENT`. Cleanup remains best-effort within the limits
+described under
+[Bound the teardown's wait for a live byte handle](#bound-the-teardowns-wait-for-a-live-byte-handle):
+an inherited pipe, a descendant that holds it open, or a non-cooperative
+consumer can outlast it.
+
+#### One consumer per reader
+
+Exactly one consumer may own a reader at a time. A `drain()` refuses a reader
+that another in-flight drain owns, or one a manual read is awaiting, and
+acquires both readers or neither; a second manual read that starts while one is
+awaiting the same reader is refused too. The refusal is `StreamClaimedError`,
+naming the stream. This is a misuse rather than an ordinary outcome, and it
+exists because two consumers on one reader would each receive half the chunks
+and a plausible-looking subsequence of the child's output.
+
+The rule covers genuine overlap only. A manual loop that has finished releases
+its reader, so reading one stream by hand and then handing both to `drain()` is
+supported. To hand off without losing bytes, stop issuing manual reads and let
+any in-flight read finish before calling `drain()`; do not call `aclose()` to
+stop the loop first, because closing the reader discards queued bytes and drops
+later live bytes. A manual iterator that is merely idle cannot be identified as
+an owner, so leaving one open across a drain is a caller error rather than a
+supported pattern; finish the loop before draining, and reserve `aclose()` for
+intentionally discarding the remainder.
 
 Per-stream order is guaranteed. There is no total cross-stream order: two
 drains read the two pipes independently, and a chunk boundary is the parent's
@@ -2697,11 +2841,12 @@ Normal terminal states drain queued chunks before iteration stops. `FAILED`
 outranks pending chunks, so a protocol consumer sees the failure rather than a
 silently shortened stream.
 
-A stream ends when every handle to its pipe is closed, not when the Python
-stream object is. `sys.stdout.close()` in a Python child leaves descriptor 1
-open on every platform, so the reader sees `EOF` only when that child exits; a
-child that wants to end stdout early must close the descriptor itself, with
-`os.close(1)` or by redirecting it with `os.dup2()`. A descendant that
+A stream ends when every handle to its pipe is closed, not when the original
+`sys.stdout` stream object is closed. `sys.stdout.close()` in a Python child
+leaves descriptor 1 open on every platform, so the reader sees `EOF` only when
+that child exits; a child that wants to end stdout early must close the
+descriptor itself, with `os.close(1)` or by redirecting it with `os.dup2()`,
+after flushing buffered output or closing `sys.stdout`. A descendant that
 inherited the pipe keeps it open in the same way, and can delay `EOF` past the
 direct child's exit.
 
@@ -2765,6 +2910,165 @@ or teardown call on that handle; cancelling some other task, or cancelling the
 task that merely stored the handle, does not settle it. `signal()` does not
 settle it. Keep the handle owned by an `async with` block, or call one of those
 methods, so every exit path still stops and reaps the child.
+
+#### Why the independent readers remain
+
+`drain()` is the safe default for ordinary concurrent observation, but it is
+not a replacement for the readers. ADR-032 introduced `handle.stdout` and
+`handle.stderr` because some consumers need separate, incremental byte-level
+control that completed results, decoded lines, or a single coupled output
+iterator cannot provide. That capability is still first-class, and `drain()` is
+built on it rather than hiding it.
+
+An interactive or scripted protocol client is the clearest case. It may observe
+a stdout prefix or a binary protocol record, coordinate an application barrier,
+and send or close stdin while the child stays alive — all while stderr remains
+a separately serviced diagnostic channel. A process fake is exactly this shape.
+A callback-driven exchange can sometimes be expressed through `drain()`: a
+stdout consumer that collects a prefix and sets an event lets a stdin producer
+send the token without waiting for the drain to return. The readers remain
+necessary when the interaction needs direct control of iteration itself —
+breaking out of the loop at a prefix, closing one reader, or reading under a
+condition the drain's fixed consume-to-end loop cannot express.
+
+The two streams also end independently. One may finish while the other and the
+child remain live, and an application may close an unneeded reader with
+`aclose()` without closing the other or stopping the child, while capture
+continues. A stream ends when every _write_ handle to its pipe is closed.
+Closing the original `sys.stdout` object does not close the descriptor, so a
+child that wants to end stdout early must first flush buffered output or close
+`sys.stdout`, then close descriptor 1 itself with `os.close(1)` or `os.dup2()`.
+On both platforms, closing the descriptor can end stdout before the child
+exits; a descendant that inherited the pipe keeps it open and can delay `EOF`
+past the direct child's exit.
+
+The streams may also need different framing, destinations, consumers, and
+backpressure. Binary stdout and diagnostic stderr are a natural pair; each
+keeps its own order, and no total order across the two is promised.
+
+An advanced consumer that orchestrates reads, input, independent closure, and
+process control is responsible for arranging progress on both live streams — or
+for explicitly releasing an unused reader — before waiting for an event that
+depends on the child's progress. The low-level example below does exactly that
+with `asyncio.gather()` over the two readers:
+
+<!-- tested-example: live-byte-independent-streams -->
+
+```python
+import asyncio
+import sys
+
+from cuprum import Program, ProgramCatalogue, StreamClosure, sh
+
+catalogue = ProgramCatalogue.from_programs(sys.executable, name="live-gather")
+python = sh.make(Program(sys.executable), catalogue=catalogue)
+CHILD = (
+    "import sys\n"
+    "sys.stderr.write('e' * 200_000)\n"
+    "sys.stderr.flush()\n"
+    "sys.stdout.write('done')\n"
+    "sys.stdout.flush()\n"
+)
+
+
+async def gather_both() -> tuple[bytes, int]:
+    async with asyncio.timeout(10):
+        async with await python("-c", CHILD).start_bytes(
+            max_buffered_bytes=1024
+        ) as handle:
+
+            async def read_all(reader):
+                received = bytearray()
+                async for chunk in reader:
+                    received.extend(chunk.data)
+                return bytes(received)
+
+            # Both readers are serviced at once, so neither can block the child
+            # while the other is being awaited.
+            out, err = await asyncio.gather(
+                read_all(handle.stdout),
+                read_all(handle.stderr),
+            )
+            assert handle.stdout.closure is StreamClosure.EOF
+            assert handle.stderr.closure is StreamClosure.EOF
+            result = await handle.wait()
+            assert result.stdout == out
+            return out, len(err)
+
+
+assert asyncio.run(gather_both()) == (b"done", 200_000)
+```
+
+This shape is correct, and `drain()` is its library-supported spelling: it adds
+the ownership rule, the failure handling, and the closure reporting a
+hand-rolled `gather()` does not. Reach for the readers directly when the
+interaction needs one of the capabilities above, not merely to read both
+streams concurrently.
+
+An interactive exchange is where retaining the separate readers makes the
+control flow clearer than the helper would. The child waits for a token on
+stdin, and stdout is read only far enough to reach a prefix; stderr is closed
+because this protocol does not use it:
+
+<!-- tested-example: live-byte-interactive -->
+
+```python
+import asyncio
+import sys
+
+from cuprum import Program, ProgramCatalogue, StdinStream, StreamClosure, sh
+
+catalogue = ProgramCatalogue.from_programs(sys.executable, name="live-repl")
+python = sh.make(Program(sys.executable), catalogue=catalogue)
+# Binary I/O on purpose: text mode translates newlines on Windows, which would
+# make the byte assertion below platform-dependent.
+CHILD = (
+    "import sys\n"
+    "sys.stdout.buffer.write(b'ready>')\n"
+    "sys.stdout.buffer.flush()\n"
+    "line = sys.stdin.buffer.readline()\n"
+    "sys.stdout.buffer.write(b'echo:' + line)\n"
+    "sys.stdout.buffer.flush()\n"
+)
+
+
+async def interactive() -> bytes:
+    released = asyncio.Event()
+
+    async def produce():
+        await released.wait()
+        yield b"ping\n"
+
+    async with asyncio.timeout(10):
+        async with await python("-c", CHILD).start_bytes(
+            stdin=StdinStream(produce())
+        ) as handle:
+            await handle.stderr.aclose()  # this protocol does not use stderr
+            seen = bytearray()
+            async for chunk in handle.stdout:
+                seen.extend(chunk.data)
+                if seen.endswith(b"ready>"):
+                    break
+            assert bytes(seen) == b"ready>"
+            assert handle.result is None, "the child is still running at the barrier"
+            released.set()
+            async for chunk in handle.stdout:
+                seen.extend(chunk.data)
+            assert handle.stdout.closure is StreamClosure.EOF
+            assert handle.stderr.closure is StreamClosure.READER_CLOSED
+            result = await handle.wait()
+            assert result.ok
+            return bytes(seen)
+
+
+assert asyncio.run(interactive()) == b"ready>echo:ping\n"
+```
+
+`aclose()` here is the deliberate release of an unused reader, which is how an
+advanced consumer keeps the child's stdout flowing without pretending to read
+stderr. When the protocol does use both streams but the caller still wants
+manual control, arrange progress on both — as the `gather()` example does — or
+hand them to `drain()` rather than leaving one unread.
 
 #### Bound the teardown's wait for a live byte handle
 
@@ -3073,6 +3377,66 @@ assert record.truncated is True
 A bound is a decision about what the _result_ keeps. It never shortens what a
 pipeline stage hands to the stage after it, and it never shortens the mirrored
 copy an echo sink receives; those read the child's own pipe.
+
+For an application that cannot tolerate a truncated capture — a signature
+check, a checksum, a parser that must see the closing delimiter — the record is
+the fail-closed signal. A bound that dropped anything sets `truncated`, so the
+check is to require a record for the stream and then refuse a truncated one.
+This is stronger than inspecting `result.stdout`: text capture returns `None`
+for a stream that was not captured, for one spilled to a file, and for a
+bounded capture whose retained tail is empty, so a missing payload is not by
+itself proof of a complete one.
+
+<!-- tested-example: users-guide-fail-closed-capture -->
+
+```python
+import sys
+
+from cuprum import BoundedCapture, Program, ProgramCatalogue, RunOutputOptions, sh
+
+catalogue = ProgramCatalogue.from_programs(sys.executable, name="fail-closed")
+command = sh.make(Program(sys.executable), catalogue=catalogue)(
+    "-c", "import sys; sys.stdout.write('abcdefghij')"
+)
+options = RunOutputOptions(
+    capture_stdout=BoundedCapture(max_bytes=4), capture_stderr=False
+)
+result = command.run_sync(output=options)
+
+
+def require_complete_stdout(records):
+    """Return the stdout record, refusing a missing or truncated capture."""
+    record = {captured.stream: captured for captured in records}.get("stdout")
+    if record is None:
+        raise ValueError("stdout was not captured")
+    if record.truncated:
+        raise ValueError(f"stdout capture dropped {record.dropped_bytes} bytes")
+    return record
+
+
+# Fail closed: the bounded run is refused rather than acted on.
+try:
+    require_complete_stdout(result.captures)
+except ValueError as error:
+    assert "dropped 6 bytes" in str(error), error
+else:  # pragma: no cover - the bound must truncate this stream
+    raise AssertionError("a truncated capture must be refused")
+
+# The same guard accepts a complete capture.
+complete = command.run_sync(output=RunOutputOptions(capture_stderr=False))
+record = require_complete_stdout(complete.captures)
+assert record.truncated is False
+assert complete.stdout == "abcdefghij"
+```
+
+Capture truncation is not the same thing as a live reader's closure. A bounded
+capture discards bytes from the _result_ while the live reader still receives
+them, so a truncated `CapturedStream` can accompany a live `EOF`; conversely, a
+`TRUNCATED_BY_SETTLEMENT` reader can accompany a complete `FullCapture`,
+because settlement discards from the live queue and not from capture. Check the
+record for the result and the closure for the live observation, and never infer
+one from the other. `dropped_bytes` and `truncated` describe what the policy
+kept; `captures` is empty when the run captured nothing at all.
 
 Because the head of the stream is gone, a bounded _text_ capture can only be
 trimmed back to a character boundary for encodings whose boundaries survive

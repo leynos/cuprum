@@ -388,21 +388,142 @@ for the full toolchain requirements.
 
 ## Upgrading from 0.2.0-beta3
 
-The next prerelease changes one default, corrects one defect beta3 shipped, and
-adds one opt-in field whose name becomes a reserved builder keyword. All three
-are deliberate: a standalone command given no input used to inherit the
+The next prerelease changes one default, corrects two defects beta3 shipped,
+and adds one opt-in field whose name becomes a reserved builder keyword. All
+four are deliberate: a standalone command given no input used to inherit the
 parent's stdin and now reads end-of-file; an explicit relative executable path
-no longer falls back to `PATH`; and a live byte handle's teardown can be
-bounded. Audit the application against all three rows in Table 3 before
-upgrading.
+no longer falls back to `PATH`; a live byte handle's teardown can be bounded;
+and the live-byte guide no longer shows a read order that hangs. Audit the
+application against all four rows in Table 3 before upgrading.
 
-| Obligation         | Change                                                                                                      | Affects code that…                                                                                          |
-| ------------------ | ----------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| Required if called | [An explicit relative path never falls back to `PATH`](#an-explicit-relative-path-never-falls-back-to-path) | binds `"./name"` (or another relative path) and relied on it being looked up on `PATH` when no `cwd` is set |
-| Required if called | [A live byte handle's teardown can be bounded](#a-live-byte-handles-teardown-can-be-bounded)                | passes `teardown_timeout=` to a builder as a child flag                                                     |
-| Review if enabled  | [A command with no input reads end-of-file](#a-command-with-no-input-reads-end-of-file)                     | runs a command that reads its own stdin and relied on inheriting the parent's stream                        |
+| Obligation         | Change                                                                                                      | Affects code that…                                                                                                             |
+| ------------------ | ----------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| Required if called | [The live-byte example now drains both streams](#the-live-byte-example-now-drains-both-streams)             | copied the old `start_bytes()` recipe, reading one stream to end-of-stream before the other, or read one reader from two tasks |
+| Required if called | [An explicit relative path never falls back to `PATH`](#an-explicit-relative-path-never-falls-back-to-path) | binds `"./name"` (or another relative path) and relied on it being looked up on `PATH` when no `cwd` is set                    |
+| Required if called | [A live byte handle's teardown can be bounded](#a-live-byte-handles-teardown-can-be-bounded)                | passes `teardown_timeout=` to a builder as a child flag                                                                        |
+| Review if enabled  | [A command with no input reads end-of-file](#a-command-with-no-input-reads-end-of-file)                     | runs a command that reads its own stdin and relied on inheriting the parent's stream                                           |
 
 _Table 3: Upgrade checklist for applications using 0.2.0-beta3._
+
+### The live-byte example now drains both streams
+
+The `start_bytes()` recipe in the users' guide used to read `handle.stdout` to
+end-of-stream and only then read `handle.stderr`. That order never completes
+for a child that writes more than the unread slack to stderr before it writes
+anything to stdout: the child blocks on a full pipe, so stdout never reaches
+end-of-stream, and `wait()` is never reached. The failure is a silent hang, not
+an error. `RunningBytesCommand.drain()` is new and is now the example.
+
+The change is additive for existing signatures: every `start_bytes()` signature
+and `wait()` is unchanged, and a sequential read is still correct only when the
+first stream read is the one that can produce output; reading a silent stream
+to end-of-stream first can block even when only the other stream produces
+output. Use `drain()` otherwise. One reader rule is new: overlapping reads of
+the same `ByteStreamReader` from two tasks used to split the chunks between
+them and now raise `StreamClaimedError`. Callers that read one reader from two
+tasks must serialize those reads, or hand whole-stream consumption to
+`drain()`, and handle `StreamClaimedError`. For a protocol that uses both
+streams, replace the two loops with `drain()`. The old shape, which must not be
+copied:
+
+- `migration-live-byte-sequential`:
+  the pre-change read order is shown to be replaced, so executing it would hang
+  the gate on the very defect it illustrates; the tested example below it is
+  the replacement.
+- `migration-live-byte-drain-pattern`:
+  a signature-only fragment shown so the Before and After pair share a shape,
+  which cannot run without the consumers and child the tested example below
+  supplies.
+
+<!-- illustrative-example: migration-live-byte-sequential -->
+
+```python
+async with await python("-c", CHILD).start_bytes() as handle:
+    async for _chunk in handle.stdout:  # blocks until the child writes stdout
+        ...
+    async for _chunk in handle.stderr:  # never reached
+        ...
+    await handle.wait()
+```
+
+The replacement pattern, shown here as the same fragment shape:
+
+<!-- illustrative-example: migration-live-byte-drain-pattern -->
+
+```python
+async with await python("-c", CHILD).start_bytes() as handle:
+    closures = await handle.drain(stdout=take_stdout, stderr=take_stderr)
+    result = await handle.wait()
+```
+
+The complete, executed form the pattern stands for:
+
+<!-- tested-example: migration-live-byte-drain -->
+
+```python
+import asyncio
+import sys
+
+from cuprum import Program, ProgramCatalogue, StreamClosure, sh
+
+catalogue = ProgramCatalogue.from_programs(sys.executable, name="migrate-drain")
+python = sh.make(Program(sys.executable), catalogue=catalogue)
+CHILD = (
+    "import sys\n"
+    "sys.stderr.write('e' * 200_000)\n"
+    "sys.stderr.flush()\n"
+    "sys.stdout.write('done')\n"
+    "sys.stdout.flush()\n"
+)
+
+
+async def drain_both() -> tuple[bytes, int]:
+    async with asyncio.timeout(10):
+        async with await python("-c", CHILD).start_bytes(
+            max_buffered_bytes=1024
+        ) as handle:
+            out, err = bytearray(), bytearray()
+
+            async def take_stdout(chunk):
+                out.extend(chunk.data)
+
+            async def take_stderr(chunk):
+                err.extend(chunk.data)
+
+            closures = await handle.drain(stdout=take_stdout, stderr=take_stderr)
+            assert closures.stdout is StreamClosure.EOF
+            assert closures.stderr is StreamClosure.EOF
+            result = await handle.wait()
+            assert result.stdout == bytes(out)
+            return bytes(out), len(err)
+
+
+assert asyncio.run(drain_both()) == (b"done", 200_000)
+```
+
+`drain()` does not settle the run; pass the byte result through `wait()` as
+before. Two new errors name misuse rather than outcomes, with these exact
+messages:
+
+- `StreamClaimedError`:
+  `live stdout stream is already being consumed by another consumer`, where the
+  stream and the holder vary. A drain-versus-drain conflict says
+  `the drain helper` instead of `another consumer`.
+- `ConsumerCancelledError`:
+  `stdout consumer ended cancelled before end of stream`, naming the stream
+  whose consumer stopped.
+
+A resolved `StreamClaimedError` is a caller error: stop the manual loop and let
+its in-flight read finish before draining, call `aclose()` only if discarding
+queued and later live bytes is intended, do not overlap two drains, and do not
+start a second manual read while one is awaiting the queue. A
+`ConsumerCancelledError` from a callback that raised `CancelledError` means
+that callback stopped the drain; the other stream's consumer is cancelled, and
+the child is left for the handle owner, exactly as for any other `drain()`
+failure. See
+[Consume both streams with `drain()`](users-guide.md#consume-both-streams-with-drain)
+for the full contract. The bounded-capture section also gains a fail-closed
+example for applications that must reject a truncated capture.
 
 ### A command with no input reads end-of-file
 
@@ -980,7 +1101,8 @@ the users' guide teaches them from the start:
 - An opt-in shutdown guard, `cuprum.install_exit_status_guard()`, that
   preserves the exit status through a closed output pipe; see
   [Preserve the exit status through a closed pipe](users-guide.md#preserve-the-exit-status-through-a-closed-pipe).
-- Live byte streams from a running child with `SafeCmd.start_bytes()`; see
+- Live byte streams from a running child with `SafeCmd.start_bytes()`, and
+  `RunningBytesCommand.drain()` for concurrent live consumption; see
   [Consume output from a running child as bytes](users-guide.md#consume-output-from-a-running-child-as-bytes).
 - Detached launch with `launch_detached()`, for a worker that must outlive the
   script that started it; see

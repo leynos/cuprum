@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import typing as typ
 
+from cuprum._byte_stream.drain import drain_streams
+
 # The reader is a public return annotation, so it must remain a runtime name:
 # ``typing.get_type_hints`` resolves the property from this module's globals.
 from cuprum._byte_stream.reader import (
@@ -26,6 +28,13 @@ from cuprum._process_handle.base import _OwnedCommandHandle
 from cuprum._process_handle.settle import _settle_teardown_bounded
 from cuprum._process_handle.settlement import _Settlement
 from cuprum._teardown_supervisor import _TeardownBound
+
+# The closure pair and the consumer alias are public annotations, so they must
+# remain runtime names for the same reason.
+from cuprum.byte_streams import (
+    ByteConsumer,  # ruff: ignore[typing-only-first-party-import] - public annotation resolves at runtime
+    StreamClosures,  # ruff: ignore[typing-only-first-party-import] - public annotation resolves at runtime
+)
 
 # The result type is a public return annotation, so it must remain a runtime
 # name: ``typing.get_type_hints`` resolves ``wait`` from this module's globals.
@@ -114,6 +123,76 @@ class RunningBytesCommand(_OwnedCommandHandle["BytesCommandResult"]):
             The independent reader over the child's stderr bytes.
         """
         return self._streams.stderr
+
+    async def drain(
+        self,
+        *,
+        stdout: ByteConsumer | None = None,
+        stderr: ByteConsumer | None = None,
+    ) -> StreamClosures:
+        """Consume both live streams concurrently, then report how each ended.
+
+        Reading one stream to end-of-stream before the other deadlocks a child
+        that filled the unread stream first, because the live queue applies
+        backpressure rather than dropping bytes. This services both readers at
+        once. Per-stream order is preserved, each consumer is awaited before
+        the next chunk on its stream, and there is no cross-stream order.
+
+        The helper does not settle the run: it does not call ``wait()``, close
+        stdin, signal the child, or release the live queues. A clean drain means
+        both streams reached their own end, not that the child has exited. Call
+        :meth:`wait` afterwards, and drain before it when complete live
+        delivery matters, since a ``wait()`` that starts first settles the run
+        and may truncate the drain.
+
+        An omitted consumer discards that stream's chunks without changing
+        capture, echo, or their policies. Exactly one consumer may own a reader
+        at a time: a drain refuses a reader another drain owns or a manual read
+        is awaiting, and acquires both readers or neither. A finished manual
+        loop releases its reader, so reading a stream by hand and then draining
+        is supported; an idle manual iterator is not identifiable and must not
+        be left open across a drain.
+
+        Parameters
+        ----------
+        stdout : ByteConsumer | None, default=None
+            An asynchronous callback awaited once per stdout chunk, in order.
+            ``None`` consumes and discards stdout.
+        stderr : ByteConsumer | None, default=None
+            The stderr counterpart of *stdout*.
+
+        Returns
+        -------
+        StreamClosures
+            Each stream's actual terminal closure. ``EOF`` means that stream
+            delivered everything the drain received; ``READER_CLOSED`` and
+            ``TRUNCATED_BY_SETTLEMENT`` mean it did not. A reader already ended
+            or closed reports its earlier closure, so these values describe the
+            readers, not proof that this call delivered every historical
+            byte.
+
+        Raises
+        ------
+        StreamClaimedError
+            If either reader is already owned by another consumer. Neither
+            reader is claimed when this is raised.
+        LiveStreamError
+            If a reader's drain or the supervisor failed. The original failure
+            is chained as ``__cause__``.
+        ConsumerCancelledError
+            If a consumer ended cancelled while the caller was not cancelled.
+        BaseException
+            Whatever a consumer raised, unchanged. Cancelling the calling task
+            propagates as ``asyncio.CancelledError`` once both helper tasks
+            have stopped. Delivered chunks cannot be replayed, so the caller
+            still owns continuing consumption or stopping the child.
+
+        Examples
+        --------
+        >>> closures = await handle.drain(stdout=collect, stderr=collect)
+        >>> assert closures.both_ended_cleanly()
+        """  # ruff: ignore[docstring-extraneous-exception] - failures propagate from a reader or a consumer
+        return await drain_streams(self._streams, stdout=stdout, stderr=stderr)
 
     async def terminate(self, *, grace: float | None = None) -> BytesCommandResult:
         """Stop the command gracefully, escalating if it does not comply.
