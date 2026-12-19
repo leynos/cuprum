@@ -2755,6 +2755,24 @@ sequenceDiagram
   configuration, process identifier, and per-stream collectors into the
   consumer tasks; `_RunTaskOwnership` retains those consumers and collectors
   until the one success or teardown reconciliation point.
+- `cuprum/_subprocess_stream_deadline.py` owns the post-exit drain state
+  machine: it waits on the work and EOF windows, waking on line-activity and
+  stdin-writer idle events, and re-evaluates the windows after every expiry so
+  late work is judged against the run deadline. The bounded reconciliation that
+  follows an expiry lives in `cuprum/_subprocess_stream_settlement.py`, which
+  cancels a settlement that outlives its window, absorbs repeated caller
+  cancellations while the shielded settlement finishes — bounding that wait by
+  the cleanup window so a reader that suppresses cancellation cannot hold the
+  caller's cancellation for ever — and decodes the consumers that did settle. A
+  settlement abandoned at that window never reaches its own teardown, so the
+  abandonment also closes the run's spill files and parent-side output pipes
+  directly: neither close waits on a reader. One round of the drain, its
+  auxiliary waiters, and the abandonment of a consumer that ignores
+  cancellation live in `cuprum/_subprocess_stream_wait.py`. Capture
+  finalization and the fragment-callback guard live in
+  `cuprum/_subprocess_stream_post_exit.py` beside the other post-exit helpers.
+  An expired reconciliation therefore reports a stream that already completed
+  with its captured text, and a cancelled stream keeps its own empty position.
 - `cuprum/_subprocess_streams.py` owns single-command stream-consumer
   *construction* and *routing*: `_create_stream_callback` composes the per-line
   callback, `_prepare_stream_spawn` resolves the config pair before any
@@ -2899,7 +2917,24 @@ sequenceDiagram
   and therefore keeps captured timeout output deterministic; non-capturing
   drains skip the window and retain `None`. Both were split out of
   `_subprocess_execution` so that module stays about orchestration — spawning,
-  wiring streams, assembling the result.
+  wiring streams, assembling the result. A supervised drain's reader settlement
+  is bounded: `cuprum/_stream_drain_bound.py` owns `_gather_within_window` and
+  `_consumer_awaitable`, which gather the consumers inside `_READER_SETTLE_S`
+  and keep one result slot per stream even when a stream has no consumer task.
+  The windows and the observation and task-outcome helpers those modules share
+  live in `cuprum/_cleanup_windows.py` (`_INCOMPLETE_CLEANUP_DRAIN_S`,
+  `_READER_SETTLE_S`, `_observation_clock`, and `_retrieve_task_outcome`), a
+  leaf that the drain, the post-exit deadline, the stdin reclaim and the task
+  outcomes can all import without forming a cycle. Only a supervised run
+  selects the bounded join: `cuprum/_subprocess_stream_reconcile.py` owns that
+  policy split, so `INHERIT`, `OWN_GROUP`, pipelines, and owned handles keep
+  the unbounded gather they had before. The post-exit late-work judgement is
+  split the same way: `cuprum/_stream_writer_completion.py` tracks when the
+  stdin writer actually finished, `cuprum/_stream_late_io.py` holds the pure
+  predicates that decide whether line or writer work overran its window, and
+  `cuprum/_stream_capture_finalize.py` finalizes capture handles before a
+  late-I/O timeout leaves the frame. `cuprum/_process_owner_seams.py` holds the
+  typed protocols for processes that publish owners' own readings and actions.
 - When the `_CAPTURE_EOF_GRACE_S` window expires with readers still pending,
   `_stream_drain` uses `_timeout_reporting` to emit one correlated
   `capture_eof_grace_expired` `ExecEvent`. The event carries the execution's
@@ -3053,6 +3088,64 @@ and stdin lifecycles independently testable without altering observable
 execution, cancellation, timeout, or event semantics. The accepted rationale
 and alternatives are recorded in
 [ADR-007](adrs/adr-0007-subprocess-execution-module-boundaries.md).
+
+#### Supervised descendants
+
+`ProcessGroupPolicy.SUPERVISE_DESCENDANTS` adds one process to the run's
+lifecycle without changing its public shape. The host's direct child is a
+dedicated supervisor; the command is that supervisor's child. The supervisor
+sets `PR_SET_CHILD_SUBREAPER` on itself, so an orphaned descendant that left
+the command's session or process group is adopted by it. The host keeps reaping
+its direct child through `_Wait4Process`; the pids, exit status, and `wait4`
+usage it reports are the command's, sent by the supervisor on a private control
+channel.
+
+`cuprum/_supervisor_spawn.py` owns the host-side spawn: it writes the request
+(argv, resolved environment, working directory, and grace) into a memfd,
+creates an `AF_UNIX` socket pair, and starts `cuprum/_supervise.py` with both
+descriptors. `cuprum/_supervise.py` is a shim that registers a stub `cuprum`
+package and imports `cuprum/_supervisor_runtime.py`, so the supervisor loads
+two stdlib-only modules rather than the whole library.
+`cuprum/_supervisor_protocol.py` owns the framed records both sides share;
+`cuprum/_supervisor_channel.py` owns the host's incremental reader and the
+terminate request; `cuprum/_supervisor_pipes.py` owns the host-side stdio
+helpers; `cuprum/_supervisor_process.py` wraps the supervisor as an
+`asyncio.subprocess.Process` and performs the teardown request and allowance;
+`cuprum/_supervisor_failures.py` maps a failure record to the host's exception;
+`cuprum/_supervisor_cleanup.py` owns the subtree scan, signalling, and reaping
+primitives; and `cuprum/_supervisor_cleanup_round.py` owns the round loop,
+deadline, and escalation decisions built on them.
+
+Cleanup signals only the supervisor's live direct children, read fresh each
+round from the kernel's per-task `children` lists
+(`/proc/<pid>/task/<tid>/children`). Reading only those lists avoids touching
+unrelated processes, so a `hidepid` mount cannot hide or deny an owned child; a
+kernel without the list is refused before the command is created. A pid cannot
+be recycled while its process is waitable, and the supervisor is the only
+reaper of its children, so a listed child cannot have become a stranger before
+the signal. Killing a child makes its children the supervisor's, so a worker
+that started its own session is reached one level after the parent that
+orphaned it. Process groups are never signalled, which is why the group-name
+reuse window ADR-021 records does not apply. Termination of the command itself,
+on timeout or cancellation, is a request on the supervisor's control channel;
+only a supervisor that exhausts its allowance is signalled directly.
+
+An ordinary command exit starts the same cleanup, so a managed run under this
+policy does not leave descendants behind; a process that must outlive its
+launcher belongs on `launch_detached()`. The policy is Linux-only and is
+refused on `lines()`, pipelines, owned handles, and detached launch before a
+child exists. The accepted rationale, the rejected alternatives, and the
+residual limits are recorded in
+[ADR-040](adrs/adr-0040-opt-in-supervised-descendants.md).
+
+The group teardown path uses `cuprum/_group_teardown.py`, which owns the
+unsettled-teardown reports and the `group_teardown` execution event, and
+`cuprum/_signal_reporting.py`, which owns the direct-child signal-target
+wrapper and its refusal report. The supervised path delegates to the
+supervisor's own cleanup loop; its outcomes reach the same event through
+`cuprum/_supervised_cleanup_report.py`. Its stream settlement also reads the
+shared cleanup windows from `cuprum/_cleanup_windows.py`, and its bounded
+reader join from `cuprum/_stream_drain_bound.py`.
 
 ### 8.1.6 Detached command launch
 

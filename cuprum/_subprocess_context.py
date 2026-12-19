@@ -22,7 +22,9 @@ agreement:
 
 from __future__ import annotations
 
+import logging
 import os
+import sys
 import typing as typ
 from pathlib import Path
 
@@ -43,6 +45,8 @@ if typ.TYPE_CHECKING:
 # module that imports these helpers.
 from cuprum.sh.execution import ProcessGroupPolicy
 
+_LOGGER = logging.getLogger(__name__)
+
 
 class _OwnershipSpawnKwargs(typ.TypedDict, total=False):
     """Spawn keyword arguments a process-group policy implies."""
@@ -60,6 +64,128 @@ def _owns_process_group(policy: ProcessGroupPolicy) -> bool:
     return policy is ProcessGroupPolicy.OWN_GROUP
 
 
+def _supervises_descendants(policy: ProcessGroupPolicy) -> bool:
+    """Report whether ``policy`` asks for a per-run descendant supervisor."""
+    return policy is ProcessGroupPolicy.SUPERVISE_DESCENDANTS
+
+
+def _require_posix_process_groups(policy: ProcessGroupPolicy) -> None:
+    """Refuse ``OWN_GROUP`` where POSIX process groups do not exist.
+
+    Raises
+    ------
+    ValueError
+        If an owning policy is requested on a platform without POSIX groups.
+    """
+    if policy is not ProcessGroupPolicy.OWN_GROUP or os.name == "posix":
+        return
+    msg = (
+        "ProcessGroupPolicy.OWN_GROUP requires POSIX process groups, "
+        f"which are unavailable on this platform (os.name={os.name!r})"
+    )
+    raise ValueError(msg)
+
+
+def _refuse_supervision(message: str) -> typ.NoReturn:
+    """Record why supervision is unavailable, then raise the refusal."""
+    _LOGGER.warning("cuprum.supervisor_unavailable reason=%s", message)
+    raise ValueError(message)
+
+
+def _require_linux() -> None:
+    """Refuse the supervised policy off Linux.
+
+    Raises
+    ------
+    ValueError
+        If the supervised policy is requested on another platform.
+    """  # ruff: ignore[docstring-extraneous-exception] - ValueError is raised by _refuse_supervision.
+    if sys.platform.startswith("linux"):
+        return
+    msg = (
+        "ProcessGroupPolicy.SUPERVISE_DESCENDANTS requires Linux child "
+        "subreaper support, which is unavailable on this platform "
+        f"(sys.platform={sys.platform!r})"
+    )
+    _refuse_supervision(msg)
+
+
+def _require_memfd() -> None:
+    """Refuse the supervised policy where its spawn descriptor cannot exist.
+
+    Raises
+    ------
+    ValueError
+        If the platform lacks ``os.memfd_create``.
+    """  # ruff: ignore[docstring-extraneous-exception] - ValueError is raised by _refuse_supervision.
+    if hasattr(os, "memfd_create"):
+        return
+    msg = (
+        "ProcessGroupPolicy.SUPERVISE_DESCENDANTS requires "
+        "os.memfd_create to pass the spawn descriptor to its supervisor"
+    )
+    _refuse_supervision(msg)
+
+
+def _require_linux_supervision(policy: ProcessGroupPolicy) -> None:
+    """Refuse the supervised policy where its Linux facilities are absent."""
+    if policy is not ProcessGroupPolicy.SUPERVISE_DESCENDANTS:
+        return
+    _require_linux()
+    _require_memfd()
+
+
+def _validate_process_group_platform(policy: ProcessGroupPolicy) -> None:
+    """Refuse a policy the current platform cannot honour.
+
+    The refusal happens before any child exists, so a caller asking for a
+    guarantee it cannot have learns that from the exception rather than from a
+    descendant that outlived its run. ``OWN_GROUP`` needs POSIX process groups;
+    the supervised policy needs Linux child-subreaper support and a memfd for
+    its spawn descriptor.
+
+    Raises
+    ------
+    ValueError
+        If the platform cannot provide the guarantee the policy names.
+    """  # ruff: ignore[docstring-extraneous-exception] - ValueError propagates from the requirement helpers.
+    _require_posix_process_groups(policy)
+    _require_linux_supervision(policy)
+
+
+def reject_unsupported_supervision(
+    policy: ProcessGroupPolicy,
+    *,
+    entry_point: str,
+) -> None:
+    """Reject the supervised policy at an entry point that does not implement it.
+
+    The policy is scoped to ``run()`` / ``run_sync()`` and their byte
+    counterparts. Accepting it on a line stream, a pipeline, an owned handle,
+    or a detached launch would silently deliver no supervision, which is the
+    one outcome the policy's design rules out.
+
+    Parameters
+    ----------
+    policy : ProcessGroupPolicy
+        The process-group policy the caller requested.
+    entry_point : str
+        The public entry-point name reported in the refusal message.
+
+    Raises
+    ------
+    ValueError
+        If *policy* is ``SUPERVISE_DESCENDANTS``.
+    """  # ruff: ignore[docstring-extraneous-exception] - ValueError is raised by _refuse_supervision.
+    if not _supervises_descendants(policy):
+        return
+    msg = (
+        "ProcessGroupPolicy.SUPERVISE_DESCENDANTS is not supported by "
+        f"{entry_point}; use SafeCmd.run() or SafeCmd.run_sync()"
+    )
+    _refuse_supervision(msg)
+
+
 def _ownership_spawn_kwargs(
     policy: ProcessGroupPolicy,
 ) -> _OwnershipSpawnKwargs:
@@ -68,31 +194,24 @@ def _ownership_spawn_kwargs(
     ``INHERIT`` implies none, leaving the child in the parent's process group
     and session exactly as before. ``OWN_GROUP`` implies ``start_new_session``,
     which makes the child the leader of a new session and process group on
-    POSIX.
+    POSIX. ``SUPERVISE_DESCENDANTS`` implies none here: its supervisor is
+    spawned in the caller's session, and the command it starts inherits that
+    session rather than becoming a group leader.
 
     Returns
     -------
     _OwnershipSpawnKwargs
         The keyword arguments to pass to the spawn call, empty for
-        ``INHERIT``.
+        ``INHERIT`` and ``SUPERVISE_DESCENDANTS``.
 
     Raises
     ------
     ValueError
-        If ``OWN_GROUP`` is requested where POSIX process groups do not exist.
-        Windows is the case that matters: it would need a Job Object, which
-        cannot be assigned atomically with process creation, so a child could
-        spawn a descendant before containment began. Refusing is honest;
-        accepting the option and delivering no containment would not be.
-    """
+        If the policy's guarantee is unavailable on this platform.
+    """  # ruff: ignore[docstring-extraneous-exception] - ValueError propagates from _validate_process_group_platform.
+    _validate_process_group_platform(policy)
     if not _owns_process_group(policy):
         return {}
-    if os.name != "posix":
-        msg = (
-            "ProcessGroupPolicy.OWN_GROUP requires POSIX process groups, "
-            f"which are unavailable on this platform (os.name={os.name!r})"
-        )
-        raise ValueError(msg)
     # The child becomes a session and process-group leader, so its group is
     # addressed by its own process identifier: no lookup is needed, and the
     # identifier can never name the caller's own group.

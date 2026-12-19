@@ -189,6 +189,12 @@ and the content boundary.
   `RunningBytesCommand`, with independent per-stream readers fed from the
   existing single drain, lossless byte-bounded queues while live, and explicit
   truncation once settlement begins.
+- [ADR-040: Opt-in supervised descendants][adr-040] - accepted decision to add
+  the Linux-only `ProcessGroupPolicy.SUPERVISE_DESCENDANTS`, which runs a
+  dedicated child-subreaper supervisor so a descendant that leaves the
+  command's session or group is still stopped and reaped on timeout,
+  cancellation, and ordinary exit, with signals delivered only to unreaped
+  direct children.
 - [ADR-031: Retain default nextest scheduling][adr-031] - accepted decision to
   keep nextest's default ordering, grouping, and concurrency, closing #606 as
   superseded because ADR-027 removed the `compile_tests` binaries it proposed
@@ -325,6 +331,7 @@ and the content boundary.
 [adr-032]: adrs/adr-0032-owned-live-byte-streams.md
 [adr-033]: adrs/adr-0033-owned-handle-lifetime-budget.md
 [adr-034]: adrs/adr-0034-default-standalone-command-stdin-to-end-of-file.md
+[adr-040]: adrs/adr-0040-opt-in-supervised-descendants.md
 [execplan-777]: execplans/issue-777-audition-validated-integer-crates-at-the-buffersize-boundary.md
 [execplan-832]: execplans/issue-832-offer-a-bounded-supervised-teardown-for-start-bytes.md
 [adr-035]: adrs/adr-0035-serialize-worktree-project-environment-access.md

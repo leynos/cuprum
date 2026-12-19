@@ -254,6 +254,7 @@ PYTEST_TARGETS ?= cuprum/unittests/test_*.py \
   scripts/tests/test_prepare_cargo_state.py \
   scripts/tests/test_pytest_*.py \
   scripts/tests/test_rust_lint_baseline_contract.py \
+  scripts/tests/test_supervised_contract_inherit.py \
   scripts/tests/test_sync_tool_pins.py \
   tests/behaviour/test_[a-h]*.py \
   tests/behaviour/test_[i-r]*.py \

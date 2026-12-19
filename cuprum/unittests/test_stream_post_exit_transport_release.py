@@ -65,9 +65,12 @@ __all__ = ["owned_builder", "spawn_backend"]
 
 pytestmark = _posix_only
 
-#: Long enough for the child to fork and exit, short enough that a case which
-#: waited for the descendant could not finish inside its own watchdog.
-_DEADLINE_S = 1.0
+#: Long enough for the child to fork and exit even on a loaded runner, short
+#: enough that a case which waited for the descendant could not finish inside
+#: its own watchdog. At one second the expiry sometimes landed before the child
+#: had forked, which the rendezvous assertion reports as a case that proved
+#: nothing.
+_DEADLINE_S = 2.5
 
 #: Printed by the child before it spawns its descendant, so a case can assert
 #: the text the run had already captured survives the expiry.

@@ -46,6 +46,10 @@ _OUTCOMES = (
     (GroupTeardownOutcome.SIGNAL_REFUSED, None),
     (GroupTeardownOutcome.UNSIGNALABLE, None),
     (GroupTeardownOutcome.SETTLEMENT_TIMEOUT, _MEASURED_SETTLE_S),
+    (GroupTeardownOutcome.SUPERVISED_CLEANUP_INCOMPLETE, _MEASURED_SETTLE_S),
+    (GroupTeardownOutcome.SUPERVISED_RECORD_MISSING, None),
+    (GroupTeardownOutcome.SUPERVISED_ALLOWANCE_EXPIRED, None),
+    (GroupTeardownOutcome.SUPERVISED_RECLAIM_FAILED, None),
 )
 
 
@@ -85,7 +89,11 @@ def test_every_outcome_increments_a_counter_labelled_by_its_category(
         expected.append((
             "cuprum_group_settle_seconds",
             settle_s,
-            {"program": "cat", "project": "unknown"},
+            {
+                "program": "cat",
+                "project": "unknown",
+                "outcome": str(outcome),
+            },
         ))
 
     assert recorder.calls == expected, (
@@ -124,7 +132,11 @@ def test_the_measured_settle_duration_is_observed_as_a_histogram() -> None:
             1.0,
             {"outcome": str(GroupTeardownOutcome.SETTLEMENT_TIMEOUT)},
         ),
-        _HistogramOp("cuprum_group_settle_seconds", _MEASURED_SETTLE_S),
+        _HistogramOp(
+            "cuprum_group_settle_seconds",
+            _MEASURED_SETTLE_S,
+            {"outcome": "settlement_timeout"},
+        ),
     ), "the settle wait must be observed as a duration, not counted as one"
 
 

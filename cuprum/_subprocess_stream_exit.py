@@ -35,6 +35,7 @@ from __future__ import annotations
 import typing as typ
 
 from cuprum._process_lifecycle import _shielded_cleanup
+from cuprum._stream_drain import _decode_consumer_drains
 from cuprum._subprocess_startup_abandon import _releasing_output_transports
 from cuprum._subprocess_timeout import _handle_stream_timeout
 from cuprum._subprocess_wait import (
@@ -44,6 +45,7 @@ from cuprum._subprocess_wait import (
     _reconcile_run_tasks,
     _wait_for_exit_code_within_timeout,
 )
+from cuprum._subprocess_wait_types import _CollectionContext
 
 if typ.TYPE_CHECKING:
     import asyncio
@@ -59,25 +61,50 @@ __all__ = [
 
 
 async def _reconcile_shielded(
-    execution: _SubprocessExecution,
-    tasks: _RunTaskOwnership,
-    pid: int | None,
+    ctx: _CollectionContext,
     *,
     preserve: bool,
 ) -> _DrainPair:
-    """Reconcile every task the run owns under one shield."""
-    # The shield is what makes the reconciliation a guarantee: a caller
-    # cancelling now would otherwise abandon the consumers mid-drain and leak
-    # them. *preserve* is the caller's, because the routes disagree about what
-    # the drained output is for — a preserving route hands it to the caller's
-    # ``TimeoutExpired``, and a route re-raising some other error settles
-    # promptly rather than spending the capture grace on output nobody will
-    # read.
-    return await _shielded_cleanup(
-        _reconcile_run_tasks(
-            tasks,
-            _drain_context(execution, tasks, pid, preserve=preserve),
-        )
+    """Reconcile every task the run owns within the cleanup allowance.
+
+    The shield is what makes the reconciliation a guarantee: a caller
+    cancelling now would otherwise abandon the consumers mid-drain and leak
+    them. The allowance is what makes that guarantee a bound: a callback that
+    suppresses cancellation would otherwise hold the caller indefinitely.
+    *preserve* is the caller's, because the routes disagree about what the
+    drained output is for — a preserving route hands it to the caller's
+    ``TimeoutExpired``, and a route re-raising some other error settles
+    promptly rather than spending the capture grace on output nobody will read.
+
+    Returns
+    -------
+    _DrainPair
+        The drained results, records included. A stream with no capture left
+        because the reconciliation was abandoned owes the empty result its
+        policy would have made.
+
+    """
+    # Imported here: the settlement module imports the drain records this file
+    # also re-exports, and a module-level import would close that cycle.
+    from cuprum._subprocess_stream_direct import _reconcile_within_allowance
+    from cuprum._subprocess_stream_recovery import _settled_consumer_results
+
+    drains = await _reconcile_within_allowance(
+        ctx,
+        lambda _process, _execution, run_tasks, _context: _reconcile_run_tasks(
+            run_tasks,
+            _drain_context(ctx.execution, run_tasks, ctx.pid, preserve=preserve),
+        ),
+    )
+    if drains is not None:
+        return drains
+    # The reconciliation was abandoned at its allowance. A stream whose reader
+    # finished before that still holds the text the caller was promised, so
+    # each settled stream is read on its own; a stream that did not settle
+    # contributes the empty result its policy owed.
+    return _decode_consumer_drains(
+        _settled_consumer_results(ctx.tasks.consumers),
+        context=_drain_context(ctx.execution, ctx.tasks, ctx.pid, preserve=preserve),
     )
 
 
@@ -121,7 +148,10 @@ async def _wait_for_streamed_process_exit(
             The drained results, records included.
         """
         async with _releasing_output_transports(process, execution):
-            return await _reconcile_shielded(execution, tasks, pid, preserve=preserve)
+            return await _reconcile_shielded(
+                _CollectionContext(process, execution, tasks, pid),
+                preserve=preserve,
+            )
 
     try:
         return await _await_exit_or_writer_failure(

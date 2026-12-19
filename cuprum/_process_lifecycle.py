@@ -1,51 +1,21 @@
 """Process termination and the shared cancellation-safe cleanup primitive.
 
-Termination sends SIGTERM, waits out a grace period, then escalates to
-SIGKILL and reaps the exit, whether for one process
-(``_terminate_process``, ``_terminate_process_with_wait``) or a whole
-pipeline (``_cleanup_pipeline_on_error``, ``_terminate_timed_out_stages``,
-``_terminate_pipeline_remaining_stages``). ``_shielded_cleanup`` underlies all
-of that: it is the cancellation-safe primitive shared by the pipeline paths
-(``_pipeline_internals``, ``_pipeline_collect``) and the single-command
-subprocess paths (``_subprocess_execution``, ``_subprocess_wait``,
-``_command_internals._execute_with_hooks``). A bare ``asyncio.shield`` is not
-enough on its own: it stops cancellation reaching the inner coroutine, but
-the awaiting coroutine resumes immediately, so a caller's ``CancelledError``
-propagates while cleanup is still running. ``_shielded_cleanup`` instead
-retries the wait under a shield until the owned task is done, absorbing
-however many cancellations arrive before re-raising. ``_run_shielded_step``
-refines that primitive for callers that must run *two* cleanups and decide
-afterwards which failure the caller is owed: it reports how the step ended,
-distinguishing a cancellation from an ordinary failure, so the deciding stays
-with the caller rather than being duplicated into every cleanup.
+Termination sends SIGTERM, waits out a grace period, then escalates to SIGKILL
+and reaps the exit, for one process or a pipeline. ``_shielded_cleanup``
+underlies all of it: it retries a shielded wait until the owned task finishes,
+so a cancellation cannot abandon cleanup.
 
-The pipeline waiter decides when fail-fast teardown is necessary; this module
-owns the subprocess handles and executes that decision alongside timeout and
-error cleanup. Starting that pipeline — and cleaning up the resources left by
-a partial spawn — belongs to ``cuprum._pipeline_spawn``. What a teardown
-signal is delivered to, and what a completed teardown waits for, belongs to
-``cuprum._process_signal``: this module decides *when* to signal, that one
-decides *what* the signal reaches.
-
-``_terminate_process_with_wait`` sequences the two. It reports a
-:class:`_TerminationOutcome` rather than a bare flag, because the stops a
-process handle performs — ``cuprum._process_handle``, which compels a child
-with no group question to ask — read three of its four facts independently.
-Only the pipeline's own selection needs ``waiter_completed`` alone, which is
-the single ``bool`` the earlier signature returned.
+What a signal reaches belongs to ``cuprum._process_signal``; this module
+decides *when*. A supervised run is the one route that does not signal its
+direct child: the supervisor is asked to clean up instead.
 """
 
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import signal
 import typing as typ
 
-from cuprum._cleanup_reporting import _report_discarded_cleanup
-from cuprum._group_teardown import (
-    signal_target_or_report,
-)
 from cuprum._process_exit import _await_process_exit
 from cuprum._process_signal import (
     _escalate_after_grace,
@@ -53,6 +23,21 @@ from cuprum._process_signal import (
     _settlement,
     _SettlementTarget,
 )
+from cuprum._shielded_cleanup import (
+    _run_shielded_step as _run_shielded_step,
+)
+from cuprum._shielded_cleanup import (
+    _settle_shielded as _settle_shielded,
+)
+from cuprum._shielded_cleanup import (
+    _shielded_cleanup as _shielded_cleanup,
+)
+from cuprum._shielded_cleanup import (
+    _ShieldedStepFailure as _ShieldedStepFailure,
+)
+from cuprum._signal_reporting import SignalDelivery, signal_target_or_report
+from cuprum._supervisor_process import terminate_supervised_process
+from cuprum._supervisor_teardown import supervised_view
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
@@ -165,22 +150,14 @@ async def _terminate_process_with_wait(
     not: the first phase asks every member of the target to exit, the second
     compels whichever of them outlived the grace period. Only the target of
     those signals, and of the settlement they wait on, differs.
-    :func:`~cuprum._group_teardown.signal_target_or_report` delivers to it and
+    :func:`~cuprum._signal_reporting.signal_target_or_report` delivers to it and
     :func:`~cuprum._process_signal._settlement` waits on it, so those are the
     two places that decide which target this run has.
-
-    Settled is decided by
-    :func:`~cuprum._process_signal._members_remain_to_signal`, which owns the
-    probe, the diagnostic and the veto. It and the
-    :func:`~cuprum._process_signal._settlement_of` it consults state why a
-    reaped child is not settlement for an owning run.
 
     *observation* is the execution this teardown is acting for, so a target
     that could not be reached is reported against the span and the metric of
     the run it belongs to. It defaults to ``None`` because several teardown
-    routes have no execution to correlate with — the spawn-failure and
-    abandoned-run paths reach here before any observation exists — and those
-    keep the log record without inventing an identity for the event.
+    routes have no execution to correlate with.
 
     Returns
     -------
@@ -191,6 +168,8 @@ async def _terminate_process_with_wait(
         leaves a refusal to report. Both are ``delivered=False`` without being
         a ``refused=True``, which only a raising delivery sets.
     """
+    if policy.supervised:
+        return await _terminate_supervised(process, policy)
     grace_period = max(0.0, policy.grace_period)
     owns_group = policy.owns_group_for(0)
     if not _members_remain_to_signal(
@@ -200,11 +179,14 @@ async def _terminate_process_with_wait(
         owns_group=owns_group,
     ):
         return _NO_STOP
-    if not signal_target_or_report(
-        process,
-        observation=observation,
-        owns_group=owns_group,
-        group_signal=signal.SIGTERM,
+    if (
+        signal_target_or_report(
+            process,
+            observation=observation,
+            owns_group=owns_group,
+            group_signal=signal.SIGTERM,
+        )
+        is not SignalDelivery.DELIVERED
     ):
         return _NO_STOP
     # Past this point the graceful signal reached the child, whatever happens
@@ -227,6 +209,37 @@ async def _terminate_process_with_wait(
             owns_group=owns_group,
         )
     return _TERMINATED_IN_GRACE
+
+
+async def _terminate_supervised(
+    process: asyncio.subprocess.Process,
+    policy: _TeardownPolicy,
+) -> _TerminationOutcome:
+    """Ask a supervised run to clean up its subtree, bounded by the allowance.
+
+    Returns
+    -------
+    _TerminationOutcome
+        What the request achieved; ``escalated`` when it had to be compelled.
+    """
+    if process.returncode is not None:
+        return _NO_STOP
+    supervised = supervised_view(process)
+    if supervised is None:
+        # The policy says supervised but the process carries no cleanup record:
+        # an inconsistent bundle, reported as an undelivered stop.
+        return _NO_STOP
+    settled = await terminate_supervised_process(supervised, policy.grace_period)
+    # The supervisor reports whether its own cleanup compelled a descendant
+    # with SIGKILL; the host-side `settled` says only whether the supervisor
+    # itself stayed within the allowance. A command that ignored SIGTERM can
+    # therefore settle the wrapper while still having been escalated.
+    escalated = supervised.cleanup_escalated
+    return _TerminationOutcome(
+        delivered=True,
+        escalated=escalated or not settled,
+        waiter_completed=process.returncode is not None,
+    )
 
 
 async def _escalate_after_grace_outcome(
@@ -262,101 +275,6 @@ async def _escalate_after_grace_outcome(
     if not delivered:
         return _KILLED_AFTER_GRACE_UNWAITED
     return _KILLED_AFTER_GRACE
-
-
-async def _settle_shielded[T](task: asyncio.Task[T]) -> T | None:
-    """Wait out a shielded task after cancellation; report what it produced.
-
-    Retrieving the outcome here keeps a task failure from surfacing later as an
-    unretrieved task exception. ``asyncio.wait`` is what does that waiting: it
-    returns when the task finishes without raising the task's own exception, so
-    a cleanup that fails while the caller is cancelled cannot replace the
-    cancellation the caller is owed.
-
-    A cancelled task is silent; a failed one is recorded rather than discarded
-    with the task, so every cleanup call site has an explicit failure record.
-
-    Returns
-    -------
-    T | None
-        What the task produced, or ``None`` when it produced nothing or failed.
-    """
-    while not task.done():
-        with contextlib.suppress(asyncio.CancelledError):
-            await asyncio.wait((task,))
-    if task.cancelled():
-        return None
-    failure = task.exception()
-    if failure is not None:
-        _report_discarded_cleanup(failure)
-        return None
-    return task.result()
-
-
-async def _shielded_cleanup[T](cleanup: cabc.Awaitable[T]) -> T:
-    """Complete cleanup before re-raising any caller cancellation."""
-    task = asyncio.ensure_future(cleanup)
-    try:
-        return await asyncio.shield(task)
-    except asyncio.CancelledError:
-        await _settle_shielded(task)
-        raise
-
-
-class _ShieldedStepFailure[T](typ.NamedTuple):
-    """How one shielded cleanup step ended, for the caller to weigh.
-
-    A cancellation is reported separately from an ordinary failure because the
-    two are owed different treatment: a cancellation must always reach the
-    caller — it is a request that the task stop, not a failure to report — while
-    an ordinary failure may legitimately defer to an error the caller is
-    already raising. Reporting both in one value keeps that distinction visible
-    to the caller instead of flattening it here.
-
-    The value is carried alongside the failure rather than only returned on
-    success, because a step's *outcome* and its *completion* are independent
-    facts. A stop that delivered what it was asked to and then had its caller
-    cancelled has still stopped the child, and a caller describing that stop
-    needs to say so; a report that dropped the value whenever anything went
-    wrong would leave it unable to.
-    """
-
-    cancellation: asyncio.CancelledError | None
-    failure: BaseException | None
-    value: T | None
-
-
-async def _run_shielded_step[T](
-    cleanup: cabc.Awaitable[T],
-) -> _ShieldedStepFailure[T]:
-    """Run a shielded cleanup, reporting rather than raising how it ended.
-
-    The step is shielded exactly as ``_shielded_cleanup`` shields it, so a
-    cancellation arriving mid-step still completes it. What differs is only
-    what happens to the outcome: it is returned, because a caller running two
-    steps has to weigh the first against the second before it can say which
-    failure, if any, the caller is owed. Absorbing the failure here would
-    decide that too early; raising it here would abandon the second step.
-
-    Returns
-    -------
-    _ShieldedStepFailure
-        How the step ended — the cancellation it absorbed, the failure it
-        raised, or neither — together with whatever the step produced. The
-        value is absent only when the step failed or was cancelled.
-    """
-    task = asyncio.ensure_future(cleanup)
-    try:
-        value = await asyncio.shield(task)
-    except asyncio.CancelledError as cancelled:
-        # The step's own value survives the cancellation rather than being
-        # dropped: a stop that delivered its signal and was cancelled while the
-        # delivery was finishing has still stopped the child, and the control
-        # event describing it has to be emitted.
-        return _ShieldedStepFailure(cancelled, None, await _settle_shielded(task))
-    except BaseException as failed:  # ruff: ignore[blind-except] - reported, not handled: the caller weighs it against a later step's failure
-        return _ShieldedStepFailure(None, failed, None)
-    return _ShieldedStepFailure(None, None, value)
 
 
 async def _await_teardown_shielded(

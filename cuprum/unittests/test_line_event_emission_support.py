@@ -24,6 +24,7 @@ from __future__ import annotations
 import dataclasses as dc
 import typing as typ
 
+from cuprum._line_callbacks import _LineActivity
 from cuprum._pipeline_types import _ExecutionHooks, _StageObservation
 from cuprum.events import ExecEvent, ExecHook, ExecId
 
@@ -101,7 +102,7 @@ class _CountingCmd(_NullCmd):
 
 
 class _ExecutionStub:
-    """The three attributes ``_create_stream_callback`` reads off a real one.
+    """The attributes ``_create_stream_callback`` reads off a real one.
 
     Standing in for ``_SubprocessExecution`` keeps this test off the spawn
     machinery while still driving the real factory function.
@@ -116,6 +117,7 @@ class _ExecutionStub:
         self.observation = observation
         self.on_line = on_line
         self.started_at = 0.0
+        self.line_activity = _LineActivity()
 
 
 def _make_observation(

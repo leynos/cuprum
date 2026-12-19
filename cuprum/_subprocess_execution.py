@@ -24,6 +24,7 @@ them have always named this module.
 from __future__ import annotations
 
 import dataclasses as dc
+import logging
 import typing as typ
 
 from cuprum import _wait4_spawn
@@ -69,6 +70,9 @@ from cuprum._subprocess_timeout import (
 from cuprum._subprocess_wait import (
     _wait_for_exit_code_within_timeout as _wait_for_exit_code_within_timeout,
 )
+from cuprum._supervisor_teardown import settle_cleanup
+
+_LOGGER = logging.getLogger("cuprum._subprocess_execution")
 
 if typ.TYPE_CHECKING:
     import asyncio
@@ -77,7 +81,7 @@ if typ.TYPE_CHECKING:
     from cuprum._result_types import _AnyCommandResult
     from cuprum._rusage import _ChildRusageSnapshot
     from cuprum._streams import _RelayDiagnostics
-    from cuprum._subprocess_wait_types import _StreamPayload
+    from cuprum._subprocess_wait_types import _StreamPayload, _StreamPayloadPair
     from cuprum.capture_policy import CapturedStream
 
 
@@ -109,6 +113,121 @@ def _sample_run_start(observation: _StageObservation) -> _DirectRunStart:
     )
 
 
+async def _settle_run_watchdogs(
+    process: asyncio.subprocess.Process,
+    execution: _SubprocessExecution,
+) -> None:
+    """Stop the idle monitor and settle a supervised wrapper's cleanup.
+
+    The two are composed into one coroutine so a single shield covers both: a
+    cancellation arriving during the watchdog stop must not skip the
+    settlement that stops and reaps a supervised command's descendants.
+    """
+    await _stop_idle_monitor(execution.idle)
+    # A process that is not a supervised wrapper owes no settlement, so the
+    # explicit narrowing inside `settle_cleanup` is the only check needed.
+    await settle_cleanup(process)
+
+
+type _StreamedRun = tuple[
+    int,
+    float,
+    _StreamPayload | None,
+    _StreamPayload | None,
+    tuple[_RelayDiagnostics, _RelayDiagnostics] | None,
+    tuple[CapturedStream | None, CapturedStream | None],
+]
+
+
+async def _streamed_run(
+    process: asyncio.subprocess.Process,
+    execution: _SubprocessExecution,
+    *,
+    pid: int | None,
+) -> _StreamedRun:
+    """Run a child whose output is consumed and return what it settled with.
+
+    Returns
+    -------
+    tuple
+        Exit code, exit clock, both payloads, relay diagnostics, and captures.
+    """
+    (
+        exit_code,
+        exited_at,
+        stdout_drain,
+        stderr_drain,
+        relay_diagnostics,
+    ) = await _run_subprocess_with_streams(process, execution, pid=pid)
+    return (
+        exit_code,
+        exited_at,
+        stdout_drain.payload,
+        stderr_drain.payload,
+        relay_diagnostics,
+        (stdout_drain.capture, stderr_drain.capture),
+    )
+
+
+@dc.dataclass(frozen=True, slots=True)
+class _BareTimeoutTarget:
+    """Which run a bare ``TimeoutError`` escaped from, and how it was run.
+
+    ``has_consumers`` is the same fact that chose the run shape, read once
+    beside it: the two must not be re-derived from the execution separately,
+    or a run could be classified by a fact that changed underneath it.
+    """
+
+    has_consumers: bool
+    execution: _SubprocessExecution
+    process: asyncio.subprocess.Process
+
+
+def _bare_timeout_is_the_runs_own(
+    target: _BareTimeoutTarget,
+    payloads: _StreamPayloadPair,
+    exc: TimeoutError,
+) -> typ.NoReturn:
+    """Translate a bare timeout on the direct path; re-raise it on the streamed one.
+
+    The streamed path translates every expiry of its own before the caller's
+    frame sees it, so a bare ``TimeoutError`` escaping it is a reader's own
+    failure — an ``on_line`` hook using ``asyncio.timeout`` internally, say —
+    and must reach the caller unchanged. Only the direct path can still raise
+    one here: its exit wait re-raises the bare ``TimeoutError`` on both the
+    non-positive and the elapsed positive deadline routes.
+    """
+    if target.has_consumers:
+        raise exc
+    _translate_run_timeout(target.execution, target.process, payloads, exc)
+
+
+async def _settle_after_run(
+    process: asyncio.subprocess.Process,
+    execution: _SubprocessExecution,
+) -> None:
+    """Settle the watchdogs on every exit path, including conversion and cancel.
+
+    Called from a ``finally``: every exit path settles the watchdog and a
+    supervised wrapper's cleanup, including the failures converted by the
+    caller, a cancellation delivered after the command exited, and any failure
+    that bypasses the stream helpers entirely; repeats are no-ops.
+
+    A settlement failure must not replace the outcome this run already decided.
+    The caller is owed the timeout, or the cancellation, that ended the run;
+    cleanup is a side effect of leaving, so a failure in it is recorded rather
+    than raised over that.
+    """
+    try:
+        await _shielded_cleanup(_settle_run_watchdogs(process, execution))
+    except Exception:  # cleanup must not replace the run outcome
+        _LOGGER.warning(
+            "cuprum.cleanup_settlement_failed pid=%s",
+            getattr(process, "pid", None),
+            exc_info=True,
+        )
+
+
 async def _await_direct_completion(
     process: asyncio.subprocess.Process,
     execution: _SubprocessExecution,
@@ -129,50 +248,26 @@ async def _await_direct_completion(
             (
                 exit_code,
                 exited_at,
-                stdout_drain,
-                stderr_drain,
+                stdout_text,
+                stderr_text,
                 relay_diagnostics,
-            ) = await _run_subprocess_with_streams(
-                process,
-                execution,
-                pid=pid,
-            )
-            stdout_text = stdout_drain.payload
-            stderr_text = stderr_drain.payload
-            captures = (stdout_drain.capture, stderr_drain.capture)
+                captures,
+            ) = await _streamed_run(process, execution, pid=pid)
         else:
             exit_code, exited_at = await _run_subprocess_without_streams(
                 process,
                 execution,
             )
     except _SubprocessTimeoutError as exc:
-        _translate_run_timeout(
-            execution,
-            process,
-            (stdout_text, stderr_text),
-            exc,
-        )
+        _translate_run_timeout(execution, process, (stdout_text, stderr_text), exc)
     except TimeoutError as exc:
-        if has_consumers:
-            # The streamed path translates every expiry of its own before this
-            # frame sees it, so a bare ``TimeoutError`` escaping it is a
-            # reader's own failure — an ``on_line`` hook using
-            # ``asyncio.timeout`` internally, say — and must reach the caller
-            # unchanged. Only the direct path can still raise one here: its
-            # exit wait re-raises the bare ``TimeoutError`` on both the
-            # non-positive and the elapsed positive deadline routes.
-            raise
-        _translate_run_timeout(
-            execution,
-            process,
+        _bare_timeout_is_the_runs_own(
+            _BareTimeoutTarget(has_consumers, execution, process),
             (stdout_text, stderr_text),
             exc,
         )
     finally:
-        # Every exit path settles the watchdog exactly once, including the
-        # failures converted above and any that bypass the stream helpers
-        # entirely; repeats are no-ops.
-        await _shielded_cleanup(_stop_idle_monitor(execution.idle))
+        await _settle_after_run(process, execution)
 
     return _DirectCompletion(
         exit_code=exit_code,

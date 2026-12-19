@@ -87,6 +87,12 @@ class _DrainContext:
     observation: _StageObservation | None = None
     discard_on_cancel: asyncio.Event | None = None
     capture_bytes: bool = False
+    # Whether settling abandons a reader that outlives the cleanup window.
+    # Only a supervised run opts in: its cleanup owns a bounded allowance, so
+    # a reader that ignores cancellation must not hold the run open. The
+    # INHERIT, OWN_GROUP and pipeline routes keep the unbounded gather so a
+    # slower reader's capture is still retained.
+    bounded_settle: bool = False
 
     @property
     def capturing(self) -> bool:
@@ -141,3 +147,34 @@ __all__ = [
     "_StreamPayload",
     "_StreamPayloadPair",
 ]
+
+
+@dc.dataclass(slots=True)
+class _CollectionContext:
+    """The run state one streamed post-exit collection reconciles.
+
+    *activity* is the run's mutable line tracker. It changes as callbacks start
+    and end, so it is carried here rather than on the frozen configuration.
+    """
+
+    process: asyncio.subprocess.Process
+    execution: typ.Any
+    tasks: _RunTaskOwnership
+    pid: int | None
+    activity: typ.Any = None
+
+
+class _CollectionExpiredError(TimeoutError):
+    """The post-exit collection's own bound expired."""
+
+    def __init__(self, *, preserve: bool) -> None:
+        """Record whether expiry preserves the command's result."""
+        super().__init__("the post-exit collection bound expired")
+        self.preserve = preserve
+
+
+@dc.dataclass(frozen=True, slots=True)
+class _CollectionExpiry:
+    """The expiry facts the collection timeout handler decides from."""
+
+    preserve: bool

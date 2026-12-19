@@ -33,6 +33,7 @@ import asyncio
 import dataclasses as dc
 import typing as typ
 
+from cuprum._cleanup_windows import _observation_clock
 from cuprum._stream_consumer_errors import (
     ConsumerCancelledError,
     ConsumerStreamName,
@@ -43,9 +44,8 @@ if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
 
-# The two streams every consumer pair is ordered by. The labels are attached
-# to the pair's *slots* before absent ones are filtered, because a filtered
-# sequence would no longer say which stream a remaining task drains.
+# The two streams every consumer pair is ordered by. Labels attach to the pair's
+# *slots* before absent ones are filtered, because filtering loses stream names.
 _CONSUMER_STREAMS: tuple[ConsumerStreamName, ...] = ("stdout", "stderr")
 
 
@@ -63,10 +63,18 @@ class _StdinWriterLog:
     """
 
     error: BaseException | None = None
+    #: The monotonic reading taken when the writer's task settled. ``None``
+    #: until then, so the drain's watch falls back to its own clock rather than
+    #: reading an absent figure as an instant completion.
+    completed_at: float | None = None
 
     def publish(self, error: BaseException) -> None:
         """Publish *error* as this writer's failure before it unwinds."""
         self.error = error
+
+    def record_completion(self, observation: object) -> None:
+        """Record when the writer finished on *observation*'s clock."""
+        self.completed_at = _observation_clock(observation)()
 
 
 def _stdin_writer_failure(task: asyncio.Task[object] | None) -> BaseException | None:

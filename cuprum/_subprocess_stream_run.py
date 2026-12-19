@@ -4,9 +4,7 @@ Split from ``cuprum._subprocess_execution`` so the orchestration module stays
 about spawning and result assembly, and split *from* the direct run at
 ``cuprum._subprocess_direct_run`` because the two owe different debts. This
 module's post-exit phase is a boundary: one deadline over three awaits that all
-share an aftermath. The direct run has no such boundary — one await, then a
-cleanup — and the shape of the code is what tells a reader which of the two they
-are looking at.
+share an aftermath; the direct run has one await, then a cleanup.
 
 The streamed run's post-exit phase has a shape that is not obvious from the
 code, and it is load-bearing:
@@ -56,38 +54,50 @@ import typing as typ
 from cuprum._capture_cleanup import _finalize_capture_handles
 from cuprum._idle_heartbeat import _stop_idle_monitor
 from cuprum._process_lifecycle import _shielded_cleanup
+from cuprum._stream_capture_finalize import (
+    _finalize_captures_and_raise_if_io_finished_late,
+)
 from cuprum._stream_drain import _decode_consumer_drains
-from cuprum._subprocess_rendezvous import _await_consumer_outcomes
+from cuprum._stream_writer_completion import _watch_writer_completion
+from cuprum._subprocess_rendezvous import _await_consumer_outcomes, _writer_failure
 from cuprum._subprocess_startup_abandon import (
     _abandon_started_process,
     _releasing_output_transports,
 )
+from cuprum._subprocess_stdin_hold import _hold_stdin_writer
+from cuprum._subprocess_stream_direct import _reconcile_within_allowance
 from cuprum._subprocess_stream_exit import (
-    # Re-exported under this module's name as well as imported for use: the
-    # module is where the repository's commentary points for the exit wait, and
-    # ``__all__`` below keeps that path open. ``_reconcile_shielded`` is *not*
-    # re-imported, because it is reached only from inside the exit module and a
-    # second binding here would be one no call path resolves.
+    # Re-exported under this module's name, where repository commentary points
+    # for the exit wait; ``__all__`` keeps that path open. ``_reconcile_shielded``
+    # stays in the exit module that reaches it.
     _wait_for_streamed_process_exit as _wait_for_streamed_process_exit,
 )
 from cuprum._subprocess_stream_post_exit import (
-    # Re-imported, not moved outright: ``_await_stdin_writer`` and
-    # ``_settle_owned_group_before_draining`` are still called from this
-    # module's own helpers below, and those calls resolve the names from *this*
-    # module's globals. Keeping them bound here is what lets the teardown
-    # tests go on patching them where the production call path reads them.
+    # Re-imported, not moved: ``_await_stdin_writer`` and
+    # ``_settle_owned_group_before_draining`` still resolve from this module's
+    # globals, where the teardown tests patch them.
     _await_stdin_writer as _await_stdin_writer,
 )
 from cuprum._subprocess_stream_post_exit import (
     _settle_owned_group_before_draining as _settle_owned_group_before_draining,
 )
-from cuprum._subprocess_timeout import _handle_stream_timeout
+from cuprum._subprocess_stream_reconcile import (
+    _CollectionTimeout,
+    _reconcile_collection_timeout,
+    _reconcile_policy,
+)
+from cuprum._subprocess_stream_wait import _await_consumers_bounded
 from cuprum._subprocess_wait import (
     _consumer_awaitable,
-    _deadline_for_collection,
     _drain_context,
     _reconcile_run_tasks,
 )
+from cuprum._subprocess_wait_types import (
+    _CollectionContext,
+    _CollectionExpiredError,
+    _CollectionExpiry,
+)
+from cuprum._supervisor_teardown import settle_supervised_cleanup, supervised_view
 
 if typ.TYPE_CHECKING:
     from cuprum._capture_types import CaptureSink
@@ -175,18 +185,54 @@ def _raise_consumer_failure(failure: BaseException) -> typ.NoReturn:
     raise failure
 
 
+async def _await_stream_consumers(
+    execution: _SubprocessExecution,
+    tasks: _RunTaskOwnership,
+    pid: int | None,
+    *,
+    unproven: bool = False,
+) -> _DrainPair:
+    """Stop the idle monitor, settle the writer, and gather the consumers.
+
+    An unproven supervised drain bounds the writer with its work window, so it
+    waits for the writer rather than applying the fixed settle that would
+    cancel a producer the window still has time for. Every other route keeps
+    the bounded settle.
+
+    Returns
+    -------
+    _DrainPair
+        The decoded stdout and stderr drains.
+    """
+    await _stop_idle_monitor(execution.idle)
+    held = unproven and execution.supervises_descendants
+    if held:
+        await _hold_stdin_writer(tasks.stdin_task, tasks.stdin_log)
+    else:
+        await _await_stdin_writer(tasks)
+    writer_failure = _writer_failure(tasks.stdin_task, tasks.stdin_log)
+    if writer_failure is not None:
+        _raise_consumer_failure(writer_failure)
+    # A cancelled consumer or short-stopped drain is a failure even though
+    # the task is settled; gather only once every consumer ended quietly.
+    failure = await _await_consumer_outcomes(tasks.consumers)
+    if failure is not None:
+        _raise_consumer_failure(failure)
+    # Gather the awaitables, not the tasks: an absent stream's ``None`` slot
+    # must settle to that stream's own empty capture in the right position.
+    return _decode_consumer_drains(
+        await asyncio.gather(*(_consumer_awaitable(task) for task in tasks.consumers)),
+        context=_drain_context(execution, tasks, pid, preserve=True),
+    )
+
+
 async def _collect_stream_output(
     process: asyncio.subprocess.Process,
     execution: _SubprocessExecution,
     tasks: _RunTaskOwnership,
     pid: int | None,
 ) -> _DrainPair:
-    """Collect the stream consumers, settling the run's group if that fails.
-
-    The three awaits below form one boundary *and* share one deadline; the
-    module docstring records why both matter. Expiry and cancellation are
-    handled apart for the reason given there, and the scope's ``expired()`` is
-    what tells this run's deadline from a consumer's own ``TimeoutError``.
+    """Collect the stream consumers under one shared deadline.
 
     Returns
     -------
@@ -198,67 +244,56 @@ async def _collect_stream_output(
     TimeoutError
         When a consumer fails with its own ``TimeoutError``; re-raised
         unchanged after a discard reconciliation.
-    """
-    deadline = asyncio.timeout(_deadline_for_collection(execution))
+    """  # ruff: ignore[docstring-extraneous-exception] - TimeoutError propagates from _reconcile_collection_timeout.
+    ctx = _CollectionContext(process, execution, tasks, pid)
+    writer = _watch_writer_completion(tasks, execution)
     try:
-        async with deadline:
-            await _stop_idle_monitor(execution.idle)
-            await _await_stdin_writer(tasks)
-            # Classify each completion before gathering: a cancelled consumer
-            # or a short-stopped drain is a failure even though the task is
-            # settled, and the gather below would read it as an ordinary
-            # result. The gather is reached only once every consumer ended
-            # quietly.
-            failure = await _await_consumer_outcomes(tasks.consumers)
-            if failure is not None:
-                _raise_consumer_failure(failure)
-            # The awaitables, not the tasks: a stream cuprum holds no pipe for
-            # has ``None`` in its slot, and gathering that would raise instead
-            # of settling the slot to nothing. A settled ``None`` then decodes
-            # to that stream's own empty capture rather than standing as an
-            # absent result in a pair every caller reads the payload and record
-            # off — a redirected stdout must report in stdout's position.
-            stdout_drain, stderr_drain = _decode_consumer_drains(
-                await asyncio.gather(
-                    *(_consumer_awaitable(task) for task in tasks.consumers)
-                ),
-                context=_drain_context(execution, tasks, pid, preserve=True),
-            )
-    except TimeoutError as exc:
-        if not deadline.expired():
-            # Not this scope's expiry, so an ordinary failure wearing a
-            # ``TimeoutError``. Reconcile without capturing, then re-raise it
-            # unchanged for the same reason every other failure route does.
-            await _settle_group_and_reconcile_consumers(
-                process,
+        # Settlement and reconciliation share one cancellation-safe scope: a
+        # cancellation during settlement must still reconcile every task.
+        await settle_supervised_cleanup(process)
+        supervised = supervised_view(process)
+        unproven = supervised is not None and supervised.cleanup_incomplete
+        stdout_drain, stderr_drain = await _await_consumers_bounded(
+            ctx,
+            lambda: _await_stream_consumers(
                 execution,
                 tasks,
-                _drain_context(execution, tasks, pid, preserve=False),
-            )
-            raise
-        # Capture-aware, matching the exit-wait route: a capturing run's text
-        # is what the resulting ``TimeoutExpired`` reports, so discarding it
-        # here would lose output the caller was explicitly promised.
-        stdout_drain, stderr_drain = await _settle_group_and_reconcile_consumers(
-            process,
+                pid,
+                unproven=unproven,
+            ),
+            writer,
+            unproven=unproven,
+        )
+    except TimeoutError as exc:
+        preserve = exc.preserve if isinstance(exc, _CollectionExpiredError) else False
+        drained = await _reconcile_collection_timeout(
+            ctx,
+            _settle_group_and_reconcile_consumers,
+            _CollectionTimeout(
+                exc=exc,
+                expiry=_CollectionExpiry(preserve=preserve),
+                policy=_reconcile_policy(execution),
+            ),
+        )
+        await _finalize_captures_and_raise_if_io_finished_late(
             execution,
-            tasks,
-            _drain_context(execution, tasks, pid, preserve=True),
+            writer,
+            drained,
+            tasks.captures,
         )
-        _handle_stream_timeout(
-            exc,
-            stdout_text=stdout_drain.payload,
-            stderr_text=stderr_drain.payload,
-            timeout=execution.timeout,
-        )
+        return drained
     except BaseException:
-        await _settle_group_and_reconcile_consumers(
-            process,
-            execution,
-            tasks,
-            _drain_context(execution, tasks, pid, preserve=False),
+        await _reconcile_within_allowance(
+            ctx,
+            _settle_group_and_reconcile_consumers,
         )
         raise
+    await _finalize_captures_and_raise_if_io_finished_late(
+        execution,
+        writer,
+        (stdout_drain, stderr_drain),
+        tasks.captures,
+    )
     for diagnostics in tasks.relay_diagnostics:
         diagnostics.settle()
     return stdout_drain, stderr_drain
@@ -286,18 +321,15 @@ async def _run_subprocess_with_streams(
     carries its payload — ``str`` or ``bytes`` according to the run's mode —
     together with the record describing how its policy retained it.
     """
-    # Imported here to avoid the orchestration module importing this one at
-    # module load time (they reference each other's helpers).
+    # Imported here to avoid a load-time cycle with the orchestration module.
     from cuprum._subprocess_streams import (
         _build_run_task_ownership,
         _prepare_stream_spawn,
     )
 
-    # Every step from here to the hand-back runs before any exit route exists,
-    # so a failure in one of them would otherwise leave the child running with
-    # pipes nobody drains. The list is filled as each task is created rather
-    # than after the set is built, because the step that fails is the one that
-    # would have returned the set.
+    # Record each task as it is created: a failure before the hand-back would
+    # otherwise leave the child running with pipes nobody drains, and the step
+    # that fails is the one that would have returned the set.
     recorded: list[asyncio.Task[typ.Any]] = []
     # Resolved by the step that builds the stream inputs, so the reclaim can
     # remove a spill file a started consumer opened. Empty until then: a

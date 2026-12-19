@@ -145,10 +145,7 @@ async def _write_stdin(
         _LOGGER.debug("stdin_writer_skipped pid=%s reason=no_pipe", process.pid)
         return
     _LOGGER.debug(
-        "stdin_writer_write_start pid=%s bytes=%s",
-        process.pid,
-        len(stdin_data),
-        extra={"cuprum_pid": process.pid, "cuprum_stdin_bytes": len(stdin_data)},
+        "stdin_writer_write_start pid=%s bytes=%s", process.pid, len(stdin_data)
     )
     try:
         try:
@@ -168,7 +165,14 @@ async def _write_stdin(
         log.publish(exc)
         raise
     finally:
-        await _close_stdin(process, stdin, observation)
+        try:
+            await _close_stdin(process, stdin, observation)
+        finally:
+            # Recorded here, not from a done callback: the drain's late-work
+            # check must see when the writer finished, not when the loop ran
+            # the callback. The nested finally keeps that stamp even when the
+            # close is interrupted or raises.
+            log.record_completion(observation)
     _LOGGER.debug("stdin_writer_finished pid=%s", process.pid)
 
 
@@ -262,8 +266,7 @@ def _abort_stdin_transport(
     try:
         stdin.transport.abort()
     except (OSError, RuntimeError, AttributeError) as exc:
-        # AttributeError covers a writer whose transport exposes no ``abort``;
-        # an alternative implementation is not a reason to fail the close.
+        # AttributeError means the transport has no ``abort``; do not fail.
         _LOGGER.debug(
             "stdin_writer_close_abort_failed pid=%s error=%s",
             process.pid,
@@ -298,7 +301,6 @@ def _spawn_payload_writer(
         "stdin_writer_task_start pid=%s bytes=%s",
         process.pid,
         len(payload),
-        extra={"cuprum_pid": process.pid, "cuprum_stdin_bytes": len(payload)},
     )
     return asyncio.create_task(
         _write_stdin(process, payload, context.observation, context.log)
@@ -333,10 +335,8 @@ def _spawn_stdin_writer(
         The writer task, or ``None`` when the plan leaves the child a stream
         cuprum neither owns nor writes to.
     """
-    # The streaming writer imports this module back for the pipe primitives, so
-    # a module-level import of it would close a cycle at load time, when neither
-    # module is complete. Deferring the import also keeps the name looked up on
-    # the module, which is where the test suite's monkeypatch seams replace it.
+    # Deferred: the streaming writer imports this module back for the pipe
+    # primitives, and the test suite patches the name on this module.
     from cuprum._subprocess_stdin_stream import _write_stdin_stream
 
     match plan:

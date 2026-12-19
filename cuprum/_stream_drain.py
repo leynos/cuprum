@@ -33,6 +33,12 @@ import contextlib
 import logging
 import typing as typ
 
+from cuprum._stream_drain_bound import (
+    _consumer_awaitable as _consumer_awaitable,
+)
+from cuprum._stream_drain_bound import (
+    _gather_within_window,
+)
 from cuprum._stream_drain_finish import _CapturedDrain, _empty_capture_for
 from cuprum._timeout_reporting import (
     _report_capture_eof_grace_expiry,
@@ -62,33 +68,6 @@ _CAPTURE_EOF_GRACE_S = 0.25
 # ``cuprum._subprocess_wait``, and operators filter on that name to diagnose a
 # teardown, so moving the code must not move the channel it reports on.
 _DRAIN_LOGGER = logging.getLogger("cuprum._subprocess_wait")
-
-
-def _consumer_awaitable(
-    task: _Consumer,
-) -> asyncio.Task[_CapturedDrain] | asyncio.Future[None]:
-    """Return a settled stand-in for a stream that has no consumer task.
-
-    :func:`_settle_consumers` gathers its inputs positionally — index ``0`` is
-    stdout's result, index ``1`` is stderr's — so a stream cuprum holds no pipe
-    for must still contribute a slot rather than being filtered out, which
-    would shift the stderr result into stdout's place. A future resolved to
-    ``None`` is indistinguishable from a consumer that captured nothing, which
-    is what such a stream reports anyway: :func:`_decode_consumer_result` maps
-    ``None`` to the empty value of the run's mode for a capturing drain and to
-    ``None`` for a drain that discards output.
-
-    Returns
-    -------
-    asyncio.Task[_CapturedDrain] | asyncio.Future[None]
-        The task itself when there is one, otherwise a future already settled
-        to ``None`` so the gather still sees a slot for this stream.
-    """
-    if task is not None:
-        return task
-    future: asyncio.Future[None] = asyncio.get_running_loop().create_future()
-    future.set_result(None)
-    return future
 
 
 async def _drain_stream_consumers(
@@ -122,7 +101,9 @@ async def _drain_stream_consumers(
         await _await_capture_eof_grace(consumers, context)
     stdout_result, stderr_result = await _settle_consumers(
         consumers,
+        stream_names=_STREAM_NAMES,
         discard_on_cancel=(None if context.capturing else context.discard_on_cancel),
+        context=context,
     )
     _report_drain_failures(stdout_result, stderr_result, context)
     stdout_drain = _decode_consumer_result(stdout_result, stream=0, context=context)
@@ -140,7 +121,10 @@ async def _await_capture_eof_grace(
     except asyncio.CancelledError:
         with contextlib.suppress(asyncio.CancelledError):
             await _settle_consumers(
-                consumers, discard_on_cancel=context.discard_on_cancel
+                consumers,
+                stream_names=_STREAM_NAMES,
+                discard_on_cancel=context.discard_on_cancel,
+                context=context,
             )
         raise
     _report_eof_grace_expiry(consumers, context)
@@ -293,12 +277,39 @@ def _decode_consumer_drains(
 async def _settle_consumers(
     consumers: tuple[_Consumer, ...],
     *,
+    stream_names: tuple[CaptureStreamName, ...] | None = None,
     discard_on_cancel: asyncio.Event | None = None,
+    context: _DrainContext | None = None,
 ) -> list[_CapturedDrain | BaseException | None]:
     """Cancel unfinished consumers and drain every result once.
 
     A stream cuprum holds no pipe for contributes a settled ``None`` rather
     than being skipped, which keeps each result in its own stream's position.
+
+    A supervised route bounds this wait, because cancelling a reader is a
+    request rather than a guarantee: a reader that suppresses cancellation — a
+    fragment callback waiting on an external release, say — would otherwise
+    hold this gather, and through it the caller, for ever. Only a context that
+    opts in with ``bounded_settle`` is bounded; the legacy and pipeline routes
+    keep the unbounded gather so a slower reader's capture is still retained.
+    When the window closes, a reader still pending is abandoned to the loop and
+    *context* is how that abandonment is reported: an operator needs to see a
+    run whose cleanup had to give up, and the caller still receives each
+    abandoned reader's empty capture rather than an exception.
+
+    Parameters
+    ----------
+    consumers : tuple[_Consumer, ...]
+        The reader tasks this drain owns, in stream order.
+    stream_names : tuple[CaptureStreamName, ...] | None
+        Each reader's stream identity, parallel to *consumers*. ``None`` uses
+        the direct run's stdout-then-stderr order for one or two readers.
+    discard_on_cancel : asyncio.Event | None
+        Set before cancelling, so readers that discard output stop writing.
+    context : _DrainContext | None
+        The drain an abandonment is reported against, and the source of whether
+        the wait is bounded. ``None`` settles unbounded without reporting, for
+        a caller with no observation or pid to report on.
 
     Returns
     -------
@@ -309,9 +320,13 @@ async def _settle_consumers(
     if discard_on_cancel is not None:
         discard_on_cancel.set()
     _cancel_pending_consumers(consumers)
-    return await asyncio.gather(
-        *(_consumer_awaitable(task) for task in consumers),
-        return_exceptions=True,
+    if context is not None and context.bounded_settle:
+        return await _gather_within_window(consumers, context, stream_names)
+    return list(
+        await asyncio.gather(
+            *(_consumer_awaitable(task) for task in consumers),
+            return_exceptions=True,
+        )
     )
 
 

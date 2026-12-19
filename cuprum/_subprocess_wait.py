@@ -127,6 +127,7 @@ def _drain_context(
         pid=pid,
         observation=execution.observation,
         discard_on_cancel=tasks.discard_on_cancel,
+        bounded_settle=getattr(execution, "supervises_descendants", False),
     )
 
 

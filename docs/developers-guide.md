@@ -446,7 +446,15 @@ into `dist/wheels-pure`, which is where the verification reads it, and the
 upload exists for `release.yml`'s publish. The download step fetches only
 `wheels-native-*`: asking the artefact API for this job's own upload raced the
 listing and intermittently produced no pure wheel at all, so the local build
-output is read instead of a round trip.
+output is read instead of a round trip. After each wheel is installed, the job
+runs `scripts/verify_supervised_coverage_contract.py` and
+`scripts/verify_supervised_bash_contract.py` from a temporary directory, so the
+installed package rather than the checkout executes supervised coverage-shaped
+commands: the Python fixture covers inherited output, report formats,
+staleness, missing and empty rejection, exit mapping, and timeout cleanup; the
+bash fixture covers the refined issue's allowlisted shell command with
+inherited streams and ordinary-exit descendant cleanup. Neither needs a
+caller-side sweeper.
 
 Installed tools use the parent `~/.local/bin` cache path. Do not cache the
 terminal `~/.local/bin/sccache` file: a restore creates an empty directory at a
@@ -1018,16 +1026,19 @@ reports as a failure rather than a pass.
 #### The selection and its guard
 
 `tests/helpers/macos_lifecycle.py` is the single declaration. `TARGETS` names
-the twenty modules: the probe and the #720 descendant regression, then the
-process-group ownership, signal, cancellation, deadline, and detached-launch
-families. `REQUIRED_PASSING` names the seven cases whose passing is the
-acceptance evidence: the three `[ps]` probe cases and the four cancellation
-cases. `DESELECTED` records every case the leg does not run, with a reason:
+the modules: the probe and the #720 descendant regression, then the
+process-group ownership, signal, cancellation, deadline, detached-launch, and
+supervised-descendant contract families. `REQUIRED_PASSING` names the seven
+cases whose passing is the acceptance evidence: the three `[ps]` probe cases
+and the four cancellation cases. `DESELECTED` records every case the leg does
+not run, with a reason:
 
 - The `[procfs]` parameter of each probe case skips on Darwin because there is
   no procfs to read. The `[ps]` parameter of the same case runs and is required.
 - `test_the_launch_leaves_no_descriptor_behind` counts `/proc/self/fd`, which
   Darwin does not provide. A portable readiness helper is tracked in #738.
+- Six supervised-descendant cases require Linux-only host facilities and are
+  deselected on Darwin with that reason.
 - Eighteen Rust-backend arms of `test_direct_start_ownership.py` and
   `test_pipeline_post_exit_deadline.py` need the compiled extension this leg
   deliberately does not build. The Python-backend arm of each case runs and is
@@ -2810,16 +2821,12 @@ it would leave its children unowned whatever the caller asked for, so the
 function exists to make that omission a missing call rather than a divergent
 copy of the keyword.
 
-Table 1: process-group ownership modules and their responsibilities
+The module-by-module responsibility table for the process-group ownership seams
+now lives in the repository layout guide, under
+[supervised-descendant modules][layout-supervised].
 
-| Module                   | Owns                                                                |
-| ------------------------ | ------------------------------------------------------------------- |
-| `_process_group.py`      | The liveness probe, the backoff poll, and the capped wait           |
-| `_process_signal.py`     | The signal target and the settlement decision                       |
-| `_group_teardown.py`     | Signal delivery refusal and the unsettled-teardown reports          |
-| `_teardown_policy.py`    | The grace period and the per-process ownership record               |
-| `_process_lifecycle.py`  | The two-phase escalation and the fail-fast stage selection          |
-| `_subprocess_context.py` | The policy-to-spawn-argument conversion (`_ownership_spawn_kwargs`) |
+For the Linux policy that reclaims a descendant which leaves the group, see
+[Supervised descendant internals](#supervised-descendant-internals).
 
 ### The liveness probe
 
@@ -3078,6 +3085,117 @@ routes by withholding procfs from the probe. The macOS leg described under
 [GitHub Actions runners](#the-macos-process-lifecycle-leg) executes the `ps`
 route on `macos-latest`: its three `[ps]` cases are required to pass there, and
 a skip fails the leg.
+
+## Supervised descendant internals
+
+`ProcessGroupPolicy.SUPERVISE_DESCENDANTS` is the Linux-only policy that
+reclaims a descendant which leaves the command's session or group. It applies
+to collected `run()`, `run_sync()`, and their byte counterparts; `lines()`,
+pipelines, owned handles, and detached launch reject it before any spawn. The
+decision and its alternatives are recorded in
+[ADR-040](adrs/adr-0040-opt-in-supervised-descendants.md), and the public
+behaviour is described in the design document's
+[Supervised descendants](cuprum-design.md#supervised-descendants) section.
+
+A per-run supervisor is spawned as the command's parent and calls
+`prctl(PR_SET_CHILD_SUBREAPER)` before starting the command. A descendant that
+calls `setsid()` or `setpgid()` is still reparented to the supervisor when its
+parent exits, so cleanup can discover, signal, and reap it. Cleanup signals
+only unreaped direct children of the supervisor; process groups are never
+signalled, which removes the pid-reuse window a group signal would inherit. A
+child first discovered after the shared graceful window receives its own
+`SIGTERM` before `SIGKILL`.
+
+The module-by-module responsibility table for this supervisor and the shared
+teardown modules now lives in the repository layout guide, under
+[supervised-descendant modules][layout-supervised].
+
+Cleanup outcomes are logged by `_supervised_cleanup_report.py`, which emits
+through the `cuprum._group_teardown` logger and delegates event publication to
+`_group_teardown.py`; the emitting module and the logger name differ, but the
+record and the `group_teardown` observe event still travel together. The
+supervised outcomes are `supervised_cleanup_incomplete`,
+`supervised_record_missing`, `supervised_allowance_expired`, and
+`supervised_reclaim_failed`; the metrics adapter counts them in
+`cuprum_group_teardowns_total{outcome=…}`, and the incomplete outcome carries
+the measured cleanup duration. `report_supervised_final` builds the outcome
+from the final record, and `_SupervisedProcess.attach_observation` supplies the
+execution the event correlates with.
+
+`_teardown_policy.py` owns the two ownership inputs a teardown reads: the
+per-spawn `_OwnershipFacts` record (whether the run owns its group and whether
+it is supervised) and `teardown_policy_for`, which derives a `_TeardownPolicy`
+from it. `_wait_for_exit_code` and `_stop_child` read that policy rather than
+re-deriving ownership from the `ProcessGroupPolicy` value, so a spawn path that
+recorded no ownership cannot silently acquire group teardown.
+
+`_line_callbacks.py` owns `_LineActivity`, the in-flight callback tracker the
+post-exit drain reads. A consumer task that is still pending cannot say whether
+a callback is running or a reader is waiting for end-of-file, so the record
+reports whether line work is in flight. The record also publishes a started
+event that fires when a callback begins while the pipe window runs, so the
+drain returns to its work budget instead of spending the pipe allowance on work
+that has only just started. The drain's work and pipe windows are measured from
+the work-start and settlement samples; when the run deadline has already
+expired, the record's last-completion time also classifies line work that
+finished late.
+
+The host side of that settlement is split so each decision has one home.
+`_supervisor_teardown.py` owns the allowance: `settle_cleanup` waits for the
+wrapper's cleanup task up to `cleanup_allowance`, then records through
+`mark_cleanup` whether the cleanup is incomplete or the allowance expired, and
+returns at once when an earlier settlement already spent the allowance.
+`settle_supervised_cleanup` wraps that in the shared `_shielded_cleanup` so a
+caller's cancellation cannot abandon the wait, and
+`terminate_supervised_process` stops a supervised run through the same request
+rather than a group signal. Both take a `_SupervisedView`, a runtime-checkable
+protocol, so `supervised_view` is the single explicit test that narrows a
+process to one; no production call site casts a process it has not checked.
+`_SupervisedProcess` exposes `cleanup_task`, `cleanup_allowance`,
+`allowance_expired`, `cleanup_incomplete`, `attach_observation`, and
+`mark_cleanup`; the drain reads those, so a run's result is not published until
+its cleanup has been settled or abandoned. The wrapper takes its clock from the
+observation it is attached to, so tests can inject time instead of waiting on
+`time.monotonic`. The wrapper is the process handle; `_supervisor_record.py`
+owns what the supervisor's records mean — the command's status and usage, the
+cleanup bookkeeping, and the final-record read — and `_supervisor_signals.py`
+owns the process-wide signal dispositions, wake-up pipe, and standard-stream
+release.
+
+[layout-supervised]: repository-layout.md#supervised-descendant-modules
+
+The routing that selects this supervisor lives in `_subprocess_spawn.py` and
+`_subprocess_spawn_config.py`; the deadline and abandonment routes reach it
+through `_subprocess_deadline.py` and `_subprocess_startup_abandon.py`, and
+`_teardown_policy.py` and `_wait4_spawn.py` carry the ownership facts the
+teardown reads. The policy refusal itself is `reject_unsupported_supervision` in
+`_subprocess_context.py`; calling it on every unsupported entry point is what
+keeps an explicit request from silently degrading to group-only cleanup.
+
+### Test seams
+
+`_CleanupHooks` injects `wait4`, `scan`, `kill`, `clock`, `sleep`, and
+`force_requested`, so a cleanup round runs against a controlled child table.
+`_scan_children` takes a `proc_root`, which lets the namespace and discovery
+tests build a synthetic `/proc`. `_SupervisedSpawnConfig.clock` injects the
+spawn deadline clock, and `_SupervisedSpawnConfig.deadline` carries what the
+run budget leaves for the handshake.
+
+The deterministic contracts live in `test_supervisor_cleanup_contracts.py`,
+`test_supervisor_cleanup_rounds.py`, `test_supervisor_cleanup_scan.py`,
+`test_supervisor_cleanup_results.py`, `test_supervisor_spawn_contracts.py`,
+`test_supervisor_descriptor_contracts.py`,
+`test_supervisor_process_contracts.py`,
+`test_supervisor_raw_cleanup_contracts.py`,
+`test_supervisor_reclaim_report_contracts.py`,
+`test_supervisor_protocol_frames.py`, and
+`test_supervisor_protocol_records.py`. The real-process cases live in the
+`test_supervised_descendants_*` modules and use the shared helpers in
+`_supervised_descendants_support.py`: the worker arms `SIGTERM` and calls
+`setsid()` before writing its pid, so readiness is not raced. The stream
+settlement and reconciliation contracts live in the `test_stream_*_contracts`
+modules, with their shared doubles in `_stream_contract_support.py` and
+`_supervisor_review_support.py`.
 
 ## Detached command launch internals
 
@@ -3827,10 +3945,14 @@ caller still learns that a file may remain. The two heap-backed accumulators
 answer without suspending, so awaiting costs one coroutine step per chunk; the
 file-backed one spills through `cuprum._capture_spill_io`, whose `_SpillIo`
 serializes that accumulator's blocking calls onto a worker thread so the loop
-stays free and the file's contents stay in the order the child wrote. A new
-accumulator implements the same three coroutines rather than a second
-synchronous protocol, because a policy test in the drain would be one place
-where a file-backed sink could be driven on the loop inadvertently.
+stays free and the file's contents stay in the order the child wrote. Its
+read-back and rendering half — the single flush, the byte-mode read, and the
+`CaptureFinal` it builds — lives in `cuprum._capture_file_finalize` as a mixin
+the accumulator inherits, so `cuprum._capture_file` stays within the module
+line budget while the two halves keep one owner. A new accumulator implements
+the same three coroutines rather than a second synchronous protocol, because a
+policy test in the drain would be one place where a file-backed sink could be
+driven on the loop inadvertently.
 
 The pipeline side uses the same keyword-only contract: `_pump_stream` and its
 `_relay_chunks`, `_drain_stream_reader`, and `_drain_stream_reader_bounded`
@@ -10483,6 +10605,13 @@ The subprocess execution implementation is split by lifecycle concern across
 `cuprum/_subprocess_stdin.py`, `cuprum/_subprocess_stdin_stream.py`,
 `cuprum/_subprocess_stdin_errors.py`, `cuprum/_subprocess_stdin_reclaim.py`,
 `cuprum/_subprocess_stdin_write.py`, `cuprum/_subprocess_stream_exit.py`,
+`cuprum/_subprocess_stream_deadline.py`, `cuprum/_subprocess_stream_direct.py`,
+`cuprum/_subprocess_stream_recovery.py`, `cuprum/_subprocess_stream_wait.py`,
+`cuprum/_subprocess_stream_settlement.py`,
+`cuprum/_subprocess_stream_reconcile.py`, `cuprum/_subprocess_stdin_hold.py`,
+`cuprum/_stream_drain_bound.py`, `cuprum/_cleanup_windows.py`,
+`cuprum/_stream_capture_finalize.py`, `cuprum/_stream_late_io.py`,
+`cuprum/_stream_writer_completion.py`, `cuprum/_process_owner_seams.py`,
 `cuprum/_stdio_binding_guards.py`, `cuprum/_stdio_diagnostics.py`,
 `cuprum/stdio_events.py`, `cuprum/_subprocess_timeout.py`,
 `cuprum/_subprocess_deadline.py`, `cuprum/_subprocess_rendezvous.py`,
@@ -10496,15 +10625,63 @@ completion-ordered post-exit wait `_await_consumer_outcomes` — while
 `cuprum/_stream_consumer_errors.py` is the leaf that owns
 `ConsumerCancelledError` and `ConsumerStreamName`. Pipeline startup has its own
 boundary in `cuprum/_pipeline_spawn.py`, which starts the stages and tears down
-a partial spawn; `cuprum/_process_lifecycle.py` keeps termination and the shared
-`_shielded_cleanup` primitive, while `cuprum/_process_signal.py` owns the two
-decisions teardown makes about a single process — what a signal is delivered
-to, and what a completed teardown waits for. Keep the public observer API
-separate from private heartbeat timing and rendering. The
+a partial spawn; `cuprum/_process_lifecycle.py` keeps termination, while the
+shared `_shielded_cleanup` primitive lives in its own
+`cuprum/_shielded_cleanup.py` — the seam every teardown route imports, so no
+route's module owns another's cancellation policy — and
+`cuprum/_process_signal.py` owns the two decisions teardown makes about a
+single process — what a signal is delivered to, and what a completed teardown
+waits for. Keep the public observer API separate from private heartbeat timing
+and rendering. The
 [repository layout](repository-layout.md#idle-heartbeat-modules) records the
 dependency direction. See [Cuprum design](cuprum-design.md) §8.1.5 and
 [ADR-007](adrs/adr-0007-subprocess-execution-module-boundaries.md) for the
 accepted rationale and compatibility constraints.
+
+`_subprocess_stream_wait.py` owns one round of the post-exit drain: the
+auxiliary waiters a round needs (the line activity's idle and started events,
+and the stdin writer's idle event), the bounded `asyncio.wait` that cancels and
+settles them in a `finally`, and `_abandon_suppressed`, which gives a consumer
+that ignores cancellation the cleanup window before the run abandons it.
+`cuprum/_cleanup_windows.py` is the leaf that owns the bounded cleanup windows
+shared by modules that cannot import one another: `_INCOMPLETE_CLEANUP_DRAIN_S`
+(the two-second allowance for settled cleanup) and `_READER_SETTLE_S` (its
+half, the window in which a drain's readers must settle), together with
+`_observation_clock` and `_retrieve_task_outcome`, which lets the stdin reclaim
+and the bounded drain observe a task's outcome without importing each other.
+`cuprum/_stream_drain_bound.py` owns the bounded reader settlement itself:
+`_gather_within_window` gathers a drain's consumers inside `_READER_SETTLE_S`,
+and `_consumer_awaitable` supplies an already-settled stand-in for a stream
+with no consumer task so result slots stay aligned with their streams.
+`_stream_drain.py` calls `_gather_within_window` for the bounded join, and
+`_subprocess_stream_deadline.py` reads `_INCOMPLETE_CLEANUP_DRAIN_S` and
+`_observation_clock` when it decides whether an unproven drain's window has
+expired. `_subprocess_stream_settlement.py` reaches the reader window through
+`_stream_drain`, and reads `_INCOMPLETE_CLEANUP_DRAIN_S` for its own
+caller-cancellation wait; `_subprocess_task_outcomes.py` and
+`_subprocess_stdin_reclaim.py` use `_observation_clock` and
+`_retrieve_task_outcome` from the same leaf.
+`cuprum/_subprocess_stream_reconcile.py` owns the policy split that chooses a
+bounded streamed reconciliation for a supervised run and an unbounded one for
+every other policy. `_subprocess_stream_settlement.py` owns the reconciliation
+that follows a collection expiry, including the bounded caller-cancellation
+wait: a settlement that suppresses cancellation is abandoned after
+`_INCOMPLETE_CLEANUP_DRAIN_S` rather than holding the caller's cancellation
+indefinitely. Abandonment also runs `_release_abandoned_run`, which closes the
+spill files and the parent-side output pipes itself, because the settlement's
+own teardown — the only other place those are closed — never runs once the
+settlement is abandoned.
+
+Every allowance in that module applies only to `SUPERVISE_DESCENDANTS`. The
+direct exit and post-exit routes reach `_reconcile_shielded`, whose supervised
+branch uses `_reconcile_within_allowance` and whose other branch calls
+`_reconcile_unbounded`; `lines()`, pipelines, and owned handles never reach
+either. `INHERIT` and `OWN_GROUP` therefore keep the unbounded shield they have
+always had, which issue #779 requires and
+`test_an_unsupervised_run_keeps_its_unbounded_reconcile` pins.
+`_subprocess_stdin_hold.py` holds an unproven supervised run's stdin writer to
+the drain's own work window instead of the fixed writer settle, so a producer
+the enclosing window still has time for is not cancelled early.
 
 Bounded output has a parallel ownership seam: `_bounded_delivery.py` owns the
 shared byte-bounded FIFO and its daemon worker; `_command_execution_config.py`
@@ -10578,8 +10755,8 @@ startup left running — belongs in `_pipeline_spawn`, while terminating stages
 that are already running belongs in `_process_lifecycle` alongside
 `_shielded_cleanup`. Deciding *when* to signal — the two-phase grace and its
 escalation — is `_process_lifecycle`'s; deciding *what* the signal reaches
-(`signal_target_or_report`, which lives in `_group_teardown` and is called from
-`_process_signal`), and what a completed teardown waits for (`_settlement`,
+(`signal_target_or_report`, which lives in `_signal_reporting` and is called
+from `_process_signal`), and what a completed teardown waits for (`_settlement`,
 `_terminate_process_with_wait`, `_settle_after_escalation`), belongs in
 `_process_signal`.
 
