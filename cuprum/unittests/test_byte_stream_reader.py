@@ -248,10 +248,12 @@ def test_closing_a_failed_reader_stops_iteration_but_wait_eof_still_raises() -> 
 def test_a_call_waiting_when_a_failed_reader_is_closed_still_raises() -> None:
     """Closing after ``FAILED`` does not silence a chunk fetch already parked.
 
-    A call in ``queue.get()`` resumes after ``close_reader()`` releases the
-    waiter, and the terminal ``FAILED`` is what it observes: it raises the
-    chained failure rather than ordinary exhaustion. Only a call whose
-    ``__anext__`` starts after the close sees the reader's closed flag first.
+    A call in ``queue.get()`` resumes after ``queue.fail()`` publishes
+    ``FAILED`` and wakes the waiter, and the terminal ``FAILED`` is what it
+    observes: it raises the chained failure rather than ordinary exhaustion.
+    A later ``close_reader()`` returns early on the existing terminal state
+    without waking anyone. Only a call whose ``__anext__`` starts after the
+    close sees the reader's closed flag first.
     """
 
     async def scenario() -> None:
