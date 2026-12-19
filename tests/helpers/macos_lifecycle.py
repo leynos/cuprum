@@ -132,6 +132,16 @@ _LINUX_SUPERVISION = (
     "every other platform is asserted by the Linux-only policy suite."
 )
 
+#: ``(module, case)`` pairs whose supervised-descendant route is Linux-only.
+_SUPERVISION_CASES: typ.Final[tuple[tuple[str, str], ...]] = (
+    (_POLICY_MODULE, "test_a_host_setup_failure_prevents_the_command"),
+    (_POLICY_MODULE, "test_the_supervised_policy_spawns_no_new_session"),
+    (_RAW_CLEANUP_MODULE, "test_attachment_failure_sends_a_forced_terminate"),
+    (_DESCRIPTOR_MODULE, "test_relocation_failure_releases_acquired_descriptors"),
+    (_DESCRIPTOR_MODULE, "test_relocation_failure_closes_the_descriptor"),
+    (_SPAWN_MODULE, "test_a_post_start_failure_reclaims_the_running_command"),
+)
+
 #: ``(module, case, parameter)`` for every Rust-backend arm the leg removes.
 #: The extension is absent by design, so each of these would skip.
 _EXTENSION_CASES: typ.Final[tuple[tuple[str, str, str], ...]] = (
@@ -241,6 +251,14 @@ def _extension_deselections() -> tuple[Deselection, ...]:
     )
 
 
+def _supervision_deselections() -> tuple[Deselection, ...]:
+    """Return one reasoned removal for every Linux-only supervision case."""
+    return tuple(
+        Deselection(_node(module, case), _LINUX_SUPERVISION)
+        for module, case in _SUPERVISION_CASES
+    )
+
+
 #: Cases removed before pytest starts. Every entry is passed to pytest twice:
 #: once as ``--deselect`` and once as ``--expected-deselect``, so the guard
 #: fails when a predicted removal no longer matches and when anything else
@@ -268,38 +286,7 @@ DESELECTED: typ.Final[tuple[Deselection, ...]] = (
         ),
         _DESCRIPTOR_COUNT,
     ),
-    Deselection(
-        _node(_POLICY_MODULE, "test_a_host_setup_failure_prevents_the_command"),
-        _LINUX_SUPERVISION,
-    ),
-    Deselection(
-        _node(
-            _RAW_CLEANUP_MODULE,
-            "test_attachment_failure_sends_a_forced_terminate",
-        ),
-        _LINUX_SUPERVISION,
-    ),
-    Deselection(
-        _node(
-            _DESCRIPTOR_MODULE,
-            "test_relocation_failure_releases_acquired_descriptors",
-        ),
-        _LINUX_SUPERVISION,
-    ),
-    Deselection(
-        _node(
-            _DESCRIPTOR_MODULE,
-            "test_relocation_failure_closes_the_descriptor",
-        ),
-        _LINUX_SUPERVISION,
-    ),
-    Deselection(
-        _node(
-            _SPAWN_MODULE,
-            "test_a_post_start_failure_reclaims_the_running_command",
-        ),
-        _LINUX_SUPERVISION,
-    ),
+    *_supervision_deselections(),
     *_extension_deselections(),
 )
 
