@@ -187,9 +187,7 @@ def test_an_abandoned_settlement_releases_captures_and_transports(
     asyncio.run(run_case())
 
 
-def test_a_cancellation_during_release_still_propagates(
-    tmp_path: Path,
-) -> None:
+def test_a_cancellation_during_release_still_propagates() -> None:
     """A release that is cancelled must not swallow the caller's cancellation."""
 
     async def run_case() -> None:
@@ -420,9 +418,7 @@ def test_an_expiry_reclaims_a_parked_stdin_writer_before_it_releases(
     asyncio.run(run_case())
 
 
-def test_an_abandoned_run_closes_stdin(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_an_abandoned_run_closes_stdin() -> None:
     """A producer parked after cancellation cannot leave stdin open.
 
     The writer's own close lives in the frame that finishes the write, so a
@@ -723,7 +719,8 @@ def test_a_failed_release_step_is_reported_at_warning_with_its_pid(
     error = OSError("close failed")
 
     async def failing() -> None:
-        """Raise the release failure."""
+        """Raise the release failure after yielding once."""
+        await asyncio.sleep(0)
         raise error
 
     async def run_case() -> None:
