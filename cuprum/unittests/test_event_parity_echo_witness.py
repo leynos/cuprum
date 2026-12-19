@@ -274,20 +274,16 @@ def test_generated_mutations_of_an_interleaving_are_rejected(
 
 
 @st.composite
-def _same_length_distinct_pair(draw: st.DrawFn) -> tuple[str, str]:
-    """Draw two different contributors of the same length."""
+def _same_length_disjoint_pair(draw: st.DrawFn) -> tuple[str, str]:
+    """Draw two same-length contributors over disjoint alphabets."""
     length = draw(st.integers(min_value=1, max_value=4))
     first = draw(st.text(alphabet=_LOWERCASE, min_size=length, max_size=length))
-    second = draw(
-        st.text(alphabet=_LOWERCASE, min_size=length, max_size=length).filter(
-            lambda text: text != first
-        )
-    )
+    second = draw(st.text(alphabet=_DIGITS, min_size=length, max_size=length))
     return first, second
 
 
 @_PROPERTY_SETTINGS
-@given(pair=_same_length_distinct_pair())
+@given(pair=_same_length_disjoint_pair())
 def test_generated_same_length_duplicates_are_rejected(
     pair: tuple[str, str],
 ) -> None:
@@ -295,6 +291,10 @@ def test_generated_same_length_duplicates_are_rejected(
     first, second = pair
     echoed = first + first
 
+    assert echoed not in _all_interleavings(first, second), (
+        f"the generator must produce an invalid sink for {first!r} and "
+        f"{second!r}; got {echoed!r}"
+    )
     assert not _is_interleaving(echoed, (first, second)), (
         f"a sink duplicating {first!r} and omitting {second!r} must be rejected "
         "even though its length matches the expected total"

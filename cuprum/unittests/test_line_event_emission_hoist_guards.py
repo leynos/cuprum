@@ -19,7 +19,7 @@ import pytest
 
 from cuprum._line_callbacks import _compose_line_callbacks, _LineEmissionContext
 from cuprum._line_event_emitter import _LineEventEmitter
-from cuprum._pipeline_types import _EventDetails
+from cuprum._pipeline_types import _EventDetails, _StageObservation
 from cuprum.events import ExecEvent
 from cuprum.unittests.test_line_event_emission_support import (
     _fields,
@@ -73,26 +73,30 @@ _HOISTED_METADATA = frozenset({
 })
 
 
-def _emit_one_line(observation: object) -> ExecEvent:
+@pytest.fixture
+def captured() -> list[ExecEvent]:
+    """Return a fresh event list owned by one test."""
+    return []
+
+
+def _emit_one_line(
+    observation: _StageObservation, captured: list[ExecEvent]
+) -> ExecEvent:
     """Drive one line through the composed callback and return the event."""
     callback = _compose_line_callbacks(
-        observation,  # ty: ignore[invalid-argument-type]
+        observation,
         _LineEmissionContext(stream="stdout", pid=4242, on_line=None, started_at=0.0),
     )
     assert callback is not None, "an observing fixture must compose a callback"
-    before = len(_captured)
+    before = len(captured)
     callback("a line")
-    assert len(_captured) == before + 1, "one line must emit exactly one event"
-    return _captured[-1]
+    assert len(captured) == before + 1, "one line must emit exactly one event"
+    return captured[-1]
 
 
-_captured: list[ExecEvent] = []
-
-
-def _observed_event() -> ExecEvent:
+def _observed_event(captured: list[ExecEvent]) -> ExecEvent:
     """Emit one line from the populated fixture and return its event."""
-    _captured.clear()
-    return _emit_one_line(_make_observation((_captured.append,)))
+    return _emit_one_line(_make_observation((captured.append,)), captured)
 
 
 class TestEveryHoistedFieldIsPopulated:
@@ -130,13 +134,15 @@ class TestEveryHoistedFieldIsPopulated:
             f"they must not be in the hoisted intersection: {sorted(leaked)!r}"
         )
 
-    def test_every_shared_field_is_populated_on_the_observed_fixture(self) -> None:
+    def test_every_shared_field_is_populated_on_the_observed_fixture(
+        self, captured: list[ExecEvent]
+    ) -> None:
         """Each shared field carries a real value in the populated fixture.
 
         ``None`` is the value a broken hoist leaves behind, so it is exactly
         what this rejects — one field at a time, named in the failure.
         """
-        values = _fields(_observed_event())
+        values = _fields(_observed_event(captured))
 
         emptied = sorted(name for name in _SHARED_FIELDS if values[name] is None)
         assert not emptied, (
@@ -144,13 +150,15 @@ class TestEveryHoistedFieldIsPopulated:
             f"these were None: {emptied!r}"
         )
 
-    def test_shared_fields_are_mutually_distinct(self) -> None:
+    def test_shared_fields_are_mutually_distinct(
+        self, captured: list[ExecEvent]
+    ) -> None:
         """No two shared fields carry the same value in the fixture.
 
         A fixture that reused one value would let a defect that copied the
         wrong field pass, because the comparison it feeds would still hold.
         """
-        values = _fields(_observed_event())
+        values = _fields(_observed_event(captured))
 
         names = sorted(_SHARED_FIELDS)
         collisions = [
@@ -164,7 +172,9 @@ class TestEveryHoistedFieldIsPopulated:
             f"would compare equal; collided: {collisions!r}"
         )
 
-    def test_a_conditional_partial_hoist_is_caught_by_the_oracle(self) -> None:
+    def test_a_conditional_partial_hoist_is_caught_by_the_oracle(
+        self, captured: list[ExecEvent]
+    ) -> None:
         """A hoist that clears ``cwd`` only when ``env`` is absent is rejected.
 
         This is the defect the independent-metadata strategy exists to reach,
@@ -179,35 +189,39 @@ class TestEveryHoistedFieldIsPopulated:
         the same rejection a generated partial-metadata case receives.
         """
         bare = dc.replace(
-            _make_bare_observation((_captured.append,)),
+            _make_bare_observation((captured.append,)),
             cwd=pathlib.Path("/prop/workdir"),
         )
 
-        _captured.clear()
-        _emit_one_line(bare)
+        _emit_one_line(bare, captured)
         bare.emit("stdout", _EventDetails(pid=4242, line="a line"))
-        _assert_oracle_parity(_captured)
+        _assert_oracle_parity(captured)
 
-        _captured.clear()
+        faulted: list[ExecEvent] = []
+        faulted_bare = dc.replace(
+            _make_bare_observation((faulted.append,)),
+            cwd=pathlib.Path("/prop/workdir"),
+        )
         with faults.installed("cwd_cleared_when_env_absent"):
             # Composed inside the block: the fault replaces the emitter
             # factory, and a callback composed before it would hold the real
             # emitter.
-            _emit_one_line(bare)
-            bare.emit("stdout", _EventDetails(pid=4242, line="a line"))
+            _emit_one_line(faulted_bare, faulted)
+            faulted_bare.emit("stdout", _EventDetails(pid=4242, line="a line"))
 
         with pytest.raises(AssertionError, match="field 'cwd' diverged"):
-            _assert_oracle_parity(_captured)
+            _assert_oracle_parity(faulted)
 
-    def test_the_absent_fixture_reports_none_rather_than_substituting(self) -> None:
+    def test_the_absent_fixture_reports_none_rather_than_substituting(
+        self, captured: list[ExecEvent]
+    ) -> None:
         """A genuinely unbound run still reports ``None`` for each field.
 
         This is the other half of the guard: the fixture change populates real
         values rather than papering over absence, so absence is still reported
         honestly.
         """
-        _captured.clear()
-        event = _emit_one_line(_make_bare_observation((_captured.append,)))
+        event = _emit_one_line(_make_bare_observation((captured.append,)), captured)
         values = _fields(event)
 
         # Only the metadata that can be absent is checked: program, argv,

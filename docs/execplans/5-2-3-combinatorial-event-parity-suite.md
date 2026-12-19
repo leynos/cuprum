@@ -105,10 +105,13 @@ Violating one of these requires escalation, not a workaround.
 - C9. Tests must not depend on real-time sleeps, real-time thresholds, a
   non-decreasing system clock, or the relative order of stdout and stderr,
   which Cuprum does not guarantee. One bounded wait is a _child_ implementation
-  detail and is not asserted on: the concurrent workload's child polls for its
-  peer's witness file until an absolute deadline that only elapses if no peer
-  ever starts, so a peer that starts at all makes the child proceed and no
-  test's verdict depends on the interval (review repair G4).
+  detail and is not asserted on: the concurrent workload's child writes its
+  witness and then polls for its peer's witness file for up to 10 seconds from
+  its own start, exiting with an error before writing output if the deadline
+  passes. A peer that starts within that window lets the child proceed; a peer
+  that starts later fails the cell through the overlap and output rules rather
+  than passing silently, because the witness is written before the wait. No
+  test asserts on the interval (review repair G4).
 - C10. Python 3.12 is the oldest supported interpreter. CI runs the suite on
   3.12 and 3.14, coverage on its own interpreter, and an experimental 3.15 leg
   after merge; nothing may depend on one version.
@@ -148,7 +151,7 @@ change exceeded both, the overrun was escalated rather than waived, and the
 repository owner authorized raising the ceilings to the figures above on
 2026-12-18 (D25). Measured at the rebased head (merge base `f6056beb1`, the
 current `origin/main`; it was `9a3cf2b0e` before the 2026-12-19 rebase) the
-change is 8,927 net code lines over 46 code files and 52 non-ExecPlan files, so
+change is 8,943 net code lines over 46 code files and 52 non-ExecPlan files, so
 it is within both amended limits. Documentation (188 of 220), snapshots (8 of
 80) and configuration (0 of 20) were within their unchanged limits. The
 measured table, the budget account, and what was done to limit duplication,
@@ -451,6 +454,19 @@ Other triggers:
       on this tree exited 0 as one command: Python 9,022 passed, 360 skipped,
       0 failed, 0 errors over 43 sessions (6 warnings); Nextest 312/312 with 40
       skipped; every doctest crate passed.
+- [x] (2026-12-19) CodeRabbit review repair (D32): four findings from the
+      resumed review on `c6141ca34`. The same-length duplicate generator now
+      draws disjoint alphabets and asserts the sink is outside
+      `_all_interleavings` before requiring rejection; `_emit_one_line` takes
+      `_StageObservation` and drops the `ty` suppression; the hoist-guard tests
+      use a pytest `captured` fixture; and C9 plus the `concurrent_script`
+      docstring state the 10-second peer deadline as a failure condition. The
+      eight event-parity modules still collect 242 items; the pinned rerun
+      passed all 242 in 52.20 s at load average 57.92-63.29 (inside the
+      60-second threshold). Budget figures updated to 8,943 net code lines over
+      46 files, 1,843 unit-test lines over 13 modules, 8,929 added Python
+      (1,524 blank, 220 comments, 2,524 docstring, 4,661 executable), and 52
+      non-ExecPlan files.
 
 ## Surprises & discoveries
 
@@ -1047,6 +1063,26 @@ take effect when the user approves the plan.
   8,913 added Python lines (1,524 blank, 220 comments, 2,521 docstring, 4,648
   executable), and 52 non-ExecPlan files.
 
+- D32. Decision (2026-12-19, CodeRabbit review repair): four findings from the
+  resumed review on `c6141ca34` are repaired without production changes. (1)
+  `_same_length_distinct_pair` could draw two distinct equal-length
+  contributors whose duplicated sink is still a valid interleaving (for example
+  `("abc", "cab")` with sink `"abcabc"`), so the property could fail a correct
+  implementation; the generator now draws disjoint alphabets and the property
+  asserts the sink is outside `_all_interleavings` before requiring rejection.
+  (2) `_emit_one_line` now annotates `observation` as `_StageObservation` and
+  drops the `ty` suppression. (3) the hoist-guard tests take a pytest
+  `captured` fixture instead of sharing a module-level list. (4) C9 and the
+  `concurrent_script` docstring now state the 10-second peer deadline as a
+  failure condition: a peer that starts within the window lets the child
+  proceed, and a later peer makes the child exit before output so the cell
+  fails rather than passing silently. The eight event-parity modules still
+  collect 242 items; the pinned rerun on the repaired tree passed all 242 in
+  52.20 s at load average 57.92-63.29 (inside the 60-second threshold). Budget
+  figures now read code 8,943 net lines over 46 files, unit tests 1,843 over 13
+  modules, 8,929 added Python lines (1,524 blank, 220 comments, 2,524
+  docstring, 4,661 executable), and 52 non-ExecPlan files.
+
 ## Outcomes & retrospective
 
 Complete, within the size limits amended by the repository owner (D25).
@@ -1057,22 +1093,23 @@ load (D20); on `dcbfaea95` the eight modules are 236 items and take 11.11 s
 pinned at load average 9.43-11.20 (slowest 0.61 s), or 12.48 s at load average
 about 20 (slowest 0.70 s), the 239 items on `9f087cc57` took 114.39 s pinned at
 load average 74-92 (D30), and the repaired rebased head's 242 items took 10.74
-s pinned at load average 12.86-15.31 (D31, back inside the 60-second threshold)
-— and its `make test` half passed in full at `81b9a422b`, the head that carries
-the sequence comparison: **5,846 passed, 307 skipped, 2 warnings, zero
-failures** for the Python suite, 312 of 312 nextest tests, and every doctest,
-at load average 5.99, exiting 0. Earlier runs on the same code had failed
-deadline-sensitive concurrency tests at load average 40 and 128.75; those are
-recorded here because they show why the green run needed a quiet host, not
-because they implicated the change.
+s pinned at load average 12.86-15.31 (D31, back inside the 60-second
+threshold), and after D32 the pinned rerun passed 242 items in 52.20 s at load
+average 57.92-63.29 — and its `make test` half passed in full at `81b9a422b`,
+the head that carries the sequence comparison: **5,846 passed, 307 skipped, 2
+warnings, zero failures** for the Python suite, 312 of 312 nextest tests, and
+every doctest, at load average 5.99, exiting 0. Earlier runs on the same code
+had failed deadline-sensitive concurrency tests at load average 40 and 128.75;
+those are recorded here because they show why the green run needed a quiet
+host, not because they implicated the change.
 
 The `Tolerances` size ceilings were exceeded under the original 2,400 net code
 lines and 26 non-ExecPlan files, escalated, and raised by the repository owner
 to 10,000 lines and 60 files on 2026-12-18 (D25). Measured at the rebased head
-(merge base `f6056beb1`) the change is 8,927 net code lines over 46 code files
+(merge base `f6056beb1`) the change is 8,943 net code lines over 46 code files
 and 52 non-ExecPlan files, inside both amended limits. Documentation (188 of
 220), snapshots (8 of 80) and configuration (0 of 20) are within their
-unchanged limits. Of the 8,913 added Python lines, 4,648 are executable and the
+unchanged limits. Of the 8,929 added Python lines, 4,661 are executable and the
 rest is the NumPy docstrings that `interrogate --fail-under 100` forces and the
 splitting that the 400-line module cap forces. No section was cut and no check
 dropped to fit. The budget account — where the lines went and what was done to
@@ -1220,18 +1257,18 @@ What changed from the plan:
 
   | Category                             | Limit              | Measured                | Verdict |
   | ------------------------------------ | ------------------ | ----------------------- | ------- |
-  | Code (`*.py`, `*.feature`)           | 10,000 (was 2,400) | 8,927 net over 46 files | within  |
+  | Code (`*.py`, `*.feature`)           | 10,000 (was 2,400) | 8,943 net over 46 files | within  |
   | Documentation (`*.md`, no ExecPlans) | 220                | 188 net over 5 files    | within  |
   | Snapshots (`*.ambr`)                 | 80                 | 8 net over 1 file       | within  |
   | Configuration                        | 20                 | 0                       | within  |
   | Non-ExecPlan files                   | 60 (was 26)        | 52                      | within  |
 
   **How the budget was spent.** No production code changed: the diff is tests
-  and documentation. Of the 8,927 net code lines, 6,695 are the 30 harness
-  modules under `tests/helpers/event_parity/`, 1,829 are 13 unit-test modules
-  (1,852 added less 23 deleted), 366 are the two behaviour modules, and 37 are
-  the feature file. Of the 8,913 added Python lines, 1,524 are blank, 220
-  comments, 2,521 docstring and 4,648 executable. The cell count is still
+  and documentation. Of the 8,943 net code lines, 6,697 are the 30 harness
+  modules under `tests/helpers/event_parity/`, 1,843 are 13 unit-test modules
+  (1,866 added less 23 deleted), 366 are the two behaviour modules, and 37 are
+  the feature file. Of the 8,929 added Python lines, 1,524 are blank, 220
+  comments, 2,524 docstring and 4,661 executable. The cell count is still
   exactly the plan's 96 plus the 16 D12 items, so nothing was added to the
   matrix; what grew is what the checks see. Six review rounds demanded checks
   that had been missing — T4/T5 and then T6, the iterator and overlap
@@ -2690,3 +2727,15 @@ The repair's checks, all run sequentially:
   Nextest 312 of 312; every doctest). Budget figures now read code 8,927 net
   lines over 46 files, unit tests 1,829 over 13 modules, added Python 8,913
   (2,521 docstring), and 52 non-ExecPlan files.
+- 2026-12-19: CodeRabbit review repair (D32). The resumed review on
+  `c6141ca34` found four issues. The same-length duplicate generator could draw
+  contributors whose duplicated sink is a valid interleaving; it now draws
+  disjoint alphabets and asserts the sink is outside `_all_interleavings`.
+  `_emit_one_line` now takes `_StageObservation` and drops the `ty`
+  suppression; the hoist-guard tests use a pytest `captured` fixture; and C9
+  plus the `concurrent_script` docstring state the 10-second peer deadline as a
+  failure condition. The eight event-parity modules still collect 242 items and
+  the pinned rerun passed all 242 in 52.20 s at load average 57.92-63.29.
+  Budget figures now read code 8,943 net lines over 46 files, unit tests 1,843
+  over 13 modules, added Python 8,929 (2,524 docstring), and 52 non-ExecPlan
+  files.

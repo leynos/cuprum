@@ -276,12 +276,14 @@ def concurrent_script(stage: int) -> str:
     exists before writing any output. Neither can therefore have finished
     before the other started, which is what makes the overlap provable.
 
-    The wait is a *child* implementation detail, bounded by an absolute
-    deadline that only elapses if no peer ever starts. No test asserts on how
-    long it took, and the cell's verdict cannot depend on the interval: a peer
-    that starts at all makes this child proceed. The deadline exists so a
-    missing peer fails with a message instead of hanging until pytest-timeout
-    (plan constraint C9; see its note in the ExecPlan).
+    The wait is a *child* implementation detail, bounded by a 10-second
+    deadline measured from this child's own start. A peer that starts within
+    that window lets this child proceed. A peer that starts later makes this
+    child exit with a message before writing output, so the cell fails through
+    the overlap and output rules instead of passing silently; the witness is
+    written before the wait, so a missing peer is still visible. No test
+    asserts on how long the wait took (plan constraint C9; see its note in the
+    ExecPlan).
 
     Returns
     -------
