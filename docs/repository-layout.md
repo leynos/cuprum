@@ -231,7 +231,7 @@ one responsibility each:
 | `cuprum/_subprocess_stream_settlement.py` | The bounded settlement wait, its timer, and the expiry reclamation                               |
 | `cuprum/_subprocess_stream_release.py`    | The parked-writer close and the release an abandoned settlement owes                             |
 | `cuprum/_stream_drain_bound.py`           | The bounded reader settlement: `_gather_within_window` and `_consumer_awaitable`                 |
-| `cuprum/_stream_capture_finalize.py`      | Finalising capture handles when late I/O overran the work window                                 |
+| `cuprum/_stream_capture_finalize.py`      | Finalizing capture handles when late I/O overran the work window                                 |
 | `cuprum/_stream_late_io.py`               | Pure predicates for whether a line callback or stdin writer overran its work window              |
 | `cuprum/_stream_writer_completion.py`     | Recording when the stdin writer actually finished, for the drain's late-work check               |
 | `cuprum/_cleanup_windows.py`              | The shared cleanup windows, observation clock, and task-outcome retrieval leaf                   |

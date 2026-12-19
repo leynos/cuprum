@@ -2932,7 +2932,7 @@ sequenceDiagram
   split the same way: `cuprum/_stream_writer_completion.py` tracks when the
   stdin writer actually finished, `cuprum/_stream_late_io.py` holds the pure
   predicates that decide whether line or writer work overran its window, and
-  `cuprum/_stream_capture_finalize.py` finalises capture handles before a
+  `cuprum/_stream_capture_finalize.py` finalizes capture handles before a
   late-I/O timeout leaves the frame. `cuprum/_process_owner_seams.py` holds the
   typed protocols for processes that publish owners' own readings and actions.
 - When the `_CAPTURE_EOF_GRACE_S` window expires with readers still pending,
