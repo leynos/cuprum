@@ -68,7 +68,8 @@ Feature: Public Unix stream entry points
     And a sink pipe whose reader is closed
     When the public pump runs with buffer size 8
     Then the pump reports nothing transferred
-    And the pump reported a downstream close
+    And the pump logged the broken-pipe drain
+    And the source is drained to end of input
 
   Scenario: Pump reports a read failure from the source
     Given a source write end serving as the reader

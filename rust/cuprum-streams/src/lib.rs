@@ -201,8 +201,9 @@ impl BufferSize {
 /// The writer drops on success, error, and unwind. The reader's owner must
 /// outlive this borrow and remains responsible for closing it.
 ///
-/// A downstream close is reported in the summary, and the transfer still
-/// drains the reader to end of input. That is this entry point's established
+/// A downstream close does not stop the transfer: the reader is drained to
+/// end of input, and the summary does not report a close
+/// (`downstream_closed` is `false`). That is this entry point's established
 /// contract: callers rely on it to consume the source whatever the destination
 /// does. A pipeline hop, which must release a still-writing producer instead,
 /// uses [`pump_pipeline_stream`].
@@ -258,8 +259,9 @@ pub fn pump_pipeline_stream(
 /// The writer drops on success, error, and unwind. The reader's owner must
 /// outlive this borrow and remains responsible for closing it.
 ///
-/// A downstream close is reported in the summary and the reader is drained to
-/// end of input, as on Unix; see [`pump_stream`]'s Unix form.
+/// A downstream close does not stop the transfer and the summary does not
+/// report one; the reader is drained to end of input, as on Unix. See
+/// [`pump_stream`]'s Unix form.
 ///
 /// # Errors
 /// Returns a semantic I/O, buffer-range, or accounting failure.

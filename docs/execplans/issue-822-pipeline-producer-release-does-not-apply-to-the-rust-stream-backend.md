@@ -157,7 +157,7 @@ is introduced.
   for the normal release: a worker that is still running holds reader
   duplicates that keep the pipe readable, so releasing at settlement time
   achieves nothing. The release runs in the dispatcher instead, after
-  `_run_rust_pump_with_ blocking_fds` has returned and every duplicate is
+  `_run_rust_pump_with_blocking_fds` has returned and every duplicate is
   closed — the first frame that holds both the `StreamReader` and is guaranteed
   the duplicates are gone.
 - `_relay_chunks` already contains exactly the release the native path needs, so
@@ -255,7 +255,7 @@ while the standalone pump still drains to end of input.
   drain module settles the hold outcome and releases the unactivated pair
   before submission; it performs no post-close settlement. **Date:** 2026-12-14.
 
-- **Decision (superseded by the private pipeline entry point above):** the
+- **Decision (compatible with the private pipeline entry point above):** the
   native `PumpSummary` does not cross the Python boundary as a summary type.
   `cuprum-rust` projects it to `(bytes_written, downstream_closed)` on
   `rust_pump_pipeline_stream`, and the Python coordinator consumes the close

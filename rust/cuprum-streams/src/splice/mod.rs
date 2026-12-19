@@ -16,10 +16,12 @@
 //! Splice requires at least one pipe endpoint. Regular files, most sockets,
 //! and other file descriptor types return `EINVAL` and trigger the fallback.
 //!
-//! A broken downstream stops the loop, exactly as it does on the read/write
-//! path. Draining the reader there would keep the upstream read end open for
-//! as long as the producer keeps writing, which is the hold the caller must be
-//! able to release.
+//! A broken downstream is handled according to the transfer mode, exactly as
+//! on the read/write path. `StopAtClose` stops the loop and leaves the reader
+//! to the caller: draining there would keep the upstream read end open for as
+//! long as the producer keeps writing, which is the hold a pipeline hop must
+//! be able to release. `DrainToEof` instead consumes the reader to end of
+//! input for standalone callers.
 
 use std::io;
 
