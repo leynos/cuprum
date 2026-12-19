@@ -59,7 +59,7 @@ fn the_pump_logged_the_broken_pipe_drain(context: &StreamContext) -> StepResult<
 }
 
 #[then("the source is drained to end of input")]
-pub(super) fn the_source_is_drained_to_end_of_input(
+pub(in crate::unix_tests) fn the_source_is_drained_to_end_of_input(
     context: &StreamContext,
 ) -> StepResult<(), String> {
     let remaining = context
@@ -78,7 +78,7 @@ pub(super) fn the_source_is_drained_to_end_of_input(
 }
 
 #[then("the pump stopped before draining the source")]
-pub(super) fn the_pump_stopped_before_draining_the_source(
+pub(in crate::unix_tests) fn the_pump_stopped_before_draining_the_source(
     context: &StreamContext,
 ) -> StepResult<(), String> {
     let payload = recorded_payload(context)?;
