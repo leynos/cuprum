@@ -1,32 +1,23 @@
-"""Rollback tests for benchmark artefact publication.
+"""Direct rollback unit tests for benchmark artefact publication.
 
-Most cases exercise :mod:`benchmarks._archive_rollback` directly, which keeps
-each ownership decision observable without staging a whole extraction. The
-recheck guard case drives the whole extractor, because it is the regression
-guard for both destructive paths at the level a caller can actually observe.
-
-These cases exercise ownership rechecks before each destructive step, the
-atomic restore that installs the backup's inode, the reporting of an
-unremovable restore temporary, and the signature a published destination
-carries. Extraction-level behaviour is also covered in
-``test_fetch_main_benchmark_publication_ownership``.
+These cases exercise :mod:`benchmarks._archive_rollback` directly, which keeps
+each restoration and recheck decision observable without staging a whole
+extraction. They cover ownership loss before restore or unlink, backup-open
+failures, unremovable or replaced restore temporaries, and racing writers.
+Extraction-level guards live in
+``test_fetch_main_benchmark_publication_rollback_races``.
 """
 
 from __future__ import annotations
 
-import json
 import os
 import typing as typ
-from contextlib import contextmanager
 
 import pytest
 
-import benchmarks._archive_fs as archive_fs
 import benchmarks._archive_ownership as ownership
-from benchmarks._archive_fs import closing_descriptor, identity
-from benchmarks._archive_ownership import _still_owned
+from benchmarks._archive_fs import identity
 from benchmarks._archive_rollback import (
-    RollbackIncompleteError,
     _collect_unlink_failure,
     _copy_with_metadata,
     _restore_backup,
@@ -37,182 +28,22 @@ from benchmarks._archive_rollback import (
 from benchmarks._archive_state import (
     _file_signature,
     _FileSignature,
-    _PublishRecord,
     _RollbackState,
 )
-from benchmarks._artefact_archive import extract_artefact_archive
-from cuprum.unittests._artefact_archive_support import (
-    archive_limits as _limits,
+from cuprum.unittests._benchmark_publication_test_support import (
+    ANCHORED_ONLY as _ANCHORED_ONLY,
 )
-from cuprum.unittests._artefact_archive_support import (
-    zip_bytes as _zip_bytes,
+from cuprum.unittests._benchmark_publication_test_support import (
+    parent_descriptor as _parent_descriptor,
 )
-from cuprum.unittests._benchmark_publication_hooks import (
-    InstallRequest,
-    patch_install,
-    real_install,
+from cuprum.unittests._benchmark_publication_test_support import (
+    write_a_and_signature as _write_a_and_signature,
 )
 
 if typ.TYPE_CHECKING:
-    import collections.abc as cabc
     import pathlib as pth
 
     from benchmarks._archive_restore import _BackupRead
-
-_ANCHORED_ONLY = pytest.mark.skipif(
-    not archive_fs.operations_available(),
-    reason="anchored directory operations are unavailable",
-)
-
-
-@contextmanager
-def _parent_descriptor(directory: pth.Path) -> cabc.Iterator[int]:
-    """Yield a readable descriptor for *directory* and close it on exit."""
-    descriptor = os.open(
-        directory,
-        os.O_RDONLY | getattr(os, "O_DIRECTORY", 0),
-    )
-    with closing_descriptor(descriptor):
-        yield descriptor
-
-
-@_ANCHORED_ONLY
-def test_revalidation_reports_a_writer_that_moved_the_destination(
-    tmp_path: pth.Path,
-) -> None:
-    """A destination changed after the ownership check is not claimed."""
-    destination = tmp_path / "a.json"
-    destination.write_text("published", encoding="utf-8")
-    published = _file_signature(destination, follow_symlinks=False)
-    assert published is not None, "the fixture must be inspectable"
-
-    with _parent_descriptor(tmp_path) as parent_fd:
-        owned = _still_owned(
-            parent_fd,
-            destination.name,
-            destination=destination,
-            signature=published,
-        )
-        assert owned.is_owned, "an unchanged destination must still be owned"
-        assert owned.state == "owned", "matching signature must classify as owned"
-        assert owned.error is None, "an owned recheck carries no failure"
-
-        destination.write_text("foreign", encoding="utf-8")
-        changed = _still_owned(
-            parent_fd,
-            destination.name,
-            destination=destination,
-            signature=published,
-        )
-    assert not changed.is_owned, (
-        "a destination another writer changed must not be owned"
-    )
-    assert changed.state == "changed", "a moved destination must be reported changed"
-    assert changed.error is not None, "the ownership loss must carry a failure"
-    assert str(destination) in str(changed.error), (
-        "the carried failure must name the destination"
-    )
-    assert destination.read_text(encoding="utf-8") == "foreign", (
-        "the foreign content must be preserved"
-    )
-
-
-@_ANCHORED_ONLY
-def test_revalidation_reports_unknown_when_inspection_fails(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: pth.Path,
-) -> None:
-    """An inspection failure returns the unknown outcome carrying its error."""
-    destination = tmp_path / "a.json"
-    destination.write_text("published", encoding="utf-8")
-    published = _file_signature(destination, follow_symlinks=False)
-    failure = PermissionError("cannot inspect")
-
-    def fail_signature(_parent_fd: int, _name: str) -> _FileSignature | None:
-        """Fail the ownership signature read."""
-        raise failure
-
-    monkeypatch.setattr(ownership, "leaf_signature", fail_signature)
-
-    with _parent_descriptor(tmp_path) as parent_fd:
-        outcome = _still_owned(
-            parent_fd,
-            destination.name,
-            destination=destination,
-            signature=published,
-        )
-
-    assert outcome.state == "unknown", "a failed read must classify as unknown"
-    assert not outcome.is_owned, "an uninspectable destination is not owned"
-    assert outcome.error is failure, "the inspection error must be carried"
-
-
-@_ANCHORED_ONLY
-def test_still_owned_is_a_query_that_leaves_the_filesystem_unchanged(
-    tmp_path: pth.Path,
-) -> None:
-    """The ownership predicate performs no writes and mutates no state."""
-    destination = tmp_path / "a.json"
-    destination.write_text("published", encoding="utf-8")
-    before = destination.stat()
-    content = destination.read_bytes()
-    entries = sorted(tmp_path.iterdir())
-    published = _file_signature(destination, follow_symlinks=False)
-
-    with _parent_descriptor(tmp_path) as parent_fd:
-        owned = _still_owned(
-            parent_fd,
-            destination.name,
-            destination=destination,
-            signature=published,
-        )
-        changed = _still_owned(
-            parent_fd,
-            destination.name,
-            destination=destination,
-            signature=_FileSignature(-1, -1, -1, 0o600),
-        )
-
-    after = destination.stat()
-    assert owned.is_owned, "the matching signature must classify as owned"
-    assert changed.state == "changed", (
-        "the mismatched signature must classify as changed"
-    )
-    assert (after.st_ino, after.st_size, after.st_mtime_ns) == (
-        before.st_ino,
-        before.st_size,
-        before.st_mtime_ns,
-    ), "the destination inode and metadata must not change"
-    assert destination.read_bytes() == content, "the content must not change"
-    assert sorted(tmp_path.iterdir()) == entries, "no file may be created or removed"
-
-
-@_ANCHORED_ONLY
-def test_revalidation_rejects_an_unremovable_foreign_symlink(
-    tmp_path: pth.Path,
-) -> None:
-    """A symlink swapped in after the check is not treated as owned."""
-    destination = tmp_path / "a.json"
-    destination.write_text("published", encoding="utf-8")
-    published = _file_signature(destination, follow_symlinks=False)
-    target = tmp_path / "target.json"
-    target.write_text("foreign", encoding="utf-8")
-    try:
-        destination.unlink()
-        destination.symlink_to(target)
-    except OSError:
-        pytest.skip("symlink creation is unavailable on this host")
-
-    with _parent_descriptor(tmp_path) as parent_fd:
-        outcome = _still_owned(
-            parent_fd,
-            destination.name,
-            destination=destination,
-            signature=published,
-        )
-    assert not outcome.is_owned, "a symlink must never match a regular-file signature"
-    assert outcome.state == "changed", "a symlink substitution is a changed path"
-    assert destination.is_symlink(), "the symlink must be preserved"
 
 
 def _restore_pass(
@@ -234,17 +65,6 @@ def _restore_pass(
         published_parents={destination.parent: identity(parent_fd)},
         backup_parents={destination: identity(parent_fd)},
     )
-
-
-def _write_a_and_signature(
-    directory: pth.Path,
-) -> tuple[pth.Path, _FileSignature]:
-    """Create a destination, returning it with its published signature."""
-    destination = directory / "a.json"
-    destination.write_text("published", encoding="utf-8")
-    signature = _file_signature(destination, follow_symlinks=False)
-    assert signature is not None, "the fixture destination must be inspectable"
-    return destination, signature
 
 
 def test_restore_abandons_when_final_revalidation_fails(
@@ -505,132 +325,6 @@ def test_unremovable_restore_temporary_is_named_in_the_report(
         "the leftover restore temporary's path must appear in the report; "
         f"found {messages!r}"
     )
-
-
-def test_published_destination_is_owned_by_its_staged_signature(
-    tmp_path: pth.Path,
-) -> None:
-    """A published destination carries the staged payload's signature.
-
-    Ownership is inferred from that signature, so the record must describe the
-    file the rename actually installed rather than the file it replaced.
-    """
-    staged = tmp_path / "staged"
-    staged.write_text("payload", encoding="utf-8")
-    destination = tmp_path / "a.json"
-    destination.write_text("old", encoding="utf-8")
-    staged_signature = _file_signature(staged)
-    assert staged_signature is not None, "the staged fixture must be inspectable"
-    record = _PublishRecord()
-    record.staged[destination] = staged_signature
-    record.expected[destination] = _file_signature(destination)
-
-    # The publication rename moves the staged inode under the destination name.
-    staged.replace(destination)
-
-    assert _file_signature(destination) == record.staged[destination], (
-        "the destination must carry exactly the recorded staged signature"
-    )
-    assert _file_signature(destination) != record.expected[destination], (
-        "the signature recorded before publication must no longer match"
-    )
-
-
-def _install_recheck_race(
-    monkeypatch: pytest.MonkeyPatch,
-    existing: pth.Path,
-) -> None:
-    """Install a publication failure and a writer racing a.json's recheck."""
-    race = {"armed": False, "raced": False}
-    real_signature = ownership.leaf_signature
-
-    def publish_a_then_fail(
-        request: InstallRequest,
-        source_fd: int,
-        destination_fd: int,
-    ) -> None:
-        """Install a.json, then fail b.json with rollback armed."""
-        if request.destination.name == "b.json":
-            race["armed"] = True
-            msg = "publication failed"
-            raise OSError(msg)
-        real_install(request, source_fd, destination_fd)
-
-    def racing_signature(parent_fd: int, name: str) -> _FileSignature | None:
-        """Let a writer take a.json just before its ownership recheck."""
-        if not race["armed"]:
-            return real_signature(parent_fd, name)
-        if race["raced"] or name != existing.name:
-            return real_signature(parent_fd, name)
-        existing.write_text("foreign", encoding="utf-8")
-        race["raced"] = True
-        return real_signature(parent_fd, name)
-
-    patch_install(monkeypatch, publish_a_then_fail)
-    monkeypatch.setattr(ownership, "leaf_signature", racing_signature)
-
-
-def _assert_retained_race_report(
-    output_dir: pth.Path,
-    existing: pth.Path,
-    caught: pytest.ExceptionInfo[RollbackIncompleteError],
-) -> None:
-    """Assert the racing writer's file and reporting survive rollback."""
-    assert existing.read_text(encoding="utf-8") == "foreign", (
-        "rollback must leave the writer's file in place"
-    )
-    assert existing in caught.value.unresolved, (
-        "the destination must be reported unresolved, not silently settled"
-    )
-    assert str(existing) in str(caught.value), (
-        "the error report must name the unresolved destination"
-    )
-    staging_dirs = list(output_dir.glob(".artefact-*"))
-    assert len(staging_dirs) == 1, "incomplete recovery must retain staging"
-    unresolved = json.loads(
-        (staging_dirs[0] / "backup" / "unresolved.json").read_text(encoding="utf-8")
-    )
-    assert str(existing) in unresolved["pending"], (
-        "the retained manifest must name the destination the writer took"
-    )
-
-
-@_ANCHORED_ONLY
-@pytest.mark.parametrize("with_backup", [True, False], ids=["restore", "unlink"])
-def test_rollback_recheck_guards_both_destructive_paths(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: pth.Path,
-    *,
-    with_backup: bool,
-) -> None:
-    """A writer that takes a destination mid-rollback keeps its file.
-
-    This is the extraction-level guard for both destructive paths: a restore
-    and an unlink each recheck ownership immediately before acting. Removing
-    either recheck makes this test fail, because rollback would then overwrite
-    or remove the writer's file and report the destination settled.
-    """
-    output_dir = tmp_path / "output"
-    output_dir.mkdir()
-    existing = output_dir / "a.json"
-    if with_backup:
-        existing.write_text("keep", encoding="utf-8")
-    _install_recheck_race(monkeypatch, existing)
-
-    with pytest.raises(
-        RollbackIncompleteError,
-        match="rollback incomplete",
-    ) as caught:
-        extract_artefact_archive(
-            archive_bytes=_zip_bytes({
-                "a.json": b'{"new": true}',
-                "b.json": b'{"second": true}',
-            }),
-            output_dir=output_dir,
-            limits=_limits(),
-        )
-
-    _assert_retained_race_report(output_dir, existing, caught)
 
 
 @_ANCHORED_ONLY
