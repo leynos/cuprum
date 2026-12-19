@@ -368,5 +368,7 @@ def _cuprum_modules_imported_by(targets: cabc.Iterable[str]) -> set[str]:
             module = node.module
             if module is None or module.split(".")[0] != "cuprum":
                 continue
-            imported.add(module.replace(".", "/") + ".py")
+            prefix = module.replace(".", "/")
+            imported.add(f"{prefix}.py")
+            imported.update(f"{prefix}/{alias.name}.py" for alias in node.names)
     return {module for module in imported if (root / module).is_file()}

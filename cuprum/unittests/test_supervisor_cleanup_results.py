@@ -50,6 +50,7 @@ from cuprum.unittests._supervisor_cleanup_support import (
     _COMMAND_STATUS,
     _WORKER_PID,
     _FakeTree,
+    _RecordingAsyncio,
 )
 
 
@@ -514,6 +515,8 @@ def test_a_lost_status_during_the_forced_wait_stays_within_the_teardown_bound(
     )
     process = _StuckForcedWaitStatusProcess(graceful_s=0.1, forced_s=0.02)
     bound = allowance + 2 * forced_wait
+    waits: list[float | None] = []
+    monkeypatch.setattr(_supervisor_teardown, "asyncio", _RecordingAsyncio(waits))
 
     async def run_case() -> tuple[bool, float]:
         """Run the teardown against the stuck process and time it."""
@@ -535,6 +538,15 @@ def test_a_lost_status_during_the_forced_wait_stays_within_the_teardown_bound(
     assert not settled, "a lost status must not report a settled teardown"
     assert any(expired for _incomplete, expired in process.marks), (
         f"the escalation must record an expired allowance; got {process.marks!r}"
+    )
+    assert waits, "the teardown must await with wait_for budgets"
+    final_wait = waits[-1]
+    assert final_wait is not None, (
+        f"the final escalation must carry a budget; got {waits!r}"
+    )
+    assert final_wait < forced_wait, (
+        "the final escalation wait must draw on what remains of the teardown "
+        f"budget, not a fresh {forced_wait}s wait; got {final_wait!r} in {waits!r}"
     )
     assert elapsed <= bound + 0.1, (
         "the whole teardown, including escalation, must stay inside its "

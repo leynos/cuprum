@@ -109,6 +109,7 @@ async def _wait_for_line_stream_exit(
         run,
         run.process.pid,
         execution,
+        exited_at=exited_at,
     )
     return exit_code, exited_at, stdout_drain, stderr_drain
 
@@ -175,8 +176,7 @@ async def _await_line_stream_exit(
         )
         _handle_stream_timeout(
             exc,
-            stdout_text=stdout_drain.payload,
-            stderr_text=stderr_drain.payload,
+            payloads=(stdout_drain.payload, stderr_drain.payload),
             timeout=execution.timeout,
         )
     except asyncio.CancelledError:

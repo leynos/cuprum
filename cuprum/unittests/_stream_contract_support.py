@@ -165,20 +165,21 @@ class _RecordingTimeout:
     stdout_text: str | bytes | None = None
     stderr_text: str | bytes | None = None
     timeout: float | None = None
+    exited_at: float | None = None
     called: bool = False
 
     def __call__(
         self,
         _exc: TimeoutError,
         *,
-        stdout_text: str | bytes | None,
-        stderr_text: str | bytes | None,
+        payloads: tuple[str | bytes | None, str | bytes | None],
         timeout: float | None,
+        exited_at: float | None = None,
     ) -> typ.NoReturn:
         """Record the arguments, then stop the caller."""
-        self.stdout_text = stdout_text
-        self.stderr_text = stderr_text
+        self.stdout_text, self.stderr_text = payloads
         self.timeout = timeout
+        self.exited_at = exited_at
         self.called = True
         raise _RecordedTimeoutError
 

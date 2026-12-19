@@ -20,6 +20,7 @@ import pytest
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
+    from pathlib import Path
 
     from cuprum._subprocess_execution import _SubprocessExecution
     from cuprum._subprocess_stream_reconcile import _Reconcile
@@ -29,6 +30,7 @@ import cuprum._subprocess_stream_settlement as settlement_module
 from cuprum._subprocess_wait_types import _CollectionContext
 from cuprum.unittests._stream_contract_support import _owned_tasks
 from cuprum.unittests._supervisor_review_support import _posix_only
+from tests.helpers.timeouts import wait_for_marker
 
 pytestmark = _posix_only
 
@@ -48,6 +50,25 @@ def _supervised_execution() -> _SubprocessExecution:
     )
 
 
+def _install_release_tracker(
+    monkeypatch: pytest.MonkeyPatch,
+    seen: list[str],
+) -> None:
+    """Record that the abandonment release route is reached."""
+    original_release = settlement_module._release_abandoned_run
+
+    async def tracking_release(context: _CollectionContext) -> None:
+        """Record that the route reached its release, then release."""
+        seen.append("released")
+        await original_release(context)
+
+    monkeypatch.setattr(
+        settlement_module,
+        "_release_abandoned_run",
+        tracking_release,
+    )
+
+
 #: A child whose stdin read end is held by a grandchild that never reads it.
 #: The graceful close therefore cannot flush, and only an abort releases the
 #: parent's descriptor — the state the abandonment path exists for.
@@ -59,7 +80,8 @@ def _supervised_execution() -> _SubprocessExecution:
 #: whoever the kernel reparents it to. The parent keeps its end open and lets
 #: the kernel close it at exit, so the grandchild always leaves.
 _HELD_STDIN_CHILD = """
-import os, time
+import os, sys, time
+ready_path = sys.argv[1]
 read_fd, write_fd = os.pipe()
 watch_read, watch_write = os.pipe()
 pid = os.fork()
@@ -68,6 +90,9 @@ if pid == 0:
     # parent's write end of the watch pipe to reach end-of-file.
     os.close(write_fd)
     os.close(watch_write)
+    os.close(read_fd)
+    with open(ready_path, "w", encoding="utf-8") as ready:
+        ready.write("ready")
     while os.read(watch_read, 1):
         pass
     os._exit(0)
@@ -87,12 +112,13 @@ def _stdin_descriptor_is_open(transport: object) -> bool:
     return pipe is not None and not pipe.closed
 
 
-async def _spawn_held_stdin_child() -> asyncio.subprocess.Process:
+async def _spawn_held_stdin_child(ready_path: Path) -> asyncio.subprocess.Process:
     """Start the child whose stdin read end a grandchild holds."""
     return await asyncio.create_subprocess_exec(
         sys.executable,
         "-c",
         _HELD_STDIN_CHILD,
+        str(ready_path),
         stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.DEVNULL,
         stderr=asyncio.subprocess.DEVNULL,
@@ -207,6 +233,7 @@ async def _settle_writer(writer: asyncio.Task[None]) -> None:
 
 
 def test_an_in_progress_stdin_close_releases_the_real_descriptor(
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A caller cancellation releases a real descriptor a close left open.
@@ -235,31 +262,26 @@ def test_an_in_progress_stdin_close_releases_the_real_descriptor(
         """
         seen: list[str] = []
         release = asyncio.Event()
-        original_release = settlement_module._release_abandoned_run
-
-        async def tracking_release(context: _CollectionContext) -> None:
-            """Record that the route reached its release, then release."""
-            seen.append("released")
-            await original_release(context)
-
-        monkeypatch.setattr(
-            settlement_module,
-            "_release_abandoned_run",
-            tracking_release,
-        )
-        process = await _spawn_held_stdin_child()
-        stdin = process.stdin
-        assert stdin is not None, "the case needs a real stdin pipe"
-        transport = stdin.transport
-        closing = asyncio.Event()
-        writer = asyncio.ensure_future(_parked_writer(stdin, transport, closing))
-        ctx = _CollectionContext(
-            process=process,
-            execution=_supervised_execution(),
-            tasks=_owned_tasks((None, None), stdin_task=writer),
-            pid=None,
-        )
+        _install_release_tracker(monkeypatch, seen)
+        ready = tmp_path / "held-stdin.ready"
+        process = await _spawn_held_stdin_child(ready)
+        writer: asyncio.Task[None] | None = None
         try:
+            await wait_for_marker(
+                ready,
+                deadline=asyncio.get_running_loop().time() + 5.0,
+            )
+            stdin = process.stdin
+            assert stdin is not None, "the case needs a real stdin pipe"
+            transport = stdin.transport
+            closing = asyncio.Event()
+            writer = asyncio.ensure_future(_parked_writer(stdin, transport, closing))
+            ctx = _CollectionContext(
+                process=process,
+                execution=_supervised_execution(),
+                tasks=_owned_tasks((None, None), stdin_task=writer),
+                pid=None,
+            )
             # The return value is read with no yield after it, so it really is
             # the state the route left behind rather than a later loop pass.
             still_open = await _cancel_while_parked(
@@ -275,7 +297,8 @@ def test_an_in_progress_stdin_close_releases_the_real_descriptor(
             release.set()
             process.kill()
             await process.wait()
-            await _settle_writer(writer)
+            if writer is not None:
+                await _settle_writer(writer)
         return still_open, bool(seen)
 
     still_open, released = asyncio.run(run_case())

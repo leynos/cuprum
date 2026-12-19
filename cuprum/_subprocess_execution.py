@@ -28,6 +28,7 @@ import logging
 import typing as typ
 
 from cuprum import _wait4_spawn
+from cuprum._fail_open_logging import _log_guarded, _LogOptions
 from cuprum._idle_heartbeat import _stop_idle_monitor
 from cuprum._process_lifecycle import _shielded_cleanup
 from cuprum._result_assembly import _RunMeasurements
@@ -220,11 +221,13 @@ async def _settle_after_run(
     """
     try:
         await _shielded_cleanup(_settle_run_watchdogs(process, execution))
-    except Exception:  # cleanup must not replace the run outcome
-        _LOGGER.warning(
-            "cuprum.cleanup_settlement_failed pid=%s",
-            getattr(process, "pid", None),
-            exc_info=True,
+    except Exception:  # ruff: ignore[blind-except] - cleanup must not replace the run outcome
+        pid = getattr(process, "pid", None)
+        _log_guarded(
+            _LOGGER,
+            logging.WARNING,
+            ("cuprum.cleanup_settlement_failed pid=%s", (pid,)),
+            _LogOptions(extra={"cuprum_pid": pid}, exc_info=True),
         )
 
 

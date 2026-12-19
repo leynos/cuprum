@@ -56,6 +56,7 @@ from cuprum._idle_heartbeat import _stop_idle_monitor
 from cuprum._process_lifecycle import _shielded_cleanup
 from cuprum._stream_capture_finalize import (
     _finalize_captures_and_raise_if_io_finished_late,
+    _LateIoFinalization,
 )
 from cuprum._stream_drain import _decode_consumer_drains
 from cuprum._stream_writer_completion import _watch_writer_completion
@@ -207,7 +208,9 @@ async def _await_stream_consumers(
     await _stop_idle_monitor(execution.idle)
     held = unproven and execution.supervises_descendants
     if held:
-        await _hold_stdin_writer(tasks.stdin_task, tasks.stdin_log)
+        await _hold_stdin_writer(
+            tasks.stdin_task, tasks.stdin_log, consumers=tasks.consumers
+        )
     else:
         await _await_stdin_writer(tasks)
     writer_failure = _writer_failure(tasks.stdin_task, tasks.stdin_log)
@@ -226,12 +229,7 @@ async def _await_stream_consumers(
     )
 
 
-async def _collect_stream_output(
-    process: asyncio.subprocess.Process,
-    execution: _SubprocessExecution,
-    tasks: _RunTaskOwnership,
-    pid: int | None,
-) -> _DrainPair:
+async def _collect_stream_output(ctx: _CollectionContext) -> _DrainPair:
     """Collect the stream consumers under one shared deadline.
 
     Returns
@@ -245,20 +243,21 @@ async def _collect_stream_output(
         When a consumer fails with its own ``TimeoutError``; re-raised
         unchanged after a discard reconciliation.
     """  # ruff: ignore[docstring-extraneous-exception] - TimeoutError propagates from _reconcile_collection_timeout.
-    ctx = _CollectionContext(process, execution, tasks, pid)
+    execution = typ.cast("_SubprocessExecution", ctx.execution)
+    tasks = ctx.tasks
     writer = _watch_writer_completion(tasks, execution)
     try:
         # Settlement and reconciliation share one cancellation-safe scope: a
         # cancellation during settlement must still reconcile every task.
-        await settle_supervised_cleanup(process)
-        supervised = supervised_view(process)
+        await settle_supervised_cleanup(ctx.process)
+        supervised = supervised_view(ctx.process)
         unproven = supervised is not None and supervised.cleanup_incomplete
         stdout_drain, stderr_drain = await _await_consumers_bounded(
             ctx,
             lambda: _await_stream_consumers(
                 execution,
                 tasks,
-                pid,
+                ctx.pid,
                 unproven=unproven,
             ),
             writer,
@@ -276,10 +275,7 @@ async def _collect_stream_output(
             ),
         )
         await _finalize_captures_and_raise_if_io_finished_late(
-            execution,
-            writer,
-            drained,
-            tasks.captures,
+            _LateIoFinalization.from_context(ctx, writer, drained)
         )
         return drained
     except BaseException:
@@ -289,10 +285,11 @@ async def _collect_stream_output(
         )
         raise
     await _finalize_captures_and_raise_if_io_finished_late(
-        execution,
-        writer,
-        (stdout_drain, stderr_drain),
-        tasks.captures,
+        _LateIoFinalization.from_context(
+            ctx,
+            writer,
+            (stdout_drain, stderr_drain),
+        )
     )
     for diagnostics in tasks.relay_diagnostics:
         diagnostics.settle()
@@ -369,10 +366,13 @@ async def _run_subprocess_with_streams(
         pid,
     )
     stdout_drain, stderr_drain = await _collect_stream_output(
-        process,
-        execution,
-        tasks,
-        pid,
+        _CollectionContext(
+            process,
+            execution,
+            tasks,
+            pid,
+            exited_at=exited_at,
+        )
     )
     # The success path's half of the cleanup contract. The teardown routes all
     # reach this through ``_reconcile_run_tasks``, and the pipeline's result

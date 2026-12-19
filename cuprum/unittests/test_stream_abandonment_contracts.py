@@ -316,17 +316,27 @@ def test_cancelling_during_the_close_still_removes_the_spill(
             pid=None,
         )
         release = asyncio.ensure_future(_release_abandoned_run(ctx))
-        entered_in_time = await asyncio.to_thread(entered.wait, 5.0)
-        assert entered_in_time, "the underlying file close must be reached"
-        assert handle.closed, (
-            "the cancellation must land after the close has claimed the handle"
-        )
-        release.cancel()
-        await asyncio.sleep(0)
-        gate.set()
-        with pytest.raises(asyncio.CancelledError):
-            await asyncio.wait_for(release, 5.0)
-        return typ.cast("list[str]", await asyncio.to_thread(os.listdir, tmp_path))
+        try:
+            try:
+                entered_in_time = await asyncio.to_thread(entered.wait, 5.0)
+                assert entered_in_time, "the underlying file close must be reached"
+                assert handle.closed, (
+                    "the cancellation must land after the close has claimed the handle"
+                )
+                release.cancel()
+                await asyncio.sleep(0)
+            finally:
+                gate.set()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(release, 5.0)
+            return typ.cast(
+                "list[str]",
+                await asyncio.to_thread(os.listdir, tmp_path),
+            )
+        finally:
+            if not release.done():
+                release.cancel()
+            await asyncio.gather(release, return_exceptions=True)
 
     assert asyncio.run(run_case()) == [], (
         "a cancellation during the close must still remove the spill"

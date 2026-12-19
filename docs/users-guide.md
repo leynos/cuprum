@@ -2967,11 +2967,13 @@ Containment has the documented limits. `ProcessGroupPolicy.OWN_GROUP` reaches a
 descendant that stays in the child's group; a descendant that leaves the group
 is outside the guarantee. On Linux, `ProcessGroupPolicy.SUPERVISE_DESCENDANTS`
 reaches that descendant on the collected routes, such as `run_bytes()`: a
-dedicated child-subreaper supervisor adopts it and cleans up the whole subtree.
-A live-byte run cannot claim that guarantee, because `start_bytes()` rejects
-the policy; switching to a collected route is the way to reach an escaped
-descendant. On Windows, a timed-out live-byte run can stop the direct child but
-cannot reap a descendant that inherited a pipe.
+dedicated child-subreaper supervisor adopts it and makes bounded attempts to
+stop and reap it; a descendant can still survive the cleanup allowance or be
+reparented outside the supervisor and escape detection. A live-byte run cannot
+claim that guarantee, because `start_bytes()` rejects the policy; switching to
+a collected route is the way to reach an escaped descendant. On Windows, a
+timed-out live-byte run can stop the direct child but cannot reap a descendant
+that inherited a pipe.
 
 ### Launch a detached command
 
@@ -4943,8 +4945,10 @@ child's group, and `OWN_GROUP` cannot reach it. On Linux,
 `ProcessGroupPolicy.SUPERVISE_DESCENDANTS` closes that gap: Cuprum starts a
 dedicated supervisor as its direct child, the supervisor becomes a child
 subreaper, and the command becomes the supervisor's child. An orphaned
-descendant is adopted by the supervisor wherever it moved, so cleanup can stop
-and reap the whole descendant subtree:
+descendant is adopted by the supervisor wherever it moved, so cleanup makes
+bounded attempts to stop and reap the descendant subtree; a descendant can
+still survive the cleanup allowance or be reparented outside the supervisor and
+escape detection:
 
 <!-- tested-example: supervised-descendants -->
 

@@ -6,15 +6,20 @@ drive the cleanup rounds without a real process tree.
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses as dc
 import signal
 import types
+import typing as typ
 
 import pytest
 
 from cuprum._supervisor_cleanup import (
     _CleanupHooks,
 )
+
+if typ.TYPE_CHECKING:
+    import collections.abc as cabc
 
 # ``signal.SIGKILL`` is Unix-only, and the module's constants and fakes use it
 # at import or test time.
@@ -100,3 +105,25 @@ def _hooks(tree: _FakeTree, clock: _Clock) -> _CleanupHooks:
         clock=clock,
         sleep=clock.sleep,
     )
+
+
+class _RecordingAsyncio:
+    """Proxy to asyncio that records wait_for budgets."""
+
+    def __init__(self, waits: list[float | None]) -> None:
+        """Record budgets into *waits* while delegating to asyncio."""
+        self._waits = waits
+        self._real_wait_for = asyncio.wait_for
+
+    def __getattr__(self, name: str) -> object:
+        """Resolve every other asyncio attribute unchanged."""
+        return getattr(asyncio, name)
+
+    async def wait_for(
+        self,
+        awaitable: cabc.Awaitable[object],
+        budget: float | None,
+    ) -> object:
+        """Record the requested budget and run the real wait."""
+        self._waits.append(budget)
+        return await self._real_wait_for(awaitable, budget)

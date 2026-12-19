@@ -9,6 +9,7 @@ the ordering is visible at the one call site that performs both.
 
 from __future__ import annotations
 
+import dataclasses as dc
 import typing as typ
 
 from cuprum._capture_cleanup import _finalize_capture_handles
@@ -20,14 +21,38 @@ if typ.TYPE_CHECKING:
     from cuprum._capture_types import CaptureSink
     from cuprum._stream_writer_completion import _WriterCompletion
     from cuprum._subprocess_execution import _SubprocessExecution
-    from cuprum._subprocess_wait_types import _DrainPair
+    from cuprum._subprocess_wait_types import _CollectionContext, _DrainPair
+
+
+@dc.dataclass(frozen=True, slots=True)
+class _LateIoFinalization:
+    """The run state one late-I/O capture finalization acts on."""
+
+    execution: _SubprocessExecution
+    writer: _WriterCompletion
+    drains: _DrainPair
+    captures: tuple[CaptureSink | None, CaptureSink | None]
+    exited_at: float | None = None
+
+    @classmethod
+    def from_context(
+        cls,
+        ctx: _CollectionContext,
+        writer: _WriterCompletion,
+        drains: _DrainPair,
+    ) -> _LateIoFinalization:
+        """Build the finalization request for one collection context."""
+        return cls(
+            typ.cast("_SubprocessExecution", ctx.execution),
+            writer,
+            drains,
+            ctx.tasks.captures,
+            exited_at=ctx.exited_at,
+        )
 
 
 async def _finalize_captures_and_raise_if_io_finished_late(
-    execution: _SubprocessExecution,
-    writer: _WriterCompletion,
-    drains: _DrainPair,
-    captures: tuple[CaptureSink | None, CaptureSink | None],
+    request: _LateIoFinalization,
 ) -> None:
     """Finalize capture handles, then raise the run timeout for late I/O.
 
@@ -36,17 +61,18 @@ async def _finalize_captures_and_raise_if_io_finished_late(
     finalization after a completed drain is unreachable once the late-I/O
     check raises.
     """
-    if not _late_io_after_drain(execution, writer):
+    if not _late_io_after_drain(request.execution, request.writer):
         return
-    await _shielded_cleanup(_finalize_capture_handles(drains, captures))
+    await _shielded_cleanup(_finalize_capture_handles(request.drains, request.captures))
     _handle_stream_timeout(
         TimeoutError(),
-        stdout_text=drains[0].payload,
-        stderr_text=drains[1].payload,
-        timeout=_reported_timeout(execution),
+        payloads=(request.drains[0].payload, request.drains[1].payload),
+        timeout=_reported_timeout(request.execution),
+        exited_at=request.exited_at,
     )
 
 
 __all__ = [
+    "_LateIoFinalization",
     "_finalize_captures_and_raise_if_io_finished_late",
 ]

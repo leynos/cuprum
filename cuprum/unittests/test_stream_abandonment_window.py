@@ -78,6 +78,47 @@ async def _parked_reader() -> tuple[asyncio.Task[_CapturedDrain], asyncio.Event]
     return reader, release
 
 
+async def _settle_within_observation(
+    settle: cabc.Coroutine[
+        typ.Any, typ.Any, list[_CapturedDrain | BaseException | None]
+    ],
+    readers: cabc.Sequence[asyncio.Task[_CapturedDrain]],
+    releases: cabc.Sequence[asyncio.Event],
+) -> list[_CapturedDrain | BaseException | None]:
+    """Require *settle* to finish inside the observation bound and clean up.
+
+    The settlement runs as its own task so expiry is observed with
+    ``asyncio.wait`` rather than ``wait_for``, which would wait for a
+    cancellation the bounded replacement may suppress. Readers are always
+    released and every task's outcome retrieved in ``finally``.
+
+    Returns
+    -------
+    list[_CapturedDrain | BaseException | None]
+        The settlement task's returned outcomes.
+    """
+    task = asyncio.ensure_future(settle)
+    try:
+        done, _ = await asyncio.wait({task}, timeout=_OBSERVATION_S)
+        assert task in done, (
+            "the settlement must finish inside the observation bound; a "
+            "cancellation-resistant reader must not hold it open"
+        )
+        return task.result()
+    finally:
+        for release in releases:
+            release.set()
+        for reader in readers:
+            reader.cancel()
+        _, pending = await asyncio.wait(
+            {task, *readers},
+            timeout=_OBSERVATION_S,
+        )
+        for unfinished in pending:
+            unfinished.cancel()
+        await asyncio.gather(task, *readers, return_exceptions=True)
+
+
 def _context(observation: cabc.Callable[[object], None] | None) -> _DrainContext:
     """Build the supervised drain context an abandonment is reported against."""
     return _DrainContext(
@@ -98,18 +139,14 @@ def test_a_reader_that_ignores_cancellation_cannot_hold_the_drain(
     async def run_case() -> list[_CapturedDrain | BaseException | None]:
         """Settle a reader that will not stop, releasing it afterwards."""
         reader, release = await _parked_reader()
-        try:
-            return await asyncio.wait_for(
-                _settle_consumers(
-                    typ.cast("tuple[_StreamConsumerTask, ...]", (reader,)),
-                    context=_context(reported.append),
-                ),
-                timeout=_OBSERVATION_S,
-            )
-        finally:
-            release.set()
-            reader.cancel()
-            await asyncio.gather(reader, return_exceptions=True)
+        return await _settle_within_observation(
+            _settle_consumers(
+                typ.cast("tuple[_StreamConsumerTask, ...]", (reader,)),
+                context=_context(reported.append),
+            ),
+            (reader,),
+            (release,),
+        )
 
     settled = asyncio.run(run_case())
 
@@ -141,18 +178,14 @@ def test_an_abandoned_reader_is_reported_on_the_drain_channel(
     async def run_case() -> None:
         """Settle a reader that will not stop, releasing it afterwards."""
         reader, release = await _parked_reader()
-        try:
-            await asyncio.wait_for(
-                _settle_consumers(
-                    typ.cast("tuple[_StreamConsumerTask, ...]", (reader,)),
-                    context=_context(lambda _event: None),
-                ),
-                timeout=_OBSERVATION_S,
-            )
-        finally:
-            release.set()
-            reader.cancel()
-            await asyncio.gather(reader, return_exceptions=True)
+        await _settle_within_observation(
+            _settle_consumers(
+                typ.cast("tuple[_StreamConsumerTask, ...]", (reader,)),
+                context=_context(lambda _event: None),
+            ),
+            (reader,),
+            (release,),
+        )
 
     asyncio.run(run_case())
 
@@ -250,21 +283,15 @@ def test_pending_readers_are_reported_under_their_own_stream_names(
             reader, release = await _parked_reader()
             readers.append(reader)
             releases.append(release)
-        try:
-            await asyncio.wait_for(
-                _settle_consumers(
-                    tuple(readers),
-                    stream_names=stream_names,
-                    context=_context(lambda _event: None),
-                ),
-                timeout=_OBSERVATION_S,
-            )
-        finally:
-            for release in releases:
-                release.set()
-            for reader in readers:
-                reader.cancel()
-            await asyncio.gather(*readers, return_exceptions=True)
+        await _settle_within_observation(
+            _settle_consumers(
+                tuple(readers),
+                stream_names=stream_names,
+                context=_context(lambda _event: None),
+            ),
+            tuple(readers),
+            tuple(releases),
+        )
 
     asyncio.run(run_case())
 

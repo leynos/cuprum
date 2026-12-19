@@ -3175,11 +3175,13 @@ on timeout or cancellation, is a request on the supervisor's control channel;
 only a supervisor that exhausts its allowance is signalled directly.
 
 An ordinary command exit starts the same cleanup, so a managed run under this
-policy does not leave descendants behind; a process that must outlive its
-launcher belongs on `launch_detached()`. The policy is Linux-only and is
-refused on `lines()`, pipelines, owned handles, and detached launch before a
-child exists. The accepted rationale, the rejected alternatives, and the
-residual limits are recorded in
+policy makes bounded attempts to stop and reap its descendants before
+returning; a descendant can still survive the cleanup allowance or be
+reparented outside the supervisor and escape detection. A process that must
+outlive its launcher belongs on `launch_detached()`. The policy is Linux-only
+and is refused on `lines()`, pipelines, owned handles, and detached launch
+before a child exists. The accepted rationale, the rejected alternatives, and
+the residual limits are recorded in
 [ADR-040](adrs/adr-0040-opt-in-supervised-descendants.md).
 
 The group teardown path uses `cuprum/_group_teardown.py`, which owns the

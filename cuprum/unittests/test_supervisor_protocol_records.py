@@ -162,6 +162,7 @@ def test_non_numeric_usage_is_a_protocol_error(usage: dict[str, object]) -> None
             "signals_failed": [],
             "reap_failures": [],
             "budget_expired": False,
+            "escalated": False,
             "elapsed_s": 0.0,
         })
 
@@ -219,6 +220,7 @@ def test_a_malformed_final_cleanup_metric_is_a_protocol_error(
             "signals_failed": [],
             "reap_failures": [],
             "budget_expired": False,
+            "escalated": False,
             "elapsed_s": 0.0,
         },
     ],

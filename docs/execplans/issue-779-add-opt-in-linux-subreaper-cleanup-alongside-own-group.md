@@ -1576,3 +1576,16 @@ beside an active test failure in both fallback contexts; direct cleanup callers
 now use those contexts. The reclaim grace and forced waits share one deadline,
 `above_standard` and the spawn builders document descriptor ownership, and the
 forced-wait remainder is asserted exactly.
+
+Round 49 closed the final review findings. Timeout translation now preserves
+the child exit timestamp already recorded by the wait instead of reading the
+clock after cleanup. Cleanup-settlement warnings use the shared fail-open
+logging boundary with a traceback, without sharing cancellation suppression or
+replacing the run outcome. The held stdin writer watches consumer tasks so the
+first consumer failure surfaces while the writer is still pending, and the
+supervisor control socket closes its descriptor before logging a failure.
+Deterministic tests replace clock races with controlled clocks and bounded
+observations, release gates in `finally` blocks, and assert exact remaining
+windows; the documentation now qualifies complete-subtree claims as bounded
+attempts, and the workflow contract follows `from cuprum import name` aliases.
+Local formatting, lint, typecheck, Markdown, diagram, and test gates pass.

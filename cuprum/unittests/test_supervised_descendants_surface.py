@@ -196,6 +196,10 @@ def test_an_unrelated_child_survives_and_keeps_its_wait_status(
                     [sys.executable, "-c", "raise SystemExit(5)"],
                     shell=False,
                 )
+                await wait_dead(
+                    exited.pid,
+                    context="unrelated exited child before cleanup",
+                )
                 run = await start_tree(pid_file, run_timeout=3.0)
                 with pytest.raises(TimeoutExpired):
                     await run.task

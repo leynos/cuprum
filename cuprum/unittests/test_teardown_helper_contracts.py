@@ -464,6 +464,100 @@ def test_hold_stdin_writer_records_a_finished_writer_failure() -> None:
     )
 
 
+def test_hold_stdin_writer_raises_a_consumer_failure_while_writer_pending() -> None:
+    """A failing consumer is not hidden behind a still-pending writer."""
+    from cuprum._subprocess_stdin_hold import _hold_stdin_writer
+
+    error = ValueError("consumer failed")
+
+    async def failing_consumer() -> None:
+        """Fail after yielding once."""
+        await asyncio.sleep(0)
+        raise error
+
+    async def run_case() -> bool:
+        """Hold a pending writer and require the consumer failure to surface."""
+        release = asyncio.Event()
+
+        async def writer() -> None:
+            """Stay pending until the case releases it."""
+            await release.wait()
+
+        writer_task = asyncio.ensure_future(writer())
+        consumer_task = asyncio.ensure_future(failing_consumer())
+        try:
+            with pytest.raises(ValueError, match="consumer failed") as caught:
+                await _hold_stdin_writer(
+                    writer_task,
+                    consumers=(consumer_task,),
+                )
+            assert caught.value is error, (
+                f"the consumer's own failure must propagate; got {caught.value!r}"
+            )
+            return not writer_task.done()
+        finally:
+            release.set()
+            await asyncio.gather(
+                writer_task,
+                consumer_task,
+                return_exceptions=True,
+            )
+
+    assert asyncio.run(run_case()), (
+        "the consumer failure must surface while the writer is still pending"
+    )
+
+
+def test_stream_collection_surfaces_a_consumer_failure_while_writer_held() -> None:
+    """The held-writer route raises a consumer failure instead of a timeout."""
+    from cuprum._subprocess_stream_run import _await_stream_consumers
+    from cuprum.unittests._stream_contract_support import _owned_tasks
+
+    error = ValueError("stdout reader failed")
+
+    async def run_case() -> bool:
+        """Drive the production collection with a parked writer and bad reader."""
+        release = asyncio.Event()
+
+        async def writer() -> None:
+            """Stay pending until the case releases it."""
+            await release.wait()
+
+        async def failing_consumer() -> None:
+            """Fail after yielding once."""
+            await asyncio.sleep(0)
+            raise error
+
+        writer_task = asyncio.ensure_future(writer())
+        consumer = asyncio.ensure_future(failing_consumer())
+        tasks = _owned_tasks((consumer, None), stdin_task=writer_task)
+        execution = typ.cast(
+            "_SubprocessExecution",
+            types.SimpleNamespace(idle=None, supervises_descendants=True),
+        )
+        try:
+            with pytest.raises(ValueError, match="stdout reader failed") as caught:
+                await asyncio.wait_for(
+                    _await_stream_consumers(execution, tasks, 4242, unproven=True),
+                    2.0,
+                )
+            assert caught.value is error, (
+                f"the consumer's own failure must propagate; got {caught.value!r}"
+            )
+            return not writer_task.done()
+        finally:
+            release.set()
+            await asyncio.gather(
+                writer_task,
+                consumer,
+                return_exceptions=True,
+            )
+
+    assert asyncio.run(run_case()), (
+        "the held-writer collection must not absorb the consumer's failure"
+    )
+
+
 def test_close_and_unlink_spill_closes_the_handle_and_removes_the_path(
     tmp_path: Path,
 ) -> None:

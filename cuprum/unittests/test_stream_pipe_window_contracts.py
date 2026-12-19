@@ -22,6 +22,7 @@ if typ.TYPE_CHECKING:
 
 from cuprum._cleanup_windows import _INCOMPLETE_CLEANUP_DRAIN_S
 from cuprum._line_callbacks import _LineActivity
+from cuprum._stream_late_io import _INCOMPLETE_WORK_SETTLE_S
 from cuprum._stream_writer_completion import _WriterCompletion
 from cuprum._subprocess_stream_wait import _await_consumers_bounded
 from cuprum._subprocess_wait_types import (
@@ -152,24 +153,21 @@ def test_a_callback_that_finished_after_the_work_deadline_does_not_restart_it() 
     instead report success, and a survivor that writes a line every couple of
     seconds would keep restarting it, holding the drain open past the deadline.
     """
-    from cuprum._stream_late_io import _INCOMPLETE_WORK_SETTLE_S
+    started = 100.0
+    completed = started + _INCOMPLETE_WORK_SETTLE_S + 1.0
+    activity = _LineActivity()
+    activity.last_completed = completed
+    clock = _ControlledClock(now=completed)
 
-    async def run_case() -> tuple[float | None, bool]:
-        """Evaluate the bound for a completion after the work deadline."""
-        await asyncio.sleep(0)
-        loop = asyncio.get_running_loop()
-        activity = _LineActivity()
-        # The drain began two seconds ago, so the five-second work window ends
-        # three seconds from now; the callback finished one second past it.
-        started = loop.time() - 2.0
-        activity.last_completed = started + _INCOMPLETE_WORK_SETTLE_S + 1.0
-        return _bound_for(activity, started, loop.time)
-
-    _remaining, preserve = asyncio.run(run_case())
+    remaining, preserve = _bound_for(activity, started, clock)
 
     assert preserve is False, (
         "a callback that finished after the work deadline must not preserve "
         "the result, or a late completion would be reported as success"
+    )
+    assert remaining == pytest.approx(0.0), (
+        "late work must report a zero bound rather than renewing the window; "
+        f"got {remaining!r}"
     )
 
 

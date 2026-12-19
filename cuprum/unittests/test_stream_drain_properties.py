@@ -158,9 +158,11 @@ def _assert_bound(
         assert case.state.settled_since == pytest.approx(case.clock.now), (
             "the first settlement must sample the current clock"
         )
-    assert bound is not None, "a settled drain must report a finite bound"
-    assert bound <= _INCOMPLETE_CLEANUP_DRAIN_S + 1e-9, (
-        f"a settled drain's bound must fit its window; got {bound!r}"
+    expected_remaining = case.anchor() + _INCOMPLETE_CLEANUP_DRAIN_S - case.clock.now
+    assert bound == pytest.approx(expected_remaining), (
+        "a settled drain must report the exact time left in its EOF window, "
+        f"not merely a value inside the window; expected {expected_remaining!r}, "
+        f"got {bound!r}"
     )
 
 

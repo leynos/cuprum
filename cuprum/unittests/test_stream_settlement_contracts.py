@@ -21,6 +21,7 @@ if typ.TYPE_CHECKING:
 from cuprum._line_callbacks import _LineActivity
 from cuprum._stream_capture_finalize import (
     _finalize_captures_and_raise_if_io_finished_late,
+    _LateIoFinalization,
 )
 from cuprum._stream_late_io import _late_io_after_drain
 from cuprum._stream_writer_completion import _WriterCompletion
@@ -63,10 +64,8 @@ def test_supervised_settlement_survives_cancellation(
     async def settle_parked(_process: object) -> None:
         """Park the settlement, absorbing the cancellation the shield holds."""
         started.set()
-        try:
-            await release.wait()
-        finally:
-            completed.append(True)
+        await release.wait()
+        completed.append(True)
 
     async def run_case() -> None:
         """Cancel the waiter while its settlement is in flight."""
@@ -293,14 +292,31 @@ def test_late_io_finalizes_captures_before_raising(
         record_finalize,
     )
 
-    with pytest.raises(_SubprocessTimeoutError):
+    def unexpected_clock() -> float:
+        """Fail if finalization causes a fresh exit-time read."""
+        msg = "finalization must not replace the recorded exit instant"
+        raise AssertionError(msg)
+
+    monkeypatch.setattr(
+        "cuprum._subprocess_timeout.time.perf_counter",
+        unexpected_clock,
+    )
+
+    with pytest.raises(_SubprocessTimeoutError) as exc_info:
         asyncio.run(
             _finalize_captures_and_raise_if_io_finished_late(
-                typ.cast("_SubprocessExecution", execution),
-                _WriterCompletion(finished_at=0.0),
-                typ.cast("_DrainPair", drains),
-                (None, None),
+                _LateIoFinalization(
+                    typ.cast("_SubprocessExecution", execution),
+                    _WriterCompletion(finished_at=0.0),
+                    typ.cast("_DrainPair", drains),
+                    (None, None),
+                    exited_at=107.25,
+                )
             )
         )
 
     assert finalized, "capture handles must be finalized before the timeout"
+    assert exc_info.value.exited_at == pytest.approx(107.25), (
+        "the late-I/O timeout must preserve the recorded exit timestamp; got "
+        f"{exc_info.value.exited_at!r}"
+    )

@@ -214,7 +214,6 @@ async def _reconcile_after_timeout(
     )
     _handle_stream_timeout(
         error,
-        stdout_text=stdout_drain.payload,
-        stderr_text=stderr_drain.payload,
+        payloads=(stdout_drain.payload, stderr_drain.payload),
         timeout=execution.timeout,
     )
