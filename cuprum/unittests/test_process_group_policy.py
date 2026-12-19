@@ -33,6 +33,7 @@ from cuprum._teardown_policy import _OwnershipFacts, teardown_policy_for
 from cuprum.sh import ExecutionContext, ProcessGroupPolicy, RunOutputOptions
 from cuprum.unittests._process_group_ownership_support import _posix_only
 from cuprum.unittests._supervised_descendants_support import (
+    _linux_only,
     python_command,
     supervised_context,
 )
@@ -108,6 +109,7 @@ def test_the_supervised_policy_is_rejected_off_linux(
     )
 
 
+@_linux_only
 def test_the_supervised_policy_spawns_no_new_session(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
