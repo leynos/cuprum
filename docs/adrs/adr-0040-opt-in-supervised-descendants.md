@@ -1,12 +1,13 @@
-# Architectural decision record (ADR) 039: Opt-in supervised descendants
+# Architectural decision record (ADR) 040: Opt-in supervised descendants
 
 Renumbered from 0033 on 2026-12-12 (duplicate number), from 0034 on 2026-12-15
 when `main` took that number for the standalone-stdin policy, from 0035 the
 same day when `main` took that number for the worktree-environment policy, from
 0036 on 2026-12-16 when `main` took it for the session-leadership decision, and
 from 0037 the same day when `main` took it for the byte-handle teardown bound,
-and from 0038 on 2026-12-17 when `main` took it for the containment and
-workload lifetime boundaries decision.
+from 0038 on 2026-12-17 when `main` took it for the containment and
+workload lifetime boundaries decision, and from 0039 on 2026-12-19 when `main`
+took it for the structured idle-observation decision.
 
 ## Status
 
