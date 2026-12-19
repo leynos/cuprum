@@ -14,7 +14,7 @@ from cuprum._pipeline_rust_pump_completion import (
     _complete_rust_pump,
     _RustPumpCompletionHooks,
 )
-from cuprum._pipeline_stream_native_cleanup import _invoke_rust_pump
+from cuprum._pipeline_stream_native_completion import _invoke_rust_pump
 from cuprum.pump_span_events import PumpHopOutcome
 from cuprum.pump_span_observation import _close_pump_hop_spans, _PumpHopSpans
 

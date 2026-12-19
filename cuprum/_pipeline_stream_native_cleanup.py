@@ -45,9 +45,11 @@ from cuprum._pipeline_stream_fds import (
 )
 from cuprum._pipeline_stream_native_completion import (
     _await_native_pump_cleanup,
+    _close_native_pump_fds,
     _close_rust_pump_state_fds,
     _complete_rust_pump,
     _consume_native_pump_result,
+    _invoke_rust_pump,
     _restore_rust_pump_state,
 )
 from cuprum._pipeline_stream_native_drain import (
@@ -79,7 +81,6 @@ if typ.TYPE_CHECKING:
     from cuprum.pump_span_observation import _PumpHopSpans
 
 _LOGGER = logging.getLogger("cuprum._pipeline_streams")
-_PIPELINE_PUMP_RESULT_ARITY = 2
 
 
 def _duplicate_native_pump_fds(state: _RustPumpState) -> _NativePumpFds:
@@ -91,16 +92,6 @@ def _duplicate_native_pump_fds(state: _RustPumpState) -> _NativePumpFds:
         _close_rust_reader_fd(reader_fd)
         raise
     return _NativePumpFds(reader_fd=reader_fd, writer_fd=writer_fd)
-
-
-def _close_native_pump_fds(native_fds: _NativePumpFds | None) -> None:
-    """Release the native descriptors when executor submission never began."""
-    if native_fds is None:
-        return
-    try:
-        _close_rust_reader_fd(native_fds.reader_fd)
-    finally:
-        _close_rust_writer_fd(native_fds.writer_fd)
 
 
 def _rollback_rust_pump_start(
@@ -148,35 +139,6 @@ def _open_rust_pump_hop_spans() -> _PumpHopSpans:
         PUMP_HOP_OPERATION_ATTRIBUTE: "rust_pump",
         PUMP_HOP_BUFFER_SIZE_ATTRIBUTE: NATIVE_PUMP_BUFFER_SIZE,
     })
-
-
-def _invoke_rust_pump(
-    rust_pump_stream: cabc.Callable[[int, int], tuple[int, bool]],
-    reader_fd: int,
-    writer_fd: int,
-) -> tuple[int, bool]:
-    """Invoke the pipeline entry point and validate its result shape once."""
-    result = rust_pump_stream(reader_fd, writer_fd)
-    if not (isinstance(result, tuple) and len(result) == _PIPELINE_PUMP_RESULT_ARITY):
-        msg = (
-            "the Rust pipeline pump must return a "
-            f"(bytes_written, downstream_closed) pair, got {type(result).__name__}"
-        )
-        raise TypeError(msg)
-    bytes_written, downstream_closed = result
-    if not isinstance(bytes_written, int) or isinstance(bytes_written, bool):
-        msg = (
-            "the Rust pipeline pump byte count must be an int, got "
-            f"{type(bytes_written).__name__}"
-        )
-        raise TypeError(msg)
-    if not isinstance(downstream_closed, bool):
-        msg = (
-            "the Rust pipeline pump close verdict must be a bool, got "
-            f"{type(downstream_closed).__name__}"
-        )
-        raise TypeError(msg)
-    return bytes_written, downstream_closed
 
 
 def _submit_rust_pump(

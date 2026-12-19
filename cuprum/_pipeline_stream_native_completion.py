@@ -21,6 +21,7 @@ from cuprum._pipeline_stream_cleanup_observation import _log_native_pump_cleanup
 from cuprum._pipeline_stream_fds import (
     _close_rust_reader_fd,
     _close_rust_state_fd,
+    _close_rust_writer_fd,
     _resume_reader_transport,
     _suppressed_teardown_failure,
 )
@@ -31,9 +32,66 @@ if typ.TYPE_CHECKING:
     import collections.abc as cabc
     import concurrent.futures as cf
 
-    from cuprum._pipeline_native_pump_types import _RustPumpCompletion, _RustPumpState
+    from cuprum._pipeline_native_pump_types import (
+        _NativePumpFds,
+        _RustPumpCompletion,
+        _RustPumpState,
+    )
 
 _LOGGER = logging.getLogger("cuprum._pipeline_streams")
+_PIPELINE_PUMP_RESULT_ARITY = 2
+
+
+def _validate_pump_bytes(value: object) -> int:
+    """Return the pipeline pump's byte count, rejecting non-integers."""
+    if not isinstance(value, int) or isinstance(value, bool):
+        msg = (
+            "the Rust pipeline pump byte count must be an int, got "
+            f"{type(value).__name__}"
+        )
+        raise TypeError(msg)
+    return value
+
+
+def _validate_pump_verdict(value: object) -> bool:
+    """Return the pipeline pump's close verdict, rejecting non-booleans."""
+    if not isinstance(value, bool):
+        msg = (
+            "the Rust pipeline pump close verdict must be a bool, got "
+            f"{type(value).__name__}"
+        )
+        raise TypeError(msg)
+    return value
+
+
+def _invoke_rust_pump(
+    rust_pump_stream: cabc.Callable[[int, int], object],
+    reader_fd: int,
+    writer_fd: int,
+) -> tuple[int, bool]:
+    """Invoke the pipeline entry point and validate its result shape once."""
+    result = rust_pump_stream(reader_fd, writer_fd)
+    if not isinstance(result, tuple) or len(result) != _PIPELINE_PUMP_RESULT_ARITY:
+        msg = (
+            "the Rust pipeline pump must return a "
+            f"(bytes_written, downstream_closed) pair, got {type(result).__name__}"
+        )
+        raise TypeError(msg)
+    bytes_written, downstream_closed = result
+    return (
+        _validate_pump_bytes(bytes_written),
+        _validate_pump_verdict(downstream_closed),
+    )
+
+
+def _close_native_pump_fds(native_fds: _NativePumpFds | None) -> None:
+    """Release the native descriptors when executor submission never began."""
+    if native_fds is None:
+        return
+    try:
+        _close_rust_reader_fd(native_fds.reader_fd)
+    finally:
+        _close_rust_writer_fd(native_fds.writer_fd)
 
 
 def _restore_rust_pump_state(state: _RustPumpState) -> None:

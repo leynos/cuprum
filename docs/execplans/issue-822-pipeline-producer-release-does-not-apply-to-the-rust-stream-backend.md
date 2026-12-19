@@ -7,11 +7,11 @@ be kept up to date as work proceeds.
 
 Status: COMPLETE — the implementation was reworked (see the decision log) to
 follow the approved Coding Plan's private pipeline entry point, keeping the
-standalone pump's drain-to-end-of-input contract. Head `4f0a336da` passed the
-full deterministic gate sequence (recorded under EP-M4), and review repairs are
-in place for the pull-request round. The residual limit is the release's own:
-it is best-effort, so a run that must settle whatever its producer does still
-needs a pipeline `timeout=`.
+standalone pump's drain-to-end-of-input contract. Head `4f0a336da` and the
+pull-request repair round passed the full deterministic gate sequence (recorded
+under EP-M4), and all review findings have been addressed for the pull-request
+round. The residual limit is the release's own: it is best-effort, so a run
+that must settle whatever its producer does still needs a pipeline `timeout=`.
 
 Issue: [#822](https://github.com/leynos/cuprum/issues/822).
 
@@ -159,6 +159,36 @@ is introduced.
       reviewed harness identities (Kani 0.67.0 / CBMC 6.8.0, 0 failures, 629 s).
       Reviews and pull-request workflows are tracked on PR #849.
 
+      The hosted run on `02c961054` exposed two platform failures. The Loom
+      model smoke test imported the test-gated `advance` helper under
+      `--cfg loom`; the Loom bridge now uses a local `advance` wrapper that
+      calls `advance_with(..., TransferMode::StopAtClose, ...)`. The Windows
+      continuation scenarios saw the CRT report a closed pipe as
+      `OSError(EINVAL)` rather than a broken pipe and ran native scenarios
+      that require POSIX; the producer maps both `EINVAL` and `EPIPE` to
+      status 42 and the scenarios skip on `win32`.
+
+      CodeRabbit's review of `02c961054` raised ten inline findings and five
+      pre-merge checks. Repair commits `d53eab048`, `8d04a461f`, `b4de6703a`,
+      and `0e274fa1b` made the capability probe report a failed native import
+      as absent capability, closed the writer when a direct pipeline load
+      fails, released the reader on cancellation of the post-close drain,
+      logged a failed reader close at `WARNING` with bounded context,
+      tightened the prefix-close assertion, removed the `SUBMITTED` race by
+      reading 512 KiB in the early-close consumer, gave the splice rig single
+      descriptor ownership, and brought the design, developer, users', and
+      migration documentation into line. They also replaced the test-only
+      capability hook with a direct `has_pipeline_pump` seam and validated
+      the native result tuple at submission.
+
+      The final repair round moved result validation and descriptor cleanup
+      into `_pipeline_stream_native_completion`, extracted the splice rig and
+      byte validators to clear CodeScene's complex-method advisory, brought
+      `_pipeline_streams` and `_pipeline_stream_native_cleanup` back under 400
+      lines, updated the descriptor-reuse spy to the tuple contract, and moved
+      the duplication-gate exception to the completion module. The final gate
+      results are recorded under `Outcomes & retrospective`.
+
 ## Surprises & Discoveries
 
 - The Rust hand-off already owns a `release_reader` seam on `_RustPumpState`,
@@ -195,6 +225,13 @@ is introduced.
   and passed on the rerun. The spelling gate likewise caught a non-oxendict
   `-isable` spelling in a new test docstring; en-GB-oxendict requires
   `recognizable`.
+- **Review repairs crossed two structural caps.** The new result validation
+  pushed `_pipeline_stream_native_cleanup` past Pylint's 400-line limit, and
+  the new splice-rig method and byte validation crossed CodeScene's
+  complex-method threshold. Moving result validation and descriptor cleanup into
+  `_pipeline_stream_native_completion`, and extracting helpers from the splice
+  rig, restored both modules to a 10.00 health score and kept the touched
+  modules under 400 lines.
 
 **Discovery: which read end releases the producer.** The producer's next write
 fails only when *every* read end of its stdout pipe is closed. The native
@@ -392,7 +429,18 @@ Outcome of this plan's acceptance: head `4f0a336da` passed the nine
 deterministic gates recorded under EP-M4, and `make boundary-kani` passed all
 13 reviewed harness identities (7 `cuprum-native-io` and 6 `cuprum-streams`;
 Kani 0.67.0, CBMC 6.8.0; 0 failures in 629 s; log
-`/tmp/boundary-kani-cuprum-822.out`). The inventory check matched
+`/tmp/boundary-kani-cuprum-822.out`). The pull-request repair round passed the
+same gates on the current head: `make check-fmt` (9 s), `make typecheck` (10 s),
+`make markdownlint` (109 s, including spelling), `make nixie` (2 s),
+`make lint-windows` (1 s, warm cache), `make test-extension` (207 s),
+`make boundary-contract` (899 s), `make lint` (1990 s, including Clippy,
+Whitaker, interrogate, duplication, spelling, and actionlint), and `make test`
+(4102 s: 6690 Python tests passed with 33 skipped, 315 nextest tests passed
+with 40 skipped, and the doctests passed). The first `make test` attempt failed
+on the descriptor-reuse spy, which was updated to the tuple contract.
+`make boundary-kani` passed all 13 reviewed harness identities again (Kani
+0.67.0, CBMC 6.8.0; 0 failures in 825 s; log
+`/tmp/boundary-kani-cuprum-issue-822-run15.out`). The inventory check matched
 `tools/kani/HARNESSES`. The focused Rust suite reports the stop-on-close
 contract from both transfer loops and the draining standalone contract, the
 Python modules pin the settle outcome, the release record, and the dispatcher
