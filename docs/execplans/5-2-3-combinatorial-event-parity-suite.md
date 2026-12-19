@@ -416,6 +416,13 @@ Other triggers:
       driver to `$SCRATCH/drive.py` before validating. The budget figures now
       read code 8,741 net lines over 46 files, unit tests 1,643 over 13
       modules, added Python 8,727 (2,507 docstring), and 52 non-ExecPlan files.
+- [x] (2026-12-19) ExecPlan completeness assessment
+      `5-2-3-execplan-2026-12-19-17` on `43dc8ba2f` (D29): one finding, the
+      historical driver had lost its summary line and exited successfully on
+      unexpected outcomes. Restored the `items, failed with violations`
+      summary and added per-cell expected-outcome validation (`bool(args.fault)
+      and not cell.is_silent`), with a non-zero exit after the summary so
+      `set -euo pipefail` stops the validation and fault loops.
 
 ## Surprises & discoveries
 
@@ -956,6 +963,18 @@ take effect when the user approves the plan.
   review on `c25106cba` were also corrected: the wall-clock observation now
   carries the `lines()` exception, and the historical procedure writes its
   driver to `$SCRATCH/drive.py` before validating.
+
+- D29. Decision (2026-12-19, assessment repair): the ExecPlan completeness
+  assessment `5-2-3-execplan-2026-12-19-17` on `43dc8ba2f` returned not clear
+  with one finding, accepted: the historical procedure's driver heredoc had
+  lost the final summary `print`, and it exited 0 when a clean cell had
+  violations or an expected fault was accepted. The driver now prints
+  `f"{args.tree.name}: {len(cells)} items, {failed} with violations"` and
+  checks each cell against `bool(args.fault) and not cell.is_silent`; it
+  collects the mismatched cell ids in `wrong` and exits non-zero after the
+  summary when any cell differs, which `set -euo pipefail` turns into a failed
+  validation or fault loop. This corrects the repeat procedure only; the
+  recorded historical passes remain as recorded (D2).
 
 ## Outcomes & retrospective
 
@@ -1863,14 +1882,22 @@ clocks = tuple(
 has_bytes = hasattr(SafeCmd, "run_bytes_sync")
 cells = [c for c in matrix.ALL_ITEMS if has_bytes or not c.is_byte_mode]
 failed = 0
+wrong = []
 for cell in cells:
     with faults.installed(args.fault):
         run = runner.run_cell(cell, runner.fresh_workdir(), clocks)
     report = check(run)
     if not run.clock_readings:
         sys.exit(f"{cell.cell_id}: injected clock never read")
-    failed += bool(report.violations)
+    violated = bool(report.violations)
+    failed += violated
+    expected = bool(args.fault) and not cell.is_silent
+    if violated != expected:
+        wrong.append(cell.cell_id)
     print(cell.cell_id, len(report.violations), dict(report.examined))
+print(f"{args.tree.name}: {len(cells)} items, {failed} with violations")
+if wrong:
+    sys.exit(f"unexpected outcomes in {len(wrong)} cells: {wrong[:5]}")
 PY
 test "$(git rev-parse 71aaf3ebe^)" = 7b86b904b99140c041c28a6258efd4fb4c8d6186
 test "$(git rev-parse c0e871fc5^)" = 4419c7c65ca514d52f10a034dd6756173500542a
@@ -1906,8 +1933,10 @@ Expected: every summary line of the first log ends `0 with violations`, with
 100 items on the 5.2.1 pair (96 cells and four concurrent items) and 112 on the
 5.2.2 pair (adding 12 byte-mode cells); within each pair the per-cell examined
 counts are identical. Every fault run ends with a non-zero violation count in
-each non-silent cell. Copy the summaries into `Artefacts and notes`, then remove
-`$SCRATCH`.
+each non-silent cell and none in a silent cell. The driver exits non-zero,
+after printing its summary, if any cell differs from its expected outcome, so
+`set -euo pipefail` stops the procedure on a regression. Copy the summaries into
+`Artefacts and notes`, then remove `$SCRATCH`.
 
 Focused loops:
 
@@ -2539,3 +2568,10 @@ The repair's checks, all run sequentially:
   driver to `$SCRATCH/drive.py`. Budget figures now read code 8,741 net lines
   over 46 files, unit tests 1,643 over 13 modules, added Python 8,727 (2,507
   docstring), and 52 non-ExecPlan files.
+- 2026-12-19: assessment repair (D29). Completeness assessment
+  `5-2-3-execplan-2026-12-19-17` on `43dc8ba2f` found that the historical
+  driver heredoc had lost its summary `print` and did not fail on unexpected
+  outcomes. The summary line is restored, each cell is checked against its
+  expected outcome (zero violations on a clean run; violations in every
+  non-silent cell and none in a silent cell with a fault), and a mismatch exits
+  non-zero after the summary so `set -euo pipefail` stops the loops.
