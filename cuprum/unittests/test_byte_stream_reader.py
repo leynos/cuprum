@@ -107,7 +107,7 @@ def test_truncation_at_settlement_drains_queued_items_first() -> None:
         queue.finalize_settlement()
         chunks = [chunk async for chunk in reader]
         assert [chunk.data for chunk in chunks] == [b"kept"], (
-            "normal terminal states must drain queued items before stopping"
+            "truncation must drain the queued chunk before iteration stops"
         )
         assert reader.closure is StreamClosure.TRUNCATED_BY_SETTLEMENT, (
             f"expected truncation, got {reader.closure!r}"
@@ -166,17 +166,30 @@ def test_byte_chunk_rejects_values_the_contract_cannot_represent() -> None:
 
 
 def test_close_after_eof_keeps_the_clean_terminal_state() -> None:
-    """Closing a reader that already reached EOF does not rewrite history."""
+    """Closing a reader that already reached EOF does not rewrite history.
+
+    The published ``EOF`` survives, but the queue is still released: a close
+    discards anything still queued, whichever state the reader reports. That
+    is the distinction the class docstring draws between the states that drain
+    and the close that does not.
+    """
 
     async def scenario() -> None:
-        """Reach EOF, then close."""
+        """Reach EOF with a queued chunk, then close."""
         reader, queue = _reader()
+        await queue.put(b"unread")
         queue.note_eof()
         queue.complete()
         await reader.wait_eof()
         await reader.aclose()
         assert reader.closure is StreamClosure.EOF, (
             f"EOF must survive a later close, got {reader.closure!r}"
+        )
+        assert queue.buffered_bytes == 0, (
+            "a close must discard the queued chunk even after EOF"
+        )
+        assert [chunk async for chunk in reader] == [], (
+            "a reader closed after EOF must yield nothing further"
         )
 
     asyncio.run(scenario())
@@ -196,6 +209,72 @@ def test_failed_iteration_keeps_raising_on_a_later_attempt() -> None:
             await anext(reader)
         assert raised.value.__cause__ is cause, (
             "the repeated attempt must still carry the original cause"
+        )
+
+    asyncio.run(scenario())
+
+
+def test_closing_a_failed_reader_stops_iteration_but_wait_eof_still_raises() -> None:
+    """A close after ``FAILED`` keeps the closure yet ends iteration normally.
+
+    ``__anext__`` checks the reader's own closed flag before it consults the
+    terminal state, so iteration calls started after closing a failed reader
+    report ordinary exhaustion while ``wait_eof()`` keeps raising the chained
+    failure. A call that was already waiting for a chunk when the failure was
+    published is the exception, and is pinned separately below.
+    """
+
+    async def scenario() -> None:
+        """Fail a reader, close it, then inspect both exit paths."""
+        reader, queue = _reader()
+        cause = RuntimeError("drain broke")
+        queue.fail(cause)
+        await reader.aclose()
+        assert reader.closure is StreamClosure.FAILED, (
+            f"a later close must keep FAILED, got {reader.closure!r}"
+        )
+        assert [chunk async for chunk in reader] == [], (
+            "iteration after a close must stop normally, not raise"
+        )
+        with pytest.raises(LiveStreamError) as raised:
+            await reader.wait_eof()
+        assert raised.value.__cause__ is cause, (
+            "the wait must still chain the original failure"
+        )
+
+    asyncio.run(scenario())
+
+
+def test_a_call_waiting_when_a_failed_reader_is_closed_still_raises() -> None:
+    """Closing after ``FAILED`` does not silence a chunk fetch already parked.
+
+    A call in ``queue.get()`` resumes after ``queue.fail()`` publishes
+    ``FAILED`` and wakes the waiter, and the terminal ``FAILED`` is what it
+    observes: it raises the chained failure rather than ordinary exhaustion.
+    A later ``close_reader()`` returns early on the existing terminal state
+    without waking anyone. Only a call whose ``__anext__`` starts after the
+    close sees the reader's closed flag first.
+    """
+
+    async def scenario() -> None:
+        """Park an ``anext`` call, fail and close the reader, then await it."""
+        reader, queue = _reader()
+        cause = RuntimeError("drain broke")
+        waiting = asyncio.create_task(anext(reader))
+        await asyncio.sleep(0)
+        assert not waiting.done(), "the fetch must be parked before the failure"
+        queue.fail(cause)
+        await reader.aclose()
+        assert reader.closure is StreamClosure.FAILED, (
+            f"the close must keep FAILED, got {reader.closure!r}"
+        )
+        with pytest.raises(LiveStreamError) as raised:
+            await waiting
+        assert raised.value.__cause__ is cause, (
+            "a parked fetch must still chain the original failure"
+        )
+        assert await anext(reader, None) is None, (
+            "a later fetch starts after the close and must stop normally"
         )
 
     asyncio.run(scenario())

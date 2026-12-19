@@ -731,13 +731,18 @@ class PipelineResult:
 Contract notes:
 
 - When output capture is enabled (`RunOutputOptions(capture=True)`, the
-  default), the final stage stdout and every stage's stderr are strings;
-  `PipelineResult.stdout` contains the final stage stdout.
+  default), the final stage stdout and every stage's stderr are strings unless a
+  `FileBackedCapture` spilled that stream to a file; a spilled text stream is
+  `None`, because text mode never reads a spill back. `PipelineResult.stdout`
+  contains the final stage stdout.
 - Interior stage stdout is still `None` because it is sent directly to the next
-  process. `require_captured()` succeeds on the final stage and raises
-  `ValueError` for an interior stage.
+  process. `require_captured()` succeeds on the final stage only when both of
+  its text payloads are present, and raises `ValueError` for an interior stage
+  and for a final stage whose text stream spilled to a file.
 - When capture is disabled (`RunOutputOptions(capture=False)`),
-  `PipelineResult.stdout` is `None`.
+  `PipelineResult.stdout` is `None`. The same field is `None` when the final
+  stage's stdout was spilled to a file; on a library-produced pipeline the
+  final stage's `captures` record tells the two apart.
 - `captures` reports the final stage's records: its stdout and its stderr.
   Interior stdout is relayed to the next stage rather than captured, so it has
   no record anywhere; an interior stage's stderr, when that stage captures it,
@@ -887,7 +892,9 @@ class BytesCommandResult:
     argv: tuple[str, ...]
     exit_code: int
     pid: int
-    stdout: bytes | None  # captured bytes, b"" when empty, None when uncaptured
+    # Captured bytes; b"" when captured and empty, and None when the stream was
+    # not captured or a spilling FileBackedCapture could not be read back.
+    stdout: bytes | None
     stderr: bytes | None
 
 
@@ -925,8 +932,13 @@ capture. The invariants that follow from that:
 
 - Captured output is the child's bytes untouched; invalid UTF-8 and embedded
   NUL survive the round trip.
-- A captured but empty stream is `b""`, and `None` still means capture was
-  disabled — the same distinction text mode draws with `""` and `None`.
+- A captured but empty stream is `b""`. `None` means the stream was not
+  captured, or a spilled `FileBackedCapture` could not be read back; on a
+  library-produced result the stream's `captures` record reports
+  `storage_failed` and the two are told apart there, while a caller-built
+  result may omit records regardless of payload. Text mode draws the same
+  `""`/`None` distinction, widened by the fact that it never reads a spill
+  back, so every spilled stream reports `None`.
 - Timeout and cancellation partial output is byte-preserving: the bytes read
   before the deadline are returned rather than decoded under a possibly wrong
   encoding.
@@ -6293,11 +6305,15 @@ reader; queued items are discarded and later live chunks are dropped from the
 reader while capture continues. `TRUNCATED_BY_SETTLEMENT` means settlement
 began before the reader reached a clean end. `FAILED` means the drain or the
 supervisor failed, and both iteration and `wait_eof()` raise `LiveStreamError`,
-chained to the original cause.
+chained to the original cause — except that iteration calls started after
+`aclose()` has closed the reader stop normally. A call already waiting for a
+chunk when the failure is published raises, as `wait_eof()` does.
 
-Normal terminal statuses drain queued items before iteration stops. `FAILED`
-takes precedence over pending items: a protocol consumer must see the failure
-rather than a silently shortened stream. The first terminal state is final, so
+`EOF` and `TRUNCATED_BY_SETTLEMENT` drain queued items before iteration stops.
+`READER_CLOSED` discards them, as does closing the reader after another
+terminal status is published, which keeps that status. `FAILED` takes
+precedence over pending items: a protocol consumer must see the failure rather
+than a silently shortened stream. The first terminal state is final, so
 `FAILED` is published only when it is the first state reached; a later failure
 is retained for settlement and never rewrites a reader's closure.
 

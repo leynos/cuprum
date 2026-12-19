@@ -266,3 +266,25 @@ already part of the caller-visible contract as
 metric event whose labels (stream and outcome) the records already carry. The
 decision is revisited if an operator needs aggregate rates rather than per-run
 records.
+
+### Amendment (2026-12-16): `READER_CLOSED` does not drain queued items
+
+The `StreamClosure` section above, and the member list before it, described
+every "normal terminal status" as draining queued items before iteration ends.
+That holds for `EOF` and `TRUNCATED_BY_SETTLEMENT` but not for `READER_CLOSED`.
+`ByteStreamReader.aclose()` calls `_ByteQueue.close_reader()`, which clears the
+queue's items and byte count before it publishes the closure, and it clears
+them even when a terminal state was already published — so a reader closed after
+`EOF` keeps `EOF` and yields nothing further. The `READER_CLOSED` member
+description, "queued items are discarded", was the accurate statement; the
+summary sentence was not.
+
+Nothing in the decision changes: `READER_CLOSED` remains a normal terminal
+state, `EOF` and `TRUNCATED_BY_SETTLEMENT` still deliver what they had queued,
+and `FAILED` still outranks pending items. The correction is to the public
+description, so the `ByteStreamReader` and `StreamClosure` docstrings, the
+users' guide, and the design document now name the draining states and the
+discarding close separately.
+`test_close_after_eof_keeps_the_clean_terminal_state` pins the discarding close
+by reaching `EOF` with a queued chunk and asserting the queue is empty
+afterwards ([#834](https://github.com/leynos/cuprum/issues/834)).

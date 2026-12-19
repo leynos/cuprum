@@ -1205,9 +1205,11 @@ Byte-exact results carry `captures` too, with the same records and meaning as
 in text mode, and `BytesPipelineResult.captures` reads the final stage exactly
 as its `stdout` does. A byte payload cannot say on its own whether a policy
 shortened it, moved it to a file, or failed to retain it, so the records are
-how a `run_bytes()` caller learns any of that. A bounded byte capture returns
-the retained bytes and reports the discarded count, and a spilled byte capture
-returns the bytes read back from its file.
+how a `run_bytes()` caller learns any of that. This separation of payload from
+record describes results the library returns: a result a caller builds by hand
+may omit its `captures` records whatever its payloads are. A bounded byte
+capture returns the retained bytes and reports the discarded count, and a
+spilled byte capture returns the bytes read back from its file.
 
 Text remains the default, and the mode is explicit: `run()` never returns bytes
 and `run_bytes()` never returns text, so a mismatch is a bug rather than a
@@ -2711,11 +2713,12 @@ process. `wait_eof()` waits for this stream's terminal state and returns it;
 `at_eof` reports whether that state is `EOF`; `closure` reports the terminal
 state or `None` while the reader is live; `capacity_waiting` reports whether
 the drain is parked waiting for this reader to make room. `aclose()` closes one
-reader without stopping the child, the other stream, or the capture.
-`capacity_waiting` is diagnostic only: a full queue is not by itself proof of
-backpressure, because a read can end exactly at the bound, whereas the flag is
-true only while a `put` is parked with no space. It clears when the consumer
-frees space, not when the notified producer resumes.
+reader without stopping the child, the other stream, or the capture; it
+discards anything that reader had queued, and keeps a terminal state that was
+already published. `capacity_waiting` is diagnostic only: a full queue is not
+by itself proof of backpressure, because a read can end exactly at the bound,
+whereas the flag is true only while a `put` is parked with no space. It clears
+when the consumer frees space, not when the notified producer resumes.
 
 `StreamClosure` has four members:
 
@@ -2726,11 +2729,16 @@ frees space, not when the notified producer resumes.
   clean end. Bytes that did not fit the queue afterwards exist only in the
   run's capture, and nowhere at all when that stream's capture is off.
 - `FAILED` — the drain or the supervisor failed. Iteration and `wait_eof()`
-  raise `LiveStreamError`, chained to the original cause.
+  raise `LiveStreamError`, chained to the original cause, except that iteration
+  calls started after `aclose()` has closed the reader stop normally. A call
+  already waiting for a chunk when the failure is published raises, as
+  `wait_eof()` does.
 
-Normal terminal states drain queued chunks before iteration stops. `FAILED`
-outranks pending chunks, so a protocol consumer sees the failure rather than a
-silently shortened stream.
+`EOF` and `TRUNCATED_BY_SETTLEMENT` drain queued chunks before iteration stops.
+`READER_CLOSED` discards them, as does closing the reader after another
+terminal state is published, which keeps that state — so read what is wanted
+before closing. `FAILED` outranks pending chunks, so a protocol consumer sees
+the failure rather than a silently shortened stream.
 
 A stream ends when every handle to its pipe is closed, not when the Python
 stream object is. `sys.stdout.close()` in a Python child leaves descriptor 1
@@ -4455,16 +4463,23 @@ enforced. When a timeout expires, Cuprum terminates the subprocess, waits for
 `TerminateProcess` on Windows), and raises `TimeoutExpired` (mirroring
 `subprocess.TimeoutExpired`).
 
-Any output already captured before the timeout fired is preserved on the
-exception: `exc.output` / `exc.stderr` hold the partial stdout/stderr (or
-`None` when `capture=False`), so callers can inspect what the command produced
-before it was killed.
+What reached the exception depends on each stream's capture policy, exactly as
+it would on a completed result; a bounded policy may also have discarded part
+of what the child wrote. `TimeoutExpired.output` and `.stderr` are
+`str | bytes | None`: text in text mode, the child's bytes in byte-exact mode,
+and `None` when the stream was not captured or a `FileBackedCapture` spilled it
+to a file that mode did not read back. A text-mode spill therefore reports
+`None`, while a byte-mode spill reports the bytes unless the read-back failed.
+A stream captured in memory that produced nothing before the deadline reports
+the empty value, `""` or `b""`, never `None`.
 
-Under `capture=True` those attributes are always strings, never `None`: a
-stream that produced nothing before the deadline reports the empty string.
-`TimeoutExpired.output` and `.stderr` remain `str | bytes | None`: they may be
-partial, are `None` when capture was disabled, and are bytes for byte-exact
-runs.
+A pipeline reports `stderr` differently. It joins the captured stderr of the
+stages that had already settled, in stage order, and the stage that was stopped
+by the deadline contributes whatever its drain had returned: in a measured
+case, a stopped second stage's stderr was absent while the first stage's was
+present. A captured pipeline `stderr` is the empty value for the pipeline's
+mode — `""` in text mode, `b""` in byte-exact mode — when no stage left any
+payload, and `None` only when that stream was not captured.
 
 Once the process has died, Cuprum gives its readers a brief, fixed window to
 observe end of file (EOF). A reader that is still waiting when the window

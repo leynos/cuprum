@@ -244,8 +244,8 @@ class TimeoutExpired(TimeoutError):  # ruff: ignore[error-suffix-on-exception-na
         Returns
         -------
         str | bytes | None
-            Captured standard output, or ``None`` when no output was
-            captured before expiry.
+            Captured standard output, or ``None`` when the stream was not
+            captured or a spilled ``FileBackedCapture`` left no payload.
         """
         return self.output
 
