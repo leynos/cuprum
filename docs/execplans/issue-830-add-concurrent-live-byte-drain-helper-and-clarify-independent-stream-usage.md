@@ -258,6 +258,13 @@ needed no budget increase, and the split-module style there is reused here.
   Addressed the hosted CodeScene failures on the rebased review head by
   parametrizing the terminate/kill held-child drain scenario and extracting the
   malformed-payload drain helpers; both files score 10.00.
+- [x] (2026-12-20) Closed the assessment verification gaps: added a direct
+  weak-reference test that the worker drops a delivered chunk before the next
+  read (it fails when `del chunk` is removed); added a coordinated deadline
+  test where `drain()` spends 1.5 s of a 3.0 s outer budget and proves `wait()`
+  expires at the original deadline rather than a restarted budget; and added
+  `_LifecycleModel` with deterministic correspondence tests for conditional
+  progress, deferred cancellation, and settlement races.
 - [ ] Milestone 4: final gate pass, draft pull request readiness, merge.
 
 ### Standing dispositions
@@ -385,7 +392,7 @@ needed no budget increase, and the split-module style there is reused here.
   900-line triggers; documentation was 696 net lines against 700 and
   configuration 2 against 25. The review repair added verification modules for
   the missing contracts, bringing the working comparison to 45 non-ExecPlan
-  files (35 code files), 4,889 net code lines, 722 documentation lines, and 1
+  files (35 code files), 5,260 net code lines, 722 documentation lines, and 1
   configuration line. The overage consists of split modules, behavioural and
   property verification, and documentation examples required by the issue and
   review rounds; no interface, dependency, or architecture trigger is exceeded.
@@ -666,8 +673,9 @@ Obligations, with the method that discharges each:
 7. No new unbounded retention. Invariant: the queue never exceeds its bound,
    and the helper releases its chunk reference before awaiting the next read,
    so no payload accumulates between callbacks. Method: the unit cases assert
-   the reader's bound after each callback and compare traced peak growth with
-   the payload size.
+   the reader's bound after each callback, compare traced peak growth with the
+   payload size, and assert through weak references that the worker holds no
+   reference to the delivered chunk at the next read.
 8. Documentation accuracy. Invariant: every published example executes and its
    assertions hold. Method: the documentation gate.
 
