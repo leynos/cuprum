@@ -548,8 +548,9 @@ Files and content:
 - `cuprum/unittests/test_byte_stream_drain.py`: the unit table above plus
   already-ended and partly consumed readers, per-stream order across many
   chunks, exact bytes including malformed UTF-8, a slow cooperative consumer,
-  omitted consumers not affecting capture, and no unbounded retention (queued
-  bytes return to zero between callbacks).
+  omitted consumers not affecting capture, and no unbounded retention (the
+  queue stays within its bound and the worker drops its delivered chunk
+  reference before the next read; a producer may refill the queue concurrently).
 - `tests/helpers/live_byte_drain_scenarios.py` (new): real-child scenarios with
   a deliberately small `max_buffered_bytes` and causal coordination — stderr
   larger than the queue before stdout begins, the symmetric stdout-first case,
