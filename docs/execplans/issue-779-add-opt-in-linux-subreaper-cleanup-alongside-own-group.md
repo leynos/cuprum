@@ -1579,8 +1579,10 @@ forced-wait remainder is asserted exactly.
 
 Round 49 closed the final review findings. Timeout translation now preserves
 the child exit timestamp already recorded by the wait instead of reading the
-clock after cleanup. Cleanup-settlement warnings use the shared fail-open
-logging boundary with a traceback, without sharing cancellation suppression or
+clock after cleanup, and post-exit collection and late-I/O timeouts report the
+expiry through the timeout event and log channels so the normal translator
+counts it once. Cleanup-settlement warnings use the shared fail-open logging
+boundary with a traceback, without sharing cancellation suppression or
 replacing the run outcome. The held stdin writer watches consumer tasks so the
 first consumer failure surfaces while the writer is still pending, and the
 supervisor control socket closes its descriptor before logging a failure.

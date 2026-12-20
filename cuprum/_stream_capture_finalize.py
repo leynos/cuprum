@@ -16,6 +16,7 @@ from cuprum._capture_cleanup import _finalize_capture_handles
 from cuprum._process_lifecycle import _shielded_cleanup
 from cuprum._stream_late_io import _late_io_after_drain, _reported_timeout
 from cuprum._subprocess_timeout import _handle_stream_timeout
+from cuprum._timeout_reporting import _report_timeout_expiry
 
 if typ.TYPE_CHECKING:
     from cuprum._capture_types import CaptureSink
@@ -64,10 +65,17 @@ async def _finalize_captures_and_raise_if_io_finished_late(
     if not _late_io_after_drain(request.execution, request.writer):
         return
     await _shielded_cleanup(_finalize_capture_handles(request.drains, request.captures))
+    timeout = _reported_timeout(request.execution)
+    _report_timeout_expiry(
+        request.execution.observation,
+        pid=request.execution.observation.started_pid,
+        configured_timeout=timeout,
+        mode="elapsed_deadline",
+    )
     _handle_stream_timeout(
         TimeoutError(),
         payloads=(request.drains[0].payload, request.drains[1].payload),
-        timeout=_reported_timeout(request.execution),
+        timeout=timeout,
         exited_at=request.exited_at,
     )
 

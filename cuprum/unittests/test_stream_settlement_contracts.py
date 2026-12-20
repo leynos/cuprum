@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses as dc
+import logging
 import types
 import typing as typ
 
@@ -259,19 +260,57 @@ def test_cancelled_line_activity_counts_as_late(timeout: float | None) -> None:
     ), "a cancelled callback must not count as completed work"
 
 
+def _assert_late_timeout_reported(
+    emitted: list[tuple[str, object]],
+    caplog: pytest.LogCaptureFixture,
+    expected: tuple[int, float],
+) -> None:
+    """Assert one timeout event and log record describe *expected*."""
+    pid, timeout = expected
+    events = [details for phase, details in emitted if phase == "timeout"]
+    assert len(events) == 1, f"one timeout event must be emitted; got {emitted!r}"
+    details = typ.cast("typ.Any", events[0])
+    assert (details.pid, details.timeout_s, details.timeout_mode) == (
+        pid,
+        timeout,
+        "elapsed_deadline",
+    ), f"the timeout event must name the expiry; got {details!r}"
+    records = [record for record in caplog.records if record.name == "cuprum.timeout"]
+    assert len(records) == 1, f"one timeout record must be logged; got {records!r}"
+    fields = vars(records[0])
+    assert (
+        fields["cuprum_pid"],
+        fields["cuprum_timeout_s"],
+        fields["cuprum_timeout_mode"],
+    ) == (pid, timeout, "elapsed_deadline"), (
+        f"the timeout record must describe the expiry; got {fields!r}"
+    )
+
+
 def test_late_io_finalizes_captures_before_raising(
     monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """A late-I/O timeout finalizes capture handles before it propagates."""
+    """A late-I/O timeout finalizes captures and reports its expiry once."""
     late = _LineActivity()
     late.begin()
     late.end(lambda: 115.0)
+    emitted: list[tuple[str, object]] = []
+
+    def record_emit(phase: str, details: object) -> None:
+        """Record one observe event."""
+        emitted.append((phase, details))
+
     execution = types.SimpleNamespace(
         supervises_descendants=True,
         timeout=10.0,
         started_at=100.0,
         on_line=object(),
         line_activity=late,
+        observation=types.SimpleNamespace(
+            started_pid=4242,
+            emit=record_emit,
+        ),
     )
     drains = (
         types.SimpleNamespace(payload="out"),
@@ -302,7 +341,10 @@ def test_late_io_finalizes_captures_before_raising(
         unexpected_clock,
     )
 
-    with pytest.raises(_SubprocessTimeoutError) as exc_info:
+    with (
+        caplog.at_level(logging.WARNING, logger="cuprum.timeout"),
+        pytest.raises(_SubprocessTimeoutError) as exc_info,
+    ):
         asyncio.run(
             _finalize_captures_and_raise_if_io_finished_late(
                 _LateIoFinalization(
@@ -320,3 +362,4 @@ def test_late_io_finalizes_captures_before_raising(
         "the late-I/O timeout must preserve the recorded exit timestamp; got "
         f"{exc_info.value.exited_at!r}"
     )
+    _assert_late_timeout_reported(emitted, caplog, (4242, 10.0))

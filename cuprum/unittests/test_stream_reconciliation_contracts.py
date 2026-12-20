@@ -307,7 +307,10 @@ async def _expire_with_settled_capture() -> None:
                 capture_stdout=None,
                 capture_stderr=None,
                 capture_bytes=False,
-                observation=None,
+                observation=types.SimpleNamespace(
+                    started_pid=None,
+                    emit=lambda _phase, _details: None,
+                ),
             ),
         ),
         tasks=tasks,

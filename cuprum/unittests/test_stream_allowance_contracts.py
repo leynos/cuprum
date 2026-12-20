@@ -162,7 +162,10 @@ def _legacy_execution() -> _SubprocessExecution:
             capture_stdout=None,
             capture_stderr=None,
             capture_bytes=False,
-            observation=None,
+            observation=types.SimpleNamespace(
+                started_pid=None,
+                emit=lambda _phase, _details: None,
+            ),
             timeout=None,
             supervises_descendants=False,
         ),
