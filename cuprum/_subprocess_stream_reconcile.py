@@ -29,6 +29,7 @@ from cuprum._subprocess_wait_types import (
     _CollectionExpiredError,
     _CollectionExpiry,
 )
+from cuprum._timeout_reporting import _report_timeout_expiry
 
 if typ.TYPE_CHECKING:
     import asyncio
@@ -110,10 +111,17 @@ def _raise_stream_timeout(
     stderr_text: str | bytes | None,
 ) -> typ.NoReturn:
     """Raise the stream timeout carrying the collected payloads."""
+    timeout = _reported_timeout(ctx.execution)
+    _report_timeout_expiry(
+        ctx.execution.observation,
+        pid=ctx.execution.observation.started_pid,
+        configured_timeout=timeout,
+        mode="elapsed_deadline",
+    )
     _handle_stream_timeout(
         exc,
         payloads=(stdout_text, stderr_text),
-        timeout=_reported_timeout(ctx.execution),
+        timeout=timeout,
         exited_at=ctx.exited_at,
     )
 
