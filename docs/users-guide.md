@@ -5846,13 +5846,13 @@ _Table 12: Aggregate fields of each `stream_telemetry` group._
 
 The telemetry observes every completed stream-operation event, including the
 bounded post-close settle that follows a native Rust pipeline hop. A
-`pipeline_transfer` group may therefore be absent when the Rust backend
-handles a pipeline hop, and a `native_hop_settle` group appears only when that
-settle runs: an absent group means the path did not run, so it is not a
-failure. No per-read or per-chunk telemetry is emitted, and the telemetry does
-not change stream read behaviour or read-size and line-ending handling.
-These artefacts are profiling output rather than production telemetry; the
-opt-in production channel is
+`pipeline_transfer` group may therefore be absent when the Rust backend handles
+a pipeline hop, and a `native_hop_settle` group appears only when that settle
+runs: an absent group means the path did not run, so it is not a failure. No
+per-read or per-chunk telemetry is emitted, and the telemetry does not change
+stream read behaviour or read-size and line-ending handling. These artefacts
+are profiling output rather than production telemetry; the opt-in production
+channel is
 [aggregate Python stream-operation events](#aggregate-python-stream-operation-events).
 
 ### Rust-pump executor-hop spans

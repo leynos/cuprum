@@ -144,9 +144,9 @@ closed outcome. Every group, and the `totals` aggregate, contains:
 - `duration_seconds`: sum of monotonic operation durations.
 
 The telemetry observes every completed stream-operation event, including the
-bounded post-close settle that follows a native Rust pipeline hop.
-Consequently, `pipeline_transfer` may be absent when the Rust backend handles a
-pipeline hop, and `native_hop_settle` appears only when that settle runs.
+bounded post-close settle that follows a native Rust pipeline hop. Consequently,
+`pipeline_transfer` may be absent when the Rust backend handles a pipeline
+hop, and `native_hop_settle` appears only when that settle runs.
 
 Read-size sweeps additionally write `read-size-sweep.json`. Its additive
 `stream_telemetry_summary` key combines the `stream_telemetry` groups from all

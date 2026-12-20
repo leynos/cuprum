@@ -625,10 +625,10 @@ Kani or by end-to-end proof claims. The final candidate's deterministic gates,
 including `make boundary-kani` with its per-harness report, are recorded in the
 PR evidence against the exact accepted head.
 
-The next assessment round found three ExecPlan items and one proof-documentation
-correction. Direct deferred hand-offs now resolve their backend before pausing
-or acquiring descriptors, so a loader exception that is not an `ImportError`
-leaves no descriptor, mode, or reader state to roll back.
+The next assessment round found three ExecPlan items and one
+proof-documentation correction. Direct deferred hand-offs now resolve their
+backend before pausing or acquiring descriptors, so a loader exception that is
+not an `ImportError` leaves no descriptor, mode, or reader state to roll back.
 `test_direct_deferred_resolution_failure_leaves_no_handoff_state` pins that
 ordering, and the native-load rollback test records the acquired pair, restored
 blocking modes, and balanced reader pause/resume. The profiling telemetry
