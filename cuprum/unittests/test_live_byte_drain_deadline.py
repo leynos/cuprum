@@ -123,3 +123,66 @@ def test_outer_timeout_covers_drain_and_subsequent_wait() -> None:
             release()
 
     asyncio.run(scenario())
+
+
+_BUDGET_S = 3.0
+_DRAIN_HOLD_S = 1.5
+
+
+def test_one_outer_timeout_budget_is_shared_by_drain_and_wait() -> None:
+    """Drain consumes part of the outer budget; wait expires at the same deadline."""
+
+    async def scenario() -> None:
+        """Spend part of one timeout in drain, then let wait hit the deadline."""
+        loop = asyncio.get_running_loop()
+        handle, release = await _start_held(
+            _CLOSED_OUTPUT_CHILD,
+            context=ExecutionContext(cancel_grace=0.2),
+        )
+        recorded: list[StreamClosures] = []
+        drain_returned = 0.0
+        started = loop.time()
+
+        async def hold_first_chunk(_chunk: ByteChunk) -> None:
+            """Hold the drain for a substantial part of the outer budget."""
+            await asyncio.sleep(_DRAIN_HOLD_S)
+
+        async def bounded_interaction() -> None:
+            """Drain and then wait inside one outer timeout budget."""
+            nonlocal drain_returned
+            async with asyncio.timeout(_BUDGET_S):
+                async with handle:
+                    closures = await handle.drain(stdout=hold_first_chunk)
+                    recorded.append(closures)
+                    drain_returned = loop.time()
+                    assert handle.result is None, "drain must not settle before wait"
+                    await handle.wait()
+
+        try:
+            with pytest.raises(TimeoutError):
+                await bounded_interaction()
+            finished = loop.time()
+            assert recorded, "the drain must complete before wait spends the rest"
+            assert recorded[0].both_ended_cleanly(), (
+                f"both streams must end cleanly, got {recorded[0]!r}"
+            )
+            assert drain_returned - started >= _DRAIN_HOLD_S * 0.8, (
+                "drain must spend a substantial part of the budget, spent "
+                f"{drain_returned - started:.2f}s"
+            )
+            assert drain_returned - started < _BUDGET_S, (
+                f"drain must finish inside the budget, spent "
+                f"{drain_returned - started:.2f}s"
+            )
+            assert finished - started < _BUDGET_S + 0.7, (
+                "wait must expire at the original outer deadline; a restarted "
+                f"{_BUDGET_S:.1f}s budget would finish near "
+                f"{drain_returned - started + _BUDGET_S:.1f}s, "
+                f"saw {finished - started:.2f}s"
+            )
+            assert handle.result is not None, "expiry must settle the held child"
+            assert not handle.result.ok, "the stopped child must not report success"
+        finally:
+            release()
+
+    asyncio.run(scenario())

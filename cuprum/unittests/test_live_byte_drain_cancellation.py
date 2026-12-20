@@ -37,6 +37,7 @@ from cuprum.unittests._byte_stream_drain_support import (
     wait_until_claimed as _wait_until_claimed,
 )
 from cuprum.unittests._live_byte_stream_support import _PYTHON
+from cuprum.unittests.test_byte_stream_claim_stateful import _LifecycleModel
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
@@ -89,6 +90,85 @@ def test_repeated_cancellation_of_a_drain_leaves_both_readers_free() -> None:
                 )
                 await asyncio.wait_for(handle.wait(), _AWAIT_TIMEOUT_S)
             finally:
+                await _stop_pending(running)
+                release()
+
+    asyncio.run(scenario())
+
+
+class _StubbornConsumer:
+    """A consumer that defers its first cancellation until told to return."""
+
+    def __init__(self) -> None:
+        """Create the events the test coordinates on."""
+        self.entered = asyncio.Event()
+        self.cancelled = asyncio.Event()
+        self.finished = asyncio.Event()
+        self._allow_return = asyncio.Event()
+
+    async def __call__(self, _chunk: ByteChunk) -> None:
+        """Catch one cancellation and wait for permission to return."""
+        self.entered.set()
+        try:
+            try:
+                await self._allow_return.wait()
+            except asyncio.CancelledError:
+                self.cancelled.set()
+                await self._allow_return.wait()
+        finally:
+            self.finished.set()
+
+    def allow_return(self) -> None:
+        """Permit the pending callback to return."""
+        self._allow_return.set()
+
+
+def test_cancelled_drain_holds_claims_until_its_pending_consumer_returns() -> None:
+    """A deferred cancellation cannot stop a worker or release claims early."""
+    model = _LifecycleModel()
+
+    async def scenario() -> None:
+        """Cancel a drain while its consumer defers the cancellation."""
+        handle, release = await _held_handle()
+        consumer = _StubbornConsumer()
+        running: asyncio.Future[typ.Any] | None = None
+
+        async with handle:
+            try:
+                running = asyncio.ensure_future(handle.drain(stdout=consumer))
+                await asyncio.wait_for(consumer.entered.wait(), _AWAIT_TIMEOUT_S)
+                model.start_drain()
+                model.deliver("stdout")
+                with pytest.raises(AssertionError, match="cannot deliver"):
+                    model.deliver("stdout")
+                model.assert_matches_claims(handle.stdout._claim, handle.stderr._claim)
+                running.cancel()
+                await asyncio.wait_for(consumer.cancelled.wait(), _AWAIT_TIMEOUT_S)
+                model.request_stop()
+                assert model.stdout_worker == "delivering", (
+                    "a pending consumer keeps its worker from stopping"
+                )
+                assert model.stderr_worker == "stopped", (
+                    "the reading stderr worker stops on cancellation"
+                )
+                with pytest.raises(AssertionError, match="cannot be released"):
+                    model.release_claims()
+                model.assert_matches_claims(handle.stdout._claim, handle.stderr._claim)
+                assert not consumer.finished.is_set(), (
+                    "the drain must wait for its pending consumer"
+                )
+                consumer.allow_return()
+                with pytest.raises(asyncio.CancelledError):
+                    await asyncio.wait_for(running, _AWAIT_TIMEOUT_S)
+                assert consumer.finished.is_set(), (
+                    "the consumer must return before the drain raises"
+                )
+                model.finish_callback("stdout")
+                model.release_claims()
+                assert model.releases == 1, "claims release exactly once"
+                model.assert_matches_claims(handle.stdout._claim, handle.stderr._claim)
+            finally:
+                consumer.allow_return()
                 await _stop_pending(running)
                 release()
 

@@ -15,6 +15,13 @@ directly, so a gate that never refused anything fails rather than passing
 vacuously. FizzBee is unavailable
 on this host (``command -v fizzbee`` fails), so this Hypothesis state machine is
 the justified equivalent for a pure, synchronous, single-loop predicate.
+
+The claim model alone does not describe when a worker may progress, when a
+pending callback blocks stopping, or how cancellation and settlement race the
+claim slots. ``_LifecycleModel`` adds that ordering; the deterministic
+correspondence cases in ``test_live_byte_drain_cancellation.py`` and
+``test_live_byte_drain_settlement_race.py`` drive the real helper through those
+transitions and compare the observed claims and pending callback.
 """
 
 from __future__ import annotations
@@ -89,6 +96,122 @@ class _ClaimModel:
     def close(self, stream: str) -> None:
         """Record that *stream*'s reader was closed."""
         setattr(self, f"closed_{stream}", True)
+
+
+class _LifecycleModel:
+    """Specification of drain workers, callbacks, cancellation, and settlement.
+
+    The claim model above describes ownership; this model describes the
+    transitions around it. Each stream is ``reading``, ``delivering`` (its
+    consumer callback is awaiting return) or ``stopped``. A drain begins
+    atomically with both claims held. Conditional progress means a delivery
+    starts only from ``reading`` and no next delivery occurs while
+    ``delivering``; a stop request moves ``reading`` streams to ``stopped`` but
+    leaves a ``delivering`` stream pending until its callback returns.
+    Settlement may begin during an active drain and changes closures, never
+    claims. Claims release only when both streams stopped, and only once.
+
+    Assumptions and bounds: consumers are cooperative and eventually return;
+    cancellation is delivered at an await boundary; a callback that defers or
+    suppresses cancellation delays stopping; settlement may race an active
+    drain. Safety and ordering are asserted, not eventual completion of an
+    arbitrary callback.
+    """
+
+    def __init__(self) -> None:
+        """Start idle with both claims free and no worker running."""
+        self.stdout = _StreamClaim.FREE
+        self.stderr = _StreamClaim.FREE
+        self.stdout_worker = "idle"
+        self.stderr_worker = "idle"
+        self.drain_open = False
+        self.stop_requested = False
+        self.settlement_started = False
+        self.releases = 0
+
+    def start_drain(self) -> None:
+        """Acquire both claims atomically and start both workers reading."""
+        assert self.stdout is _StreamClaim.FREE, (
+            "a drain starts only from free stdout and stderr claims"
+        )
+        assert self.stderr is _StreamClaim.FREE, (
+            "a drain starts only from free stdout and stderr claims"
+        )
+        assert self.stdout_worker == "idle", (
+            "a second drain cannot start over running stdout workers"
+        )
+        assert self.stderr_worker == "idle", (
+            "a second drain cannot start over running stderr workers"
+        )
+        self.stdout = _StreamClaim.DRAIN
+        self.stderr = _StreamClaim.DRAIN
+        self.stdout_worker = "reading"
+        self.stderr_worker = "reading"
+        self.drain_open = True
+
+    def deliver(self, stream: str) -> None:
+        """Enter *stream*'s consumer callback, if conditional progress allows."""
+        worker = f"{stream}_worker"
+        state = getattr(self, worker)
+        assert state == "reading", (
+            f"{stream} cannot deliver a chunk while its worker is {state}"
+        )
+        assert not self.stop_requested, "a stopping drain must not start a delivery"
+        setattr(self, worker, "delivering")
+
+    def finish_callback(self, stream: str) -> None:
+        """Return *stream*'s consumer callback and observe a pending stop."""
+        worker = f"{stream}_worker"
+        state = getattr(self, worker)
+        assert state == "delivering", (
+            f"{stream} has no pending callback to finish, worker is {state}"
+        )
+        setattr(self, worker, "stopped" if self.stop_requested else "reading")
+
+    def end_stream(self, stream: str) -> None:
+        """Record that *stream*'s reader reached its terminal closure."""
+        worker = f"{stream}_worker"
+        state = getattr(self, worker)
+        assert state == "reading", f"{stream} cannot end while its worker is {state}"
+        setattr(self, worker, "stopped")
+
+    def request_stop(self) -> None:
+        """Cancel the drain, stopping idle readers but not pending callbacks."""
+        assert self.drain_open, "a stop request needs an active drain"
+        self.stop_requested = True
+        for stream in ("stdout", "stderr"):
+            worker = f"{stream}_worker"
+            if getattr(self, worker) == "reading":
+                setattr(self, worker, "stopped")
+
+    def begin_settlement(self) -> None:
+        """Race settlement against an active drain without touching claims."""
+        assert self.drain_open, "a settlement race needs an active drain"
+        self.settlement_started = True
+
+    def release_claims(self) -> None:
+        """Release both drain claims only after both workers stopped."""
+        if not self.drain_open:
+            return
+        assert self.stdout_worker == "stopped", (
+            "claims cannot be released while a worker is pending or reading"
+        )
+        assert self.stderr_worker == "stopped", (
+            "claims cannot be released while a worker is pending or reading"
+        )
+        self.stdout = _StreamClaim.FREE
+        self.stderr = _StreamClaim.FREE
+        self.drain_open = False
+        self.releases += 1
+
+    def assert_matches_claims(self, stdout: _StreamClaim, stderr: _StreamClaim) -> None:
+        """Require the real claim slots to equal this model's claims."""
+        assert stdout is self.stdout, (
+            f"stdout claim drifted: {stdout!r} != {self.stdout!r}"
+        )
+        assert stderr is self.stderr, (
+            f"stderr claim drifted: {stderr!r} != {self.stderr!r}"
+        )
 
 
 class _ClaimMachine(RuleBasedStateMachine):
