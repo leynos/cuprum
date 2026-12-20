@@ -252,6 +252,12 @@ needed no budget increase, and the split-module style there is reused here.
   negative controls. The sequential control now waits for observed stderr
   backpressure before marking readiness, and `_consume` releases its chunk
   local between callbacks.
+- [x] (2026-12-20) Rebased onto `18c5d5c27`, retaining both 2026-12-16
+  amendments in ADR-032, and passed the rebased full `make test` with reduced
+  worker counts after two timing-sensitive main tests failed under host load.
+  Addressed the hosted CodeScene failures on the rebased review head by
+  parametrizing the terminate/kill held-child drain scenario and extracting the
+  malformed-payload drain helpers; both files score 10.00.
 - [ ] Milestone 4: final gate pass, draft pull request readiness, merge.
 
 ### Standing dispositions
@@ -379,7 +385,7 @@ needed no budget increase, and the split-module style there is reused here.
   900-line triggers; documentation was 696 net lines against 700 and
   configuration 2 against 25. The review repair added verification modules for
   the missing contracts, bringing the working comparison to 45 non-ExecPlan
-  files (35 code files), 4,887 net code lines, 722 documentation lines, and 1
+  files (35 code files), 4,889 net code lines, 722 documentation lines, and 1
   configuration line. The overage consists of split modules, behavioural and
   property verification, and documentation examples required by the issue and
   review rounds; no interface, dependency, or architecture trigger is exceeded.
