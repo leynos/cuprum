@@ -36,6 +36,8 @@ from cuprum._pipeline_dispatch_hooks import (
 )
 from cuprum._pipeline_dispatch_hooks import (
     _PumpStreamDispatchPlan,
+    _resolve_dispatch_backend,
+    _with_pipeline_backend,
     make_pump_dispatch_plan,
 )
 from cuprum._pipeline_native_pump_types import (
@@ -45,7 +47,10 @@ from cuprum._pipeline_native_pump_types import (
 from cuprum._pipeline_pipe_tasks import (
     _create_pipe_tasks as _create_pipe_tasks_with_context,
 )
-from cuprum._pipeline_pump_entry import PipelinePumpAvailability
+from cuprum._pipeline_pump_entry import (
+    PipelinePumpAvailability,
+    PipelinePumpBackend,
+)
 from cuprum._pipeline_stream_fds import (
     _pause_reader_transport,
     _resume_reader_transport,
@@ -204,7 +209,7 @@ async def _pump_over_raw_fds(
     _release_activated_rust_pump_hold(state)
     closed = await _run_rust_pump_with_blocking_fds(
         state=state,
-        pipeline_backend=dispatch.pipeline_backend,
+        pipeline_backend=_resolve_dispatch_backend(dispatch),
     )
     if closed:
         return _RustHopResult.DOWNSTREAM_CLOSED
@@ -236,9 +241,8 @@ class _RustHopResult(enum.StrEnum):
     DOWNSTREAM_CLOSED = "downstream_closed"
 
 
-def _pipeline_backend_can_pump(dispatch: _PumpStreamDispatchPlan) -> bool:
+def _pipeline_backend_can_pump(pipeline_backend: PipelinePumpBackend) -> bool:
     """Report a declined pipeline backend and return whether it can pump."""
-    pipeline_backend = dispatch.pipeline_backend
     if pipeline_backend.availability is PipelinePumpAvailability.LOAD_FAILED:
         _pump_obs._log_native_pump_handoff_failed(
             _LOGGER,
@@ -283,7 +287,10 @@ async def _try_rust_pump(
     # Probe after extraction, so a hop that has no descriptors reports that
     # rather than the capability, and before pausing or duplicating anything,
     # so an older wheel's draining pump never takes ownership of this hop.
-    if not _pipeline_backend_can_pump(dispatch):
+    # Resolution stays here so Python-selected dispatch never loads the native
+    # extension.
+    pipeline_backend = _resolve_dispatch_backend(dispatch)
+    if not _pipeline_backend_can_pump(pipeline_backend):
         return _RustHopResult.DECLINED
 
     return await _run_rust_pump(
@@ -294,7 +301,7 @@ async def _try_rust_pump(
             writer_fd=writer_fd,
             cleanup_grace_s=dispatch.cleanup_grace_s,
         ),
-        dispatch=dispatch,
+        dispatch=_with_pipeline_backend(dispatch, pipeline_backend),
     )
 
 

@@ -36,10 +36,12 @@ from cuprum.unittests._pump_stream_dispatch_support import (
     _fake_python_fallback,
     _make_blocking_fd_spy,
     _nonblocking_pipe_pair,
-    _ReaderWithoutPause,
     _run_with_inline_executor,
-    _WriterWithoutPause,
     clear_backend_caches,
+)
+from cuprum.unittests._pump_stream_dispatch_transport_support import (
+    _ReaderWithoutPause,
+    _WriterWithoutPause,
 )
 
 __all__ = ["clear_backend_caches"]

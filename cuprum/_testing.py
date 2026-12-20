@@ -66,17 +66,19 @@ def install_pump_dispatch_overrides(
 ) -> None:
     """Inject explicit dispatch values at the public pipeline edge for a test.
 
-    Production resolves the pipeline backend and dispatch dependencies once
-    when it creates the inter-stage tasks. Tests that need a synthetic
-    descriptor extractor, observer, or fallback pump pass the explicit values
-    here, so no mutable production seam is consulted.
+    Production defers the pipeline backend probe until a hop actually needs
+    the Rust pipeline pump, so Python dispatch never imports the native
+    extension. Tests that need a synthetic descriptor extractor, observer, or
+    fallback pump pass the explicit values here, so no mutable production seam
+    is consulted.
 
     Parameters
     ----------
     monkeypatch : pytest.MonkeyPatch
         Patch manager that scopes the replacement to one test.
     pipeline_backend : PipelinePumpBackend | None
-        Optional explicit backend; ``None`` keeps the production resolution.
+        Optional explicit backend; ``None`` defers to production resolution
+        when a Rust hop reaches dispatch.
     dependencies : _PumpStreamDispatchDependencies | None
         Optional explicit dispatch dependencies; ``None`` keeps the defaults.
     """

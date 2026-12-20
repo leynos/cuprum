@@ -3443,11 +3443,15 @@ dispatch dependencies carry `permit_closing_reader=True`. Production
 `_PumpStreamDispatchDependencies()` defaults leave it false. A real hand-off
 derives its worker descriptor from the transport and keeps the decline. The
 permitted verdict carries no resume hook, because nothing was paused.
-`make_pump_dispatch_plan()` bundles the resolved backend, dependency record,
-cleanup grace, and read size for one dispatch edge. Tests that need the
-synthetic supply build a plan with their dependency record and pass it to
-`_create_pipe_tasks`, or install it through `install_pump_dispatch_overrides`,
-so no mutable production seam exists for a later test to inherit.
+`make_pump_dispatch_plan()` bundles an optional explicit backend, dependency
+record, cleanup grace, and read size for one dispatch edge. When the plan
+carries no backend, production resolves the capability only in
+`_try_rust_pump`, after raw descriptor extraction and before pausing or
+duplicating anything; Python-selected dispatch therefore never imports the
+native extension. Tests that need the synthetic supply build a plan with their
+dependency record and pass it to `_create_pipe_tasks`, or install it through
+`install_pump_dispatch_overrides`, so no mutable production seam exists for a
+later test to inherit.
 
 Cancellation is handled explicitly. `run_in_executor` cannot interrupt the
 worker thread running the Rust pump. `_run_rust_pump_with_blocking_fds` shields
@@ -7625,10 +7629,13 @@ reader, apply the platform step, and only then call the native entry point.
 `_prepare_rust_pump_call` performs that sequence for both pump entry points
 while Python still owns the writer; the pipeline entry point then transfers the
 writer and returns the pipeline's `(bytes_written, downstream_closed)` pair.
-`_pipeline_pump_entry.resolve_pipeline_pump_backend()` performs the per-hop
-capability probe through the loader on each call. It returns a typed
-`PipelinePumpBackend`: `AVAILABLE` with the entry point, `ABSENT` for a wheel
-without the symbol, or `LOAD_FAILED` retaining the original `ImportError`.
+`_pipeline_pump_entry.resolve_pipeline_pump_backend()` performs the capability
+probe through the loader on each call. It returns a typed `PipelinePumpBackend`:
+`AVAILABLE` with the entry point, `ABSENT` for a wheel without the symbol, or
+`LOAD_FAILED` retaining the original `ImportError`. Dispatch plans may carry an
+explicit backend, but production builds the plan without one and resolves it
+lazily only when a Rust hop reaches the capability check after raw descriptor
+extraction, so a Python-selected hop never loads the native extension.
 Resolution, loading, and pipeline preparation accept an optional
 `native_loader` callable; production omits it and uses the shared loader, while
 tests inject an explicit loader or backend at the edge rather than patching
@@ -7777,24 +7784,29 @@ the running byte total and the latched `writer_open` flag — is factored into a
 pure, `io::Error`-free state machine in `src/pump_machine.rs`.
 
 [Cuprum design](cuprum-design.md) §13.7, "Read/write fallback state machine",
-is the normative reference for this API: it carries `advance`'s full signature
-and the reasoning behind its shape. The notes below record the conventions that
-govern using it, and name the types so a reader arriving from the `io_utils`
-sections above knows what to look for.
+is the normative reference for this API: it carries `advance_with`'s full
+signature, the `TransferMode` contract, and the reasoning behind the shape. The
+notes below record the conventions that govern using it, and name the types so
+a reader arriving from the `io_utils` sections above knows what to look for.
 
-`advance` is the machine's only production entry point. It takes a `PumpState`
-by mutable reference, the raw read length, and a closure that performs one
-write, and it returns a `Flow` — `Continue` to keep reading, or `Stop` on end
-of input. `PumpState` holds exactly the two values the loop must not get wrong,
-the running `total_written` total and the latched `writer_open` flag, exposed
+`advance_with` is the shared transition policy. It takes a `PumpState` by
+mutable reference, the raw read length, a `TransferMode`, and a closure that
+performs one write, and it returns a `Flow` — `Continue` to keep reading,
+`Stop` on end of input, or `DownstreamClosed` when the writer latches closed.
+`TransferMode::DrainToEof` is the standalone pump's continuing post-close
+policy; `TransferMode::StopAtClose` is the pipeline hop's stopping policy.
+`PumpState` holds exactly the two values the loop must not get wrong, the
+running `total_written` total and the latched `writer_open` flag, exposed
 through `total_written()` and `writer_open()` accessors rather than as public
-fields, so only the machine may move them.
+fields, so only the machine may move them. The `#[cfg(test)]` `advance` wrapper
+remains as an `advance_with` call fixed to `DrainToEof` for existing tests;
+production code calls `advance_with` through the read/write loop.
 
-`advance` owns both decisions the loop would otherwise have to make for itself:
-a zero-length read is end of input, anything else is a chunk; and the write
-runs **only** for a chunk read while the writer is still open.
-`pump_stream_files_readwrite`, the property tests, and the bounded proofs all
-go through it, so there is one definition of that policy rather than three
+`advance_with` owns both decisions the loop would otherwise have to make for
+itself: a zero-length read is end of input, anything else is a chunk; and the
+write runs **only** for a chunk read while the writer is still open.
+`pump_stream_with_io` in `src/transfer.rs`, the property tests, and the bounded
+proofs all go through it, so there is one definition of that policy rather than
 copies that could drift.
 
 The write closure yields a `WriteEvent`, the machine's `io::Error`-free view of
@@ -7808,12 +7820,14 @@ Genuinely fatal failures never reach the machine at all — they propagate as
 `PumpError` — which is what keeps `pump_machine` free of `io::Error` and so
 tractable for Kani. Re-use policy: a new caller of the machine must classify
 its writes through `classify_write` rather than constructing a `WriteEvent`
-inline, otherwise "non-fatal" stops having one definition.
+inline, otherwise "non-fatal" stops having one definition. Byte totals use
+saturating `u64` addition, so the monotonicity invariant holds even at the
+integer bound.
 
 The precondition is enforced by the type rather than by a check. Internally
-`advance` builds a private `Transition` — `Wrote(WriteEvent)`, `Drained`, or
-`Eof` — and `Wrote` is constructible only on the branch that has already
-established the writer is open. An earlier API took a read event and an
+`advance_with` builds a private `Transition` — `Wrote(WriteEvent)` or `Eof` —
+and `Wrote` is constructible only on the branch that has already established
+the writer is open. An earlier API took a read event and an
 `Option<WriteEvent>` independently, which let a caller pass a write for an EOF
 read or for a closed writer; both were silently ignored, so the precondition
 lived in a doc comment. Making those states unrepresentable also removed the
@@ -7827,7 +7841,7 @@ separately by the compile-fail doctests on the `mod pump_machine` declaration in
 child module, reproducing the relationship `lib.rs` has with it; one asserts
 the compiler's refusal to build a `Transition::Wrote` from the parent and the
 other its refusal to name `step`. Widening either item, even to `pub(crate)`,
-fails its doctest, so the "`advance` is the only constructor" claim cannot
+fails its doctest, so the "`advance_with` is the only constructor" claim cannot
 quietly stop being true.
 
 Whether the write *ran* is what the tests assert, not merely its effect: a
@@ -7835,23 +7849,41 @@ dropped precondition would leave the resulting state identical and differ only
 in having performed a spurious write, so the drivers report invocation.
 
 Extracting the decision this way lets it be checked without descriptors:
-proptests fold random scripts of `(read_len, WriteEvent)` through `advance` to
-assert the total is monotonic, the writer never reopens once a broken pipe
-latches it closed, a closed writer drains without accruing bytes, the loop
-stops exactly on a zero-length read, and the write runs exactly when the
-transition permits it. Kani proves the same invariants over unbounded byte
-counts and arbitrary starting states in `src/pump_machine_kani_proofs.rs`
-(`#[cfg(kani)]`, so outside the commit gate), closing the model-checking
-follow-up from issue `#84`. Those proofs target `advance` rather than the
-private `step`, because `advance` is where the precondition lives — proving
-`step` in isolation would establish nothing about a closed writer.
+proptests drive random scripts of `(read_len, WriteEvent)` through the machine
+under `StopAtClose` to assert the total is monotonic, the writer never reopens
+once a broken pipe latches it closed, a closed writer invokes no write and
+accrues no bytes, the loop stops exactly on a zero-length read, and the write
+runs exactly when the transition permits it. Kani proves the same
+pure-state-machine invariants over symbolic read lengths, symbolic write byte
+counts, and arbitrary starting states in `src/pump_machine_kani_proofs.rs`
+(`#[cfg(kani)]`, so outside the commit gate), covering both `StopAtClose` and
+`DrainToEof` behaviour — the draining branch continues without writing while
+the writer stays latched closed — and closing the model-checking follow-up from
+issue `#84`. Those proofs target `advance_with` rather than the private `step`,
+because `advance_with` is where the precondition lives — proving `step` in
+isolation would establish nothing about a closed writer. The byte total uses
+saturating `u64` arithmetic, so the assertions establish monotonicity, not an
+exact mathematical total beyond `u64::MAX`, and write counts are not related to
+the read length. The draining proof assumes a non-zero read where it asserts
+`Continue`, because a zero-length read is end of input and is covered by the
+separate EOF harness. These are bounded results: they do not prove unbounded
+iteration, eventual EOF while draining, descriptor cleanup, error
+classification, scheduling, or producer termination.
 
-Neither the proptests nor the proofs call `advance` directly. Both go through
-`drive`, a `#[cfg(any(test, kani))]` helper beside it that supplies the write
-closure and returns the `Flow` alongside whether the closure was invoked. That
-is deliberate: it keeps the two harnesses driving the machine identically, and
-it is where the "was the write attempted?" observable comes from. Add new
+Neither the proptests nor the proofs call `advance_with` directly. Both go
+through `drive`, a `#[cfg(any(test, kani))]` helper beside it that supplies the
+write closure and returns the `Flow` alongside whether the closure was invoked.
+That is deliberate: it keeps the two harnesses driving the machine identically,
+and it is where the "was the write attempted?" observable comes from. Add new
 harnesses through `drive` rather than reconstructing the closure in each one.
+
+Kani's scope is the pure state machine. The Linux `splice` path shares the
+`TransferMode` and `PumpSummary` contract but has its own `accumulate_splices`
+and `finish_after_close` loop rather than calling `advance_with`; its behaviour
+is covered by separate Rust unit tests and Unix BDD scenarios. The Kani
+harnesses likewise do not prove descriptor I/O, error mapping, or end-to-end
+producer release; those are covered by the Rust transfer tests, the
+extension-gated regressions, and the pipeline lifecycle tests.
 
 The path emits bounded `tracing` diagnostics at the three boundaries operators
 need visibility into: support detection logs a `debug` event when the
@@ -7958,9 +7990,10 @@ a completion callback. The bounded model in `rust/cuprum-rust/tests/loom.rs`
 represents those actors explicitly and maps each resource and transition to
 production code in [Native-pump Loom model](design-loom-native-pump-model.md).
 It uses Loom's replacement mutex, atomics, cell, and thread primitives for the
-modelled state, then reuses the production `pump_machine::advance` transition
-function and the `with_borrowed_reader` `ManuallyDrop` ownership model. It does
-not introduce concurrency primitives into the synchronous production
+modelled state, then reuses the production `pump_machine::advance_with`
+transition policy with `TransferMode::StopAtClose` through the Loom support
+wrapper, plus the `with_borrowed_reader` `ManuallyDrop` ownership model. It
+does not introduce concurrency primitives into the synchronous production
 splice/read-write loop.
 
 Run the full bounded set locally with:

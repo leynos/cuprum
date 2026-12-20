@@ -4504,8 +4504,11 @@ The Rust extension exposes four functions via PyO3: `rust_pump_stream`,
 callers rely on. `rust_pump_pipeline_stream` is the private pipeline entry
 point: it stops at a downstream close and returns
 `(bytes_written, downstream_closed)`, and pipeline hops route through it when
-`resolve_pipeline_pump_backend()` reports `AVAILABLE`. A wheel that predates
-that entry point resolves as `ABSENT` and declines each hop with
+the deferred `resolve_pipeline_pump_backend()` check reports `AVAILABLE` after
+raw descriptor extraction. The dispatch plan carries an optional explicit
+backend and otherwise resolves it only when a Rust hop reaches that check, so a
+hop selected for the Python backend never imports the native extension. A wheel
+that predates that entry point resolves as `ABSENT` and declines each hop with
 `pipeline_pump_unavailable`; a native installation that cannot be loaded
 resolves as `LOAD_FAILED` and declines with `native_load_failed`, so a broken
 installation is not disguised as an old wheel. Both declines fall back to the
@@ -5385,35 +5388,44 @@ outcome moves the running byte total and the latched writer state — in a pure,
 `io::Error`-free state machine in `rust/cuprum-streams/src/pump_machine.rs`,
 separate from the descriptor I/O that feeds it.
 
-`advance` is the whole public surface. It takes a `PumpState`, the length just
-read, and a closure that performs one write, and it returns a `Flow`
-(`Continue` /`Stop`):
+`advance_with` is the shared transition policy. It takes a `PumpState`, the
+length just read, a `TransferMode`, and a closure that performs one write, and
+it returns a `Flow` (`Continue` / `Stop` / `DownstreamClosed`):
 
 ```rust,ignore
-pub(crate) fn advance<E>(
+pub(crate) fn advance_with<E>(
     state: &mut PumpState,
     read_len: usize,
+    mode: TransferMode,
     write_once: impl FnOnce() -> Result<WriteEvent, E>,
 ) -> Result<Flow, E>;
 ```
 
+`TransferMode` carries the one policy difference between the two pump contracts:
+`DrainToEof` keeps reading after a downstream close for the standalone pump,
+while `StopAtClose` stops the pipeline hop so its caller can release the
+reader. The read/write loop (`pump_stream_with_io` in `transfer.rs`) calls
+`advance_with` with the mode chosen by the public entry point. The test-only
+`advance` wrapper remains as an `advance_with` call fixed to `DrainToEof`;
+production code does not call it directly.
+
 Taking the *raw read length* rather than a pre-built read event is what puts
-the loop's write precondition inside the machine: `advance` calls `write_once`
-only for a non-zero read while the writer is still open, and otherwise drains
-or stops without calling it at all. So `pump_stream_files_readwrite` and the
-property tests cannot disagree about that rule — neither one gets to decide it.
+the loop's write precondition inside the machine: `advance_with` calls
+`write_once` only for a non-zero read while the writer is still open, and
+otherwise drains or stops without calling it at all. So
+`pump_stream_files_readwrite` and the property tests cannot disagree about that
+rule — neither one gets to decide it.
 
 The precondition is then encoded in the type system rather than re-checked. A
-private `Transition` (`Wrote`/`Drained`/`Eof`) is constructed only by
-`advance`, so "wrote a chunk after the writer latched closed" is not a
-representable state and the internal `step` needs no defensive `writer_open`
-check — a second check would only mask a caller that got it wrong. Because that
-argument rests on `Transition` and `step` remaining module-private, a
-compile-fail doctest for each, on the `mod pump_machine` declaration in
-`cuprum-streams/src/lib.rs`, holds the boundary: each fails if its item is
-widened, even to `pub(crate)`. Compile-time contracts are doctests and ordinary
-test code rather than `trybuild` cases, so that none is compiled by a nested
-build inside a timed test
+private `Transition` (`Wrote`/`Eof`) is constructed only by `advance_with`, so
+"wrote a chunk after the writer latched closed" is not a representable state
+and the internal `step` needs no defensive `writer_open` check — a second check
+would only mask a caller that got it wrong. Because that argument rests on
+`Transition` and `step` remaining module-private, a compile-fail doctest for
+each, on the `mod pump_machine` declaration in `cuprum-streams/src/lib.rs`,
+holds the boundary: each fails if its item is widened, even to `pub(crate)`.
+Compile-time contracts are doctests and ordinary test code rather than
+`trybuild` cases, so that none is compiled by a nested build inside a timed test
 ([ADR-027](adrs/adr-0027-compile-contracts-in-the-build-graph.md)).
 
 `io_utils::classify_write` is the adapter between the two halves. It collapses
@@ -5421,16 +5433,36 @@ build inside a timed test
 `WriteEvent` (`Complete { bytes }` / `Closed { bytes }`), so a broken pipe or
 connection reset latches the writer closed carrying the bytes accepted before
 the failure, while genuinely fatal failures propagate as `PumpError` and never
-reach the machine at all.
+reach the machine at all. Byte accounting uses saturating `u64` addition, so
+the running total is monotonic even at the integer bound.
 
-Keeping the decision `io::Error`-free is what makes it verifiable: proptests
-fold random event scripts through `advance`, and Kani proves the same
-invariants — the total is monotonic, the writer never reopens once latched, a
-closed writer accrues no further bytes and stops the loop, and the loop stops
-exactly on end of input or a downstream close — over unbounded byte counts and
-arbitrary starting states. That is deliberately unlike the splice path, whose
-`io::Error` values are not Kani-tractable; the developers' guide records the
-commands and the bounds.
+Keeping the decision `io::Error`-free is what makes it verifiable. Proptests
+fold random event scripts through `drive`, a `#[cfg(any(test, kani))]` helper
+that calls `advance_with`, under `StopAtClose`; Kani proves the
+pure-state-machine invariants over symbolic read lengths, symbolic write byte
+counts, and arbitrary starting states: the total is monotonic across steps, the
+writer never reopens once latched, a closed writer accrues no further bytes and
+invokes no write, the loop stops exactly on end of input or a downstream close
+in `StopAtClose` mode, and `DrainToEof` continues without writing while the
+writer stays latched closed. The byte total uses saturating `u64` arithmetic,
+so the assertions establish monotonicity, not an exact mathematical total beyond
+`u64::MAX`, and write counts are not related to the read length. The draining
+harness assumes a non-zero read where it asserts `Continue`, because a
+zero-length read is end of input and is covered by the separate EOF harness.
+The compile-fail doctests pin the module privacy that makes those proofs
+meaningful, not the transfer behaviour itself. These are bounded results: they
+do not prove unbounded iteration, eventual EOF while draining, descriptor
+cleanup, error classification, scheduling, or producer termination.
+
+Kani's scope stops at that pure state machine. The Linux `splice` path in
+`splice/mod.rs` shares the `TransferMode` and `PumpSummary` contract but has
+its own `accumulate_splices` and `finish_after_close` loop rather than calling
+`advance_with`; its behaviour is covered by separate Rust unit tests and Unix
+BDD scenarios, not by these harnesses. Nor do the harnesses prove descriptor
+I/O, error mapping, or the end-to-end pipeline producer-release lifecycle,
+which are covered by the Rust transfer tests, the extension-gated regressions,
+and the pipeline behavioural tests. The developers' guide records the commands
+and the bounds.
 
 ### 13.8 Build and Distribution
 

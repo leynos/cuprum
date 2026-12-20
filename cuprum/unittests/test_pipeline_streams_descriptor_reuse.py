@@ -26,9 +26,11 @@ from cuprum._pipeline_dispatch_hooks import (
 from cuprum._pipeline_pump_entry import resolve_pipeline_pump_backend
 from cuprum._testing import set_rust_availability_for_testing
 from cuprum.unittests._pump_stream_dispatch_support import (
-    _RecordingWriter,
     _run_with_inline_executor,
     clear_backend_caches,
+)
+from cuprum.unittests._pump_stream_dispatch_transport_support import (
+    _RecordingWriter,
 )
 
 __all__ = ["clear_backend_caches"]

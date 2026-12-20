@@ -685,6 +685,13 @@ five-second default and recorded no samples; these two runs supersede it.
 
 Table 5. Current 13-identity supervised Kani measurements.
 
+The harness names recorded in Tables 4 and 5 are those reported at the measured
+commits. `closed_writer_drains_without_writing` and `loop_stops_exactly_on_eof`
+were later renamed to `closed_writer_stops_without_writing` and
+`loop_stops_on_eof_or_a_downstream_close`; the live inventory is
+`tools/kani/HARNESSES`, and each candidate's own `make boundary-kani` report is
+the evidence for that candidate.
+
 | Harness                                                                                | Run 47137505016 (0.1 s)                     | Run 47138570802 (0.1 s)                     |
 | -------------------------------------------------------------------------------------- | ------------------------------------------- | ------------------------------------------- |
 | `cuprum-native-io::fd_ownership_kani_proofs::an_unsuppressed_owning_handle_closes`     | passed, 3.09 s, 270 MiB peak, 14669 MiB min | passed, 4.17 s, 269 MiB peak, 14455 MiB min |

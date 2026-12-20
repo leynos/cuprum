@@ -4,8 +4,10 @@ The Rust worker writes the hop's bytes, so the Python coordinator cannot report
 a ``pipeline_transfer`` for a native hop: the transfer already happened, and
 counting the settle as one would both understate it and double-count the
 reader. The settle therefore runs as its own observed operation, and these
-tests pin that the dispatcher actually drives it. They are the wiring half of
-the contract whose outcome and release are pinned directly in
+tests pin that the dispatcher actually drives it. They also pin that a real
+buffered-prefix close releases its descriptor pair without submitting a worker
+and still runs the bounded settlement. They are the wiring half of the contract
+whose outcome and release are pinned directly in
 ``test_native_pump_early_close_release.py``.
 """
 
@@ -18,11 +20,17 @@ from unittest import mock
 
 import pytest
 
-from cuprum import _pipeline_stream_fds, _pipeline_streams
+from cuprum import (
+    _pipeline_stream_native_cleanup,
+    _pipeline_streams,
+)
 from cuprum._pipeline_dispatch_hooks import (
     _PumpStreamDispatchDependencies,
     make_pump_dispatch_plan,
 )
+from cuprum._testing import set_rust_availability_for_testing
+from cuprum.pump_events import PumpEvent, RustPumpHandoffOutcome
+from cuprum.pump_observation import observe_pump
 from cuprum.stream_events import (
     StreamOperation,
     StreamOperationEvent,
@@ -36,26 +44,17 @@ from cuprum.unittests._pump_stream_dispatch_support import (
     clear_backend_caches,
     closing_rust_pump_backend,
 )
+from cuprum.unittests._pump_stream_dispatch_transport_support import _FdTransport
 
 __all__ = ["clear_backend_caches"]
 
 pytestmark = pytest.mark.usefixtures("clear_backend_caches")
 
 
-class _StallingAfterPrefix:
-    """Reader that yields one chunk, then blocks: a still-writing producer."""
-
-    def __init__(self, chunks: list[bytes]) -> None:
-        """Queue ``chunks`` for successive reads."""
-        self._chunks = list(chunks)
-
-    async def read(self, size: int) -> bytes:
-        """Return a queued chunk, then wait as a producer that keeps writing."""
-        del size
-        if self._chunks:
-            return self._chunks.pop(0)
-        await asyncio.Event().wait()
-        return b""
+def _force_rust_backend(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Select the Rust dispatcher so the hop reaches the native hand-off."""
+    monkeypatch.setenv("CUPRUM_STREAM_BACKEND", "rust")
+    set_rust_availability_for_testing(is_available=True)
 
 
 class _FinishedReader:
@@ -71,6 +70,39 @@ class _FinishedReader:
         return self._chunks.pop(0) if self._chunks else b""
 
 
+class _ClosedPrefixWriter:
+    """Writer whose drain reports an already-closed downstream."""
+
+    def __init__(self, error_type: type[OSError]) -> None:
+        """Record the exception a closed downstream raises on drain."""
+        self.error_type = error_type
+        self.writes: list[bytes] = []
+        self.drain_calls = 0
+        self.eof = False
+        self.closed = False
+
+    def write(self, data: bytes) -> None:
+        """Record the buffered prefix offered downstream."""
+        self.writes.append(bytes(data))
+
+    async def drain(self) -> None:
+        """Raise the configured broken-downstream error."""
+        self.drain_calls += 1
+        raise self.error_type
+
+    def write_eof(self) -> None:
+        """Record that downstream EOF was signalled."""
+        self.eof = True
+
+    def close(self) -> None:
+        """Record that the writer transport was closed."""
+        self.closed = True
+
+    async def wait_closed(self) -> None:
+        """Complete immediately; the double owns no transport to wait for."""
+        await asyncio.sleep(0)
+
+
 def _settled_native_hop(
     monkeypatch: pytest.MonkeyPatch,
     reader: asyncio.StreamReader,
@@ -79,6 +111,7 @@ def _settled_native_hop(
     # The worker reports a downstream close, which is the only case that
     # warrants a post-close window: a clean transfer has nothing left to
     # settle and must not be reported as a close.
+    _force_rust_backend(monkeypatch)
     backend, _received = closing_rust_pump_backend(downstream_closed=True)
     bypass_reader_drain(monkeypatch)
     events: list[StreamOperationEvent] = []
@@ -184,6 +217,7 @@ def test_a_clean_transfer_is_not_reported_as_a_downstream_close(
     ``downstream_closed`` for it would be a false record an operator would
     read as a consumer that hung up.
     """
+    _force_rust_backend(monkeypatch)
     backend, _received = closing_rust_pump_backend()
     bypass_reader_drain(monkeypatch)
     events: list[StreamOperationEvent] = []
@@ -226,29 +260,44 @@ def test_a_clean_transfer_is_not_reported_as_a_downstream_close(
     )
 
 
-def test_a_prefix_close_settles_without_submitting_a_worker(
+@pytest.mark.parametrize(
+    "error_type",
+    [BrokenPipeError, ConnectionResetError],
+    ids=["broken-pipe", "connection-reset"],
+)
+def test_a_real_buffered_prefix_close_releases_the_pair_and_settles(
     monkeypatch: pytest.MonkeyPatch,
+    error_type: type[OSError],
 ) -> None:
-    """A close found while draining the buffered prefix never reaches Rust.
+    """The real drain's broken-pipe verdict releases the pair without a worker.
 
-    Submitting a worker after the prefix has already seen the downstream close
-    would leave it blocked on a read nothing can satisfy: the settle could not
-    start until the worker settled, which is the hang this path exists to
-    prevent. The hop must release the pair and settle from the coordinator.
+    Submitting a worker after the buffered prefix has already seen the
+    downstream close would leave it blocked on a read nothing can satisfy: the
+    settle could not start until the worker settled, which is the hang this
+    path exists to prevent. The real ``_drain_reader_buffer`` must translate
+    ``BrokenPipeError`` and ``ConnectionResetError`` into that verdict, close
+    the acquired worker pair, skip submission, and let the dispatcher settle.
     """
+    _force_rust_backend(monkeypatch)
     backend, received = closing_rust_pump_backend()
+    original_open = _pipeline_stream_native_cleanup._open_native_pump_worker_fds
+    acquired: list[int] = []
+
+    def record_open(**kwargs: int) -> object:
+        """Record the worker pair acquired before the real buffered drain."""
+        worker_fds = original_open(**kwargs)
+        if worker_fds is not None:
+            acquired.extend([worker_fds.reader_fd, worker_fds.writer_fd])
+        return worker_fds
+
+    monkeypatch.setattr(
+        _pipeline_stream_native_cleanup,
+        "_open_native_pump_worker_fds",
+        record_open,
+    )
+    writer = _ClosedPrefixWriter(error_type)
     events: list[StreamOperationEvent] = []
-    reader = typ.cast("asyncio.StreamReader", _StallingAfterPrefix([b"payload"]))
-
-    async def closed_prefix(
-        _reader: asyncio.StreamReader,
-        _writer: asyncio.StreamWriter | None,
-    ) -> bool:
-        """Report that the buffered prefix found the downstream gone."""
-        await asyncio.sleep(0)
-        return True
-
-    monkeypatch.setattr(_pipeline_streams, "_drain_reader_buffer", closed_prefix)
+    pump_events: list[PumpEvent] = []
 
     with _nonblocking_pipe_pair() as (
         read_fd,
@@ -257,30 +306,63 @@ def test_a_prefix_close_settles_without_submitting_a_worker(
         write_fd,
     ):
         del read_write_fd, write_read_fd
-        writer = mock.MagicMock(spec=asyncio.StreamWriter)
-        writer.wait_closed = mock.AsyncMock()
-        dependencies = _PumpStreamDispatchDependencies(
-            raw_fd_extractor=lambda stream: read_fd if stream is reader else write_fd,
-        )
-        monkeypatch.setattr(
-            _pipeline_streams,
-            "_pause_reader_transport",
-            lambda _reader: _pipeline_stream_fds._ReaderPause(resume=lambda: None),
-        )
+        reader_transport_holder: list[_FdTransport] = []
 
         async def dispatch() -> None:
-            """Run the dispatcher under an observing hook."""
-            with observe_stream_operation(events.append):
+            """Run the dispatcher under stream and pump observers."""
+            reader = asyncio.StreamReader()
+            reader_transport = _FdTransport(read_fd)
+            reader_transport_holder.append(reader_transport)
+            reader.set_transport(typ.cast("asyncio.BaseTransport", reader_transport))
+            reader.feed_data(b"payload")
+            reader.feed_eof()
+            dependencies = _PumpStreamDispatchDependencies(
+                raw_fd_extractor=lambda stream: (
+                    read_fd if stream is reader else write_fd
+                ),
+            )
+            with (
+                observe_stream_operation(events.append),
+                observe_pump(pump_events.append),
+            ):
                 await _pipeline_streams._pump_stream_dispatch(
                     reader,
-                    writer,
+                    typ.cast("asyncio.StreamWriter", writer),
                     dispatch=make_pump_dispatch_plan(
                         pipeline_backend=backend, dependencies=dependencies
                     ),
                 )
 
         asyncio.run(_run_with_inline_executor_returning(dispatch()))
+        reader_transport = reader_transport_holder[0]
 
+        assert len(acquired) == 2, (
+            "the hand-off must acquire both worker descriptors before the drain"
+        )
+        for fd in acquired:
+            with pytest.raises(OSError, match="Bad file descriptor"):
+                os.fstat(fd)
+
+    assert not received, (
+        "a prefix close must release the pair without submitting a native "
+        f"worker, but the pump double received {received!r}"
+    )
+    assert writer.writes == [b"payload"], (
+        "the real buffered drain must offer the buffered prefix downstream"
+    )
+    assert writer.drain_calls == 1, (
+        f"the real drain must attempt one downstream drain, got {writer.drain_calls}"
+    )
+    assert writer.closed, "the failed hand-off must still close the writer transport"
+    assert reader_transport.pause_calls == 1, "the reader must be paused once"
+    assert reader_transport.resume_calls == 1, "the released reader must resume once"
+    assert (
+        PumpEvent(
+            phase="handoff",
+            outcome=RustPumpHandoffOutcome.PREFIX_DOWNSTREAM_CLOSED,
+        )
+        in pump_events
+    ), f"expected the prefix-close hand-off outcome, got {pump_events!r}"
     settles = [
         event
         for event in events
@@ -290,7 +372,6 @@ def test_a_prefix_close_settles_without_submitting_a_worker(
         "a prefix close must still run exactly one bounded settle, got "
         f"{[event.outcome for event in settles]}"
     )
-    assert not received, (
-        "a prefix close must release the pair without submitting a native "
-        f"worker, but the pump double received {received!r}"
+    assert settles[0].outcome is StreamOperationOutcome.DOWNSTREAM_CLOSED, (
+        f"the drained reader must settle at EOF, got {settles[0].outcome!r}"
     )

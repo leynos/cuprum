@@ -1,9 +1,10 @@
 """Shared fixtures and helpers for pump-stream dispatch selection tests.
 
 Split from the oversized ``test_pipeline_stream_backend_selection`` module so
-the non-blocking pipe context manager, pause-free transport stubs, backend
-cache-clearing fixture, and Rust/Python pump doubles have a single, focused
-home shared by the selection and FD-blocking test modules.
+the non-blocking pipe context manager, backend cache-clearing fixture, and
+Rust/Python pump doubles have a single, focused home shared by the selection
+and FD-blocking test modules. Transport and writer doubles live beside it in
+``_pump_stream_dispatch_transport_support``.
 """
 
 from __future__ import annotations
@@ -30,8 +31,6 @@ from cuprum._testing import set_rust_availability_for_testing
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
-
-_WRITER_TOGGLE_FAILURE = "writer toggle failed"
 
 
 class PumpCallCounts(typ.TypedDict, total=False):
@@ -61,27 +60,6 @@ class _ClosingRustPumpDescriptors(typ.TypedDict, total=False):
     writer_fd: int
 
 
-def _make_writer_toggle_failure(
-    reader_fd: int,
-    error_class: type[OSError] | type[ValueError],
-) -> cabc.Callable[[int, object], None]:
-    """Return a blocking-mode double that rejects the writer descriptor."""
-    original_set_blocking = os.set_blocking
-    reader_inode = os.fstat(reader_fd).st_ino
-
-    def fail_writer_toggle(fd: int, is_blocking: object) -> None:
-        """Change the reader mode then reject the writer mode change."""
-        is_reader = os.fstat(fd).st_ino == reader_inode
-        if is_reader and is_blocking is True:
-            original_set_blocking(fd, bool(is_blocking))
-            return
-        if not is_reader and is_blocking is True:
-            raise error_class(_WRITER_TOGGLE_FAILURE)
-        original_set_blocking(fd, bool(is_blocking))
-
-    return fail_writer_toggle
-
-
 @contextlib.contextmanager
 def _nonblocking_pipe_pair() -> cabc.Iterator[tuple[int, int, int, int]]:
     """Yield two pipes with active ends configured for non-blocking I/O."""
@@ -98,37 +76,6 @@ def _nonblocking_pipe_pair() -> cabc.Iterator[tuple[int, int, int, int]]:
         os.set_blocking(read_fd, False)
         os.set_blocking(write_fd, False)
         yield read_fd, read_write_fd, write_read_fd, write_fd
-
-
-class _TransportWithoutPause:
-    """Transport shim exposing fileno() and pipe info for tests."""
-
-    def __init__(self, fd: int) -> None:
-        """Store the file descriptor backing this stub transport."""
-        self._fd = fd
-
-    def get_extra_info(self, name: str) -> object | None:
-        """Return stub transport info for the requested key."""
-        if name != "pipe":
-            return None
-        return self
-
-    def fileno(self) -> int:
-        """Return the file descriptor exposed by this stub transport."""
-        return self._fd
-
-
-class _ReaderWithoutPause:
-    """Test reader object holding a transport without pause support."""
-
-    def __init__(self, fd: int) -> None:
-        """Attach a pause-free transport built from the given descriptor."""
-        self.transport = _TransportWithoutPause(fd)
-
-    async def read(self, size: int) -> bytes:
-        """Report end of input, so a post-pump settle finishes at once."""
-        del size
-        return b""
 
 
 class _SettledReader:
@@ -155,74 +102,6 @@ SETTLED_READER: asyncio.StreamReader = typ.cast(
 Typed as the seam's parameter so a test can pass it wherever a real reader is
 expected; it implements only the ``read`` the bounded window calls.
 """
-
-
-class _WriterWithoutPause:
-    """Test writer object holding a transport without pause support."""
-
-    def __init__(self, fd: int) -> None:
-        """Attach a pause-free transport built from the given descriptor."""
-        self.transport = _TransportWithoutPause(fd)
-
-
-class _FdTransport:
-    """Transport double exposing a descriptor and pause/resume hooks."""
-
-    def __init__(self, fd: int) -> None:
-        """Store the descriptor and start with no pause or resume calls."""
-        self._fd = fd
-        self.pause_calls = 0
-        self.resume_calls = 0
-
-    def get_extra_info(self, name: str) -> object | None:
-        """Return this transport as the pipe info for descriptor extraction."""
-        return self if name == "pipe" else None
-
-    def fileno(self) -> int:
-        """Return the descriptor this transport exposes."""
-        return self._fd
-
-    def is_closing(self) -> bool:
-        """Report that the transport is still open."""
-        return False
-
-    def pause_reading(self) -> None:
-        """Record a reader pause."""
-        self.pause_calls += 1
-
-    def resume_reading(self) -> None:
-        """Record a reader resume."""
-        self.resume_calls += 1
-
-
-class _RecordingWriter:
-    """Writer double that records writes, EOF, and close."""
-
-    def __init__(self, fd: int) -> None:
-        """Attach a transport exposing ``fd`` and start with no output."""
-        self.transport = _FdTransport(fd)
-        self.written = bytearray()
-        self.eof = False
-        self.closed = False
-
-    def write(self, data: bytes) -> None:
-        """Record bytes written downstream."""
-        self.written.extend(data)
-
-    async def drain(self) -> None:
-        """Yield once, modelling backpressure without blocking."""
-        await asyncio.sleep(0)
-
-    def write_eof(self) -> None:
-        """Record that downstream EOF was signalled."""
-        self.eof = True
-
-    def close(self) -> None:
-        """Record that the writer was closed."""
-        self.closed = True
-
-    async def wait_closed(self) -> None:
-        """Complete immediately; the double owns no transport to wait for."""
 
 
 @pytest.fixture

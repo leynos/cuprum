@@ -34,7 +34,10 @@ from cuprum._pipeline_pump_entry import (
     PipelinePumpAvailability,
     PipelinePumpBackend,
 )
-from cuprum._testing import set_rust_availability_for_testing
+from cuprum._testing import (
+    install_pump_dispatch_overrides,
+    set_rust_availability_for_testing,
+)
 from cuprum.adapters.pump_metrics import (
     RUST_PUMP_HANDOFF_TOTAL,
     RUST_PUMP_HELD_PAIRS,
@@ -51,10 +54,12 @@ from cuprum.unittests._pump_fd_test_support import owned_fds
 from cuprum.unittests._pump_metrics_test_helpers import RecordingCollector
 from cuprum.unittests._pump_stream_dispatch_support import (
     SETTLED_READER,
-    _FdTransport,
     _nonblocking_pipe_pair,
-    _RecordingWriter,
     clear_backend_caches,
+)
+from cuprum.unittests._pump_stream_dispatch_transport_support import (
+    _FdTransport,
+    _RecordingWriter,
 )
 from tests.helpers.catalogue import python_catalogue
 
@@ -629,6 +634,13 @@ def test_acquisition_failure_keeps_public_pipeline_output_intact(
     """
     monkeypatch.setenv("CUPRUM_STREAM_BACKEND", "rust")
     set_rust_availability_for_testing(is_available=True)
+    install_pump_dispatch_overrides(
+        monkeypatch,
+        pipeline_backend=PipelinePumpBackend(
+            PipelinePumpAvailability.AVAILABLE,
+            pump=lambda _reader_fd, _writer_fd: (0, False),
+        ),
+    )
     open_worker_fds = mock.Mock(return_value=None)
     monkeypatch.setattr(
         _pipeline_stream_native_cleanup,

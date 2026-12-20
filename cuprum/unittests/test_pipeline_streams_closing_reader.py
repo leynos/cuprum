@@ -22,10 +22,12 @@ from cuprum._testing import set_rust_availability_for_testing
 from cuprum.pump_events import PumpEvent, RustPumpDeclineReason
 from cuprum.pump_observation import observe_pump
 from cuprum.unittests._pump_stream_dispatch_support import (
-    _FdTransport,
     _nonblocking_pipe_pair,
-    _RecordingWriter,
     clear_backend_caches,
+)
+from cuprum.unittests._pump_stream_dispatch_transport_support import (
+    _FdTransport,
+    _RecordingWriter,
 )
 
 if typ.TYPE_CHECKING:

@@ -73,8 +73,14 @@ is introduced.
 - Windows `ProactorEventLoop` keeps its `platform_unsupported` fallback; the
   native pump is Unix-only, so the Windows arm of the transfer loop only needs
   to keep compiling.
-- Files stay under 400 lines (Pylint cap for Python; the repository's
-  per-file guidance for Rust).
+- Production and benchmark Python files stay under 400 lines (the Pylint cap
+  for those sources), and Rust files stay under the repository's per-file
+  guidance. Test modules newly created or split by this work stay under 400
+  lines; pre-existing test modules already above that threshold on the base
+  remain governed by the test-tree exemption from Pylint's `too-many-lines`
+  check (`PYLINT_TEST_TARGETS`), and the newly crossed test/support modules
+  were split rather than left above it. The changed test modules in that
+  pre-existing class are recorded under *Surprises & Discoveries*.
 - Assertions in Rust carry a custom diagnostic message
   (`missing_assert_message` is denied).
 - `unwrap_used`/`expect_used`/`indexing_slicing`/`integer_division` are denied;
@@ -113,9 +119,13 @@ is introduced.
   `(bytes_written, downstream_closed)` for the pipeline coordinator, which
   already owns the reader it must release.
 - **Splice path divergence.** The Linux splice fast path has its own broken-pipe
-  branch. Mitigation: both paths return the same `PumpSummary` and carry the
-  same `TransferMode`; their transfer decisions live in shared helpers so the
-  draining and stop-at-close modes cannot drift.
+  branch and its own `accumulate_splices`/`finish_after_close` loop.
+  Mitigation: both paths return the same `PumpSummary` and accept the same
+  `TransferMode`; the read/write loop centralizes its transitions in the shared
+  pure `advance_with` state machine, while the splice loop implements the
+  equivalent mode rule in `finish_after_close`. Each loop has its own direct
+  tests and Unix BDD coverage, and the Kani harnesses cover only the pure state
+  machine, not splice I/O or the pipeline lifecycle.
 
 ## Progress
 
@@ -217,8 +227,11 @@ is introduced.
 - `_relay_chunks` already contains exactly the release the native path needs, so
   it can be extracted into one shared helper with identical logging and
   outcomes rather than duplicated.
-- The transfer loop is shared by both the read/write fallback and (through
-  `pump_stream_files`) the splice path, but the splice path has its own loop.
+- `pump_stream_files` selects between the Linux splice path and the read/write
+  fallback; the two paths share the `TransferMode` and `PumpSummary` contract
+  but not one loop. The read/write loop delegates transitions to the pure
+  `advance_with` state machine; the splice path keeps its own mode-aware
+  accumulation loop.
 - **The BDD drain scenario kept the standalone contract.** After the
   stop-at-close change, the Unix BDD scenario for the standalone `pump_stream`
   failed because it expected a `DownstreamClosed` verdict. The public pump
@@ -281,6 +294,18 @@ never broken-piped. The native worker itself does no discarding after the
 close; the pipeline pump entry's contract is "stop at the close, report it",
 while the standalone pump still drains to end of input.
 
+**Discovery: the 400-line guideline and the Pylint test exemption differ.** At
+the rebased base, `test_pipeline_streams_acquisition_failure.py` (741 lines),
+`test_pipeline_streams_handoff_concurrency.py` (500),
+`test_pipeline_streams_handoff_faults.py` (427), `test_pump_metrics_adapter.py`
+(402), and `test_pump_metrics_held_pairs.py` (451) were already over 400 lines;
+they are under `PYLINT_TEST_TARGETS`, where `too-many-lines` is disabled. Three
+changed modules this work did push from below to above 400
+(`_pump_stream_dispatch_support.py` 378 to 423,
+`test_pipeline_streams_duplicate_setup.py` 392 to 410, and
+`test_pump_stream_dispatch_selection.py` 338 to 546); they were split into
+focused modules, each under 400, and all new modules also stay under 400.
+
 ## Decision log
 
 - **Decision:** report the downstream close as a typed `PumpSummary` rather than
@@ -315,12 +340,16 @@ while the standalone pump still drains to end of input.
   Coding Plan (design choice 2) chose a private pipeline entry point precisely
   so the two contracts stay separate. `cuprum-streams` therefore carries a
   `TransferMode`: `DrainToEof` is the standalone default and `StopAtClose` is
-  the pipeline one, so the read/write loop and the Linux splice path remain a
-  single loop rather than two copies. The dispatcher probes the capability per
-  hop (initially through `has_pipeline_pump`, later replaced by the explicit
-  backend decision below) and declines with `pipeline_pump_unavailable` on a
-  wheel that predates the entry point, falling back to the Python pump rather
-  than silently draining a pipeline hop. **Date:** 2026-12-15.
+  the pipeline one. `pump_stream_files` dispatches to the Linux splice path or
+  the read/write fallback; both accept the same `TransferMode` and report the
+  same `PumpSummary`, while the read/write loop shares its transitions through
+  the pure `advance_with` state machine and the splice path retains its own
+  `accumulate_splices`/`finish_after_close` loop. The dispatcher probes the
+  capability per hop (initially through `has_pipeline_pump`, later replaced by
+  the explicit backend decision below) and declines with
+  `pipeline_pump_unavailable` on a wheel that predates the entry point, falling
+  back to the Python pump rather than silently draining a pipeline hop.
+  **Date:** 2026-12-15.
 
 - **Decision:** perform the reader release on the event loop, from
   `_pump_stream_dispatch`, after `_run_rust_pump_with_blocking_fds` has
@@ -379,6 +408,15 @@ while the standalone pump still drains to end of input.
   release runs in the coordinator after the worker settles, and the close
   verdict tells it when the worker stopped short so an ordinary end of input is
   not treated as a downstream close. **Date:** 2026-12-14.
+
+- **Decision (refines the explicit-backend decision above):** a dispatch plan
+  built without an explicit backend defers the capability probe to
+  `_try_rust_pump`, after raw descriptor extraction and before pausing or
+  duplicating anything. **Rationale:** resolving in `make_pump_dispatch_plan`
+  made every pipeline, including one selected for the Python backend, import
+  the native extension. Deferring keeps Python dispatch free of native loading
+  while still reporting the typed `LOAD_FAILED`/`ABSENT` capability decline at
+  the Rust hand-off boundary. **Date:** 2026-12-20.
 
 ## Outcomes & retrospective
 
@@ -554,3 +592,35 @@ rebasing onto that target, the import now points at
 `_pump_metrics_test_helpers`, and the missing docstring that the interrogate
 gate reported on the nested cancellation helper was added. `make check-fmt` and
 `make typecheck` pass on the rebased head.
+
+The next review/coverage round addressed three assessment findings and four
+extensionless coverage failures. Building a plan no longer probes the native
+extension: `make_pump_dispatch_plan` stores only an optional backend, and
+`_try_rust_pump` resolves it at the Rust capability check through
+`_resolve_dispatch_backend`/`_with_pipeline_backend`, so Python-selected
+dispatch never imports the extension.
+`test_pump_stream_dispatch_lazy_backend.py` pins Python dispatch with a failing
+loader, the public Python pipeline path, and a deferred Rust plan that resolves
+exactly once. The native-hop observation tests now force the Rust dispatcher
+and backend availability, and the prefix-close regression exercises the real
+`_drain_reader_buffer` for both `BrokenPipeError` and `ConnectionResetError`,
+checking the downstream write and drain attempt, worker-pair acquisition and
+closure, skipped submission, reader pause/resume, `PREFIX_DOWNSTREAM_CLOSED`,
+and the single bounded `NATIVE_HOP_SETTLE`. The public acquisition-failure
+pipeline test injects an explicit `AVAILABLE` backend so it remains valid
+without the extension installed.
+
+The 400-line reconciliation is recorded in *Surprises & Discoveries*, and the
+three modules this work pushed past 400 lines were split into focused modules
+under the threshold. The proof documentation now states the actual boundary:
+`advance_with` is the shared read/write transition policy with `TransferMode`,
+`drive` is the shared test/proof driver, Kani is bounded model checking of the
+pure state machine over symbolic read lengths, write byte counts, and starting
+states, with saturating `u64` accounting and the draining harness's non-zero
+read assumption; it does not prove unbounded iteration, eventual EOF,
+descriptor cleanup, or error classification. The compile-fail doctests pin
+module privacy only. The Linux splice path has its own loop, tested separately
+by Rust unit tests, Unix BDD, and extension-gated regressions rather than by
+Kani or by end-to-end proof claims. The final candidate's deterministic gates,
+including `make boundary-kani` with its per-harness report, are recorded in the
+PR evidence against the exact accepted head.
