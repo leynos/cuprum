@@ -27,10 +27,13 @@ from cuprum._pipeline_pump_entry import (
 from cuprum.unittests._pipeline_pump_test_doubles import pipeline_pump_backend
 from cuprum.unittests._pump_stream_dispatch_support import (
     SETTLED_READER,
+    _assert_fds_closed,
     _nonblocking_pipe_pair,
+    _record_acquired_worker_fds,
     _run_with_inline_executor,
     clear_backend_caches,
 )
+from cuprum.unittests._pump_stream_dispatch_transport_support import _FdTransport
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
@@ -46,6 +49,14 @@ _NATIVE_FAILURE_MESSAGE = "native pump failed"
 
 class _DrainBaseException(BaseException):
     """Sentinel error used to verify non-``Exception`` drain cleanup."""
+
+
+class _TransportBackedReader:
+    """Reader double exposing a pause-recording transport."""
+
+    def __init__(self, transport: _FdTransport) -> None:
+        """Attach the recording transport."""
+        self.transport = transport
 
 
 def _install_recording_native_failure(
@@ -256,26 +267,12 @@ class TestRustPumpFailures:
         # test_fatal_handoff_failure_closes_the_writer_transport.
         close_writer.assert_awaited_once_with(None)
 
-    def test_run_rust_pump_closes_duplicate_after_native_load_failure(
+    def test_run_rust_pump_rolls_back_after_native_load_failure(
         self,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """A native-load failure must leave no descriptor open.
-
-        The entry point is resolved before any duplicate is made, so a wheel
-        that cannot load fails with nothing to leak; the loop below asserts
-        that whatever ``os.dup`` did produce is closed.
-        """
-        duplicated_fds: list[int] = []
-        original_dup = os.dup
-
-        def record_dup(fd: int) -> int:
-            """Duplicate an FD while retaining its value for the assertion."""
-            duplicate = original_dup(fd)
-            duplicated_fds.append(duplicate)
-            return duplicate
-
-        monkeypatch.setattr(os, "dup", record_dup)
+        """A native-load failure must close descriptors and restore state."""
+        acquired_fds = _record_acquired_worker_fds(monkeypatch)
 
         def fail_native_load() -> object:
             """Model an unavailable native extension import."""
@@ -288,11 +285,16 @@ class TestRustPumpFailures:
             write_fd,
         ):
             del read_write_fd, write_read_fd
+            transport = _FdTransport(read_fd)
+            reader = typ.cast(
+                "asyncio.StreamReader",
+                _TransportBackedReader(transport),
+            )
             with pytest.raises(ImportError, match=_NATIVE_LOAD_FAILURE_MESSAGE):
                 asyncio.run(
                     _run_with_native_load_failure(
                         _pipeline_streams._run_rust_pump(
-                            reader=SETTLED_READER,
+                            reader=reader,
                             writer=None,
                             handoff=_pipeline_streams._RustPumpHandoff(
                                 reader_fd=read_fd,
@@ -309,6 +311,18 @@ class TestRustPumpFailures:
                     )
                 )
 
-            for duplicated_fd in duplicated_fds:
-                with pytest.raises(OSError, match="Bad file descriptor"):
-                    os.fstat(duplicated_fd)
+            assert len(acquired_fds) == 2, (
+                "the hand-off must acquire the reader and writer descriptors"
+            )
+            _assert_fds_closed(acquired_fds)
+            assert not os.get_blocking(read_fd), (
+                "native-load rollback must restore the reader's blocking mode"
+            )
+            assert not os.get_blocking(write_fd), (
+                "native-load rollback must restore the writer's blocking mode"
+            )
+
+        assert transport.pause_calls == 1, "the reader must be paused once"
+        assert transport.resume_calls == 1, (
+            "native-load rollback must resume the paused reader exactly once"
+        )

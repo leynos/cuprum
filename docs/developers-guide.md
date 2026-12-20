@@ -6377,11 +6377,12 @@ Its public pieces divide the work as follows:
 *Table: Public pieces of the stream telemetry module.*
 
 The vocabulary is closed. An operation is a member of
-`cuprum.stream_events.StreamOperation` (`stream_drain` or `pipeline_transfer`)
-and an outcome is a member of `StreamOperationOutcome` (`eof`, `cancelled`,
-`failed`, `downstream_closed`, or `post_close_drain_timeout`). Accumulated
-events whose operation or outcome is not a member of those enums are ignored,
-so a caller cannot widen the label domain.
+`cuprum.stream_events.StreamOperation` (`stream_drain`, `pipeline_transfer`, or
+`native_hop_settle`) and an outcome is a member of `StreamOperationOutcome`
+(`eof`, `cancelled`, `failed`, `downstream_closed`, or
+`post_close_drain_timeout`). Accumulated events whose operation or outcome is
+not a member of those enums are ignored, so a caller cannot widen the label
+domain.
 
 `StreamTelemetrySnapshot.from_dict` treats a worker payload as untrusted.
 Unknown operation or outcome labels are ignored, and non-mapping payloads,
@@ -6394,10 +6395,12 @@ are preserved exactly. Totals are always recalculated from the accepted groups,
 so a `totals` value in an input payload is ignored and cannot manufacture an
 aggregate.
 
-The observer sees only the pure-Python drain and pipeline-transfer paths, so a
-`pipeline_transfer` group may be absent when the Rust backend handles a
-pipeline hop. An absent group means the pure-Python path did not run, and must
-not be read as a failure.
+The observer records every completed stream-operation event, including the
+bounded post-close settle that follows a native Rust pipeline hop. A
+`pipeline_transfer` group may therefore be absent when the Rust backend handles
+a pipeline hop, and a `native_hop_settle` group appears only when that settle
+runs. An absent group means the path did not run, and must not be read as a
+failure.
 
 Sweep aggregation lives in
 `benchmarks/tee_profile_execution.py::_stream_telemetry_summary`, which merges

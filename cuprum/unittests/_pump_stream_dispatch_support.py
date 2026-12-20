@@ -21,6 +21,7 @@ import pytest
 from cuprum import (
     _pipeline_native_pump_runtime,
     _pipeline_stream_fds,
+    _pipeline_stream_native_cleanup,
     _pipeline_streams,
 )
 from cuprum._pipeline_pump_entry import (
@@ -275,6 +276,44 @@ def closing_rust_pump_backend(
         pump=closing_rust_pump,
     )
     return backend, received
+
+
+def _assert_fds_closed(fds: list[int]) -> None:
+    """Assert every recorded duplicate descriptor has been closed."""
+    for fd in fds:
+        with pytest.raises(OSError, match="Bad file descriptor"):
+            os.fstat(fd)
+
+
+async def _skip_reader_drain(
+    reader: asyncio.StreamReader,
+    writer: asyncio.StreamWriter | None,
+) -> None:
+    """Skip the buffered drain for tests targeting later hand-off steps."""
+    del reader, writer
+    await asyncio.sleep(0)
+
+
+def _record_acquired_worker_fds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> list[int]:
+    """Record worker descriptors acquired by the real buffered drain path."""
+    original_open = _pipeline_stream_native_cleanup._open_native_pump_worker_fds
+    acquired: list[int] = []
+
+    def record_open(**kwargs: int) -> object:
+        """Record the worker pair acquired before the real buffered drain."""
+        worker_fds = original_open(**kwargs)
+        if worker_fds is not None:
+            acquired.extend([worker_fds.reader_fd, worker_fds.writer_fd])
+        return worker_fds
+
+    monkeypatch.setattr(
+        _pipeline_stream_native_cleanup,
+        "_open_native_pump_worker_fds",
+        record_open,
+    )
+    return acquired
 
 
 def bypass_reader_drain(monkeypatch: pytest.MonkeyPatch) -> None:

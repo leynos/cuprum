@@ -5830,10 +5830,10 @@ production run. Two keys carry it:
   combining the telemetry of every completed sample in the sweep.
 
 Both use the same shape: a `groups` mapping keyed first by the closed operation
-(`stream_drain` or `pipeline_transfer`) and then by the closed outcome (`eof`,
-`cancelled`, `failed`, `downstream_closed`, or `post_close_drain_timeout`),
-plus a `totals` group summed over every group present. Each group carries four
-aggregate fields, and nothing else:
+(`stream_drain`, `pipeline_transfer`, or `native_hop_settle`) and then by the
+closed outcome (`eof`, `cancelled`, `failed`, `downstream_closed`, or
+`post_close_drain_timeout`), plus a `totals` group summed over every group
+present. Each group carries four aggregate fields, and nothing else:
 
 | Field              | Type    | Meaning                                                          |
 | ------------------ | ------- | ---------------------------------------------------------------- |
@@ -5844,11 +5844,13 @@ aggregate fields, and nothing else:
 
 _Table 12: Aggregate fields of each `stream_telemetry` group._
 
-The telemetry observes only the pure-Python drain and pipeline-transfer paths. A
+The telemetry observes every completed stream-operation event, including the
+bounded post-close settle that follows a native Rust pipeline hop. A
 `pipeline_transfer` group may therefore be absent when the Rust backend
-handles a pipeline hop: the pure-Python path did not run, so an absent group is
-not a failure. No per-read or per-chunk telemetry is emitted, and the telemetry
-does not change stream read behaviour or read-size and line-ending handling.
+handles a pipeline hop, and a `native_hop_settle` group appears only when that
+settle runs: an absent group means the path did not run, so it is not a
+failure. No per-read or per-chunk telemetry is emitted, and the telemetry does
+not change stream read behaviour or read-size and line-ending handling.
 These artefacts are profiling output rather than production telemetry; the
 opt-in production channel is
 [aggregate Python stream-operation events](#aggregate-python-stream-operation-events).

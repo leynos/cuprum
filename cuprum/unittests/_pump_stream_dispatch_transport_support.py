@@ -43,6 +43,19 @@ class _ReaderWithoutPause:
         return b""
 
 
+class _FinishedReader:
+    """Reader double whose queued chunks are already delivered, then EOF."""
+
+    def __init__(self, chunks: list[bytes]) -> None:
+        """Queue ``chunks`` for successive reads."""
+        self._chunks = chunks
+
+    async def read(self, size: int) -> bytes:
+        """Return the next queued chunk, then end of input."""
+        del size
+        return self._chunks.pop(0) if self._chunks else b""
+
+
 class _WriterWithoutPause:
     """Test writer object holding a transport without pause support."""
 
@@ -109,3 +122,36 @@ class _RecordingWriter:
 
     async def wait_closed(self) -> None:
         """Complete immediately; the double owns no transport to wait for."""
+
+
+class _ClosedPrefixWriter:
+    """Writer whose drain reports an already-closed downstream."""
+
+    def __init__(self, error_type: type[OSError]) -> None:
+        """Record the exception a closed downstream raises on drain."""
+        self.error_type = error_type
+        self.writes: list[bytes] = []
+        self.drain_calls = 0
+        self.eof = False
+        self.closed = False
+
+    def write(self, data: bytes) -> None:
+        """Record the buffered prefix offered downstream."""
+        self.writes.append(bytes(data))
+
+    async def drain(self) -> None:
+        """Raise the configured broken-downstream error."""
+        self.drain_calls += 1
+        raise self.error_type
+
+    def write_eof(self) -> None:
+        """Record that downstream EOF was signalled."""
+        self.eof = True
+
+    def close(self) -> None:
+        """Record that the writer transport was closed."""
+        self.closed = True
+
+    async def wait_closed(self) -> None:
+        """Complete immediately; the double owns no transport to wait for."""
+        await asyncio.sleep(0)

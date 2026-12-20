@@ -2087,18 +2087,20 @@ carries them. A report consumer that ignores unknown keys needs no change, and
 a consumer that validates these artefacts strictly must accept the new keys.
 
 Both keys use the same shape: a `groups` mapping keyed first by the closed
-operation (`stream_drain` or `pipeline_transfer`) and then by the closed outcome
-(`eof`, `cancelled`, `failed`, `downstream_closed`, or
+operation (`stream_drain`, `pipeline_transfer`, or `native_hop_settle`) and then
+by the closed outcome (`eof`, `cancelled`, `failed`, `downstream_closed`, or
 `post_close_drain_timeout`), plus a `totals` group summed over every group
 present. Each group carries four aggregate fields, and nothing else. The three
 counters `bytes_consumed`, `read_operations`, and `operation_count` are
 integers, and `duration_seconds` is a float summing monotonic operation
 durations.
 
-The telemetry observes only the pure-Python drain and pipeline-transfer paths,
-so a `pipeline_transfer` group may be absent when the Rust backend handles a
-hop; an absent group is not a failure. No per-read or per-chunk telemetry is
-emitted. The aggregate shape mirrors
+The telemetry observes every completed stream-operation event, including the
+bounded post-close settle that follows a native Rust pipeline hop, so a
+`pipeline_transfer` group may be absent when the Rust backend handles a hop and
+a `native_hop_settle` group appears only when that settle runs; an absent group
+is not a failure. No per-read or per-chunk telemetry is emitted. The aggregate
+shape mirrors
 [aggregate Python stream-operation observation](#aggregate-python-stream-operation-observation),
 the opt-in production channel described above.
 

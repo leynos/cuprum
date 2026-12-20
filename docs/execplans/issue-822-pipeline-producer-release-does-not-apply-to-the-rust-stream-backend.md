@@ -624,3 +624,19 @@ by Rust unit tests, Unix BDD, and extension-gated regressions rather than by
 Kani or by end-to-end proof claims. The final candidate's deterministic gates,
 including `make boundary-kani` with its per-harness report, are recorded in the
 PR evidence against the exact accepted head.
+
+The next assessment round found three ExecPlan items and one proof-documentation
+correction. Direct deferred hand-offs now resolve their backend before pausing
+or acquiring descriptors, so a loader exception that is not an `ImportError`
+leaves no descriptor, mode, or reader state to roll back.
+`test_direct_deferred_resolution_failure_leaves_no_handoff_state` pins that
+ordering, and the native-load rollback test records the acquired pair, restored
+blocking modes, and balanced reader pause/resume. The profiling telemetry
+documentation in the users' guide, migration guide, benchmarks README, and
+developers' guide now lists all three `StreamOperation` values, including
+`native_hop_settle`. The two test methods that failed the hosted CodeScene
+quality gate were decomposed into shared fixtures and helpers without changing
+their lifecycle assertions, and the Kani module documentation now states
+symbolic `u64` saturation, the `advance_with` guard, and the visibility-only
+scope of the compile-fail doctests. The exact accepted head's gates and
+per-harness Kani report are recorded in the PR evidence.

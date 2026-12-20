@@ -151,6 +151,9 @@ async def _pump_over_raw_fds(
     dispatch: _PumpStreamDispatchPlan,
 ) -> _RustHopResult:
     """Transfer a hop after acquiring the reader and descriptor hand-off."""
+    # Resolve before pausing or acquiring anything, so a deferred loader
+    # failure cannot strand descriptors, changed modes, or a paused reader.
+    pipeline_backend = _resolve_dispatch_backend(dispatch)
     reader_pause = _pause_reader_transport(reader)
     reader_pause = _permit_test_owned_descriptor_handoff(
         reader_pause,
@@ -209,7 +212,7 @@ async def _pump_over_raw_fds(
     _release_activated_rust_pump_hold(state)
     closed = await _run_rust_pump_with_blocking_fds(
         state=state,
-        pipeline_backend=_resolve_dispatch_backend(dispatch),
+        pipeline_backend=pipeline_backend,
     )
     if closed:
         return _RustHopResult.DOWNSTREAM_CLOSED

@@ -1,17 +1,19 @@
 //! Bounded Kani proofs for the pure pump state machine.
 //!
-//! These proofs establish the invariants over unbounded byte counts and
-//! arbitrary starting states: the running total is monotonic, the writer latch
-//! is sticky, a closed writer accrues no further bytes and either stops or
-//! keeps draining according to the transfer mode, and the stopping loop stops
-//! exactly on end of input or a downstream close.
+//! These proofs establish the invariants over symbolic `u64` byte counts with
+//! saturating accounting and arbitrary starting states: the running total is
+//! monotonic, the writer latch is sticky, a closed writer accrues no further
+//! bytes and either stops or keeps draining according to the transfer mode,
+//! and the stopping loop stops exactly on end of input or a downstream close.
 //!
 //! They exercise [`advance_with`](super::advance_with) rather than the private
 //! `step`, because the shared transition policy is where the write
 //! precondition lives. Proving `step` alone would establish nothing about a
-//! closed writer: the narrowed `Transition` type makes an invalid combination
-//! unrepresentable, so the guarantee is that `advance_with` never builds
-//! one — which is a property of `advance_with`.
+//! closed writer: `advance_with` guards the write precondition before calling
+//! `step`, and these proofs check that guard's observable effect. The narrowed
+//! `Transition` type keeps internal combinations disciplined, but it does not
+//! itself prevent code inside this module from constructing a variant; the
+//! guard in `advance_with` is what enforces the precondition.
 //!
 //! Every proof reaches `advance_with` through [`drive`](super::drive), the
 //! helper it shares with the proptest harness: `drive` supplies the write
@@ -21,11 +23,12 @@
 //! observable — the one a dropped precondition would change without changing
 //! the resulting state — would have to be rebuilt in each proof.
 //!
-//! That premise is not itself provable here, since no proof can observe a
-//! transition it is unable to spell. It is pinned instead by the compile-fail
-//! doctests on the `mod pump_machine` declaration in `lib.rs`, which show that
-//! code outside the module can neither construct a `Transition` nor name
-//! `step`, and fail if either is widened.
+//! The compile-fail doctests on the `mod pump_machine` declaration in `lib.rs`
+//! pin external visibility: code outside the module can neither construct a
+//! `Transition` nor name `step`, and those checks fail if either is widened.
+//! They do not constrain code inside the module, so the guarantees proved here
+//! are properties of `advance_with`'s guard and its callers' use of the
+//! transition policy, not of type-level impossibility.
 
 use super::{Flow, PumpState, TransferMode, WriteEvent, drive};
 
