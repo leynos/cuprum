@@ -16,7 +16,7 @@ from pathlib import (
 
 import pytest
 
-from cuprum import EchoStream, RunOutputOptions, StreamClosure
+from cuprum import EchoStream, RunOutputOptions, StreamClosure, StreamClosures
 from cuprum.capture_policy import BoundedCapture, FileBackedCapture
 from cuprum.unittests._byte_stream_drain_support import (
     AWAIT_TIMEOUT_S as _AWAIT_TIMEOUT_S,
@@ -26,7 +26,7 @@ from cuprum.unittests._live_byte_stream_support import _PYTHON
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
-    from cuprum import ByteChunk
+    from cuprum import ByteChunk, BytesCommandResult
 
 _OUT_PAYLOAD = bytes((0xFF, 0xFE, 0x80, 0x00, 0xC3, 0x28, 0x0A, 0x7F))
 _ERR_PAYLOAD = bytes((0x81, 0xFF, 0x80, 0xC0, 0xAF, 0xED, 0xA0, 0x80))
@@ -45,70 +45,80 @@ def _recorder(
     return record
 
 
+_MALFORMED_WRITER = (
+    "import sys\n"
+    f"sys.stdout.buffer.write({_OUT_PAYLOAD!r})\n"
+    "sys.stdout.buffer.flush()\n"
+    f"sys.stderr.buffer.write({_ERR_PAYLOAD!r})\n"
+    "sys.stderr.buffer.flush()\n"
+)
+
+
+class _MalformedDrain(typ.NamedTuple):
+    """Outcome of draining the malformed payloads through a tiny bound."""
+
+    closures: StreamClosures
+    result: BytesCommandResult
+    out_chunks: list[ByteChunk]
+    err_chunks: list[ByteChunk]
+
+
+async def _drain_malformed(bound: int) -> _MalformedDrain:
+    """Drain both malformed payloads with a queue bound of *bound* bytes."""
+    out_chunks: list[ByteChunk] = []
+    err_chunks: list[ByteChunk] = []
+    async with await _PYTHON("-c", _MALFORMED_WRITER).start_bytes(
+        max_buffered_bytes=bound
+    ) as handle:
+        closures = await asyncio.wait_for(
+            handle.drain(
+                stdout=_recorder(out_chunks),
+                stderr=_recorder(err_chunks),
+            ),
+            _AWAIT_TIMEOUT_S,
+        )
+        result = await handle.wait()
+    assert result.ok, f"the child exited {result.exit_code}"
+    return _MalformedDrain(closures, result, out_chunks, err_chunks)
+
+
+def _assert_ordered_stream(
+    chunks: list[ByteChunk], stream: EchoStream, bound: int
+) -> None:
+    """Check one stream's chunk identity, size bound, and sequence order."""
+    assert all(len(chunk.data) <= bound for chunk in chunks), (
+        "no delivered chunk may exceed the bound"
+    )
+    assert all(chunk.stream is stream for chunk in chunks), (
+        f"chunks must carry the {stream} stream"
+    )
+    assert [chunk.sequence for chunk in chunks] == list(range(len(chunks))), (
+        f"{stream} sequences must be contiguous and ordered"
+    )
+
+
+def _assert_malformed_drain(drained: _MalformedDrain) -> None:
+    """Assert every delivery, closure, and capture invariant on *drained*."""
+    assert len(drained.out_chunks) > 1, "the bound must split stdout into chunks"
+    _assert_ordered_stream(drained.out_chunks, EchoStream.STDOUT, bound=3)
+    _assert_ordered_stream(drained.err_chunks, EchoStream.STDERR, bound=3)
+    assert drained.closures.stdout is StreamClosure.EOF, (
+        f"stdout ended as {drained.closures.stdout!r}"
+    )
+    assert drained.closures.stderr is StreamClosure.EOF, (
+        f"stderr ended as {drained.closures.stderr!r}"
+    )
+    delivered_out = b"".join(chunk.data for chunk in drained.out_chunks)
+    assert delivered_out == _OUT_PAYLOAD, f"stdout consumer received {delivered_out!r}"
+    assert drained.result.stdout == _OUT_PAYLOAD, "capture must preserve stdout"
+    delivered_err = b"".join(chunk.data for chunk in drained.err_chunks)
+    assert delivered_err == _ERR_PAYLOAD, f"stderr consumer received {delivered_err!r}"
+    assert drained.result.stderr == _ERR_PAYLOAD, "capture must preserve stderr"
+
+
 def test_drain_delivers_malformed_split_bytes_in_order() -> None:
     """Malformed bytes survive a small queue bound with per-stream sequences."""
-
-    async def scenario() -> tuple[
-        StreamClosure, StreamClosure, bytes, bytes, bytes, bytes
-    ]:
-        """Drain both malformed payloads through a bound of three bytes."""
-        code = (
-            "import sys\n"
-            f"sys.stdout.buffer.write({_OUT_PAYLOAD!r})\n"
-            "sys.stdout.buffer.flush()\n"
-            f"sys.stderr.buffer.write({_ERR_PAYLOAD!r})\n"
-            "sys.stderr.buffer.flush()\n"
-        )
-        out_chunks: list[ByteChunk] = []
-        err_chunks: list[ByteChunk] = []
-        async with await _PYTHON("-c", code).start_bytes(
-            max_buffered_bytes=3
-        ) as handle:
-            closures = await asyncio.wait_for(
-                handle.drain(
-                    stdout=_recorder(out_chunks),
-                    stderr=_recorder(err_chunks),
-                ),
-                _AWAIT_TIMEOUT_S,
-            )
-            result = await handle.wait()
-        assert result.ok, f"the child exited {result.exit_code}"
-        assert len(out_chunks) > 1, "the bound must split stdout into chunks"
-        assert all(len(chunk.data) <= 3 for chunk in out_chunks), (
-            "no delivered chunk may exceed the bound"
-        )
-        assert all(chunk.stream is EchoStream.STDOUT for chunk in out_chunks), (
-            "stdout chunks must carry the stdout stream"
-        )
-        assert all(chunk.stream is EchoStream.STDERR for chunk in err_chunks), (
-            "stderr chunks must carry the stderr stream"
-        )
-        assert [chunk.sequence for chunk in out_chunks] == list(
-            range(len(out_chunks))
-        ), "stdout sequences must be contiguous and ordered"
-        assert [chunk.sequence for chunk in err_chunks] == list(
-            range(len(err_chunks))
-        ), "stderr sequences must be contiguous and ordered"
-        assert result.stdout == _OUT_PAYLOAD
-        assert result.stderr == _ERR_PAYLOAD
-        return (
-            closures.stdout,
-            closures.stderr,
-            b"".join(chunk.data for chunk in out_chunks),
-            b"".join(chunk.data for chunk in err_chunks),
-            result.stdout or b"",
-            result.stderr or b"",
-        )
-
-    out_closure, err_closure, out, err, captured_out, captured_err = asyncio.run(
-        scenario()
-    )
-    assert out_closure is StreamClosure.EOF, f"stdout ended as {out_closure!r}"
-    assert err_closure is StreamClosure.EOF, f"stderr ended as {err_closure!r}"
-    assert out == _OUT_PAYLOAD, f"stdout consumer received {out!r}"
-    assert err == _ERR_PAYLOAD, f"stderr consumer received {err!r}"
-    assert captured_out == _OUT_PAYLOAD, "capture must preserve stdout exactly"
-    assert captured_err == _ERR_PAYLOAD, "capture must preserve stderr exactly"
+    _assert_malformed_drain(asyncio.run(_drain_malformed(bound=3)))
 
 
 def test_drain_supports_a_bounded_capture_without_shortening_live_bytes() -> None:

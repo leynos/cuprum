@@ -170,54 +170,46 @@ def test_concurrent_wait_truncates_an_in_flight_drain_without_error() -> None:
     asyncio.run(scenario())
 
 
-def test_terminate_during_a_drain_settles_and_reports_closures() -> None:
-    """``terminate()`` may interrupt a drain; the drain still reports closures."""
+@pytest.mark.parametrize(
+    ("signal_method", "expected_exit_codes"),
+    [
+        pytest.param(
+            "terminate",
+            frozenset({1} if sys.platform == "win32" else {-15, -9}),
+            id="terminate",
+        ),
+        pytest.param(
+            "kill",
+            frozenset({1} if sys.platform == "win32" else {-9}),
+            id="kill",
+        ),
+    ],
+)
+def test_a_stop_request_during_a_drain_settles_and_reports_closures(
+    signal_method: typ.Literal["terminate", "kill"],
+    expected_exit_codes: frozenset[int],
+) -> None:
+    """``terminate()`` or ``kill()`` may interrupt a drain, which reports closures."""
 
     async def scenario() -> None:
-        """Start a drain on a held child, then terminate it."""
+        """Start a drain on a held child, then send the requested stop."""
         handle, release = await _held_handle()
         running: asyncio.Future[typ.Any] | None = None
         async with handle:
             try:
                 running = asyncio.ensure_future(handle.drain(stdout=_quiet))
                 await _wait_until_claimed(handle.stdout)
-                result = await asyncio.wait_for(handle.terminate(), _AWAIT_TIMEOUT_S)
+                stop = handle.terminate if signal_method == "terminate" else handle.kill
+                result = await asyncio.wait_for(stop(), _AWAIT_TIMEOUT_S)
                 closures = await asyncio.wait_for(running, _AWAIT_TIMEOUT_S)
-                expected = {1} if sys.platform == "win32" else {-15, -9}
-                assert result.exit_code in expected, result.exit_code
+                assert result.exit_code in expected_exit_codes, result.exit_code
                 assert closures.stdout in {
                     StreamClosure.EOF,
                     StreamClosure.TRUNCATED_BY_SETTLEMENT,
                 }, (
-                    "a terminated drain must report a real closure, got "
+                    f"a {signal_method} drain must report a real closure, got "
                     f"{closures.stdout!r}"
                 )
-            finally:
-                await _stop_pending(running)
-                release()
-
-    asyncio.run(scenario())
-
-
-def test_kill_during_a_drain_settles_and_reports_closures() -> None:
-    """``kill()`` may interrupt a drain; the drain still reports closures."""
-
-    async def scenario() -> None:
-        """Start a drain on a held child, then force-stop it."""
-        handle, release = await _held_handle()
-        running: asyncio.Future[typ.Any] | None = None
-        async with handle:
-            try:
-                running = asyncio.ensure_future(handle.drain(stdout=_quiet))
-                await _wait_until_claimed(handle.stdout)
-                result = await asyncio.wait_for(handle.kill(), _AWAIT_TIMEOUT_S)
-                closures = await asyncio.wait_for(running, _AWAIT_TIMEOUT_S)
-                expected = {1} if sys.platform == "win32" else {-9}
-                assert result.exit_code in expected, result.exit_code
-                assert closures.stdout in {
-                    StreamClosure.EOF,
-                    StreamClosure.TRUNCATED_BY_SETTLEMENT,
-                }, f"a killed drain must report a real closure, got {closures.stdout!r}"
             finally:
                 await _stop_pending(running)
                 release()
