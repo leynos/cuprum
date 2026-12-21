@@ -338,6 +338,10 @@ collaborators. The status tests cover lazy, blocked and abandoned workers. The
 production and benchmark module documentation names the callers and
 dependencies. Revalidate the candidate before refreshing the PR assessments.
 
+The 7e42451 review isolated the metrics sampler and made opening admission
+explicit. One public integration test still saturates the production pool.
+Gauge assertions use a separate injected pool with no unrelated owners.
+
 ## Revision note
 
 2026-12-16. Recorded approval and initial worker measurements for M1.

@@ -75,8 +75,13 @@ class _BoundedOpening:
         if self.worker is not None:
             self.worker.close(0.0)
 
-    async def wait(self, remaining: float | None) -> _OpenedSession:
-        """Admit opening and await its result within the execution remainder."""
+    async def start_and_wait(self, remaining: float | None) -> _OpenedSession:
+        """Start the session owner and await its result within the execution budget."""
+        self._start_or_report_refusal()
+        return await self.startup.wait(remaining)
+
+    def _start_or_report_refusal(self) -> None:
+        """Admit a worker or publish capacity exhaustion before propagating it."""
         if self.worker is None:
             msg = "bounded opening requires its delivery worker"
             raise RuntimeError(msg)
@@ -88,7 +93,6 @@ class _BoundedOpening:
                 EchoStream.STDERR, EchoErrorCategory.CAPACITY_EXHAUSTED
             )
             raise
-        return await self.startup.wait(remaining)
 
 
 def _retire_late_session(opened: _OpenedSession) -> None:
@@ -116,7 +120,7 @@ async def _prepare_presentation(
     if opening is None:
         return
     try:
-        opened = await opening.wait(remaining)
+        opened = await opening.start_and_wait(remaining)
     except BaseException:
         opening.abandon()
         raise

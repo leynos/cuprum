@@ -605,10 +605,10 @@ _check_rust_available = "Re-exported as the public is_rust_available backend pro
 [[tool.skylos.dead_code.entrypoints]]
 type = "method"
 full_name = [
-    "cuprum._bounded_opening._BoundedOpening.wait",
+    "cuprum._bounded_opening._BoundedOpening.start_and_wait",
     "cuprum._bounded_opening._BoundedOpening.abandon",
 ]
-reason = "_prepare_presentation calls wait and abandon through the bracket’s optional opening. _SinkBracket.close also abandons an unclaimed opening on setup failure."
+reason = "_prepare_presentation calls start_and_wait and abandon through the bracket’s optional opening. _SinkBracket.close also abandons an unclaimed opening on setup failure."
 
 [[tool.skylos.dead_code.entrypoints]]
 type = "method"

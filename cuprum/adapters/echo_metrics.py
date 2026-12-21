@@ -34,9 +34,13 @@ from __future__ import annotations
 
 import typing as typ
 
+from cuprum._delivery_admission import _DELIVERY_POOL
+from cuprum.adapters.gauge_metrics import GaugeMetricsCollector
 from cuprum.echo_events import EchoErrorCategory, EchoEvent, EchoStream
 
 if typ.TYPE_CHECKING:
+    import collections.abc as cabc
+
     from cuprum.adapters.metrics_adapter import MetricsCollector
     from cuprum.echo_events import EchoHook
 
@@ -194,6 +198,10 @@ class EchoMetricsHook:
         A :class:`~cuprum.adapters.metrics_adapter.MetricsCollector`
         implementation for the target backend. It must be thread-safe: a
         failure can be recorded from any task draining a stream.
+    delivery_sampler : callable, keyword-only
+        Return reserved workers, stranded workers and queued source bytes.
+        Defaults to the interpreter-wide pool. Sampling changes only the
+        reported measurements and cannot override delivery capacity.
 
     Example
     -------
@@ -208,11 +216,19 @@ class EchoMetricsHook:
 
     """
 
-    __slots__ = ("_collector",)
+    __slots__ = ("_collector", "_delivery_sampler")
 
-    def __init__(self, collector: MetricsCollector) -> None:
-        """Initialize the echo metrics hook with a collector."""
+    def __init__(
+        self,
+        collector: MetricsCollector,
+        *,
+        delivery_sampler: cabc.Callable[
+            [], tuple[int, int, int]
+        ] = _DELIVERY_POOL.sample,
+    ) -> None:
+        """Bind the metrics collector and occupancy sampler for this hook."""
         self._collector = collector
+        self._delivery_sampler = delivery_sampler
 
     def sample_delivery(self) -> None:
         """Publish current presentation occupancy to a gauge-capable collector.
@@ -227,12 +243,9 @@ class EchoMetricsHook:
         >>> from cuprum.adapters.metrics_adapter import InMemoryMetrics
         >>> EchoMetricsHook(InMemoryMetrics()).sample_delivery()
         """
-        from cuprum._delivery_admission import _DELIVERY_POOL
-        from cuprum.adapters.gauge_metrics import GaugeMetricsCollector
-
         collector = self._collector
         if isinstance(collector, GaugeMetricsCollector):
-            reserved, stranded, queued = _DELIVERY_POOL.sample()
+            reserved, stranded, queued = self._delivery_sampler()
             collector.set_gauge(
                 "cuprum_delivery_workers", reserved, {"state": "reserved"}
             )

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import contextlib
 import io
 import threading
+import typing as typ
 from unittest import mock
 
 import pytest
@@ -13,7 +15,7 @@ from cuprum._bounded_delivery import (
     _DeliveryResources,
     _DeliveryWorker,
 )
-from cuprum._delivery_admission import _WorkerPool
+from cuprum._delivery_admission import _DELIVERY_POOL, _WorkerPool
 from cuprum.adapters.echo_metrics import EchoMetricsHook
 from cuprum.echo_events import EchoErrorCategory, EchoEvent, EchoStream
 from cuprum.echo_observation import observe_echo
@@ -22,6 +24,9 @@ from cuprum.sinks import GitHubActionsSink
 from cuprum.unittests._rust_pump_test_helpers import RecordingCollector
 from cuprum.unittests._sink_test_support import BlockedSink
 from tests.helpers.catalogue import python_builder
+
+if typ.TYPE_CHECKING:
+    import collections.abc as cabc
 
 
 def test_abandonment_retains_capacity_until_actual_exit() -> None:
@@ -113,25 +118,46 @@ def test_pending_start_is_charged_before_thread_creation() -> None:
     )
 
 
-def test_shared_pool_refuses_seventeenth_run_without_losing_capture() -> None:
-    """Hold the production permits through abandonment and exercise lazy refusal."""
-    sink = BlockedSink(wait_timeout_s=30)
+@contextlib.contextmanager
+def _occupied_pool(
+    pool: _WorkerPool, sink: BlockedSink
+) -> cabc.Iterator[_DeliveryWorker]:
+    """Retire only successfully admitted workers, including on partial setup."""
+    resources = _DeliveryResources(pool)
     workers: list[_DeliveryWorker] = []
-    stream = EchoStream.STDOUT
     try:
-        workers.extend(_DeliveryWorker({stream: sink}, 1) for _ in range(16))
-        for owner in workers:
+        for _ in range(16):
+            owner = _DeliveryWorker({EchoStream.STDOUT: sink}, 1, resources=resources)
             owner.start()
-        workers[0].enqueue(stream, _DeliveryPayload("a", 1), flush=True)
+            workers.append(owner)
+        yield workers[0]
+    finally:
+        sink.release.set()
+        for worker in workers:
+            worker.close()
+            worker.require_thread().join(2)
+        assert all(not worker.require_thread().is_alive() for worker in workers), (
+            "every occupied slot must retire"
+        )
+
+
+def test_isolated_pool_reports_abandonment_and_refuses_seventeenth_owner() -> None:
+    """A refused owner must leave queue state and occupancy unchanged."""
+    pool = _WorkerPool(16)
+    resources = _DeliveryResources(pool)
+    sink = BlockedSink(wait_timeout_s=30)
+    stream = EchoStream.STDOUT
+    with _occupied_pool(pool, sink) as first:
+        first.enqueue(stream, _DeliveryPayload("a", 1), flush=True)
         assert sink.started.wait(2), "the first slot must survive public abandonment"
-        workers[0].enqueue(stream, _DeliveryPayload("b", 1), flush=True)
+        first.enqueue(stream, _DeliveryPayload("b", 1), flush=True)
         collector = RecordingCollector()
-        hook = EchoMetricsHook(collector)
+        hook = EchoMetricsHook(collector, delivery_sampler=pool.sample)
         hook.sample_delivery()
         assert collector.gauges[-1] == ("cuprum_delivery_queued_bytes", 1, {}), (
             "the active item must be excluded from queued bytes"
         )
-        workers[0].close(0)
+        first.close(0)
         hook.sample_delivery()
         assert collector.gauges[-3:] == [
             ("cuprum_delivery_workers", 16, {"state": "reserved"}),
@@ -139,11 +165,20 @@ def test_shared_pool_refuses_seventeenth_run_without_losing_capture() -> None:
             ("cuprum_delivery_queued_bytes", 0, {}),
         ], "abandonment must discard queued bytes while retaining the worker"
         with pytest.raises(RuntimeError, match="capacity"):
-            _DeliveryWorker({stream: sink}, 1).start()
-        lazy = _DeliveryWorker({stream: sink}, 1, startup=lambda: True)
+            _DeliveryWorker({stream: sink}, 1, resources=resources).start()
+        lazy = _DeliveryWorker({stream: sink}, 1, resources=resources)
         refused = lazy.enqueue(stream, _DeliveryPayload("b", 1), flush=True)
         assert refused == 1, "lazy refusal must account for the original byte"
         assert lazy.queued_bytes == 0, "a refused worker cannot retain data"
+    hook.sample_delivery()
+    assert all(value == 0 for _, value, _ in collector.gauges[-3:]), (
+        "the isolated pool must report zero after its owners exit"
+    )
+
+
+def test_shared_pool_refuses_seventeenth_run_without_losing_capture() -> None:
+    """Verify public setup refusal and capture under production saturation."""
+    with _occupied_pool(_DELIVERY_POOL, BlockedSink()):
         events: list[EchoEvent] = []
         with observe_echo(events.append), pytest.raises(RuntimeError, match="capacity"):
             python_builder()("-c", "pass").run_sync(
@@ -165,11 +200,6 @@ def test_shared_pool_refuses_seventeenth_run_without_losing_capture() -> None:
             item.error_category is EchoErrorCategory.CAPACITY_EXHAUSTED
             for item in result.relay_fallbacks
         ), "report unavailable workers separately from queue saturation"
-    finally:
-        sink.release.set()
-        for worker in workers:
-            worker.close()
-            worker.require_thread().join(2)
 
 
 @pytest.mark.parametrize("operation", ["write", "flush"])

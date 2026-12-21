@@ -4381,7 +4381,10 @@ chunks. If a text decoder buffers more than one read of incomplete input
 stream. Capture continues.
 
 Call `EchoMetricsHook.sample_delivery()` from a metrics scrape to update
-optional gauges. `cuprum_delivery_workers` counts live reservations with
+optional gauges. By default the hook samples the interpreter-wide pool. A custom
+`delivery_sampler=` callable can supply a tuple of reserved workers, stranded
+workers and queued source bytes for isolated measurements without changing
+admission. `cuprum_delivery_workers` counts live reservations with
 `state="reserved"`, including starts, and abandoned drain owners still alive
 with `state="stranded"`. The latter is a subset. A stalled close after a
 successful drain counts only as reserved. `cuprum_delivery_queued_bytes`
