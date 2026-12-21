@@ -67,6 +67,10 @@ SUPPORT_PATHS = frozenset({
     "cuprum/unittests/_startup_abandon_support.py",
     "cuprum/unittests/_wait4_process_support.py",
     "cuprum/unittests/_supervisor_review_support.py",
+    "cuprum/unittests/_stream_abandonment_support.py",
+    "cuprum/unittests/_stream_allowance_contract_support.py",
+    "cuprum/unittests/_supervisor_review_readers.py",
+    "cuprum/unittests/_supervisor_reclaim_report_support.py",
     "cuprum/unittests/_stream_contract_support.py",
     "cuprum/unittests/_supervisor_cleanup_support.py",
 })

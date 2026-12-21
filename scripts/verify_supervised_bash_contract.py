@@ -28,6 +28,7 @@ from supervised_contract_inherit import (
     require_dead as _require_dead,
 )
 from supervised_contract_inherit import (
+    require_inherited_output,
     run_with_inherited_output,
 )
 from supervised_contract_inherit import supervised_context as _context
@@ -111,7 +112,7 @@ else:
 PY
 )
 coproc WORKER_GUARDIAN {
-    python3 -c "$guardian_code" "$WORKER_MARKER" 1>&"$worker_stdout_fd"
+    python3 -I -S -c "$guardian_code" "$WORKER_MARKER" 1>&"$worker_stdout_fd"
 }
 guardian_pid=$WORKER_GUARDIAN_PID
 guardian_input=${WORKER_GUARDIAN[1]}
@@ -171,7 +172,7 @@ def _check_inherited(
     report: Path,
 ) -> None:
     """Run with directly inherited streams and verify output and cleanup."""
-    result, data = run_with_inherited_output(
+    result, stdout, stderr = run_with_inherited_output(
         lambda: bash("-c", _CHILD).run_sync(
             context=_context(env=env),
             output=RunOutputOptions(
@@ -182,11 +183,11 @@ def _check_inherited(
         )
     )
 
-    _require(condition=result.exit_code == 0, message=f"bash run failed: {result!r}")
     _require(
-        condition="coverage: 87.5%" in data and "coverage-note" in data,
-        message=f"inherited descriptors lost output: {data!r}",
+        condition=result.exit_code == 0,
+        message=f"bash run failed: {result!r} stdout={stdout!r} stderr={stderr!r}",
     )
+    require_inherited_output(stdout, stderr)
     report_data = json.loads(report.read_text(encoding="utf-8"))
     _require(
         condition=abs(report_data["percent"] - _EXPECTED_PERCENT) < _TOLERANCE,
@@ -211,21 +212,41 @@ def _check_failure(bash: SafeCmdBuilder, env: dict[str, str], marker: Path) -> N
 
 
 def _check_timeout(bash: SafeCmdBuilder, env: dict[str, str], marker: Path) -> None:
-    """Run the timeout case and verify the worker is gone at return."""
+    """Verify inherited streams, a fresh report, and cleanup at timeout return."""
     sleeping = dict(env)
     sleeping["CHILD_SLEEP"] = "1"
-    try:
-        bash("-c", _CHILD).run_sync(
-            context=_context(env=sleeping, timeout=2.0),
-            output=RunOutputOptions(capture=True),
-        )
-    except TimeoutExpired:
-        pass
-    else:
+    report = Path(sleeping["GC_COVERAGE_OUTPUT"])
+    _require(
+        condition=not marker.exists() and not report.exists(),
+        message="the timeout case requires fresh worker and report paths",
+    )
+
+    def run_until_timeout() -> None:
+        """Catch the deadline inside the descriptor redirection scope."""
+        try:
+            bash("-c", _CHILD).run_sync(
+                context=_context(env=sleeping, timeout=2.0),
+                output=RunOutputOptions(
+                    capture=False,
+                    stdout=StdioTarget.inherit(),
+                    stderr=StdioTarget.inherit(),
+                ),
+            )
+        except TimeoutExpired:
+            return
         msg = "the sleeping bash run did not time out"
         raise SystemExit(msg)
+
+    _, stdout, stderr = run_with_inherited_output(run_until_timeout)
     worker = _worker_pid(marker)
     _require_dead(worker, "the timeout worker")
+    require_inherited_output(stdout, stderr)
+    _require(condition=report.exists(), message="the timeout report is missing")
+    data = json.loads(report.read_text(encoding="utf-8"))
+    _require(
+        condition=abs(data["percent"] - _EXPECTED_PERCENT) < _TOLERANCE,
+        message=f"the timeout report was not preserved: {data!r}",
+    )
 
 
 def main() -> int:

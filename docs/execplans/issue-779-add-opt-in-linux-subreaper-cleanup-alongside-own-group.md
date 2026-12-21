@@ -1612,3 +1612,18 @@ tests now verify that their observation double receives an actual abandonment
 event before relying on negative checks. Fixture cleanup retains worker handles
 because PID reuse within a clock tick can defeat a start-time check. The
 combined changes passed all six local gates. Renewed assessments are pending.
+
+The issue and plan assessments of `649c78b5c` identified two compatibility
+regressions and a gap in the installed-wheel probes. Six focused cases failed
+before the repairs. Both stdin payload records again expose `cuprum_pid` and
+`cuprum_stdin_bytes`. The group-wait histogram keeps its existing labels. The
+new `cuprum_supervised_cleanup_seconds` series separates the supervisor's
+elapsed time from a capped group wait. All 23 focused compatibility cases
+passed after the repairs.
+
+The Bash timeout probe now uses separate inherited descriptors, checks a fresh
+report and requires the sessioned worker to have stopped at return. The Python
+timeout case retains capture coverage. The split test modules follow their
+original platform selection. Hosted wheel validation and fresh assessments will
+establish whether the revised implementation meets the whole plan and the
+original issue.

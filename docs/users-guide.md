@@ -5145,8 +5145,8 @@ observe event when the run has an observation to report against, so an adapter
 can count a failed teardown rather than leave it in a log. The event carries a
 bounded outcome category, not the record's prose — the metrics adapter turns
 that into `cuprum_group_teardowns_total{outcome=…}`, plus a
-`cuprum_group_settle_seconds` observation on the outcomes that measured a wait.
-The supervised cleanup records — `cuprum.supervised_cleanup_incomplete`,
+`cuprum_group_settle_seconds` observation when a group wait expires. The
+supervised cleanup records — `cuprum.supervised_cleanup_incomplete`,
 `cuprum.supervised_record_missing`,
 `cuprum.supervised_cleanup_allowance_expired`, and the startup
 `cuprum.supervised_reclaim_failed` — publish through the same event and
@@ -5629,10 +5629,11 @@ The hook collects:
   refusals, owning group teardowns, and the supervised cleanup outcomes
 - `cuprum_group_settle_seconds`: Histogram of how long the capped
   post-`SIGKILL` group wait had run when it expired, observed on the
-  `settlement_timeout` outcome. On `supervised_cleanup_incomplete` the value is
-  the `elapsed_s` the supervisor reported in its final record — the time its
-  cleanup actually took — not a capped group wait, so a dashboard should not
-  read the two outcomes as the same measure
+  `settlement_timeout` outcome. Its labels remain `program` and `project`.
+- `cuprum_supervised_cleanup_seconds`: Histogram of elapsed cleanup time from
+  the supervisor's final record on `supervised_cleanup_incomplete`. Register it
+  separately with the same `program` and `project` labels to monitor this
+  policy. Existing group-wait collectors need no label changes.
 - `cuprum_resource_usage_measurements_total`: Counter incremented once per
   terminal `exit` event that recorded a `resource_usage_mode`, including
   `unavailable`

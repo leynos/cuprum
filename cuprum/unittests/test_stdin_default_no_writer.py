@@ -16,12 +16,14 @@ stdin source.
 
 from __future__ import annotations
 
+import logging
+import os
 import typing as typ
 
 import pytest
 
 from cuprum import ScopeConfig, scoped, sh
-from cuprum.sh import StdinInput
+from cuprum.sh import ExecutionContext, ProcessGroupPolicy, StdinInput
 from tests.helpers.catalogue import build_python_catalogue_env
 
 if typ.TYPE_CHECKING:
@@ -87,3 +89,46 @@ def test_a_payload_still_emits_the_stdin_phase(
         "the control run must emit a 'stdin' event, or the omission case would "
         f"pass for a build that never emits one; got {_phases(events)!r}"
     )
+
+
+@pytest.mark.parametrize(
+    "policy",
+    [
+        ProcessGroupPolicy.INHERIT,
+        pytest.param(
+            ProcessGroupPolicy.OWN_GROUP,
+            marks=pytest.mark.skipif(
+                os.name != "posix", reason="requires POSIX groups"
+            ),
+        ),
+    ],
+)
+def test_payload_writer_preserves_structured_debug_fields(
+    echo_command: tuple[SafeCmd, frozenset[typ.Any]],
+    caplog: pytest.LogCaptureFixture,
+    policy: ProcessGroupPolicy,
+) -> None:
+    """Both writer start records carry the child's PID and actual byte count."""
+    command, allowlist = echo_command
+    payload = "café".encode()
+    with (
+        scoped(ScopeConfig(allowlist=allowlist)),
+        caplog.at_level(logging.DEBUG, logger="cuprum.stdin"),
+    ):
+        result = command.run_sync(
+            context=ExecutionContext(process_group=policy),
+            stdin=StdinInput(data=payload),
+        )
+    starts = [
+        (
+            record.getMessage().split()[0],
+            vars(record).get("cuprum_pid"),
+            vars(record).get("cuprum_stdin_bytes"),
+        )
+        for record in caplog.records
+        if record.name == "cuprum.stdin" and "_start " in record.getMessage()
+    ]
+    assert starts == [
+        ("stdin_writer_task_start", result.pid, len(payload)),
+        ("stdin_writer_write_start", result.pid, len(payload)),
+    ], f"{policy} lost structured writer diagnostics: {starts!r}"

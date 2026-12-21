@@ -453,7 +453,10 @@ installed package rather than the checkout executes supervised coverage-shaped
 commands: the Python fixture covers inherited output, report formats,
 staleness, missing and empty rejection, exit mapping, and timeout cleanup; the
 bash fixture covers the refined issue's allowlisted shell command with
-inherited streams and ordinary-exit descendant cleanup. Neither needs a
+inherited streams on ordinary exit and timeout. Separate temporary files
+capture the caller's two descriptors so a misplaced stderr marker fails the
+probe. The Bash timeout case requires a fresh report and a sessioned worker
+that has already stopped when the call returns. Neither probe needs a
 caller-side sweeper.
 
 Installed tools use the parent `~/.local/bin` cache path. Do not cache the
@@ -2987,6 +2990,10 @@ adapter builds from that event:
   outcome. A refusal and an unsignalable group never reached a wait, so a zero
   recorded for them would drag every percentile toward a figure that was never
   taken.
+- `cuprum_supervised_cleanup_seconds`, observed on
+  `supervised_cleanup_incomplete` when the final record carries elapsed time.
+  Both histograms use only `program` and `project`. The counter alone adds
+  `outcome`.
 
 The counter is deliberately absent from `_PHASE_COUNTERS` and resolves through
 `_group_teardown_operations` instead, so its name keeps exactly one definition.
@@ -3349,7 +3356,10 @@ The deterministic contracts live in `test_supervisor_cleanup_contracts.py`,
 `_supervised_tree_source.py` ignores `SIGTERM` and calls `setsid()` before
 publishing readiness. The stream settlement and reconciliation contracts live
 in the `test_stream_*_contracts` modules, with their shared doubles in
-`_stream_contract_support.py` and `_supervisor_review_support.py`.
+`_stream_contract_support.py`, `_stream_abandonment_support.py`, and
+`_stream_allowance_contract_support.py`. Supervisor tests share fixtures in
+`_supervisor_review_support.py`, `_supervisor_review_readers.py`, and
+`_supervisor_reclaim_report_support.py`.
 
 The process-tree and script fixtures share `WorkerOwner` in
 `tests/helpers/worker_owner.py` for fallback cleanup. Linux tree workers
@@ -3360,10 +3370,11 @@ child. Only these test fixtures use this handoff. A PID file can confirm
 readiness, but cannot authorize a signal because another process can reuse the
 PID within the same clock tick.
 
-The Makefile includes `scripts/tests/test_supervised_contract_inherit.py` in
-`PYTEST_TARGETS`. That test exercises the `supervised_contract_inherit` helper
-in `scripts/supervised_contract_inherit.py`, which checks inherited output
-under supervised execution.
+The Makefile includes `scripts/tests/test_supervised_contract_inherit.py` and
+`scripts/tests/test_supervised_inherited_output.py` in `PYTEST_TARGETS`. They
+exercise the fixture lifecycle and the inherited-output checks in
+`scripts/supervised_contract_inherit.py`. The two installed-wheel probes share
+this helper so both detect output on the wrong descriptor.
 
 ## Detached command launch internals
 

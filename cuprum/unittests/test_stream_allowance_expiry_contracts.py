@@ -7,9 +7,7 @@ import logging
 import typing as typ
 
 from cuprum._subprocess_wait_types import _CollectionContext, _DrainPair
-from cuprum.unittests._stream_contract_support import _owned_tasks
-from cuprum.unittests._supervisor_review_support import _posix_only
-from cuprum.unittests.test_stream_allowance_contracts import (
+from cuprum.unittests._stream_allowance_contract_support import (
     _bare_execution,
     _never_stops_reader,
     _observe_reconciliation,
@@ -17,6 +15,8 @@ from cuprum.unittests.test_stream_allowance_contracts import (
     _RetainedSettle,
     _settle_with_capture,
 )
+from cuprum.unittests._stream_contract_support import _owned_tasks
+from cuprum.unittests._supervisor_review_support import _posix_only
 
 if typ.TYPE_CHECKING:
     import pytest

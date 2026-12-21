@@ -16,7 +16,7 @@ import types
 import typing as typ
 
 from cuprum._reclaim_reporting import _teardown_operation_label
-from cuprum.events import TerminalOutcome
+from cuprum.events import GroupTeardownOutcome, TerminalOutcome
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
@@ -228,11 +228,8 @@ def _settled_operations(event: ExecEvent) -> tuple[_MetricOp, ...]:
 def _group_teardown_operations(event: ExecEvent) -> tuple[_MetricOp, ...]:
     """Return counter and duration ops for a ``group_teardown`` event.
 
-    The counter is labelled by the bounded outcome category, so an operator can
-    separate a group this run could not signal from one it could not reap; the
-    pid is not a label, being unbounded across a process's lifetime. The settle
-    duration is observed only where it was measured: a refused signal never
-    reached a wait, so a zero would drag every percentile toward a non-reading.
+    Keep the group histogram's original labels. Supervisor cleanup has
+    a different clock and population, so it gets its own series.
 
     Returns
     -------
@@ -250,9 +247,12 @@ def _group_teardown_operations(event: ExecEvent) -> tuple[_MetricOp, ...]:
         _CounterOp("cuprum_group_teardowns_total", 1.0, labels)
     ]
     if event.settle_s is not None:
-        operations.append(
-            _HistogramOp("cuprum_group_settle_seconds", event.settle_s, labels)
+        name = (
+            "cuprum_supervised_cleanup_seconds"
+            if outcome == GroupTeardownOutcome.SUPERVISED_CLEANUP_INCOMPLETE
+            else "cuprum_group_settle_seconds"
         )
+        operations.append(_HistogramOp(name, event.settle_s))
     return tuple(operations)
 
 
