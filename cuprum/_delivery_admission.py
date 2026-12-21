@@ -53,11 +53,17 @@ class _WorkerPool:
     def _try_reserve(self) -> bool:
         """Reclaim exited threads and transfer a permit to the next worker."""
         with self._lock:
-            for thread in tuple(self._started):
-                if not thread.is_alive():
-                    self._started.remove(thread)
-                    self._permits.release()
+            exited = {thread for thread in self._started if not thread.is_alive()}
+            if exited:
+                self._started, released = _retire_workers(self._started, exited)
+                self._permits.release(released)
             return self._permits.acquire(blocking=False)
+
+
+def _retire_workers[T](charged: set[T], exited: set[T]) -> tuple[set[T], int]:
+    """Return one credit per confirmed exit still owned by this pool."""
+    survivors = charged - exited
+    return survivors, len(charged) - len(survivors)
 
 
 _DELIVERY_POOL = _WorkerPool(16)
@@ -68,15 +74,24 @@ def _payload_size(value: bytes | str) -> int:
     return len(value) if isinstance(value, bytes) else 4 * len(value)
 
 
-def _admits_payload(
+def _reserve_payload(
     capacity: int,
-    source_total: int,
-    retained_total: int,
+    queued: tuple[int, int],
+    payload: tuple[int, int],
     items: int,
-) -> bool:
+) -> tuple[int, int] | None:
     """Test prospective totals, including decoder tails without source bytes."""
-    return (
-        source_total <= capacity
-        and retained_total <= 4 * (capacity + _MARKER_CHARS)
-        and items <= capacity
-    )
+    source_total = queued[0] + payload[0]
+    retained_total = queued[1] + payload[1]
+    if source_total > capacity or items >= capacity:
+        return None
+    if retained_total > 4 * (capacity + _MARKER_CHARS):
+        return None
+    return source_total, retained_total
+
+
+def _transfer_payload(
+    queued: tuple[int, int], active: tuple[int, int]
+) -> tuple[int, int]:
+    """Debit exactly the source and retained charges moving into active delivery."""
+    return queued[0] - active[0], queued[1] - active[1]

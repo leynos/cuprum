@@ -78,6 +78,12 @@ and operating-system reaping remain outside hard timing guarantees.
   command and pipeline text and byte runs, both handles and line streams. All
   seven prevented spawn, finalized once and released the worker.
 - [ ] M3. Check model, correspondence and negative controls in CI.
+  On 2026-12-21, split the lifecycle and admission projections to keep the
+  cyclic state graph tractable. FizzBee 0.5.4 explored 387 admission and 13,796
+  distinct lifecycle states. Both mutants failed as intended. Five CrossHair
+  contracts, four real ownership traces and a capture scenario passed locally.
+  See the [model evidence](../../verification/delivery/README.md) for bounds,
+  assumptions and counterexamples. Hosted checks remain pending.
 - [ ] M4. Select defaults, migrate and verify adoption.
 
 - [x] 2026-12-17. Validated shared admission, payload bounds, diagnostics

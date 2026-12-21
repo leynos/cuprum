@@ -1,0 +1,162 @@
+"""Replay lifecycle traces through real workers with controlled sink returns."""
+
+from __future__ import annotations
+
+import asyncio
+import io
+import threading
+import time
+import typing as typ
+
+import pytest
+
+from cuprum._bounded_delivery import _DeliveryPayload, _DeliveryWorker
+from cuprum._bounded_opening import _prepare_presentation
+from cuprum._delivery_admission import _DeliveryCapacityError, _WorkerPool
+from cuprum._delivery_lifecycle import _close_delivery_worker
+from cuprum._sink_lifecycle import _SinkBracket
+from cuprum.echo_events import EchoErrorCategory, EchoStream
+from cuprum.events import TerminalOutcome
+from cuprum.sinks import SessionOutcome, SessionStart
+
+if typ.TYPE_CHECKING:
+    from cuprum.sinks import OutputSession
+
+
+class _TraceSink(io.StringIO):
+    """Expose the model's operation boundaries without depending on sleep timing."""
+
+    def __init__(self, blocked: str) -> None:
+        """Hold exactly one operation until abandonment or cancellation."""
+        super().__init__()
+        self.blocked = blocked
+        self.entered = threading.Event()
+        self.release = threading.Event()
+        self.trace: list[tuple[str, threading.Thread]] = []
+
+    def step(self, operation: str) -> None:
+        """Record entry and return on the actual owner thread."""
+        owner = threading.current_thread()
+        self.trace.append((f"Enter{operation}", owner))
+        if self.blocked == operation:
+            self.entered.set()
+            if not self.release.wait(10):
+                message = "sink watchdog expired"
+                raise TimeoutError(message)
+        self.trace.append((f"{operation}Return", owner))
+
+    def open_session(self, start: SessionStart) -> OutputSession:
+        """Open a frame before returning a distinct session."""
+        self.step("Open")
+        return _Session(self)
+
+    def write(self, text: str, /) -> int:
+        """Observe any write attempted after abandonment."""
+        self.step("Write")
+        return super().write(text)
+
+    def flush(self) -> None:
+        """Observe any flush following a late write."""
+        self.step("Flush")
+
+
+class _Session:
+    """Close the frame without closing the destination."""
+
+    def __init__(self, log: _TraceSink) -> None:
+        """Keep the original destination."""
+        self.log = log
+
+    def close(self, outcome: SessionOutcome) -> None:
+        """Expose duplicate close attempts."""
+        self.log.step("Close")
+
+
+def _owner(sink: _TraceSink, pool: _WorkerPool) -> tuple[_SinkBracket, _DeliveryWorker]:
+    """Build the representative two-unit queue against the test pool."""
+    bracket = _SinkBracket.open(
+        sink,
+        SessionStart(label="trace", argv=()),
+        bounded_delivery=True,
+        delivery_grace_s=0,
+    )
+    opening = bracket.opening
+    assert opening is not None, "opening must be deferred until admission"
+    routes = {EchoStream.STDOUT: sink, EchoStream.STDERR: sink}
+    opening.destinations = dict(routes)
+    worker = _DeliveryWorker(routes, 2, pool=pool, startup=opening.startup.run)
+    bracket.attach_worker(worker)
+    return bracket, worker
+
+
+async def _drive(
+    bracket: _SinkBracket, worker: _DeliveryWorker, sink: _TraceSink
+) -> None:
+    """Force an active item, a full shared queue and terminal expiry."""
+    opening = asyncio.create_task(
+        _prepare_presentation(bracket, None, time.monotonic(), time.monotonic)
+    )
+    await asyncio.sleep(0)
+    if sink.blocked == "Open":
+        assert sink.entered.wait(2), "the opening operation must be active"
+        opening.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await opening
+        return
+    await opening
+    if sink.blocked == "Close":
+        await _close_delivery_worker(worker, drain_grace_s=0)
+        return
+    item = _DeliveryPayload("a", 1)
+    worker.enqueue(EchoStream.STDOUT, item, flush=True)
+    assert sink.entered.wait(2), "one active operation must be held"
+    for stream in (EchoStream.STDERR, EchoStream.STDOUT):
+        assert worker.enqueue(stream, item, flush=True) == 0, "queue must admit both"
+    assert worker.enqueue(EchoStream.STDERR, item, flush=True) == 1, "reject overflow"
+    assert worker.queued_bytes == 2, "refusal must preserve both retained charges"
+    loss = await _close_delivery_worker(worker, drain_grace_s=0)
+    assert {event.stream for event in loss} == {EchoStream.STDOUT, EchoStream.STDERR}, (
+        "abandonment must report both streams"
+    )
+    assert all(
+        event.error_category is EchoErrorCategory.UNDELIVERED for event in loss
+    ), "active and pending operations are unconfirmed"
+    assert worker.queued_bytes == 0, "abandonment must retire the queue"
+
+
+@pytest.mark.parametrize("blocked", ["Open", "Write", "Flush", "Close"])
+@pytest.mark.timeout(20)
+def test_abandonment_trace(blocked: str) -> None:
+    """A surviving worker keeps its slot until the single close returns."""
+    pool = _WorkerPool(1)
+    sink = _TraceSink(blocked)
+    bracket, worker = _owner(sink, pool)
+    outcome = SessionOutcome(outcome=TerminalOutcome.CANCELLED)
+    try:
+        asyncio.run(_drive(bracket, worker, sink))
+        bracket.close(outcome=outcome)
+        bracket.close(outcome=outcome)
+        assert sink.entered.wait(2), "the selected operation must still be held"
+        with pytest.raises(_DeliveryCapacityError):
+            pool.start(lambda: None)
+    finally:
+        sink.release.set()
+        bracket.close(outcome=outcome)
+        worker.thread.join(2)
+    assert not worker.thread.is_alive(), "eventual retirement must terminate the owner"
+    operations = ["Open"]
+    if blocked in {"Write", "Flush"}:
+        operations.append("Write")
+    if blocked == "Flush":
+        operations.append("Flush")
+    operations.append("Close")
+    expected = [
+        (step, worker.thread)
+        for op in operations
+        for step in (f"Enter{op}", f"{op}Return")
+    ]
+    assert sink.trace == expected, "only the entered call and one close may finish"
+    assert not sink.closed, "the caller retains destination ownership"
+    replacement = pool.start(lambda: None)
+    replacement.join(2)
+    assert not replacement.is_alive(), "exit must permit the next generation"

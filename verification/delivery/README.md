@@ -1,0 +1,117 @@
+# Presentation ownership model
+
+Run `make delivery-model` and `make delivery-model-negative` with the FizzBee
+0.5.4 Linux x86 distribution. Set `FIZZ` to its executable if it is outside
+`~/.cache/fizzbee/fizzbee-v0.5.4-linux_x86/`. The workflow pins the archive
+SHA-256. The runner requires an explicit success verdict and fails after 300
+seconds. A timeout is incomplete evidence.
+
+## Scope and correspondence
+
+The model uses two projections to keep the exhaustive graph tractable. The
+admission projection has three independent, recyclable runs sharing two
+permits. The lifecycle projection follows one representative worker with two
+streams, two queued source-byte units, one active payload and saturating
+per-stream counters capped at three. Each payload has unit source and retained
+size. Python reducer contracts check the independent retained-size limit and
+small integer balances. CrossHair 0.0.110 confirmed five production contracts
+on CPython 3.15.2 with the tracer enabling the global interpreter lock. Joint
+admission uses a capacity of two, counts and headroom from zero to two.
+Transfer covers zero to two source bytes and one to four retained bytes.
+Reclamation checks both exit flags and a repeated observation. Clock checks
+cover starts zero and one, elapsed time zero to three, delay zero to two and a
+grace of two. Counter checks use zero to two units of remaining headroom and
+increments zero to three. These bounds exclude floating-point rounding and
+wall-clock scheduling. The projections share the invariant that each live
+worker has its own permit. They do not prove a refinement of the complete
+Python program.
+
+| Model action               | Production boundary                                   |
+| -------------------------- | ----------------------------------------------------- |
+| Reserve and Start          | `_WorkerPool._try_reserve` and `start`                |
+| FailedStart                | Startup exception returning the reserved permit       |
+| OpenReturn and Decline     | `_DeliveryStartup.run` publishes owned initialization |
+| OpenFailure                | Opening error propagated before child creation        |
+| Enqueue                    | `_DeliveryWorker.enqueue` atomic queue admission      |
+| EnterWrite                 | `_next_item` and `_deliver` operation admission       |
+| WriteReturn and EnterFlush | Writer return and abandonment check                   |
+| Terminal and Tick          | First settlement expiry and advancing monotonic time  |
+| Abandon                    | Drain expiry discards pending presentation            |
+| EnterClose and CloseReturn | Worker-owned take-once terminal callback              |
+| ActualExit and Reap        | Thread termination and next admission observing it    |
+| Recycle                    | A new generation after confirmed worker exit          |
+
+Lifecycle phase also records the outstanding sink operation. Opening failure
+abstracts both a failed initializer with no returned session and partial
+routing setup whose session is retired before error publication. Declined
+opening has no session to close. Production tests cover the actual distinction,
+initialization errors, routing-property failure and session ownership transfer.
+
+The FIFO stores stream identities, preserving shared stdout/stderr order.
+Enqueue remains possible during a blocked write or flush. The instrumentation
+records whether entering either operation observed abandonment. In-flight
+operations may return later. Closing can begin only after the entered operation
+settles and the queue drains or is discarded. Permits remain charged through
+opening, data operations and closing.
+
+## Progress and assumptions
+
+Every Cuprum-owned runnable action uses role-local weak fairness. The Tick
+action is weakly fair and consumes a two-tick allowance once. The sink return
+actions have no fairness assumption. A sink can remain in opening, writing,
+flushing or closing forever. SettlementProgress still requires eventual
+abandonment of every terminal run. FinalizationProgress requires leaving
+written and closed phases, where only Cuprum actions remain. This is the
+conditional progress claim after an arbitrary call returns. It does not require
+sink recovery.
+
+Recycle requires exit and resets per-generation state. Generation parity
+distinguishes successive uses, while old outstanding work prevents recycling.
+The admission model separately checks that actual termination precedes credit
+release. Three independent progress assertions check that fair reaping
+eventually observes each terminated worker. Other runs can still hold credits
+throughout. Failed admission is a disabled atomic action, so it leaves other
+work unchanged.
+
+Both specifications set the action bound to 200. Cycles include repeated
+independent admissions and abandonment. These are bounded state checks, with no
+scheduler latency guarantee. Python thread, event-loop, subprocess and
+destination implementations remain outside FizzBee. The implementation
+correspondence tests complement these assumptions using controlled sinks and
+real worker ownership. Native pump ownership and Rust accounting kernels are
+unchanged, so Loom and Kani harness changes do not apply to this Python
+lifecycle work.
+
+## Observed evidence
+
+On 2026-12-21, the cached FizzBee 0.5.4 distribution completed both Make
+targets. Admission explored 387 nodes and 387 unique states. Lifecycle explored
+16,932 nodes and 13,796 unique states. The liveness checks passed. The runner
+retains full logs, graph data and fault traces under `.cache/delivery-model/`.
+CI uploads the checker logs even on failure.
+
+The negative target changes exactly one named fault parameter per model.
+Premature permit release violates Conservation. Duplicate session close
+violates SingleFinalization. The target requires the relevant invariant failure
+text and rejects timeout. FizzBee 0.5.4 can return zero on invariant failure,
+so the semantic verdict is checked explicitly.
+
+The retained counterexamples below show the shortest observed failing prefixes.
+Generated checker output is excluded from Git.
+
+### Premature credit release
+
+1. Run 0 reserves a permit.
+2. Run 0 starts its worker.
+3. Run 0 abandons presentation while its worker remains live.
+4. The injected fault clears its charge.
+5. Conservation fails because live work is uncharged.
+
+### Duplicate finalization
+
+1. Run 0 reserves and starts.
+2. Opening returns an owned session.
+3. Terminal settlement begins with an empty queue.
+4. The worker enters closing.
+5. The injected fault increments finalization twice.
+6. SingleFinalization fails.

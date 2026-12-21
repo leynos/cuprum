@@ -1149,3 +1149,10 @@ boundary-contract: ## Confirm actual safe targets reject all forms of unsafe Rus
 .PHONY: boundary-faults
 boundary-faults: ## Require proof and real-unwind regressions to detect deliberate faults
 	$(UV_RUN_ENV) $(GUARDED_UV) run python -m scripts.check_boundary_faults
+
+.PHONY: delivery-model delivery-model-negative
+delivery-model: ## Check the bounded presentation lifecycle and shared admission
+	bash scripts/delivery-model.sh positive
+
+delivery-model-negative: ## Require premature-release and double-close counterexamples
+	bash scripts/delivery-model.sh negative

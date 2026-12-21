@@ -51,6 +51,8 @@ open each document.
 - [Modern-stable validation](modern-stable-validation.md) - the independent
   modern Rust validation route, Cargo warning-policy evidence, and retained
   toolchain boundaries.
+- [Presentation ownership model](../verification/delivery/README.md) - worker
+  charges, settlement, fault controls and correspondence with Python.
 - [Native-pump Loom model](design-loom-native-pump-model.md) - the bounded
   production correspondence, assumptions, and safety claims for native-pump
   concurrency checks.

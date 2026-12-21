@@ -12,6 +12,14 @@ if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
 
+def _settlement_window(
+    expiry: float | None, now: float, grace: float
+) -> tuple[float, float]:
+    """Fix the first settlement deadline and clamp later waits to its remainder."""
+    end = now + grace if expiry is None else expiry
+    return end, min(grace, max(0, end - now))
+
+
 class _DeliverySettlement:
     """Keep terminal work on the admitted worker until its actual exit."""
 
@@ -27,10 +35,10 @@ class _DeliverySettlement:
     def remaining(self, grace: float) -> float:
         """Start the absolute allowance once and consume its remainder."""
         with self._lock:
-            now = time.monotonic()
-            if self._expiry is None:
-                self._expiry = now + grace
-            return min(grace, max(0.0, self._expiry - now))
+            self._expiry, remaining = _settlement_window(
+                self._expiry, time.monotonic(), grace
+            )
+            return remaining
 
     def request(self, finalize: cabc.Callable[[], None], grace: float) -> None:
         """Transfer one terminal operation to the original worker."""

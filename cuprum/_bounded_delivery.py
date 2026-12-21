@@ -16,9 +16,10 @@ from concurrent import futures
 
 from cuprum._delivery_admission import (
     _DELIVERY_POOL,
-    _admits_payload,
     _DeliveryCapacityError,
     _payload_size,
+    _reserve_payload,
+    _transfer_payload,
 )
 from cuprum._delivery_counters import _saturating_add
 from cuprum._delivery_settlement import _DeliverySettlement
@@ -219,19 +220,18 @@ class _DeliveryWorker:
             if self._disabled or self._closing:
                 self._add_undelivered(stream, payload.loss_bytes, diagnostics)
                 return 0
-            retained = self._retained_bytes + _payload_size(payload.value)
-            if not _admits_payload(
+            totals = _reserve_payload(
                 self.max_queued_bytes,
-                self._queued_bytes + byte_count,
-                retained,
-                len(self._queue) + 1,
-            ):
+                (self._queued_bytes, self._retained_bytes),
+                (byte_count, _payload_size(payload.value)),
+                len(self._queue),
+            )
+            if totals is None:
                 return payload.loss_bytes
             self._queue.append(
                 _DeliveryItem(stream, payload, flush, diagnostics),
             )
-            self._queued_bytes += byte_count
-            self._retained_bytes = retained
+            self._queued_bytes, self._retained_bytes = totals
             self._condition.notify()
         return 0
 
@@ -335,8 +335,10 @@ class _DeliveryWorker:
             if self._abandoned or not self._queue:
                 return None
             item = self._queue.popleft()
-            self._queued_bytes -= item.payload.source_bytes
-            self._retained_bytes -= _payload_size(item.payload.value)
+            self._queued_bytes, self._retained_bytes = _transfer_payload(
+                (self._queued_bytes, self._retained_bytes),
+                (item.payload.source_bytes, _payload_size(item.payload.value)),
+            )
             self._active_item = item
             return item
 
