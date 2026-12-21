@@ -344,6 +344,7 @@ def test_a_cancellation_during_a_bounded_session_close_still_releases_the_sink(
         )
 
     worker = _DeliveryWorker({}, 1)
+    worker.start()
     bracket.attach_worker(worker)
     try:
         asyncio.run(run())

@@ -30,10 +30,12 @@ def _delivery_worker(
     max_queued_bytes: int = 4,
 ) -> _DeliveryWorker:
     """Create a worker whose two streams share the same test destination."""
-    return _DeliveryWorker(
+    worker = _DeliveryWorker(
         destinations={EchoStream.STDOUT: sink, EchoStream.STDERR: sink},
         max_queued_bytes=max_queued_bytes,
     )
+    worker.start()
+    return worker
 
 
 def _payload(value: str, source_bytes: int) -> _DeliveryPayload:

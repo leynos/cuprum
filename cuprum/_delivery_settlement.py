@@ -31,6 +31,7 @@ class _DeliverySettlement:
     def __init__(self, clock: cabc.Callable[[], float] = time.monotonic) -> None:
         """Create a pending finalization handoff without starting a thread."""
         self._clock = clock
+        self.completion: futures.Future[None] = futures.Future()
         self.drained = threading.Event()
         self.requested = threading.Event()
         self._finished: futures.Future[BaseException | None] = futures.Future()
@@ -54,6 +55,12 @@ class _DeliverySettlement:
                 return
             self._finalize = finalize
             self.requested.set()
+
+    def finish_drain(self, *, owns_session: bool) -> None:
+        """Publish drain completion before waiting for a terminal request."""
+        self.completion.set_result(None)
+        if owns_session:
+            self.run()
 
     def run(self) -> None:
         """Wait outside writer locks, finalize once, and retain errors."""

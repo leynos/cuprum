@@ -10,7 +10,11 @@ import typing as typ
 
 import pytest
 
-from cuprum._bounded_delivery import _DeliveryPayload, _DeliveryWorker
+from cuprum._bounded_delivery import (
+    _DeliveryPayload,
+    _DeliveryResources,
+    _DeliveryWorker,
+)
 from cuprum._bounded_opening import _prepare_presentation
 from cuprum._delivery_admission import _DeliveryCapacityError, _WorkerPool
 from cuprum._delivery_lifecycle import _close_delivery_worker
@@ -84,7 +88,9 @@ def _owner(sink: _TraceSink, pool: _WorkerPool) -> tuple[_SinkBracket, _Delivery
     assert opening is not None, "opening must be deferred until admission"
     routes = {EchoStream.STDOUT: sink, EchoStream.STDERR: sink}
     opening.destinations = dict(routes)
-    worker = _DeliveryWorker(routes, 2, pool=pool, startup=opening.startup.run)
+    worker = _DeliveryWorker(
+        routes, 2, resources=_DeliveryResources(pool), startup=opening.startup.run
+    )
     bracket.attach_worker(worker)
     return bracket, worker
 

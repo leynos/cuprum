@@ -58,6 +58,13 @@ def _signal_close(
     return signals
 
 
+def _attach_started_worker(bracket: _SinkBracket) -> None:
+    """Give the already-open session an admitted owner for finalization."""
+    worker = _DeliveryWorker({}, 128)
+    worker.start()
+    bracket.attach_worker(worker)
+
+
 def test_bounded_delivery_two_holders_finish_after_grace(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -79,8 +86,8 @@ def test_bounded_delivery_two_holders_finish_after_grace(
         bounded_delivery=True,
         delivery_grace_s=0.05,
     )
-    first_bracket.attach_worker(_DeliveryWorker({}, 128))
-    second_bracket.attach_worker(_DeliveryWorker({}, 128))
+    for holder in (first_bracket, second_bracket):
+        _attach_started_worker(holder)
     log.block_on(f"::{first.stop_token}::\n")
 
     first_bracket.close_bounded(outcome=_failure())
@@ -142,7 +149,7 @@ def test_bounded_delivery_close_finishes_after_its_grace() -> None:
     )
 
     started = time.monotonic()
-    bracket.attach_worker(_DeliveryWorker({}, 128))
+    _attach_started_worker(bracket)
     bracket.close_bounded(outcome=_success())
     elapsed = time.monotonic() - started
 

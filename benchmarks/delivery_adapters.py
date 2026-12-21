@@ -1,4 +1,9 @@
-"""Measure retained line prefixes and workflow-command escaping expansion."""
+"""Measure retained line prefixes and workflow-command escaping expansion.
+
+The delivery_bench driver calls these trials through make delivery-bench.
+They measure how _echo_truncation limits partial lines and how the GitHub
+Actions command encoder expands titles outside the worker FIFO.
+"""
 
 from __future__ import annotations
 

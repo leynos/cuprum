@@ -1,4 +1,10 @@
-"""Close run-owned output workers and publish their loop-side diagnostics."""
+"""Close run-owned output workers and publish their loop-side diagnostics.
+
+The run closes its cuprum._bounded_delivery worker through cuprum._delivery_drain.
+Shielding from cuprum._process_lifecycle keeps cancellation from bypassing the
+loss snapshot. On the event loop we update _stream_drain_state diagnostics and
+publish categorical echo_events through echo_observation.
+"""
 
 from __future__ import annotations
 

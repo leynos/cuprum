@@ -6,7 +6,7 @@ import threading
 
 import pytest
 
-from cuprum._bounded_delivery import _DeliveryWorker
+from cuprum._bounded_delivery import _DeliveryResources, _DeliveryWorker
 from cuprum._delivery_admission import _WorkerPool
 from cuprum._sink_lifecycle import _SinkBracket
 from cuprum.events import TerminalOutcome
@@ -58,7 +58,8 @@ def test_original_worker_stays_charged_until_finalization_exits(
 ) -> None:
     """Public abandonment cannot free capacity while a lease retains work."""
     pool = _WorkerPool(1)
-    worker = _DeliveryWorker({}, 1, pool=pool)
+    worker = _DeliveryWorker({}, 1, resources=_DeliveryResources(pool))
+    worker.start()
     session = session_type()
     bracket = _SinkBracket(session, bounded_delivery=True, delivery_grace_s=0.0)
     bracket.attach_worker(worker)
@@ -107,6 +108,7 @@ def test_direct_session_close_drains_within_remaining_allowance() -> None:
     session.release.set()
     stream = EchoStream.STDOUT
     worker = _DeliveryWorker({stream: session.log}, 1)
+    worker.start()
     bracket = _SinkBracket(session, bounded_delivery=True, delivery_grace_s=2.0)
     bracket.attach_worker(worker)
     outcome = SessionOutcome(outcome=TerminalOutcome.EXIT_ZERO, exit_code=0)

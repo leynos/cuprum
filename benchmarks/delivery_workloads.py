@@ -1,4 +1,10 @@
-"""Controlled presentation workloads for retained memory and settlement timing."""
+"""Controlled presentation workloads for retained memory and settlement timing.
+
+The delivery_bench driver uses these trials through make delivery-bench.
+Blocked writes and flushes expose _bounded_delivery queue loss and the memory
+cost of _delivery_admission permits. Public run_sync trials measure the whole
+call, including event-loop shutdown.
+"""
 
 from __future__ import annotations
 
@@ -15,7 +21,11 @@ import typing as typ
 
 from benchmarks.sinks import TextBlackhole
 from cuprum import Program, ProgramCatalogue, ProjectSettings, ScopeConfig, scoped, sh
-from cuprum._bounded_delivery import _DeliveryPayload, _DeliveryWorker
+from cuprum._bounded_delivery import (
+    _DeliveryPayload,
+    _DeliveryResources,
+    _DeliveryWorker,
+)
 from cuprum._delivery_admission import _WorkerPool
 from cuprum.echo_events import EchoStream
 from cuprum.sh import BoundedDelivery, ExecutionContext, RunOutputOptions
@@ -96,11 +106,13 @@ def _worker(
     sink: _MeasuredSink, capacity: int, pool: _WorkerPool | None = None
 ) -> _DeliveryWorker:
     """Construct the same ordered worker used by command presentation."""
-    return _DeliveryWorker(
+    worker = _DeliveryWorker(
         destinations={EchoStream.STDOUT: sink, EchoStream.STDERR: sink},
         max_queued_bytes=capacity,
-        pool=_WorkerPool(1) if pool is None else pool,
+        resources=_DeliveryResources(_WorkerPool(1) if pool is None else pool),
     )
+    worker.start()
+    return worker
 
 
 def _stop_worker(worker: _DeliveryWorker, sink: _MeasuredSink) -> None:

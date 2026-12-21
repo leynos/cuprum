@@ -1816,6 +1816,13 @@ delivery failure or abandonment on worker exit. A permanently stalled worker
 cannot emit its exit warning. Use the gauges and loop-side events for timely
 diagnosis. The worker emits categories without destination or exception text.
 
+The private `_DeliveryResources` bundle supplies the delivery worker with a
+pool and factories for a fresh FIFO and settlement state. Only the pool is
+shared. Tests and measurements can substitute an isolated pool. Construction
+does not start a thread. Opening and the first enqueue call `start()` to
+reserve capacity explicitly. The bracket schedules the finalizer before
+awaiting drain so cancellation cannot strand an unclaimed terminal operation.
+
 The Python delivery pool in `_delivery_admission` shares 16 permits across runs
 and event loops in one interpreter. Only delivery workers draw from it. Each
 reservation precedes thread construction. A failed start returns the permit.

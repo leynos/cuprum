@@ -332,6 +332,12 @@ selects presentation and the options module resolves omission. Scrape-time
 gauges expose occupancy without observer calls under locks. Warnings run on the
 original daemon to keep logging off the event loop.
 
+After the 5912c50 review, admission and finalizer scheduling are explicit
+operations. Queue admission and settlement hand-off now belong to separate
+collaborators. The status tests cover lazy, blocked and abandoned workers. The
+production and benchmark module documentation names the callers and
+dependencies. Revalidate the candidate before refreshing the PR assessments.
+
 ## Revision note
 
 2026-12-16. Recorded approval and initial worker measurements for M1.

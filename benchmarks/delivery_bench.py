@@ -1,4 +1,9 @@
-"""Measure bounded presentation queues, stranded workers and public run completion."""
+"""Measure bounded presentation queues, stranded workers and public run completion.
+
+Run make delivery-bench to compare queue capacities and settlement allowances.
+This driver combines delivery_workloads and delivery_adapters into a JSON
+report for sizing the _bounded_delivery queue and _delivery_admission pool.
+"""
 
 from __future__ import annotations
 

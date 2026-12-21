@@ -236,8 +236,8 @@ def test_failed_execution_bundle_build_closes_delivery_worker(
 
     assert exc_info.value is run_error
     assert len(created_workers) == 1
-    assert created_workers[0]._closing
-    assert created_workers[0]._thread is None, (
+    assert created_workers[0].take_close_result() is not None, "setup must settle"
+    assert not created_workers[0].has_worker, (
         "failed preparation must not start a worker"
     )
     assert not scenario.sink.started.is_set()
@@ -289,8 +289,8 @@ def test_failed_pipeline_config_build_closes_delivery_worker_and_sink(
 
     assert exc_info.value is run_error
     assert len(created_workers) == 1
-    assert created_workers[0]._closing
-    assert created_workers[0]._thread is None, (
+    assert created_workers[0].take_close_result() is not None, "setup must settle"
+    assert not created_workers[0].has_worker, (
         "failed preparation must not start a worker"
     )
     assert sink.opened == 0, "failed preparation must not open the sink"

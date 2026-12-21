@@ -84,10 +84,12 @@ class _ScheduledClose:
             raise RuntimeError(msg)
         self._grace = _DELIVERY_DRAIN_GRACE_S if grace is None else grace
         self._settlement = settlement
-        settlement.request(
-            functools.partial(_close_owned_session, session, outcome), self._grace
-        )
         self._worker = worker
+        self._finalize = functools.partial(_close_owned_session, session, outcome)
+
+    def schedule(self) -> None:
+        """Transfer finalization before a cancellable wait can begin."""
+        self._settlement.request(self._finalize, self._grace)
 
     async def await_completion(self) -> None:
         """Observe the original settlement without holding the writer lock."""

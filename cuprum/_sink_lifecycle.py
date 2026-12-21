@@ -265,12 +265,14 @@ class _SinkBracket:
         session = self._take_session()
         if session is None:
             return None
-        return _ScheduledClose(
+        close = _ScheduledClose(
             self._worker,
             session,
             outcome,
             self.delivery_grace_s if grace is None else grace,
         )
+        close.schedule()
+        return close
 
 
 def _outcome_for_result(result: _AnyCommandResult) -> sinks.SessionOutcome:

@@ -2,7 +2,9 @@
 
 The stream echo renderer creates these payloads and the bounded worker resolves
 and writes them on the admitted worker, including reserved end-of-stream
-finalization.
+finalization. The FIFO applies _delivery_admission reducers under the worker
+condition. Its report freezes categorical loss for _delivery_lifecycle without
+retaining per-drop records.
 """
 
 from __future__ import annotations
@@ -17,6 +19,7 @@ from cuprum._delivery_admission import (
     _payload_size,
     _reserve_payload,
     _transfer_payload,
+    _WorkerUsage,
 )
 from cuprum._delivery_counters import _saturating_add
 from cuprum._fail_open_logging import _emit_record
@@ -137,12 +140,37 @@ class _DeliveryCloseResult:
 class _DeliveryQueue:
     """Account for the shared FIFO under the owning worker's condition."""
 
-    def __init__(self, capacity: int) -> None:
+    def __init__(self, capacity: int, report: _DeliveryReport) -> None:
         """Start with no charged payloads."""
+        self.report = report
+        self.usage = _WorkerUsage()
+        self.closing = False
+        self.disabled = False
         self.capacity = capacity
         self.items: collections.deque[_DeliveryItem] = collections.deque()
         self.source_bytes = 0
         self.retained = 0
+
+    def discard(self) -> None:
+        """Forget every pending item and account for its bytes as undelivered."""
+        while self.items:
+            item = self.take()
+            self.report.record_loss(
+                item.stream,
+                item.payload.loss_bytes,
+                item.diagnostics,
+            )
+
+    def enqueue(self, item: _DeliveryItem) -> int | None:
+        """Return None on admission or bytes still to report after refusal."""
+        if self.disabled or self.closing:
+            self.report.record_loss(
+                item.stream, item.payload.loss_bytes, item.diagnostics
+            )
+            return 0
+        if not self.admit(item):
+            return item.payload.loss_bytes
+        return None
 
     def admit(self, item: _DeliveryItem) -> bool:
         """Reserve all dimensions together, including the decoder's EOF slot."""
@@ -158,6 +186,7 @@ class _DeliveryQueue:
         payload.reserve_terminal()
         self.items.append(item)
         self.source_bytes, self.retained = totals
+        self.usage.queued_bytes = self.source_bytes
         return True
 
     def take(self) -> _DeliveryItem:
@@ -167,6 +196,7 @@ class _DeliveryQueue:
             (self.source_bytes, self.retained),
             (item.payload.source_bytes, _payload_size(item.payload.value)),
         )
+        self.usage.queued_bytes = self.source_bytes
         return item
 
 

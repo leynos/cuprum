@@ -1,4 +1,10 @@
-"""Build the resolved execution bundle for one safe command."""
+"""Build the resolved execution bundle for one safe command.
+
+Keep pre-spawn composition separate from the subprocess runner. _stdio_plan
+resolves the streams and _delivery_factory attaches a lazy presentation owner.
+_delivery_lifecycle supplies the idle route for _idle_heartbeat. Diagnostics
+from _stream_drain_state travel with the _subprocess_execution bundle.
+"""
 
 from __future__ import annotations
 

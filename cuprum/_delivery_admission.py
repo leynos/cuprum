@@ -56,7 +56,7 @@ class _WorkerPool:
         self, target: cabc.Callable[[], None], *, usage: _WorkerUsage | None = None
     ) -> threading.Thread:
         """Charge a daemon before construction, including during startup."""
-        if not self._try_reserve():
+        if not self._reclaim_and_reserve():
             msg = "bounded presentation worker capacity exhausted"
             raise _DeliveryCapacityError(msg)
         try:
@@ -90,7 +90,7 @@ class _WorkerPool:
                 sum(usage.queued_bytes for usage in samples),
             )
 
-    def _try_reserve(self) -> bool:
+    def _reclaim_and_reserve(self) -> bool:
         """Reclaim exited threads and transfer a permit to the next worker."""
         with self._lock:
             exited = {thread for thread in self._started if not thread.is_alive()}

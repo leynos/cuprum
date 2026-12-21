@@ -7,7 +7,7 @@ import threading
 
 import pytest
 
-from cuprum._bounded_delivery import _DeliveryWorker
+from cuprum._bounded_delivery import _DeliveryResources, _DeliveryWorker
 from cuprum._delivery_admission import _WorkerPool
 from cuprum._sink_lifecycle import _SinkBracket
 from cuprum.sinks._github_actions_lease import _StopCommandLeases
@@ -42,7 +42,8 @@ def test_owned_close_waits_outside_lease_lock(annotation_only: bool) -> None:
     holder = _open(_sink(log, leases=leases))
     session = _open(_sink(log, emit_group=not annotation_only, leases=leases))
     pool = _WorkerPool(1)
-    worker = _DeliveryWorker({}, 1, pool=pool)
+    worker = _DeliveryWorker({}, 1, resources=_DeliveryResources(pool))
+    worker.start()
     bracket = _SinkBracket(session, bounded_delivery=True, delivery_grace_s=0.0)
     bracket.attach_worker(worker)
     try:

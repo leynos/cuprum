@@ -15,12 +15,10 @@ from __future__ import annotations
 import dataclasses as dc
 import threading
 import typing as typ
-from concurrent import futures
 
 from cuprum._delivery_admission import (
     _DELIVERY_POOL,
     _DeliveryCapacityError,
-    _WorkerUsage,
 )
 from cuprum._delivery_options import BoundedDelivery
 from cuprum._delivery_payload import (
@@ -38,6 +36,7 @@ from cuprum._delivery_settlement import _DeliverySettlement
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
+    from concurrent import futures
 
     from cuprum._delivery_admission import _WorkerPool
     from cuprum._stream_drain_state import _RelayDiagnostics
@@ -48,6 +47,18 @@ __all__ = ["BoundedDelivery", "_DeliveryPayload", "_DeliveryWorker"]
 _DELIVERY_DRAIN_GRACE_S = 0.25
 
 type _DeliveryDestination = typ.IO[str] | typ.BinaryIO
+
+
+@dc.dataclass(frozen=True, slots=True)
+class _DeliveryResources:
+    """Share only admission capacity and create fresh run state per worker."""
+
+    pool: _WorkerPool
+    queue: cabc.Callable[[int, _DeliveryReport], _DeliveryQueue] = _DeliveryQueue
+    settlement: cabc.Callable[[], _DeliverySettlement] = _DeliverySettlement
+
+
+_DEFAULT_RESOURCES = _DeliveryResources(_DELIVERY_POOL)
 
 
 @dc.dataclass(slots=True, init=False)
@@ -63,11 +74,7 @@ class _DeliveryWorker:
     _pool: _WorkerPool
     _operation_lock: threading.Lock
     _active_item: _DeliveryItem | None
-    _closing: bool
-    _usage: _WorkerUsage
-    _disabled: bool
     _budget: _DeliverySettlement
-    _drained: futures.Future[None]
     settlement: _DeliverySettlement | None
     _startup: cabc.Callable[[], bool] | None
 
@@ -76,28 +83,22 @@ class _DeliveryWorker:
         destinations: cabc.Mapping[EchoStream, _DeliveryDestination],
         max_queued_bytes: int,
         *,
-        pool: _WorkerPool = _DELIVERY_POOL,
+        resources: _DeliveryResources = _DEFAULT_RESOURCES,
         startup: cabc.Callable[[], bool] | None = None,
     ) -> None:
-        """Start one daemon worker for the resolved per-stream destinations."""
+        """Prepare the routes without reserving or starting a thread."""
         self.destinations = dict(destinations)
         self.max_queued_bytes = max_queued_bytes
-        self._queue = _DeliveryQueue(max_queued_bytes)
         self._report = _DeliveryReport()
+        self._queue = resources.queue(max_queued_bytes, self._report)
         self._condition = threading.Condition(threading.Lock())
         self._operation_lock = threading.Lock()
         self._active_item = None
-        self._closing = False
-        self._usage = _WorkerUsage()
-        self._disabled = False
-        self._budget = _DeliverySettlement()
-        self._drained = futures.Future()
+        self._budget = resources.settlement()
         self.settlement = None
         self._startup = startup
-        self._pool = pool
+        self._pool = resources.pool
         self._thread = None
-        if startup is None:
-            self.start()
 
     def bind_operation_lock(self, lock: threading.Lock) -> None:
         """Share the bracket's serialization lock before worker startup."""
@@ -116,9 +117,9 @@ class _DeliveryWorker:
     def begin_drain(self, grace: float) -> tuple[futures.Future[None] | None, float]:
         """Stop admission and hand the asynchronous waiter its remaining time."""
         with self._condition:
-            self._closing = True
+            self._queue.closing = True
             self._condition.notify_all()
-            completion = self._drained if self._thread is not None else None
+            completion = self._budget.completion if self._thread is not None else None
         return completion, self._budget.start_or_remaining(grace)
 
     @property
@@ -129,8 +130,8 @@ class _DeliveryWorker:
     def start(self) -> None:
         """Admit the worker before opening or retaining queued work."""
         with self._condition:
-            if self._thread is None and not self._closing:
-                self._thread = self._pool.start(self._run, usage=self._usage)
+            if self._thread is None and not self._queue.closing:
+                self._thread = self._pool.start(self._run, usage=self._queue.usage)
 
     @property
     def queued_bytes(self) -> int:
@@ -166,16 +167,13 @@ class _DeliveryWorker:
         except _DeliveryCapacityError:
             return payload.loss_bytes
         with self._condition:
-            if self._disabled or self._closing:
-                self._report.record_loss(stream, payload.loss_bytes, diagnostics)
-                return 0
-            if not self._queue.admit(
+            refused = self._queue.enqueue(
                 _DeliveryItem(stream, payload, flush, diagnostics)
-            ):
-                return payload.loss_bytes
-            self._usage.queued_bytes = self._queue.source_bytes
+            )
+            if refused is not None:
+                return refused
             self._condition.notify()
-        return 0
+            return 0
 
     def require_thread(self) -> threading.Thread:
         """Expose the owned thread for termination checks in controlled trials."""
@@ -189,14 +187,14 @@ class _DeliveryWorker:
         with self._condition:
             if self._report.result is not None:
                 return self._report.result
-            self._closing = True
+            self._queue.closing = True
             self._condition.notify_all()
         if self._thread is not None:
             self._wait_drain(grace)
         with self._condition:
-            pending = self._thread is not None and not self._drained.done()
+            pending = self._thread is not None and not self._budget.completion.done()
             if pending or self._active_item is not None:
-                self._usage.abandoned = True
+                self._queue.usage.abandoned = True
                 if self._active_item is not None:
                     self._report.record_loss(
                         self._active_item.stream,
@@ -204,7 +202,7 @@ class _DeliveryWorker:
                         self._active_item.diagnostics,
                     )
                     self._active_item = None
-            self._discard_queued()
+            self._queue.discard()
             self._condition.notify_all()
             return self._report.freeze()
 
@@ -231,10 +229,8 @@ class _DeliveryWorker:
                 self._drain()
         finally:
             self._startup = None
-            self._drained.set_result(None)
-            if self.settlement is not None:
-                self.settlement.run()
-            self._report.warn_on_exit(abandoned=self._usage.abandoned)
+            self._budget.finish_drain(owns_session=self.settlement is not None)
+            self._report.warn_on_exit(abandoned=self._queue.usage.abandoned)
 
     def _drain(self) -> None:
         """Deliver data until settlement or a sink failure."""
@@ -243,7 +239,7 @@ class _DeliveryWorker:
                 self._deliver(item)
             except BaseException:  # ruff: ignore[blind-except] - contain sink exits.
                 with self._condition:
-                    if self._usage.abandoned:
+                    if self._queue.usage.abandoned:
                         return
                     self._report.failures.append(
                         _DeliveryFailure(
@@ -251,15 +247,15 @@ class _DeliveryWorker:
                             diagnostics=item.diagnostics,
                         ),
                     )
-                    self._disabled = True
+                    self._queue.disabled = True
                     self._active_item = None
-                    self._discard_queued()
+                    self._queue.discard()
                     self._condition.notify_all()
                 return
             with self._condition:
                 self._active_item = None
                 # An in-flight write may finish after close reports it as UNDELIVERED.
-                if self._usage.abandoned:
+                if self._queue.usage.abandoned:
                     return
                 self._condition.notify_all()
             del item
@@ -267,12 +263,11 @@ class _DeliveryWorker:
     def _next_item(self) -> _DeliveryItem | None:
         """Take the next FIFO item or stop after a drained close."""
         with self._condition:
-            while not self._queue.items and not self._closing:
+            while not self._queue.items and not self._queue.closing:
                 self._condition.wait()
-            if self._usage.abandoned or not self._queue.items:
+            if self._queue.usage.abandoned or not self._queue.items:
                 return None
             item = self._queue.take()
-            self._usage.queued_bytes = self._queue.source_bytes
             self._active_item = item
             return item
 
@@ -298,15 +293,4 @@ class _DeliveryWorker:
     def _admit_operation(self) -> bool:
         """Linearize one descriptor lookup or bound call against abandonment."""
         with self._condition:
-            return not self._usage.abandoned
-
-    def _discard_queued(self) -> None:
-        """Forget every pending item and account for its bytes as undelivered."""
-        self._usage.queued_bytes = 0
-        while self._queue.items:
-            item = self._queue.take()
-            self._report.record_loss(
-                item.stream,
-                item.payload.loss_bytes,
-                item.diagnostics,
-            )
+            return not self._queue.usage.abandoned

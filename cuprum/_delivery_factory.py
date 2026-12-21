@@ -73,9 +73,7 @@ def _attach_delivery_worker(
             EchoStream.STDERR: stderr_destination,
         },
         max_queued_bytes=delivery.max_queued_bytes,
-        startup=(lambda: True)
-        if bracket.opening is None
-        else bracket.opening.startup.run,
+        startup=None if bracket.opening is None else bracket.opening.startup.run,
     )
     worker.bind_operation_lock(bracket.writer_lock)
     bracket.attach_worker(worker)

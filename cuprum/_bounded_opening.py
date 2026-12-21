@@ -10,8 +10,12 @@ import dataclasses as dc
 import sys
 import typing as typ
 
+from cuprum._delivery_admission import _DeliveryCapacityError
+from cuprum._delivery_lifecycle import _record_delivery_event
 from cuprum._delivery_startup import _DeliveryStartup, _OpeningTimeoutError
 from cuprum._sink_session_operations import _close_owned_session
+from cuprum._subprocess_deadline import _remaining_budget
+from cuprum.echo_events import EchoErrorCategory, EchoStream
 from cuprum.events import TerminalOutcome
 from cuprum.sinks import _snapshot_sink
 from cuprum.sinks import base as sinks
@@ -24,7 +28,6 @@ if typ.TYPE_CHECKING:
     from cuprum._pipeline_types import _StageObservation
     from cuprum._sink_lifecycle import _SinkBracket
     from cuprum._subprocess_spawn import _SubprocessExecution
-    from cuprum.echo_events import EchoStream
     from cuprum.sh import SafeCmd
 
 
@@ -77,9 +80,6 @@ class _BoundedOpening:
         if self.worker is None:
             msg = "bounded opening requires its delivery worker"
             raise RuntimeError(msg)
-        from cuprum._delivery_admission import _DeliveryCapacityError
-        from cuprum._delivery_lifecycle import _record_delivery_event
-        from cuprum.echo_events import EchoErrorCategory, EchoStream
 
         try:
             self.worker.start()
@@ -128,8 +128,6 @@ def _opening_budget(
     timeout: float | None, started_at: float, clock: cabc.Callable[[], float]
 ) -> float | None:
     """Reject expired execution before starting presentation or spawning."""
-    from cuprum._subprocess_deadline import _remaining_budget
-
     if timeout is None:
         return None
     remaining = _remaining_budget(

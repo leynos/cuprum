@@ -8,7 +8,11 @@ from unittest import mock
 
 import pytest
 
-from cuprum._bounded_delivery import _DeliveryPayload, _DeliveryWorker
+from cuprum._bounded_delivery import (
+    _DeliveryPayload,
+    _DeliveryResources,
+    _DeliveryWorker,
+)
 from cuprum._delivery_admission import _WorkerPool
 from cuprum.adapters.echo_metrics import EchoMetricsHook
 from cuprum.echo_events import EchoErrorCategory, EchoEvent, EchoStream
@@ -25,20 +29,22 @@ def test_abandonment_retains_capacity_until_actual_exit() -> None:
     pool = _WorkerPool(1)
     sink = BlockedSink()
     routes = {EchoStream.STDOUT: sink}
-    worker = _DeliveryWorker(routes, 1, pool=pool)
+    worker = _DeliveryWorker(routes, 1, resources=_DeliveryResources(pool))
+    worker.start()
     try:
         worker.enqueue(EchoStream.STDOUT, _DeliveryPayload("a", 1), flush=True)
         assert sink.started.wait(2), "the worker must enter write before abandonment"
         worker.close(0)
         for _ in range(10):
             with pytest.raises(RuntimeError, match="capacity"):
-                _DeliveryWorker(routes, 1, pool=pool)
+                _DeliveryWorker(routes, 1, resources=_DeliveryResources(pool)).start()
     finally:
         sink.release.set()
         worker.close()
         worker.require_thread().join(2)
     assert not worker.require_thread().is_alive(), "the worker must exit after release"
-    replacement = _DeliveryWorker(routes, 1, pool=pool)
+    replacement = _DeliveryWorker(routes, 1, resources=_DeliveryResources(pool))
+    replacement.start()
     replacement.close()
 
 
@@ -54,11 +60,12 @@ def test_start_failure_restores_exactly_one_permit() -> None:
 
     pool = _WorkerPool(1, start_thread=fail_once)
     with pytest.raises(BlockingIOError):
-        _DeliveryWorker({}, 1, pool=pool)
-    worker = _DeliveryWorker({}, 1, pool=pool)
+        _DeliveryWorker({}, 1, resources=_DeliveryResources(pool)).start()
+    worker = _DeliveryWorker({}, 1, resources=_DeliveryResources(pool))
+    worker.start()
     try:
         with pytest.raises(RuntimeError, match="capacity"):
-            _DeliveryWorker({}, 1, pool=pool)
+            _DeliveryWorker({}, 1, resources=_DeliveryResources(pool)).start()
     finally:
         worker.close()
 
@@ -68,6 +75,7 @@ def test_refusal_preserves_room_and_generated_work_is_finite() -> None:
     sink = BlockedSink()
     stream = EchoStream.STDOUT
     worker = _DeliveryWorker({stream: sink}, 2)
+    worker.start()
     try:
         worker.enqueue(stream, _DeliveryPayload("a", 1), flush=True)
         assert sink.started.wait(2), "the worker must enter write before the burst"
@@ -112,6 +120,8 @@ def test_shared_pool_refuses_seventeenth_run_without_losing_capture() -> None:
     stream = EchoStream.STDOUT
     try:
         workers.extend(_DeliveryWorker({stream: sink}, 1) for _ in range(16))
+        for owner in workers:
+            owner.start()
         workers[0].enqueue(stream, _DeliveryPayload("a", 1), flush=True)
         assert sink.started.wait(2), "the first slot must survive public abandonment"
         workers[0].enqueue(stream, _DeliveryPayload("b", 1), flush=True)
@@ -129,7 +139,7 @@ def test_shared_pool_refuses_seventeenth_run_without_losing_capture() -> None:
             ("cuprum_delivery_queued_bytes", 0, {}),
         ], "abandonment must discard queued bytes while retaining the worker"
         with pytest.raises(RuntimeError, match="capacity"):
-            _DeliveryWorker({stream: sink}, 1)
+            _DeliveryWorker({stream: sink}, 1).start()
         lazy = _DeliveryWorker({stream: sink}, 1, startup=lambda: True)
         refused = lazy.enqueue(stream, _DeliveryPayload("b", 1), flush=True)
         assert refused == 1, "lazy refusal must account for the original byte"
@@ -191,3 +201,38 @@ def test_abandonment_during_method_lookup_prevents_call(operation: str) -> None:
             worker.require_thread().join(2)
         assert not worker.require_thread().is_alive(), "the abandoned worker must exit"
         callback.assert_not_called()
+
+
+def test_status_reads_leave_admission_and_delivery_unchanged() -> None:
+    """Inspect an idle owner, a blocked FIFO and a frozen loss report twice."""
+    pool = _WorkerPool(1)
+    stream = EchoStream.STDOUT
+    sink = BlockedSink()
+    worker = _DeliveryWorker({stream: sink}, 1, resources=_DeliveryResources(pool))
+    for _ in range(2):
+        assert worker.queued_bytes == 0, "idle reads must leave the queue empty"
+        assert not worker.failures, "no failure before admission"
+        assert not worker.undelivered_bytes, "no initial loss"
+        assert not worker.has_worker, "status reads must not start a worker"
+        assert pool.sample() == (0, 0, 0), "no admission"
+    worker.start()
+    try:
+        worker.enqueue(stream, _DeliveryPayload("a", 1), flush=True)
+        assert sink.started.wait(2), "hold the active item outside the queue"
+        worker.enqueue(stream, _DeliveryPayload("b", 1), flush=True)
+        owner = worker.require_thread()
+        for _ in range(2):
+            assert worker.queued_bytes == 1, "inspection must not dequeue the item"
+            assert pool.sample() == (1, 0, 1), "occupancy must stay charged"
+            assert worker.require_thread() is owner, "never replace the admitted owner"
+        result = worker.close(0)
+        for _ in range(2):
+            assert worker.undelivered_bytes == result.undelivered_bytes, "stable loss"
+            assert worker.failures == result.failures, "stable failures"
+            assert pool.sample() == (1, 1, 0), "inspection cannot reap a live owner"
+        assert worker.take_close_result() is result, "reads must not consume the report"
+    finally:
+        sink.release.set()
+        worker.close()
+        worker.require_thread().join(2)
+    assert sink.getvalue() == "a", "only the already entered operation can complete"

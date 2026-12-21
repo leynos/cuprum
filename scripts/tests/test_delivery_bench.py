@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 import tracemalloc
 from unittest import mock
 
@@ -15,6 +16,8 @@ from benchmarks.delivery_workloads import (
     _percentiles,
     _queue_trial,
     _QueueCase,
+    _stop_worker,
+    _worker,
     _worker_memory,
 )
 
@@ -123,3 +126,25 @@ def test_adapter_retention_stays_bounded_for_unterminated_lines(chunks: int) -> 
     assert result["escaped_title_characters"] == 3 * 64, (
         "escaping has threefold expansion"
     )
+
+
+def test_benchmark_admission_preserves_start_failure() -> None:
+    """Fail before publishing a worker whose cleanup assumes a real thread."""
+    from cuprum._delivery_admission import _WorkerPool
+
+    failure = BlockingIOError()
+    start = mock.Mock(wraps=threading.Thread.start, side_effect=failure)
+    pool = _WorkerPool(1, start_thread=start)
+    with pytest.raises(BlockingIOError) as caught:
+        _worker(_MeasuredSink("write"), 1, pool)
+    assert caught.value is failure, "preserve the original thread startup error"
+    assert pool.sample() == (0, 0, 0), "failed startup must clear pending usage"
+    start.side_effect = None
+    sink = _MeasuredSink("write")
+    replacement = _worker(sink, 1, pool)
+    try:
+        assert replacement.require_thread().is_alive(), "the permit must be reusable"
+        assert pool.sample() == (1, 0, 0), "charge the replacement exactly once"
+    finally:
+        _stop_worker(replacement, sink)
+    assert pool.sample() == (0, 0, 0), "the replacement must exit after cleanup"
