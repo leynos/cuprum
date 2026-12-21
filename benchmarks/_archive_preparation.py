@@ -1,10 +1,9 @@
-"""Destination-local preparation for benchmark artefact publication.
+"""Destination-local backup preparation for benchmark artefact publication.
 
-Payloads and backups are prepared beside each destination so a later atomic
-rename stays on the destination's filesystem. Preparation records every
-temporary and created directory before a failure can strand it, validates that
-a backup captured the version observed during preparation, and flushes the
-prepared data before publication.
+A backup is prepared beside each existing destination so a later atomic
+restore stays on the destination's filesystem. Each backup is validated against
+the version observed by the publication preflight, flushed before the first
+replacement, and recorded before a failure can strand it.
 """
 
 from __future__ import annotations
@@ -16,12 +15,8 @@ import stat
 import typing as typ
 from contextlib import suppress
 
-from benchmarks._archive_cleanup import _sync_directory, missing_directories
-from benchmarks._archive_state import (
-    _file_signature,
-    _FileSignature,
-    _PublishProgress,
-)
+from benchmarks._archive_cleanup import _sync_directories
+from benchmarks._archive_state import _FileSignature, _PublishRecord
 
 _COPY_CHUNK_BYTES = 64 * 1024
 _TEMP_ATTEMPTS = 8
@@ -31,8 +26,22 @@ if typ.TYPE_CHECKING:
     import pathlib as pth
 
 
-def _require_file_destination(destination: pth.Path) -> None:
-    """Reject an existing destination entry that is not a regular file."""
+def require_file_destination(destination: pth.Path) -> None:
+    """Reject an existing destination entry that is not a regular file.
+
+    The publication preflight checks each destination, but the transaction
+    backs up afterwards, and the two steps are separate system calls. A writer
+    that swaps in a FIFO, socket, device, directory, or symlink in between
+    would otherwise be linked and read as a backup, and reading a FIFO blocks
+    indefinitely, so the type is rechecked immediately before the backup.
+
+    Raises
+    ------
+    ValueError
+        If the destination exists and is not a regular file.
+    OSError
+        If the destination cannot be inspected.
+    """  # ruff: ignore[docstring-extraneous-exception] - the caller surfaces this.
     try:
         mode = destination.lstat().st_mode
     except FileNotFoundError:
@@ -40,14 +49,6 @@ def _require_file_destination(destination: pth.Path) -> None:
     if not stat.S_ISREG(mode):
         msg = f"extraction destination is not a regular file: {destination}"
         raise ValueError(msg)
-
-
-def _discard_failed_temporary(path: pth.Path, descriptor: int) -> None:
-    """Close *descriptor* and remove a partial file after a failed open."""
-    with suppress(OSError):
-        os.close(descriptor)
-    with suppress(OSError):
-        path.unlink(missing_ok=True)
 
 
 def _open_exclusive(path: pth.Path) -> typ.IO[bytes]:
@@ -67,6 +68,36 @@ def _open_exclusive(path: pth.Path) -> typ.IO[bytes]:
     except BaseException:
         _discard_failed_temporary(path, descriptor)
         raise
+
+
+def _discard_failed_temporary(path: pth.Path, descriptor: int) -> None:
+    """Close *descriptor* and remove a partial file after a failed open."""
+    with suppress(OSError):
+        os.close(descriptor)
+    with suppress(OSError):
+        path.unlink(missing_ok=True)
+
+
+def _apply_mode(path: pth.Path, descriptor: int, mode: int) -> None:
+    """Apply *mode* to the open file, with a path fallback on Windows."""
+    if os.name == "nt":
+        path.chmod(mode)
+    else:
+        os.fchmod(descriptor, mode)
+
+
+def apply_source_metadata(
+    path: pth.Path,
+    descriptor: int,
+    source_stat: os.stat_result,
+) -> None:
+    """Apply *source_stat*'s mode and times to the open file at *path*."""
+    _apply_mode(path, descriptor, stat.S_IMODE(source_stat.st_mode))
+    times = (source_stat.st_atime_ns, source_stat.st_mtime_ns)
+    if os.name == "nt":
+        os.utime(path, ns=times)
+    else:
+        os.utime(descriptor, ns=times)
 
 
 def _require_backup_matches(
@@ -102,28 +133,6 @@ def _require_backup_matches(
     if not matches:
         msg = f"destination changed while it was being backed up: {destination}"
         raise ValueError(msg)
-
-
-def _apply_mode(path: pth.Path, descriptor: int, mode: int) -> None:
-    """Apply *mode* to the open file, with a path fallback on Windows."""
-    if os.name == "nt":
-        path.chmod(mode)
-    else:
-        os.fchmod(descriptor, mode)
-
-
-def _apply_metadata(
-    path: pth.Path,
-    descriptor: int,
-    source_stat: os.stat_result,
-) -> None:
-    """Apply *source_stat*'s mode and times to the open file at *path*."""
-    _apply_mode(path, descriptor, stat.S_IMODE(source_stat.st_mode))
-    times = (source_stat.st_atime_ns, source_stat.st_mtime_ns)
-    if os.name == "nt":
-        os.utime(path, ns=times)
-    else:
-        os.utime(descriptor, ns=times)
 
 
 def _require_copied_source(
@@ -174,7 +183,7 @@ def _copy_to_backup(
             sink.flush()
             # Apply the metadata read from the open source, so a path that
             # changes underneath the copy cannot contribute its mode or time.
-            _apply_metadata(backup, sink.fileno(), source_stat)
+            apply_source_metadata(backup, sink.fileno(), source_stat)
             os.fsync(sink.fileno())
     except BaseException:
         with suppress(OSError):
@@ -224,73 +233,53 @@ def _link_destination(
 
 
 def _sibling_path(destination: pth.Path, suffix: str) -> pth.Path:
-    """Return an unused temporary path beside *destination*."""
+    """Return an unused temporary path beside *destination*.
+
+    Returns
+    -------
+    pathlib.Path
+        A path in the destination's own directory that does not exist yet.
+
+    Raises
+    ------
+    ValueError
+        If no unused name could be found within the attempt budget.
+    """
     for _ in range(_TEMP_ATTEMPTS):
-        candidate = destination.parent / (f".cuprum-{secrets.token_hex(8)}{suffix}")
+        candidate = _random_sibling(destination, suffix)
         if not candidate.exists():
             return candidate
     msg = f"cannot create a temporary path beside {destination}"
     raise ValueError(msg)
 
 
-def _create_directory(path: pth.Path, *, progress: _PublishProgress) -> None:
-    """Create one directory, claiming it only when this run created it."""
-    try:
-        path.mkdir()
-    except FileExistsError:
-        if not path.is_dir():
-            raise
-    else:
-        progress.created.add(path)
+def _random_sibling(destination: pth.Path, suffix: str) -> pth.Path:
+    """Return one random sibling path, whether or not it is free."""
+    name = f".cuprum-{secrets.token_hex(8)}{suffix}"
+    return destination.parent / name
 
 
-def _create_directories(
-    directory: pth.Path,
-    *,
-    output_root: pth.Path,
-    progress: _PublishProgress,
-) -> None:
-    """Create missing ancestors individually, recording only this run's own."""
-    missing = missing_directories(directory, output_root=output_root)
-    for path in sorted(missing, key=lambda candidate: len(candidate.parts)):
-        _create_directory(path, progress=progress)
-
-
-def _prepare_payload(
+def sibling_candidate_factory(
     destination: pth.Path,
-    staged: pth.Path,
-    *,
-    output_root: pth.Path,
-    progress: _PublishProgress,
-) -> None:
-    """Copy *staged* to a temporary file on the destination filesystem."""
-    _create_directories(
-        destination.parent,
-        output_root=output_root,
-        progress=progress,
-    )
-    # TODO(#787): reject a destination whose parent now resolves outside root.
-    expected = _file_signature(destination, follow_symlinks=False)
-    progress.expected[destination] = expected
-    temporary = _sibling_path(destination, ".payload")
-    try:
-        # A new destination keeps the staged payload's umask-derived mode; an
-        # existing destination keeps the permissions observed in *expected*.
-        mode = (
-            stat.S_IMODE(staged.stat().st_mode) if expected is None else expected.mode
-        )
-        # Record the temporary only once it exists; `_open_exclusive` removes
-        # its own partial file if the binary sink cannot be opened.
-        sink = _open_exclusive(temporary)
-        progress.prepared[destination] = temporary
-        with sink, staged.open("rb") as source:
-            shutil.copyfileobj(source, sink, length=_COPY_CHUNK_BYTES)
-            _apply_mode(temporary, sink.fileno(), mode)
-            sink.flush()
-            os.fsync(sink.fileno())
-    except OSError as exc:
-        msg = f"cannot prepare the payload for {destination}"
-        raise ValueError(msg) from exc
+    suffix: str,
+) -> cabc.Callable[[], pth.Path]:
+    """Return a source of random sibling paths, one per call.
+
+    A caller that must retry a name collision needs a fresh candidate for each
+    attempt, but the naming policy stays here so every temporary carries the
+    same prefix and a caller never invents one.
+
+    Returns
+    -------
+    collections.abc.Callable[[], pathlib.Path]
+        A source that yields a fresh candidate path on each call.
+    """
+
+    def candidate() -> pth.Path:
+        """Return one fresh candidate path."""
+        return _random_sibling(destination, suffix)
+
+    return candidate
 
 
 def _sync_file(path: pth.Path) -> None:
@@ -301,54 +290,72 @@ def _sync_file(path: pth.Path) -> None:
         os.fsync(source.fileno())
 
 
-def _prepare_backup(destination: pth.Path, *, progress: _PublishProgress) -> None:
-    """Create and validate a destination-local backup when one is needed."""
-    expected = progress.expected.get(destination)
+def _prepare_backup(destination: pth.Path, *, record: _PublishRecord) -> None:
+    """Create and validate a destination-local backup when one is needed.
+
+    A destination with no recorded signature is new, so nothing is taken.
+
+    Raises
+    ------
+    ValueError
+        If the destination changed while it was being backed up, or the copy
+        could not be completed.
+    OSError
+        If the backup cannot be created or flushed.
+    """  # ruff: ignore[docstring-extraneous-exception] - callers surface these errors.
+    expected = record.expected.get(destination)
     if expected is None:
         return
     backup = _sibling_path(destination, ".backup")
 
-    def record() -> None:
+    def claim() -> None:
         """Claim the backup path only after this run has created it."""
-        progress.backups[destination] = backup
+        record.backups[destination] = backup
 
     try:
         _link_destination(
             destination,
             backup,
-            on_created=record,
+            on_created=claim,
             expected=expected,
         )
     except BaseException:
         # A partially copied backup stays registered so cleanup can retry; an
         # unclaimed candidate is never recorded in the first place.
-        if destination not in progress.backups or not backup.exists():
-            progress.backups.pop(destination, None)
+        if destination not in record.backups or not backup.exists():
+            record.backups.pop(destination, None)
         raise
     _require_backup_matches(destination, backup, expected)
     _sync_file(backup)
 
 
-def _prepare_outputs(
-    outputs: cabc.Mapping[pth.Path, pth.Path],
+def prepare_backups(
+    destinations: cabc.Iterable[pth.Path],
     *,
-    output_root: pth.Path,
-    progress: _PublishProgress,
+    record: _PublishRecord,
 ) -> None:
-    """Prepare destination-local payloads and backups before publishing.
+    """Prepare a destination-local backup for every replaced destination.
 
-    Preparation returns data through *progress*; it never persists the
-    recovery manifest, which the publication boundary writes once every
-    destination is prepared.
-    """
-    for destination, staged in outputs.items():
-        _require_file_destination(destination)
-        _prepare_payload(
-            destination,
-            staged,
-            output_root=output_root,
-            progress=progress,
-        )
-        _prepare_backup(destination, progress=progress)
-    for directory in {backup.parent for backup in progress.backups.values()}:
-        _sync_directory(directory)
+    The caller must have recorded each destination's existing signature in
+    ``record.expected``; a destination with no recorded signature is new, so
+    it needs no backup. A backup taken after every preflight check also
+    captures the version that preflight accepted, rather than one the caller
+    accepted and a later check re-observed.
+
+    Parameters
+    ----------
+    destinations : collections.abc.Iterable[pathlib.Path]
+        Destinations about to be replaced, in publication order.
+    record : _PublishRecord
+        Publication record receiving the confirmed backups.
+
+    Raises
+    ------
+    ValueError
+        If a destination changed while it was being backed up.
+    OSError
+        If a backup cannot be created, flushed, or made durable.
+    """  # ruff: ignore[docstring-extraneous-exception] - callers surface these errors.
+    for destination in destinations:
+        _prepare_backup(destination, record=record)
+    _sync_directories({backup.parent for backup in record.backups.values()})

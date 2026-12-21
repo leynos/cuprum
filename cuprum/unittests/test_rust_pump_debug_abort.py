@@ -24,6 +24,13 @@ from tests.helpers.maturin import (
 if typ.TYPE_CHECKING:
     from pathlib import Path
 
+# These modules build the native extension into `rust/target/maturin/`, so two
+# running at once can delete the file the other is about to audit (#799).
+# `--dist loadgroup` keeps one group on one worker, which is what lets the
+# single-session coverage run use several workers. `make test-python` instead
+# runs them as a serial session of their own.
+pytestmark = pytest.mark.xdist_group("distribution-artefacts")
+
 
 def _debug_extension_build_is_available() -> bool:
     """Return whether this interpreter can build the debug extension."""

@@ -29,12 +29,15 @@ from cuprum.sh.byte_results import (
 from cuprum.sh.byte_results import (
     BytesPipelineResult as BytesPipelineResult,
 )
+from cuprum.sh.output_views import OutputStreams as OutputStreams
+from cuprum.sh.output_views import stream_outputs
 
 __all__ = [
     "BytesCommandResult",
     "BytesPipelineResult",
     "CapturedResult",
     "CommandResult",
+    "OutputStreams",
     "PipelineResult",
 ]
 
@@ -70,9 +73,15 @@ class CommandResult:
     pid:
         Process identifier; ``-1`` when unavailable.
     stdout:
-        Captured standard output, or ``None`` when capture was disabled.
+        Captured standard output, or ``None`` when the stream was not captured
+        or a :class:`~cuprum.capture_policy.FileBackedCapture` spilled it to a
+        file. Text mode never reads a spill back, so every spilled stream
+        reports ``None``. On a result the library returned, the ``captures``
+        records tell the two apart: a spill leaves a record whose ``storage``
+        is ``"file"``, while an uncaptured stream leaves no record at all. A
+        caller-built result may omit records regardless of payload.
     stderr:
-        Captured standard error, or ``None`` when capture was disabled.
+        Captured standard error, with the same ``None`` meaning as ``stdout``.
     started_at:
         Wall-clock timestamp at which process execution started.
     duration:
@@ -162,6 +171,30 @@ class CommandResult:
             ``True`` exactly when ``exit_code`` is zero.
         """
         return self.exit_code == 0
+
+    @property
+    def streams(self) -> OutputStreams[str]:
+        """Both streams as typed, non-owning views.
+
+        The view is built on each access from this result's payloads and
+        capture records, so it adds no field, copies no payload, and performs
+        no file access. A stream with no payload is reported as absent, and a
+        stream with no record as having no capture: neither is given a reason
+        the result does not carry.
+
+        Returns
+        -------
+        OutputStreams[str]
+            This result's stdout and stderr as text views.
+
+        Examples
+        --------
+        >>> from cuprum import ECHO
+        >>> result = CommandResult(ECHO, (), 0, 1, "out", "")
+        >>> result.streams.stdout.require_value()
+        'out'
+        """
+        return stream_outputs(self.stdout, self.stderr, self.captures)
 
     def require_captured(self) -> "CapturedResult":
         """Narrow to ``CapturedResult`` after checking both text streams.
@@ -302,8 +335,13 @@ class PipelineResult:
         Returns
         -------
         str | None
-            The final stage's captured standard output, or ``None`` when
-            capture was disabled.
+            The final stage's captured standard output, or ``None`` when that
+            stream was not captured or a
+            :class:`~cuprum.capture_policy.FileBackedCapture` spilled it to a
+            file. On a pipeline the library returned, the final stage's
+            ``captures`` records tell the two apart, just as they do on a
+            :class:`CommandResult`; a caller-built pipeline may omit records
+            regardless of payload.
         """
         return self.final.stdout
 

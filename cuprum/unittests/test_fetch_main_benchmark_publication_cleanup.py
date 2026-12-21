@@ -13,13 +13,8 @@ import stat
 
 import pytest
 
-from benchmarks._archive_manifests import update_backup_manifest
-from benchmarks._archive_preparation import (
-    _create_directories,
-    _open_exclusive,
-    _sibling_path,
-)
-from benchmarks._archive_state import _PublishProgress
+from benchmarks._archive_manifests import write_backup_manifest
+from benchmarks._archive_preparation import _open_exclusive, _sibling_path
 from benchmarks._artefact_archive import extract_artefact_archive
 from cuprum.unittests._artefact_archive_support import (
     archive_limits as _limits,
@@ -30,6 +25,7 @@ from cuprum.unittests._artefact_archive_support import (
 from cuprum.unittests._artefact_archive_support import (
     zip_bytes as _zip_bytes,
 )
+from cuprum.unittests._benchmark_publication_hooks import fail_on, patch_install
 
 _REAL_UNLINK = pth.Path.unlink
 _REAL_CHMOD = pth.Path.chmod
@@ -61,7 +57,7 @@ def test_backup_manifest_write_failure_publishes_nothing(
         raise OSError(msg)
 
     monkeypatch.setattr(
-        "benchmarks._archive_publication.write_backup_manifest",
+        "benchmarks._archive_commit.write_backup_manifest",
         fail_manifest,
     )
 
@@ -81,28 +77,34 @@ def test_backup_manifest_write_failure_publishes_nothing(
     _assert_staging_and_temporaries_removed(output_dir)
 
 
-def test_payload_copy_failure_cleans_up_prepared_state(
+def test_backup_copy_failure_cleans_up_prepared_state(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: pth.Path,
 ) -> None:
-    """A failed payload copy removes its temporary and any created directory."""
+    """A failed backup copy removes its temporary and any created directory."""
     output_dir = tmp_path / "output"
     output_dir.mkdir()
     existing = output_dir / "nested" / "a.json"
     existing.parent.mkdir()
     existing.write_text("keep", encoding="utf-8")
 
+    def fail_link(*_args: object, **_kwargs: object) -> None:
+        """Force the copy fallback for the backup."""
+        msg = "hard links unsupported"
+        raise OSError(msg)
+
     def fail_copy(*_args: object, **_kwargs: object) -> None:
-        """Fail the payload copy."""
+        """Fail the backup copy."""
         msg = "copy failed"
         raise OSError(msg)
 
+    monkeypatch.setattr("benchmarks._archive_preparation.os.link", fail_link)
     monkeypatch.setattr(
         "benchmarks._archive_preparation.shutil.copyfileobj",
         fail_copy,
     )
 
-    with pytest.raises(ValueError, match="cannot prepare the payload"):
+    with pytest.raises(ValueError, match="cannot preserve existing destination"):
         extract_artefact_archive(
             archive_bytes=_zip_bytes({"nested/a.json": b'{"new": true}'}),
             output_dir=output_dir,
@@ -187,7 +189,7 @@ def test_manifest_write_is_atomic_and_removes_its_temporary(
     monkeypatch.setattr(pth.Path, "replace", fail_replace)
 
     with pytest.raises(OSError, match="replace failed"):
-        update_backup_manifest(
+        write_backup_manifest(
             {},
             staging_dir=staging_dir,
             output_root=tmp_path,
@@ -226,7 +228,7 @@ def test_manifest_write_syncs_the_parent_directory(
         record_sync,
     )
 
-    update_backup_manifest({}, staging_dir=staging_dir, output_root=tmp_path)
+    write_backup_manifest({}, staging_dir=staging_dir, output_root=tmp_path)
 
     assert events == [
         "replace",
@@ -387,52 +389,53 @@ def test_foreign_created_directory_is_not_claimed(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: pth.Path,
 ) -> None:
-    """A directory another writer created first is not recorded for removal."""
+    """A directory another writer created first survives a failed run.
+
+    Directory creation records only the components this run actually created,
+    so a directory that already existed is never removed by cleanup.
+    """
     output_dir = tmp_path / "output"
     output_dir.mkdir()
     nested = output_dir / "nested"
     nested.mkdir()
-    progress = _PublishProgress()
+    foreign = nested / "foreign.json"
+    foreign.write_text("keep", encoding="utf-8")
+    patch_install(monkeypatch, fail_on("b.json"))
 
-    monkeypatch.setattr(
-        "benchmarks._archive_preparation.missing_directories",
-        lambda directory, *, output_root: {nested},
-    )
+    with pytest.raises(OSError, match="publication failed"):
+        extract_artefact_archive(
+            archive_bytes=_zip_bytes({
+                "nested/a.json": b"{}",
+                "b.json": b"{}",
+            }),
+            output_dir=output_dir,
+            limits=_limits(),
+        )
 
-    _create_directories(nested, output_root=output_dir, progress=progress)
-
-    assert progress.created == set(), (
-        "an existing directory must not be claimed by this run"
-    )
     assert nested.is_dir(), "the foreign directory must be preserved"
+    assert foreign.read_text(encoding="utf-8") == "keep", (
+        "the foreign directory's contents must be preserved"
+    )
+    assert not (nested / "a.json").exists(), "the rolled-back member must be removed"
 
 
-def test_payload_copy_failure_removes_created_directories(
+def test_publication_failure_removes_created_directories(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: pth.Path,
 ) -> None:
-    """A failed payload copy removes the directory this run created."""
+    """A failed publication removes the directory this run created."""
     output_dir = tmp_path / "output"
     output_dir.mkdir()
+    patch_install(monkeypatch, fail_on("b.json"))
 
-    def fail_copy(*_args: object, **_kwargs: object) -> None:
-        """Fail the payload copy."""
-        msg = "copy failed"
-        raise OSError(msg)
-
-    monkeypatch.setattr(
-        "benchmarks._archive_preparation.shutil.copyfileobj",
-        fail_copy,
-    )
-
-    with pytest.raises(ValueError, match="cannot prepare the payload"):
+    with pytest.raises(OSError, match="publication failed"):
         extract_artefact_archive(
-            archive_bytes=_zip_bytes({"nested/a.json": b"{}"}),
+            archive_bytes=_zip_bytes({"nested/a.json": b"{}", "b.json": b"{}"}),
             output_dir=output_dir,
             limits=_limits(),
         )
 
     assert not (output_dir / "nested").exists(), (
-        "the directory created for the failed payload must be removed"
+        "the directory created for the published member must be removed"
     )
     assert not list(output_dir.rglob(".cuprum-*")), "no prepared temporary may remain"

@@ -139,6 +139,8 @@ def _witness_table(tmp_path: Path) -> tuple[_Witnessed, ...]:
         _Witnessed(PathBindingRejection.EMPTY, "", allow_relative=True),
         _Witnessed(PathBindingRejection.NUL, "\x00"),
         _Witnessed(PathBindingRejection.PARENT_SEGMENT, "/opt/../bin"),
+        _Witnessed(PathBindingRejection.DIRECTORY_ONLY, "."),
+        _Witnessed(PathBindingRejection.TRAILING_SEPARATOR, "tool/"),
         _Witnessed(PathBindingRejection.NOT_ABSOLUTE, "bin/tool"),
         _Witnessed(PathBindingRejection.NOT_FOUND, str(missing)),
         _Witnessed(PathBindingRejection.NOT_EXECUTABLE, str(plain)),

@@ -27,6 +27,13 @@ if typ.TYPE_CHECKING:
 
     from syrupy.assertion import SnapshotAssertion
 
+# These modules build the native extension into `rust/target/maturin/`, so two
+# running at once can delete the file the other is about to audit (#799).
+# `--dist loadgroup` keeps one group on one worker, which is what lets the
+# single-session coverage run use several workers. `make test-python` instead
+# runs them as a serial session of their own.
+pytestmark = pytest.mark.xdist_group("distribution-artefacts")
+
 
 # Redacted into the syrupy snapshot in place of the built wheel's maturin
 # generator version. The raw value is asserted against the pyproject pin in

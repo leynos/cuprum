@@ -3,7 +3,8 @@
 The backup manifest maps each destination-local backup to its output-relative
 destination. When rollback is incomplete, an unresolved manifest records the
 published files that could not be removed and the destinations whose
-ownership could not be inspected.
+ownership could not be inspected. Both manifests live in the staging
+directory, which is retained for manual recovery.
 """
 
 from __future__ import annotations
@@ -16,9 +17,20 @@ import typing as typ
 from contextlib import suppress
 
 from benchmarks._archive_cleanup import _sync_directory
+from benchmarks._archive_fs import (
+    close_descriptor,
+    open_readable_directory_child,
+    remove_owned_entries,
+)
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
+
+#: Name of the staging directory that holds the recovery manifests. The staging
+#: cleanup removes it by this name relative to the pinned staging descriptor.
+MANIFEST_DIRECTORY_NAME = "backup"
+_MANIFEST_NAME = "manifest.json"
+_UNRESOLVED_NAME = "unresolved.json"
 
 
 def _write_json(path: pth.Path, payload: cabc.Mapping[str, object]) -> None:
@@ -48,6 +60,76 @@ def _sync_manifest_chain(staging_dir: pth.Path) -> None:
     """Sync the directories that make a manifest reachable."""
     _sync_directory(staging_dir)
     _sync_directory(staging_dir.parent)
+
+
+def manifest_directory(staging_dir: pth.Path) -> pth.Path:
+    """Return the directory that holds the recovery manifests."""
+    return staging_dir / MANIFEST_DIRECTORY_NAME
+
+
+def create_manifest_directory(staging_dir: pth.Path) -> pth.Path:
+    """Create the recovery-manifest directory and sync its parent.
+
+    Returns
+    -------
+    pathlib.Path
+        The created manifest directory.
+
+    Raises
+    ------
+    OSError
+        If the directory cannot be created or made durable.
+    """  # ruff: ignore[docstring-extraneous-exception] - the caller surfaces this error.
+    directory = manifest_directory(staging_dir)
+    directory.mkdir()
+    _sync_directory(staging_dir)
+    return directory
+
+
+def _manifest_entries(
+    backups: cabc.Mapping[pth.Path, pth.Path],
+    *,
+    output_root: pth.Path,
+) -> dict[str, str]:
+    """Render backups as output-relative destinations keyed by backup path."""
+    return {
+        str(backup): str(destination.relative_to(output_root))
+        for destination, backup in backups.items()
+    }
+
+
+def write_backup_manifest(
+    backups: cabc.Mapping[pth.Path, pth.Path],
+    *,
+    staging_dir: pth.Path,
+    output_root: pth.Path,
+) -> None:
+    """Record where each recovery backup lives beside its destination.
+
+    The manifest directory must already exist, because creating it is part of
+    preparing the staging tree rather than of writing the record. Recovery
+    rewrites the same file with the backups that remain, so one writer serves
+    both the initial record and the refresh.
+
+    Parameters
+    ----------
+    backups : collections.abc.Mapping[pathlib.Path, pathlib.Path]
+        Destination paths mapped to their destination-local backups.
+    staging_dir : pathlib.Path
+        Staging directory holding the recovery manifests.
+    output_root : pathlib.Path
+        Resolved output directory; destinations are recorded relative to it.
+
+    Raises
+    ------
+    OSError
+        If the manifest cannot be written.
+    """  # ruff: ignore[docstring-extraneous-exception] - the manifest write raises OSError.
+    _write_json(
+        manifest_directory(staging_dir) / _MANIFEST_NAME,
+        _manifest_entries(backups, output_root=output_root),
+    )
+    _sync_manifest_chain(staging_dir)
 
 
 def existing_backups(
@@ -81,66 +163,30 @@ def existing_backups(
     return present, tuple(uninspectable)
 
 
-def write_backup_manifest(
-    backups: cabc.Mapping[pth.Path, pth.Path],
-    *,
-    staging_dir: pth.Path,
-    output_root: pth.Path,
-) -> None:
-    """Record where each recovery backup lives beside its destination.
-
-    Parameters
-    ----------
-    backups : collections.abc.Mapping[pathlib.Path, pathlib.Path]
-        Destination paths mapped to their destination-local backups.
-    staging_dir : pathlib.Path
-        Staging directory that receives ``backup/manifest.json``.
-    output_root : pathlib.Path
-        Resolved output directory; destinations are recorded relative to it.
-
-    Raises
-    ------
-    OSError
-        If the backup directory or manifest cannot be written.
-    """  # ruff: ignore[docstring-extraneous-exception] - the manifest write raises OSError.
-    backup_dir = staging_dir / "backup"
-    backup_dir.mkdir()
-    manifest = {
-        str(backup): str(destination.relative_to(output_root))
-        for destination, backup in backups.items()
-    }
-    _write_json(backup_dir / "manifest.json", manifest)
-    _sync_manifest_chain(staging_dir)
+def _entry_names(descriptor: int) -> list[str]:
+    """Return the basenames recorded in *descriptor*."""
+    return list(os.listdir(descriptor))
 
 
-def update_backup_manifest(
-    backups: cabc.Mapping[pth.Path, pth.Path],
-    *,
-    staging_dir: pth.Path,
-    output_root: pth.Path,
-) -> None:
-    """Rewrite the backup manifest to list only the backups that remain.
+def remove_manifest_directory(staging_fd: int, name: str) -> None:
+    """Remove the recovery-manifest directory this extraction may have created.
 
-    Parameters
-    ----------
-    backups : collections.abc.Mapping[pathlib.Path, pathlib.Path]
-        Destination paths mapped to the backups that still exist.
-    staging_dir : pathlib.Path
-        Staging directory whose ``backup`` directory must already exist.
-    output_root : pathlib.Path
-        Resolved output directory; destinations are recorded relative to it.
-
-    Raises
-    ------
-    OSError
-        If the manifest cannot be written.
-    """  # ruff: ignore[docstring-extraneous-exception] - writes raise OSError.
-    manifest = {
-        str(backup): str(destination.relative_to(output_root))
-        for destination, backup in backups.items()
-    }
-    _write_json(staging_dir / "backup" / "manifest.json", manifest)
-    _sync_manifest_chain(staging_dir)
+    The manifests are ordinary entries beneath the private staging directory,
+    so they are removed relative to the pinned staging descriptor once the
+    payload files are gone. The staging entry itself is removed by identity,
+    which is what proves ownership of the tree.
+    """
+    # The directory's name is fixed and this extraction created it. A missing
+    # directory is not a failure: nothing was retained for recovery.
+    try:
+        descriptor = open_readable_directory_child(staging_fd, name)
+    except FileNotFoundError:
+        return
+    try:
+        remove_owned_entries(descriptor, _entry_names(descriptor))
+        os.rmdir(name, dir_fd=staging_fd)
+    finally:
+        close_descriptor(descriptor)
 
 
 def write_unresolved_manifest(
@@ -152,17 +198,6 @@ def write_unresolved_manifest(
 ) -> None:
     """Record published files rollback could not settle.
 
-    Parameters
-    ----------
-    staging_dir : pathlib.Path
-        Staging directory whose ``backup`` directory must already exist.
-    removals : collections.abc.Iterable[pathlib.Path]
-        Published files that could not be removed.
-    unknown : collections.abc.Iterable[pathlib.Path]
-        Destinations whose ownership could not be inspected.
-    pending : collections.abc.Iterable[pathlib.Path]
-        Published destinations that rollback had not resolved.
-
     Raises
     ------
     OSError
@@ -173,5 +208,5 @@ def write_unresolved_manifest(
         "unknown": sorted(str(destination) for destination in unknown),
         "pending": sorted(str(destination) for destination in pending),
     }
-    _write_json(staging_dir / "backup" / "unresolved.json", manifest)
+    _write_json(manifest_directory(staging_dir) / _UNRESOLVED_NAME, manifest)
     _sync_manifest_chain(staging_dir)

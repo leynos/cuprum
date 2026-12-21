@@ -11,10 +11,10 @@ from __future__ import annotations
 import typing as typ
 from contextlib import suppress
 
-from benchmarks._archive_cleanup import remove_prepared_temps
 from benchmarks._archive_manifests import (
+    create_manifest_directory,
     existing_backups,
-    update_backup_manifest,
+    write_backup_manifest,
     write_unresolved_manifest,
 )
 
@@ -23,7 +23,7 @@ if typ.TYPE_CHECKING:
     import pathlib as pth
 
     from benchmarks._archive_state import (
-        _PublishProgress,
+        _PublishRecord,
         _RecoveryContext,
         _RollbackState,
     )
@@ -106,7 +106,7 @@ class RollbackIncompleteError(RuntimeError):
 
 
 def raise_incomplete(
-    progress: _PublishProgress,
+    record: _PublishRecord,
     state: _RollbackState,
     context: _RecoveryContext,
 ) -> typ.NoReturn:
@@ -114,8 +114,8 @@ def raise_incomplete(
 
     Parameters
     ----------
-    progress : _PublishProgress
-        Publication progress carrying the prepared temporaries and backups.
+    record : _PublishRecord
+        Publication record carrying the backups and staging ownership.
     state : _RollbackState
         The rollback outcomes collected before recovery was abandoned.
     context : _RecoveryContext
@@ -126,10 +126,10 @@ def raise_incomplete(
     RollbackIncompleteError
         Always, chained to the originating publication failure.
     """
-    pending = set(progress.published) - state.resolved
+    pending = set(record.published) - state.resolved
     unresolved = state.removals | state.unknown | state.failed | pending
 
-    def record(operation: str, exc: BaseException) -> None:
+    def note_failure(operation: str, exc: BaseException) -> None:
         """Record a failed bookkeeping step without abandoning recovery."""
         state.failures.append(_as_oserror(operation, exc))
 
@@ -137,11 +137,7 @@ def raise_incomplete(
     # error so staging is retained, but a failure must not silently disappear
     # from the report: an unwritten manifest leaves the preparation-time one
     # on disk, still listing backups that rollback has already discarded.
-    try:
-        remove_prepared_temps(progress.prepared)
-    except BaseException as exc:  # ruff: ignore[blind-except] - staging must be retained
-        record("prepared temporary cleanup", exc)
-    refreshed, uninspectable = _refresh_backup_manifest(progress, context, record)
+    refreshed, uninspectable = _refresh_backup_manifest(record, context, note_failure)
     manifest_written = refreshed
     # `unknown` is the set the unresolved manifest publishes, so a destination
     # whose backup could not be inspected must land there, not only in the
@@ -157,7 +153,7 @@ def raise_incomplete(
                 pending=pending,
             )
         except BaseException as exc:  # ruff: ignore[blind-except] - staging must be retained
-            record("unresolved manifest", exc)
+            note_failure("unresolved manifest", exc)
     manifest_state = _manifest_state(
         context.staging_dir,
         manifest_written=manifest_written,
@@ -171,25 +167,25 @@ def raise_incomplete(
 
 
 def _refresh_backup_manifest(
-    progress: _PublishProgress,
+    record: _PublishRecord,
     context: _RecoveryContext,
-    record: cabc.Callable[[str, BaseException], None],
+    note_failure: cabc.Callable[[str, BaseException], None],
 ) -> tuple[bool, tuple[pth.Path, ...]]:
     """Rewrite the backup manifest, returning its status and uninspectable set."""
-    manifest_dir = context.staging_dir / "backup"
+    # Both manifests are written into the staging directory, which the
+    # publication transaction created before its first rename; a transaction
+    # that failed before that point leaves it absent.
     with suppress(BaseException):
-        # Preparation only creates this directory when it writes the manifest,
-        # so a failure before that leaves it absent; both manifests write here.
-        manifest_dir.mkdir(parents=True, exist_ok=True)
+        create_manifest_directory(context.staging_dir)
     try:
-        present, uninspectable = existing_backups(progress.backups)
-        update_backup_manifest(
+        present, uninspectable = existing_backups(record.backups)
+        write_backup_manifest(
             present,
             staging_dir=context.staging_dir,
             output_root=context.output_root,
         )
     except BaseException as exc:  # ruff: ignore[blind-except] - staging must be retained
-        record("backup manifest", exc)
+        note_failure("backup manifest", exc)
         return False, ()
     return True, uninspectable
 

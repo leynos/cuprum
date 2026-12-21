@@ -261,10 +261,11 @@ jobs:
           RUSTFLAGS: -D warnings
           CARGO_BUILD_JOBS: ${{ env.LINUX_RUNNER_VCPUS }}
           NEXTEST_TEST_THREADS: ${{ env.LINUX_RUNNER_VCPUS }}
+          PYTEST_ADDOPTS: --dist loadgroup
         with:
           format: cobertura
           output-path: coverage.xml
-          pytest-workers: ''
+          pytest-workers: '2'
           cache-provider: external
           with-ratchet: 'true'
           publish-baseline: >-

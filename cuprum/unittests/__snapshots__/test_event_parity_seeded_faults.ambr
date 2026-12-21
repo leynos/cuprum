@@ -1,0 +1,8 @@
+# serializer version: 1
+# name: test_the_rendered_report_is_stable
+  '''
+  pipeline-sync-capture-echo-callback: 2 violation(s)
+    [field] cwd at hook=sync stage=0 phase=stdout index=2: expected PosixPath('/work'), got None
+    [time] at at callback stage=1 stream=stderr index=0: expected >= 3.0, got 2.0
+  '''
+# ---

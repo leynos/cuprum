@@ -8,7 +8,6 @@ restore.
 
 from __future__ import annotations
 
-import dataclasses as dc
 import json
 import logging
 import pathlib as pth
@@ -16,19 +15,28 @@ import typing as typ
 
 import pytest
 
-from benchmarks._archive_publication import RollbackIncompleteError
-from benchmarks._archive_publication import (
-    _file_signature as _real_file_signature,
-)
-from benchmarks._archive_publication import (
+from benchmarks._archive_ownership import (
     _replace_path as _real_replace_path,
+)
+from benchmarks._archive_rollback import RollbackIncompleteError
+from benchmarks._archive_state import (
+    _file_signature as _real_file_signature,
 )
 from benchmarks._artefact_archive import extract_artefact_archive
 from cuprum.unittests._artefact_archive_support import (
     archive_limits as _limits,
 )
 from cuprum.unittests._artefact_archive_support import (
+    published_names,
+)
+from cuprum.unittests._artefact_archive_support import (
     zip_bytes as _zip_bytes,
+)
+from cuprum.unittests._benchmark_publication_hooks import (
+    InstallHook,
+    InstallRequest,
+    patch_install,
+    real_install,
 )
 
 if typ.TYPE_CHECKING:
@@ -94,23 +102,49 @@ def _is_a_restore(
 def _fail_publication(
     state: dict[str, bool],
     *,
+    monkeypatch: pytest.MonkeyPatch,
     fail_name: str,
     fail_a_restore: bool = False,
-) -> cabc.Callable[[pth.Path, pth.Path], None]:
-    """Return a replacement that fails the named publication."""
+) -> InstallHook:
+    """Return an install hook that fails the named publication.
 
-    def replace(source: pth.Path, destination: pth.Path) -> None:
-        """Fail the configured publication or restore."""
-        if destination.name == fail_name:
+    The named destination fails and every other destination is published. When
+    *fail_a_restore* is set, the restore of ``a.json`` is installed through a
+    replacement that fails too, so both failures are exercised together.
+
+    Returns
+    -------
+    InstallHook
+        A hook that fails the named publication and publishes the rest.
+    """
+
+    def install(
+        request: InstallRequest,
+        source_fd: int,
+        destination_fd: int,
+    ) -> None:
+        """Fail the configured publication, publishing the rest."""
+        if request.destination.name == fail_name:
             state["rollback"] = True
             msg = "publication failed"
             raise OSError(msg)
+        real_install(request, source_fd, destination_fd)
+
+    if not fail_a_restore:
+        return install
+
+    def owner_replace(source: pth.Path, destination: pth.Path) -> None:
+        """Fail the configured restore, applying the rest."""
         if _is_a_restore(fail_a_restore, source, destination):
             msg = "restore failed"
             raise OSError(msg)
         _real_replace_path(source, destination)
 
-    return replace
+    monkeypatch.setattr(
+        "benchmarks._archive_rollback._replace_path",
+        owner_replace,
+    )
+    return install
 
 
 def _fail_a_inspection(
@@ -171,9 +205,13 @@ def test_unremovable_new_output_is_recorded(
     output_dir = tmp_path / "output"
     output_dir.mkdir()
     monkeypatch.setattr(pth.Path, "unlink", _refuse_output_unlink)
-    monkeypatch.setattr(
-        "benchmarks._archive_publication._replace_path",
-        _fail_publication({}, fail_name="b.json"),
+    patch_install(
+        monkeypatch,
+        _fail_publication(
+            {},
+            monkeypatch=monkeypatch,
+            fail_name="b.json",
+        ),
     )
 
     with pytest.raises(RollbackIncompleteError, match="rollback incomplete"):
@@ -202,9 +240,13 @@ def test_unresolved_manifest_failure_still_retains_staging(
     output_dir = tmp_path / "output"
     output_dir.mkdir()
     monkeypatch.setattr(pth.Path, "unlink", _refuse_output_unlink)
-    monkeypatch.setattr(
-        "benchmarks._archive_publication._replace_path",
-        _fail_publication({}, fail_name="b.json"),
+    patch_install(
+        monkeypatch,
+        _fail_publication(
+            {},
+            monkeypatch=monkeypatch,
+            fail_name="b.json",
+        ),
     )
     monkeypatch.setattr(
         "benchmarks._archive_recovery.write_unresolved_manifest",
@@ -234,12 +276,16 @@ def test_unknown_destination_ownership_is_recorded(
     published = output_dir / "a.json"
     state: dict[str, bool] = {}
     monkeypatch.setattr(
-        "benchmarks._archive_publication._file_signature",
+        "benchmarks._archive_rollback._file_signature",
         _fail_a_inspection(state, published),
     )
-    monkeypatch.setattr(
-        "benchmarks._archive_publication._replace_path",
-        _fail_publication(state, fail_name="b.json"),
+    patch_install(
+        monkeypatch,
+        _fail_publication(
+            state,
+            monkeypatch=monkeypatch,
+            fail_name="b.json",
+        ),
     )
 
     with pytest.raises(RollbackIncompleteError, match="rollback incomplete"):
@@ -296,9 +342,14 @@ def test_partial_restore_manifest_lists_only_remaining_backups(
     output_dir.mkdir()
     for name in ("a.json", "b.json", "c.json"):
         (output_dir / name).write_text("keep", encoding="utf-8")
-    monkeypatch.setattr(
-        "benchmarks._archive_publication._replace_path",
-        _fail_publication({}, fail_name="c.json", fail_a_restore=True),
+    patch_install(
+        monkeypatch,
+        _fail_publication(
+            {},
+            monkeypatch=monkeypatch,
+            fail_name="c.json",
+            fail_a_restore=True,
+        ),
     )
 
     with pytest.raises(RollbackIncompleteError, match="rollback incomplete"):
@@ -328,9 +379,14 @@ def test_inaccessible_backup_is_retained(
     existing.write_text("keep", encoding="utf-8")
     state: dict[str, bool] = {}
     monkeypatch.setattr(pth.Path, "stat", _stateful_stat(state))
-    monkeypatch.setattr(
-        "benchmarks._archive_publication._replace_path",
-        _fail_publication(state, fail_name="b.json", fail_a_restore=True),
+    patch_install(
+        monkeypatch,
+        _fail_publication(
+            state,
+            monkeypatch=monkeypatch,
+            fail_name="b.json",
+            fail_a_restore=True,
+        ),
     )
 
     with pytest.raises(
@@ -359,12 +415,16 @@ def test_interrupted_manifest_update_retains_staging(
     output_dir = tmp_path / "output"
     output_dir.mkdir()
     monkeypatch.setattr(pth.Path, "unlink", _refuse_output_unlink)
-    monkeypatch.setattr(
-        "benchmarks._archive_publication._replace_path",
-        _fail_publication({}, fail_name="b.json"),
+    patch_install(
+        monkeypatch,
+        _fail_publication(
+            {},
+            monkeypatch=monkeypatch,
+            fail_name="b.json",
+        ),
     )
     monkeypatch.setattr(
-        "benchmarks._archive_recovery.update_backup_manifest",
+        "benchmarks._archive_recovery.write_backup_manifest",
         _raise_interrupt,
     )
     monkeypatch.setattr(
@@ -393,9 +453,13 @@ def test_manifest_failure_detail_is_reported(
     # refused unlink turns into a recorded failure and thus incomplete
     # recovery -- the only path that writes the manifests.
     monkeypatch.setattr(pth.Path, "unlink", _refuse_output_unlink)
-    monkeypatch.setattr(
-        "benchmarks._archive_publication._replace_path",
-        _fail_publication({}, fail_name="b.json"),
+    patch_install(
+        monkeypatch,
+        _fail_publication(
+            {},
+            monkeypatch=monkeypatch,
+            fail_name="b.json",
+        ),
     )
 
     def refuse_manifest(*_args: object, **_kwargs: object) -> None:
@@ -404,7 +468,7 @@ def test_manifest_failure_detail_is_reported(
         raise OSError(msg)
 
     monkeypatch.setattr(
-        "benchmarks._archive_recovery.update_backup_manifest",
+        "benchmarks._archive_recovery.write_backup_manifest",
         refuse_manifest,
     )
 
@@ -425,87 +489,35 @@ def test_manifest_failure_detail_is_reported(
     _single_staging_dir(output_dir)
 
 
-@dc.dataclass(slots=True)
-class _UnlinkRecord:
-    """Which temporaries a refusal stub reached, by fate."""
-
-    unprepared: list[pth.Path] = dc.field(default_factory=list)
-    moved: list[pth.Path] = dc.field(default_factory=list)
-
-
-def _refusing_unlink(record: _UnlinkRecord) -> cabc.Callable[..., None]:
-    """Build an unlink double that refuses `a.json` and the survivor."""
-    real_unlink = pth.Path.unlink
-
-    def refuse(self: pth.Path, *, missing_ok: bool = False) -> None:
-        """Refuse `a.json` and the surviving temporary, delegate the rest."""
-        if self.name == "a.json":
-            msg = "cannot remove"
-            raise OSError(msg)
-        if ".payload" not in self.name:
-            real_unlink(self, missing_ok=missing_ok)
-            return
-        # `b.json` failed to publish, so only its temporary survives;
-        # `a.json`'s was renamed over the destination.
-        if self.exists():
-            record.unprepared.append(self)
-            msg = "temporary is busy"
-            raise OSError(msg)
-        record.moved.append(self)
-        real_unlink(self, missing_ok=missing_ok)
-
-    return refuse
-
-
-def _assert_only_the_surviving_temporary_is_reported(
-    record: _UnlinkRecord,
-    message: str,
-) -> None:
-    """Require the surviving temporary, and only it, in the cleanup clause."""
-    assert record.unprepared, "the fixture must reach the surviving temporary"
-    assert record.moved, "the published temporary must have been renamed away"
-    assert "prepared temporaries" in message, (
-        "a failed temporary cleanup must be named in the recovery report"
-    )
-    # The published destination and the temporary share a stem, so only the
-    # cleanup clause is checked for the published temporary's name.
-    cleanup_clause = message.split("prepared temporaries:", 1)[-1]
-    for temporary in record.moved:
-        assert not temporary.exists(), (
-            "a temporary that was renamed into place no longer exists"
-        )
-        assert str(temporary) not in cleanup_clause, (
-            "a temporary already published must not be reported as left behind"
-        )
-    for temporary in record.unprepared:
-        assert str(temporary) in message, (
-            "each temporary left behind must be named so the operator can find it"
-        )
-
-
-def test_prepared_temporary_cleanup_failure_is_reported(
+def test_unpublished_staged_payload_is_removed_with_staging(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: pth.Path,
 ) -> None:
-    """A real temporary that cannot be unlinked is named in the report."""
+    """A staged payload that never landed leaves no file behind."""
     output_dir = tmp_path / "output"
     output_dir.mkdir()
-    record = _UnlinkRecord()
-    monkeypatch.setattr(pth.Path, "unlink", _refusing_unlink(record))
-    monkeypatch.setattr(
-        "benchmarks._archive_publication._replace_path",
-        _fail_publication({}, fail_name="b.json"),
+    patch_install(
+        monkeypatch,
+        _fail_publication(
+            {},
+            monkeypatch=monkeypatch,
+            fail_name="b.json",
+        ),
     )
 
-    with pytest.raises(RollbackIncompleteError, match="rollback incomplete") as caught:
+    with pytest.raises(OSError, match="publication failed"):
         extract_artefact_archive(
             archive_bytes=_two_member_archive(),
             output_dir=output_dir,
             limits=_limits(),
         )
 
-    _assert_only_the_surviving_temporary_is_reported(record, str(caught.value))
-    _single_staging_dir(output_dir)
+    # `a.json` was published and rolled back; `b.json` never landed. Both the
+    # staged payloads and the backup are gone with the staging tree, because
+    # the rollback settled every destination.
+    assert published_names(output_dir) == [], (
+        "a completed rollback must leave neither payloads nor staging behind"
+    )
 
 
 def test_uninspectable_backup_failure_survives_as_incomplete_recovery(
@@ -519,9 +531,13 @@ def test_uninspectable_backup_failure_survives_as_incomplete_recovery(
     # refused unlink turns into a recorded failure and thus incomplete
     # recovery -- the only path that writes the manifests.
     monkeypatch.setattr(pth.Path, "unlink", _refuse_output_unlink)
-    monkeypatch.setattr(
-        "benchmarks._archive_publication._replace_path",
-        _fail_publication({}, fail_name="b.json"),
+    patch_install(
+        monkeypatch,
+        _fail_publication(
+            {},
+            monkeypatch=monkeypatch,
+            fail_name="b.json",
+        ),
     )
 
     def refuse_inspection(*_args: object, **_kwargs: object) -> None:
@@ -584,9 +600,13 @@ def test_uninspectable_backup_is_written_to_the_unresolved_manifest(
     # so its failed removal is what makes recovery incomplete.
     (output_dir / "c.json").write_text("keep", encoding="utf-8")
     monkeypatch.setattr(pth.Path, "unlink", _refuse_output_unlink)
-    monkeypatch.setattr(
-        "benchmarks._archive_publication._replace_path",
-        _fail_publication({}, fail_name="b.json"),
+    patch_install(
+        monkeypatch,
+        _fail_publication(
+            {},
+            monkeypatch=monkeypatch,
+            fail_name="b.json",
+        ),
     )
     monkeypatch.setattr(
         "benchmarks._archive_recovery.existing_backups",

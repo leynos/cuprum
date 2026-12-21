@@ -16,6 +16,14 @@ if typ.TYPE_CHECKING:
 
 ROOT = Path(__file__).resolve().parents[2]
 
+# The whole-repository scan below shells out to `git ls-files` and then reads
+# the text of every tracked file, so its cost tracks both the repository size
+# and how loaded the host is: about 7 s on a quiet host, but over the 30 s
+# global timeout on the instrumented, two-thread coverage runner or on a loaded
+# developer machine. It is the scan itself that needs the time, not a slow
+# operation under test, so it gets its own budget rather than the suite's.
+SCAN_TIMEOUT_SECONDS = 120
+
 
 def _tracked_files() -> list[Path]:
     """Return every tracked regular file below the repository root."""
@@ -141,6 +149,16 @@ def _retired_call_offenders(paths: cabc.Iterable[Path]) -> list[str]:
         pytest.param(
             "scoped(catalogue=build(" + KEYWORD + "))", False, id="nested-call"
         ),
+        pytest.param(
+            "scoped(" + KEYWORD + "  # why\n    =mate.allowlist)",
+            True,
+            id="comment-before-the-equals-sign",
+        ),
+        pytest.param(
+            "scoped(" + KEYWORD + " \\\n    =mate.allowlist)",
+            True,
+            id="line-continuation-before-the-equals-sign",
+        ),
         pytest.param("scoped(catalogue=CATALOGUE)", False, id="current-form"),
     ],
 )
@@ -150,6 +168,7 @@ def test_retired_keyword_detection(source: str, is_retired: bool) -> None:
     assert detected is is_retired, f"{source!r}: detected {detected}"
 
 
+@pytest.mark.timeout(SCAN_TIMEOUT_SECONDS)
 def test_no_tracked_file_passes_allowlist_directly_to_scoped() -> None:
     """No tracked file calls ``scoped()`` with a bare ``allowlist=`` keyword."""
     offenders = _retired_call_offenders(_tracked_files())

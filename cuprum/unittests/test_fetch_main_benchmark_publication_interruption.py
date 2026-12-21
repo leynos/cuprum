@@ -15,9 +15,8 @@ import typing as typ
 
 import pytest
 
-from benchmarks._archive_preparation import _require_file_destination
-from benchmarks._archive_publication import RollbackIncompleteError
-from benchmarks._archive_publication import _replace_path as _real_replace_path
+import benchmarks._archive_commit as commit_module
+from benchmarks._archive_rollback import RollbackIncompleteError
 from benchmarks._artefact_archive import extract_artefact_archive
 from cuprum.unittests._artefact_archive_support import (
     _retained_backup,
@@ -29,9 +28,19 @@ from cuprum.unittests._artefact_archive_support import (
 from cuprum.unittests._artefact_archive_support import (
     zip_bytes as _zip_bytes,
 )
+from cuprum.unittests._benchmark_publication_hooks import (
+    InstallRequest,
+    fail_on,
+    patch_install,
+    real_install,
+)
 
 if typ.TYPE_CHECKING:
+    import collections.abc as cabc
     import pathlib as pth
+
+    from benchmarks._archive_publication import StagedOutput
+    from benchmarks._archive_state import _PublishRecord
 
 
 def test_keyboard_interrupt_rolls_back_publication(
@@ -48,16 +57,17 @@ def test_keyboard_interrupt_rolls_back_publication(
         "b.json": b'{"second": true}',
     })
 
-    def interrupted_replace(source: pth.Path, destination: pth.Path) -> None:
+    def interrupt_second(
+        request: InstallRequest,
+        source_fd: int,
+        destination_fd: int,
+    ) -> None:
         """Interrupt the second publication."""
-        if destination.name == "b.json":
+        if request.destination.name == "b.json":
             raise KeyboardInterrupt
-        _real_replace_path(source, destination)
+        real_install(request, source_fd, destination_fd)
 
-    monkeypatch.setattr(
-        "benchmarks._archive_publication._replace_path",
-        interrupted_replace,
-    )
+    patch_install(monkeypatch, interrupt_second)
 
     with pytest.raises(KeyboardInterrupt):
         extract_artefact_archive(
@@ -99,18 +109,8 @@ def test_copy_fallback_restores_original_file_metadata(
         msg = "hard links unsupported"
         raise OSError(msg)
 
-    def flaky_replace(source: pth.Path, destination: pth.Path) -> None:
-        """Fail the second publication so the first is rolled back."""
-        if destination.name == "b.json":
-            msg = "publication failed"
-            raise OSError(msg)
-        _real_replace_path(source, destination)
-
     monkeypatch.setattr("benchmarks._archive_preparation.os.link", fail_link)
-    monkeypatch.setattr(
-        "benchmarks._archive_publication._replace_path",
-        flaky_replace,
-    )
+    patch_install(monkeypatch, fail_on("b.json"))
 
     with pytest.raises(OSError, match="publication failed"):
         extract_artefact_archive(
@@ -147,23 +147,13 @@ def _assert_interrupted_rollback_retains_backups(
         "b.json": b'{"second": true}',
     })
 
-    def flaky_replace(source: pth.Path, destination: pth.Path) -> None:
-        """Fail the second publication so rollback starts."""
-        if destination.name == "b.json":
-            msg = "publication failed"
-            raise OSError(msg)
-        _real_replace_path(source, destination)
-
     def interrupt_rollback(*_args: object, **_kwargs: object) -> list[OSError]:
         """Interrupt the rollback attempt."""
         raise interruption
 
+    patch_install(monkeypatch, fail_on("b.json"))
     monkeypatch.setattr(
-        "benchmarks._archive_publication._replace_path",
-        flaky_replace,
-    )
-    monkeypatch.setattr(
-        "benchmarks._archive_publication._rollback_outputs",
+        "benchmarks._archive_rollback._rollback_outputs",
         interrupt_rollback,
     )
 
@@ -202,26 +192,6 @@ def test_interrupted_rollback_retains_recovery_backups(
     )
 
 
-def test_a_symlink_destination_is_not_a_regular_file(tmp_path: pth.Path) -> None:
-    """The destination guard rejects a symlink and accepts a regular file."""
-    target = tmp_path / "target.json"
-    target.write_text("keep", encoding="utf-8")
-    link = tmp_path / "link.json"
-    try:
-        link.symlink_to(target)
-    except OSError:
-        pytest.skip("symlink creation is unavailable on this host")
-
-    with pytest.raises(ValueError, match="not a regular file"):
-        _require_file_destination(link)
-    _require_file_destination(target)
-
-    assert link.is_symlink(), "the guard must not remove the symlink"
-    assert target.read_text(encoding="utf-8") == "keep", (
-        "the guard must not touch the symlink target"
-    )
-
-
 def test_extract_rejects_a_symlink_escaping_the_output_root(
     tmp_path: pth.Path,
 ) -> None:
@@ -235,7 +205,10 @@ def test_extract_rejects_a_symlink_escaping_the_output_root(
     except OSError:
         pytest.skip("symlink creation is unavailable on this host")
 
-    with pytest.raises(ValueError, match="escapes output directory"):
+    # The destination is refused without following the link, so it is reported
+    # as a non-regular file rather than as an escaping path: the link itself is
+    # never traversed.
+    with pytest.raises(ValueError, match="not a regular file"):
         extract_artefact_archive(
             archive_bytes=_zip_bytes({"a.json": b"{}"}),
             output_dir=output_dir,
@@ -279,7 +252,7 @@ def test_interrupt_between_prepare_and_replace_cleans_up(
         raise KeyboardInterrupt
 
     monkeypatch.setattr(
-        "benchmarks._archive_publication._replace_prepared_outputs",
+        "benchmarks._archive_commit._publish_all",
         interrupt,
     )
 
@@ -295,4 +268,47 @@ def test_interrupt_between_prepare_and_replace_cleans_up(
     )
     assert published_names(output_dir) == ["a.json"], (
         "prepared payloads and backups must be removed at the phase boundary"
+    )
+
+
+def test_a_fifo_swapped_in_after_preflight_is_rejected_before_backup(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: pth.Path,
+) -> None:
+    """A leaf swapped for a FIFO after the preflight is never linked or read.
+
+    The transaction backs up after the preflight, so a writer that plants a
+    FIFO in between would otherwise have it hard-linked and read as a backup,
+    and reading a FIFO blocks indefinitely.
+    """
+    output_dir = tmp_path / "output"
+    output_dir.mkdir()
+    destination = output_dir / "a.json"
+    destination.write_text("keep", encoding="utf-8")
+    real_record_and_back_up = commit_module._record_and_back_up
+
+    def plant_fifo_then_back_up(
+        outputs: cabc.Sequence[StagedOutput],
+        record: _PublishRecord,
+    ) -> None:
+        """Replace the leaf with a FIFO, then run the real backup pass."""
+        destination.unlink()
+        os.mkfifo(destination)
+        real_record_and_back_up(outputs, record)
+
+    monkeypatch.setattr(
+        commit_module,
+        "_record_and_back_up",
+        plant_fifo_then_back_up,
+    )
+
+    with pytest.raises(ValueError, match="not a regular file"):
+        extract_artefact_archive(
+            archive_bytes=_zip_bytes({"a.json": b"{}"}),
+            output_dir=output_dir,
+            limits=_limits(),
+        )
+
+    assert stat.S_ISFIFO(os.lstat(destination).st_mode), (
+        "the leaf recheck must reject the FIFO without replacing it"
     )

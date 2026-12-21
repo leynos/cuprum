@@ -301,6 +301,15 @@ def _passes_retired_keyword(text: str) -> bool:
     bool
         Whether any ``scoped()`` call passes the retired keyword directly.
     """
+    if "scoped" not in text or KEYWORD not in text:
+        # Both detectors need the literal tokens `scoped` (the callee, or the
+        # name an alias imports) and the keyword in the text, so most tracked
+        # files are cleared without being parsed. The test is a substring, not
+        # the `<keyword>=` pattern, because Python allows a comment or a line
+        # continuation between a keyword's name and its `=`.
+        # Parsing every file made this scan the slowest test under coverage,
+        # where two workers share two vCPU and it crossed the 30 s timeout.
+        return False
     with warnings.catch_warnings():
         # Most tracked files are not Python, so a SyntaxWarning here describes
         # the scanned document's own escapes rather than a defect in this test.

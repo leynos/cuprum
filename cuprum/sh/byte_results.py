@@ -22,6 +22,7 @@ import dataclasses as dc
 from cuprum.capture_policy import CapturedStream
 from cuprum.echo_events import RelayFallback
 from cuprum.program import Program
+from cuprum.sh.output_views import OutputStreams, stream_outputs
 
 __all__ = [
     "BytesCommandResult",
@@ -41,8 +42,13 @@ class BytesCommandResult:
     Attributes
     ----------
     stdout:
-        Captured bytes. ``b""`` means captured and empty; ``None`` means
-        capture was disabled.
+        Captured bytes. ``b""`` means captured and empty. ``None`` means the
+        stream was not captured, or a spilled
+        :class:`~cuprum.capture_policy.FileBackedCapture` could not be read
+        back. On a result the library returned, the ``captures`` records tell
+        the two apart: a failed read-back leaves a record whose
+        ``storage_failed`` is set, while an uncaptured stream leaves no record
+        at all. A caller-built result may omit records regardless of payload.
     stderr:
         Captured bytes, with the same ``b""``/``None`` distinction as
         ``stdout``.
@@ -52,7 +58,8 @@ class BytesCommandResult:
         has no text to point at, so these records are the only way it can
         report that a policy discarded bytes, that a stream spilled, or that a
         storage call failed: the payload alone cannot tell a complete capture
-        from a shortened one. Empty when the run captured nothing.
+        from a shortened one, nor an uncaptured stream from one whose spill
+        could not be read back. Empty when the run captured nothing.
 
     """
 
@@ -87,6 +94,32 @@ class BytesCommandResult:
             ``True`` exactly when ``exit_code`` is zero.
         """
         return self.exit_code == 0
+
+    @property
+    def streams(self) -> OutputStreams[bytes]:
+        """Both streams as typed, non-owning views.
+
+        The byte-exact counterpart of
+        :attr:`~cuprum.sh.results.CommandResult.streams`. The operations are
+        the same, so an adapter that reads a text result and a byte result can
+        share one code path and reach text only through an explicit
+        :meth:`~cuprum.sh.output_views.OutputStreams.as_text` projection. The
+        view is built on each access and performs no file access, including for
+        a stream whose record reports ``storage="file"``.
+
+        Returns
+        -------
+        OutputStreams[bytes]
+            This result's stdout and stderr as byte views.
+
+        Examples
+        --------
+        >>> from cuprum import ECHO
+        >>> result = BytesCommandResult(ECHO, (), 0, 1, b"out", b"")
+        >>> result.streams.stdout.require_value()
+        b'out'
+        """
+        return stream_outputs(self.stdout, self.stderr, self.captures)
 
 
 @dc.dataclass(frozen=True, slots=True)
@@ -170,6 +203,11 @@ class BytesPipelineResult:
         -------
         bytes | None
             The final stage's captured standard output bytes, or ``None`` when
-            capture was disabled.
+            that stream was not captured or when its spilled
+            :class:`~cuprum.capture_policy.FileBackedCapture` could not be read
+            back. On a pipeline the library returned, the final stage's
+            ``captures`` records tell the two apart, just as they do on a
+            :class:`BytesCommandResult`; a caller-built pipeline may omit
+            records regardless of payload.
         """
         return self.final.stdout

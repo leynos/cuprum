@@ -93,7 +93,10 @@ class LiveStreamError(RuntimeError):
 
     A reader whose queue publishes
     :attr:`~cuprum.byte_streams.StreamClosure.FAILED` raises this from both
-    iteration and ``wait_eof()``. The other stream is unaffected unless the
+    iteration and ``wait_eof()``, except that iteration calls started after
+    ``aclose()`` closed the reader stop normally. A call already waiting for a
+    chunk when the failure is published raises, as ``wait_eof()`` does. The
+    other stream is unaffected unless the
     whole run failed; it settles as
     :attr:`~cuprum.byte_streams.StreamClosure.TRUNCATED_BY_SETTLEMENT` when the
     run ends because of this failure.

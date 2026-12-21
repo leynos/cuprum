@@ -11,9 +11,10 @@ import typing as typ
 
 import pytest
 
-from benchmarks._archive_publication import RollbackIncompleteError, _classify_ownership
-from benchmarks._archive_publication import _file_signature as _real_file_signature
-from benchmarks._archive_publication import _replace_path as _real_replace_path
+from benchmarks._archive_ownership import _classify_ownership
+from benchmarks._archive_ownership import _replace_path as _real_replace_path
+from benchmarks._archive_rollback import RollbackIncompleteError
+from benchmarks._archive_state import _file_signature as _real_file_signature
 from benchmarks._archive_state import _FileSignature
 from benchmarks._artefact_archive import extract_artefact_archive
 from cuprum.unittests._artefact_archive_support import (
@@ -25,6 +26,12 @@ from cuprum.unittests._artefact_archive_support import (
 )
 from cuprum.unittests._artefact_archive_support import (
     zip_bytes as _zip_bytes,
+)
+from cuprum.unittests._benchmark_publication_hooks import (
+    InstallRequest,
+    fail_on,
+    patch_install,
+    real_install,
 )
 
 if typ.TYPE_CHECKING:
@@ -115,19 +122,17 @@ def test_rollback_failure_retains_recovery_backups(
         "b.json": b'{"second": true}',
     })
 
-    def flaky_replace(source: pth.Path, destination: pth.Path) -> None:
-        """Fail the second publication and the later backup restore."""
-        if destination.name == "b.json":
-            msg = "publication failed"
-            raise OSError(msg)
+    def fail_restore(source: pth.Path, destination: pth.Path) -> None:
+        """Fail the restore of the backup."""
         if ".restore" in source.name:
             msg = "restore failed"
             raise OSError(msg)
         _real_replace_path(source, destination)
 
+    patch_install(monkeypatch, fail_on("b.json"))
     monkeypatch.setattr(
-        "benchmarks._archive_publication._replace_path",
-        flaky_replace,
+        "benchmarks._archive_rollback._replace_path",
+        fail_restore,
     )
 
     with pytest.raises(RollbackIncompleteError, match="rollback incomplete"):
@@ -162,18 +167,19 @@ def test_rollback_preserves_a_destination_changed_by_another_writer(
         "b.json": b'{"second": true}',
     })
 
-    def flaky_replace(source: pth.Path, destination: pth.Path) -> None:
-        """Let a second writer replace a.json, then fail b.json."""
-        if destination.name == "b.json":
+    def publish_a_then_fail(
+        request: InstallRequest,
+        source_fd: int,
+        destination_fd: int,
+    ) -> None:
+        """Let another writer replace a.json, then fail b.json."""
+        if request.destination.name == "b.json":
             existing.write_text("newer", encoding="utf-8")
             msg = "publication failed"
             raise OSError(msg)
-        _real_replace_path(source, destination)
+        real_install(request, source_fd, destination_fd)
 
-    monkeypatch.setattr(
-        "benchmarks._archive_publication._replace_path",
-        flaky_replace,
-    )
+    patch_install(monkeypatch, publish_a_then_fail)
 
     with pytest.raises(RollbackIncompleteError, match="rollback incomplete"):
         extract_artefact_archive(
@@ -206,17 +212,7 @@ def test_publication_failure_removes_created_directories(
         "b.json": b'{"second": true}',
     })
 
-    def flaky_replace(source: pth.Path, destination: pth.Path) -> None:
-        """Fail the second publication after the first creates a directory."""
-        if destination.name == "b.json":
-            msg = "publication failed"
-            raise OSError(msg)
-        _real_replace_path(source, destination)
-
-    monkeypatch.setattr(
-        "benchmarks._archive_publication._replace_path",
-        flaky_replace,
-    )
+    patch_install(monkeypatch, fail_on("b.json"))
 
     with pytest.raises(OSError, match="publication failed"):
         extract_artefact_archive(
@@ -254,22 +250,23 @@ def test_rollback_signature_failure_retains_backups(
             raise OSError(msg)
         return _real_file_signature(path, follow_symlinks=follow_symlinks)
 
-    def flaky_replace(source: pth.Path, destination: pth.Path) -> None:
-        """Fail the second publication."""
-        if destination.name == "b.json":
+    def fail_second(
+        request: InstallRequest,
+        source_fd: int,
+        destination_fd: int,
+    ) -> None:
+        """Fail the second publication, marking rollback as started."""
+        if request.destination.name == "b.json":
             state["rollback"] = True
             msg = "publication failed"
             raise OSError(msg)
-        _real_replace_path(source, destination)
+        real_install(request, source_fd, destination_fd)
 
     monkeypatch.setattr(
-        "benchmarks._archive_publication._file_signature",
+        "benchmarks._archive_rollback._file_signature",
         flaky_signature,
     )
-    monkeypatch.setattr(
-        "benchmarks._archive_publication._replace_path",
-        flaky_replace,
-    )
+    patch_install(monkeypatch, fail_second)
 
     with pytest.raises(RollbackIncompleteError, match="rollback incomplete"):
         extract_artefact_archive(

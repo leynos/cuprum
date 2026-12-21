@@ -8,8 +8,10 @@ with the [users' guide](users-guide.md) instead.
 Most of 0.2.0 is new, opt-in capability, but some changes need an edit before
 an existing application works again. The guide puts those first, then
 introduces the new features, so an upgrade can stop as soon as the application
-works and come back for the rest later. Every Python example here is executed
-by the project's test suite, so it runs as printed.
+works and come back for the rest later. Every `tested-example` fence here is
+executed by the project's test suite, so it runs as printed; a fence marked
+`illustrative-example` is published for reading and is not executed, and the
+surrounding prose says why.
 
 ## Before you upgrade
 
@@ -33,6 +35,12 @@ Then start from the release the application uses today:
   then continue with the beta2 section.
 - **0.2.0-beta2:** read [Upgrading from 0.2.0-beta2](#upgrading-from-020-beta2).
 
+Whichever release the application uses, a launcher that replaced
+`subprocess.run()` should also read
+[Migrate a caller](users-guide.md#migrate-a-caller) in the users' guide. The
+defaults it compares did not change in 0.2.0, so they are not upgrade steps,
+but they are what a migration silently relies on.
+
 Both checklists class each row by obligation. _Required if called_ means that
 code matching the row must be edited, because it now fails or does the wrong
 thing. _Review if enabled_ means that such code still runs but may behave
@@ -47,7 +55,7 @@ optional; the opt-in features are listed separately.
 | Required if called | [Builder arguments are typed](#builder-arguments-are-a-typed-contract)                            | passes `bytes`, lists, or other objects to a builder                                                                |
 | Required if called | [Construct `ExecutionContext` by keyword](#construct-executioncontext-by-keyword)                 | passes four or more positional arguments to `ExecutionContext`                                                      |
 | Required if called | [`ExecHook` moved](#import-exechook-from-cuprum)                                                  | imports `ExecHook` from `cuprum.context`                                                                            |
-| Review if enabled  | [Captured single-command streams are non-optional](#captured-single-command-results)              | coalesces result streams with `or ""` or checks the exact type                                                      |
+| Review if enabled  | [Captured single-command streams are non-optional](#captured-single-command-results)              | coalesces result streams with `or ""`, or checks the exact result type                                              |
 | Review if enabled  | [Disjoint nested scopes deny](#disjoint-nested-scopes-now-deny-everything)                        | nests scopes whose allowlists share no program                                                                      |
 | Review if enabled  | [Scope managers derive policy on entry](#scope-managers-derive-policy-on-entry)                   | constructs a manager before entering under a restriction                                                            |
 | Review if enabled  | [`sh.make` uses the scoped catalogue](#shmake-resolves-the-scoped-catalogue)                      | calls `sh.make()` inside `scoped(catalogue=...)`                                                                    |
@@ -104,7 +112,7 @@ row that does not match the application can be skipped.
 | Required if called | [`rsync_sync()` takes local operands only](#rsync_sync-takes-local-operands-only)                               | passes a remote `host:path` or `rsync://` operand to `rsync_sync()`                                               |
 | Required if called | [The native extension needs Rust 1.88](#building-the-native-extension-requires-rust-188)                        | builds the optional Rust extension from source                                                                    |
 | Required if called | [`git_checkout()` refuses a path-only operand](#builders-separate-operands-from-options)                        | passes a name that matches only a tracked path to `git_checkout()` in a switch mode                               |
-| Review if enabled  | [Captured results are `CapturedResult`](#captured-single-command-results)                                       | coalesces result streams with `or ""`, checks a result's exact type, or compares results for equality             |
+| Review if enabled  | [Captured results are `CapturedResult`](#captured-single-command-results)                                       | reads a result's payload, checks its exact type, or compares results for equality                                 |
 | Review if enabled  | [Scope managers derive policy on entry](#scope-managers-derive-policy-on-entry)                                 | constructs a `scoped()` manager before entering it under a restriction                                            |
 | Review if enabled  | [Configured timeouts include post-exit work](#configured-timeouts-include-post-exit-work)                       | relied on a `lines()` or pipeline `timeout=` bounding only the wait for the children to exit                      |
 | Review if enabled  | [A failing line callback ends the run](#a-failing-or-cancelled-line-callback-ends-the-run)                      | passes an `on_line` callback that can raise, or runs under `errors="strict"`                                      |
@@ -380,14 +388,19 @@ for the full toolchain requirements.
 
 ## Upgrading from 0.2.0-beta3
 
-The next prerelease changes one default that beta3 shipped, and the change is
-deliberate: a standalone command given no input used to inherit the parent's
-stdin and now reads end-of-file. Audit the application against the single row
-in Table 3 before upgrading.
+The next prerelease changes one default, corrects one defect beta3 shipped, and
+adds one opt-in field whose name becomes a reserved builder keyword. All three
+are deliberate: a standalone command given no input used to inherit the
+parent's stdin and now reads end-of-file; an explicit relative executable path
+no longer falls back to `PATH`; and a live byte handle's teardown can be
+bounded. Audit the application against all three rows in Table 3 before
+upgrading.
 
-| Obligation        | Change                                                                                  | Affects code that…                                                                   |
-| ----------------- | --------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
-| Review if enabled | [A command with no input reads end-of-file](#a-command-with-no-input-reads-end-of-file) | runs a command that reads its own stdin and relied on inheriting the parent's stream |
+| Obligation         | Change                                                                                                      | Affects code that…                                                                                          |
+| ------------------ | ----------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| Required if called | [An explicit relative path never falls back to `PATH`](#an-explicit-relative-path-never-falls-back-to-path) | binds `"./name"` (or another relative path) and relied on it being looked up on `PATH` when no `cwd` is set |
+| Required if called | [A live byte handle's teardown can be bounded](#a-live-byte-handles-teardown-can-be-bounded)                | passes `teardown_timeout=` to a builder as a child flag                                                     |
+| Review if enabled  | [A command with no input reads end-of-file](#a-command-with-no-input-reads-end-of-file)                     | runs a command that reads its own stdin and relied on inheriting the parent's stream                        |
 
 _Table 3: Upgrade checklist for applications using 0.2.0-beta3._
 
@@ -465,6 +478,69 @@ untouched: the first stage has always read `/dev/null`. See
 [A command with no input reads end-of-file](users-guide.md#a-command-with-no-input-reads-end-of-file)
 for the full contract.
 
+### A live byte handle's teardown can be bounded
+
+`SafeCmd.start_bytes()` bounds the grace between `SIGTERM` and `SIGKILL` on
+POSIX (Windows ends the child with `TerminateProcess` instead), but the reap
+that follows had no ceiling: a child the kernel holds in uninterruptible sleep
+keeps its reaper waiting, and the `async with` block waits with it. A caller
+that owns one generation of a child at a time could not start the next until
+that wait ended.
+
+`ExecutionContext` gains a trailing `teardown_timeout` field that bounds the
+_caller's_ wait. When it expires, the stop, reap, and settlement continue under
+a task Cuprum retains, the overrun is reported on the `teardown_error` observe
+event with `operation="reap"`, and the block returns:
+
+<!-- tested-example: migration-bounded-teardown -->
+
+```python
+import asyncio
+import sys
+
+from cuprum import ExecutionContext, Program, ProgramCatalogue, sh
+
+catalogue = ProgramCatalogue.from_programs(sys.executable, name="bounded-teardown")
+python = sh.make(Program(sys.executable), catalogue=catalogue)
+CHILD = "import time; time.sleep(30)"
+
+
+async def reap_under(context: ExecutionContext) -> int:
+    """Leave the block and report what the settled run produced."""
+    async with await python("-c", CHILD).start_bytes(context=context) as handle:
+        assert handle.result is None, "nothing settles while the block runs"
+    return (await handle.wait()).exit_code
+
+
+default = asyncio.run(reap_under(ExecutionContext(cancel_grace=0.2)))
+bounded = asyncio.run(
+    reap_under(ExecutionContext(cancel_grace=0.2, teardown_timeout=5.0))
+)
+# Both forms reap the child; the bounded one only adds a ceiling on the wait.
+expected = {1} if sys.platform == "win32" else {-15, -9}
+assert default in expected, default
+assert bounded in expected, bounded
+```
+
+A run that never sets the field keeps the wait-through-cleanup contract: `None`
+is the default, `RunningCommand` (`start()`) ignores the field entirely, and
+the escalation to `SIGKILL` still happens if the child is unsettled when
+`cancel_grace` expires, however small the bound is. One compatibility change
+does apply even to a caller that never sets it, and it is listed in Table 3:
+because the field is an `ExecutionContext` field, it joins the builder's
+reserved keywords, so a call that passes `teardown_timeout=` to a builder as a
+child flag now raises `TypeError` instead of rendering
+`--teardown-timeout=...`. Pass the flag positionally instead. The one behaviour
+to know before opting in is the trade: a teardown failure discovered after the
+handoff is reported on the `teardown_error` event and the `cuprum.lifecycle`
+log record rather than being raised from the block. See
+[Bound the teardown's wait for a live byte handle](users-guide.md#bound-the-teardowns-wait-for-a-live-byte-handle)
+for the full contract.
+
+The keyword is refused with the documented `TypeError`; see
+[Execution options are no longer child flags](#execution-options-are-no-longer-child-flags)
+for the migration.
+
 ## Breaking changes
 
 ### Capture and echo moved to `RunOutputOptions`
@@ -512,18 +588,95 @@ Default `SafeCmd.run()` and `run_sync()` calls, including explicit
 strings. An empty stream is `""`. A type checker still sees `CommandResult` for
 a call with explicit `RunOutputOptions`, because those options can disable
 capture. At runtime such a call also returns a `CapturedResult` whenever both
-text streams were captured in full.
+text streams are present as decoded text, which includes a bounded capture
+whose tail is still text; presence is not a promise that the output is complete.
 
-Replace `result.stdout or ""` and `result.stderr or ""` with
-`result.require_captured().stdout` and `.stderr`. Checked narrowing raises
-`ValueError` when either text stream is unavailable, such as when capture was
-disabled or when checking an interior pipeline stage. This preserves the
-missing diagnostic instead of turning it into an empty string. `CapturedResult`
-is a distinct dataclass, and a `CapturedResult` never compares equal to a
-`CommandResult` with the same fields. Exact type checks and equality checks
-against a hand-built `CommandResult` may therefore need updating, for explicit
-`RunOutputOptions` callers too; use `isinstance(result, CommandResult)` for
-base-result checks.
+`result.stdout or ""` was the old idiom for "the text, or nothing". It is not
+wrong for every call, but it silently turns a forgotten capture request, a
+spilled stream, and a genuinely empty stream into the same empty string. Choose
+a policy instead of coalescing blindly:
+
+- **Strict.** Use `result.require_captured().stdout` and `.stderr` when the
+  text must be present. This returns the narrowed `CapturedResult` class and
+  raises `ValueError` naming any unavailable stream, such as one whose capture
+  was disabled, one an interior pipeline stage forwarded rather than captured,
+  or one a `FileBackedCapture` spilled to a file. It is the right check for a
+  caller that requires the text itself.
+- **Deliberately lossy.** From 0.2.0, use `result.streams.stdout.value_or("")`
+  when an empty string is genuinely acceptable. It substitutes only for an
+  absent payload, so a real empty stream stays `""`, and it is lossy on
+  purpose: a text stream spilled to a file has no inline payload and takes the
+  default even though the child wrote a whole stream. A defaulted string is not
+  evidence the child produced no output; read the `captures` record when that
+  distinction matters. On `0.2.0b3`, which lacks `streams`, the equivalent is a
+  local `result.stdout if result.stdout is not None else ""`.
+
+Both policies narrow to text payloads and neither proves the output is
+complete. A bounded capture is present and short, and its record reports the
+shortfall. Neither `require_captured()` nor `require_value()` promises an
+untruncated or fully retained stream.
+
+Output access now has one interface for both families: a `CommandResult`, a
+`CapturedResult`, and a `BytesCommandResult` each expose `streams`, whose
+`stdout` and `stderr` offer `require_value()`, `value_or(default)`, and
+`as_text(encoding=..., errors=...)`, and whose pair offers `require_values()`
+and `as_text(...)`. A byte result's views carry `bytes`; project them to text
+only where a diagnostic needs it, rather than turning a binary success payload
+into text. See
+[Read any result through one typed output interface](users-guide.md#read-any-result-through-one-typed-output-interface).
+
+> [!NOTE]
+> The `streams` interface is new in the upcoming 0.2.0 release and is **not**
+> present in `0.2.0b3`. An application still pinned to `0.2.0b3` keeps the
+> `require_captured()` guidance and gains `streams` when it upgrades to 0.2.0.
+> The strict-versus-lossy choice holds either way; only `streams` itself is new.
+
+`CapturedResult` is a distinct dataclass, and a `CapturedResult` never compares
+equal to a `CommandResult` with the same fields. Exact type checks and equality
+checks against a hand-built `CommandResult` may therefore need updating, for
+explicit `RunOutputOptions` callers too; use
+`isinstance(result, CommandResult)` for base-result checks. The shared
+`streams` interface removes the need to branch on the concrete class just to
+read a payload; keep the class checks only where the class itself is what the
+caller depends on.
+
+The example below uses `streams`, which is not in `0.2.0b3`. Install the 0.2.0
+build that carries it before running the example; from a checkout of this
+repository at the 0.2.0 release, `python -m pip install .` provides it. On
+`0.2.0b3` the same projection is the beta3 form
+`result.stdout if result.stdout is not None else ""` for a text run and a
+`bytes.decode` for a byte run.
+
+<!-- tested-example: migration-common-output-interface -->
+
+```python
+import sys
+
+from cuprum import BytesCommandResult, CommandResult, Program, ProgramCatalogue, sh
+
+catalogue = ProgramCatalogue.from_programs(sys.executable, name="output-interface")
+python = sh.make(Program(sys.executable), catalogue=catalogue)
+
+
+def outcome(result: CommandResult | BytesCommandResult) -> dict[str, object]:
+    """Project either result family through one typed interface."""
+    text = result.streams.as_text(encoding="utf-8", errors="replace")
+    return {
+        "exit_code": result.exit_code,
+        "stdout": text.stdout.value_or(""),
+        "stderr": text.stderr.value_or(""),
+    }
+
+
+text_run = python("-c", "print('ok')").run_sync()
+byte_run = python("-c", "print('ok')").run_bytes_sync()
+assert outcome(text_run) == outcome(byte_run)
+assert outcome(byte_run)["stdout"] == "ok\n"
+
+# A strict consumer that needs the text itself uses checked narrowing.
+strict = python("-c", "print('strict')").run_sync().require_captured()
+assert strict.stdout == "strict\n"
+```
 
 ### Scopes take a `ScopeConfig`
 
@@ -1038,11 +1191,14 @@ A resolver must return a `str`; anything else is rejected, which keeps `None`
 meaning only "no binding". At an execution boundary, any resolver failure — a
 wrong return type, a virtual environment that was never created, a toolchain
 that is not installed — surfaces as `ExecutableResolutionError` (a
-`RuntimeError`, imported from `cuprum.executable_binding`), naming the logical
-program with the original exception chained as `__cause__`. Callers migrating a
-hand-rolled resolver should note that a `FileNotFoundError` raised inside one
-no longer escapes as itself. A malformed path is rejected when the binding is
-made, with `InvalidExecutableBindingError`, a `ValueError`.
+`RuntimeError`), naming the logical program with the original exception chained
+as `__cause__`. Import it from `cuprum`, together with `UnknownProgramError` and
+`ForbiddenProgramError` when a caller classifies preparation failures in one
+place; `cuprum.sh` re-exports it too, and `cuprum.executable_binding` still
+exports it. Callers migrating a hand-rolled resolver should note that a
+`FileNotFoundError` raised inside one no longer escapes as itself. A malformed
+path is rejected when the binding is made, with
+`InvalidExecutableBindingError`, a `ValueError`.
 
 Two limits apply. Path validation is advisory — construction rejects malformed
 paths, but the file at the bound path may be replaced between the check and the
@@ -1235,6 +1391,22 @@ writes. With bounded delivery, any `BaseException` raised by a worker sink
 write or flush, including `KeyboardInterrupt` and `SystemExit`, is contained in
 the worker and reported as `DELIVERY_ERROR`; it is not propagated to the run
 caller.
+
+#### Structured idle observation
+
+For structured observations, register a synchronous hook with
+`cuprum.idle_observation.observe_idle`. Each due heartbeat delivers an immutable
+`IdleEvent` with the scope, elapsed durations and, for a single command, its
+execution ID. Pipeline events describe aggregate parent-side reads and have no
+single execution ID. Registration is opt-in and does not enable heartbeats. Set
+`RunOutputOptions.idle_after` as well. Observer failures are isolated from the
+command result. `cuprum.adapters.idle.IdleMetricsHook` records heartbeats with
+a bounded scope label, while `IdleTracingHook` adds a `cuprum.idle` event to a
+caller-owned span. See the
+[quiet-children guide](users-guide.md#quiet-children) for usage and the
+[idle observation design](cuprum-design.md#74-tee-and-output-observation) and
+[ADR-039](adrs/adr-0039-isolate-structured-idle-observation.md) for the design
+rationale.
 
 ### Opt-in presentation sink
 
@@ -1766,6 +1938,111 @@ caller's own timeout or cancellation.
 well as from `cuprum.capture_policy`. The full field list of a capture record
 is in
 [Reading a stream's capture metadata](users-guide.md#reading-a-streams-capture-metadata).
+
+### An explicit relative path never falls back to PATH
+
+In beta3, `bind_executable(PROG, "./tool", allow_relative=True)` was documented
+as selecting the file `./tool` in the run's working directory. In fact it
+normalized `"./tool"` to the bare name `"tool"`, which the operating system
+resolved on `PATH`. With no execution directory supplied, the run could
+therefore start a _different_, `PATH`-installed executable with the same name.
+The working-directory file was never run. A library whose purpose includes
+explicit, safe command construction and deliberate executable substitution must
+not change which executable a binding selects by accident.
+
+An explicit relative path now either selects the file at that path or fails. It
+is anchored at the execution directory when `ExecutionContext.cwd` is set, and
+otherwise resolved against the inherited working directory — never on `PATH`.
+An absent, directory, or non-executable target fails through the ordinary
+launch error (`FileNotFoundError` or `PermissionError`) with no fallback to the
+catalogued name or to a same-named executable elsewhere. The example plants a
+same-named decoy earlier on `PATH` and shows the local file is the one that
+runs. It writes a POSIX shell script as the executable, which is what the
+example's own test does; a Windows deployment supplies an `.exe` or a
+`sys.executable`-based script instead, with the same binding and assertions:
+
+<!-- tested-example: migration-explicit-relative-path -->
+
+```python
+import os
+import stat
+import sys
+import tempfile
+from pathlib import Path
+
+from cuprum import (
+    ExecutionContext,
+    Program,
+    ProgramCatalogue,
+    RunOutputOptions,
+    ScopeConfig,
+    bind_executable,
+    scoped,
+    sh,
+)
+
+SCRIPT = "#!/bin/sh\nprintf '%s\\n' \"$0\"\n"
+
+
+def _write_tool(directory: Path) -> Path:
+    tool = directory / "tool"
+    tool.write_text(SCRIPT, encoding="utf-8")
+    tool.chmod(tool.stat().st_mode | stat.S_IXUSR)
+    return tool
+
+
+TOOL = Program("tool")
+catalogue = ProgramCatalogue.from_programs(TOOL, name="explicit-relative-path")
+
+with tempfile.TemporaryDirectory() as scratch:
+    workdir = Path(scratch, "work")
+    pathdir = Path(scratch, "path")
+    workdir.mkdir()
+    pathdir.mkdir()
+    local = _write_tool(workdir)
+    _write_tool(pathdir)
+    context = ExecutionContext(
+        cwd=str(workdir),
+        env={"PATH": os.pathsep.join([str(pathdir), os.environ["PATH"]])},
+    )
+    with (
+        scoped(ScopeConfig(allowlist=frozenset([TOOL]))),
+        bind_executable(TOOL, "./tool", allow_relative=True),
+    ):
+        result = sh.make(TOOL, catalogue=catalogue)().run_sync(
+            output=RunOutputOptions(capture=True, echo=False),
+            context=context,
+        )
+
+    assert result.resolved_path == str(local), "the local explicit path was run"
+    assert (result.stdout or "").strip() == str(local), "the PATH decoy did not run"
+```
+
+If the application relied on the old behaviour — spelling `"./name"` and
+expecting the platform to find `name` on `PATH` — opt into an intentional
+bare-name lookup by binding `"name"` (no separator) instead.
+
+Two related changes make the distinction usable:
+
+- Directory spellings are refused rather than collapsed to a searchable name.
+  `"."`, `"./"`, and a trailing separator such as `"tool/"` raise
+  `InvalidExecutableBindingError` with the classified reason `DIRECTORY_ONLY` or
+  `TRAILING_SEPARATOR`, because the old normalization ran `"tool/"` as
+  `"tool"` — the same substitution by another spelling.
+- `InvalidExecutableBindingError` is exported from the package root, beside
+  `bind_executable`, so an adapter that catches the registration failure needs
+  one import. It remains importable from `cuprum.executable_binding` and
+  `cuprum.executable_paths` as the same object, still subclasses `ValueError`,
+  and keeps its `program`, `path`, and `reason` attributes with the original
+  spelling.
+
+Constructor validation is unchanged in timing: it is syntactic and happens at
+registration, so a binding may still be created before the file exists. A
+path-like value such as `Path("./tool")` already exposes `"tool"` through
+`os.fspath` and is therefore an intentional bare name; pass the `"./tool"`
+`str` (or an absolute path) to request local-path intent. The advisory
+filesystem check and its limits are unchanged — this change establishes
+path-selection semantics, not inode pinning.
 
 ## For contributors: benchmark and profiling changes
 

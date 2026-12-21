@@ -4,39 +4,27 @@ from __future__ import annotations
 
 import dataclasses
 import stat
-import tomllib
 import typing as typ
-from pathlib import Path
 
 import pytest
 
 from scripts import check_boundary_contract as contract
 from scripts.boundary_compile import (
-    COMPILE_TIMEOUT_SECONDS,
     CompileTargets,
     compile_arguments,
 )
 from scripts.boundary_workspace import copy_workspace
-from scripts.cargo_state import create_run_cargo_home
 from scripts.check_boundary_contract import safe_target_roots
 from scripts.tests import boundary_harness_support
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
-
-    from tests.helpers.prepared_cargo_run import PreparedCargoRun
+    from pathlib import Path
 
 from scripts.tests.boundary_harness_support import copy_boundary_repository
 
 SAFE_SOURCE = "//! Safe target.\n#![forbid(unsafe_code)]\n"
 CARGO_METADATA_CALLS_PER_SYMLINK_TEST = 2
-SYMLINK_COMPILE_TEST_TIMEOUT_SECONDS = 3900
-
-
-class _MarkedTestFunction(typ.Protocol):
-    """Describe a test function decorated with pytest marks."""
-
-    pytestmark: list[pytest.Mark]
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -47,18 +35,6 @@ class _ExternalSourceLink:
     source: Path
     contents: bytes
     mode: int
-
-
-@dataclasses.dataclass(frozen=True, slots=True)
-class _MaterializedWorkspaceCheck:
-    """Group the source links and run inputs for one real compile check."""
-
-    root: Path
-    crate: Path
-    links: tuple[_ExternalSourceLink, ...]
-    original_targets: tuple[Path, ...]
-    prepared_run: PreparedCargoRun
-    compile_workspace: cabc.Callable[[Path, CompileTargets], tuple[int, str]]
 
 
 def test_main_keeps_nested_target_sources_and_omits_root_build_output(
@@ -190,17 +166,13 @@ def _assert_external_links_are_isolated(
     ), "external source bytes and modes must survive the copied probes"
 
 
-# This test uses a recording seam for unsafe probes, then runs one real Cargo
-# check. Its two 120 s metadata calls and 3600 s compile fit inside the 3900 s
-# function watchdog with 60 s for assertions. The compile bound sizes the
-# marker; the measured 181 s cold `CARGO_BUILD_JOBS=1` build does not. Callers
-# control `-j`, independently of this budget.
-# The global `timeout = 30` remains unchanged for all other tests.
-@pytest.mark.timeout(SYMLINK_COMPILE_TEST_TIMEOUT_SECONDS, func_only=True)
+# This test uses a recording seam for the unsafe probes and the compile, so it
+# builds nothing: two real `cargo metadata` calls, each bounded at 120 s, prove
+# that the copied source-file links resolve to the same targets. Compiling the
+# copied workspace is the boundary script's own job, and spending a cold build
+# here to test it is the cost DF12-109 rules out.
 def test_main_materializes_external_source_file_symlinks(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    prepared_cargo_run: PreparedCargoRun,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """External source links become copied files before the unsafe probes run."""
     root = copy_boundary_repository(tmp_path)
@@ -211,7 +183,6 @@ def test_main_materializes_external_source_file_symlinks(
     assert links[0].link in before, "Cargo must recognize the relative source-file link"
     assert links[1].link in before, "Cargo must recognize the absolute source-file link"
     observed_sources: list[str] = []
-    compile_workspace = contract._compile
     monkeypatch.setattr(contract, "ROOT", root)
     monkeypatch.setattr(
         contract, "_compile", _recording_probe_compiler(observed_sources)
@@ -220,39 +191,16 @@ def test_main_materializes_external_source_file_symlinks(
 
     contract.main()
 
-    _assert_materialized_workspace_compiles(
-        _MaterializedWorkspaceCheck(
-            root,
-            crate,
-            links,
-            before,
-            prepared_cargo_run,
-            compile_workspace,
-        )
+    run_root = boundary_harness_support.latest_run_root(root, "boundary-contract")
+    _assert_external_links_are_isolated(
+        crate, run_root / "workspace/cuprum-streams", links, before
     )
     assert len(metadata_calls) == CARGO_METADATA_CALLS_PER_SYMLINK_TEST, (
-        "the real test must bound both Cargo metadata calls"
+        "the test must bound both Cargo metadata calls"
     )
     assert all(
         any(probe in source for source in observed_sources) for probe in contract.PROBES
     ), "each unsafe probe must reach the isolated copied sources"
-
-
-def _assert_materialized_workspace_compiles(
-    check: _MaterializedWorkspaceCheck,
-) -> None:
-    """Build the copied linked targets and verify source isolation."""
-    run_root = boundary_harness_support.latest_run_root(check.root, "boundary-contract")
-    copied_crate = run_root / "workspace/cuprum-streams"
-    create_run_cargo_home(check.prepared_run.cargo_home, run_root)
-    code, output = check.compile_workspace(
-        copied_crate.parent,
-        CompileTargets.integration_tests("relative", "absolute"),
-    )
-    assert code == 0, output
-    _assert_external_links_are_isolated(
-        check.crate, copied_crate, check.links, check.original_targets
-    )
 
 
 def test_compile_arguments_preserve_full_production_coverage() -> None:
@@ -291,39 +239,6 @@ def test_compile_arguments_scope_real_link_checks_to_named_tests() -> None:
     )
     assert "--all-targets" not in arguments, (
         "the scoped check must not rebuild unrelated package targets"
-    )
-
-
-def test_real_compile_test_timeout_exceeds_compile_budget() -> None:
-    """Keep the isolated compile and metadata budgets inside the test tier."""
-    marked_test = typ.cast(
-        "_MarkedTestFunction", test_main_materializes_external_source_file_symlinks
-    )
-    markers = marked_test.pytestmark
-    timeout_markers = [marker for marker in markers if marker.name == "timeout"]
-    assert len(timeout_markers) == 1, (
-        "the real compile test must have one timeout marker"
-    )
-    assert timeout_markers[0].args == (3900,), (
-        "the test marker must set a 3900-second outer timeout"
-    )
-    subprocess_budget = COMPILE_TIMEOUT_SECONDS + (
-        CARGO_METADATA_CALLS_PER_SYMLINK_TEST
-        * boundary_harness_support.CARGO_METADATA_TIMEOUT_SECONDS
-    )
-    assert subprocess_budget < SYMLINK_COMPILE_TEST_TIMEOUT_SECONDS, (
-        "the test marker must exceed both metadata and compile budgets"
-    )
-
-    repository_root = Path(__file__).resolve().parents[2]
-    pyproject = tomllib.loads(
-        (repository_root / "pyproject.toml").read_text(encoding="utf-8")
-    )
-    global_timeout = pyproject["tool"]["pytest"]["ini_options"]["timeout"]
-    assert isinstance(global_timeout, int), "the global pytest timeout must be numeric"
-    assert global_timeout == 30, "the suite-wide pytest timeout must remain 30 seconds"
-    assert global_timeout < SYMLINK_COMPILE_TEST_TIMEOUT_SECONDS, (
-        "the real compile test must exceed the unchanged global timeout"
     )
 
 

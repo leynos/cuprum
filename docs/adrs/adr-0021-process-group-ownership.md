@@ -2,6 +2,11 @@
 
 ## Status
 
+Amended by
+[ADR-036](adr-0036-session-leadership-inseparable-from-process-group-ownership.md)
+(2026-12-16). Addenda dated 2026-10-03, 2026-10-11, 2026-10-21, and 2026-10-22
+also amend this record in place (see [Amendments](#amendments)).
+
 Accepted on 2026-10-02. Cuprum adds `ProcessGroupPolicy` to `ExecutionContext`:
 `INHERIT` (the unchanged default) tears down only the direct child, while
 `OWN_GROUP` spawns the child as its own session and process-group leader on
@@ -212,6 +217,28 @@ need a supervisor, a control group, or a container.
   the spawn recorded rather than re-deriving it from the policy.
 - Windows callers cannot request the guarantee at all until a Job Object
   implementation exists.
+
+## Amendments
+
+The decision above is preserved as history. Dated addenda at the end of this
+record amend it, and where an addendum and the original decision disagree the
+addendum governs:
+
+- **2026-10-03** makes settlement for an owning run a property of the group
+  rather than of the direct child.
+- **2026-10-11** moves the settlement rule into `_settlement_of`, defines the
+  identifier guarantee as one-directional, states that the guarantee is a veto
+  and not a licence, and covers the stream collection, the reporting channel,
+  the propagation account, and the single settlement allowance every owning run
+  owes.
+- **2026-10-21** makes the deadline what makes a pipeline's settlement
+  reachable.
+- **2026-10-22** extends the settlement allowance to every owning run, not
+  only pipelines.
+- **2026-12-16** is recorded separately as
+  [ADR-036](adr-0036-session-leadership-inseparable-from-process-group-ownership.md):
+  session leadership is inseparable from ownership in this release, and that
+  is what it costs a caller that needs the terminal.
 
 ## Addendum (2026-10-03): settlement for an owning run is the group, not the child
 
@@ -638,3 +665,52 @@ caller left running are the caller's to manage, so killing the group there
 would contradict the `run()` contract that a descendant outlives its parent
 unless the run expires. Settlement is a teardown step, reached only from a
 decision that the run is over.
+
+## Addendum (2026-12-16): session leadership is the price of ownership, and it is not separable
+
+The decision outcome above says `OWN_GROUP` spawns the child with
+`start_new_session=True` and names the group it leads. It does not dwell on
+what else a new session means, and a downstream reading only that text can
+reasonably conclude that ownership is a teardown setting — a policy about which
+signal goes where once a run is over. It is not. Session membership is part of
+the child's observable execution from the moment it starts, and the option
+changes it.
+
+The consequences are properties of POSIX sessions rather than of the
+implementation. A session leader's session has no controlling terminal unless
+it acquires one, so *before acquisition* a child under `OWN_GROUP` cannot open
+`/dev/tty` and has no terminal of its own for job control. A terminal `SIGINT`
+goes to the foreground process group of the terminal's session, and a hang-up
+sends `SIGHUP` to the session leader (whose termination then signals the
+foreground group). An owning child is in a different session, so neither path
+reaches it *from the caller's terminal*; a terminal it later acquires can
+signal its own foreground group. A tool that requires `/dev/tty` or
+controlling-terminal job control cannot run correctly under the option until it
+acquires one, and no teardown behaviour compensates for that. Ordinary terminal
+I/O through explicitly inherited standard streams is a different case and still
+works, as the paragraph below records.
+
+Prompting is not itself a consequence of the session. `setsid` removes the
+controlling-terminal relationship; it does not close descriptors the child was
+given. A child whose standard streams are explicitly inherited with
+`StdioTarget.inherit()` can still use the caller's terminal and prompt on it.
+What it loses is the terminal *as a controlling terminal*, and, with that, the
+terminal-generated signals above.
+
+This was accepted with the option rather than reviewed as its own decision. The
+alternatives are worse for the guarantee the option exists to give: a child
+placed in a new process group but left in the caller's session
+(`setpgid(0, 0)`) provides the group signal without the detachment, but it is
+not what `start_new_session=True` does, it cannot be expressed through the
+current spawn flag, and it retains the terminal signal path that makes an owned
+group's lifetime partly the terminal's business. Delivering ownership without
+session leadership would therefore be a separate capability with its own
+decision record, not a relaxation of this one.
+
+Until such a decision exists, the coupling is documented rather than hidden.
+The users' guide states it as a choice a launcher has to make — keep `INHERIT`
+and forgo reclamation, or take `OWN_GROUP` and lose the terminal — and says
+plainly that a caller needing both has to obtain the reclamation from a
+supervisor, a control group, or a container. A future change that separates the
+two is a change to this ADR, and a downstream should not infer from the
+option's name that the separation is merely unimplemented.

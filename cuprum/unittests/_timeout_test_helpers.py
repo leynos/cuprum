@@ -86,9 +86,20 @@ class _Observation(typ.Protocol):
 
 @dc.dataclass(slots=True)
 class _RecordingObservation:
-    """Observation double recording emitted ``(phase, _EventDetails)`` pairs."""
+    """Observation double recording emitted ``(phase, _EventDetails)`` pairs.
+
+    ``monotonic_clock`` is part of the double because the exit wait spends the
+    run's *remaining* budget and therefore reads the clock its ``started_at``
+    was sampled from. It stands still by default, so a case that does not care
+    about the budget spends none of it; a case that does care asserts against
+    ``_ClockObservation`` instead.
+    """
 
     events: list[tuple[str, _EventDetails]] = dc.field(default_factory=list)
+
+    def monotonic_clock(self) -> float:
+        """Return a still reading, so no budget is spent during a case."""
+        return 0.0
 
     def emit(self, phase: str, details: _EventDetails) -> None:
         """Record an emitted observe event."""

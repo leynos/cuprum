@@ -172,3 +172,45 @@ Use the scenario comparisons to separate likely sources of cost:
 Treat `_READ_SIZE = 65536`, per-chunk flush, `bytearray.extend` plus final
 decode, and callback line splitting as hypotheses. The harness exists to test
 them, not to assume them.
+
+## Import-time measurement
+
+`import_time_benchmark.py` measures the fixed cost a process pays to import
+Cuprum, which the throughput harnesses deliberately amortize away. Each sample
+runs in a fresh interpreter started with `-P` and `-S` and a cleared
+environment, so a warm interpreter or a developer's editable install cannot
+stand in for the tree under test. The harness reports the fastest (`min`) and
+median sample beside the number of `cuprum.*` modules the statement loaded; the
+minimum is the figure to quote on a loaded host, because contention can only
+make a run slower.
+
+The import root reaches the child as an argument inserted into `sys.path`, not
+through `PYTHONPATH`: that variable is a path-separated list, so a legitimate
+directory name containing the separator would silently measure a different
+tree. The harness drains the child's pipes with `selectors`, which watches
+pipes on POSIX only, so it is POSIX-only and refuses other platforms with
+`PumpUnsupportedError`.
+
+Measure the default entry points of the working tree:
+
+```bash
+uv run python -m benchmarks.import_time_benchmark --repeat 20 \
+  --output dist/benchmarks/import-time.json
+```
+
+Compare two import roots — directories that *contain* a `cuprum` package, such
+as two `git archive` extractions of different revisions:
+
+```bash
+uv run python -m benchmarks.import_time_benchmark --repeat 30 \
+  --compare /tmp/trees/beta2 --compare /tmp/trees/beta3
+```
+
+`--compare` interleaves the roots' samples round by round, which reduces each
+root's exposure to slow drift in the host's load. It does not make the
+conditions equal: a load change between two adjacent child executions still
+affects them differently, so treat a small delta as noise rather than as a
+result. The harness asserts no threshold. It produces the samples and the
+summary; whether a delta justifies a code change is a decision for the reader,
+and should rest on a profile (`-X importtime`) that attributes the delta to
+specific modules rather than on module counts alone.
