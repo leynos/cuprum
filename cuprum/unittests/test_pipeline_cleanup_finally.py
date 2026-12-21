@@ -350,8 +350,10 @@ def test_a_cancellation_during_a_bounded_session_close_still_releases_the_sink(
     finally:
         release.set()
         bracket.close_bounded(outcome=SessionOutcome(outcome=TerminalOutcome.CANCELLED))
-        worker.thread.join(2)
-    assert not worker.thread.is_alive(), "the session owner must exit after release"
+        worker.require_thread().join(2)
+    assert not worker.require_thread().is_alive(), (
+        "the session owner must exit after release"
+    )
 
 
 def _entries(directory: pathlib.Path) -> list[pathlib.Path]:

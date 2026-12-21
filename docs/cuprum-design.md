@@ -1802,6 +1802,20 @@ item reserves one additional zero-byte EOF record per descriptor-backed drain.
 Only that drain can consume the reservation, once, in FIFO order. This permits
 decoder completion even with all ordinary data slots occupied.
 
+Call `EchoMetricsHook.sample_delivery()` from a metrics scrape to update
+optional gauges. `cuprum_delivery_workers` counts live reservations with
+`state="reserved"`, including starts, and abandoned drain owners still alive
+with `state="stranded"`. The latter is a subset. A stalled close after a
+successful drain counts only as reserved. `cuprum_delivery_queued_bytes`
+samples queued source bytes across those workers, excluding active writes.
+Concurrent updates can span a sample. Collector calls run outside accounting
+locks. A framed setup refusal emits `capacity_exhausted` on stderr.
+
+The `cuprum.delivery` logger reports failed late retirement and warns about
+delivery failure or abandonment on worker exit. A permanently stalled worker
+cannot emit its exit warning. Use the gauges and loop-side events for timely
+diagnosis. The worker emits categories without destination or exception text.
+
 The Python delivery pool in `_delivery_admission` shares 16 permits across runs
 and event loops in one interpreter. Only delivery workers draw from it. Each
 reservation precedes thread construction. A failed start returns the permit.

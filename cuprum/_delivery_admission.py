@@ -7,6 +7,7 @@ atomically.
 
 from __future__ import annotations
 
+import dataclasses as dc
 import threading
 import typing as typ
 
@@ -26,16 +27,34 @@ class _DeliveryCapacityError(RuntimeError):
     """The interpreter-wide presentation worker capacity is exhausted."""
 
 
+@dc.dataclass(slots=True)
+class _WorkerUsage:
+    """Expose scalar samples without retaining the run or its destinations."""
+
+    queued_bytes: int = 0
+    abandoned: bool = False
+
+
 class _WorkerPool:
     """Reserve before construction and reclaim only after confirmed thread exit."""
 
-    def __init__(self, capacity: int) -> None:
+    def __init__(
+        self,
+        capacity: int,
+        *,
+        start_thread: cabc.Callable[[threading.Thread], None] = threading.Thread.start,
+    ) -> None:
         """Create a shared pool with no outstanding reservations."""
+        self._start_thread = start_thread
         self._permits = threading.BoundedSemaphore(capacity)
         self._lock = threading.Lock()
+        self._starting = 0
+        self._usage: dict[threading.Thread, _WorkerUsage] = {}
         self._started: set[threading.Thread] = set()
 
-    def start(self, target: cabc.Callable[[], None]) -> threading.Thread:
+    def start(
+        self, target: cabc.Callable[[], None], *, usage: _WorkerUsage | None = None
+    ) -> threading.Thread:
         """Charge a daemon before construction, including during startup."""
         if not self._try_reserve():
             msg = "bounded presentation worker capacity exhausted"
@@ -46,14 +65,30 @@ class _WorkerPool:
                 name="cuprum-output-delivery",
                 daemon=True,
             )
-            thread.start()
+            self._start_thread(thread)
         except BaseException:
-            self._permits.release()
+            with self._lock:
+                self._starting -= 1
+                self._permits.release()
             raise
         # Starting threads hold a permit but cannot be mistaken for dead ones.
         with self._lock:
+            self._starting -= 1
             self._started.add(thread)
+            if usage is not None:
+                self._usage[thread] = usage
         return thread
+
+    def sample(self) -> tuple[int, int, int]:
+        """Sample live reservations, abandoned owners and queued source bytes."""
+        with self._lock:
+            live = {thread for thread in self._started if thread.is_alive()}
+            samples = [usage for thread, usage in self._usage.items() if thread in live]
+            return (
+                self._starting + len(live),
+                sum(usage.abandoned for usage in samples),
+                sum(usage.queued_bytes for usage in samples),
+            )
 
     def _try_reserve(self) -> bool:
         """Reclaim exited threads and transfer a permit to the next worker."""
@@ -62,7 +97,15 @@ class _WorkerPool:
             if exited:
                 self._started, released = _retire_workers(self._started, exited)
                 self._permits.release(released)
-            return self._permits.acquire(blocking=False)
+                for thread in exited:
+                    self._usage.pop(thread, None)
+            reserved = self._claim_permit()
+            self._starting += int(reserved)
+            return reserved
+
+    def _claim_permit(self) -> bool:
+        """Transfer a permit to the thread lifetime, beyond this critical section."""
+        return self._permits.acquire(blocking=False)
 
 
 def _retire_workers[T](charged: set[T], exited: set[T]) -> tuple[set[T], int]:

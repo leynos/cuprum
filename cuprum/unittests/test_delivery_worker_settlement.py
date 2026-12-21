@@ -24,9 +24,11 @@ class _Session:
         self.release = threading.Event()
         self.thread: threading.Thread | None = None
         self.closes = 0
+        self.output_at_close: list[str] = []
 
     def close(self, outcome: SessionOutcome) -> None:
         """Record the owner and wait for controlled eventual completion."""
+        self.output_at_close.append(self.log.getvalue())
         self.closes += 1
         self.thread = threading.current_thread()
         self.entered.set()
@@ -65,15 +67,19 @@ def test_original_worker_stays_charged_until_finalization_exits(
         worker.close(0)
         bracket.close_bounded(outcome=outcome)
         assert session.entered.wait(2), "the owner must begin finalization"
-        assert session.thread is worker.thread, "finalization must reuse the worker"
+        assert session.thread is worker.require_thread(), (
+            "finalization must reuse the worker"
+        )
         with pytest.raises(RuntimeError, match="capacity"):
             pool.start(lambda: None)
         bracket.close_bounded(outcome=outcome)
         assert session.closes == 1, "repeated close must retain one owner"
     finally:
         session.release.set()
-        worker.thread.join(2)
-    assert not worker.thread.is_alive(), "the original worker must eventually exit"
+        worker.require_thread().join(2)
+    assert not worker.require_thread().is_alive(), (
+        "the original worker must eventually exit"
+    )
     replacement = pool.start(lambda: None)
     replacement.join(2)
     assert not replacement.is_alive(), "actual exit must restore capacity"
@@ -88,3 +94,41 @@ def test_zero_wait_does_not_consume_or_extend_previous_grace() -> None:
     assert settlement.start_or_remaining(5) == 5, "start with the full allowance"
     assert settlement.start_or_remaining(0) == 0, "a cancelled drain cannot wait"
     assert settlement.start_or_remaining(5) == 3, "keep the original deadline"
+
+
+def test_direct_session_close_drains_within_remaining_allowance() -> None:
+    """A direct close leaves the loop free to unblock the active FIFO writer."""
+    import asyncio
+
+    from cuprum._bounded_delivery import _DeliveryPayload
+    from cuprum.echo_events import EchoStream
+
+    session = _Session()
+    session.release.set()
+    stream = EchoStream.STDOUT
+    worker = _DeliveryWorker({stream: session.log}, 1)
+    bracket = _SinkBracket(session, bounded_delivery=True, delivery_grace_s=2.0)
+    bracket.attach_worker(worker)
+    outcome = SessionOutcome(outcome=TerminalOutcome.EXIT_ZERO, exit_code=0)
+
+    async def close() -> None:
+        """Release only after the caller has yielded to the loop during close."""
+        asyncio.get_running_loop().call_soon(session.log.release.set)
+        await bracket.aclose(outcome=outcome)
+
+    try:
+        worker.enqueue(stream, _DeliveryPayload("a", 1), flush=True)
+        assert session.log.started.wait(2), "the first write must be in flight"
+        worker.enqueue(stream, _DeliveryPayload("b", 1), flush=True)
+        assert worker.queued_bytes == 1, "the second write must be pending"
+        asyncio.run(close())
+        assert session.output_at_close == ["ab"], "both writes must precede close"
+        assert session.closes == 1, "close must settle under the same deadline"
+        assert not worker.undelivered_bytes, "neither write should be abandoned"
+    finally:
+        session.log.release.set()
+        bracket.close_bounded(outcome=outcome, grace=0)
+        worker.require_thread().join(2)
+    assert not worker.require_thread().is_alive(), "the delivery owner must exit"
+    assert session.log.getvalue() == "ab", "no further writes may follow close"
+    assert session.output_at_close == ["ab"], "the worker must never repeat close"

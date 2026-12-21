@@ -1,7 +1,8 @@
 """Build the run-owned worker from resolved stream destinations and sink ownership.
 
 Command and pipeline configuration use this composition point to share one FIFO,
-worker admission and setup callbacks.
+worker admission and setup callbacks. Production runs use the interpreter-wide
+_DELIVERY_POOL supplied by the worker constructor.
 """
 
 from __future__ import annotations
@@ -18,9 +19,32 @@ if typ.TYPE_CHECKING:
         _DeliveryWorker,
     )
     from cuprum._sink_lifecycle import _SinkBracket
+    from cuprum.sh import RunOutputOptions
 
 
-def _new_delivery_worker(
+def _configure_delivery(
+    output: RunOutputOptions,
+    stdout: _DeliveryDestination,
+    stderr: _DeliveryDestination,
+    *,
+    bracket: _SinkBracket,
+) -> _DeliveryWorker | None:
+    """Attach one lazy owner only for runs that can present output."""
+    if output.delivery is None or not _has_presentation(output):
+        return None
+    return _attach_delivery_worker(output.delivery, stdout, stderr, bracket=bracket)
+
+
+def _has_presentation(output: RunOutputOptions) -> bool:
+    """Detect configured presentation independently of capture and timeout."""
+    return any((
+        any(output.resolved_echo),
+        output.sink is not None,
+        output.idle_after is not None,
+    ))
+
+
+def _attach_delivery_worker(
     delivery: BoundedDelivery,
     stdout_destination: _DeliveryDestination,
     stderr_destination: _DeliveryDestination,

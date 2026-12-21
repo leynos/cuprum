@@ -8,9 +8,12 @@ cancellation or expiry.
 from __future__ import annotations
 
 import asyncio
+import logging
 import threading
 import typing as typ
 from concurrent import futures
+
+from cuprum._fail_open_logging import _emit_record
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
@@ -36,7 +39,6 @@ class _DeliveryStartup[T]:
         self._decision = threading.Event()
         self._session: T | None = None
         self._has_session = False
-        self.cleanup_failed = False
 
     def run(self) -> bool:
         """Open once and either transfer the result or retire it after expiry."""
@@ -56,7 +58,12 @@ class _DeliveryStartup[T]:
             try:
                 self._retire()
             except BaseException:  # ruff: ignore[blind-except] - retain a payload-free failure category.
-                self.cleanup_failed = True
+                _emit_record(
+                    logging.getLogger("cuprum.delivery"),
+                    logging.WARNING,
+                    ("late_session_retirement_failed", ()),
+                    extra={"operation": "retire", "error_category": "close_failed"},
+                )
             return False
         return True
 

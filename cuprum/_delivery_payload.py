@@ -7,11 +7,19 @@ finalization.
 
 from __future__ import annotations
 
+import collections
 import dataclasses as dc
 import functools
+import logging
 import typing as typ
 
-from cuprum._delivery_admission import _payload_size
+from cuprum._delivery_admission import (
+    _payload_size,
+    _reserve_payload,
+    _transfer_payload,
+)
+from cuprum._delivery_counters import _saturating_add
+from cuprum._fail_open_logging import _emit_record
 
 if typ.TYPE_CHECKING:
     import codecs
@@ -124,3 +132,98 @@ class _DeliveryCloseResult:
 
     failures: tuple[_DeliveryFailure, ...]
     undelivered_bytes: tuple[_UndeliveredBytes, ...]
+
+
+class _DeliveryQueue:
+    """Account for the shared FIFO under the owning worker's condition."""
+
+    def __init__(self, capacity: int) -> None:
+        """Start with no charged payloads."""
+        self.capacity = capacity
+        self.items: collections.deque[_DeliveryItem] = collections.deque()
+        self.source_bytes = 0
+        self.retained = 0
+
+    def admit(self, item: _DeliveryItem) -> bool:
+        """Reserve all dimensions together, including the decoder's EOF slot."""
+        payload = item.payload
+        totals = _reserve_payload(
+            self.capacity,
+            (self.source_bytes, self.retained),
+            (payload.source_bytes, _payload_size(payload.value)),
+            0 if payload.final else len(self.items),
+        )
+        if totals is None:
+            return False
+        payload.reserve_terminal()
+        self.items.append(item)
+        self.source_bytes, self.retained = totals
+        return True
+
+    def take(self) -> _DeliveryItem:
+        """Transfer one charge to the active operation or loss report."""
+        item = self.items.popleft()
+        self.source_bytes, self.retained = _transfer_payload(
+            (self.source_bytes, self.retained),
+            (item.payload.source_bytes, _payload_size(item.payload.value)),
+        )
+        return item
+
+
+class _DeliveryReport:
+    """Collect bounded losses under the worker condition and freeze once."""
+
+    def __init__(self) -> None:
+        """Keep the live counters separate from the public close snapshot."""
+        self.failures: list[_DeliveryFailure] = []
+        self.losses: list[_UndeliveredBytes] = []
+        self.result: _DeliveryCloseResult | None = None
+        self.reported = False
+
+    def warn_on_exit(self, *, abandoned: bool) -> None:
+        """Log on the retiring daemon, after any owned session has closed."""
+        if not (abandoned or self.failures):
+            return
+        category = "delivery_error" if self.failures else "undelivered"
+        _emit_record(
+            logging.getLogger("cuprum.delivery"),
+            logging.WARNING,
+            ("presentation_delivery_failed", ()),
+            extra={"operation": "drain", "error_category": category},
+        )
+
+    def freeze(self) -> _DeliveryCloseResult:
+        """Preserve the first settlement decision for repeated close calls."""
+        if self.result is None:
+            self.result = _DeliveryCloseResult(
+                failures=tuple(self.failures), undelivered_bytes=tuple(self.losses)
+            )
+        return self.result
+
+    def take(self) -> _DeliveryCloseResult | None:
+        """Publish the snapshot at most once."""
+        if self.result is None or self.reported:
+            return None
+        self.reported = True
+        return self.result
+
+    def record_loss(
+        self,
+        stream: EchoStream,
+        byte_count: int,
+        diagnostics: _RelayDiagnostics | None,
+    ) -> None:
+        """Accumulate unconfirmed bytes for the stream that produced them."""
+        if byte_count == 0:
+            return
+        byte_count = _saturating_add(0, byte_count)
+        for index, entry in enumerate(self.losses):
+            if entry.stream is stream and entry.diagnostics is diagnostics:
+                self.losses[index] = dc.replace(
+                    entry,
+                    byte_count=_saturating_add(entry.byte_count, byte_count),
+                )
+                return
+        self.losses.append(
+            _UndeliveredBytes(stream, byte_count, diagnostics),
+        )

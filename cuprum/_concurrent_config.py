@@ -10,10 +10,10 @@ from __future__ import annotations
 import dataclasses as dc
 import typing as typ
 
-from cuprum._delivery_options import _DEFAULT_DELIVERY, _validate_delivery_options
+from cuprum._delivery_options import _default_delivery, _validate_delivery_options
 
 if typ.TYPE_CHECKING:
-    from cuprum._bounded_delivery import BoundedDelivery
+    from cuprum._delivery_options import BoundedDelivery
     from cuprum.sh import CommandResult, ExecutionContext, RunOutputOptions
 
 
@@ -74,7 +74,9 @@ class ConcurrentConfig:
     echo_stderr: bool | None = dc.field(default=None, kw_only=True)
     context: ExecutionContext | None = None
     fail_fast: bool = False
-    delivery: BoundedDelivery | None = dc.field(default=_DEFAULT_DELIVERY, kw_only=True)
+    delivery: BoundedDelivery | None = dc.field(
+        default_factory=_default_delivery, kw_only=True
+    )
 
     def __post_init__(self) -> None:
         """Validate configuration parameters."""

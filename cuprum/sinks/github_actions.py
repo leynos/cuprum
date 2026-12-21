@@ -389,11 +389,11 @@ class GitHubActionsSink:
         )
 
 
-def _snapshot_sink(sink: OutputSink) -> OutputSink:
+def _snapshot_sink(sink: OutputSink, stderr: typ.IO[str]) -> OutputSink:
     """Pin the run's default destination before handing opening to a worker."""
     if type(sink) is not GitHubActionsSink:
         return sink
     snapshot = copy.copy(sink)
     if snapshot.destination is None:
-        snapshot.destination = sys.stderr
+        snapshot.destination = stderr
     return snapshot

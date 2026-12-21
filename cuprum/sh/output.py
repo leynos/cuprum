@@ -18,9 +18,12 @@ from __future__ import annotations
 import dataclasses as dc
 import typing as typ
 
-from cuprum._bounded_delivery import BoundedDelivery
 from cuprum._constants import DEFAULT_ECHO_MAX_LINE_BYTES, DEFAULT_MAX_LINE_CHARS
-from cuprum._delivery_options import _DEFAULT_DELIVERY, _validate_delivery_options
+from cuprum._delivery_options import (
+    BoundedDelivery,
+    _default_delivery,
+    _validate_delivery_options,
+)
 from cuprum._idle_heartbeat import _validate_idle_options
 from cuprum.echo_events import BrokenPipePolicy, _parse_broken_pipe_policy
 from cuprum.sh._capture_options import _resolve_capture as _resolve_capture
@@ -312,20 +315,14 @@ class RunOutputOptions(_ResolvedOptionsMixin):
     sink: sinks.OutputSink | None = None
     group: bool = False
     annotate_failure: bool = False
-    # The three standard streams default to ``None``. An unset ``stdin`` gives
-    # the child ``/dev/null`` when no source is supplied, so it reads
-    # end-of-file at once; ``stdout`` and ``stderr`` resolve to a pipe when
-    # capture, echo, idle reporting, or line observation needs one, and to
-    # ``/dev/null`` when it does not --- never to the parent's own descriptor,
-    # which would echo an unread child into the caller's terminal. Naming a
-    # target explicitly overrides that choice; see ``StdioTarget``. ``stdin``
-    # accepts only the two variants that describe the *pipe* itself ---
-    # ``pipe()`` and ``inherit()`` --- because a file or a borrowed descriptor
-    # for stdin belongs in a ``StdinInput``/``StdinStream`` source, not here.
+    # Resolve omitted streams from capture, presentation and observation needs.
+    # An unread stream must never inherit the parent's terminal by accident.
     stdin: StdioTarget | None = None
     stdout: StdioTarget | None = None
     stderr: StdioTarget | None = None
-    delivery: BoundedDelivery | None = dc.field(default=_DEFAULT_DELIVERY, kw_only=True)
+    delivery: BoundedDelivery | None = dc.field(
+        default_factory=_default_delivery, kw_only=True
+    )
     # `dataclasses.replace` forwards init fields. Keep the generated identity
     # separate so reusing its sink in a new options object remains explicit.
     _synthesized_sink: sinks.OutputSink | None = dc.field(

@@ -6,13 +6,52 @@ select the finite default or preserve an explicit inline choice.
 
 from __future__ import annotations
 
+import dataclasses as dc
 import threading
 
-from cuprum._bounded_delivery import BoundedDelivery
 from cuprum._byte_bound import _validate_positive_byte_bound
+
+
+@dc.dataclass(frozen=True, slots=True)
+class BoundedDelivery:
+    """Select byte-bounded, off-loop delivery for echoed output.
+
+    Parameters
+    ----------
+    max_queued_bytes : int
+        Positive upper bound for payload bytes waiting in the run's shared
+        stdout/stderr delivery queue. A chunk that does not fit is dropped
+        from presentation and reported independently of capture. A chunk
+        larger than this bound is dropped even when the queue is empty, so
+        choose a bound at least as large as the largest chunk to deliver.
+        The same number limits data items. Each dynamic text decoder also
+        reserves one zero-byte EOF record. Text costs four bytes per
+        character against a separate retained-payload limit. Worker capacity
+        is shared across runs. Exhaustion raises ``RuntimeError`` for required
+        opening and drops optional presentation.
+    drain_grace_s : float | None, default=None
+        One allowance for drain and close. A custom policy omitting this
+        value uses 250 ms. Values cannot exceed ``threading.TIMEOUT_MAX``.
+        A blocked call may finish later on the original daemon worker.
+
+    Examples
+    --------
+    >>> delivery = BoundedDelivery(max_queued_bytes=256 * 1024)
+    >>> delivery.max_queued_bytes
+    262144
+    """
+
+    max_queued_bytes: int
+    drain_grace_s: float | None = None
+
 
 # Four full reads. See ADR-0040 for the queue and settlement sweep.
 _DEFAULT_DELIVERY = BoundedDelivery(max_queued_bytes=256 * 1024, drain_grace_s=0.05)
+
+
+def _default_delivery() -> BoundedDelivery:
+    """Resolve omission independently of explicit inline delivery."""
+    return _DEFAULT_DELIVERY
 
 
 def _validate_delivery_options(

@@ -41,14 +41,18 @@ def test_late_open_is_finalized_on_original_worker() -> None:
         assert entered.wait(2), "the worker must enter opening"
         with pytest.raises(TimeoutError):
             asyncio.run(startup.wait(0.0))
-        assert operations == [("open", worker.thread.ident)], "close waits for opening"
+        assert operations == [("open", worker.require_thread().ident)], (
+            "close waits for opening"
+        )
     finally:
         release.set()
-        worker.thread.join(2)
-    assert not worker.thread.is_alive(), "late retirement must let the worker exit"
+        worker.require_thread().join(2)
+    assert not worker.require_thread().is_alive(), (
+        "late retirement must let the worker exit"
+    )
     assert operations == [
-        ("open", worker.thread.ident),
-        ("owned", worker.thread.ident),
+        ("open", worker.require_thread().ident),
+        ("owned", worker.require_thread().ident),
     ], "one admitted worker must own both operations"
 
 
@@ -66,8 +70,10 @@ def test_open_failure_propagates_before_delivery() -> None:
         with pytest.raises(ValueError, match="opening"):
             asyncio.run(startup.wait(2))
     finally:
-        worker.thread.join(2)
-    assert not worker.thread.is_alive(), "failed setup must release its worker"
+        worker.require_thread().join(2)
+    assert not worker.require_thread().is_alive(), (
+        "failed setup must release its worker"
+    )
 
 
 def test_cancelled_open_retires_on_worker() -> None:
@@ -101,11 +107,13 @@ def test_cancelled_open_retires_on_worker() -> None:
         assert not finalized, "a session cannot close before opening returns"
     finally:
         release.set()
-        worker.thread.join(2)
-    assert finalized == [worker.thread.ident], (
+        worker.require_thread().join(2)
+    assert finalized == [worker.require_thread().ident], (
         "late close belongs to the opening worker"
     )
-    assert not worker.thread.is_alive(), "cancelled opening must eventually retire"
+    assert not worker.require_thread().is_alive(), (
+        "cancelled opening must eventually retire"
+    )
 
 
 def test_claimed_open_can_deliver_and_does_not_retire_early() -> None:
@@ -119,9 +127,11 @@ def test_claimed_open_can_deliver_and_does_not_retire_early() -> None:
         startup.abandon()
     finally:
         worker.close(0.5)
-        worker.thread.join(2)
+        worker.require_thread().join(2)
     assert not finalized, "cancellation after transfer cannot revoke the run's session"
-    assert not worker.thread.is_alive(), "normal close must stop the admitted worker"
+    assert not worker.require_thread().is_alive(), (
+        "normal close must stop the admitted worker"
+    )
 
 
 @pytest.mark.parametrize(
@@ -217,7 +227,7 @@ def test_session_property_failure_is_closed_by_opening_worker() -> None:
 
     from cuprum._bounded_delivery import BoundedDelivery
     from cuprum._bounded_opening import _prepare_presentation
-    from cuprum._delivery_factory import _new_delivery_worker
+    from cuprum._delivery_factory import _attach_delivery_worker
     from cuprum._sink_lifecycle import _SinkBracket
     from cuprum.sinks import SessionOutcome, SessionStart
     from cuprum.unittests._sink_test_support import RecordingSession
@@ -248,16 +258,16 @@ def test_session_property_failure_is_closed_by_opening_worker() -> None:
         Sink(), SessionStart(label="routing", argv=()), bounded_delivery=True
     )
     destination = io.StringIO()
-    worker = _new_delivery_worker(
+    worker = _attach_delivery_worker(
         BoundedDelivery(128), destination, destination, bracket=bracket
     )
     with pytest.raises(ValueError, match="routing"):
         asyncio.run(_prepare_presentation(bracket, None, 0.0, lambda: 0.0))
-    worker.thread.join(2)
-    assert closed_on == [worker.thread.ident], (
+    worker.require_thread().join(2)
+    assert closed_on == [worker.require_thread().ident], (
         "routing failure must close on its opening worker"
     )
-    assert not worker.thread.is_alive(), (
+    assert not worker.require_thread().is_alive(), (
         "partial initialization must release worker capacity"
     )
 
@@ -288,3 +298,26 @@ async def _exercise_async_opening_entry(
         await subject.start(timeout=0.05, output=output)
     else:
         await subject.start_bytes(timeout=0.05, output=output)
+
+
+def test_late_retirement_failure_is_categorical(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The original worker reports a failed retirement without exception text."""
+
+    def fail(_session: object) -> None:
+        """Simulate a close error containing private destination details."""
+        msg = "sensitive destination"
+        raise RuntimeError(msg)
+
+    startup = _DeliveryStartup(object, fail)
+    startup.abandon()
+    worker = _DeliveryWorker({}, 1, startup=startup.run)
+    worker.start()
+    worker.require_thread().join(2)
+    assert not worker.require_thread().is_alive(), "retirement must release its permit"
+    records = [record for record in caplog.records if record.name == "cuprum.delivery"]
+    assert [record.getMessage() for record in records] == [
+        "late_session_retirement_failed"
+    ], "the sole warning must contain only the retirement category"
+    assert "sensitive destination" not in caplog.text, "never log destination metadata"

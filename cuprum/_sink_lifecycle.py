@@ -9,23 +9,21 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses as dc
-import functools
 import threading
 import typing as typ
 
-from cuprum._bounded_delivery import _DELIVERY_DRAIN_GRACE_S, _DeliveryWorker
 from cuprum._bounded_opening import _BoundedOpening
 from cuprum._sink_session_operations import (
-    _close_owned_session,
     _close_sink_session,
     _open_sink_session,
+    _ScheduledClose,
 )
 from cuprum.events import TerminalOutcome
 from cuprum.sinks import base as sinks
 
 if typ.TYPE_CHECKING:
+    from cuprum._bounded_delivery import _DeliveryWorker
     from cuprum._bounded_opening import _OpenedSession
-    from cuprum._delivery_settlement import _DeliverySettlement
     from cuprum._result_types import _AnyCommandResult
     from cuprum.sh import SafeCmd
 
@@ -240,14 +238,9 @@ class _SinkBracket:
         if not self.bounded_delivery or self.session is None:
             self.close(outcome=outcome)
             return
-        if self._worker is not None:
-            allowance = self._close_grace(None)
-            settlement = self._request_close(outcome, allowance)
-            if settlement is not None:
-                await settlement.await_close(allowance)
-            return
-        msg = "a bounded session requires an admitted worker owner"
-        raise RuntimeError(msg)
+        close = self._schedule_close(outcome, None)
+        if close is not None:
+            await close.await_completion()
 
     def close_bounded(
         self,
@@ -256,37 +249,28 @@ class _SinkBracket:
         grace: float | None = None,
     ) -> None:
         """Schedule one serialized daemon close and wait at most *grace*."""
-        if self._worker is not None:
-            allowance = self._close_grace(grace)
-            settlement = self._request_close(outcome, allowance)
-            if settlement is not None:
-                settlement.wait_close(allowance)
-            return
-        if self.session is not None:
+        close = self._schedule_close(outcome, grace)
+        if close is not None:
+            close.wait_for_completion()
+
+    def _schedule_close(
+        self, outcome: sinks.SessionOutcome, grace: float | None
+    ) -> _ScheduledClose | None:
+        """Transfer one owned session before the first settlement wait."""
+        if self._worker is None:
+            if self.session is None:
+                return None
             msg = "a bounded session requires an admitted worker owner"
             raise RuntimeError(msg)
-
-    def _request_close(
-        self, outcome: sinks.SessionOutcome, grace: float
-    ) -> _DeliverySettlement | None:
-        """Transfer the take-once session to its worker before any wait."""
-        worker = self._worker
-        if worker is None:
-            return None
         session = self._take_session()
-        settlement = worker.settlement
-        if session is not None and settlement is not None:
-            settlement.request(
-                functools.partial(_close_owned_session, session, outcome), grace
-            )
-            worker.close(0.0)
-        return settlement if session is not None else None
-
-    def _close_grace(self, grace: float | None) -> float:
-        """Resolve the one bounded wait allowed for a session finalizer."""
-        if grace is None:
-            grace = self.delivery_grace_s
-        return _DELIVERY_DRAIN_GRACE_S if grace is None else grace
+        if session is None:
+            return None
+        return _ScheduledClose(
+            self._worker,
+            session,
+            outcome,
+            self.delivery_grace_s if grace is None else grace,
+        )
 
 
 def _outcome_for_result(result: _AnyCommandResult) -> sinks.SessionOutcome:

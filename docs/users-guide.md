@@ -4380,6 +4380,20 @@ chunks. If a text decoder buffers more than one read of incomplete input
 (normally 64 KiB), bounded delivery reports `DROPPED` and stops mirroring that
 stream. Capture continues.
 
+Call `EchoMetricsHook.sample_delivery()` from a metrics scrape to update
+optional gauges. `cuprum_delivery_workers` counts live reservations with
+`state="reserved"`, including starts, and abandoned drain owners still alive
+with `state="stranded"`. The latter is a subset. A stalled close after a
+successful drain counts only as reserved. `cuprum_delivery_queued_bytes`
+samples queued source bytes across those workers, excluding active writes.
+Concurrent updates can span a sample. Collector calls run outside accounting
+locks. A framed setup refusal emits `capacity_exhausted` on stderr.
+
+The `cuprum.delivery` logger reports failed late retirement and warns about
+delivery failure or abandonment on worker exit. A permanently stalled worker
+cannot emit its exit warning. Use the gauges and loop-side events for timely
+diagnosis. The worker emits categories without destination or exception text.
+
 With `EchoMetricsHook`, monitor `cuprum_echo_delivery_events_total` and
 `cuprum_echo_delivery_bytes_total` by `stream` and `error_category`. Repeated
 `capacity_exhausted` indicates shared slot pressure. Check for blocked

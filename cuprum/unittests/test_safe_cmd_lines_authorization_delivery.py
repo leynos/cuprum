@@ -160,8 +160,8 @@ def test_lines_delivery_worker_survives_an_allowed_run(
     assert len(workers) == 1, (
         f"an allowed run must create exactly one delivery worker, got {len(workers)}"
     )
-    workers[0].thread.join(2)
-    assert not workers[0].thread.is_alive(), (
+    workers[0].require_thread().join(2)
+    assert not workers[0].require_thread().is_alive(), (
         "completing iteration must stop the delivery worker it created"
     )
     assert len(spawn_recorder.executions) == 1, (

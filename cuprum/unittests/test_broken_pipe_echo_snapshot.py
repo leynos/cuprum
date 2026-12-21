@@ -220,7 +220,7 @@ def test_broken_pipe_projections_lock_the_diagnostics_contract(
     relay_diagnostics.settle()
 
     warnings = [record for record in caplog.records if record.name == "cuprum.stream"]
-    projections = {
+    projections: _Projections = {
         "relay_fallbacks": [
             _stream_category(fallback.stream, fallback.error_category)
             for fallback in relay_diagnostics.snapshot()
@@ -234,6 +234,24 @@ def test_broken_pipe_projections_lock_the_diagnostics_contract(
         ],
     }
 
+    _check_projections(projections, policy)
+    assert projections == snapshot, (
+        "the broken-pipe diagnostics' four projections must match the snapshot "
+        "for both policies and both streams"
+    )
+
+
+class _Projections(typ.TypedDict):
+    """Categorical views of the same relay outcome."""
+
+    relay_fallbacks: list[dict[str, str]]
+    echo_events: list[dict[str, str]]
+    log_extras: list[dict[str, str]]
+    metrics: list[tuple[str, dict[str, str]]]
+
+
+def _check_projections(projections: _Projections, policy: BrokenPipePolicy) -> None:
+    """Check all four views independently of snapshot approval."""
     expected_records = int(policy is BrokenPipePolicy.BEST_EFFORT)
     assert len(projections["relay_fallbacks"]) == expected_records, (
         "only the opted-in policy may record a handled disablement, got "
@@ -271,10 +289,6 @@ def test_broken_pipe_projections_lock_the_diagnostics_contract(
         "a tolerated broken pipe must count on its own series, so a misencoded "
         f"sink stays distinguishable from a closing reader, got "
         f"metrics={projections['metrics']!r}"
-    )
-    assert projections == snapshot, (
-        "the broken-pipe diagnostics' four projections must match the snapshot "
-        "for both policies and both streams"
     )
 
 

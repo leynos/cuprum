@@ -326,6 +326,12 @@ Review repairs require fresh validation. Installed prerelease qualification
 remains with the release owner. The delivery-specific handoff to #836 is
 recorded in ADR-0040.
 
+The second pre-merge review separated FIFO admission and close reporting from
+worker execution. The spawn adapter owns stage timing. The delivery factory
+selects presentation and the options module resolves omission. Scrape-time
+gauges expose occupancy without observer calls under locks. Warnings run on the
+original daemon to keep logging off the event loop.
+
 ## Revision note
 
 2026-12-16. Recorded approval and initial worker measurements for M1.

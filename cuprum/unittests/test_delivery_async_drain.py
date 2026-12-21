@@ -50,4 +50,4 @@ def test_repeated_cancellation_keeps_one_drain_owner(
     finally:
         sink.release.set()
         worker.close(0)
-        worker.thread.join(2)
+        worker.require_thread().join(2)

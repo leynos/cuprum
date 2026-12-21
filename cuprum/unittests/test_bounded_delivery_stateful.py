@@ -313,7 +313,7 @@ class _DeliveryWorkerMachine(RuleBasedStateMachine):
         worker = self._current_worker()
         deadline = time.monotonic() + 1.0
         with worker._condition:
-            while not worker._failures and time.monotonic() < deadline:
+            while not worker._report.failures and time.monotonic() < deadline:
                 worker._condition.wait(timeout=0.01)
         assert worker.failures, "the selected sink error must disable the worker"
         self._failures.append(active[0])
@@ -378,8 +378,8 @@ class _DeliveryWorkerMachine(RuleBasedStateMachine):
         sink.release_all()
         if not self._closed:
             worker.close(grace=1.0)
-        worker.thread.join(timeout=1.0)
-        assert not worker.thread.is_alive(), (
+        worker.require_thread().join(timeout=1.0)
+        assert not worker.require_thread().is_alive(), (
             "state-machine cleanup must not leave a delivery thread running"
         )
 

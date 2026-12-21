@@ -73,7 +73,6 @@ class _PipelineRunConfig:
     stderr_sink: typ.IO[str]
     sink_bracket: _SinkBracket
 
-    presentation_started_at: float | None = None
     on_line: _LineHookFn | None = None
 
     # One decoded-character bound for every stage's line observer.

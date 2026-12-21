@@ -107,8 +107,8 @@ def _stop_worker(worker: _DeliveryWorker, sink: _MeasuredSink) -> None:
     """Release the controlled call and confirm thread termination."""
     sink.release.set()
     worker.close(0.0)
-    worker.thread.join(2.0)
-    if worker.thread.is_alive():
+    worker.require_thread().join(2.0)
+    if worker.require_thread().is_alive():
         message = "delivery benchmark worker failed to terminate after release"
         raise TimeoutError(message)
     if sink.expired.is_set():
@@ -179,7 +179,9 @@ def _worker_memory(count: int) -> dict[str, object]:
             "resident_delta_bytes": after["VmRSS"] - before["VmRSS"],
             "virtual_delta_bytes": after["VmSize"] - before["VmSize"],
             "python_delta_bytes": tracemalloc.get_traced_memory()[0] - allocated_before,
-            "threads_alive": sum(worker.thread.is_alive() for worker in workers),
+            "threads_alive": sum(
+                worker.require_thread().is_alive() for worker in workers
+            ),
         }
 
 

@@ -7,8 +7,7 @@ import sys
 import typing as typ
 
 from cuprum._bounded_encoding import _reject_unsupported_bounded_captures
-from cuprum._bounded_opening import _has_presentation
-from cuprum._delivery_factory import _new_delivery_worker
+from cuprum._delivery_factory import _configure_delivery
 from cuprum._delivery_lifecycle import _queue_idle_diagnostic
 from cuprum._idle_diagnostic import _idle_subject
 from cuprum._idle_heartbeat import _build_idle_monitor, _IdleSinkConfig
@@ -91,15 +90,8 @@ def _build_subprocess_execution(
     _reject_contested_captures(state)
     capture_stdout, capture_stderr = state.output.resolved_capture
     delivery = state.output.delivery
-    delivery_worker = (
-        None
-        if delivery is None or not _has_presentation(state.output)
-        else _new_delivery_worker(
-            delivery,
-            stdout_destination,
-            stderr_destination,
-            bracket=sink_bracket,
-        )
+    delivery_worker = _configure_delivery(
+        state.output, stdout_destination, stderr_destination, bracket=sink_bracket
     )
     try:
         relay_diagnostics, idle_delivery = _build_delivery_diagnostics(delivery_worker)

@@ -7,6 +7,7 @@ a timely session result, and retire late sessions on the original owner.
 from __future__ import annotations
 
 import dataclasses as dc
+import sys
 import typing as typ
 
 from cuprum._delivery_startup import _DeliveryStartup, _OpeningTimeoutError
@@ -24,7 +25,7 @@ if typ.TYPE_CHECKING:
     from cuprum._sink_lifecycle import _SinkBracket
     from cuprum._subprocess_spawn import _SubprocessExecution
     from cuprum.echo_events import EchoStream
-    from cuprum.sh import RunOutputOptions, SafeCmd
+    from cuprum.sh import SafeCmd
 
 
 type _OpenedSession = tuple[
@@ -38,7 +39,7 @@ class _BoundedOpening:
     def __init__(self, sink: sinks.OutputSink, start: sinks.SessionStart) -> None:
         """Snapshot initialization before any worker can observe it."""
         self.worker: _DeliveryWorker | None = None
-        self._sink, self._start = _snapshot_sink(sink), start
+        self._sink, self._start = _snapshot_sink(sink, sys.stderr), start
         self.destinations: dict[EchoStream, _DeliveryDestination] = {}
         self.startup = _DeliveryStartup(self._open, _retire_late_session)
 
@@ -76,7 +77,17 @@ class _BoundedOpening:
         if self.worker is None:
             msg = "bounded opening requires its delivery worker"
             raise RuntimeError(msg)
-        self.worker.start()
+        from cuprum._delivery_admission import _DeliveryCapacityError
+        from cuprum._delivery_lifecycle import _record_delivery_event
+        from cuprum.echo_events import EchoErrorCategory, EchoStream
+
+        try:
+            self.worker.start()
+        except _DeliveryCapacityError:
+            _record_delivery_event(
+                EchoStream.STDERR, EchoErrorCategory.CAPACITY_EXHAUSTED
+            )
+            raise
         return await self.startup.wait(remaining)
 
 
@@ -129,15 +140,6 @@ def _opening_budget(
     return remaining
 
 
-def _has_presentation(output: RunOutputOptions) -> bool:
-    """Detect configured presentation independently of capture and timeout."""
-    return any((
-        any(output.resolved_echo),
-        output.sink is not None,
-        output.idle_after is not None,
-    ))
-
-
 def _raise_opening_timeout(
     error: _OpeningTimeoutError, timeout: float | None, command: object
 ) -> typ.Never:
@@ -172,7 +174,7 @@ async def _prepare_execution_presentation(
 
 async def _prepare_pipeline_presentation(
     parts: tuple[SafeCmd, ...], config: _PipelineRunConfig, first: _StageObservation
-) -> _PipelineRunConfig:
+) -> float:
     """Charge opening to stage one and surface expiry as a pipeline timeout."""
     started_at = first.monotonic_clock()
     bracket = config.sink_bracket
@@ -184,4 +186,4 @@ async def _prepare_pipeline_presentation(
         _raise_opening_timeout(
             error, config.timeout, tuple(cmd.argv_with_program for cmd in parts)
         )
-    return dc.replace(config, presentation_started_at=started_at)
+    return started_at

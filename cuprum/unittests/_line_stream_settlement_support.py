@@ -51,7 +51,7 @@ class _RecordingWorker(_DeliveryWorker):
 
     def close(self, grace: float = _DELIVERY_DRAIN_GRACE_S) -> _DeliveryCloseResult:
         """Record the first settlement decision while retaining production ownership."""
-        if self._close_result is None:
+        if self._report.result is None:
             self.closed += 1
             self.order.append("delivery")
         return super().close(grace)

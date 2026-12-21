@@ -52,12 +52,14 @@ def test_owned_close_waits_outside_lease_lock(annotation_only: bool) -> None:
         with pytest.raises(RuntimeError, match="capacity"):
             pool.start(lambda: None)
         holder.close(_success())
-        worker.thread.join(2)
-        assert not worker.thread.is_alive(), "retirement must release the worker"
+        worker.require_thread().join(2)
+        assert not worker.require_thread().is_alive(), (
+            "retirement must release the worker"
+        )
         assert log.getvalue().count("::error ") == 1, "publish exactly one annotation"
     finally:
         holder.close(_success())
-        worker.thread.join(2)
+        worker.require_thread().join(2)
 
 
 def test_failed_retirement_releases_annotation_owner() -> None:

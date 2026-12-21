@@ -7,9 +7,14 @@ loop teardown.
 
 from __future__ import annotations
 
+import functools
 import typing as typ
 
+from cuprum._bounded_delivery import _DELIVERY_DRAIN_GRACE_S
+from cuprum._delivery_drain import _drain_delivery
+
 if typ.TYPE_CHECKING:
+    from cuprum._bounded_delivery import _DeliveryWorker
     from cuprum.sinks import base as sinks
 
 
@@ -60,3 +65,36 @@ def _close_owned_session(
     wait = getattr(session, "wait_settled", None)
     if wait is not None:
         wait()
+
+
+class _ScheduledClose:
+    """Schedule an owned finalizer before handing its waiter to the bracket."""
+
+    def __init__(
+        self,
+        worker: _DeliveryWorker,
+        session: sinks.OutputSession,
+        outcome: sinks.SessionOutcome,
+        grace: float | None,
+    ) -> None:
+        """Use the original worker and the remainder of its drain allowance."""
+        settlement = worker.settlement
+        if settlement is None:
+            msg = "bounded session has no settlement owner"
+            raise RuntimeError(msg)
+        self._grace = _DELIVERY_DRAIN_GRACE_S if grace is None else grace
+        self._settlement = settlement
+        settlement.request(
+            functools.partial(_close_owned_session, session, outcome), self._grace
+        )
+        self._worker = worker
+
+    async def await_completion(self) -> None:
+        """Observe the original settlement without holding the writer lock."""
+        await _drain_delivery(self._worker, self._grace)
+        await self._settlement.await_close(self._grace)
+
+    def wait_for_completion(self) -> None:
+        """Observe the same deadline from a synchronous cleanup path."""
+        self._worker.close(self._grace)
+        self._settlement.wait_close(self._grace)

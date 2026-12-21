@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import threading
 from unittest import mock
 
@@ -9,8 +10,14 @@ import pytest
 
 from cuprum._bounded_delivery import _DeliveryPayload, _DeliveryWorker
 from cuprum._delivery_admission import _WorkerPool
-from cuprum.echo_events import EchoStream
+from cuprum.adapters.echo_metrics import EchoMetricsHook
+from cuprum.echo_events import EchoErrorCategory, EchoEvent, EchoStream
+from cuprum.echo_observation import observe_echo
+from cuprum.sh import ExecutionContext, RunOutputOptions
+from cuprum.sinks import GitHubActionsSink
+from cuprum.unittests._rust_pump_test_helpers import RecordingCollector
 from cuprum.unittests._sink_test_support import BlockedSink
+from tests.helpers.catalogue import python_builder
 
 
 def test_abandonment_retains_capacity_until_actual_exit() -> None:
@@ -29,20 +36,24 @@ def test_abandonment_retains_capacity_until_actual_exit() -> None:
     finally:
         sink.release.set()
         worker.close()
-        worker.thread.join(2)
-    assert not worker.thread.is_alive(), "the worker must exit after release"
+        worker.require_thread().join(2)
+    assert not worker.require_thread().is_alive(), "the worker must exit after release"
     replacement = _DeliveryWorker(routes, 1, pool=pool)
     replacement.close()
 
 
 def test_start_failure_restores_exactly_one_permit() -> None:
     """A failed start must leave the complete original capacity available."""
-    pool = _WorkerPool(1)
+    attempts = iter((False, True))
 
-    with (
-        mock.patch.object(threading.Thread, "start", side_effect=BlockingIOError),
-        pytest.raises(BlockingIOError),
-    ):
+    def fail_once(thread: threading.Thread) -> None:
+        """Refuse the initial start before the target can run."""
+        if not next(attempts):
+            raise BlockingIOError
+        thread.start()
+
+    pool = _WorkerPool(1, start_thread=fail_once)
+    with pytest.raises(BlockingIOError):
         _DeliveryWorker({}, 1, pool=pool)
     worker = _DeliveryWorker({}, 1, pool=pool)
     try:
@@ -75,8 +86,6 @@ def test_refusal_preserves_room_and_generated_work_is_finite() -> None:
 
 def test_pending_start_is_charged_before_thread_creation() -> None:
     """A competing admission cannot reap a thread still inside start."""
-    pool = _WorkerPool(1)
-    original_start = threading.Thread.start
     attempts: list[str] = []
 
     def competing_start(thread: threading.Thread) -> None:
@@ -85,10 +94,10 @@ def test_pending_start_is_charged_before_thread_creation() -> None:
         if len(attempts) == 1:
             with pytest.raises(RuntimeError, match="capacity"):
                 pool.start(lambda: None)
-        original_start(thread)
+        thread.start()
 
-    with mock.patch.object(threading.Thread, "start", competing_start):
-        thread = pool.start(lambda: None)
+    pool = _WorkerPool(1, start_thread=competing_start)
+    thread = pool.start(lambda: None)
     thread.join(2)
     assert not thread.is_alive(), "the target must exit"
     assert attempts == [thread.name], (
@@ -98,12 +107,6 @@ def test_pending_start_is_charged_before_thread_creation() -> None:
 
 def test_shared_pool_refuses_seventeenth_run_without_losing_capture() -> None:
     """Hold the production permits through abandonment and exercise lazy refusal."""
-    import io
-
-    from cuprum.echo_events import EchoErrorCategory
-    from cuprum.sh import ExecutionContext, RunOutputOptions
-    from tests.helpers.catalogue import python_builder
-
     sink = BlockedSink(wait_timeout_s=30)
     workers: list[_DeliveryWorker] = []
     stream = EchoStream.STDOUT
@@ -111,13 +114,36 @@ def test_shared_pool_refuses_seventeenth_run_without_losing_capture() -> None:
         workers.extend(_DeliveryWorker({stream: sink}, 1) for _ in range(16))
         workers[0].enqueue(stream, _DeliveryPayload("a", 1), flush=True)
         assert sink.started.wait(2), "the first slot must survive public abandonment"
+        workers[0].enqueue(stream, _DeliveryPayload("b", 1), flush=True)
+        collector = RecordingCollector()
+        hook = EchoMetricsHook(collector)
+        hook.sample_delivery()
+        assert collector.gauges[-1] == ("cuprum_delivery_queued_bytes", 1, {}), (
+            "the active item must be excluded from queued bytes"
+        )
         workers[0].close(0)
+        hook.sample_delivery()
+        assert collector.gauges[-3:] == [
+            ("cuprum_delivery_workers", 16, {"state": "reserved"}),
+            ("cuprum_delivery_workers", 1, {"state": "stranded"}),
+            ("cuprum_delivery_queued_bytes", 0, {}),
+        ], "abandonment must discard queued bytes while retaining the worker"
         with pytest.raises(RuntimeError, match="capacity"):
             _DeliveryWorker({stream: sink}, 1)
         lazy = _DeliveryWorker({stream: sink}, 1, startup=lambda: True)
         refused = lazy.enqueue(stream, _DeliveryPayload("b", 1), flush=True)
         assert refused == 1, "lazy refusal must account for the original byte"
         assert lazy.queued_bytes == 0, "a refused worker cannot retain data"
+        events: list[EchoEvent] = []
+        with observe_echo(events.append), pytest.raises(RuntimeError, match="capacity"):
+            python_builder()("-c", "pass").run_sync(
+                output=RunOutputOptions(
+                    sink=GitHubActionsSink(io.StringIO()), group=True
+                )
+            )
+        assert [event.error_category for event in events] == [
+            EchoErrorCategory.CAPACITY_EXHAUSTED
+        ], "framed setup refusal must emit one categorical event"
         mirror = io.StringIO()
         result = python_builder()("-c", "print('retained')").run_sync(
             output=RunOutputOptions(echo_stdout=True),
@@ -133,7 +159,7 @@ def test_shared_pool_refuses_seventeenth_run_without_losing_capture() -> None:
         sink.release.set()
         for worker in workers:
             worker.close()
-            worker.thread.join(2)
+            worker.require_thread().join(2)
 
 
 @pytest.mark.parametrize("operation", ["write", "flush"])
@@ -162,6 +188,6 @@ def test_abandonment_during_method_lookup_prevents_call(operation: str) -> None:
         finally:
             worker.close(0)
             release.set()
-            worker.thread.join(2)
-        assert not worker.thread.is_alive(), "the abandoned worker must exit"
+            worker.require_thread().join(2)
+        assert not worker.require_thread().is_alive(), "the abandoned worker must exit"
         callback.assert_not_called()

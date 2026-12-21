@@ -277,8 +277,10 @@ class _SettlementMachine(RuleBasedStateMachine):
             )
         if case.worker is not None:
             case.worker.close(0.0)
-            case.worker.thread.join(2)
-            assert not case.worker.thread.is_alive(), "the generated owner must retire"
+            case.worker.require_thread().join(2)
+            assert not case.worker.require_thread().is_alive(), (
+                "the generated owner must retire"
+            )
         super().teardown()
 
     def _build_sink(self, mode: _SinkMode) -> RecordingSink | None:

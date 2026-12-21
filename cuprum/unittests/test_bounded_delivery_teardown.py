@@ -80,9 +80,9 @@ def test_sink_session_close_bypasses_a_saturated_default_executor() -> None:
 
     from cuprum._bounded_delivery import BoundedDelivery
     from cuprum._bounded_opening import _prepare_presentation
-    from cuprum._delivery_factory import _new_delivery_worker
+    from cuprum._delivery_factory import _attach_delivery_worker
 
-    _new_delivery_worker(
+    _attach_delivery_worker(
         BoundedDelivery(128), io.StringIO(), io.StringIO(), bracket=bracket
     )
     asyncio.run(_prepare_presentation(bracket, None, time.monotonic(), time.monotonic))

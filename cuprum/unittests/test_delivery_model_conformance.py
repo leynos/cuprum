@@ -142,8 +142,10 @@ def test_abandonment_trace(blocked: str) -> None:
     finally:
         sink.release.set()
         bracket.close(outcome=outcome)
-        worker.thread.join(2)
-    assert not worker.thread.is_alive(), "eventual retirement must terminate the owner"
+        worker.require_thread().join(2)
+    assert not worker.require_thread().is_alive(), (
+        "eventual retirement must terminate the owner"
+    )
     operations = ["Open"]
     if blocked in {"Write", "Flush"}:
         operations.append("Write")
@@ -151,7 +153,7 @@ def test_abandonment_trace(blocked: str) -> None:
         operations.append("Flush")
     operations.append("Close")
     expected = [
-        (step, worker.thread)
+        (step, worker.require_thread())
         for op in operations
         for step in (f"Enter{op}", f"{op}Return")
     ]
