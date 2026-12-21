@@ -29,6 +29,15 @@ if typ.TYPE_CHECKING:
 _LOGGER = "cuprum.unittests._supervised_descendants_support"
 
 
+@dc.dataclass(frozen=True, slots=True)
+class _PidfdRaceCase:
+    """Worker observations and expected cleanup across a pidfd race."""
+
+    observed_start_times: tuple[int | None, ...]
+    should_open_pidfd: bool
+    should_raise: bool
+
+
 def _configure_cleanup_failure(
     monkeypatch: pytest.MonkeyPatch,
     pid_file: Path,
@@ -42,13 +51,10 @@ def _configure_cleanup_failure(
         "not-a-pid" if mode == "parse" else "4242",
         encoding="utf-8",
     )
-    if mode == "observe":
-        monkeypatch.setattr(
-            support,
-            "observe_exit",
-            lambda _pid: ExitObservation.UNOBSERVABLE,
+    if mode == "signal":
+        pid_file.with_name(pid_file.name + ".identity").write_text(
+            "123", encoding="utf-8"
         )
-    elif mode == "signal":
 
         def refuse_signal(_pid: int, _signal: int) -> None:
             """Refuse the cleanup signal."""
@@ -56,11 +62,16 @@ def _configure_cleanup_failure(
             raise PermissionError(msg)
 
         monkeypatch.setattr(
-            support,
-            "observe_exit",
-            lambda _pid: ExitObservation.RUNNING,
+            support.os,
+            "pidfd_open",
+            lambda _pid, *_args: 123,
+            raising=False,
         )
-        monkeypatch.setattr(support.os, "kill", refuse_signal)
+        monkeypatch.setattr(support, "_process_start_time", lambda _pid, **_kw: 123)
+        monkeypatch.setattr(
+            support.signal, "pidfd_send_signal", refuse_signal, raising=False
+        )
+        monkeypatch.setattr(support.os, "close", lambda _pidfd: None)
 
 
 @pytest.mark.parametrize(
@@ -134,21 +145,16 @@ def test_direct_cleanup_propagates_a_pid_file_read_failure(
     [support.kill_recorded_worker, support.os_kill_and_wait],
     ids=["kill_recorded_worker", "os_kill_and_wait"],
 )
-def test_direct_cleanup_reports_unobservable_worker_state(
+def test_direct_cleanup_rejects_missing_worker_identity(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     cleanup: _CleanupCall,
 ) -> None:
-    """Cleanup raises when it cannot observe whether the worker is running."""
+    """Cleanup refuses a PID file without its matching identity record."""
     pid_file = tmp_path / "worker.pid"
     pid_file.write_text("4242", encoding="utf-8")
-    monkeypatch.setattr(
-        support,
-        "observe_exit",
-        lambda _pid: ExitObservation.UNOBSERVABLE,
-    )
 
-    with pytest.raises(RuntimeError, match="cannot observe process 4242"):
+    with pytest.raises(RuntimeError, match="worker identity is unavailable"):
         cleanup(pid_file, context="direct cleanup")
 
 
@@ -169,6 +175,101 @@ def test_direct_cleanup_propagates_a_signal_failure(
 
     with pytest.raises(PermissionError, match="signal denied"):
         cleanup(pid_file, context="direct cleanup")
+
+
+def test_cleanup_refuses_a_reused_pid_without_signalling_it(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A PID whose start time changed cannot authorize a cleanup signal."""
+    pid_file = tmp_path / "worker.pid"
+    pid_file.write_text("4242", encoding="utf-8")
+    identity_file = pid_file.with_name(pid_file.name + ".identity")
+    identity_file.write_text("1", encoding="utf-8")
+    signals: list[int] = []
+    monkeypatch.setattr(support, "_process_start_time", lambda _pid, **_kw: 2)
+    monkeypatch.setattr(
+        support.os,
+        "pidfd_open",
+        lambda _pid, *_args: 123,
+        raising=False,
+    )
+    monkeypatch.setattr(
+        support.signal,
+        "pidfd_send_signal",
+        lambda pidfd, _signal: signals.append(pidfd),
+        raising=False,
+    )
+    monkeypatch.setattr(support.os, "close", lambda _pidfd: None)
+
+    with pytest.raises(RuntimeError, match="identity changed"):
+        support.kill_recorded_worker(pid_file, context="reused pid")
+
+    assert not signals, "a recycled PID must never receive the cleanup signal"
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        pytest.param(
+            _PidfdRaceCase((None,), should_open_pidfd=False, should_raise=False),
+            id="already-gone-before-open",
+        ),
+        pytest.param(
+            _PidfdRaceCase((123, None), should_open_pidfd=True, should_raise=False),
+            id="gone-during-open",
+        ),
+        pytest.param(
+            _PidfdRaceCase((123, 124), should_open_pidfd=True, should_raise=True),
+            id="reused-during-open",
+        ),
+    ],
+)
+def test_cleanup_handles_worker_exit_during_identity_binding(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    case: _PidfdRaceCase,
+) -> None:
+    """Exit or PID reuse during pidfd binding never targets a replacement."""
+    pid_file = tmp_path / "worker.pid"
+    pid_file.write_text("4242", encoding="utf-8")
+    pid_file.with_name(pid_file.name + ".identity").write_text("123", encoding="utf-8")
+    start_times = iter(case.observed_start_times)
+    opened: list[int] = []
+    signals: list[int] = []
+    closed: list[int] = []
+    monkeypatch.setattr(
+        support,
+        "_process_start_time",
+        lambda _pid, **_kwargs: next(start_times),
+    )
+    monkeypatch.setattr(
+        support.os,
+        "pidfd_open",
+        lambda pid: opened.append(pid) or 789,
+        raising=False,
+    )
+    monkeypatch.setattr(
+        support.signal,
+        "pidfd_send_signal",
+        lambda pidfd, _signal: signals.append(pidfd),
+        raising=False,
+    )
+    monkeypatch.setattr(support.os, "close", closed.append)
+
+    if case.should_raise:
+        with pytest.raises(RuntimeError, match="identity changed"):
+            support.kill_recorded_worker(pid_file, context="pidfd race")
+    else:
+        support.kill_recorded_worker(pid_file, context="pidfd race")
+
+    assert bool(opened) is case.should_open_pidfd, (
+        "the helper must open a pidfd only while the recorded worker exists"
+    )
+    assert not signals, "a vanished or replacement process must not be signalled"
+    assert closed == ([789] if case.should_open_pidfd else []), (
+        "a pidfd acquired during a race must always be closed"
+    )
 
 
 def _fail_through_sync_context(

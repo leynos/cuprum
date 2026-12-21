@@ -40,6 +40,7 @@ if typ.TYPE_CHECKING:
 _PROBE = """
 import os
 import sys
+from unittest import mock
 
 sys.path.insert(0, str(__import__("pathlib").Path(sys.argv[1]) / "scripts"))
 from supervised_contract_inherit import run_with_inherited_output
@@ -102,16 +103,13 @@ def failing_second_dup(fd: int) -> int:
 
 
 setup_before = count()
-os.dup = failing_second_dup
-try:
+with mock.patch.object(os, "dup", side_effect=failing_second_dup):
     try:
         run_with_inherited_output(succeeding_run)
     except OSError:
         pass
     else:
         raise SystemExit("the injected setup failure must propagate")
-finally:
-    os.dup = real_dup
 setup_after = count()
 print(f"setup_before={setup_before} setup_after={setup_after}")
 if setup_after > setup_before:

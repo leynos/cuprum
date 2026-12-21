@@ -21,6 +21,7 @@ import logging
 import typing as typ
 
 from cuprum._capture_cleanup import _finalize_capture_handles
+from cuprum._fail_open_logging import _log_guarded, _LogOptions
 from cuprum._shielded_cleanup import _shielded_cleanup
 from cuprum._subprocess_startup_abandon import _release_output_transports
 
@@ -144,13 +145,15 @@ async def _run_release(
         await release()
     except asyncio.CancelledError as error:
         return error
-    except Exception as error:
-        _LOGGER.warning(
-            "abandoned-run release failed step=%s pid=%s error=%s",
-            step,
-            pid,
-            type(error).__name__,
-            exc_info=error,
+    except Exception as error:  # ruff: ignore[blind-except] - arbitrary release failures must defer to the pending run failure.
+        _log_guarded(
+            _LOGGER,
+            logging.WARNING,
+            (
+                "abandoned-run release failed step=%s pid=%s error=%s",
+                (step, pid, type(error).__name__),
+            ),
+            _LogOptions(extra={}, exc_info=True),
         )
     return None
 

@@ -12,7 +12,10 @@ import asyncio
 import contextlib
 import typing as typ
 
-from cuprum._subprocess_task_outcomes import _consumer_failure
+from cuprum._subprocess_task_outcomes import (
+    _consumer_failure,
+    _published_writer_failure,
+)
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
@@ -41,8 +44,11 @@ def _still_pending(tasks: set[_HoldTask]) -> set[_HoldTask]:
 
 def _raise_first_consumer_failure(
     consumers: cabc.Sequence[asyncio.Task[object] | None],
+    stdin_log: _StdinWriterLog | None,
 ) -> None:
-    """Raise the first consumer failure, if any consumer failed."""
+    """Raise a consumer failure only while the writer has published none."""
+    if _published_writer_failure(stdin_log) is not None:
+        return
     failure = _consumer_failure(consumers)
     if failure is not None:
         raise failure
@@ -58,7 +64,9 @@ def _record_writer_failure(
     # task nobody reads.
     if stdin_log is not None and stdin_task.done():
         with contextlib.suppress(BaseException):
-            stdin_log.error = stdin_task.exception()
+            error = stdin_task.exception()
+            if stdin_log.error is None:
+                stdin_log.error = error
 
 
 async def _hold_stdin_writer(
@@ -87,13 +95,13 @@ async def _hold_stdin_writer(
     try:
         if stdin_task.done():
             return
-        _raise_first_consumer_failure(consumers)
+        _raise_first_consumer_failure(consumers, stdin_log)
         pending = _pending_tasks(stdin_task, consumers)
         while True:
             await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
             if stdin_task.done():
                 return
-            _raise_first_consumer_failure(consumers)
+            _raise_first_consumer_failure(consumers, stdin_log)
             pending = _still_pending(pending)
     finally:
         _record_writer_failure(stdin_task, stdin_log)

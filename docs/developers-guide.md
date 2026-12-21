@@ -3266,6 +3266,55 @@ teardown reads. The policy refusal itself is `reject_unsupported_supervision` in
 `_subprocess_context.py`; calling it on every unsupported entry point is what
 keeps an explicit request from silently degrading to group-only cleanup.
 
+`_subprocess_stream_run.py` and `_subprocess_stream_exit.py` construct
+`_CollectionContext` from `_subprocess_wait_types.py`. It carries the process,
+task ownership, line activity and exit time into post-exit collection.
+`_subprocess_stream_wait.py` and `_subprocess_stream_reconcile.py` use this
+state to decide how long to wait and which results to retain.
+`_subprocess_stream_release.py` owns `_release_abandoned_run`,
+`_release_parked_stdin` and `_close_child_stdin`, which release an abandoned
+settlement and close a parked stdin writer or the child's stdin.
+
+`_stream_writer_completion.py` defines `_WriterCompletion` and
+`_watch_writer_completion` to record when the stdin writer finishes.
+`_subprocess_stdin_hold.py` uses that tracking in `_hold_stdin_writer` to
+preserve a writer across the post-exit window. Both this hold and the
+rendezvous read the same `_published_writer_failure` in
+`_subprocess_task_outcomes.py` before selecting a consumer error. Direct and
+bounded reconciliation share `_start_settle` in
+`_subprocess_stream_settlement.py` to release parked stdin and retrieve late
+settlement failures. `_stream_late_io.py` defines `_LateIoFinalization` and
+classifies late line and writer activity against its work window.
+`_stream_capture_finalize.py` consumes that result to finalize captures.
+`_capture_file_finalize.py` provides `_SpillFinalize` for spill-file
+finalization, while `_capture_spill_io.py` implements `_close_and_unlink_spill`
+to close and unlink spill files.
+
+`_supervisor_record.py` defines `_SupervisorRecord` for supervisor command
+status, resource usage and cleanup state. Its `read_exit_report()` returns an
+immutable `_ExitReport` without publishing status or starting cleanup.
+`publish_exit_report()` records the observation before cleanup may consume
+another frame. The process handle shares one `read_and_publish_exit()` task
+across waiters. It exposes the same operation as `wait_for_exit` for the
+generic wait adapter.
+
+`_supervisor_reclaim.py` groups a reclaim attempt's inputs in `_ReclaimContext`
+and returns its outcome in `_ReclaimResult`. `_group_teardown.py` publishes
+`GroupOutcomeEvent` through `publish_group_outcome`, which returns
+`_PublishOutcome` to distinguish delivery, a skipped event and hook failure.
+
+The
+[repository layout table](repository-layout.md#supervised-descendant-modules)
+lists the full protocol boundary. `_supervisor_protocol.py` frames records.
+`_supervisor_records.py` validates and renders them. It draws scalar and list
+checks from `_supervisor_validation.py` and compound checks from
+`_supervisor_payload.py`. `_supervisor_handshake.py` bounds the first read.
+`_supervisor_control.py` decodes subsequent requests. `_supervisor_fds.py`
+keeps internal descriptors clear of standard streams. `_supervisor_messages.py`
+constructs exit and final messages. `_supervisor_errors.py` supplies shared
+errors and constants. `_supervisor_diagnostics.py` identifies incomplete
+cleanup and describes supervisor failures.
+
 ### Test seams
 
 `_CleanupHooks` injects `wait4`, `scan`, `kill`, `clock`, `sleep`, and
@@ -3290,6 +3339,11 @@ The deterministic contracts live in `test_supervisor_cleanup_contracts.py`,
 settlement and reconciliation contracts live in the `test_stream_*_contracts`
 modules, with their shared doubles in `_stream_contract_support.py` and
 `_supervisor_review_support.py`.
+
+The Makefile includes `scripts/tests/test_supervised_contract_inherit.py` in
+`PYTEST_TARGETS`. That test exercises the `supervised_contract_inherit` helper
+in `scripts/supervised_contract_inherit.py`, which checks inherited output
+under supervised execution.
 
 ## Detached command launch internals
 
@@ -11169,17 +11223,17 @@ The subprocess execution implementation is split by lifecycle concern across
 `cuprum/stdio_events.py`, `cuprum/_subprocess_timeout.py`,
 `cuprum/_subprocess_deadline.py`, `cuprum/_subprocess_rendezvous.py`,
 `cuprum/_subprocess_task_outcomes.py`, `cuprum/_stream_consumer_errors.py`,
-`cuprum/_subprocess_wait.py`, `cuprum/_stream_drain.py`,
-`cuprum/_subprocess_direct_run.py`, `cuprum/_command_finalization.py`, and
-`cuprum/_pipeline_settlement.py`. `cuprum/_subprocess_task_outcomes.py` owns
-the classification of a settled stdin writer or stream consumer — the
-`_StdinWriterLog` publication, the writer and consumer outcome queries, and the
-completion-ordered post-exit wait `_await_consumer_outcomes` — while
-`cuprum/_stream_consumer_errors.py` is the leaf that owns
-`ConsumerCancelledError` and `ConsumerStreamName`. Pipeline startup has its own
-boundary in `cuprum/_pipeline_spawn.py`, which starts the stages and tears down
-a partial spawn; `cuprum/_process_lifecycle.py` keeps termination, while the
-shared `_shielded_cleanup` primitive lives in its own
+`cuprum/_subprocess_stream_release.py`, `cuprum/_subprocess_wait.py`,
+`cuprum/_stream_drain.py`, `cuprum/_subprocess_direct_run.py`,
+`cuprum/_command_finalization.py`, and `cuprum/_pipeline_settlement.py`.
+`cuprum/_subprocess_task_outcomes.py` owns the classification of a settled
+stdin writer or stream consumer — the `_StdinWriterLog` publication, the writer
+and consumer outcome queries, and the completion-ordered post-exit wait
+`_await_consumer_outcomes` — while `cuprum/_stream_consumer_errors.py` is the
+leaf that owns `ConsumerCancelledError` and `ConsumerStreamName`. Pipeline
+startup has its own boundary in `cuprum/_pipeline_spawn.py`, which starts the
+stages and tears down a partial spawn; `cuprum/_process_lifecycle.py` keeps
+termination, while the shared `_shielded_cleanup` primitive lives in its own
 `cuprum/_shielded_cleanup.py` — the seam every teardown route imports, so no
 route's module owns another's cancellation policy — and
 `cuprum/_process_signal.py` owns the two decisions teardown makes about a

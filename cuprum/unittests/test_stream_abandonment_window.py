@@ -124,9 +124,21 @@ def _context(observation: cabc.Callable[[object], None] | None) -> _DrainContext
     return _DrainContext(
         captures=(None, None),
         pid=4321,
-        observation=typ.cast("_StageObservation", observation),
+        observation=typ.cast("_StageObservation", _ObservationDouble(observation)),
         bounded_settle=True,
     )
+
+
+@dc.dataclass
+class _ObservationDouble:
+    """Adapt a recorded callback to the observation protocol used by drains."""
+
+    callback: cabc.Callable[[object], None] | None
+
+    def emit(self, event: object) -> None:
+        """Forward an emitted event when a callback was supplied."""
+        if self.callback is not None:
+            self.callback(event)
 
 
 def test_a_reader_that_ignores_cancellation_cannot_hold_the_drain(

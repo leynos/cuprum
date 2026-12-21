@@ -20,10 +20,12 @@ import contextlib
 import dataclasses as dc
 import logging
 import os
+import select
 import signal
 import sys
 import time
 import typing as typ
+from pathlib import Path
 
 import pytest
 
@@ -43,7 +45,6 @@ from tests.helpers.timeouts import (
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
-    from pathlib import Path
 
     from cuprum.sh import CommandResult, SafeCmd
 
@@ -79,6 +80,10 @@ pid = os.fork()
 if pid == 0:
     os.close(ready_r)
     os.setsid()
+    with open(f"/proc/{os.getpid()}/stat") as stat_handle:
+        start_time = stat_handle.read().rsplit(")", 1)[1].split()[19]
+    with open(pidfile + ".identity", "w") as handle:
+        handle.write(start_time)
     with open(pidfile, "w") as handle:
         handle.write(str(os.getpid()))
     print("worker-ready", flush=True)
@@ -357,42 +362,74 @@ def os_kill_and_wait(pid_file: Path, *, context: str) -> None:
     kill_recorded_worker(pid_file, context=context)
 
 
-def _observe_cleanup_state(
+def _stop_recorded_worker(
     pid: int,
     *,
-    context: str,
-    phase: str,
-) -> ExitObservation:
-    """Return the worker's cleanup state, raising when it is unobservable."""
-    observed = observe_exit(pid)
-    if observed is ExitObservation.UNOBSERVABLE:
-        msg = f"{context}: cannot observe process {pid} {phase} cleanup"
-        raise RuntimeError(msg)
-    return observed
-
-
-def _require_cleanup_exit(
-    pid: int,
-    *,
+    start_time: int,
     context: str,
 ) -> None:
-    """Require the worker to be observed exited, raising on failure."""
-    final = _observe_exit_within(pid, _EXIT_WINDOW_S)
-    if final is ExitObservation.UNOBSERVABLE:
-        msg = f"{context}: cannot observe process {pid} after cleanup"
+    """Signal a worker only through a pidfd matching its recorded identity."""
+    if not _require_process_identity(pid, start_time=start_time, context=context):
+        return
+    try:
+        pidfd = os.pidfd_open(pid)
+    except ProcessLookupError:
+        return
+    except (AttributeError, OSError) as error:
+        msg = f"{context}: an identity-safe process handle is unavailable"
+        raise RuntimeError(msg) from error
+    try:
+        if not _require_process_identity(
+            pid,
+            start_time=start_time,
+            context=context,
+        ):
+            return
+        _signal_pidfd(pidfd, pid=pid, context=context)
+    finally:
+        os.close(pidfd)
+
+
+def _require_process_identity(
+    pid: int,
+    *,
+    start_time: int,
+    context: str,
+) -> bool:
+    """Confirm that *pid* still names the recorded worker, if it exists."""
+    current_start_time = _process_start_time(pid, context=context)
+    if current_start_time is None:
+        return False
+    if current_start_time != start_time:
+        msg = f"{context}: worker identity changed before cleanup"
         raise RuntimeError(msg)
-    if final is ExitObservation.RUNNING:
+    return True
+
+
+def _process_start_time(pid: int, *, context: str) -> int | None:
+    """Return a process start tick, or ``None`` after it has exited."""
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None
+    try:
+        return int(stat.rsplit(")", 1)[1].split()[19])
+    except (IndexError, ValueError) as error:
+        msg = f"{context}: worker identity is unobservable"
+        raise RuntimeError(msg) from error
+
+
+def _signal_pidfd(pidfd: int, *, pid: int, context: str) -> None:
+    """Stop the process pinned by *pidfd* and wait for its exit event."""
+    try:
+        signal.pidfd_send_signal(pidfd, signal.SIGKILL)
+    except ProcessLookupError:
+        return
+    poller = select.poll()
+    poller.register(pidfd, select.POLLIN)
+    if not poller.poll(int(_EXIT_WINDOW_S * 1000)):
         msg = f"{context}: process {pid} survived SIGKILL"
         raise RuntimeError(msg)
-
-
-def _stop_recorded_worker(pid: int, *, context: str) -> None:
-    """Signal a running recorded worker and require it to exit."""
-    observed = _observe_cleanup_state(pid, context=context, phase="before")
-    if observed is ExitObservation.RUNNING:
-        with contextlib.suppress(ProcessLookupError):
-            os.kill(pid, signal.SIGKILL)
-    _require_cleanup_exit(pid, context=context)
 
 
 def kill_recorded_worker(pid_file: Path, *, context: str) -> int | None:
@@ -408,11 +445,23 @@ def kill_recorded_worker(pid_file: Path, *, context: str) -> int | None:
     -------
     int | None
         The recorded pid, or ``None`` when the worker never wrote its file.
+
+    Raises
+    ------
+    RuntimeError
+        If the worker identity is missing, unobservable, or no longer matches
+        the recorded process, or if identity-safe cleanup cannot be completed.
     """
     pid = _read_recorded_pid(pid_file, context=context)
     if pid is None:
         return None
-    _stop_recorded_worker(pid, context=context)
+    identity_file = pid_file.with_name(pid_file.name + ".identity")
+    try:
+        recorded_start_time = int(identity_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        msg = f"{context}: worker identity is unavailable"
+        raise RuntimeError(msg) from error
+    _stop_recorded_worker(pid, start_time=recorded_start_time, context=context)
     return pid
 
 
@@ -432,7 +481,11 @@ def _report_cleanup_error(
 
 
 @contextlib.contextmanager
-def _reap_on_failure(pid_file: Path, *, context: str) -> cabc.Iterator[None]:
+def _reap_on_failure(
+    pid_file: Path,
+    *,
+    context: str,
+) -> cabc.Generator[None, None, None]:
     """Give a case a fallback reap that runs however its body ends.
 
     A run that returns unexpectedly, or an assertion that fails before the
@@ -458,7 +511,7 @@ async def _reap_on_failure_async(
     pid_file: Path,
     *,
     context: str,
-) -> cabc.AsyncIterator[None]:
+) -> cabc.AsyncGenerator[None, None]:
     """Give an async case the same fallback reap as the sync helper.
 
     A case already running a loop cannot use the synchronous helper: its

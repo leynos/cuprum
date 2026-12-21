@@ -16,11 +16,11 @@ import sys
 import types
 import typing as typ
 
-import pytest
-
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
     from pathlib import Path
+
+    import pytest
 
     from cuprum._subprocess_execution import _SubprocessExecution
     from cuprum._subprocess_stream_reconcile import _Reconcile
@@ -161,10 +161,17 @@ def _outliving_reconcile(release: asyncio.Event) -> _Reconcile:
     return reconcile
 
 
+class _CloseEvents(typ.NamedTuple):
+    """Coordinate the close readiness and producer release in one test."""
+
+    closing: asyncio.Event
+    release: asyncio.Event
+
+
 async def _cancel_while_parked(
     ctx: _CollectionContext,
     reconcile: _Reconcile,
-    closing: asyncio.Event,
+    events: _CloseEvents,
     read_descriptor: cabc.Callable[[], bool],
 ) -> bool:
     """Cancel a bounded reconcile once its writer's close has begun.
@@ -183,15 +190,26 @@ async def _cancel_while_parked(
     from cuprum._subprocess_stream_settlement import _reconcile_bounded
 
     reconciliation = asyncio.ensure_future(_reconcile_bounded(ctx, reconcile))
-    await asyncio.wait_for(closing.wait(), 10.0)
-    assert read_descriptor(), (
-        "the descriptor must be open when the close begins, or the case is "
-        "about a pipe that was never held"
-    )
-    reconciliation.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await reconciliation
-    return read_descriptor()
+    try:
+        await asyncio.wait_for(events.closing.wait(), 10.0)
+        assert read_descriptor(), (
+            "the descriptor must be open when the close begins, or the case is "
+            "about a pipe that was never held"
+        )
+        reconciliation.cancel()
+        done, _ = await asyncio.wait({reconciliation}, timeout=5.0)
+        assert reconciliation in done, (
+            "cancelled reconciliation must settle inside the cleanup allowance"
+        )
+        assert reconciliation.cancelled(), (
+            "the reconciliation must retain caller cancellation"
+        )
+        return read_descriptor()
+    finally:
+        events.release.set()
+        if not reconciliation.done():
+            reconciliation.cancel()
+        await asyncio.gather(reconciliation, return_exceptions=True)
 
 
 async def _parked_writer(
@@ -287,7 +305,7 @@ def test_an_in_progress_stdin_close_releases_the_real_descriptor(
             still_open = await _cancel_while_parked(
                 ctx,
                 _outliving_reconcile(release),
-                closing,
+                _CloseEvents(closing, release),
                 lambda: _stdin_descriptor_is_open(transport),
             )
         finally:

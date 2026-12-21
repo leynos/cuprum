@@ -505,6 +505,7 @@ def test_a_post_start_failure_reclaims_the_running_command(
     from cuprum._supervisor_records import _SpawnRequest
 
     parent, child = socket.socketpair()
+    owned_commands: list[subprocess.Popen[bytes]] = []
     request = _SpawnRequest(
         argv=(sys.executable, "-c", script),
         env=None,
@@ -520,28 +521,42 @@ def test_a_post_start_failure_reclaims_the_running_command(
         msg = "supervision failed after the command started"
         raise RuntimeError(msg)
 
+    spawn_command = _supervisor_runtime._spawn_command
+
+    def retain_command(request: _SpawnRequest) -> subprocess.Popen[bytes]:
+        """Keep the command handle so the test can always reclaim it."""
+        command = spawn_command(request)
+        owned_commands.append(command)
+        return command
+
     monkeypatch.setattr(_supervisor_runtime, "_prepare_run", lambda _fd: request)
+    monkeypatch.setattr(_supervisor_runtime, "_spawn_command", retain_command)
     monkeypatch.setattr(_supervisor_runtime, "_supervise", fail_supervision)
 
+    command_stopped_by_supervisor = False
     try:
         status = _supervisor_runtime.main([
             f"--descriptor-fd={child.fileno()}",
             f"--control-fd={parent.fileno()}",
         ])
+        command_stopped_by_supervisor = bool(
+            owned_commands and owned_commands[0].poll() is not None
+        )
     finally:
         child.close()
+        for command in owned_commands:
+            if command.poll() is None:
+                command.kill()
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                command.wait(timeout=5.0)
 
     assert status == 70, (
         f"a post-start supervision failure must exit non-zero; got {status}"
     )
     assert pid_file.exists(), "the command must have started before the failure"
-    command_pid = int(pid_file.read_text(encoding="utf-8"))
-    deadline = time.monotonic() + 5.0
-    while time.monotonic() < deadline and _pid_is_running(command_pid):
-        time.sleep(0.02)
-    assert not _pid_is_running(command_pid), (
-        "the command the supervisor started must be reaped, not left running; "
-        f"pid {command_pid} survived"
+    assert command_stopped_by_supervisor, (
+        "the supervisor must stop its owned command before the test fallback "
+        "reclaims any surviving process"
     )
 
 

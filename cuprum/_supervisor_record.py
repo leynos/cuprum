@@ -7,10 +7,11 @@ cleanup outcome. They change for different reasons — the handle follows
 ``asyncio.subprocess.Process``, while the record reader follows the wire
 protocol — so they are separate units here.
 
-This module owns the second one. Every fallible step is named for what it can
-fail at: :meth:`_SupervisorRecord.read_exit` publishes the exit report without
-starting settlement, :meth:`_SupervisorRecord.start_cleanup` starts the
-settlement task on request, :meth:`_SupervisorRecord.read_final` stops at end
+This module owns the second one. Channel reading, exit publication, and cleanup
+settlement have separate names and effects: :meth:`_SupervisorRecord.read_exit_report`
+reads without publishing fields, :meth:`_SupervisorRecord.publish_exit_report`
+records the exit outcome, and :meth:`_SupervisorRecord.start_cleanup` starts
+settlement on request, :meth:`_SupervisorRecord.read_final` stops at end
 of stream, :meth:`_SupervisorRecord.settle_and_record_cleanup` reaps the
 supervisor and records whether its cleanup can be trusted, and
 :meth:`_SupervisorRecord.mark_cleanup` records an outcome a *caller* forced.
@@ -61,6 +62,15 @@ type _Record = _Exited | _Failure | _Final | _Started | None
 
 
 @dc.dataclass(frozen=True, slots=True)
+class _ExitReport:
+    """One read exit-channel result, not yet published on the record owner."""
+
+    record: _Record
+    error: BaseException | None
+    read_at: float
+
+
+@dc.dataclass(frozen=True, slots=True)
 class _CleanupOutcome:
     """What a settlement found, for the caller that reports it.
 
@@ -103,12 +113,9 @@ class _SupervisorRecord:
         self.allowance_expired = False
         self.returncode: int | None = None
         self.usage: ChildResourceUsage | None = None
-        self._exit_at: float | None = None
-        # The record that ended the exit read, kept so cleanup settlement can
-        # reuse a final record the read already consumed instead of reading
-        # past the end of the channel.
-        self._exit_record: _Record = None
-        self._exit_read = False
+        # Publication is the ordering point that permits cleanup settlement.
+        # Reading the channel alone leaves command and cleanup state untouched.
+        self._exit_report: _ExitReport | None = None
         self.escalated = False
         self.cleanup_incomplete = False
         self.final_error: BaseException | None = None
@@ -141,14 +148,21 @@ class _SupervisorRecord:
         if allowance_expired:
             self.allowance_expired = True
 
-    async def read_exit(self) -> int:
-        """Read the command's exit record and publish its status.
+    async def read_exit_report(self) -> _ExitReport:
+        """Read an exit record and its timestamp without publishing state.
 
-        This is a query over the supervisor's exit report: it records the
-        command's exit status and usage and keeps the record so a later
-        settlement can reuse it, but it starts no cleanup task. Settlement is
-        requested separately through :meth:`start_cleanup`, so a caller that
-        needs only the exit code does not begin reaping the supervisor.
+        Returns
+        -------
+        _ExitReport
+            The decoded record, any read or decode error, and its observation
+            time. No command status, usage, cleanup state, or retained exit
+            report is changed.
+        """
+        record, error = await self._read_next_record()
+        return _ExitReport(record=record, error=error, read_at=self.clock())
+
+    def publish_exit_report(self, report: _ExitReport) -> int:
+        """Publish a previously read exit report on this record owner.
 
         Returns
         -------
@@ -160,19 +174,19 @@ class _SupervisorRecord:
         _SupervisedStatusMissingError
             If the supervisor did not record the command's exit status.
         """
-        record = await self.next_record()
-        self._exit_at = self.clock()
-        self._exit_record = record
-        self._exit_read = True
-        match record:
-            case _Final() | _Exited():
-                self._publish_exit(record)
-            case _:
-                pass
+        self._exit_report = report
+        self.final_error = report.error
+        record = report.record
+        if isinstance(record, (_Final, _Exited)):
+            self._publish_exit(record)
         if self.returncode is None:
             msg = f"the supervisor did not record the exit status of command {self.pid}"
-            raise _SupervisedStatusMissingError(msg) from self.final_error
+            raise _SupervisedStatusMissingError(msg) from report.error
         return self.returncode
+
+    async def read_and_publish_exit(self) -> int:
+        """Read the exit channel and publish its status and resource usage."""
+        return self.publish_exit_report(await self.read_exit_report())
 
     def start_cleanup(
         self,
@@ -197,10 +211,14 @@ class _SupervisorRecord:
             The task that settles cleanup and reports its outcome, or ``None``
             when the exit record has not been read yet.
         """
-        if not self._exit_read:
+        if self._exit_report is None:
             return None
         if self.cleanup_task is None:
-            final = self._exit_record if isinstance(self._exit_record, _Final) else None
+            final = (
+                self._exit_report.record
+                if isinstance(self._exit_report.record, _Final)
+                else None
+            )
             self.cleanup_task = asyncio.create_task(
                 self._settle_and_report(final, read_final)
             )
@@ -282,19 +300,24 @@ class _SupervisorRecord:
         )
 
     async def next_record(self) -> _Record:
-        """Read one record, converting channel and decode failures to ``None``."""
+        """Read one record and retain channel or decode failures on this owner."""
+        record, error = await self._read_next_record()
+        if error is not None:
+            self.final_error = error
+        return record
+
+    async def _read_next_record(self) -> tuple[_Record, BaseException | None]:
+        """Decode one channel message without changing record-owner state."""
         try:
             message = await self._reader.next_message()
         except (_ProtocolError, OSError) as error:
-            self.final_error = error
-            return None
+            return None, error
         if message is None:
-            return None
+            return None, None
         try:
             record = decode_record(message)
         except _ProtocolError as error:
-            self.final_error = error
-            return None
+            return None, error
         if isinstance(record, _Failure):
             _log_supervisor_failed(
                 self.pid,
@@ -302,7 +325,7 @@ class _SupervisorRecord:
                 errno=record.errno,
                 message=record.message,
             )
-        return record
+        return record, None
 
     async def read_final(self) -> _Final | None:
         """Read records until the final cleanup record or end of stream."""

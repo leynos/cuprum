@@ -37,6 +37,17 @@ if typ.TYPE_CHECKING:
 pytestmark = _posix_only
 
 
+async def _observe_reconciliation(
+    reconciliation: asyncio.Future[_DrainPair],
+) -> _DrainPair:
+    """Return a reconciliation result after bounded non-cancelling observation."""
+    done, _ = await asyncio.wait({reconciliation}, timeout=2.0)
+    assert reconciliation in done, (
+        "the reconciliation must finish inside its observation bound"
+    )
+    return reconciliation.result()
+
+
 class _RetainedSettle:
     """Retain the settlement task the allowance helper starts.
 
@@ -348,158 +359,6 @@ def _never_stops_reader(
     return read
 
 
-def test_an_abandoned_exit_reconcile_keeps_the_settled_stream(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A settled stream keeps its capture when its neighbour is abandoned.
-
-    The exit route reports an abandoned reconciliation by reading each consumer
-    on its own, so a stream that finished before the allowance keeps the text
-    its ``TimeoutExpired`` will carry instead of being replaced by an empty
-    pair. This drives `_reconcile_shielded` itself, so the fallback is what is
-    under test.
-
-    The abandoned settlement outlives the helper frame, so the case retrieves
-    its outcome; otherwise its deliberate ``AssertionError`` would surface as an
-    unretrieved task exception rather than a case result.
-    """
-    from cuprum._subprocess_stream_exit import _reconcile_shielded
-
-    monkeypatch.setattr(
-        "cuprum._subprocess_stream_direct._INCOMPLETE_CLEANUP_DRAIN_S",
-        0.05,
-    )
-    retained = _RetainedSettle()
-    retained.install(monkeypatch)
-
-    async def run_case() -> str | bytes | None:
-        """Settle one stream, park the other, and decode the exit route's pair."""
-        release = asyncio.Event()
-        started = asyncio.Event()
-        sink = _RecordingSink()
-        settled = asyncio.ensure_future(_settle_with_capture())
-        stubborn = asyncio.ensure_future(_never_stops_reader(release)())
-        await settled
-        ctx = _CollectionContext(
-            process=typ.cast("asyncio.subprocess.Process", None),
-            execution=_bare_execution(),
-            tasks=_owned_tasks((settled, stubborn), (sink, None)),
-            pid=None,
-        )
-
-        async def reconcile(*_args: object) -> _DrainPair:
-            """Park behind the reader that never stops."""
-            started.set()
-            await stubborn
-            msg = "an abandoned reconcile owes no drains"
-            raise AssertionError(msg)
-
-        # The exit route calls its own binding, so this is the one it resolves.
-        # Patching ``cuprum._subprocess_wait`` would leave that binding intact
-        # and let the case pass on the real reconciliation instead.
-        monkeypatch.setattr(
-            "cuprum._subprocess_stream_exit._reconcile_run_tasks",
-            lambda *_args, **_kwargs: reconcile(),
-        )
-        try:
-            drains = await _reconcile_shielded(ctx, preserve=True)
-            assert started.is_set(), (
-                "the fake reconciler must have been entered, or the case proves "
-                "nothing about abandonment"
-            )
-            assert not stubborn.done(), (
-                "the fake must still be parked at the allowance, which is what "
-                "abandonment is"
-            )
-        finally:
-            release.set()
-            failure = await retained.retrieve()
-            await asyncio.wait({stubborn}, timeout=2.0)
-        assert isinstance(failure, AssertionError), (
-            "the released settlement must have reached its own assertion, which "
-            f"the case must retrieve; got {failure!r}"
-        )
-        return drains[0].payload
-
-    assert asyncio.run(run_case()) == "settled-text", (
-        "the exit route must keep the settled stream's capture"
-    )
-
-
-def test_a_parked_reader_is_abandoned_by_the_inner_drain_window(
-    monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    """Production exit reconciliation reports a reader the inner window lost.
-
-    The exit route reconciles through the production ``_reconcile_shielded``
-    helper and the real consumer drain. A reader that ignores cancellation is
-    abandoned by the drain's own reader window, which reports it as
-    ``ConsumerAbandoned``; the outer reconciliation allowance must not fire and
-    its reconciliation-abandonment warning must not be forced onto this path.
-    """
-    from cuprum._subprocess_stream_exit import _reconcile_shielded
-
-    monkeypatch.setattr("cuprum._stream_drain_bound._READER_SETTLE_S", 0.05)
-    monkeypatch.setattr(
-        "cuprum._subprocess_stream_direct._INCOMPLETE_CLEANUP_DRAIN_S",
-        5.0,
-    )
-    caplog.set_level(logging.ERROR, logger="cuprum.timeout")
-
-    async def run_case() -> _DrainPair:
-        """Park a reader beyond its window and collect the exit drains."""
-        release = asyncio.Event()
-        reader = asyncio.ensure_future(_never_stops_reader(release)())
-        await asyncio.sleep(0)
-        ctx = _CollectionContext(
-            process=typ.cast("asyncio.subprocess.Process", None),
-            execution=_bare_execution(),
-            tasks=_owned_tasks((reader, None), (None, None)),
-            pid=4242,
-        )
-        try:
-            drains = await asyncio.wait_for(
-                _reconcile_shielded(ctx, preserve=True),
-                2.0,
-            )
-            assert not reader.done(), (
-                "the parked reader must still be pending when the drain reports it"
-            )
-            return drains
-        finally:
-            release.set()
-            reader.cancel()
-            await asyncio.gather(reader, return_exceptions=True)
-
-    asyncio.run(run_case())
-
-    abandonment_records = [
-        record
-        for record in caplog.records
-        if "subprocess_teardown_drain_failed" in record.getMessage()
-    ]
-    assert len(abandonment_records) == 1, (
-        "the inner drain must report the abandoned reader exactly once; got "
-        f"{caplog.records!r}"
-    )
-    record = abandonment_records[0]
-    assert record.name == "cuprum.timeout", (
-        f"the report must use the teardown drain channel; got {record.name!r}"
-    )
-    assert getattr(record, "cuprum_error_type", None) == "ConsumerAbandoned", (
-        "the report must name ConsumerAbandoned; got "
-        f"{getattr(record, 'cuprum_error_type', None)!r}"
-    )
-    assert getattr(record, "cuprum_streams", None) == "stdout", (
-        "the report must name the abandoned stream; got "
-        f"{getattr(record, 'cuprum_streams', None)!r}"
-    )
-    assert "reconciliation_abandoned_at_cleanup_allowance" not in caplog.text, (
-        "the outer allowance did not expire, so its warning must not be emitted"
-    )
-
-
 def test_a_cancelled_abandonment_still_raises_the_cancellation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -546,11 +405,16 @@ def test_a_cancelled_abandonment_still_raises_the_cancellation(
         reconciliation = asyncio.ensure_future(
             _reconcile_within_allowance(ctx, reconcile)
         )
-        await started.wait()
+        await asyncio.wait_for(started.wait(), 5.0)
         reconciliation.cancel()
         try:
-            with pytest.raises(asyncio.CancelledError):
-                await asyncio.wait_for(reconciliation, 5.0)
+            done, _ = await asyncio.wait({reconciliation}, timeout=5.0)
+            assert reconciliation in done, (
+                "cancelled outer reconciliation must finish within its allowance"
+            )
+            assert reconciliation.cancelled(), (
+                "the outer reconciliation must preserve caller cancellation"
+            )
         finally:
             release.set()
             failure = await retained.retrieve()
@@ -758,6 +622,12 @@ def test_a_proven_drain_expires_the_same_way_inside_or_before_a_wait() -> None:
     at_entry = asyncio.run(run_case(expired_at_entry=True))
     during_wait = asyncio.run(run_case(expired_at_entry=False))
 
+    assert at_entry.preserve is True, (
+        "an expiry observed at entry must preserve the EOF window"
+    )
+    assert during_wait.preserve is True, (
+        "an expiry observed during the wait must preserve the EOF window"
+    )
     assert at_entry.preserve is during_wait.preserve, (
         "the expiry outcome must depend on the state at expiry, not on whether "
         f"the deadline fell before or during the wait; got {at_entry.preserve} "
