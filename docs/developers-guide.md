@@ -5020,13 +5020,14 @@ step fails.
   unsupported) into a backup beside itself through the destination parent's
   verified descriptor, so a directory replaced after preflight cannot redirect
   the backup. Backup allocation excludes every planned destination in that
-  directory, and a backup whose content identity does not match the version
-  observed during preparation is rejected, so rollback cannot restore a version
-  that slipped in while the backup was taken. The leaf type is rechecked
-  immediately before each backup, and backup reads use non-blocking, no-follow
-  opens that require a regular file, because the preflight and the backup are
-  separate system calls and linking or reading a FIFO swapped in between would
-  block.
+  directory. Preparation checks the original file's identity and metadata. A
+  copied backup can still contain different bytes if a writer changes the
+  source in place while preserving the checked metadata. A hard-linked backup
+  shares the original inode and remains subject to in-place writes, as tracked
+  in issue #855. The leaf type is rechecked immediately before each backup, and
+  backup reads use non-blocking, no-follow opens that require a regular file,
+  because the preflight and the backup are separate system calls and linking or
+  reading a FIFO swapped in between would block.
 - `backup/manifest.json` is written once every backup exists, before the first
   rename, through a descriptor pinned to the staging directory. It maps each
   backup to its output-relative destination and lives in the staging directory,
