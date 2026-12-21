@@ -5056,21 +5056,21 @@ step fails.
   only recorded staging entries relative to the pinned staging descriptor; it
   does not infer ownership from a matching pathname alone.
 - Backups, the manifests, replacements, and rollback changes are flushed and
-  their directories synced by the durability pass in
-  `benchmarks/_archive_durability.py`, which also drops settled backups. This
-  is the strongest durability the platform file API offers: directory syncing
-  is skipped on Windows, and macOS `fsync` does not flush the drive cache, so
-  it is not an absolute power-loss guarantee. A hard-link backup shares its
-  inode with the destination, so a writer holding a descriptor opened before
-  publication can mutate the backup in place and those bytes would be restored;
-  closing that needs an independent snapshot, tracked in
-  [#855](https://github.com/leynos/cuprum/issues/855). The copy fallback has a
-  separate limit: its validation compares size, modification time, and mode,
-  not file contents. An in-place writer that changes bytes during the copy but
-  preserves those recorded metadata values can pass validation, and rollback
-  can later restore the altered copy. A restored destination keeps its backup
-  until the restore's directory sync succeeds, so an incomplete restore still
-  has a separate recovery copy.
+  their directories synced by the finalization policy in
+  `benchmarks/_archive_durability.py`. It delegates settled-backup removal to
+  `benchmarks/_archive_disposal.py`. This is the strongest durability the
+  platform file API offers: directory syncing is skipped on Windows, and macOS
+  `fsync` does not flush the drive cache, so it is not an absolute power-loss
+  guarantee. A hard-link backup shares its inode with the destination, so a
+  writer holding a descriptor opened before publication can mutate the backup
+  in place and those bytes would be restored; closing that needs an independent
+  snapshot, tracked in [#855](https://github.com/leynos/cuprum/issues/855). The
+  copy fallback has a separate limit: its validation compares size,
+  modification time, and mode, not file contents. An in-place writer that
+  changes bytes during the copy but preserves those recorded metadata values
+  can pass validation, and rollback can later restore the altered copy. A
+  restored destination keeps its backup until the restore's directory sync
+  succeeds, so an incomplete restore still has a separate recovery copy.
 
 The [repository layout](repository-layout.md) is the module-responsibility
 inventory. Transaction APIs follow the staging and publication sequence.
@@ -5099,41 +5099,54 @@ error.
 
 `ManifestTarget` pins the output-root descriptor for `write_backup_manifest` and
 `write_unresolved_manifest`. The read-only `existing_backups` API is
-implemented in `benchmarks/_archive_backup_inspection.py` and re-exported by
-`benchmarks/_archive_manifests.py` for compatibility. It requires the pinned
-`ManifestTarget`, recorded backup signatures, and parent identities. It returns
-present backups and a per-destination mapping of inspection exceptions. A
-present backup without a recorded signature is uninspectable.
-Descriptor-anchored recovery verifies each recorded parent identity before it
-treats a missing basename as absent. Ownership classification uses
-`_classify_ownership`, `leaf_signature`, and `_still_owned` to recheck the
-entry immediately before each rollback mutation. `recover_publication`
-orchestrates those restores and removals. When rollback cannot finish,
-`persist_incomplete_recovery` writes best-effort diagnostics and returns a
-`RollbackIncompleteError` value. The rollback caller raises that value from the
-original publication failure. It retains `backup/manifest.json` and
-`backup/unresolved.json` when possible. The manifests can be stale or missing
-if their writes or syncs fail, and they are diagnostic records rather than
-inputs to a recovery command.
+implemented in `benchmarks/_archive_backup_inspection.py`. It requires the
+pinned `ManifestTarget`, recorded backup signatures, and parent identities.
+Each outcome identifies a present, missing, or uninspectable backup and carries
+the original inspection exception when one occurred. Recovery records each
+error before requesting the next outcome. If a later inspection is interrupted,
+earlier errors remain in the report and all remaining backups are
+conservatively unknown. A present backup without a recorded signature is
+uninspectable. The parent identity must be verified before a missing basename
+can be treated as absent.
 
-The durability pass uses `finalize_recovery` to sync rollback changes before
-cleanup and `discard_settled_backups` to remove backups after the restored
-outputs are durable. Batch cleanup returns failure details to the caller, which
-logs retained backup and destination pairs. Lower-level I/O adapters also keep
-their operation-specific warnings. Directory sync reopens and checks identities
-below the pinned root, and is a no-op on Windows. Restore temporaries are
-verified before installation. Cleanup removes created directories only while
-identity is unchanged and the directory is empty. It continues through
-independent removal and sync failures, then reports incomplete recovery while
-retaining staging. Disposal failures already collected remain in that report if
-a later disposal is interrupted.
+Ownership helpers such as `_classify_ownership`, `leaf_signature`, and
+`_still_owned` are read-only queries used immediately before rollback
+mutations. Restore-temporary mutation and cleanup have their own internal
+component. The durability component owns finalization policy. Backup disposal,
+created-directory removal, and surviving-parent syncing are commands with
+separate internal components. Disposal outcomes are recorded as each backup is
+visited, so an interruption preserves prior errors. The filesystem adapter
+returns refusal causes and notes without logging. The disposal orchestrator
+emits the single batch warning for each retained backup. Error-context helpers
+preserve the destination and backup paths in incomplete-recovery reports.
 
-- The transaction's generated properties live in
-  `cuprum/unittests/test_fetch_main_benchmark_publication_properties.py` and
-  `cuprum/unittests/test_fetch_main_benchmark_publication_transaction_properties.py`;
-  they cover ownership classification, backup inspection partitioning, missing
-  single-component validation, and commit/rollback invariants under generated
-  failure points.
+`recover_publication` orchestrates those restores and removals. When rollback
+cannot finish, `persist_incomplete_recovery` writes best-effort diagnostics and
+returns a `RollbackIncompleteError` value. The rollback caller raises that
+value from the original publication failure. It retains `backup/manifest.json`
+and `backup/unresolved.json` when possible. The manifests can be stale or
+missing if their writes or syncs fail, and they are diagnostic records rather
+than inputs to a recovery command. Directory sync reopens and checks identities
+below the pinned root and is a no-op on Windows. Restore temporaries are
+verified before installation. Created directories are removed only while their
+identity is unchanged and they are empty. Independent removal and sync failures
+are accumulated and reported with retained staging. If a later directory sync
+is interrupted, earlier sync failures are attached as notes and the same
+interruption propagates.
+
+The transaction's generated properties live in
+`cuprum/unittests/test_fetch_main_benchmark_publication_properties.py` and
+`cuprum/unittests/test_fetch_main_benchmark_publication_transaction_properties.py`;
+they cover ownership classification, backup inspection outcomes,
+single-component validation, and commit/rollback invariants under generated
+failure points.
+
+Leading-underscore helpers may be shared among modules inside this one archive
+component when their owner module and command/query boundary are respected.
+They are unsupported outside the component. Tests patch the module that owns
+the operation instead of relying on cross-module aliases as public seams. The
+canonical `TokenFactory` type is defined once in the naming component and
+imported by its consumers.
 
 Content validation finishes before publication starts. A publication error can
 still leave earlier files replaced; the transaction attempts to restore them

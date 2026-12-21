@@ -159,6 +159,7 @@ def test_revalidation_rejects_an_unremovable_foreign_symlink(
     assert destination.is_symlink(), "the symlink must be preserved"
 
 
+@ANCHORED_ONLY
 def test_published_destination_is_owned_by_its_staged_signature(
     tmp_path: pth.Path,
 ) -> None:

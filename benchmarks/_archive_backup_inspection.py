@@ -32,14 +32,38 @@ class _BackupInspection:
     parent_identity: tuple[int, int] | None
 
 
+@dc.dataclass(frozen=True, slots=True)
+class BackupInspectionOutcome:
+    """Result of inspecting one recovery backup.
+
+    Attributes
+    ----------
+    destination : pathlib.Path
+        Output destination associated with the backup.
+    backup : pathlib.Path
+        Destination-local backup that was inspected.
+    status : Literal["present", "missing", "error"]
+        Whether the backup is confirmed present, confirmed missing, or could
+        not be inspected.
+    failure : Exception or None
+        Original inspection error when ``status`` is ``"error"``. It is
+        ``None`` for confirmed present and missing entries.
+    """
+
+    destination: pth.Path
+    backup: pth.Path
+    status: typ.Literal["present", "missing", "error"]
+    failure: Exception | None = None
+
+
 def existing_backups(
     backups: cabc.Mapping[pth.Path, pth.Path],
     *,
     signatures: cabc.Mapping[pth.Path, _FileSignature],
     target: ManifestTarget,
     parent_identities: cabc.Mapping[pth.Path, tuple[int, int]],
-) -> tuple[dict[pth.Path, pth.Path], dict[pth.Path, Exception]]:
-    """Separate confirmed backups from missing or uninspectable backups.
+) -> cabc.Iterator[BackupInspectionOutcome]:
+    """Yield the inspection result for each backup in input order.
 
     Inspection is read-only and uses the pinned output root with recorded
     parent identities so replacement of an ancestor cannot redirect it.
@@ -56,17 +80,16 @@ def existing_backups(
     parent_identities : collections.abc.Mapping[pathlib.Path, tuple[int, int]]
         Recorded identities for backup parent directories, keyed by destination.
 
-    Returns
-    -------
-    tuple[dict[pathlib.Path, pathlib.Path], dict[pathlib.Path, Exception]]
-        Present backups and inspection failures keyed by destination. A
-        confirmed-missing backup appears in neither mapping. Filesystem errors
-        are returned unchanged; wrong-kind entries and signature mismatches
-        receive a ``ValueError`` explaining the failed check. A missing
-        signature record makes a present backup uninspectable.
+    Yields
+    ------
+    BackupInspectionOutcome
+        One result per destination. Confirmed missing entries are yielded
+        explicitly. Filesystem errors are retained unchanged; wrong-kind
+        entries and signature mismatches receive a ``ValueError`` explaining
+        the failed check. A missing signature record makes a present backup
+        uninspectable. Each outcome is yielded before the next backup is
+        inspected so a later interruption cannot hide an earlier failure.
     """
-    present: dict[pth.Path, pth.Path] = {}
-    failures: dict[pth.Path, Exception] = {}
     for destination, backup in backups.items():
         status, failure = _backup_status(
             backup,
@@ -76,17 +99,13 @@ def existing_backups(
                 parent_identity=parent_identities.get(destination),
             ),
         )
-        if failure is not None:
-            failures[destination] = failure
-        elif status == "present":
-            present[destination] = backup
-    return present, failures
+        yield BackupInspectionOutcome(destination, backup, status, failure)
 
 
 def _backup_status(
     backup: pth.Path,
     inspection: _BackupInspection,
-) -> tuple[typ.Literal["present", "missing", "uninspectable"], Exception | None]:
+) -> tuple[typ.Literal["present", "missing", "error"], Exception | None]:
     """Classify one backup while retaining a concrete inspection failure."""
     try:
         file_stat = _inspect_recorded_backup(
@@ -95,15 +114,15 @@ def _backup_status(
             expected_parent=inspection.parent_identity,
         )
     except (OSError, ValueError) as error:
-        return "uninspectable", error
+        return "error", error
     if file_stat is None:
         return "missing", None
     if not stat.S_ISREG(file_stat.st_mode):
-        return "uninspectable", ValueError(f"backup is not a regular file: {backup}")
+        return "error", ValueError(f"backup is not a regular file: {backup}")
     if inspection.signature is None:
-        return "uninspectable", ValueError(f"backup signature is unavailable: {backup}")
+        return "error", ValueError(f"backup signature is unavailable: {backup}")
     if inspection.signature != _signature_of(file_stat):
-        return "uninspectable", ValueError(
+        return "error", ValueError(
             f"backup signature does not match the recorded identity: {backup}"
         )
     return "present", None

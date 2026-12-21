@@ -82,6 +82,19 @@ def _sync_verified_directory(
         _sync_directory_descriptor(parent_fd, directory=directory)
 
 
+def _note_previous_sync_failures(
+    interruption: BaseException,
+    failures: cabc.Sequence[OSError | ValueError],
+) -> None:
+    """Attach completed sync diagnostics without changing the interruption."""
+    for failure in failures:
+        interruption.add_note(
+            f"earlier directory sync failure: {type(failure).__name__}: {failure}"
+        )
+        for note in getattr(failure, "__notes__", ()):
+            interruption.add_note(note)
+
+
 def _sync_verified_directories(
     root_fd: int,
     root: pth.Path,
@@ -90,7 +103,8 @@ def _sync_verified_directories(
     """Sync each directory below *root*, deepest first, verifying identity.
 
     Ordinary failures are collected so one inaccessible parent does not prevent
-    other changed directories from being synced. Interruptions propagate.
+    other changed directories from being synced. Interruptions propagate with
+    earlier failures attached as notes, preserving the interruption's identity.
 
     Raises
     ------
@@ -113,6 +127,9 @@ def _sync_verified_directories(
             )
         except (OSError, ValueError) as exc:
             failures.append(exc)
+        except BaseException as interruption:
+            _note_previous_sync_failures(interruption, failures)
+            raise
     if failures:
         message = "directory sync failures"
         raise ExceptionGroup(message, failures)

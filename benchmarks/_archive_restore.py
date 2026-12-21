@@ -32,10 +32,10 @@ if typ.TYPE_CHECKING:
     import collections.abc as cabc
     import pathlib as pth
 
+    from benchmarks._archive_naming import TokenFactory
     from benchmarks._archive_rollback import _RollbackPass
     from benchmarks._archive_state import _FileSignature
 
-type TokenFactory = cabc.Callable[[int], str]
 
 #: Suffix of the sibling an atomic restore renames onto its destination.
 _RESTORE_SUFFIX = ".restore"

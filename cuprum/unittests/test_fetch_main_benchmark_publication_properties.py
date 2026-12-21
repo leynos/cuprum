@@ -16,14 +16,16 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
+from benchmarks._archive_backup_inspection import existing_backups
 from benchmarks._archive_fs import identity
-from benchmarks._archive_manifests import ManifestTarget, existing_backups
+from benchmarks._archive_manifests import ManifestTarget
 from benchmarks._archive_naming import random_sibling_name
 from benchmarks._archive_ownership import _classify_ownership
 from benchmarks._archive_state import _FileSignature, _signature_of
 from benchmarks._artefact_member_staging import _require_single_component
 from cuprum.unittests._benchmark_publication_test_support import (
     ANCHORED_ONLY,
+    collect_backup_inspections,
     parent_descriptor,
 )
 
@@ -250,30 +252,43 @@ def _assert_backup_partition(statuses: list[str]) -> None:
     with tempfile.TemporaryDirectory() as tmp:
         mapping, signatures = _build_backup_case(pth.Path(tmp), statuses)
         with parent_descriptor(pth.Path(tmp)) as root_fd:
-            present, uninspectable = existing_backups(
-                mapping,
-                signatures=signatures,
-                target=ManifestTarget(
-                    pth.Path(tmp),
-                    root_fd,
-                    identity(root_fd),
-                    token_factory=lambda _length: "inspection-token",
-                ),
-                parent_identities=dict.fromkeys(mapping, identity(root_fd)),
+            outcomes = collect_backup_inspections(
+                existing_backups(
+                    mapping,
+                    signatures=signatures,
+                    target=ManifestTarget(
+                        pth.Path(tmp),
+                        root_fd,
+                        identity(root_fd),
+                        token_factory=lambda _length: "inspection-token",
+                    ),
+                    parent_identities=dict.fromkeys(mapping, identity(root_fd)),
+                )
             )
+        present = {
+            destination: outcome.backup
+            for destination, outcome in outcomes.items()
+            if outcome.status == "present"
+        }
+        uninspectable = {
+            destination: outcome.failure
+            for destination, outcome in outcomes.items()
+            if outcome.status == "error"
+        }
         present_set = set(present)
-        assert present_set.isdisjoint(uninspectable.keys()), (
+        uninspectable_set = set(uninspectable)
+        assert present_set.isdisjoint(uninspectable_set), (
             "a backup cannot be both confirmed present and uninspectable"
         )
-        assert present_set | uninspectable.keys() <= set(mapping), (
+        assert present_set | uninspectable_set <= set(mapping), (
             "only inspected inputs may be reported"
         )
         missing = {
             destination
-            for destination, status in zip(mapping, statuses, strict=True)
-            if status == "missing"
+            for destination, outcome in outcomes.items()
+            if outcome.status == "missing"
         }
-        assert present_set | uninspectable.keys() | missing == set(mapping), (
+        assert present_set | uninspectable_set | missing == set(mapping), (
             "present, uninspectable, and confirmed-missing must partition input"
         )
         expected_present, expected_uninspectable = _expected_backup_partition(
@@ -286,8 +301,11 @@ def _assert_backup_partition(statuses: list[str]) -> None:
         assert present == {
             destination: mapping[destination] for destination in expected_present
         }, f"each present destination must map to its own backup: {present!r}"
-        assert uninspectable.keys() == expected_uninspectable, (
+        assert uninspectable_set == expected_uninspectable, (
             f"unexpected uninspectable backups for statuses {statuses!r}"
+        )
+        assert all(error is not None for error in uninspectable.values()), (
+            "each uninspectable outcome retains the error that explains it"
         )
 
 

@@ -6,7 +6,8 @@ import typing as typ
 
 import pytest
 
-from benchmarks._archive_durability import _clean_up_after_rollback, finalize_recovery
+import benchmarks._archive_rollback_cleanup as rollback_cleanup
+from benchmarks._archive_durability import finalize_recovery
 from benchmarks._archive_recovery import RollbackIncompleteError
 from benchmarks._archive_state import _PublishRecord, _RollbackState
 from cuprum.unittests._benchmark_publication_test_support import (
@@ -56,7 +57,7 @@ def test_nested_cleanup_syncs_only_surviving_ancestors(
 
     monkeypatch.setattr(cleanup, "_rmdir_owned_entry", remove_then_interrupt)
     with parent_descriptor(tmp_path) as descriptor:
-        failures = _clean_up_after_rollback(
+        failures = rollback_cleanup._clean_up_after_rollback(
             record, _cleanup_context(tmp_path, descriptor)
         )
     if interrupted:
@@ -77,13 +78,15 @@ def test_grouped_cleanup_failure_keeps_child_details_and_cause(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The public recovery error includes nested child notes and the original cause."""
-    import benchmarks._archive_durability as durability
-
     child = PermissionError("sync denied for /output/parent")
     child.add_note("descriptor could not be flushed")
     nested = ExceptionGroup("nested failures", [child])
     failures = [ExceptionGroup("directory sync failures", [nested])]
-    monkeypatch.setattr(durability, "_clean_up_after_rollback", lambda *_: failures)
+    monkeypatch.setattr(
+        rollback_cleanup,
+        "_clean_up_after_rollback",
+        lambda *_: failures,
+    )
     with parent_descriptor(tmp_path) as descriptor:
         context = _cleanup_context(tmp_path, descriptor)
         with pytest.raises(RollbackIncompleteError) as caught:

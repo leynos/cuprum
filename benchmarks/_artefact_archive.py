@@ -64,7 +64,8 @@ if typ.TYPE_CHECKING:
     import collections.abc as cabc
     import pathlib as pth
 
-type TokenFactory = cabc.Callable[[int], str]  # shared source; n is token size
+    from benchmarks._archive_naming import TokenFactory
+
 
 __all__ = ["RollbackIncompleteError", "extract_artefact_archive"]
 

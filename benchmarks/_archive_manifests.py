@@ -19,7 +19,6 @@ import json
 import os
 import typing as typ
 
-from benchmarks._archive_backup_inspection import existing_backups as existing_backups
 from benchmarks._archive_fs import closing_descriptor, identity
 from benchmarks._archive_manifest_directory import _MANIFEST_NAME, _UNRESOLVED_NAME
 from benchmarks._archive_naming import TokenFactory, random_sibling_name

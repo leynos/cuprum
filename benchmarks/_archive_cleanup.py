@@ -1,13 +1,12 @@
 """Verified removal of destination-local recovery backups.
 
 The filesystem adapter checks each backup's recorded inode and parent before
-removal. Individual refusals emit adapter diagnostics, while batch removal
-returns failure details for the durability orchestrator to report.
+removal. Refusals retain their causes and notes for disposal orchestration, which owns
+warning emission. Batch failures are yielded before the next removal attempt.
 """
 
 from __future__ import annotations
 
-import logging
 import os
 import stat
 import typing as typ
@@ -20,7 +19,25 @@ if typ.TYPE_CHECKING:
     import collections.abc as cabc
     import pathlib as pth
 
-_logger = logging.getLogger(__name__)
+
+class _BackupRemovalRefusedError(OSError):
+    """The adapter retained a backup, allowing a clean rollback to retry once."""
+
+
+def _refused_backup(
+    backup: pth.Path,
+    reason: str,
+    error: Exception | None = None,
+) -> _BackupRemovalRefusedError:
+    """Keep the original cause and notes when reporting a retained backup."""
+    detail = f"{reason}: {backup}"
+    if error is not None:
+        detail = f"{detail} ({type(error).__name__}: {error})"
+    refusal = _BackupRemovalRefusedError(detail)
+    refusal.__cause__ = error
+    for note in getattr(error, "__notes__", ()):
+        refusal.add_note(note)
+    return refusal
 
 
 def _unlink_backup_entry(parent_fd: int, name: str) -> None:
@@ -46,33 +63,63 @@ def _discard_verified_backup(
         return True
     except OSError as first_error:
         if observed.st_nlink > 1:
-            _logger.warning(
-                "cannot remove recovery backup %s: %s",
-                backup,
-                first_error,
-            )
-            return False
+            raise _refused_backup(
+                backup, "cannot remove recovery backup", first_error
+            ) from first_error
         try:
             _clear_read_only_backup(parent_fd, name)
             _unlink_backup_entry(parent_fd, name)
         except FileNotFoundError:
             return True
         except OSError as exc:
-            _logger.warning("cannot remove recovery backup %s: %s", backup, exc)
-            return False
+            raise _refused_backup(backup, "cannot remove recovery backup", exc) from exc
     return True
 
 
 def _backup_relative(
     backup: pth.Path,
     output_root: pth.Path,
-) -> pth.Path | None:
-    """Return *backup* relative to *output_root*, reporting an escape."""
+) -> pth.Path:
+    """Return *backup* relative to *output_root*, rejecting an escape."""
     try:
         return backup.relative_to(output_root)
-    except ValueError:
-        _logger.warning("recovery backup is outside the output root: %s", backup)
+    except ValueError as error:
+        raise _refused_backup(
+            backup, "recovery backup is outside the output root", error
+        ) from error
+
+
+def _require_backup_owner(
+    parent_fd: int,
+    backup: pth.Path,
+    owner: _BackupOwner,
+) -> None:
+    """Require a recorded signature and the matching pinned parent."""
+    if owner.signature is None:
+        raise _refused_backup(backup, "cannot verify recovery backup before removal")
+    if owner.parent is None or identity(parent_fd) != owner.parent:
+        raise _refused_backup(
+            backup, "backup directory could not be verified for removal"
+        )
+
+
+def _verified_backup_status(
+    parent_fd: int,
+    name: str,
+    backup: pth.Path,
+    owner: _BackupOwner,
+) -> os.stat_result | None:
+    """Return verified backup metadata, preserving absence and lookup failures."""
+    _require_backup_owner(parent_fd, backup, owner)
+    try:
+        status = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+    except FileNotFoundError:
         return None
+    except OSError as exc:
+        raise _refused_backup(backup, "cannot inspect recovery backup", exc) from exc
+    if not stat.S_ISREG(status.st_mode) or not _ownership_matches(status, owner):
+        raise _refused_backup(backup, "recovery backup changed before removal")
+    return status
 
 
 def _discard_in_parent(
@@ -82,25 +129,9 @@ def _discard_in_parent(
     owner: _BackupOwner,
 ) -> bool:
     """Discard *name* below *parent_fd* when its identity matches *owner*."""
-    if owner.signature is None:
-        _logger.warning("cannot verify recovery backup %s before removal", backup)
-        return False
-    if owner.parent is None or identity(parent_fd) != owner.parent:
-        _logger.warning(
-            "backup directory could not be verified for removal: %s",
-            backup,
-        )
-        return False
-    try:
-        status = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
-    except FileNotFoundError:
+    status = _verified_backup_status(parent_fd, name, backup, owner)
+    if status is None:
         return True
-    except OSError as exc:
-        _logger.warning("cannot inspect recovery backup %s: %s", backup, exc)
-        return False
-    if not stat.S_ISREG(status.st_mode) or not _ownership_matches(status, owner):
-        _logger.warning("recovery backup changed before removal: %s", backup)
-        return False
     return _discard_verified_backup(parent_fd, name, backup, status)
 
 
@@ -147,13 +178,19 @@ def discard_backup(
     -------
     bool
         ``True`` when the backup matches its recorded identity and is gone,
-        including when the entry or its parent is already absent. ``False``
-        when the entry could not be verified or removed; it is left untouched
-        for later handling.
-    """
+        including when the entry or its parent is already absent.
+
+    Raises
+    ------
+    _BackupRemovalRefusedError
+        If verification or a local removal retry retained the entry. A clean
+        rollback may retry this refusal during final cleanup.
+    OSError
+        If opening the recorded parent fails.
+    ValueError
+        If walking the recorded path rejects an unsafe component.
+    """  # ruff: ignore[docstring-extraneous-exception] - adapter helpers raise these errors.
     relative = _backup_relative(backup, output_root)
-    if relative is None:
-        return False
     with open_existing_parent(
         output_fd,
         relative.parts[:-1],
@@ -175,29 +212,27 @@ def discard_backups(
     owners: cabc.Mapping[pth.Path, _BackupOwner],
     output_fd: int,
     output_root: pth.Path,
-) -> dict[pth.Path, tuple[pth.Path, Exception | None]]:
-    """Remove recovery backups, returning those that remain.
+) -> cabc.Iterator[tuple[pth.Path, pth.Path, Exception | None]]:
+    """Remove backups, yielding each failure before attempting the next entry.
 
     Parameters
     ----------
     backups : collections.abc.Mapping[pathlib.Path, pathlib.Path]
-        Destinations mapped to their recovery backups. A backup that cannot
-        be verified or removed is retained in the returned mapping, with any
-        ordinary exception, for the caller to report.
+        Destination paths mapped to their recovery backups.
     owners : collections.abc.Mapping[pathlib.Path, _BackupOwner]
-        Recorded identities and parent directories, keyed by destination.
+        Recorded backup signatures and parent identities.
     output_fd : int
         Borrowed descriptor for the pinned output root.
     output_root : pathlib.Path
-        Resolved output root the backups are relative to.
+        Root the backup paths are relative to.
 
-    Returns
-    -------
-    dict[pathlib.Path, tuple[pathlib.Path, Exception or None]]
-        Destinations mapped to retained backups and any inspection or removal
-        exception. The caller owns batch logging and recovery policy.
+    Yields
+    ------
+    tuple[pathlib.Path, pathlib.Path, Exception or None]
+        Destination, backup, and an error when removal failed. ``None`` marks
+        a removed entry. The caller records each outcome before requesting the
+        next removal. Refusals retain their causes and notes.
     """
-    failed: dict[pth.Path, tuple[pth.Path, Exception | None]] = {}
     for destination, backup in backups.items():
         owner = owners.get(destination, _BackupOwner(None, None))
         try:
@@ -207,9 +242,14 @@ def discard_backups(
                 output_fd=output_fd,
                 output_root=output_root,
             )
-        except (OSError, ValueError) as exc:
-            failed[destination] = (backup, exc)
+        except (OSError, ValueError) as error:
+            yield destination, backup, error
             continue
-        if not removed:
-            failed[destination] = (backup, None)
-    return failed
+        if removed:
+            yield destination, backup, None
+        else:
+            yield (
+                destination,
+                backup,
+                _refused_backup(backup, "backup removal was refused"),
+            )

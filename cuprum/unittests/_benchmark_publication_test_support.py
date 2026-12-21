@@ -20,6 +20,8 @@ if typ.TYPE_CHECKING:
     import collections.abc as cabc
     import pathlib as pth
 
+    from benchmarks._archive_backup_inspection import BackupInspectionOutcome
+
 ANCHORED_ONLY = pytest.mark.skipif(
     not operations_available(),
     reason="anchored directory operations are unavailable",
@@ -35,6 +37,13 @@ def parent_descriptor(directory: pth.Path) -> cabc.Generator[int, None, None]:
     )
     with closing_descriptor(descriptor):
         yield descriptor
+
+
+def collect_backup_inspections(
+    outcomes: cabc.Iterable[BackupInspectionOutcome],
+) -> dict[pth.Path, BackupInspectionOutcome]:
+    """Materialize backup inspection outcomes by destination for assertions."""
+    return {outcome.destination: outcome for outcome in outcomes}
 
 
 def capture_manifest_replacements(

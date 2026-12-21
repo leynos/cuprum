@@ -49,6 +49,7 @@ if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
     from benchmarks._archive_layout import MemberPath
+    from benchmarks._archive_naming import TokenFactory
 
 #: Prefix of the private staging entry's generated basename.
 STAGING_PREFIX = ".artefact-"
@@ -109,7 +110,7 @@ def _cleanup_after_success(area: StagingArea) -> None:
 def staging_area(
     root_fd: int,
     *,
-    token_factory: cabc.Callable[[int], str] = secrets.token_hex,
+    token_factory: TokenFactory = secrets.token_hex,
 ) -> cabc.Iterator[StagingArea]:
     """Create a private staging tree under the pinned output root.
 
@@ -158,7 +159,7 @@ def staging_area(
         _close_area(area, primary)
 
 
-def _staging_name(token_factory: cabc.Callable[[int], str]) -> str:
+def _staging_name(token_factory: TokenFactory) -> str:
     """Return the staging entry's basename, rejecting a non-component suffix.
 
     Returns

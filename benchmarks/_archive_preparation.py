@@ -34,11 +34,9 @@ from benchmarks._archive_state import (
 _TEMP_ATTEMPTS = 8
 
 if typ.TYPE_CHECKING:
-    import collections.abc as cabc
     import pathlib as pth
 
-#: Source of generated sibling basenames; *n* is the requested hex length.
-type TokenFactory = cabc.Callable[[int], str]
+    from benchmarks._archive_naming import TokenFactory
 
 
 @dc.dataclass(frozen=True, slots=True)

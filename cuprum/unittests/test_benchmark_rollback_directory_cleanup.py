@@ -5,7 +5,7 @@ from __future__ import annotations
 import typing as typ
 
 import benchmarks._archive_directory_cleanup as directory_cleanup
-import benchmarks._archive_durability as durability
+import benchmarks._archive_rollback_cleanup as rollback_cleanup
 import benchmarks._archive_sync as archive_sync
 from benchmarks._archive_fs import identity
 from benchmarks._archive_state import _PublishRecord, _RecoveryContext
@@ -87,6 +87,7 @@ def test_cleanup_attempts_later_parent_sync_after_removal_and_sync_failures(
 
     monkeypatch.setattr(directory_cleanup, "_rmdir_owned_entry", fail_one_removal)
     sync_attempts: list[pth.Path] = []
+    real_sync_directories = archive_sync._sync_verified_directories
 
     def fail_first_sync(
         root_fd: int,
@@ -113,12 +114,12 @@ def test_cleanup_attempts_later_parent_sync_after_removal_and_sync_failures(
             real_sync(descriptor, parts, expected=expected, directory=directory)
 
         monkeypatch.setattr(archive_sync, "_sync_verified_directory", observe_sync)
-        archive_sync._sync_verified_directories(root_fd, root, parents)
+        real_sync_directories(root_fd, root, parents)
 
-    monkeypatch.setattr(durability, "_sync_verified_directories", fail_first_sync)
+    monkeypatch.setattr(archive_sync, "_sync_verified_directories", fail_first_sync)
     with parent_descriptor(output_root) as output_fd:
         context = _cleanup_context(output_root, output_fd)
-        failures = durability._clean_up_after_rollback(record, context)
+        failures = rollback_cleanup._clean_up_after_rollback(record, context)
 
     assert not removed_directory.exists(), "the successful removal must take effect"
     assert failed_directory.exists(), "the failed removal must leave its directory"
@@ -167,14 +168,14 @@ def test_cleanup_syncs_parent_after_rmdir_then_keyboard_interrupt(
         """Record the parents scheduled for sync after removal."""
         synced.extend(parents)
 
-    monkeypatch.setattr(durability, "_sync_verified_directories", record_syncs)
+    monkeypatch.setattr(archive_sync, "_sync_verified_directories", record_syncs)
     record = _PublishRecord(
         created={removed_directory: _path_identity(removed_directory)},
         created_parents={removed_directory: _path_identity(output_root)},
     )
 
     with parent_descriptor(output_root) as output_fd:
-        failures = durability._clean_up_after_rollback(
+        failures = rollback_cleanup._clean_up_after_rollback(
             record,
             _cleanup_context(output_root, output_fd),
         )

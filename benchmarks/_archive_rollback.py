@@ -17,9 +17,7 @@ from benchmarks._archive_exclusive import _open_exclusive_at
 from benchmarks._archive_fs import closing_descriptor, identity
 from benchmarks._archive_ownership import (
     _classify_ownership,
-    _discard_restore_temporary,
     _OwnershipRecheck,
-    _RestoreTemporary,
     _still_owned,
     leaf_signature,
 )
@@ -45,6 +43,10 @@ from benchmarks._archive_state import (
     _RollbackState,
     _signature_of,
 )
+from benchmarks._archive_temporary_cleanup import (
+    _discard_restore_temporary,
+    _RestoreTemporary,
+)
 
 __all__ = [
     "RollbackIncompleteError",
@@ -55,8 +57,7 @@ if typ.TYPE_CHECKING:
     import collections.abc as cabc
     import pathlib as pth
 
-    #: Shared source for backup, restore-temporary, and manifest names.
-    type TokenFactory = cabc.Callable[[int], str]
+    from benchmarks._archive_naming import TokenFactory
 
 
 @dc.dataclass(frozen=True, slots=True)

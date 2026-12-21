@@ -453,13 +453,13 @@ def test_rollback_reports_a_settled_backup_it_cannot_remove(
             limits=_limits(),
         )
 
+    (backup,) = output_dir.glob(".cuprum-*.backup")
     assert any(
-        "cannot remove settled recovery backups" in failure
+        "busy" in failure and str(backup) in failure and str(existing) in failure
         for failure in caught.value.failures
     ), "the retained settled backup must be reported as incomplete cleanup"
     staging_dirs = list(output_dir.glob(".artefact-*"))
     assert len(staging_dirs) == 1, "staging must be retained for the leftover backup"
-    assert list(output_dir.glob(".cuprum-*.backup")), "the backup must remain on disk"
     assert existing.read_text(encoding="utf-8") == "keep", (
         "the original destination must be untouched"
     )

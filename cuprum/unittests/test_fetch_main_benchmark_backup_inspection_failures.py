@@ -8,11 +8,13 @@ import typing as typ
 import pytest
 
 from benchmarks import _archive_backup_inspection as inspection
+from benchmarks._archive_backup_inspection import existing_backups
 from benchmarks._archive_fs import identity
-from benchmarks._archive_manifests import ManifestTarget, existing_backups
+from benchmarks._archive_manifests import ManifestTarget
 from benchmarks._archive_state import _FileSignature, _signature_of
 from cuprum.unittests._benchmark_publication_test_support import (
     ANCHORED_ONLY,
+    collect_backup_inspections,
     parent_descriptor,
 )
 
@@ -74,12 +76,11 @@ def backup_query_case(
         )
 
 
-def test_existing_backups_preserves_io_and_value_errors_without_mutation(
-    backup_query_case: _BackupQueryCase,
+def _deny_selected_backup_probes(
+    case: _BackupQueryCase,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Inspection failures retain their cause and do not alter backup entries."""
-    case = backup_query_case
+    """Inject the recorded I/O and validation failures into selected probes."""
     stat_backup_entry = inspection._stat_backup_entry
 
     def inspect(parent_fd: int, name: str) -> os.stat_result | None:
@@ -89,8 +90,14 @@ def test_existing_backups_preserves_io_and_value_errors_without_mutation(
         return stat_backup_entry(parent_fd, name)
 
     monkeypatch.setattr(inspection, "_stat_backup_entry", inspect)
-    before_entries = frozenset(case.root.iterdir())
-    before_state = [
+
+
+def _backup_filesystem_state(
+    case: _BackupQueryCase,
+) -> tuple[frozenset[pth.Path], tuple[tuple[bytes, int, int, int], ...]]:
+    """Capture entry names and backup content and metadata for readonly checks."""
+    entries = frozenset(case.root.iterdir())
+    state = tuple(
         (
             backup.read_bytes(),
             backup.lstat().st_ino,
@@ -98,44 +105,48 @@ def test_existing_backups_preserves_io_and_value_errors_without_mutation(
             backup.lstat().st_mtime_ns,
         )
         for backup in case.backups.values()
-    ]
-
-    present, failures = existing_backups(
-        case.backups,
-        signatures=case.signatures,
-        target=case.target,
-        parent_identities=case.parent_identities,
     )
+    return entries, state
 
-    assert present == {
-        destination: backup
+
+def _assert_recorded_outcomes(
+    case: _BackupQueryCase,
+    outcomes: cabc.Mapping[pth.Path, inspection.BackupInspectionOutcome],
+) -> None:
+    """Check every destination status and preserve each original error."""
+    expected_statuses = {
+        destination: "error" if backup.name in case.inspection_failures else "present"
         for destination, backup in case.backups.items()
-        if backup.name not in case.inspection_failures
-    }, "only the confirmed regular backup is reported as present"
-    assert set(failures) == {
-        destination
-        for destination, backup in case.backups.items()
-        if backup.name in case.inspection_failures
-    }, "each failed probe remains associated with its destination"
+    }
+    assert {
+        destination: outcome.status for destination, outcome in outcomes.items()
+    } == expected_statuses, "each backup retains its expected present or error status"
     assert all(
-        failures[destination] is case.inspection_failures[backup.name]
-        for destination, backup in case.backups.items()
-        if backup.name in case.inspection_failures
-    ), "the exact filesystem and validation error objects are preserved"
-    assert frozenset(case.root.iterdir()) == before_entries, (
-        "inspection does not create or remove filesystem entries"
-    )
-    after_state = [
-        (
-            backup.read_bytes(),
-            backup.lstat().st_ino,
-            backup.lstat().st_mode,
-            backup.lstat().st_mtime_ns,
+        outcome.failure is case.inspection_failures.get(case.backups[destination].name)
+        for destination, outcome in outcomes.items()
+    ), "filesystem and validation errors retain their original identities"
+
+
+def test_existing_backups_preserves_io_and_value_errors_without_mutation(
+    backup_query_case: _BackupQueryCase,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Inspection failures retain their cause and do not alter backup entries."""
+    case = backup_query_case
+    _deny_selected_backup_probes(case, monkeypatch)
+    before_state = _backup_filesystem_state(case)
+
+    outcomes = collect_backup_inspections(
+        existing_backups(
+            case.backups,
+            signatures=case.signatures,
+            target=case.target,
+            parent_identities=case.parent_identities,
         )
-        for backup in case.backups.values()
-    ]
-    assert after_state == before_state, (
-        "inspection leaves backup contents and metadata unchanged"
+    )
+    _assert_recorded_outcomes(case, outcomes)
+    assert _backup_filesystem_state(case) == before_state, (
+        "inspection leaves backup entries, contents, and metadata unchanged"
     )
 
 
@@ -151,15 +162,27 @@ def test_existing_backups_explains_wrong_kind_and_missing_signature(
     directory_backup.mkdir()
     signature_backup.write_bytes(b"replacement payload with changed size")
 
-    present, failures = existing_backups(
-        case.backups,
-        signatures={
-            signature_destination: case.signatures[signature_destination],
-            directory_destination: case.signatures[directory_destination],
-        },
-        target=case.target,
-        parent_identities=case.parent_identities,
+    outcomes = collect_backup_inspections(
+        existing_backups(
+            case.backups,
+            signatures={
+                signature_destination: case.signatures[signature_destination],
+                directory_destination: case.signatures[directory_destination],
+            },
+            target=case.target,
+            parent_identities=case.parent_identities,
+        )
     )
+    present = {
+        destination: outcome.backup
+        for destination, outcome in outcomes.items()
+        if outcome.status == "present"
+    }
+    failures = {
+        destination: outcome
+        for destination, outcome in outcomes.items()
+        if outcome.status == "error"
+    }
 
     assert not present, "invalid and unrecorded backups are not confirmed present"
     assert set(failures) == {
@@ -167,18 +190,18 @@ def test_existing_backups_explains_wrong_kind_and_missing_signature(
         signature_destination,
         unrecorded_destination,
     }, "every invalid backup retains its destination"
-    assert isinstance(failures[directory_destination], ValueError), (
+    assert isinstance(failures[directory_destination].failure, ValueError), (
         "a non-regular backup reports an invalid file kind"
     )
-    assert "not a regular file" in str(failures[directory_destination]), (
+    assert "not a regular file" in str(failures[directory_destination].failure), (
         "the file-kind failure identifies the rejected condition"
     )
-    assert isinstance(failures[signature_destination], ValueError), (
+    assert isinstance(failures[signature_destination].failure, ValueError), (
         "a replaced backup reports an invalid signature"
     )
-    assert "signature does not match" in str(failures[signature_destination]), (
+    assert "signature does not match" in str(failures[signature_destination].failure), (
         "the signature failure identifies the rejected condition"
     )
-    assert isinstance(failures[unrecorded_destination], ValueError), (
+    assert isinstance(failures[unrecorded_destination].failure, ValueError), (
         "a present backup with no identity record is rejected"
     )

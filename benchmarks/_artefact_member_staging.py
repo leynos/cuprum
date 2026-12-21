@@ -32,11 +32,11 @@ if typ.TYPE_CHECKING:
 
     from benchmarks._archive_layout import MemberPath, OutputTarget
     from benchmarks._archive_limits import ArchiveLimits
+    from benchmarks._archive_naming import TokenFactory
     from benchmarks._archive_preflight import ArchiveLayout
     from benchmarks._archive_state import _PublishRecord
     from benchmarks._artefact_staging import StagingArea
 
-type TokenFactory = cabc.Callable[[int], str]  # basename source, n hex chars
 
 #: Mode requested for a staged payload. The staged file is renamed onto its
 #: destination, so this mode survives publication; 0o666 before the umask gives

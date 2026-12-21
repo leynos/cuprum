@@ -13,7 +13,8 @@ import typing as typ
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
-#: Source of generated sibling basenames; *n* is the requested token size.
+#: Source of staging, payload, backup, restore, and manifest names.
+#: *n* is the requested token size.
 type TokenFactory = cabc.Callable[[int], str]
 
 

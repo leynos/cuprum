@@ -18,6 +18,7 @@ import pytest
 import benchmarks._archive_backup_copy as backup_copy_module
 import benchmarks._archive_cleanup as cleanup_module
 import benchmarks._archive_recovery as recovery_module
+from benchmarks._archive_backup_inspection import BackupInspectionOutcome
 from benchmarks._archive_ownership import leaf_signature as _real_leaf_signature
 from benchmarks._archive_restore import (
     _replace_entry as _real_replace_entry,
@@ -703,12 +704,15 @@ def _assert_unresolved_manifest(
 def _report_everything_uninspectable(
     backups: cabc.Mapping[pth.Path, pth.Path],
     **_kwargs: object,
-) -> tuple[dict[pth.Path, pth.Path], dict[pth.Path, Exception]]:
-    """Report no backup as confirmed present and all as uninspectable."""
-    return {}, {
-        destination: ValueError("backup intentionally uninspectable")
-        for destination in backups
-    }
+) -> cabc.Iterator[BackupInspectionOutcome]:
+    """Yield an error outcome for every backup destination."""
+    for destination, backup in backups.items():
+        yield BackupInspectionOutcome(
+            destination=destination,
+            backup=backup,
+            status="error",
+            failure=ValueError("backup intentionally uninspectable"),
+        )
 
 
 def test_uninspectable_backup_is_written_to_the_unresolved_manifest(

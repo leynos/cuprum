@@ -55,9 +55,6 @@ if typ.TYPE_CHECKING:
     import collections.abc as cabc
     import pathlib as pth
 
-#: Source of generated backup and restore basenames; *n* is the hex length.
-type TokenFactory = cabc.Callable[[int], str]
-
 
 def _ignore(_name: str) -> None:
     """Discard a retirement notification from a caller that does not track it."""

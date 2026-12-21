@@ -19,7 +19,7 @@ import pytest
 
 import benchmarks._archive_cleanup as cleanup_module
 from benchmarks._archive_cleanup import discard_backup
-from benchmarks._archive_durability import discard_settled_backups
+from benchmarks._archive_disposal import discard_settled_backups
 from benchmarks._archive_fs import (
     closing_descriptor,
     identity,
@@ -121,7 +121,6 @@ def _open_output_root(root: pth.Path) -> cabc.Generator[int, None, None]:
 def test_hard_linked_backup_is_never_cleared_or_removed(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: pth.Path,
-    caplog: pytest.LogCaptureFixture,
 ) -> None:
     """A hard-linked backup stays intact and its live inode keeps its mode."""
     live = tmp_path / "live.json"
@@ -141,23 +140,28 @@ def test_hard_linked_backup_is_never_cleared_or_removed(
         _install_os_refusals(monkeypatch, backup, chmods)
         _install_path_refusals(monkeypatch, backup, live, chmods)
 
-        with caplog.at_level(logging.WARNING):
-            removed = discard_backup(
+        with pytest.raises(cleanup_module._BackupRemovalRefusedError) as caught:
+            discard_backup(
                 backup,
                 owner=_BackupOwner(expected, identity(output_fd)),
                 output_fd=output_fd,
                 output_root=tmp_path,
             )
 
-    assert removed is False, "a hard-linked backup must not be reported removed"
+    assert isinstance(caught.value.__cause__, PermissionError), (
+        "the refusal must preserve the filesystem error as its cause"
+    )
+    assert str(caught.value.__cause__) == "busy", (
+        "the refusal must retain the original unlink reason"
+    )
     assert backup.exists(), "the shared inode must survive"
+    assert backup.read_text(encoding="utf-8") == "keep", (
+        "the refused backup contents must remain unchanged"
+    )
     assert not chmods, "the live inode's mode must not be changed"
     assert stat.S_IMODE(live.stat().st_mode) == initial_mode, (
         "the live file's permission mode must be unchanged"
     )
-    assert any(
-        "cannot remove recovery backup" in record.message for record in caplog.records
-    ), "the retained backup must be reported"
 
 
 def _discard_in(
@@ -178,7 +182,6 @@ def _discard_in(
 @_ANCHORED_ONLY
 def test_replaced_backup_entry_is_left_untouched(
     tmp_path: pth.Path,
-    caplog: pytest.LogCaptureFixture,
 ) -> None:
     """A backup path replaced by another inode is not removed."""
     backup = tmp_path / "backup.json"
@@ -187,17 +190,18 @@ def test_replaced_backup_entry_is_left_untouched(
     backup.unlink()
     backup.write_text("replacement", encoding="utf-8")
 
-    with caplog.at_level(logging.WARNING):
-        removed = _discard_in(tmp_path, backup, expected)
+    with pytest.raises(cleanup_module._BackupRemovalRefusedError) as caught:
+        _discard_in(tmp_path, backup, expected)
 
-    assert removed is False, "a replaced backup must not be reported removed"
+    assert "recovery backup changed before removal" in str(caught.value), (
+        "the refusal must identify the changed backup entry"
+    )
+    assert caught.value.__cause__ is None, (
+        "an ownership mismatch must not invent an underlying OS cause"
+    )
     assert backup.read_text(encoding="utf-8") == "replacement", (
         "the replacement entry must be left untouched"
     )
-    assert any(
-        "recovery backup changed before removal" in record.message
-        for record in caplog.records
-    ), "the changed backup must be reported"
 
 
 @_ANCHORED_ONLY
@@ -304,3 +308,47 @@ def test_settled_backup_cleanup_continues_after_parent_lookup_failure(
         and "parent unreadable" in message
         for message in reported
     ), detail
+
+
+@_ANCHORED_ONLY
+def test_settled_cleanup_logs_ownership_refusal_once(
+    tmp_path: pth.Path,
+    backup_record: _PublishRecord,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The disposal owner reports an unchanged replacement exactly once."""
+    destination, backup = next(iter(backup_record.backups.items()))
+    backup.unlink()
+    backup.write_text("foreign replacement", encoding="utf-8")
+
+    with (
+        _open_output_root(tmp_path) as output_fd,
+        caplog.at_level(logging.WARNING),
+    ):
+        failed = discard_settled_backups(
+            backup_record,
+            output_fd=output_fd,
+            output_root=tmp_path,
+        )
+
+    assert failed == {destination: backup}, (
+        "the ownership refusal must retain the replacement entry"
+    )
+    assert backup.read_text(encoding="utf-8") == "foreign replacement", (
+        "the entry that failed ownership verification must stay untouched"
+    )
+    warnings = [
+        record
+        for record in caplog.records
+        if record.levelno == logging.WARNING
+        and record.name == discard_settled_backups.__module__
+    ]
+    assert len(warnings) == 1, (
+        "the disposal orchestration boundary must own one warning per refusal"
+    )
+    assert str(backup) in warnings[0].message, (
+        "the warning must identify the retained backup"
+    )
+    assert str(destination) in warnings[0].message, (
+        "the warning must identify the destination protected by the backup"
+    )

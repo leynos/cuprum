@@ -22,11 +22,13 @@ import pytest
 from hypothesis import HealthCheck, example, given, settings
 from hypothesis import strategies as st
 
+import benchmarks._archive_cleanup as cleanup_module
 import benchmarks._archive_commit as commit_module
-import benchmarks._archive_durability as durability_module
+import benchmarks._archive_directory_cleanup as directory_cleanup_module
 import benchmarks._archive_fs as archive_fs
 import benchmarks._archive_rollback as rollback_module
 import benchmarks._archive_rollback_sync as rollback_sync_module
+import benchmarks._archive_sync as archive_sync_module
 from benchmarks._archive_rollback import RollbackIncompleteError
 from benchmarks._artefact_archive import extract_artefact_archive
 from cuprum.unittests._artefact_archive_support import (
@@ -340,9 +342,9 @@ def _patch_rollback_cleanup(
 ) -> None:
     """Install rollback durability and cleanup tracing wrappers."""
     real_sync_directory = rollback_sync_module._sync_directory_descriptor
-    real_discard = durability_module.discard_backup
-    real_remove_created = durability_module.remove_created_directories
-    real_sync_created_parents = durability_module._sync_verified_directories
+    real_discard = cleanup_module.discard_backup
+    real_remove_created = directory_cleanup_module.remove_created_directories
+    real_sync_created_parents = archive_sync_module._sync_verified_directories
 
     def sync_directory(descriptor: int, *, directory: pth.Path) -> None:
         """Trace a rollback directory sync before delegating."""
@@ -393,14 +395,14 @@ def _patch_rollback_cleanup(
         "_sync_directory_descriptor",
         sync_directory,
     )
-    monkeypatch.setattr(durability_module, "discard_backup", discard_backup)
+    monkeypatch.setattr(cleanup_module, "discard_backup", discard_backup)
     monkeypatch.setattr(
-        durability_module,
+        directory_cleanup_module,
         "remove_created_directories",
         remove_created_directories,
     )
     monkeypatch.setattr(
-        durability_module,
+        archive_sync_module,
         "_sync_verified_directories",
         sync_created_parents,
     )

@@ -2,14 +2,23 @@
 
 from __future__ import annotations
 
+import logging
 import typing as typ
 
 import pytest
 
+import benchmarks._archive_cleanup as cleanup
+import benchmarks._archive_disposal as disposal
 import benchmarks._archive_durability as durability
 from benchmarks._archive_fs import identity
 from benchmarks._archive_recovery import RollbackIncompleteError
-from benchmarks._archive_state import _PublishRecord, _RecoveryContext, _RollbackState
+from benchmarks._archive_state import (
+    _BackupOwner,
+    _PublishRecord,
+    _RecoveryContext,
+    _RollbackState,
+    _signature_of,
+)
 from cuprum.unittests._benchmark_publication_test_support import (
     ANCHORED_ONLY,
     parent_descriptor,
@@ -63,7 +72,7 @@ def test_failed_durable_disposal_is_reported_with_other_restore_failure(
     record, state = _restore_record(destination, backup)
     state.failures.append(OSError("another restore failed"))
     monkeypatch.setattr(durability, "_sync_rollback_directories", lambda *_: None)
-    monkeypatch.setattr(durability, "discard_backup", lambda *_args, **_kwargs: False)
+    monkeypatch.setattr(cleanup, "discard_backup", lambda *_args, **_kwargs: False)
 
     with (
         parent_descriptor(output_root) as output_fd,
@@ -82,11 +91,15 @@ def test_failed_durable_disposal_is_reported_with_other_restore_failure(
 
 
 @ANCHORED_ONLY
+@pytest.mark.parametrize("raise_refusal", [False, True])
 def test_clean_recovery_retries_transient_durable_disposal_failure(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: pth.Path,
+    caplog: pytest.LogCaptureFixture,
+    *,
+    raise_refusal: bool,
 ) -> None:
-    """A transient first failure is cleared by ordinary final cleanup retry."""
+    """A transient refusal or legacy false result clears on cleanup retry."""
     output_root = tmp_path / "output"
     staging_dir = tmp_path / "staging"
     output_root.mkdir()
@@ -96,23 +109,41 @@ def test_clean_recovery_retries_transient_durable_disposal_failure(
     backup.write_bytes(b"old")
     record, state = _restore_record(destination, backup)
     attempts = 0
+    real_discard = cleanup.discard_backup
+    refusal_error = cleanup._BackupRemovalRefusedError()
+    refusal_error.add_note("transient refusal")
 
-    def discard_once_then_succeed(*_args: object, **_kwargs: object) -> bool:
-        """Report one transient failure followed by a successful retry."""
+    def discard_once_then_succeed(
+        backup_path: pth.Path,
+        *,
+        owner: _BackupOwner,
+        output_fd: int,
+        output_root: pth.Path,
+    ) -> bool:
+        """Refuse once, then let the real adapter remove the owned backup."""
         nonlocal attempts
         attempts += 1
-        return attempts > 1
-
-    import benchmarks._archive_cleanup as cleanup
+        if attempts == 1:
+            if raise_refusal:
+                raise refusal_error
+            return False
+        return real_discard(
+            backup_path,
+            owner=owner,
+            output_fd=output_fd,
+            output_root=output_root,
+        )
 
     monkeypatch.setattr(durability, "_sync_rollback_directories", lambda *_: None)
-    monkeypatch.setattr(durability, "discard_backup", discard_once_then_succeed)
     monkeypatch.setattr(cleanup, "discard_backup", discard_once_then_succeed)
 
     with (
         parent_descriptor(output_root) as output_fd,
         parent_descriptor(staging_dir) as staging_fd,
+        caplog.at_level(logging.WARNING),
     ):
+        record.backup_signatures[destination] = _signature_of(backup.lstat())
+        record.backup_parents[destination] = identity(output_fd)
         context = _context(staging_dir, staging_fd, output_root, output_fd)
         durability.finalize_recovery(record, state, context)
 
@@ -121,6 +152,11 @@ def test_clean_recovery_retries_transient_durable_disposal_failure(
     assert destination not in record.backups, (
         "successful cleanup must forget the backup"
     )
+    assert not [
+        record
+        for record in caplog.records
+        if record.levelno == logging.WARNING and record.name == disposal.__name__
+    ], "a successful retry must not leave a disposal warning"
 
 
 @ANCHORED_ONLY
@@ -163,7 +199,7 @@ def test_disposal_pass_keeps_earlier_failures_and_continues_after_os_error(
         return True
 
     monkeypatch.setattr(durability, "_sync_rollback_directories", lambda *_: None)
-    monkeypatch.setattr(durability, "discard_backup", dispose_in_order)
+    monkeypatch.setattr(cleanup, "discard_backup", dispose_in_order)
 
     with (
         parent_descriptor(output_root) as output_fd,

@@ -16,6 +16,7 @@ import typing as typ
 import pytest
 
 import benchmarks._archive_ownership as ownership
+import benchmarks._archive_temporary_cleanup as temporary_cleanup
 from benchmarks._archive_fs import identity
 from benchmarks._archive_rollback import (
     _collect_unlink_failure,
@@ -345,7 +346,7 @@ def test_unremovable_restore_temporary_is_named_in_the_report(
     backup_signature = _file_signature(backup, follow_symlinks=False)
     assert backup_signature is not None, "the backup fixture must be inspectable"
     state = _RollbackState()
-    real_unlink = ownership._unlink_restore_entry
+    real_unlink = temporary_cleanup._unlink_restore_entry
 
     def refuse_restore_temp(parent_fd: int, name: str) -> None:
         """Refuse to remove any restore temporary, and chmod cannot help."""
@@ -364,7 +365,7 @@ def test_unremovable_restore_temporary_is_named_in_the_report(
         raise OSError(msg)
 
     monkeypatch.setattr(
-        "benchmarks._archive_ownership._unlink_restore_entry",
+        "benchmarks._archive_temporary_cleanup._unlink_restore_entry",
         refuse_restore_temp,
     )
     monkeypatch.setattr(

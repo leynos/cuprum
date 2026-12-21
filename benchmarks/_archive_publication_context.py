@@ -16,12 +16,9 @@ if typ.TYPE_CHECKING:
     import collections.abc as cabc
     import pathlib as pth
 
+    from benchmarks._archive_naming import TokenFactory
     from benchmarks._archive_publication import PublicationTarget
     from benchmarks._archive_state import _PublishRecord
-
-#: Source for generated staging, payload, backup, restore, and manifest names;
-#: *n* is the requested token size.
-type TokenFactory = cabc.Callable[[int], str]
 
 
 @dc.dataclass(frozen=True, slots=True)

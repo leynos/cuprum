@@ -15,8 +15,9 @@ import stat
 import typing as typ
 
 if typ.TYPE_CHECKING:
-    import collections.abc as cabc
     import pathlib as pth
+
+    from benchmarks._archive_naming import TokenFactory
 
 
 class _FileSignature(typ.NamedTuple):
@@ -122,7 +123,7 @@ class _RecoveryContext:
     output_root_fd: int
     output_root_identity: tuple[int, int]
     cause: BaseException
-    token_factory: cabc.Callable[[int], str]
+    token_factory: TokenFactory
 
 
 def _record_unique_identity(

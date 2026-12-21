@@ -11,6 +11,7 @@ from __future__ import annotations
 import errno
 import typing as typ
 
+from benchmarks._archive_backup_inspection import existing_backups
 from benchmarks._archive_fs import close_descriptor, identity
 from benchmarks._archive_manifest_directory import (
     MANIFEST_DIRECTORY_NAME,
@@ -21,7 +22,6 @@ from benchmarks._archive_manifest_directory import (
 from benchmarks._archive_manifests import (
     ManifestTarget,
     UnresolvedDestinations,
-    existing_backups,
     write_backup_manifest,
     write_unresolved_manifest,
 )
@@ -222,21 +222,34 @@ def _refresh_backup_manifest(
         Whether the manifest was rewritten, and the destinations whose
         backups could not be inspected.
     """
+    present: dict[pth.Path, pth.Path] = {}
+    uninspectable: list[pth.Path] = []
     try:
-        present, inspection_failures = existing_backups(
+        for outcome in existing_backups(
             record.backups,
             signatures=record.backup_signatures,
             target=_manifest_target(context),
             parent_identities=record.backup_parents,
-        )
+        ):
+            match outcome.status:
+                case "error":
+                    failure = outcome.failure
+                    if failure is None:
+                        failure = RuntimeError(
+                            "an inspection error outcome did not retain its exception"
+                        )
+                    note_failure(
+                        f"backup inspection for {outcome.destination}",
+                        failure,
+                    )
+                    uninspectable.append(outcome.destination)
+                case "present":
+                    present[outcome.destination] = outcome.backup
     except BaseException as exc:  # ruff: ignore[blind-except] - staging must be retained
         note_failure("backup inspection", exc)
         return False, tuple(record.backups)
-    for destination, exc in inspection_failures.items():
-        note_failure(f"backup inspection for {destination}", exc)
-    uninspectable = tuple(inspection_failures)
     if manifest_fd is None:
-        return False, uninspectable
+        return False, tuple(uninspectable)
     try:
         write_backup_manifest(
             present,
@@ -246,8 +259,8 @@ def _refresh_backup_manifest(
         )
     except BaseException as exc:  # ruff: ignore[blind-except] - staging must be retained
         note_failure("backup manifest", exc)
-        return False, uninspectable
-    return True, uninspectable
+        return False, tuple(uninspectable)
+    return True, tuple(uninspectable)
 
 
 def _manifest_state(
