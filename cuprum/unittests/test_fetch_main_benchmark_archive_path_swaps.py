@@ -16,6 +16,7 @@ import pytest
 
 import benchmarks._archive_fs as archive_fs
 import benchmarks._archive_publication as publication
+from benchmarks._archive_recovery import RollbackIncompleteError
 from benchmarks._artefact_archive import extract_artefact_archive
 from cuprum.unittests._artefact_archive_support import (
     archive_limits as _limits,
@@ -479,13 +480,19 @@ def test_moving_the_member_parent_after_it_is_opened_aborts_the_rename(
         parent_moved_after_opening,
     )
 
-    with pytest.raises(ValueError, match=r"output directory|destination directory"):
+    with pytest.raises(
+        RollbackIncompleteError, match="created directory changed before removal"
+    ) as caught:
         extract_artefact_archive(
             archive_bytes=_zip_bytes({"nested/baseline.json": b"{}"}),
             output_dir=output_dir,
             limits=_limits(),
         )
 
+    cause = caught.value.__cause__
+    assert isinstance(cause, ValueError), "the original rejection must survive"
+    assert "destination directory" in str(cause), "the moved parent must be rejected"
+    assert nested.is_dir(), "rollback must preserve the replacement directory"
     assert triggered, "the parent move must have run"
     assert not (nested / "baseline.json").exists(), (
         "the replacement parent must not receive the published file"

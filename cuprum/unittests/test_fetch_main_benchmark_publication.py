@@ -399,6 +399,73 @@ def test_failure_during_mode_application_restores_backup(
 
 
 @_ANCHORED_ONLY
+def test_staged_replacement_after_mode_application_is_rejected(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: pth.Path,
+) -> None:
+    """The install boundary rejects a staged inode swapped after mode setup."""
+    output_dir = tmp_path / "output"
+    output_dir.mkdir()
+    first = output_dir / "a.json"
+    first.write_text("keep-a", encoding="utf-8")
+    second = output_dir / "b.json"
+    second.write_text("keep-b", encoding="utf-8")
+    real_apply = commit_module._apply_staged_mode
+    swapped = False
+
+    def replace_staged_after_mode(
+        output: StagedOutput,
+        *,
+        payload_fd: int,
+        previous: _FileSignature | None,
+        expected_identity: tuple[int, int],
+    ) -> _FileSignature:
+        """Replace the second staged entry after mode verification returns."""
+        nonlocal swapped
+        signature = real_apply(
+            output,
+            payload_fd=payload_fd,
+            previous=previous,
+            expected_identity=expected_identity,
+        )
+        if output.destination.name == "b.json":
+            name = output.payload_parts[-1]
+            os.rename(
+                name,
+                f"{name}.replaced",
+                src_dir_fd=payload_fd,
+                dst_dir_fd=payload_fd,
+            )
+            descriptor = os.open(
+                name,
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL,
+                0o600,
+                dir_fd=payload_fd,
+            )
+            with os.fdopen(descriptor, "w", encoding="utf-8") as replacement:
+                replacement.write("foreign")
+            swapped = True
+        return signature
+
+    monkeypatch.setattr(commit_module, "_apply_staged_mode", replace_staged_after_mode)
+
+    with pytest.raises(ValueError, match="staged payload changed before installation"):
+        extract_artefact_archive(
+            archive_bytes=_zip_bytes({"a.json": b"new-a", "b.json": b"new-b"}),
+            output_dir=output_dir,
+            limits=_limits(),
+        )
+
+    assert swapped, "the staged entry must be replaced after mode application"
+    assert first.read_text(encoding="utf-8") == "keep-a", (
+        "an earlier published destination must be restored after the swap is rejected"
+    )
+    assert second.read_text(encoding="utf-8") == "keep-b", (
+        "the destination with a substituted staged payload must remain untouched"
+    )
+
+
+@_ANCHORED_ONLY
 @pytest.mark.skipif(
     sys.platform == "win32",
     reason="Windows chmod only toggles the read-only flag",

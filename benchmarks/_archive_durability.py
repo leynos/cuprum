@@ -141,20 +141,30 @@ def discard_settled_backups(
     return failed
 
 
+def _created_parent_identity(
+    record: _PublishRecord,
+    parent: pth.Path,
+) -> tuple[int, int] | None:
+    """Return the unambiguous creation-time identity of a surviving parent."""
+    observations = {
+        observed
+        for directory, observed in record.created_parents.items()
+        if directory.parent == parent
+    }
+    return next(iter(observations)) if len(observations) == 1 else None
+
+
 def _removed_parent_identities(
     record: _PublishRecord,
     context: _RecoveryContext,
-    removed: set[pth.Path],
+    parents_to_sync: set[pth.Path],
 ) -> dict[pth.Path, tuple[int, int]]:
-    """Return the surviving parents of *removed* directories with identities."""
+    """Return surviving parents of attempted removals with recorded identities."""
     parents: dict[pth.Path, tuple[int, int]] = {}
-    for directory in removed:
-        parent = directory.parent
-        if parent in removed:
-            continue
-        expected = record.created_parents.get(directory)
+    for parent in parents_to_sync:
+        expected = record.created.get(parent)
         if expected is None:
-            expected = record.created.get(parent)
+            expected = _created_parent_identity(record, parent)
         if expected is None and parent == context.output_root:
             expected = context.output_root_identity
         if expected is not None:
@@ -232,7 +242,7 @@ def _clean_up_after_rollback(
         errors.append(exc)
         return errors
     errors.extend(error for _, error in removal.failures)
-    parents = _removed_parent_identities(record, context, removal.removed)
+    parents = _removed_parent_identities(record, context, removal.parents)
     if parents:
         try:
             _sync_verified_directories(
@@ -242,6 +252,8 @@ def _clean_up_after_rollback(
             )
         except BaseException as exc:  # ruff: ignore[blind-except] - report all.
             errors.append(exc)
+    if removal.interruption is not None:
+        errors.append(removal.interruption)
     return errors
 
 

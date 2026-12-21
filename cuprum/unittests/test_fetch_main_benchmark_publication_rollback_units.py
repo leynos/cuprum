@@ -67,6 +67,7 @@ def _restore_pass(
     )
 
 
+@_ANCHORED_ONLY
 def test_restore_abandons_when_final_revalidation_fails(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: pth.Path,
@@ -123,6 +124,7 @@ def test_restore_abandons_when_final_revalidation_fails(
     assert state.failures, "the ownership loss must be reported"
 
 
+@_ANCHORED_ONLY
 def test_unlink_abandons_when_final_revalidation_fails(
     tmp_path: pth.Path,
 ) -> None:
@@ -149,6 +151,28 @@ def test_unlink_abandons_when_final_revalidation_fails(
     assert state.failures, "the recheck failure must be reported"
 
 
+def test_unlink_treats_confirmed_absence_as_settled(
+    tmp_path: pth.Path,
+) -> None:
+    """An output already removed during rollback needs no second removal."""
+    destination, published = _write_a_and_signature(tmp_path)
+    destination.unlink()
+    state = _RollbackState()
+
+    with _parent_descriptor(tmp_path) as parent_fd:
+        _collect_unlink_failure(
+            destination,
+            published,
+            state,
+            parent_fd=parent_fd,
+        )
+
+    assert not destination.exists(), "the confirmed-absent output stays absent"
+    assert destination not in state.failed, "absence is a settled removal outcome"
+    assert not state.failures, "confirmed absence adds no rollback failure"
+
+
+@_ANCHORED_ONLY
 def test_backup_open_failure_still_cleans_up_its_temporary(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: pth.Path,

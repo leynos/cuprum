@@ -5021,15 +5021,17 @@ step fails.
   which is retained for manual recovery.
 - Ownership is decided from an inode, size, modification-time, and
   permission-mode signature. Rollback refuses to overwrite a foreign writer, a
-  mode change, or a symlink, and reports the destination as unresolved instead.
-  The signature has a stated limit: a writer that rewrites the file in place
-  while preserving its inode, size, modification time, and mode cannot be
-  distinguished from the published file, so rollback may still treat that file
-  as owned. Change time is not included because a rename updates it. A replaced
-  destination's recorded permission mode is applied to the staged inode before
-  the rename, and the signature recorded for publication is that inode's, so a
-  refresh cannot widen a file the operator had restricted and the recorded
-  signature stays accurate without a post-rename change.
+  detected mode change, or a symlink, and reports the destination as unresolved
+  instead. The check is best-effort because inspection and replacement are
+  separate filesystem operations. The signature has a stated limit: a writer
+  that rewrites the file in place while preserving its inode, size,
+  modification time, and mode cannot be distinguished from the published file,
+  so rollback may still treat that file as owned. Change time is not included
+  because a rename updates it. A replaced destination's recorded permission
+  mode is applied to the staged inode before the rename, and the signature
+  recorded for publication is that inode's, so a refresh cannot widen a file
+  the operator had restricted and the recorded signature stays accurate without
+  a post-rename change.
 - On success every backup that can be removed is removed, except one that is
   itself a published destination, which is left alone; backup removal is
   best-effort, so a backup whose removal fails is reported and retained. On
@@ -5037,7 +5039,9 @@ step fails.
   removed when it had none, subject to the ownership checks above; a
   destination whose ownership changed or whose restore fails is left unresolved
   and reported, with staging retained. The directories the run actually created
-  are removed only while their identity is unchanged.
+  are removed only while their identity is unchanged. Staging cleanup removes
+  only recorded staging entries relative to the pinned staging descriptor; it
+  does not infer ownership from a matching pathname alone.
 - Backups, the manifests, replacements, and rollback changes are flushed and
   their directories synced by the durability pass in
   `benchmarks/_archive_durability.py`, which also drops settled backups. This
@@ -5050,6 +5054,26 @@ step fails.
   [#855](https://github.com/leynos/cuprum/issues/855). A restored destination
   keeps its backup until the restore's directory sync succeeds, so an
   incomplete restore still has a separate recovery copy.
+- `benchmarks/_archive_naming.py` defines `TokenFactory` and
+  `random_sibling_name`. It builds backup and restore-temporary basenames from
+  one generated token and rejects empty, dot, dot-dot, or slash-containing
+  tokens.
+- `benchmarks/_archive_sync.py` provides directory sync helpers. The verified
+  helpers reopen directories below a pinned root and check identity before
+  syncing; directory sync is a no-op on Windows.
+- `benchmarks/_archive_manifest_directory.py` creates, inspects, and removes
+  the backup manifest directory through the staging descriptor, checking its
+  recorded identity before removal.
+- `benchmarks/_archive_exclusive.py` provides exclusive file creation and
+  `apply_source_metadata`, shared by backup creation and restore temporaries.
+- `benchmarks/_archive_backup_copy.py` owns backup stream lifetimes and
+  creation identities. Its private copy helper is confined to backup creation,
+  and its buffered-sink context preserves an active copy failure when closing
+  also fails. Backup validation uses the identity captured at creation for both
+  links and copies.
+- The `Publisher` contract runs `preflight(outputs)` for all targets first,
+  then calls `replace(output)` once for each output. The former
+  `publish_staged_outputs` API is no longer available.
 - When rollback cannot finish, the staging directory is retained with
   `backup/manifest.json` and `backup/unresolved.json`, the latter listing
   outputs left pending, uninspectable, or still awaiting removal. Both

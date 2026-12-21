@@ -22,6 +22,22 @@ if typ.TYPE_CHECKING:
     from benchmarks._archive_state import _FileSignature
 
 
+def _require_staged_identity(output: StagedOutput, source_fd: int) -> None:
+    """Reject a staged entry replaced after its mode was applied."""
+    try:
+        observed = os.stat(
+            output.payload_parts[-1],
+            dir_fd=source_fd,
+            follow_symlinks=False,
+        )
+    except OSError as exc:
+        exc.add_note(f"while checking staged payload {output.destination}")
+        raise
+    if (observed.st_dev, observed.st_ino) != output.staged_identity:
+        msg = f"staged payload changed before installation: {output.destination}"
+        raise ValueError(msg)
+
+
 def _apply_staged_mode(
     output: StagedOutput,
     *,

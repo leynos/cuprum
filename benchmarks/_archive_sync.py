@@ -114,16 +114,32 @@ def _sync_verified_directories(
     root: pth.Path,
     directories: cabc.Mapping[pth.Path, tuple[int, int]],
 ) -> None:
-    """Sync each directory below *root*, deepest first, verifying identity."""
+    """Sync each directory below *root*, deepest first, verifying identity.
+
+    Ordinary failures are collected so one inaccessible parent does not prevent
+    other changed directories from being synced. Interruptions propagate.
+
+    Raises
+    ------
+    ExceptionGroup
+        If any directory sync failed, after all parents were attempted.
+    """
+    failures: list[OSError | ValueError] = []
     for directory, expected in sorted(
         directories.items(),
         key=lambda item: len(item[0].parts),
         reverse=True,
     ):
         relative = directory.relative_to(root)
-        _sync_verified_directory(
-            root_fd,
-            relative.parts,
-            expected=expected,
-            directory=directory,
-        )
+        try:
+            _sync_verified_directory(
+                root_fd,
+                relative.parts,
+                expected=expected,
+                directory=directory,
+            )
+        except (OSError, ValueError) as exc:
+            failures.append(exc)
+    if failures:
+        message = "directory sync failures"
+        raise ExceptionGroup(message, failures)

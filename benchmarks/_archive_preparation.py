@@ -17,7 +17,7 @@ import typing as typ
 from benchmarks._archive_backup_copy import (
     _BackupAttempt,
     _link_destination,
-    _require_copy_unchanged,
+    _require_created_backup_unchanged,
     _sync_file,
 )
 from benchmarks._archive_fs import identity
@@ -217,11 +217,7 @@ def _create_claimed_backup(
         # the copy descriptor that wrote the bytes, so a rejected backup is
         # still identified for cleanup and a replacement cannot be accepted.
         record = request.record
-        signature = (
-            _signature_of(backup_stat)
-            if created.linked
-            else _require_copy_unchanged(attempt, backup_stat, created)
-        )
+        signature = _require_created_backup_unchanged(attempt, backup_stat, created)
         if attempt.destination in record.backups:
             record.backup_signatures[attempt.destination] = signature
             record.backup_linked[attempt.destination] = created.linked

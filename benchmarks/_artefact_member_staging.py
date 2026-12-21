@@ -28,7 +28,6 @@ from benchmarks._artefact_ranges import _member_data_end
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
-    import pathlib as pth
     import zipfile
 
     from benchmarks._archive_layout import MemberPath, OutputTarget
@@ -138,6 +137,7 @@ class _MemberStager:
                 stream_member_to_disk(compressed, member, sink, self.budget)
                 sink.flush()
                 os.fsync(sink.fileno())
+                file_status = os.fstat(descriptor)
             except BaseException as stream_error:
                 _close_noting(sink, stream_error)
                 raise
@@ -145,6 +145,7 @@ class _MemberStager:
         return StagedOutput(
             destination=destination,
             payload_parts=(payload_name,),
+            staged_identity=(file_status.st_dev, file_status.st_ino),
         )
 
     def stage_all(self) -> tuple[StagedOutput, ...]:
@@ -255,26 +256,30 @@ def record_staged_signatures(
     """  # ruff: ignore[docstring-extraneous-exception] - the caller surfaces this.
     for output in outputs:
         signature, observed = _staged_observation(
-            payload_fd,
-            output.payload_parts[-1],
-            destination=output.destination,
+            output,
+            payload_fd=payload_fd,
         )
         record.staged[output.destination] = signature
         record.staged_identities[output.destination] = observed
 
 
 def _staged_observation(
-    payload_fd: int,
-    payload_name: str,
+    output: StagedOutput,
     *,
-    destination: pth.Path,
+    payload_fd: int,
 ) -> tuple[_FileSignature, tuple[int, int]]:
-    """Return one staged payload's signature and device/inode identity."""
+    """Return a staged signature after matching its writing descriptor identity."""
     try:
-        status = os.stat(payload_name, dir_fd=payload_fd, follow_symlinks=False)
+        status = os.stat(
+            output.payload_parts[-1], dir_fd=payload_fd, follow_symlinks=False
+        )
     except OSError as exc:
-        exc.add_note(f"while recording the staged payload for {destination}")
+        exc.add_note(f"while recording the staged payload for {output.destination}")
         raise
+    observed = (status.st_dev, status.st_ino)
+    if observed != output.staged_identity:
+        msg = f"staged payload changed after writing: {output.destination}"
+        raise ValueError(msg)
     return (
         _FileSignature(
             status.st_ino,
@@ -282,5 +287,5 @@ def _staged_observation(
             status.st_mtime_ns,
             stat.S_IMODE(status.st_mode),
         ),
-        (status.st_dev, status.st_ino),
+        observed,
     )

@@ -94,7 +94,7 @@ class RollbackIncompleteError(RuntimeError):
         """
         self.staging_dir = staging_dir
         self.unresolved = tuple(unresolved)
-        self.failures = tuple(f"{type(exc).__name__}: {exc}" for exc in failures)
+        self.failures = tuple(_failure_detail(exc) for exc in failures)
         pending = ", ".join(sorted(str(path) for path in self.unresolved))
         detail = f"; unresolved: {pending}" if pending else ""
         # The failure list proves recovery is genuinely incomplete even when
@@ -116,6 +116,13 @@ class RollbackIncompleteError(RuntimeError):
             f"rollback incomplete; recovery files retained in "
             f"{staging_dir} ({recovery}){detail}{trouble_detail}"
         )
+
+
+def _failure_detail(exc: BaseException) -> str:
+    """Format a rollback failure with any diagnostic notes it carries."""
+    detail = f"{type(exc).__name__}: {exc}"
+    notes = getattr(exc, "__notes__", ())
+    return f"{detail}; {'; '.join(notes)}" if notes else detail
 
 
 def _require_manifest_identity(
@@ -213,10 +220,12 @@ def _refresh_backup_manifest(
         present, uninspectable = existing_backups(
             record.backups,
             signatures=record.backup_signatures,
+            target=_manifest_target(context),
+            parent_identities=record.backup_parents,
         )
     except BaseException as exc:  # ruff: ignore[blind-except] - staging must be retained
         note_failure("backup inspection", exc)
-        return False, ()
+        return False, tuple(record.backups)
     if manifest_fd is None:
         return False, uninspectable
     try:

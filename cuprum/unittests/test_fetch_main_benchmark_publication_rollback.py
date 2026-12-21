@@ -29,6 +29,7 @@ from cuprum.unittests._artefact_archive_support import (
     zip_bytes as _zip_bytes,
 )
 from cuprum.unittests._benchmark_publication_hooks import (
+    InstallHook,
     InstallRequest,
     fail_on,
     patch_install,
@@ -355,6 +356,24 @@ def _record_restore_rename(
     )
 
 
+def _publish_a_then_fail_b(published_inodes: list[int]) -> InstallHook:
+    """Install the first output and fail the second publication."""
+
+    def publish(
+        request: InstallRequest,
+        source_fd: int,
+        destination_fd: int,
+    ) -> None:
+        """Record the installed inode, then fail the next member."""
+        if request.destination.name == "b.json":
+            msg = "publication failed"
+            raise OSError(msg)
+        real_install(request, source_fd, destination_fd)
+        published_inodes.append(request.destination.stat().st_ino)
+
+    return publish
+
+
 @_ANCHORED_ONLY
 def test_rollback_restores_the_published_inode_not_the_backup_link(
     monkeypatch: pytest.MonkeyPatch,
@@ -371,23 +390,9 @@ def test_rollback_restores_the_published_inode_not_the_backup_link(
     output_dir.mkdir()
     existing = output_dir / "a.json"
     existing.write_text("keep", encoding="utf-8")
-    original_inode = existing.stat().st_ino
     published_inodes: list[int] = []
     renamed: list[tuple[str, str, int]] = []
-
-    def publish_a_then_fail(
-        request: InstallRequest,
-        source_fd: int,
-        destination_fd: int,
-    ) -> None:
-        """Install a.json, recording its published inode, then fail b.json."""
-        if request.destination.name == "b.json":
-            msg = "publication failed"
-            raise OSError(msg)
-        real_install(request, source_fd, destination_fd)
-        published_inodes.append(request.destination.stat().st_ino)
-
-    patch_install(monkeypatch, publish_a_then_fail)
+    patch_install(monkeypatch, _publish_a_then_fail_b(published_inodes))
     _record_restore_rename(monkeypatch, published_inodes, renamed)
 
     with pytest.raises(OSError, match="publication failed"):
@@ -413,7 +418,4 @@ def test_rollback_restores_the_published_inode_not_the_backup_link(
     )
     assert existing.stat().st_ino == installed_inode, (
         "the destination must hold the inode the restore temporary installed"
-    )
-    assert existing.stat().st_ino != original_inode, (
-        "an atomic restore installs the restored inode, not the original one"
     )

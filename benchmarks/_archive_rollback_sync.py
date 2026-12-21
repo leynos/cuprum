@@ -10,6 +10,7 @@ restored files are retained and recovery reports incompletion.
 
 from __future__ import annotations
 
+import dataclasses as dc
 import errno
 import typing as typ
 
@@ -54,46 +55,56 @@ def _fail_directory_sync(
 def _rollback_directory_identities(
     record: _PublishRecord,
     context: _RecoveryContext,
-) -> dict[pth.Path, tuple[int, int]]:
+    state: _RollbackState,
+) -> tuple[dict[pth.Path, tuple[int, int]], set[pth.Path]]:
     """Collect the verified identity of every rollback-relevant directory."""
     identities: dict[pth.Path, tuple[int, int]] = {}
-    _record_unique_identity(
-        identities,
-        context.output_root,
-        context.output_root_identity,
-        subject="rollback directory",
+    conflicts: set[pth.Path] = set()
+    collector = _DirectoryIdentityCollector(identities, state, conflicts)
+    collector.add(
+        context.output_root, context.output_root_identity, "rollback directory"
     )
     for directory, expected in record.published_parents.items():
-        _record_unique_identity(
-            identities,
-            directory,
-            expected,
-            subject="destination directory",
-        )
+        collector.add(directory, expected, "destination directory")
     for directory, expected in record.created.items():
         if expected is not None:
-            _record_unique_identity(
-                identities,
-                directory,
-                expected,
-                subject="created directory",
-            )
+            collector.add(directory, expected, "created directory")
         parent_expected = record.created_parents.get(directory)
         if parent_expected is not None:
-            _record_unique_identity(
-                identities,
-                directory.parent,
-                parent_expected,
-                subject="created directory parent",
-            )
+            collector.add(directory.parent, parent_expected, "created directory parent")
     for destination, expected in record.backup_parents.items():
-        _record_unique_identity(
-            identities,
-            destination.parent,
-            expected,
-            subject="backup directory",
-        )
-    return identities
+        collector.add(destination.parent, expected, "backup directory")
+    return identities, conflicts
+
+
+@dc.dataclass(slots=True)
+class _DirectoryIdentityCollector:
+    """Collect directory identities and isolate conflicts to their owners."""
+
+    identities: dict[pth.Path, tuple[int, int]]
+    state: _RollbackState
+    conflicts: set[pth.Path]
+
+    def add(
+        self,
+        directory: pth.Path,
+        expected: tuple[int, int],
+        subject: str,
+    ) -> None:
+        """Record one directory identity without blocking unrelated directories."""
+        try:
+            _record_unique_identity(
+                self.identities,
+                directory,
+                expected,
+                subject=subject,
+            )
+        except OSError as exc:
+            self.conflicts.add(directory)
+            self.state.failures.append(exc)
+            affected = _affected_in(self.state, directory)
+            self.state.failed.update(affected)
+            self.state.resolved.difference_update(affected)
 
 
 def _require_directory_identity(
@@ -162,7 +173,7 @@ def _sync_rollback_directories(
     performs no cleanup, so an interruption leaves every backup in place.
     """
     try:
-        identities = _rollback_directory_identities(record, context)
+        identities, conflicts = _rollback_directory_identities(record, context, state)
         directories = {destination.parent for destination in state.changed}
         directories.update(directory.parent for directory in record.created)
         ordered = sorted(
@@ -171,7 +182,7 @@ def _sync_rollback_directories(
             reverse=True,
         )
         for directory in ordered:
-            expected = identities.get(directory)
+            expected = None if directory in conflicts else identities.get(directory)
             if expected is None:
                 msg = f"rollback directory identity was never recorded: {directory}"
                 failure = OSError(errno.ESTALE, msg, str(directory))

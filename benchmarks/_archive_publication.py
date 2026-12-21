@@ -1,18 +1,15 @@
 """Publication of validated benchmark artefact members.
 
-Members are staged under a pinned output-directory descriptor and moved into
-place only after every member has been validated. Publication requires
-``dir_fd``-relative operations and ``O_NOFOLLOW``; a platform without them is
-rejected before an output directory is created.
+Members are staged under a pinned output descriptor and moved only after
+validation. Required ``dir_fd``-relative operations and ``O_NOFOLLOW`` support
+are checked before output creation.
 
-All existing destinations are preflighted before the first replacement, and
-each destination is checked again immediately before its rename. Every
-directory component is opened relative to a verified parent descriptor, and
-the resolved output path is rewalked from the filesystem root without
-following links, so a swapped ancestor observed by a recheck aborts publication
-instead of redirecting it. Each recheck and the operation it guards are separate
-system calls, so a component moved after the final recheck and before the
-rename can still receive the member; that interval is outside the guarantee.
+Every destination is preflighted before replacement and rechecked immediately
+before rename. Directory components are opened through verified parent
+descriptors, and the output path is rewalked from the filesystem root without
+following links, so a detected ancestor swap aborts publication. Each recheck
+and its operation are separate system calls, so a component moved after the
+final recheck but before rename can still receive the member.
 
 This module owns one rename at a time and the containment that makes it safe.
 The publication transaction — backups, rollback, and recovery manifests —
@@ -27,6 +24,7 @@ from contextlib import contextmanager
 
 from benchmarks._archive_fs import identity, rename_entry
 from benchmarks._archive_leaf import leaf_mode, require_regular_leaf
+from benchmarks._archive_stage_apply import _require_staged_identity
 from benchmarks._archive_state import _file_signature_at, _FileSignature
 from benchmarks._archive_verify import (
     verify_opened_chain,
@@ -55,10 +53,14 @@ class StagedOutput:
         Absolute path the payload will be renamed onto.
     payload_parts : tuple[str, ...]
         Components of the payload path below the pinned payload directory.
+    staged_identity : tuple[int, int]
+        Device and inode observed through the writing descriptor after the
+        payload was flushed.
     """
 
     destination: pth.Path
     payload_parts: tuple[str, ...]
+    staged_identity: tuple[int, int]
 
 
 #: Callback invoked with each payload basename after its rename succeeds.
@@ -331,6 +333,7 @@ class Publisher:
                 output.payload_parts[:-1],
                 request=_ChainRequest(output.destination, create=False),
             ) as source_fd:
+                _require_staged_identity(output, source_fd)
                 self._require_unchanged_destination(
                     output,
                     parent_fd=parent_fd,

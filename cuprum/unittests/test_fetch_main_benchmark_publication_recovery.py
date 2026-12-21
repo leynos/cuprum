@@ -8,6 +8,7 @@ restore.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import pathlib as pth
@@ -17,6 +18,8 @@ import pytest
 
 import benchmarks._archive_backup_copy as backup_copy_module
 import benchmarks._archive_cleanup as cleanup_module
+import benchmarks._archive_manifests as manifests_module
+import benchmarks._archive_recovery as recovery_module
 from benchmarks._archive_ownership import leaf_signature as _real_leaf_signature
 from benchmarks._archive_restore import (
     _replace_entry as _real_replace_entry,
@@ -39,6 +42,7 @@ from cuprum.unittests._benchmark_publication_hooks import (
     patch_install,
     real_install,
 )
+from cuprum.unittests._benchmark_publication_test_support import ANCHORED_ONLY
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
@@ -192,6 +196,9 @@ def _raise_oserror(*_args: object, **_kwargs: object) -> None:
 def _raise_interrupt(*_args: object, **_kwargs: object) -> None:
     """Interrupt the operation."""
     raise KeyboardInterrupt
+
+
+pytestmark = ANCHORED_ONLY
 
 
 def test_unremovable_new_output_is_recorded(
@@ -414,7 +421,6 @@ def test_inaccessible_backup_is_retained(
         "benchmarks._archive_preparation._link_destination",
         record_backup,
     )
-    monkeypatch.setattr(pth.Path, "lstat", _stateful_stat(state))
     patch_install(
         monkeypatch,
         _fail_publication(
@@ -424,6 +430,18 @@ def test_inaccessible_backup_is_retained(
             fail_a_restore=True,
         ),
     )
+
+    @contextlib.contextmanager
+    def fail_backup_parent(
+        *_args: object,
+        **_kwargs: object,
+    ) -> cabc.Iterator[int | None]:
+        """Make the descriptor-relative recovery probe unavailable."""
+        msg = "backup parent unavailable"
+        raise OSError(msg)
+        yield None
+
+    monkeypatch.setattr(manifests_module, "open_existing_parent", fail_backup_parent)
 
     with pytest.raises(
         RollbackIncompleteError,
@@ -454,7 +472,6 @@ def test_inaccessible_backup_is_retained(
         "the uninspectable backup must not be listed as confirmed present"
     )
     assert len(prepared) == 1, "exactly one pre-existing destination was backed up"
-    monkeypatch.setattr(pth.Path, "lstat", _REAL_LSTAT)
     assert prepared[0].read_text(encoding="utf-8") == "keep", (
         "the retained backup must still hold the original bytes"
     )
@@ -505,38 +522,66 @@ def test_interrupted_manifest_update_retains_staging(
     _single_staging_dir(output_dir)
 
 
-def test_manifest_failure_detail_is_reported(
+def _prepare_manifest_failure(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: pth.Path,
-) -> None:
-    """A failed manifest write keeps its detail and marks the manifest stale."""
+) -> pth.Path:
+    """Force an incomplete rollback that needs a backup manifest rewrite."""
     output_dir = tmp_path / "output"
     output_dir.mkdir()
-    # Leaving `a.json` absent makes rollback attempt a removal, which the
-    # refused unlink turns into a recorded failure and thus incomplete
-    # recovery -- the only path that writes the manifests.
     monkeypatch.setattr(
         "benchmarks._archive_rollback._unlink_entry",
         _refuse_output_unlink,
     )
     patch_install(
         monkeypatch,
-        _fail_publication(
-            {},
-            monkeypatch=monkeypatch,
-            fail_name="b.json",
-        ),
+        _fail_publication({}, monkeypatch=monkeypatch, fail_name="b.json"),
     )
 
     def refuse_manifest(*_args: object, **_kwargs: object) -> None:
-        """Fail the backup-manifest rewrite with a recognizable message."""
+        """Fail the backup-manifest rewrite."""
         msg = "disk went away"
         raise OSError(msg)
 
-    monkeypatch.setattr(
-        "benchmarks._archive_recovery.write_backup_manifest",
-        refuse_manifest,
-    )
+    monkeypatch.setattr(recovery_module, "write_backup_manifest", refuse_manifest)
+    return output_dir
+
+
+def test_backup_manifest_probe_failure_is_reported_as_stale(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: pth.Path,
+) -> None:
+    """An inaccessible manifest probe cannot claim it is missing or refreshed."""
+    output_dir = _prepare_manifest_failure(monkeypatch, tmp_path)
+
+    def refuse_probe(*_args: object, **_kwargs: object) -> bool:
+        """Fail inspection of the backup manifest."""
+        msg = "probe unavailable"
+        raise OSError(msg)
+
+    monkeypatch.setattr(recovery_module, "backup_manifest_exists", refuse_probe)
+
+    with pytest.raises(RollbackIncompleteError) as caught:
+        extract_artefact_archive(
+            archive_bytes=_two_member_archive(),
+            output_dir=output_dir,
+            limits=_limits(),
+        )
+
+    message = str(caught.value)
+    assert "probe unavailable" in message, "the manifest probe error must be reported"
+    assert "stale" in message, "an uninspectable manifest must be reported stale"
+    assert "missing" not in message, "probe failure must not imply manifest absence"
+    assert "refreshed" not in message, "probe failure must not imply refresh success"
+    _single_staging_dir(output_dir)
+
+
+def test_manifest_failure_detail_is_reported(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: pth.Path,
+) -> None:
+    """A failed manifest write keeps its detail and marks the manifest stale."""
+    output_dir = _prepare_manifest_failure(monkeypatch, tmp_path)
 
     with pytest.raises(RollbackIncompleteError, match="rollback incomplete") as caught:
         extract_artefact_archive(

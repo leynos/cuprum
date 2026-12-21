@@ -12,6 +12,7 @@ import dataclasses as dc
 import os
 import shutil
 import typing as typ
+from contextlib import contextmanager
 
 from benchmarks._archive_exclusive import (
     _open_exclusive_at,
@@ -74,14 +75,38 @@ def _require_copied_source(
 def _discard_partial_backup(
     attempt: _BackupAttempt,
     error: BaseException,
+    expected: tuple[int, int] | None,
 ) -> None:
     """Remove a partial copy, noting a removal failure on *error*."""
+    if expected is None:
+        error.add_note(f"partial backup identity unavailable: {attempt.backup}")
+        return
     try:
+        status = os.stat(
+            attempt.backup_name, dir_fd=attempt.parent_fd, follow_symlinks=False
+        )
+        if (status.st_dev, status.st_ino) != expected:
+            error.add_note(f"partial backup changed before cleanup: {attempt.backup}")
+            return
         os.unlink(attempt.backup_name, dir_fd=attempt.parent_fd)
     except FileNotFoundError:
         return
     except OSError as unlink_error:
         error.add_note(f"cannot remove partial backup {attempt.backup}: {unlink_error}")
+
+
+@contextmanager
+def _closing_sink(sink: typ.IO[bytes]) -> cabc.Iterator[None]:
+    """Close the buffered sink without replacing an active failure."""
+    try:
+        yield
+    except BaseException as active:
+        try:
+            sink.close()
+        except OSError as close_error:
+            active.add_note(f"backup sink could not be closed: {close_error}")
+        raise
+    sink.close()
 
 
 def _copy_to_backup(attempt: _BackupAttempt) -> _BackupCreation:
@@ -99,35 +124,41 @@ def _copy_to_backup(attempt: _BackupAttempt) -> _BackupCreation:
                 source_stat,
                 attempt.expected,
             )
-            sink = _open_exclusive_at(
-                attempt.parent_fd,
-                attempt.backup_name,
-                on_created=attempt.on_created,
-                backup=attempt.backup,
+            return _copy_into_claimed_backup(attempt, source, source_stat)
+
+
+def _copy_into_claimed_backup(
+    attempt: _BackupAttempt,
+    source: typ.IO[bytes],
+    source_stat: os.stat_result,
+) -> _BackupCreation:
+    """Write and identify the backup, retaining ownership across failures."""
+    sink = _open_exclusive_at(
+        attempt.parent_fd,
+        attempt.backup_name,
+        on_created=attempt.on_created,
+        backup=attempt.backup,
+    )
+    sink_fd = sink.fileno()
+    created_identity: tuple[int, int] | None = None
+    try:
+        with closing_descriptor(sink_fd), _closing_sink(sink):
+            status = os.fstat(sink_fd)
+            created_identity = (status.st_dev, status.st_ino)
+            shutil.copyfileobj(source, sink, length=_COPY_CHUNK_BYTES)
+            sink.flush()
+            # The opened source supplies metadata even if its name changes.
+            apply_source_metadata(attempt.backup, sink_fd, source_stat)
+            os.fsync(sink_fd)
+            status = os.fstat(sink_fd)
+            return _BackupCreation(
+                linked=False,
+                signature=_signature_of(status),
+                identity=(status.st_dev, status.st_ino),
             )
-            sink_fd = sink.fileno()
-            creation: _BackupCreation | None = None
-            try:
-                with closing_descriptor(sink_fd), sink:
-                    shutil.copyfileobj(source, sink, length=_COPY_CHUNK_BYTES)
-                    sink.flush()
-                    # Apply the metadata read from the open source, so a path
-                    # that changes underneath cannot contribute its mode or time.
-                    apply_source_metadata(attempt.backup, sink_fd, source_stat)
-                    os.fsync(sink_fd)
-                    status = os.fstat(sink_fd)
-                    creation = _BackupCreation(
-                        linked=False,
-                        signature=_signature_of(status),
-                        identity=(status.st_dev, status.st_ino),
-                    )
-            except BaseException as error:
-                _discard_partial_backup(attempt, error)
-                raise
-    if creation is None:
-        msg = f"copied backup identity unavailable: {attempt.backup}"
-        raise ValueError(msg)
-    return creation
+    except BaseException as error:
+        _discard_partial_backup(attempt, error, created_identity)
+        raise
 
 
 def _copy_destination(attempt: _BackupAttempt) -> _BackupCreation:
@@ -146,11 +177,14 @@ def _copy_destination(attempt: _BackupAttempt) -> _BackupCreation:
 def _link_destination(attempt: _BackupAttempt) -> _BackupCreation:
     """Hard-link *destination* to *backup* below *parent_fd*, or copy.
 
+    The link's identity is captured from the destination immediately after
+    linking, before a later stat of the backup name can observe a replacement.
+    A copy reads its signature and identity from the open sink descriptor.
+
     Returns
     -------
     _BackupCreation
-        The backup's identity and, for a copy, the signature read from its
-        open descriptor before it was closed.
+        The backup's identity and signature, or a linked or copied marker.
     """
     try:
         os.link(
@@ -163,7 +197,16 @@ def _link_destination(attempt: _BackupAttempt) -> _BackupCreation:
     except OSError:
         return _copy_destination(attempt)
     attempt.on_created()
-    return _BackupCreation(linked=True)
+    source_stat = os.stat(
+        attempt.destination.name,
+        dir_fd=attempt.parent_fd,
+        follow_symlinks=False,
+    )
+    return _BackupCreation(
+        linked=True,
+        signature=_signature_of(source_stat),
+        identity=(source_stat.st_dev, source_stat.st_ino),
+    )
 
 
 def _sync_file(
@@ -184,26 +227,25 @@ def _sync_file(
         os.fsync(descriptor)
 
 
-def _require_copy_unchanged(
+def _require_created_backup_unchanged(
     attempt: _BackupAttempt,
     backup_stat: os.stat_result,
     created: _BackupCreation,
 ) -> _FileSignature:
-    """Return the copy's recorded signature after confirming its entry.
+    """Return the created backup's signature after confirming its entry.
 
     Returns
     -------
     _FileSignature
-        The signature observed through the descriptor that wrote the copy.
+        The signature captured from the linked source or writing descriptor.
 
     Raises
     ------
     ValueError
-        If the created copy's entry no longer matches the descriptor it was
-        written through.
+        If the backup entry no longer matches the identity captured at creation.
     """
     if created.identity is None or created.signature is None:
-        msg = f"copied backup identity unavailable: {attempt.backup}"
+        msg = f"backup identity unavailable: {attempt.backup}"
         raise ValueError(msg)
     if (backup_stat.st_dev, backup_stat.st_ino) != created.identity:
         msg = f"backup changed before validation: {attempt.backup}"

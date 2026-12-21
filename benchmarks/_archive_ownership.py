@@ -83,6 +83,14 @@ class _OwnershipRecheck:
 def leaf_signature(parent_fd: int, name: str) -> _FileSignature | None:
     """Return *name*'s signature below *parent_fd* without following links.
 
+    Parameters
+    ----------
+    parent_fd : int
+        Borrowed descriptor for the directory containing the entry.
+    name : str
+        Single relative basename. ``dir_fd`` does not anchor an absolute path,
+        and ``follow_symlinks=False`` applies only to the final component.
+
     Returns
     -------
     _FileSignature or None

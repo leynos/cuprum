@@ -1,28 +1,16 @@
-"""Rollback phase of the benchmark artefact publication transaction.
+"""Ownership-checked rollback for benchmark artefact publication.
 
-:mod:`benchmarks._archive_commit` backs up every destination it is about to
-replace and records the ownership signature each rename publishes. When a step
-fails, this module restores or removes every destination this run replaced:
-a backed-up destination is restored from its backup, and a destination that did
-not exist before is removed.
+Commit records each renamed output's signature. Recovery restores replaced
+files from backups and removes newly created outputs through the pinned output
+root and verified parents. Foreign entries remain untouched, and incomplete
+recovery retains staging and manifests with ``RollbackIncompleteError`` chained
+to the original failure.
 
-Every rollback mutation runs through the output root's pinned descriptor and a
-destination parent whose identity still matches the one recorded before the
-rename. Rollback refuses to touch a path another writer, or a replacement
-parent directory, has taken. One that cannot finish retains the staging
-directory with a recovery manifest, records the unresolved outputs, and raises
-:class:`RollbackIncompleteError` chained to the original failure.
-
-Ownership is inferred from signatures, so a destination whose own inode was
-replaced by the staged payload is restored atomically: the backup is copied to
-a sibling and renamed into place, never held open while the path is unlinked.
-
-The ownership recheck and the destructive step it guards are separate system
-calls, so a writer that acts between them can still lose its file; that
-interval is outside the guarantee. A hard-linked backup also shares its inode
-with the destination at the moment it is taken, so a writer that rewrites the
-destination in place can alter the backup too; see
-[#855](https://github.com/leynos/cuprum/issues/855).
+Restoration copies the backup to a sibling and atomically renames it over the
+published inode. Ownership checks and mutations remain separate system calls,
+so a writer acting between them can still lose its entry. Hard-link backups
+also share the original inode and can be altered by in-place writers, as
+tracked in https://github.com/leynos/cuprum/issues/855.
 """
 
 from __future__ import annotations
@@ -147,10 +135,6 @@ class _RestoreAttempt:
     temporary_name: str | None = None
     temporary_signature: _FileSignature | None = None
 
-    def claim(self) -> None:
-        """Record that the restore temporary exists and must be cleaned up."""
-        self.created = True
-
     def stage(self) -> None:
         """Create and fill the restore temporary beside its destination."""
         target = self.target
@@ -168,12 +152,24 @@ class _RestoreAttempt:
             target.destination,
         )
         temporary_path = target.destination.parent / temporary_name
+
+        def claim() -> None:
+            """Record the created name before reading its identity."""
+            self.created = True
+            self.temporary_name = temporary_name
+            self.temporary = _RestoreTemporary(
+                parent_fd=target.parent_fd,
+                name=temporary_name,
+                destination=temporary_path,
+                expected=None,
+            )
+
         # Ownership is recorded as soon as the exclusive open returns, before
         # the backup opens, so a backup-open failure still leaves it tracked.
         sink = _open_exclusive_at(
             target.parent_fd,
             temporary_name,
-            on_created=self.claim,
+            on_created=claim,
             backup=temporary_path,
         )
         sink_fd = sink.fileno()
@@ -235,6 +231,11 @@ def _restore_backup(target: _UndoTarget, rollback: _RollbackPass) -> None:
     try:
         attempt.run()
     except (OSError, ValueError) as exc:
+        if attempt.temporary is not None and attempt.temporary.expected is None:
+            exc.add_note(
+                f"restore temporary retained because its identity is unknown: "
+                f"{attempt.temporary.destination}"
+            )
         rollback.state.failures.append(exc)
         rollback.state.failed.add(target.destination)
     finally:
@@ -251,6 +252,10 @@ def _collect_unlink_failure(
 ) -> None:
     """Unlink *destination* when ownership still holds, recording failures."""
     try:
+        # A previous removal attempt may already have settled this output.
+        # Absence is safe only on the no-backup path handled here.
+        if leaf_signature(parent_fd, destination.name) is None:
+            return
         if not _recheck_owned(
             destination,
             signature,

@@ -14,7 +14,9 @@ import pytest
 
 import benchmarks._archive_ownership as ownership
 from benchmarks._archive_ownership import _still_owned
+from benchmarks._archive_publication import StagedOutput
 from benchmarks._archive_state import _file_signature, _FileSignature, _PublishRecord
+from benchmarks._artefact_member_staging import record_staged_signatures
 from cuprum.unittests._benchmark_publication_test_support import (
     ANCHORED_ONLY,
     parent_descriptor,
@@ -165,22 +167,30 @@ def test_published_destination_is_owned_by_its_staged_signature(
     Ownership is inferred from that signature, so the record must describe the
     file the rename actually installed rather than the file it replaced.
     """
-    staged = tmp_path / "staged"
+    payload_dir = tmp_path / "payload"
+    payload_dir.mkdir()
+    staged = payload_dir / "staged"
     staged.write_text("payload", encoding="utf-8")
     destination = tmp_path / "a.json"
     destination.write_text("old", encoding="utf-8")
-    staged_signature = _file_signature(staged)
-    assert staged_signature is not None, "the staged fixture must be inspectable"
     record = _PublishRecord()
-    record.staged[destination] = staged_signature
-    record.expected[destination] = _file_signature(destination)
+    with parent_descriptor(payload_dir) as payload_fd:
+        record_staged_signatures(
+            [
+                StagedOutput(
+                    destination=destination,
+                    payload_parts=("staged",),
+                    staged_identity=(staged.stat().st_dev, staged.stat().st_ino),
+                )
+            ],
+            payload_fd=payload_fd,
+            record=record,
+        )
 
-    # The publication rename moves the staged inode under the destination name.
-    staged.replace(destination)
-
-    assert _file_signature(destination) == record.staged[destination], (
-        "the destination must carry exactly the recorded staged signature"
+    assert record.staged[destination] == _file_signature(staged), (
+        "the staged record must capture the payload signature"
     )
-    assert _file_signature(destination) != record.expected[destination], (
-        "the signature recorded before publication must no longer match"
-    )
+    assert record.staged_identities[destination] == (
+        staged.stat().st_dev,
+        staged.stat().st_ino,
+    ), "the staged record must capture the payload device and inode"

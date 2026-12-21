@@ -34,6 +34,7 @@ from cuprum.unittests._benchmark_publication_hooks import (
     patch_install,
     real_install,
 )
+from cuprum.unittests._benchmark_publication_test_support import ANCHORED_ONLY
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
@@ -41,6 +42,8 @@ if typ.TYPE_CHECKING:
 
     from benchmarks._archive_commit import Publication
     from benchmarks._archive_publication import StagedOutput
+
+pytestmark = ANCHORED_ONLY
 
 
 def test_keyboard_interrupt_rolls_back_publication(

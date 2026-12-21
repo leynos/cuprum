@@ -18,6 +18,7 @@ from hypothesis import strategies as st
 
 from benchmarks._archive_cleanup import missing_directories
 from benchmarks._archive_manifests import existing_backups
+from benchmarks._archive_naming import random_sibling_name
 from benchmarks._archive_ownership import _classify_ownership
 from benchmarks._archive_state import _FileSignature, _signature_of
 from benchmarks._artefact_member_staging import _require_single_component
@@ -341,3 +342,10 @@ def test_require_single_component_accepts_only_single_components(
     else:
         with pytest.raises(ValueError, match="non-component basename"):
             _require_single_component(value, source="token_factory")
+
+
+@pytest.mark.parametrize("token", ["", ".", "..", "folder/name"])
+def test_sibling_name_rejects_non_component_tokens(token: str) -> None:
+    """Generated sibling names cannot inject a path component."""
+    with pytest.raises(ValueError, match="non-component suffix"):
+        random_sibling_name(".backup", token_factory=lambda _size: token)

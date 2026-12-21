@@ -25,6 +25,7 @@ from benchmarks._archive_fs import closing_descriptor, identity
 from benchmarks._archive_manifest_directory import _MANIFEST_NAME, _UNRESOLVED_NAME
 from benchmarks._archive_state import _signature_of
 from benchmarks._archive_sync import _sync_directory_descriptor
+from benchmarks._archive_walk import open_existing_parent
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
@@ -51,6 +52,16 @@ class ManifestTarget:
     output_root: pth.Path
     output_fd: int
     output_identity: tuple[int, int]
+
+
+@dc.dataclass(frozen=True, slots=True)
+class _BackupInspection:
+    """Inputs for inspecting one retained recovery backup."""
+
+    signature: _FileSignature | None
+    signatures_recorded: bool
+    target: ManifestTarget | None
+    parent_identity: tuple[int, int] | None
 
 
 @dc.dataclass(frozen=True, slots=True)
@@ -214,6 +225,8 @@ def existing_backups(
     backups: cabc.Mapping[pth.Path, pth.Path],
     *,
     signatures: cabc.Mapping[pth.Path, _FileSignature] | None = None,
+    target: ManifestTarget | None = None,
+    parent_identities: cabc.Mapping[pth.Path, tuple[int, int]] | None = None,
 ) -> tuple[dict[pth.Path, pth.Path], tuple[pth.Path, ...]]:
     """Split backups into confirmed-present ones and uninspectable ones.
 
@@ -224,6 +237,11 @@ def existing_backups(
     signatures : collections.abc.Mapping[pathlib.Path, _FileSignature] or None
         Recorded identity for each backup. When supplied, a backup that is no
         longer a regular file with that identity is uninspectable.
+    target : ManifestTarget or None
+        Pinned output root used for descriptor-relative inspection. Production
+        recovery supplies this so path replacement cannot redirect a probe.
+    parent_identities : collections.abc.Mapping[pathlib.Path, tuple[int, int]] or None
+        Recorded identities for backup parent directories, keyed by destination.
 
     Returns
     -------
@@ -235,23 +253,99 @@ def existing_backups(
     present: dict[pth.Path, pth.Path] = {}
     uninspectable: list[pth.Path] = []
     for destination, backup in backups.items():
-        try:
-            file_stat = backup.lstat()
-        except FileNotFoundError:
-            continue
-        except OSError:
+        status = _backup_status(
+            backup,
+            _BackupInspection(
+                signature=(signatures or {}).get(destination),
+                signatures_recorded=signatures is not None,
+                target=target,
+                parent_identity=(parent_identities or {}).get(destination),
+            ),
+        )
+        if status == "uninspectable":
             uninspectable.append(destination)
             continue
-        if not stat.S_ISREG(file_stat.st_mode):
-            uninspectable.append(destination)
-            continue
-        if signatures is not None and signatures.get(destination) != _signature_of(
-            file_stat
-        ):
-            uninspectable.append(destination)
-            continue
-        present[destination] = backup
+        if status == "present":
+            present[destination] = backup
     return present, tuple(uninspectable)
+
+
+def _backup_status(
+    backup: pth.Path,
+    inspection: _BackupInspection,
+) -> typ.Literal["present", "missing", "uninspectable"]:
+    """Classify one backup entry after checking its recorded identity."""
+    try:
+        file_stat = (
+            _inspect_backup_by_path(backup)
+            if inspection.target is None
+            else _inspect_recorded_backup(
+                backup,
+                target=inspection.target,
+                expected_parent=inspection.parent_identity,
+            )
+        )
+    except (OSError, ValueError):
+        return "uninspectable"
+    if file_stat is None:
+        return "missing"
+    if not stat.S_ISREG(file_stat.st_mode):
+        return "uninspectable"
+    if inspection.signatures_recorded and inspection.signature != _signature_of(
+        file_stat
+    ):
+        return "uninspectable"
+    return "present"
+
+
+def _inspect_backup_by_path(backup: pth.Path) -> os.stat_result | None:
+    """Inspect an unanchored backup for pure path-based callers."""
+    try:
+        return backup.lstat()
+    except FileNotFoundError:
+        return None
+
+
+def _inspect_recorded_backup(
+    backup: pth.Path,
+    *,
+    target: ManifestTarget,
+    expected_parent: tuple[int, int] | None,
+) -> os.stat_result | None:
+    """Inspect one backup only through its recorded directory identity."""
+    relative = _relative_recorded_backup(backup, target, expected_parent)
+    with open_existing_parent(
+        target.output_fd,
+        relative.parts[:-1],
+        destination=backup,
+    ) as parent_fd:
+        if parent_fd is None or identity(parent_fd) != expected_parent:
+            raise OSError(errno.ESTALE, f"backup parent changed: {backup.parent}")
+        return _stat_backup_entry(parent_fd, relative.parts[-1])
+
+
+def _relative_recorded_backup(
+    backup: pth.Path,
+    target: ManifestTarget,
+    expected_parent: tuple[int, int] | None,
+) -> pth.Path:
+    """Validate the output root and return a recorded backup's relative path."""
+    if expected_parent is None:
+        raise OSError(errno.ESTALE, f"backup parent identity unavailable: {backup}")
+    if identity(target.output_fd) != target.output_identity:
+        raise OSError(errno.ESTALE, f"output directory changed: {target.output_root}")
+    try:
+        return backup.relative_to(target.output_root)
+    except ValueError as exc:
+        raise OSError(errno.EINVAL, f"backup is outside output root: {backup}") from exc
+
+
+def _stat_backup_entry(parent_fd: int, name: str) -> os.stat_result | None:
+    """Stat a backup entry without following links, preserving confirmed absence."""
+    try:
+        return os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return None
 
 
 def write_unresolved_manifest(

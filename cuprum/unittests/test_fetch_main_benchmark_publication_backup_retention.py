@@ -240,20 +240,31 @@ def _owners_for(
     }
 
 
-@_ANCHORED_ONLY
-def test_discard_backups_continues_after_a_parent_lookup_failure(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.fixture
+def backup_inventory(
     tmp_path: pth.Path,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    """One unreadable backup parent must not strand the remaining backups."""
+) -> dict[pth.Path, pth.Path]:
+    """Create two destination-local backups for cleanup continuation tests."""
     first = tmp_path / "first.backup"
     second = tmp_path / "second.backup"
     first.write_text("first", encoding="utf-8")
     second.write_text("second", encoding="utf-8")
-    first_destination = tmp_path / "first.json"
-    second_destination = tmp_path / "second.json"
-    backups = {first_destination: first, second_destination: second}
+    return {
+        tmp_path / "first.json": first,
+        tmp_path / "second.json": second,
+    }
+
+
+@_ANCHORED_ONLY
+def test_discard_backups_continues_after_a_parent_lookup_failure(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: pth.Path,
+    backup_inventory: dict[pth.Path, pth.Path],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """One unreadable backup parent must not strand the remaining backups."""
+    first_destination, first = next(iter(backup_inventory.items()))
+    _second_destination, second = list(backup_inventory.items())[1]
     real_open = cleanup_module.open_existing_parent
     monkeypatch.setattr(
         cleanup_module,
@@ -262,10 +273,10 @@ def test_discard_backups_continues_after_a_parent_lookup_failure(
     )
 
     with _open_output_root(tmp_path) as output_fd:
-        owners = _owners_for(backups, identity(output_fd))
+        owners = _owners_for(backup_inventory, identity(output_fd))
         with caplog.at_level(logging.WARNING):
             failed = discard_backups(
-                backups,
+                backup_inventory,
                 owners=owners,
                 output_fd=output_fd,
                 output_root=tmp_path,

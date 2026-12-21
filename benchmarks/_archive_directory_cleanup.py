@@ -36,6 +36,8 @@ class CreatedDirectoryRemoval:
 
     removed: set[pth.Path] = dc.field(default_factory=set)
     failures: list[tuple[pth.Path, OSError]] = dc.field(default_factory=list)
+    parents: set[pth.Path] = dc.field(default_factory=set)
+    interruption: BaseException | None = None
 
 
 def remove_created_directories(
@@ -65,6 +67,26 @@ def remove_created_directories(
         The directories removed and the failures that retained the others.
     """
     result = CreatedDirectoryRemoval()
+    try:
+        _remove_directory_entries(
+            result,
+            directories,
+            root_fd=root_fd,
+            output_root=output_root,
+        )
+    except BaseException as exc:  # ruff: ignore[blind-except] - sync completed removals before reporting.
+        result.interruption = exc
+    return result
+
+
+def _remove_directory_entries(
+    result: CreatedDirectoryRemoval,
+    directories: cabc.Mapping[pth.Path, tuple[int, int] | None],
+    *,
+    root_fd: int,
+    output_root: pth.Path,
+) -> None:
+    """Remove each recorded directory while retaining progress on interruption."""
     for directory, expected in sorted(
         directories.items(),
         key=lambda item: len(item[0].parts),
@@ -78,6 +100,7 @@ def remove_created_directories(
             ))
             continue
         try:
+            result.parents.add(directory.parent)
             did_remove = _remove_created_directory(
                 directory,
                 expected,
@@ -96,7 +119,6 @@ def remove_created_directories(
             continue
         if did_remove:
             result.removed.add(directory)
-    return result
 
 
 def _rmdir_owned_entry(
@@ -110,15 +132,12 @@ def _rmdir_owned_entry(
     except FileNotFoundError:
         return False
     if (status.st_dev, status.st_ino) != expected:
-        return False
+        msg = f"created directory changed before removal: {name}"
+        raise OSError(errno.ESTALE, msg, name)
     try:
         os.rmdir(name, dir_fd=parent_fd)
     except FileNotFoundError:
         return False
-    except OSError as exc:
-        if exc.errno in {errno.ENOTEMPTY, errno.EEXIST}:
-            return False
-        raise
     return True
 
 
