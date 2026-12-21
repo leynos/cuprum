@@ -2,7 +2,8 @@
 
 ## Status
 
-Accepted on 2026-10-12.
+Accepted on 2026-10-12. Superseded by
+[ADR-0040 (2026-12-21)](adr-0040-default-bounded-presentation-delivery.md).
 
 ## Date
 

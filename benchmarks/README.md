@@ -188,8 +188,8 @@ before 32 more chunks are offered. The report separates queued source bytes,
 the active payload, refused bytes and unconfirmed bytes. After measurement the
 harness releases each operation and joins its thread. Real `run_sync()` trials
 emit 1 MiB with full capture and compare silent capture, explicit inline echo
-and explicit bounded echo. Output reports actual chunk sizes, captured and
-delivered bytes, and completion through loop shutdown.
+and explicit bounded echo at each requested grace. Output reports actual chunk
+sizes, captured and delivered bytes, and completion through loop shutdown.
 
 The JSON schema version is 1. Each report records host, Python version,
 resolved backend, inputs, individual trials and observed settlement median,

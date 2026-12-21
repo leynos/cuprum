@@ -508,7 +508,8 @@ def test_a_failed_start_hook_releases_both_descriptors(
             with sh.observe(_failing_start_hook(sentinel, pid_file)):
                 stream = command.lines(**_lines_kwargs())
                 with pytest.raises(_StartHookError) as caught:
-                    await asyncio.wait_for(anext(stream), _WATCHDOG_S)
+                    # The child can emit its holding line before teardown finishes.
+                    await asyncio.wait_for(_drain_lines(stream, []), _WATCHDOG_S)
             assert caught.value is sentinel, (
                 f"the hook's own error must reach the caller, got {caught.value!r}"
             )
@@ -618,7 +619,8 @@ def test_a_failing_termination_still_releases_the_descriptors(
             with sh.observe(_failing_start_hook(sentinel, pid_file)):
                 stream = command.lines(**_lines_kwargs())
                 with pytest.raises(_TerminationError):
-                    await asyncio.wait_for(anext(stream), _WATCHDOG_S)
+                    # The child can emit its holding line before teardown finishes.
+                    await asyncio.wait_for(_drain_lines(stream, []), _WATCHDOG_S)
             assert record.process is not None, (
                 f"{context} never spawned a child through the wrapped entry"
             )

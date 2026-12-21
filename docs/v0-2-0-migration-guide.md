@@ -140,8 +140,9 @@ The rest of beta3 is additive, and absent from beta2:
 
 - [per-stream capture policies](#per-stream-capture-policies), with
   `BoundedCapture`, `FileBackedCapture`, and the `captures` records;
-- bounded delivery of echoed output off the run's loop, with `BoundedDelivery`;
-  see [Idle heartbeat for quiet children](#idle-heartbeat-for-quiet-children);
+- opt-in bounded delivery of echoed output off the run's loop, with
+  `BoundedDelivery`; see
+  [Idle heartbeat for quiet children](#idle-heartbeat-for-quiet-children);
 - `RunOutputOptions.max_line_chars`; see
   [Line-level output observation](#line-level-output-observation);
 - live byte streams from a running child, with `SafeCmd.start_bytes()` and the
@@ -388,16 +389,13 @@ for the full toolchain requirements.
 
 ## Upgrading from 0.2.0-beta3
 
-The next prerelease changes one default, corrects one defect beta3 shipped, and
-adds one opt-in field whose name becomes a reserved builder keyword. All three
-are deliberate: a standalone command given no input used to inherit the
-parent's stdin and now reads end-of-file; an explicit relative executable path
-no longer falls back to `PATH`; and a live byte handle's teardown can be
-bounded. Audit the application against all three rows in Table 3 before
-upgrading.
+The next prerelease changes the defaults for presentation and standard input,
+fixes relative executable binding and adds a reserved builder keyword for
+bounded handle teardown. Review Table 3 before upgrading.
 
 | Obligation         | Change                                                                                                      | Affects code that…                                                                                          |
 | ------------------ | ----------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| Required if called | [Bounded presentation delivery default](#bounded-presentation-delivery-default)                             | relies on lossless echo callbacks, thread affinity or immediate sink errors                                 |
 | Required if called | [An explicit relative path never falls back to `PATH`](#an-explicit-relative-path-never-falls-back-to-path) | binds `"./name"` (or another relative path) and relied on it being looked up on `PATH` when no `cwd` is set |
 | Required if called | [A live byte handle's teardown can be bounded](#a-live-byte-handles-teardown-can-be-bounded)                | passes `teardown_timeout=` to a builder as a child flag                                                     |
 | Review if enabled  | [A command with no input reads end-of-file](#a-command-with-no-input-reads-end-of-file)                     | runs a command that reads its own stdin and relied on inheriting the parent's stream                        |
@@ -1266,10 +1264,10 @@ and never include output, sink details, exception objects, or command arguments.
 
 ### Opt-in broken-pipe policy for echoed output
 
-A presentation sink whose destination closes under the run raises
+With explicit `delivery=None`, a closed inline presentation sink raises
 `BrokenPipeError` from the echo drain. `RunOutputOptions.broken_pipe_policy`
 defaults to `BrokenPipePolicy.STRICT`, which propagates the error and aborts
-the run, so an application that does not opt in behaves as before.
+the run. Bounded delivery instead reports a worker delivery error.
 
 To adopt the policy, name it on the run's output options:
 
@@ -1288,7 +1286,9 @@ from cuprum import (
 
 catalogue = ProgramCatalogue.from_programs(sys.executable, name="broken-pipe")
 command = sh.make(Program(sys.executable), catalogue=catalogue)("-c", "print('hello')")
-options = RunOutputOptions(broken_pipe_policy=BrokenPipePolicy.BEST_EFFORT)
+options = RunOutputOptions(
+    delivery=None, broken_pipe_policy=BrokenPipePolicy.BEST_EFFORT
+)
 assert options.broken_pipe_policy is BrokenPipePolicy.BEST_EFFORT
 result = command.run_sync(output=options)
 assert result.ok and result.stdout == "hello\n"
@@ -1341,13 +1341,13 @@ reset it, and its line is labelled `pipeline output idle`.
 
 `on_idle(elapsed_total, elapsed_idle)` replaces the built-in renderer rather
 than joining it. It is called synchronously on the run's own event loop, so it
-must not block. Without bounded delivery, the built-in renderer's sink write
-and flush run on that same loop, so a blocking operation delays stream reads,
-timeout handling, and cancellation. Setting `delivery=BoundedDelivery(...)` on
-`RunOutputOptions` is the supported built-in alternative to hand-rolling a
-queue for blocking output destinations. It applies to echoed child output and
-the built-in idle renderer; it does not move a caller's `on_idle` callback off
-the loop.
+must not block. The built-in renderer's sink write and flush run on the
+delivery worker. The default queue holds 256 KiB and one 50 ms settlement
+allowance covers both drain and session close. Explicit
+`RunOutputOptions(delivery=None)` restores the prior inline writer, caller
+thread affinity and immediate sink errors. Bounded delivery applies to echoed
+child output and the built-in idle renderer. It does not move a caller's
+`on_idle` callback off the loop.
 
 <!-- tested-example: migration-queue-sink -->
 
@@ -1391,6 +1391,51 @@ writes. With bounded delivery, any `BaseException` raised by a worker sink
 write or flush, including `KeyboardInterrupt` and `SystemExit`, is contained in
 the worker and reported as `DELIVERY_ERROR`; it is not propagated to the run
 caller.
+
+#### Bounded presentation delivery default
+
+Runs that omit `RunOutputOptions.delivery` now use a 256 KiB queue and a 50 ms
+settlement allowance shared by drain and session close. Saturation can drop
+echoed output; sink failures are reported after delivery on categorical
+`relay_fallbacks`. Capture and the command exit status are independent of that
+loss. A worker callback may run on its delivery thread, and an entered sink
+call can have effects after the run returns. Keep caller-owned destinations
+usable until an abandoned operation and its finalizer settle.
+
+Applications that collect data through echo callbacks must select
+`RunOutputOptions(delivery=None)` to keep synchronous callback execution and
+immediate sink errors, or move collection to a suitable capture contract.
+Concurrent runs accept the same choice through
+`ConcurrentConfig(delivery=None)`. Explicitly constructing
+`BoundedDelivery(...)` retains its 0.25 second settlement allowance by default.
+Omitted delivery uses 50 ms. See
+[ADR-040](adrs/adr-0040-default-bounded-presentation-delivery.md).
+
+Before the change, functional echo collectors could omit delivery.
+
+<!-- tested-example: migration-delivery-before -->
+
+```python
+from cuprum.concurrent import ConcurrentConfig
+from cuprum.sh import RunOutputOptions
+
+output = RunOutputOptions(echo=True)
+batch = ConcurrentConfig(echo=True)
+assert output.delivery == batch.delivery
+```
+
+After the change, select inline callbacks explicitly for those collectors.
+
+<!-- tested-example: migration-delivery-after -->
+
+```python
+from cuprum.concurrent import ConcurrentConfig
+from cuprum.sh import RunOutputOptions
+
+output = RunOutputOptions(echo=True, delivery=None)
+batch = ConcurrentConfig(echo=True, delivery=None)
+assert output.delivery is batch.delivery is None
+```
 
 #### Structured idle observation
 

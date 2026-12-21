@@ -77,7 +77,7 @@ and operating-system reaping remain outside hard timing guarantees.
   CodeRabbit question, injected expiry at the second opening budget check on
   command and pipeline text and byte runs, both handles and line streams. All
   seven prevented spawn, finalized once and released the worker.
-- [ ] M3. Check model, correspondence and negative controls in CI.
+- [x] M3. Add model, correspondence and negative controls to CI.
   On 2026-12-21, split the lifecycle and admission projections to keep the
   cyclic state graph tractable. FizzBee 0.5.4 explored 387 admission and 13,796
   distinct lifecycle states. Both mutants failed as intended. Five CrossHair
@@ -85,6 +85,20 @@ and operating-system reaping remain outside hard timing guarantees.
   See the [model evidence](../../verification/delivery/README.md) for bounds,
   assumptions and counterexamples. Hosted checks remain pending.
 - [ ] M4. Select defaults, migrate and verify adoption.
+  On 2026-12-21, the expanded five-trial benchmark swept 10, 50 and 250 ms on
+  public commands too. At 256 KiB no burst lost output in fifteen trials. At 64
+  KiB one 50 ms trial lost 8 KiB. At 256 KiB blocked writes and flushes with 50
+  ms grace settled within 50.49 ms in this sample. Choose four full 64 KiB
+  reads and the smallest tested allowance covering the earlier 31 ms successful
+  public call. On CPython 3.14.7, imported Lading `03efff6` from its unmodified
+  source archive with the candidate first on the import path. Held all 16
+  presentation permits, then invoked `invoke_via_subprocess` with
+  `CommandContext(max_capture_chars=8193, echo_stdout=False,
+  echo_stderr=False, timeout=10)`.
+  A Python child wrote 262,144 repeats of `ABCD` and `dcba` respectively. The
+  facade returned exit zero and the exact first 8,193 characters on each
+  stream. Publication and installed prerelease qualification remain with the
+  release owner.
 
 - [x] 2026-12-17. Validated shared admission, payload bounds, diagnostics
   and the benchmark. The full suite passed with one Python worker and a
@@ -99,10 +113,10 @@ failed run. The original worker now retains its existing charge through
 deferred publication or failed retirement. This preserves that guarantee
 without adding a second admission policy.
 
-The #821 clock currently starts immediately before spawn, after preparation.
-Bounded opening must spend this same budget. Lading at `03efff6` already
-selects explicit inline delivery in [its facade capture path][lading]. This
-source inspection leaves prerelease execution outstanding.
+The #821 clock now starts ahead of bounded opening and continues through spawn.
+Lading at `03efff6` already selects explicit inline delivery in
+[its facade capture path][lading]. This source inspection leaves prerelease
+execution outstanding.
 
 - 2026-12-21. Adapter audit found bounded partial-line prefixes and at most
   threefold workflow escaping expansion. Added production-adapter measurements
@@ -298,7 +312,12 @@ succeed.
 
 ## Outcomes and retrospective
 
-Implementation in progress. No default promotion or formal results yet.
+The candidate uses bounded presentation by default. The model and negative
+controls passed locally in M3. The first M4 suite exposed functional echo
+consumers in the parity harness and live error scenarios. These now explicitly
+select inline delivery, including through the new keyword-only option on
+`ConcurrentConfig`. Runs without a sink defer expiry to the existing spawn
+check. Full validation and prerelease qualification remain outstanding.
 
 ## Revision note
 

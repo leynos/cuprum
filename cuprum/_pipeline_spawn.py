@@ -269,17 +269,10 @@ async def _spawn_pipeline_processes(
     if observations is None:
         observations = _build_spawn_observations(parts, config)
 
-    from cuprum._bounded_opening import _prepare_presentation
+    from cuprum._bounded_opening import _prepare_pipeline_presentation
 
     if config.sink_bracket.bounded_delivery:
-        started_at = observations[0].monotonic_clock()
-        await _prepare_presentation(
-            config.sink_bracket,
-            config.timeout,
-            started_at,
-            observations[0].monotonic_clock,
-        )
-        config = dc.replace(config, presentation_started_at=started_at)
+        config = await _prepare_pipeline_presentation(parts, config, observations[0])
     resources = _SpawnedPipelineStages()
     try:
         await _spawn_pipeline_stages(resources, observations, config)

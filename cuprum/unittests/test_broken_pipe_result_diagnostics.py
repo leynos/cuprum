@@ -69,6 +69,7 @@ def test_best_effort_returns_a_result_when_stdout_sink_pipe_is_broken(
         with observe_echo(lambda _event: None):
             return await python_builder("-c", "print('hello')").run(
                 output=RunOutputOptions(
+                    delivery=None,
                     capture=True,
                     echo_stdout=True,
                     broken_pipe_policy=BrokenPipePolicy.BEST_EFFORT,
@@ -108,6 +109,7 @@ def test_lines_best_effort_reports_the_same_fallback_record(
         """Iterate the stream to exhaustion and return its final result."""
         stream = command.lines(
             output=RunOutputOptions(
+                delivery=None,
                 capture=True,
                 echo_stdout=True,
                 broken_pipe_policy=BrokenPipePolicy.BEST_EFFORT,
@@ -143,6 +145,7 @@ def test_best_effort_accepts_the_string_spelling_of_the_policy(
         with observe_echo(lambda _event: None):
             return await python_builder("-c", "print('hello')").run(
                 output=RunOutputOptions(
+                    delivery=None,
                     capture=True,
                     echo_stdout=True,
                     broken_pipe_policy="best_effort",
@@ -168,7 +171,7 @@ def test_default_policy_still_raises_when_the_stdout_sink_pipe_is_broken(
         """Echo stdout into a closed destination under the default policy."""
         with observe_echo(lambda _event: None):
             return await python_builder("-c", "print('hello')").run(
-                output=RunOutputOptions(capture=True, echo_stdout=True),
+                output=RunOutputOptions(capture=True, echo_stdout=True, delivery=None),
                 context=ExecutionContext(stdout_sink=typ.cast("typ.IO[str]", sink)),
             )
 

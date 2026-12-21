@@ -10,7 +10,7 @@ result record without going through the process-wide echo hook registry. The
 drain loop in ``cuprum._streams`` reads the bytes and owns the state this
 module renders.
 
-A sink whose destination has closed reports ``BrokenPipeError``. That is the
+An inline sink whose destination has closed reports ``BrokenPipeError``. That is the
 second recoverable failure, but unlike an unencodable payload it is not always
 the caller's to accept, so it is handled only when the stream config names
 :data:`~cuprum.echo_events.BrokenPipePolicy.BEST_EFFORT`; the default
@@ -21,11 +21,13 @@ guard flip and its three bounded projections cannot drift apart.
 from __future__ import annotations
 
 import codecs
+import inspect
 import logging
 import typing as typ
 
 from cuprum._bounded_delivery import _DeliveryPayload, _DeliveryWorker
 from cuprum._delivery_lifecycle import _record_delivery_event
+from cuprum._delivery_payload import _TextFallback
 from cuprum._echo_truncation import _split_echo_segments
 from cuprum.echo_events import (
     BrokenPipePolicy,
@@ -71,10 +73,15 @@ def _write_chunk(
     config = state.config
     delivery = config.delivery
     accounted_bytes = len(chunk) if source_bytes is None else source_bytes
-    buffer = getattr(config.sink, "buffer", None)
+    if delivery is not None and state.echo_decoder is None:
+        return delivery.enqueue(
+            config.stream,
+            _DeliveryPayload(chunk, accounted_bytes, state.text_fallback, final),
+            flush=True,
+            diagnostics=state.relay_diagnostics,
+        )
+    buffer = getattr(config.sink, "buffer", None) if delivery is None else None
     if buffer is not None:
-        if delivery is not None:
-            return _enqueue_delivery(delivery, state, chunk, accounted_bytes)
         buffer.write(chunk)
         buffer.flush()
         return 0
@@ -142,9 +149,23 @@ def _incremental_decoder(config: _StreamConfig) -> codecs.IncrementalDecoder:
     return decoder_factory(errors=config.view_errors)
 
 
+def _text_fallback(config: _StreamConfig) -> _TextFallback | None:
+    """Leave a possible descriptor fallback to the worker owning the stream."""
+    if config.delivery is None or not config.echo_output:
+        return None
+    view = inspect.getattr_static(config.sink, "buffer", None)
+    if inspect.getattr_static(type(view), "__get__", None) is None:
+        return None
+    return _TextFallback(_incremental_decoder(config), config.read_size)
+
+
 def _echo_decoder(config: _StreamConfig) -> codecs.IncrementalDecoder | None:
     """Create the decoder needed by a text-only echo sink, if any."""
-    if not config.echo_output or getattr(config.sink, "buffer", None) is not None:
+    if not config.echo_output:
+        return None
+    # Discover declared binary views without entering arbitrary sink descriptors.
+    lookup = getattr if config.delivery is None else inspect.getattr_static
+    if lookup(config.sink, "buffer", None) is not None:
         return None
     return _incremental_decoder(config)
 
@@ -334,7 +355,7 @@ def _flush_echo_decoder(state: _DrainState) -> None:
             limiter.has_pending_carriage_return = False
         if limiter.has_line_bytes:
             _write_finished_echo_line(state, limiter, b"")
-    if state.echo_decoder is not None:
+    if state.echo_decoder is not None or state.text_fallback is not None:
         _echo_write(state, b"", final=True)
 
 

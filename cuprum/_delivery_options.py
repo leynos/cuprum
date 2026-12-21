@@ -7,6 +7,9 @@ import threading
 from cuprum._bounded_delivery import BoundedDelivery
 from cuprum._byte_bound import _validate_positive_byte_bound
 
+# Four full reads. See ADR-0040 for the queue and settlement sweep.
+_DEFAULT_DELIVERY = BoundedDelivery(max_queued_bytes=256 * 1024, drain_grace_s=0.05)
+
 
 def _validate_delivery_options(
     delivery: object,

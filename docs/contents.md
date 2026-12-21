@@ -161,8 +161,10 @@ and the content boundary.
 - [ADR-024: Type captured command output][adr-024] - accepted decision to make
   captured single-command text non-optional while preserving the optional
   `CommandResult` contract for explicit and uncaptured calls.
-- [ADR-025: Bounded output delivery][adr-025] - accepted decision for
-  opt-in, byte-bounded output delivery on a run-owned daemon worker.
+- [ADR-025: Bounded output delivery][adr-025] - historical accepted design,
+  superseded by ADR-040 for the worker lifecycle and default policy.
+- [ADR-040: Default bounded presentation delivery][adr-040] - finite default,
+  shared worker ownership, compatibility and migration decisions.
 - [ADR-026: Narrow captured results only for complete text][adr-026] - accepted
   decision to construct `CapturedResult` only when both settled streams are
   decoded text, reporting per-stream and spilled captures as a `CommandResult`
@@ -322,6 +324,7 @@ and the content boundary.
 [adr-023]: adrs/adr-0023-opt-in-telemetry-redaction.md
 [adr-024]: adrs/adr-0024-captured-command-output-types.md
 [adr-025]: adrs/adr-0025-bounded-output-delivery.md
+[adr-040]: adrs/adr-0040-default-bounded-presentation-delivery.md
 [adr-026]: adrs/adr-0026-narrowed-results-only-for-complete-text-capture.md
 [adr-027]: adrs/adr-0027-compile-contracts-in-the-build-graph.md
 [adr-028]: adrs/adr-0028-detached-command-launch.md

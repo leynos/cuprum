@@ -59,6 +59,8 @@ def _output_options(inputs: _RunInputs) -> RunOutputOptions:
     return RunOutputOptions(
         capture=inputs.cell.mode.capture,
         echo=inputs.cell.mode.echo,
+        # The parity oracle treats every echoed byte as functional evidence.
+        delivery=None,
         on_line=_line_callback(inputs.cell, inputs.journal),
     )
 
@@ -76,6 +78,8 @@ def _run_concurrent(inputs: _RunInputs) -> tuple[CommandResult, ...]:
     config = ConcurrentConfig(
         capture=inputs.cell.mode.capture,
         echo=inputs.cell.mode.echo,
+        # The parity oracle treats every echoed byte as functional evidence.
+        delivery=None,
         context=inputs.context,
     )
     return tuple(run_concurrent_sync(*inputs.commands, config=config).results)

@@ -8,8 +8,8 @@ so every decision an enclosing scope made on the caller's behalf is made again
 here, in the task that pulls the first event.
 
 This module owns that repeat. It also owns the cleanup a *failed* repeat needs:
-the execution bundle may already have started the bounded output-delivery
-worker, and a denied run must not leave that daemon thread parked.
+the execution bundle can already hold pending presentation setup. Denial
+retires that setup before opening a session or starting its worker.
 """
 
 from __future__ import annotations

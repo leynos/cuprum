@@ -300,6 +300,7 @@ def test_result_records_project_to_the_snapshot_locked_shape(
         """Echo ``stream`` into a closed destination under BEST_EFFORT."""
         return await python_builder("-c", _STREAM_PROGRAM[stream]).run(
             output=RunOutputOptions(
+                delivery=None,
                 capture=True,
                 echo_stdout=stream is EchoStream.STDOUT,
                 echo_stderr=stream is EchoStream.STDERR,

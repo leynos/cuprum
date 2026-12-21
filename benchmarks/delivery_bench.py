@@ -76,10 +76,11 @@ def _measure_commands(args: argparse.Namespace) -> list[dict[str, object]]:
     return [
         {
             "temperature": "cold" if trial == 0 else "warm",
-            **_command_trial(mode, 1048576, capacity),
+            **_command_trial(mode, 1048576, capacity, grace),
         }
         for capacity in args.capacities
         for mode in ("capture-only", "inline", "bounded")
+        for grace in (args.graces if mode == "bounded" else [0.0])
         for trial in range(args.trials)
     ]
 

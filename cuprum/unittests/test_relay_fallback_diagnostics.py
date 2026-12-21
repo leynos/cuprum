@@ -93,7 +93,7 @@ def test_single_command_result_carries_stdout_diagnostics(
         """Echo stdout into a rejecting sink while capturing."""
         with observe_echo(lambda _event: None):
             return await python_builder("-c", f"print('{_NON_ENCODABLE}')").run(
-                output=RunOutputOptions(capture=True, echo=True),
+                output=RunOutputOptions(capture=True, echo=True, delivery=None),
                 context=_echo_context(typ.cast("typ.IO[str]", sink)),
             )
 
@@ -121,7 +121,7 @@ def test_stderr_echo_failure_is_recorded_against_stderr(
                 "-c",
                 "import sys; sys.stderr.write('wörld ś\\n'); sys.stderr.flush()",
             ).run(
-                output=RunOutputOptions(capture=True, echo=True),
+                output=RunOutputOptions(capture=True, echo=True, delivery=None),
                 context=ExecutionContext(
                     stderr_sink=typ.cast("typ.IO[str]", stderr_sink)
                 ),
@@ -143,7 +143,7 @@ def test_run_sync_exposes_the_same_result_shape(
 
     with observe_echo(lambda _event: None):
         result = python_builder("-c", f"print('{_NON_ENCODABLE}')").run_sync(
-            output=RunOutputOptions(capture=True, echo=True),
+            output=RunOutputOptions(capture=True, echo=True, delivery=None),
             context=_echo_context(typ.cast("typ.IO[str]", sink)),
         )
 
@@ -161,7 +161,7 @@ def test_normal_and_disabled_echo_produce_empty_diagnostics(
         """Run once with echo enabled and once with echo disabled."""
         with observe_echo(lambda _event: None):
             echoed = await python_builder("-c", "print('plain')").run(
-                output=RunOutputOptions(capture=True, echo=True),
+                output=RunOutputOptions(capture=True, echo=True, delivery=None),
                 context=_echo_context(typ.cast("typ.IO[str]", accepting)),
             )
             silent = await python_builder("-c", "print('plain')").run(
@@ -189,13 +189,13 @@ def test_concurrent_commands_do_not_share_diagnostics(
         with observe_echo(lambda _event: None):
             failing = asyncio.create_task(
                 python_builder("-c", f"print('{_NON_ENCODABLE}')").run(
-                    output=RunOutputOptions(capture=True, echo=True),
+                    output=RunOutputOptions(capture=True, echo=True, delivery=None),
                     context=_echo_context(typ.cast("typ.IO[str]", rejecting)),
                 ),
             )
             healthy = asyncio.create_task(
                 python_builder("-c", "print('plain')").run(
-                    output=RunOutputOptions(capture=True, echo=True),
+                    output=RunOutputOptions(capture=True, echo=True, delivery=None),
                     context=_echo_context(typ.cast("typ.IO[str]", accepting)),
                 ),
             )
@@ -243,13 +243,13 @@ def test_nested_commands_keep_their_own_diagnostics(
                 return
             is_outer_started = True
             inner = await python_builder("-c", inner_source).run(
-                output=RunOutputOptions(capture=True, echo=True),
+                output=RunOutputOptions(capture=True, echo=True, delivery=None),
                 context=_echo_context(typ.cast("typ.IO[str]", rejecting)),
             )
 
         with observe_echo(lambda _event: None), observe(run_inner_at_outer_start):
             outer = await python_builder("-c", outer_source).run(
-                output=RunOutputOptions(capture=True, echo=True),
+                output=RunOutputOptions(capture=True, echo=True, delivery=None),
                 context=_echo_context(typ.cast("typ.IO[str]", accepting)),
             )
         assert is_outer_started, "the nested run must start from the outer process"
@@ -282,7 +282,7 @@ def test_result_orders_mixed_stream_fallbacks(
         )
         with observe_echo(events.append):
             result = await python_builder("-c", source).run(
-                output=RunOutputOptions(capture=True, echo=True),
+                output=RunOutputOptions(capture=True, echo=True, delivery=None),
                 context=ExecutionContext(
                     stdout_sink=typ.cast("typ.IO[str]", stdout_sink),
                     stderr_sink=typ.cast("typ.IO[str]", stderr_sink),
@@ -322,7 +322,7 @@ def test_timeout_with_pre_expiry_disablement_observes_event(
                 f"import time; print('{_NON_ENCODABLE}', flush=True); time.sleep(5)",
             ).run(
                 timeout=1.0,
-                output=RunOutputOptions(capture=True, echo=True),
+                output=RunOutputOptions(capture=True, echo=True, delivery=None),
                 context=_echo_context(typ.cast("typ.IO[str]", sink)),
             )
 
@@ -348,7 +348,7 @@ def test_failing_echo_observer_does_not_change_results(
 
     with observe_echo(exploding_observer):
         result = python_builder("-c", f"print('{_NON_ENCODABLE}')").run_sync(
-            output=RunOutputOptions(capture=True, echo=True),
+            output=RunOutputOptions(capture=True, echo=True, delivery=None),
             context=_echo_context(typ.cast("typ.IO[str]", sink)),
         )
 
@@ -370,7 +370,7 @@ def test_no_fallback_record_for_program_without_output(
         """Echo silence through a healthy sink."""
         with observe_echo(lambda _event: None):
             result = await python_builder("-c", "pass").run(
-                output=RunOutputOptions(capture=True, echo=True),
+                output=RunOutputOptions(capture=True, echo=True, delivery=None),
                 context=_echo_context(typ.cast("typ.IO[str]", accepting)),
             )
         return result.relay_fallbacks
@@ -387,7 +387,7 @@ def test_event_stream_identity_matches_diagnostic_stream(
 
     with observe_echo(events.append):
         result = python_builder("-c", f"print('{_NON_ENCODABLE}')").run_sync(
-            output=RunOutputOptions(capture=True, echo=True),
+            output=RunOutputOptions(capture=True, echo=True, delivery=None),
             context=_echo_context(typ.cast("typ.IO[str]", sink)),
         )
 

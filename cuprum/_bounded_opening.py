@@ -7,7 +7,7 @@ import dataclasses as dc
 import sys
 import typing as typ
 
-from cuprum._delivery_startup import _DeliveryStartup
+from cuprum._delivery_startup import _DeliveryStartup, _OpeningTimeoutError
 from cuprum.events import TerminalOutcome
 from cuprum.sinks import base as sinks
 from cuprum.sinks.github_actions import GitHubActionsSink
@@ -16,10 +16,12 @@ if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
     from cuprum._bounded_delivery import _DeliveryDestination, _DeliveryWorker
+    from cuprum._pipeline_config import _PipelineRunConfig
+    from cuprum._pipeline_types import _StageObservation
     from cuprum._sink_lifecycle import _SinkBracket
     from cuprum._subprocess_spawn import _SubprocessExecution
     from cuprum.echo_events import EchoStream
-    from cuprum.sh import RunOutputOptions
+    from cuprum.sh import RunOutputOptions, SafeCmd
 
 
 type _OpenedSession = tuple[
@@ -101,10 +103,10 @@ async def _prepare_presentation(
     worker = bracket._worker
     if worker is None:
         return
-    remaining = _opening_budget(configured_timeout, started_at, clock)
     opening = bracket.opening
     if opening is None:
         return
+    remaining = _opening_budget(configured_timeout, started_at, clock)
     try:
         session, destinations = await opening.wait(remaining)
     except BaseException:
@@ -133,7 +135,7 @@ def _opening_budget(
         configured_timeout=timeout, started_at=started_at, now=clock()
     )
     if remaining <= 0:
-        raise TimeoutError
+        raise _OpeningTimeoutError
     return remaining
 
 
@@ -146,6 +148,17 @@ def _has_presentation(output: RunOutputOptions) -> bool:
     ))
 
 
+def _raise_opening_timeout(
+    error: _OpeningTimeoutError, timeout: float | None, command: object
+) -> typ.Never:
+    """Map only Cuprum's own deadline expiry to the public timeout contract."""
+    from cuprum.sh import TimeoutExpired
+
+    if timeout is None:
+        raise error
+    raise TimeoutExpired(cmd=command, timeout=timeout) from error
+
+
 async def _prepare_execution_presentation(
     execution: _SubprocessExecution,
     started_at: float,
@@ -153,10 +166,34 @@ async def _prepare_execution_presentation(
     """Initialize framing and refresh routing before this entry point spawns."""
     if execution.presentation is None:
         return execution
-    await _prepare_presentation(
-        execution.presentation,
-        execution.timeout,
-        started_at,
-        execution.observation.monotonic_clock,
-    )
+    try:
+        await _prepare_presentation(
+            execution.presentation,
+            execution.timeout,
+            started_at,
+            execution.observation.monotonic_clock,
+        )
+    except _OpeningTimeoutError as error:
+        _raise_opening_timeout(
+            error, execution.timeout, execution.cmd.argv_with_program
+        )
     return dc.replace(execution, sink_session=execution.presentation.session)
+
+
+async def _prepare_pipeline_presentation(
+    parts: tuple[SafeCmd, ...], config: _PipelineRunConfig, first: _StageObservation
+) -> _PipelineRunConfig:
+    """Charge opening to stage one and surface expiry as a pipeline timeout."""
+    started_at = first.monotonic_clock()
+    bracket = config.sink_bracket
+    try:
+        if bracket._worker is not None and bracket.opening is None:
+            _opening_budget(config.timeout, started_at, first.monotonic_clock)
+        await _prepare_presentation(
+            bracket, config.timeout, started_at, first.monotonic_clock
+        )
+    except _OpeningTimeoutError as error:
+        _raise_opening_timeout(
+            error, config.timeout, tuple(cmd.argv_with_program for cmd in parts)
+        )
+    return dc.replace(config, presentation_started_at=started_at)

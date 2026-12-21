@@ -284,7 +284,9 @@ def test_failed_notification_follows_observation(
     with observe_idle(lambda _: calls.append("observe")):
         result = command.run_sync(
             output=RunOutputOptions(
-                idle_after=0.05, on_idle=None if failure == "sink" else fail
+                delivery=None,
+                idle_after=0.05,
+                on_idle=None if failure == "sink" else fail,
             ),
             context=ExecutionContext(stderr_sink=sink),
             stdin=StdinStream(release()),

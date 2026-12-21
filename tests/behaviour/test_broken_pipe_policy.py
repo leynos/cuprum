@@ -91,6 +91,7 @@ def scenario_state() -> _BrokenPipeFixture:
 def _options(policy: BrokenPipePolicy) -> RunOutputOptions:
     """Build echoed, captured options under *policy*."""
     return RunOutputOptions(
+        delivery=None,
         capture=True,
         echo_stdout=True,
         broken_pipe_policy=policy,
@@ -154,6 +155,7 @@ def _run_best_effort_observed(
     state = scenario_state
     state["result"] = command_builder("-c", _SCRIPT).run_sync(
         output=RunOutputOptions(
+            delivery=None,
             capture=True,
             echo_stdout=True,
             broken_pipe_policy=BrokenPipePolicy.BEST_EFFORT,
@@ -174,7 +176,7 @@ def _run_default(
     state = scenario_state
     try:
         command_builder("-c", _SCRIPT).run_sync(
-            output=RunOutputOptions(capture=True, echo_stdout=True),
+            output=RunOutputOptions(capture=True, echo_stdout=True, delivery=None),
             context=ExecutionContext(
                 stdout_sink=typ.cast("typ.IO[str]", state["sink"]),
             ),

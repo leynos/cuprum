@@ -332,3 +332,38 @@ def test_blocked_delivery_worker_does_not_join_at_interpreter_exit() -> None:
     )
 
     assert completed.returncode == 0, completed.stderr
+
+
+def test_default_run_sync_returns_while_the_destination_is_stuck() -> None:
+    """Bound the entire public call, loop shutdown and process exit externally."""
+    script = textwrap.dedent(
+        """
+        from cuprum import ExecutionContext, RunOutputOptions
+        from cuprum.echo_events import EchoErrorCategory
+        from cuprum.unittests._sink_test_support import BlockedSink
+        from tests.helpers.catalogue import python_builder
+
+        sink = BlockedSink(wait_timeout_s=30)
+        command = python_builder()("-c", "print('retained', flush=True)")
+        result = command.run_sync(
+            timeout=2,
+            output=RunOutputOptions(echo_stdout=True),
+            context=ExecutionContext(stdout_sink=sink),
+        )
+        if not sink.started.is_set() or sink.finished.is_set():
+            raise RuntimeError("run_sync must return with write still in flight")
+        if result.stdout != "retained\\n":
+            raise RuntimeError("capture must survive abandonment")
+        if not any(item.error_category is EchoErrorCategory.UNDELIVERED
+                   for item in result.relay_fallbacks):
+            raise RuntimeError("the outstanding write must be reported")
+        """
+    )
+    completed = subprocess.run(  # ruff: ignore[subprocess-without-shell-equals-true] - outer watchdog for a stuck sink.
+        [sys.executable, "-c", script],
+        capture_output=True,
+        check=False,
+        text=True,
+        timeout=8,
+    )
+    assert completed.returncode == 0, completed.stderr

@@ -1520,8 +1520,11 @@ teardown, while any `EchoEvent` emitted synchronously before the transition is
 still available through `observe_echo`. Observer failures remain isolated from
 capture and fallback collection.
 
-For screen readers: The following flowchart shows how one drain handles a
-broken-pipe echo failure. An echo is issued as a write or a flush; when that
+The broken-pipe diagrams below describe explicit inline delivery
+(`delivery=None`). Default worker failures disable presentation for the run.
+
+For screen readers: The following flowchart shows how one inline drain handles
+a broken-pipe echo failure. An echo is issued as a write or a flush; when that
 call does not raise `BrokenPipeError`, the drain simply continues. When it
 does, the configured `BrokenPipePolicy` decides. Under the default
 `BrokenPipePolicy.STRICT` the error propagates to the caller unchanged and no
@@ -1774,13 +1777,13 @@ Output hooks may be invoked on each line or chunk. Care must be taken to:
   service);
 - handle partial lines correctly.
 
-Opt-in bounded delivery moves sink writes and flushes to one run-owned daemon
+Default bounded delivery moves sink writes and flushes to one run-owned daemon
 worker with a byte-bounded queue shared by stdout and stderr. Saturated chunks
 are dropped from presentation and reported; capture remains complete. The
 worker has a bounded shutdown drain and reports output left queued or in flight
 as undelivered if it must be abandoned. See
-[ADR-025](adrs/adr-0025-bounded-output-delivery.md) for the delivery,
-ownership, and failure contract.
+[ADR-040](adrs/adr-0040-default-bounded-presentation-delivery.md) for the
+delivery, ownership, and failure contract.
 
 Bounded brackets defer opening during synchronous preparation. The spawn
 boundary samples the existing execution clock and awaits `_DeliveryStartup` on
@@ -1791,6 +1794,14 @@ Actions adapter snapshots its default destination before dispatch. Inline
 brackets retain immediate opening. Without a sink, a configured mirror admits
 its worker on the first nonempty presentation payload.
 
+For a declared binary descriptor, only the worker resolves the actual view. If
+it returns `None`, the worker uses a text decoder specific to that drain. It
+limits pending input to one read and reports a delivery failure on overflow. An
+empty stream needs no worker to flush this decoder. The first accepted data
+item reserves one additional zero-byte EOF record per descriptor-backed drain.
+Only that drain can consume the reservation, once, in FIFO order. This permits
+decoder completion even with all ordinary data slots occupied.
+
 The Python delivery pool in `_delivery_admission` shares 16 permits across runs
 and event loops in one interpreter. Only delivery workers draw from it. Each
 reservation precedes thread construction. A failed start returns the permit.
@@ -1799,7 +1810,7 @@ exit, even if a run has already abandoned its writer. A blocked worker can
 consume a permit indefinitely. The pool holds no lock across startup, joins,
 sink calls or observer hooks.
 
-For a source limit of N bytes, the shared queue accepts at most N entries.
+For a source limit of N bytes, the shared queue accepts at most N data entries.
 Count bytes directly and text at four bytes per code point. Together payloads
 may cost up to four times N plus four times the length of one ASCII truncation
 marker with a maximum unsigned 64-bit count. This leaves room for generated
@@ -1859,8 +1870,8 @@ one `atexit` callback that flushes both standard streams and, only for
 `BrokenPipeError`, points an existing descriptor at the null device, or
 replaces the dead stream with a discarding sink when it has no usable
 descriptor or the redirection itself fails. It is deliberately separate from
-`BrokenPipePolicy`: that policy governs echo writes during a run, while the
-guard governs the interpreter's own flush after the run has ended. The hook
+`BrokenPipePolicy`: that policy governs inline echo writes during a run, while
+the guard governs the interpreter's own flush after the run has ended. The hook
 never raises, is idempotent, has no import-time side effect, and leaves `None`,
 healthy, and deliberately closed streams untouched. A flush that fails for any
 reason other than `BrokenPipeError` is contained at the per-stream boundary and
@@ -2590,8 +2601,8 @@ execution plan `docs/execplans/5-2-3-combinatorial-event-parity-suite.md`.
 This section describes Cuprum's timeout behaviour and the resolution order used
 when defaults are layered.
 
-Cuprum supports timeouts that mirror `subprocess.run` and plumbum while
-remaining opt-in by default:
+Execution timeouts remain optional. The default 50 ms presentation settlement
+allowance limits the wait for delivery and closing independently of execution.
 
 - **Default off:** Timeout is `None` unless explicitly set.
 - **Per call:** `timeout` parameters on `SafeCmd.run` / `run_sync` and
@@ -6348,7 +6359,7 @@ alternatives are recorded in
 section describes follow
 [ADR-007](adrs/adr-0007-subprocess-execution-module-boundaries.md), and the
 live queue is deliberately distinct from the presentation queue of
-[ADR-025](adrs/adr-0025-bounded-output-delivery.md).
+[ADR-040](adrs/adr-0040-default-bounded-presentation-delivery.md).
 
 #### 13.11.1 Ownership and reuse
 

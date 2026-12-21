@@ -1,10 +1,4 @@
-"""Run-owned, byte-bounded delivery for blocking output destinations.
-
-The event loop enqueues prepared output without waiting for a destination.
-One daemon worker writes stdout and stderr through a shared FIFO, and the
-run collects only categorical failures and byte counts when it closes the
-worker.
-"""
+"""Deliver bounded presentation on the run-owned daemon and report categorical loss."""
 
 from __future__ import annotations
 
@@ -22,6 +16,7 @@ from cuprum._delivery_admission import (
     _transfer_payload,
 )
 from cuprum._delivery_counters import _saturating_add
+from cuprum._delivery_payload import _DeliveryPayload, _resolve_payload, _write_payload
 from cuprum._delivery_settlement import _DeliverySettlement
 
 if typ.TYPE_CHECKING:
@@ -31,10 +26,11 @@ if typ.TYPE_CHECKING:
     from cuprum._stream_drain_state import _RelayDiagnostics
     from cuprum.echo_events import EchoStream
 
+__all__ = ["BoundedDelivery", "_DeliveryPayload", "_DeliveryWorker"]
+
 _DELIVERY_DRAIN_GRACE_S = 0.25
 
 type _DeliveryDestination = typ.IO[str] | typ.BinaryIO
-type _DeliveryValue = str | bytes
 
 
 @dc.dataclass(frozen=True, slots=True)
@@ -46,17 +42,18 @@ class BoundedDelivery:
     max_queued_bytes : int
         Positive upper bound for payload bytes waiting in the run's shared
         stdout/stderr delivery queue. A chunk that does not fit is dropped
-        from presentation and reported; capture remains complete. A chunk
+        from presentation and reported independently of capture. A chunk
         larger than this bound is dropped even when the queue is empty, so
         choose a bound at least as large as the largest chunk to deliver.
-        The same number limits queued items. Text costs four bytes per
+        The same number limits data items. Each dynamic text decoder also
+        reserves one zero-byte EOF record. Text costs four bytes per
         character against a separate retained-payload limit. Worker capacity
-        is shared across runs. Exhaustion raises ``RuntimeError`` at setup.
+        is shared across runs. Exhaustion raises ``RuntimeError`` for required
+        opening and drops optional presentation.
     drain_grace_s : float | None, default=None
-        Maximum time spent draining the worker during shutdown. ``None`` uses
-        the library default. Values cannot exceed ``threading.TIMEOUT_MAX``.
-        A blocked writer is abandoned as a daemon thread
-        after this grace; Python cannot forcibly stop a running thread.
+        One allowance for drain and close. A custom policy omitting this
+        value uses 250 ms. Values cannot exceed ``threading.TIMEOUT_MAX``.
+        A blocked call may finish later on the original daemon worker.
 
     Examples
     --------
@@ -67,19 +64,6 @@ class BoundedDelivery:
 
     max_queued_bytes: int
     drain_grace_s: float | None = None
-
-
-@dc.dataclass(frozen=True, slots=True)
-class _DeliveryPayload:
-    """Prepared presentation data with its original byte accounting."""
-
-    value: _DeliveryValue
-    source_bytes: int
-
-    @property
-    def loss_bytes(self) -> int:
-        """Charge a generated decoder tail by its retained size on loss."""
-        return self.source_bytes or _payload_size(self.value)
 
 
 @dc.dataclass(frozen=True, slots=True)
@@ -210,7 +194,7 @@ class _DeliveryWorker:
     ) -> int:
         """Queue one write without blocking and return bytes rejected by load."""
         byte_count = payload.source_bytes
-        if byte_count == 0 and not payload.value:
+        if not payload.claim_work():
             return 0
         try:
             self.start()
@@ -224,10 +208,11 @@ class _DeliveryWorker:
                 self.max_queued_bytes,
                 (self._queued_bytes, self._retained_bytes),
                 (byte_count, _payload_size(payload.value)),
-                len(self._queue),
+                0 if payload.final else len(self._queue),
             )
             if totals is None:
                 return payload.loss_bytes
+            payload.reserve_terminal()
             self._queue.append(
                 _DeliveryItem(stream, payload, flush, diagnostics),
             )
@@ -349,12 +334,13 @@ class _DeliveryWorker:
             with self._condition:
                 if self._abandoned:
                     return
-            if item.payload.value:
-                if isinstance(item.payload.value, bytes):
-                    target = getattr(destination, "buffer", destination)
-                    typ.cast("typ.BinaryIO", target).write(item.payload.value)
-                else:
-                    typ.cast("typ.IO[str]", destination).write(item.payload.value)
+            target, value = _resolve_payload(destination, item.payload)
+            if item.payload.final and isinstance(value, bytes):
+                return
+            with self._condition:
+                if self._abandoned:
+                    return
+            _write_payload(target, value)
             with self._condition:
                 should_flush = item.flush and not self._abandoned
             if should_flush:

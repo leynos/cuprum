@@ -935,21 +935,17 @@ values, with backpressure.
 
 ### When an echo destination fails
 
-A sink can fail while echoing: a text-only console may be unable to encode the
-child's output, or the reader at the other end of a pipe may go away.
-`CommandResult.relay_fallbacks` records each handled sink failure by stream,
-without including output content. A text-only sink that cannot encode the
-child's bytes is always handled: echo stops for that stream while capture
-completes. A sink whose destination has closed is handled only when the run
-opts in.
+By default a failed worker write or flush stops presentation for the run.
+Capture continues. Inspect `CommandResult.relay_fallbacks` for the
+`delivery_error` category and the affected stream. The record contains no
+output or exception text. Each pipeline stage owns its own diagnostics.
 
-Pass `RunOutputOptions(broken_pipe_policy=BrokenPipePolicy.BEST_EFFORT)` to
-stop echoing the affected stream when it raises `BrokenPipeError`, so capture,
-line observation, and child reaping continue and `run_sync` still returns a
-result whose `relay_fallbacks` names the `broken_pipe` category. The default,
-`BrokenPipePolicy.STRICT`, propagates the error and aborts the run. Only
-`BrokenPipeError` is affected; any other sink `OSError` propagates under both
-policies.
+With `delivery=None`, a text sink encoding failure stops echo for that stream.
+A broken pipe aborts the run under the inline default
+`BrokenPipePolicy.STRICT`. Use
+`RunOutputOptions(delivery=None, broken_pipe_policy=BrokenPipePolicy.BEST_EFFORT)`
+to stop just that stream and record `broken_pipe`. Other sink `OSError`
+exceptions propagate under both inline policies.
 
 `BrokenPipePolicy` is exported from the package root next to
 `RunOutputOptions`, so an existing
@@ -997,11 +993,10 @@ assert heartbeats, "a silent child should produce at least one heartbeat"
 assert [(e.elapsed_total, e.elapsed_idle) for e in events] == heartbeats
 ```
 
-Without bounded delivery, the renderer's sink write and flush run on the
-command's event loop; keep them prompt. `on_idle` is always called
-synchronously on that loop, even when bounded delivery is enabled, so the
-callback must also stay prompt. A heartbeat reports silence, not a deadlock,
-and does not alter the deadline or exit status.
+The built-in renderer's sink write and flush run on the delivery worker.
+`on_idle` is always called synchronously on the command's event loop, so the
+callback must stay prompt. A heartbeat reports silence, not a deadlock, and
+does not alter the deadline or exit status.
 
 For structured observations, register a hook with
 `cuprum.idle_observation.observe_idle` around the command or pipeline. Each
@@ -1034,8 +1029,8 @@ stops for that run. A synchronous diagnostic write failure has the same effect.
 The current observation still counts and no later events follow. A failed
 observer alone leaves the watchdog running.
 
-To move the built-in heartbeat write off the loop, opt in to bounded delivery
-through `RunOutputOptions`:
+The built-in heartbeat write now uses the default bounded delivery worker.
+Choose a custom queue or grace through `RunOutputOptions` when needed:
 
 <!-- tested-example: bounded-delivery-idle -->
 
@@ -3308,8 +3303,8 @@ stage that captured neither stream has an empty `captures`.
 
 ### Preserve the exit status through a closed pipe
 
-`BrokenPipePolicy` governs cuprum's own echo writes while a run is in progress.
-A command-line tool has a second, later opportunity to lose its status: CPython
+`BrokenPipePolicy` governs inline echo writes while a run is in progress. A
+command-line tool has a second, later opportunity to lose its status: CPython
 flushes `sys.stdout` and `sys.stderr` after every `atexit` callback has run, so
 a reader that has gone away by then makes that final flush fail, and the
 interpreter reports status 120 in place of the status the application asked for.
@@ -4320,10 +4315,11 @@ same argv disclosure risk; see
 
 #### Keep blocking writes off the run loop
 
-Sink writes and flushes are synchronous by default. A slow destination can
-therefore delay stream reads, timeouts, and cancellation. Select
-`BoundedDelivery` to move echoed output writes and flushes to a shared worker
-for the run:
+Sink writes and flushes use bounded delivery by default. A slow destination
+therefore does not hold the run's event loop in a write or flush. The default
+queue holds up to 256 KiB and the shared worker gets one 50 ms settlement
+allowance for drain and close. A deliberately smaller queue is useful when
+lower retention matters:
 
 <!-- tested-example: bounded-delivery-sink -->
 
@@ -4349,24 +4345,28 @@ result = python("-c", "print('building')").run_sync(
     output=RunOutputOptions(
         echo=True,
         sink=sink,
-        delivery=BoundedDelivery(
-            max_queued_bytes=256 * 1024,
-            drain_grace_s=0.5,
-        ),
+        delivery=BoundedDelivery(max_queued_bytes=64 * 1024),
     ),
 )
 assert result.ok and result.stdout == "building\n"
 assert workflow_log.getvalue().startswith("::group::Build")
 ```
 
-When `delivery` is omitted, the current synchronous behaviour is unchanged. The
-queue drops and reports a chunk that cannot fit as `DROPPED`; capture and the
-command's exit status are unaffected. A worker `write` or `flush` exception
-disables further delivery and is reported as `DELIVERY_ERROR`, with the
-affected stream identified and no exception text included. The stdout and
-stderr chunks from a command or pipeline share one FIFO in the order the run
-loop enqueues them. Any queued output discarded after a worker failure is also
-reported as `UNDELIVERED`.
+When `delivery` is omitted, the finite 256 KiB policy applies. Explicit
+`RunOutputOptions(delivery=None)` selects the synchronous compatibility path,
+including immediate sink errors and the caller thread. An explicitly constructed
+`BoundedDelivery(max_queued_bytes=...)` keeps its default 0.25 second
+settlement allowance, while the omitted option uses the shorter 0.05 second
+allowance. The queue drops and reports a chunk that cannot fit as `DROPPED`;
+capture and the command's exit status are unaffected. A worker `write` or
+`flush` exception disables further delivery and is reported as
+`DELIVERY_ERROR`, with the affected stream identified and no exception text
+included. The stdout and stderr chunks from a command or pipeline share one
+FIFO in the order the run loop enqueues them. Any queued output discarded after
+a worker failure is also reported as `UNDELIVERED`.
+
+`ConcurrentConfig(delivery=...)` forwards the policy to each command. Use
+`ConcurrentConfig(delivery=None)` for inline callbacks shared by a batch.
 
 The interpreter shares 16 delivery worker slots across concurrent runs. When
 they are occupied, required bounded sink setup raises `RuntimeError` before
@@ -4392,19 +4392,18 @@ data. Exhaustion then drops optional presentation and preserves capture.
 Capture-only runs with no sink or idle presentation use no worker.
 
 The same guarantees apply to `SafeCmd.lines()`: delivery setup is deferred
-until iteration begins, and its worker closes before the final result is
-published or during stream cleanup. A stream refused by the consuming scope
-closes the worker it prepared before the denial propagates, so a denial cannot
-leave the delivery thread parked.
+until iteration begins. A consuming scope can refuse the stream before the
+worker starts. Settlement at stream cleanup can leave an outstanding operation
+on its original worker.
 
-At shutdown, Cuprum lets the worker drain for 0.25 seconds by default. Set
-`drain_grace_s` to a finite, non-negative number up to `threading.TIMEOUT_MAX`
-to choose another bound. If a write is still blocked when that grace expires,
-Cuprum abandons the worker as a daemon thread and reports queued and in-flight
-bytes as `UNDELIVERED`. Python cannot forcibly stop a running worker thread, so
-it may remain alive until the destination returns. The run does not close
-caller-owned destinations; keep a destination valid if an abandoned write might
-later return.
+At shutdown, Cuprum lets the worker drain and close within one 0.05 second
+allowance by default. Set `drain_grace_s` to a finite, non-negative number up to
+`threading.TIMEOUT_MAX` to choose another bound. If a write is still blocked
+when that grace expires, Cuprum abandons the worker as a daemon thread and
+reports queued and in-flight bytes as `UNDELIVERED`. Python cannot forcibly
+stop a running worker thread, so it may remain alive until the destination
+returns. The run does not close caller-owned destinations; keep a destination
+valid if an abandoned write might later return.
 
 When a presentation sink is active, its closing frame is serialized behind the
 delivery worker's last active write and its close runs off the execution loop.

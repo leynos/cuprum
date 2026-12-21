@@ -11,6 +11,10 @@ if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
 
+class _OpeningTimeoutError(TimeoutError):
+    """Distinguish expiry of the run budget from a sink's own exception."""
+
+
 class _DeliveryStartup[T]:
     """Keep a late opening owned until the same worker can finalize it."""
 
@@ -77,7 +81,7 @@ class _DeliveryStartup[T]:
             raise
         with self._lock:
             if self._abandoned:
-                raise TimeoutError
+                raise _OpeningTimeoutError
             self._claimed = True
             session = typ.cast("T", self._session)
             self._session = None
@@ -88,11 +92,11 @@ class _DeliveryStartup[T]:
     async def _wait_result(self, remaining: float | None) -> None:
         """Observe initialization without cancelling its cross-thread result."""
         if remaining is not None and remaining <= 0:
-            raise TimeoutError
+            raise _OpeningTimeoutError
         wrapped = asyncio.wrap_future(self._result)
         done, _ = await asyncio.wait({wrapped}, timeout=remaining)
         if not done:
-            raise TimeoutError
+            raise _OpeningTimeoutError
         failure = wrapped.result()
         if failure is not None:
             raise failure

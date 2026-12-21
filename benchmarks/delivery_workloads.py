@@ -183,7 +183,9 @@ def _worker_memory(count: int) -> dict[str, object]:
         }
 
 
-def _command_trial(mode: str, payload_bytes: int, capacity: int) -> dict[str, object]:
+def _command_trial(
+    mode: str, payload_bytes: int, capacity: int, grace: float = 0.25
+) -> dict[str, object]:
     """Measure a full synchronous command including asyncio loop shutdown."""
     program = Program(sys.executable)
     catalogue = ProgramCatalogue(
@@ -205,7 +207,7 @@ def _command_trial(mode: str, payload_bytes: int, capacity: int) -> dict[str, ob
         echo_stdout=mode != "capture-only",
         echo_stderr=False,
         max_echo_line_bytes=None,
-        delivery=BoundedDelivery(capacity, 0.25) if mode == "bounded" else None,
+        delivery=BoundedDelivery(capacity, grace) if mode == "bounded" else None,
     )
     started = time.monotonic()
     with scoped(ScopeConfig(allowlist=frozenset({program}))):
@@ -219,6 +221,7 @@ def _command_trial(mode: str, payload_bytes: int, capacity: int) -> dict[str, ob
         raise RuntimeError(message)
     return {
         "mode": mode,
+        "grace_s": grace if mode == "bounded" else None,
         "capacity": capacity,
         "source_bytes": payload_bytes,
         "captured_bytes": len(result.stdout or ""),
