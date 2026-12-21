@@ -202,18 +202,20 @@ def _clean_up_body_failure(
 
 
 def _close_area(area: StagingArea, primary: BaseException | None) -> None:
-    """Close both staging descriptors, reporting a close failure exactly once.
+    """Close staged inode pins and staging descriptors, reporting failures once.
 
     *primary* is the extraction or cleanup error already in flight, captured by
     the caller. ``sys.exception()`` is deliberately not consulted: inside an
     ``except`` block it reports the close error itself, which would hide the
     failure.
     """
+    descriptors = (*area.writer_pins, area.payload_fd, area.staging_fd)
     failures = [
         failure
-        for descriptor in (area.payload_fd, area.staging_fd)
+        for descriptor in descriptors
         if (failure := _try_close(descriptor)) is not None
     ]
+    area.writer_pins.clear()
     _report_close_failures(failures, primary)
 
 

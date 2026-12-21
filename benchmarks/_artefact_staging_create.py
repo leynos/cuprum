@@ -19,6 +19,7 @@ outside the concurrency guarantee.
 from __future__ import annotations
 
 import dataclasses as dc
+import os
 from contextlib import suppress
 
 from benchmarks._archive_fs import (
@@ -54,6 +55,9 @@ class StagingArea:
         Basenames of the payload files this extraction created. Cleanup removes
         exactly these, so a file another writer placed in the private staging
         directory is never removed.
+    writer_pins : list[int]
+        Duplicated file descriptors pinning each staged inode until the
+        publication transaction exits, even if a payload name is replaced.
     manifest_identity : tuple[int, int] or None
         Device and inode identity of the recovery-manifest directory once this
         extraction has claimed it.
@@ -64,7 +68,30 @@ class StagingArea:
     staging_fd: int
     payload_fd: int
     owned: list[str] = dc.field(default_factory=list)
+    writer_pins: list[int] = dc.field(default_factory=list)
     manifest_identity: tuple[int, int] | None = None
+
+    def pin_writer(self, descriptor: int) -> None:
+        """Keep a staged inode alive until its transaction closes.
+
+        Parameters
+        ----------
+        descriptor : int
+            Borrowed descriptor for the staged regular file. It remains owned
+            by the caller and is not closed by this method.
+
+        Raises
+        ------
+        OSError
+            If the descriptor cannot be duplicated, including when the process
+            has reached its open-file limit. No pin is recorded in that case.
+        """  # ruff: ignore[docstring-extraneous-exception] - os.dup errors propagate.
+        pinned = os.dup(descriptor)
+        try:
+            self.writer_pins.append(pinned)
+        except BaseException as error:
+            close_preserving(error, pinned)
+            raise
 
     def claim_manifest(self, observed: tuple[int, int]) -> None:
         """Record the identity of the recovery-manifest directory this run made."""

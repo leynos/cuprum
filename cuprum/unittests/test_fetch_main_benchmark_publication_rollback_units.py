@@ -173,6 +173,42 @@ def test_unlink_treats_confirmed_absence_as_settled(
 
 
 @_ANCHORED_ONLY
+def test_unlink_settles_absence_at_final_recheck(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: pth.Path,
+) -> None:
+    """An output removed between the probe and final check is settled."""
+    destination, published = _write_a_and_signature(tmp_path)
+    state = _RollbackState()
+    real_leaf_signature = ownership.leaf_signature
+    rechecks = 0
+
+    def remove_before_final_check(
+        parent_fd: int,
+        name: str,
+    ) -> _FileSignature | None:
+        """Remove the file on the second observation and report absence."""
+        nonlocal rechecks
+        rechecks += 1
+        destination.unlink()
+        return real_leaf_signature(parent_fd, name)
+
+    monkeypatch.setattr(ownership, "leaf_signature", remove_before_final_check)
+    with _parent_descriptor(tmp_path) as parent_fd:
+        _collect_unlink_failure(
+            destination,
+            published,
+            state,
+            parent_fd=parent_fd,
+        )
+
+    assert rechecks == 1, "the race must occur during the final recheck"
+    assert not destination.exists(), "the absent destination remains absent"
+    assert destination not in state.failed, "absence settles only the removal path"
+    assert not state.failures, "confirmed absence adds no rollback failure"
+
+
+@_ANCHORED_ONLY
 def test_backup_open_failure_still_cleans_up_its_temporary(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: pth.Path,

@@ -31,7 +31,7 @@ __all__ = [
     "leaf_signature",
 ]
 
-type _RecheckState = typ.Literal["owned", "changed", "unknown"]
+type _RecheckState = typ.Literal["owned", "changed", "unknown", "absent"]
 
 
 @dc.dataclass(frozen=True, slots=True)
@@ -63,9 +63,9 @@ class _OwnershipRecheck:
     Attributes
     ----------
     state : _RecheckState
-        ``"owned"`` when the destination still matches its published
-        signature, ``"changed"`` when another writer replaced it, and
-        ``"unknown"`` when the destination could not be inspected.
+        ``"owned"`` when the destination matches its signature, ``"absent"``
+        when confirmed missing, ``"changed"`` when replaced, and ``"unknown"``
+        when it could not be inspected.
     error : OSError or None
         The failure that prevented ownership from being established, or
         ``None`` when the destination is still owned.
@@ -143,6 +143,8 @@ def _still_owned(
         current = leaf_signature(parent_fd, name)
     except OSError as exc:
         return _OwnershipRecheck("unknown", exc)
+    if current is None:
+        return _OwnershipRecheck("absent")
     if current == signature:
         return _OwnershipRecheck("owned")
     return _OwnershipRecheck(

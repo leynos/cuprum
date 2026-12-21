@@ -138,6 +138,7 @@ class _MemberStager:
                 sink.flush()
                 os.fsync(sink.fileno())
                 file_status = os.fstat(descriptor)
+                self.staging.pin_writer(descriptor)
             except BaseException as stream_error:
                 _close_noting(sink, stream_error)
                 raise

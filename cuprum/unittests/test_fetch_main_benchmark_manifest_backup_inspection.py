@@ -7,9 +7,12 @@ import typing as typ
 
 from benchmarks._archive_fs import identity
 from benchmarks._archive_manifests import ManifestTarget, existing_backups
+from cuprum.unittests._benchmark_publication_test_support import ANCHORED_ONLY
 
 if typ.TYPE_CHECKING:
     import pathlib as pth
+
+pytestmark = ANCHORED_ONLY
 
 
 def _target(root: pth.Path, root_fd: int) -> ManifestTarget:

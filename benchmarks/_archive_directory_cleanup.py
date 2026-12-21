@@ -117,8 +117,39 @@ def _remove_directory_entries(
                 failure.__cause__ = exc
             result.failures.append((directory, failure))
             continue
+        except BaseException:
+            _record_interrupted_removal(result, directory, root_fd, output_root)
+            raise
         if did_remove:
             result.removed.add(directory)
+
+
+def _record_interrupted_removal(
+    result: CreatedDirectoryRemoval,
+    directory: pth.Path,
+    root_fd: int,
+    output_root: pth.Path,
+) -> None:
+    """Record confirmed post-interruption absence without hiding probe failures."""
+    try:
+        relative = directory.relative_to(output_root)
+        with open_existing_parent(
+            root_fd,
+            relative.parts[:-1],
+            destination=directory,
+        ) as parent_fd:
+            if parent_fd is None:
+                return
+            try:
+                os.stat(directory.name, dir_fd=parent_fd, follow_symlinks=False)
+            except FileNotFoundError:
+                result.removed.add(directory)
+    except (OSError, ValueError) as error:
+        failure = OSError(
+            errno.ESTALE, f"cannot inspect interrupted removal {directory}: {error}"
+        )
+        failure.__cause__ = error
+        result.failures.append((directory, failure))
 
 
 def _rmdir_owned_entry(

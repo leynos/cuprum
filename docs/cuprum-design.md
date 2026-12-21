@@ -6542,3 +6542,39 @@ signal, or the shielded teardown. `cuprum._streams` and
 paths and test seams keep working.
 
 [event-parity-guide]: developers-guide.md#proving-event-parity-across-hooks-and-output-modes
+
+## 14. Benchmark artefact publication
+
+### 14.1 Platform boundary
+
+Artefact extraction requires POSIX descriptor-relative filesystem operations,
+including `dir_fd`, `O_DIRECTORY`, and `O_NOFOLLOW`. It fails before creating
+the output directory when those operations are unavailable. The Windows
+`LockFileEx` support remains available to direct lock users, but extraction
+itself is POSIX-only.
+
+### 14.2 Publication and rollback ownership
+
+Publication stages every validated archive member before changing destinations.
+It backs up existing destinations, then replaces each destination atomically in
+turn. The set of outputs is not atomically visible as a whole. Rollback uses
+recorded inode, size, modification-time, and permission-mode signatures to
+classify whether a destination still belongs to the transaction. It leaves
+entries that fail the ownership checks unresolved. A writer can still act
+between an ownership check and the filesystem operation it guards, and an
+in-place writer can change the contents of a hard-linked backup. The latter
+limitation is tracked in issue #855.
+
+Rollback is best effort. If it cannot restore or remove every changed output,
+it retains the staging directory and reports the unresolved destinations and
+failures through `RollbackIncompleteError`. Recovery manifests in the retained
+staging directory are diagnostic records for maintainers. Cuprum provides no
+command that consumes those manifests to resume or perform recovery.
+
+### 14.3 Durability boundary
+
+The transaction syncs staged files, backups, manifests, and affected
+directories where the platform supports directory syncing. Windows skips
+directory syncing, and macOS `fsync` does not flush the drive cache. The
+transaction therefore provides the strongest durability available through the
+platform file APIs it uses, without promising an absolute power-loss guarantee.

@@ -122,7 +122,12 @@ def _failure_detail(exc: BaseException) -> str:
     """Format a rollback failure with any diagnostic notes it carries."""
     detail = f"{type(exc).__name__}: {exc}"
     notes = getattr(exc, "__notes__", ())
-    return f"{detail}; {'; '.join(notes)}" if notes else detail
+    if notes:
+        detail = f"{detail}; {'; '.join(notes)}"
+    if isinstance(exc, BaseExceptionGroup):
+        children = "; ".join(_failure_detail(child) for child in exc.exceptions)
+        detail = f"{detail}; [{children}]"
+    return detail
 
 
 def _require_manifest_identity(

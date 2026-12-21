@@ -119,6 +119,7 @@ class _Harness:
         kind: str,
         inject_at: int | None,
     ) -> None:
+        """Select destinations and an optional failure point."""
         self.destinations = destinations
         self.mode = mode
         self.kind = kind

@@ -62,7 +62,7 @@ def _discard_durable_restores(
     *,
     output_fd: int,
     output_root: pth.Path,
-) -> None:
+) -> dict[pth.Path, pth.Path]:
     """Discard the backups of restores whose directory sync has returned.
 
     This runs as its own step after the sync pass, so the sync records only
@@ -70,7 +70,13 @@ def _discard_durable_restores(
     restored destination has returned, because until then the backup is the
     only durable copy; an interrupted sync pass therefore keeps every backup
     whose durability was never established.
+
+    Returns
+    -------
+    dict[pathlib.Path, pathlib.Path]
+        Backups whose disposal failed and remain tracked in *record*.
     """
+    failed: dict[pth.Path, pth.Path] = {}
     for destination in [d for d in state.restored if d.parent in state.synced]:
         backup = record.backups.get(destination)
         if backup is None:
@@ -83,6 +89,9 @@ def _discard_durable_restores(
         ):
             _forget_backup(record, destination)
             state.restored.discard(destination)
+        else:
+            failed[destination] = backup
+    return failed
 
 
 def discard_settled_backups(
@@ -179,12 +188,13 @@ def _discard_after_sync(
 ) -> None:
     """Discard durable backups, recording any interruption or failure."""
     try:
-        _discard_durable_restores(
+        failed = _discard_durable_restores(
             record,
             state,
             output_fd=context.output_root_fd,
             output_root=context.output_root,
         )
+        _record_early_disposal_failures(state, failed)
     except BaseException as exc:  # ruff: ignore[blind-except] - interruptions must retain staging.
         state.failures.append(exc)
 
@@ -203,6 +213,18 @@ def _backup_cleanup_failure(
         )
     )
     return OSError(f"cannot remove settled recovery backups: {retained}")
+
+
+def _record_early_disposal_failures(
+    state: _RollbackState,
+    failed: cabc.Mapping[pth.Path, pth.Path],
+) -> None:
+    """Include failed backup removals when existing failures require reporting."""
+    if not state.failures:
+        return
+    failure = _backup_cleanup_failure(failed)
+    if failure is not None:
+        state.failures.append(failure)
 
 
 def _clean_up_after_rollback(
@@ -242,7 +264,11 @@ def _clean_up_after_rollback(
         errors.append(exc)
         return errors
     errors.extend(error for _, error in removal.failures)
-    parents = _removed_parent_identities(record, context, removal.parents)
+    parents = _removed_parent_identities(
+        record,
+        context,
+        removal.parents - removal.removed,
+    )
     if parents:
         try:
             _sync_verified_directories(

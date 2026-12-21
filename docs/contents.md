@@ -95,7 +95,8 @@ and the content boundary.
   success criteria, constraints, and open questions, with source evidence and a
   handoff to design and planning.
 - [Cuprum design](cuprum-design.md) - system architecture, command model,
-  pipeline design, Rust extension strategy, and benchmark policy.
+  pipeline design, Rust extension strategy, benchmark policy, and the
+  artefact-publication transaction decisions.
 - [ADR-001: Rust extension](adrs/adr-0001-rust-extension.md) - accepted
   decision to add Rust acceleration through PyO3 and maturin.
 - [ADR-002: Additional Rust components](adrs/adr-0002-additional-rust-components.md)

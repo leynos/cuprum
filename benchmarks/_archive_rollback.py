@@ -1,16 +1,9 @@
-"""Ownership-checked rollback for benchmark artefact publication.
+"""Restore or remove published outputs after a failed artefact commit.
 
-Commit records each renamed output's signature. Recovery restores replaced
-files from backups and removes newly created outputs through the pinned output
-root and verified parents. Foreign entries remain untouched, and incomplete
-recovery retains staging and manifests with ``RollbackIncompleteError`` chained
-to the original failure.
-
-Restoration copies the backup to a sibling and atomically renames it over the
-published inode. Ownership checks and mutations remain separate system calls,
-so a writer acting between them can still lose its entry. Hard-link backups
-also share the original inode and can be altered by in-place writers, as
-tracked in https://github.com/leynos/cuprum/issues/855.
+Rollback uses recorded signatures and verified parents through the pinned root.
+Its rechecks and mutations are separate calls, so writers can act between them.
+It retains staging when recovery is incomplete and chains
+``RollbackIncompleteError`` to the original failure.
 """
 
 from __future__ import annotations
@@ -118,6 +111,11 @@ def _recheck_owned(
         destination=destination,
         signature=signature,
     )
+    if recheck.state == "absent":
+        recheck = _OwnershipRecheck(
+            "changed",
+            OSError(f"destination changed during rollback: {destination}"),
+        )
     if recheck.is_owned:
         return True
     _record_lost_ownership(destination, recheck, state)
@@ -252,16 +250,16 @@ def _collect_unlink_failure(
 ) -> None:
     """Unlink *destination* when ownership still holds, recording failures."""
     try:
-        # A previous removal attempt may already have settled this output.
-        # Absence is safe only on the no-backup path handled here.
-        if leaf_signature(parent_fd, destination.name) is None:
+        recheck = _still_owned(
+            parent_fd,
+            destination.name,
+            destination=destination,
+            signature=signature,
+        )
+        if recheck.state == "absent":
             return
-        if not _recheck_owned(
-            destination,
-            signature,
-            state,
-            parent_fd=parent_fd,
-        ):
+        if not recheck.is_owned:
+            _record_lost_ownership(destination, recheck, state)
             return
         _unlink_entry(parent_fd, destination)
     except FileNotFoundError:
