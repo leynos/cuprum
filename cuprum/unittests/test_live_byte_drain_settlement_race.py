@@ -32,7 +32,9 @@ if typ.TYPE_CHECKING:
 
 _PAYLOAD = b"x" * (64 * 1024)
 _CODE = (
-    f"import sys\nsys.stdout.buffer.write({_PAYLOAD!r})\nsys.stdout.buffer.flush()\n"
+    "import sys\n"
+    f"sys.stdout.buffer.write(b'x' * {len(_PAYLOAD)})\n"
+    "sys.stdout.buffer.flush()\n"
 )
 
 
