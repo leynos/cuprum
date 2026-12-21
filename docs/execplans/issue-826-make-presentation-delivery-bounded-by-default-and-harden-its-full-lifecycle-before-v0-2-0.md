@@ -67,7 +67,11 @@ and operating-system reaping remain outside hard timing guarantees.
 - [x] 2026-12-16. Inspected baseline, deadline and adopter.
 - [x] 2026-12-16. Baseline passed 69 focused tests. Reproduced missing
   admission and exercised the first worker changes in 21 focused cases.
-- [ ] M1. Establish admission, accounting and measurement.
+- [x] M1. Establish admission, accounting and measurement.
+  At `33a8ba382`, 143 focused tests, the delivery benchmark, formatting, lint,
+  type checking, the full test suite, Markdown and Mermaid checks passed.
+  CodeRabbit requested an amendment index and status link for ADR-0013. Added
+  both in the documentation follow-up.
 - [ ] M2. Transfer lifecycle ownership and verify races.
 - [ ] M3. Check model, correspondence and negative controls in CI.
 - [ ] M4. Select defaults, migrate and verify adoption.

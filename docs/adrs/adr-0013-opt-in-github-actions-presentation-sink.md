@@ -2,6 +2,9 @@
 
 ## Status
 
+Amended by [ADR-0013 (2026-12-21)](#amendment-on-2026-12-21) to retain worker
+capacity until deferred annotations settle.
+
 Accepted on 2026-09-07. Cuprum frames a run's parent-facing output in GitHub
 Actions workflow-command groups and annotates failures through an opt-in
 presentation sink, `cuprum.sinks.GitHubActionsSink`. Amended on 2026-12-01 to
@@ -208,6 +211,8 @@ lease and one group; the limits that remain are recorded in that amendment.
 - The protocol is an additional public surface to keep stable.
 - The stop-commands lease hides genuine workflow commands a child emits while
   framed, which may surprise callers migrating scripts that relied on them.
+
+## Amendments
 
 ### Amendment (2026-09-22): `group` and `annotate_failure` as a spelling of Option C
 
@@ -424,7 +429,7 @@ stream stays stopped until a separate valid resume command arrives, which the
 adapter cannot produce after it has closed the session. This amendment neither
 introduces nor addresses that behaviour.
 
-## Amendment on 2026-12-21
+### Amendment on 2026-12-21
 
 Bounded delivery retains the original worker's ownership after a session
 transfers its failure annotation to the shared lease. The private
