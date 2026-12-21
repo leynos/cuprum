@@ -118,6 +118,36 @@ build keeps the same typing support as a binary install. No configuration is
 needed: a checker that resolves the installed package picks the marker up on
 its own.
 
+### What `import cuprum` loads
+
+Public names resolve on first use rather than at import. A bare `import cuprum`
+loads only the package itself — in the low single-digit milliseconds on CPython
+3.13.13, against roughly 150 ms to import the whole surface, minimum of 20
+fresh processes each — and touching a name such as `Program`,
+`ProgramCatalogue` or `sh` imports just the module that defines it. The cost
+therefore follows what a program actually reaches:
+
+- `import cuprum` alone is the cheapest.
+- `cuprum.Program` adds its own small module.
+- `cuprum.ProgramCatalogue` pulls in `cuprum.catalogue`, which is larger.
+- `cuprum.sh` still loads the whole run path, so a one-shot `run_sync` caller
+  pays about what it did before. That cost is a separate, tracked question; the
+  lazy facade does not change it.
+
+Two consequences are worth knowing. Names are still the real objects from their
+defining modules, so `cuprum.Program is cuprum.program.Program` and
+`isinstance` and identity checks behave as before. The one behaviour an eager
+facade had that this one does not is that importing the package no longer puts
+the defining modules in `sys.modules`: after `import cuprum`, neither
+`cuprum.sh` nor `cuprum.catalogue` is loaded, and reading a name loads only the
+module that defines it. Code that inspects `sys.modules`, or that relies on
+`import cuprum` having already imported a submodule for its side effects, must
+import that module directly. And because an import now happens at the attribute
+read rather than at `import cuprum`, a broken installation reports its
+`ImportError` at the first use of the affected name. A program that wants to
+fail early should touch the names it needs, or import their defining modules
+directly, before doing work that assumes the package is sound.
+
 ## Run a command
 
 Running a command takes four steps, and each one has a job:
@@ -267,10 +297,10 @@ whether to omit or substitute an optional flag before building.
 Names that configure _how_ a command runs are reserved: every field of
 `ExecutionContext` (currently `env`, `env_mode`, `cwd`, `cancel_grace`,
 `native_pump_cleanup_grace`, `timeout`, `stdout_sink`, `stderr_sink`,
-`encoding`, `errors`, `tags`, and `process_group`) and the parameters of
-`run_sync` (`output`, `timeout`, `context`, `stdin`). Passing one to a builder
-as a keyword raises `TypeError` instead of rendering it as a child flag, and
-the message names the right place for it:
+`encoding`, `errors`, `tags`, `process_group`, and `teardown_timeout`) and the
+parameters of `run_sync` (`output`, `timeout`, `context`, `stdin`). Passing one
+to a builder as a keyword raises `TypeError` instead of rendering it as a child
+flag, and the message names the right place for it:
 
 <!-- tested-example: reserved-execution-options -->
 
@@ -418,6 +448,146 @@ each stream separately; either overrides `echo` for its own stream.
 Echo normally limits each mirrored line to 64 KiB, including its truncation
 marker and terminator; captured output remains complete. Set
 `max_echo_line_bytes=None` only when unbounded mirroring is appropriate.
+
+### Decoding captured output
+
+Capture decodes each stream to text. The defaults are UTF-8 and
+`errors="replace"`, so a byte the encoding cannot decode becomes `U+FFFD` in
+`stdout` or `stderr` rather than ending the run: a child that writes a stray
+`b"\xff"` still returns a result whose text is complete apart from that byte.
+`ExecutionContext(encoding=…, errors=…)` replaces either default for both
+streams, and the encoding also governs text supplied through
+`StdinInput(text=...)`. Byte mode (`run_bytes()` and `run_bytes_sync()`)
+applies no encoding to a captured stream at all. Its echo to a sink with a
+`buffer` writes the child's bytes straight through, and its echo to a text sink
+decodes as replacement text regardless. Two paths still consult the context's
+settings, though. `StdinInput(text=...)` is encoded before the child starts, so
+a misconfigured handler raises there even under byte mode; and a _bounded_ echo
+that truncates a line decodes the retained prefix with the caller's handler, so
+an unknown `errors` value raises `LookupError` from the truncation path. In
+text mode, truncation with capture on and `errors="strict"` also raises
+`UnicodeDecodeError` when the invalid byte falls inside the retained prefix.
+With capture off, or with the byte outside that prefix, the truncation drops
+the undecodable byte and mirrors a shorter prefix instead of raising.
+
+This is not what `subprocess.run(..., text=True)` does. With no `encoding` and
+no `errors`, `subprocess` opens the streams through `io.TextIOWrapper`, whose
+encoding is the locale's (`locale.getencoding()`, or UTF-8 under UTF-8 Mode)
+and whose error handler is `errors="strict"`. Three differences follow that a
+launcher migrating a call can observe:
+
+- **Encoding:** `subprocess` uses UTF-8 when UTF-8 Mode is on and
+  `locale.getencoding()` otherwise, so it is locale-dependent only outside that
+  mode; Cuprum reads UTF-8 either way. On a host whose locale is Latin-1, with
+  UTF-8 Mode off, the same Latin-1 bytes decode under `subprocess` and become
+  `U+FFFD` under Cuprum.
+- **Error handler:** `"strict"` under `subprocess`, so an undecodable byte
+  raises `UnicodeDecodeError`; `"replace"` under Cuprum, so the same byte
+  becomes `U+FFFD` and the run returns a result.
+- **Newlines:** `io.TextIOWrapper` translates line endings by default, so a
+  child that writes `b"a\r\nb\r\n"` reaches the caller as `"a\nb\n"` under
+  `subprocess`. Cuprum decodes the retained bytes without translating them, so
+  the same child yields `"a\r\nb\r\n"`. Matching the codec and handler does not
+  remove this difference; a caller that needs translated newlines must do it
+  after the run.
+
+The settings themselves live on `encoding=` and `errors=` for `subprocess` and
+on `ExecutionContext(encoding=..., errors=...)` under Cuprum.
+
+A caller replacing a `text=True` call that relied on the strict handler keeps
+that contract by keeping the codec and naming the strict handler: for UTF-8
+output, `ExecutionContext(encoding="utf-8", errors="strict")`, and another
+codec where the child writes one. Naming UTF-8 unconditionally is not a drop-in
+replacement, because a child whose output decodes under the old locale would
+start raising. The following example runs the same child three ways, so the
+difference is observed rather than asserted from the documentation alone:
+
+<!-- tested-example: capture-decoding-defaults -->
+
+```python
+import subprocess
+import sys
+
+from cuprum import ExecutionContext, Program, ProgramCatalogue, sh
+
+catalogue = ProgramCatalogue.from_programs(sys.executable, name="decoding")
+python = sh.make(Program(sys.executable), catalogue=catalogue)
+# A valid UTF-8 "ok", then one byte no UTF-8 decoder accepts.
+undecodable = "-c", "import sys; sys.stdout.buffer.write(b'ok \\xff\\n')"
+
+# The default: UTF-8, and the offending byte becomes U+FFFD.
+assert python(*undecodable).run_sync().stdout == "ok \ufffd\n", (
+    "default decoding replaces the byte"
+)
+
+# subprocess.run(text=True) reaches the same codec with errors="strict", so the
+# same bytes end that run instead of becoming U+FFFD. Naming the codec keeps the
+# comparison to the error handler alone.
+try:
+    subprocess.run(
+        [sys.executable, *undecodable],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+    )
+except UnicodeDecodeError:
+    pass
+else:
+    raise AssertionError("subprocess should reject the byte")
+
+# Newlines: TextIOWrapper translates them, Cuprum does not.
+crlf = "-c", "import sys; sys.stdout.buffer.write(b'a\\r\\nb\\r\\n')"
+translated = subprocess.run(
+    [sys.executable, *crlf], capture_output=True, text=True, check=True
+).stdout
+assert translated == "a\nb\n", "TextIOWrapper translates line endings"
+assert python(*crlf).run_sync().stdout == "a\r\nb\r\n", (
+    "Cuprum keeps the decoded line endings"
+)
+
+# Keeping the codec and naming the strict handler recovers it under Cuprum.
+strict = ExecutionContext(encoding="utf-8", errors="strict")
+try:
+    python(*undecodable).run_sync(context=strict)
+except UnicodeDecodeError:
+    pass
+else:
+    raise AssertionError("strict decoding should reject the byte")
+```
+
+Both settings are validated lazily, by the operation that first needs them, and
+neither is a spawn-time check. An `encoding` naming no codec raises
+`LookupError` when it is resolved: before the child starts if a
+`StdinInput(text=...)` payload has to be encoded, and after the run if the only
+use is decoding captured output. An `errors` handler the registry does not know
+raises `LookupError` the first time it is _consulted_, which only happens when
+an encoding or decoding error actually occurs. A `StdinInput(text=...)` payload
+is encoded before the child starts, so a character the codec cannot represent
+raises there — with the unknown handler named in the error — although nothing
+is being decoded. Text the codec can represent encodes cleanly and the child
+starts. A run that encodes nothing and whose output decodes cleanly therefore
+never consults the handler at all, except in development mode (`-X dev`), which
+checks it up front. Byte mode decodes no _capture_, so the bytes it returns
+cannot raise from either setting.
+
+Echo is a view rather than a capture, and still consults the encoding. Its
+bounded form validates the codec before the first byte is read, so an unknown
+`encoding` raises `LookupError` whether the sink is text or binary. A _known_
+codec can still be refused: bounded echo requires an ASCII-compatible,
+stateless encoding, so `encoding="utf-16"` raises `ValueError` and names
+`max_echo_line_bytes=None` as the alternative. An unbounded echo needs a codec
+only for a text sink, so `max_echo_line_bytes=None` with a sink that has a
+`buffer` is the one combination that never looks it up.
+
+Both are configuration mistakes, so fix the context rather than the command. A
+setting that must be known-good before the child starts has to be checked by
+the caller, because Cuprum will not have looked at it yet.
+
+When the bytes matter more than their text, capture them undecoded instead; see
+[Binary output](#binary-output). `result.streams.as_text(encoding=…, errors=…)`
+then projects them to text at the point of use, with the codec and handler
+written where a reader can see them.
 
 ### Captured results and type checkers
 
@@ -809,18 +979,22 @@ seconds since the run started and since output was last seen:
 import sys
 
 from cuprum import Program, ProgramCatalogue, RunOutputOptions, sh
+from cuprum.idle_observation import observe_idle
 
 catalogue = ProgramCatalogue.from_programs(sys.executable, name="idle")
 python = sh.make(Program(sys.executable), catalogue=catalogue)
 heartbeats = []
-result = python("-c", "import time; time.sleep(0.6)").run_sync(
-    output=RunOutputOptions(
-        idle_after=0.1,
-        on_idle=lambda total, idle: heartbeats.append((total, idle)),
-    ),
-)
+events = []
+with observe_idle(events.append):
+    result = python("-c", "import time; time.sleep(0.6)").run_sync(
+        output=RunOutputOptions(
+            idle_after=0.1,
+            on_idle=lambda total, idle: heartbeats.append((total, idle)),
+        ),
+    )
 assert result.ok
 assert heartbeats, "a silent child should produce at least one heartbeat"
+assert [(e.elapsed_total, e.elapsed_idle) for e in events] == heartbeats
 ```
 
 Without bounded delivery, the renderer's sink write and flush run on the
@@ -828,6 +1002,37 @@ command's event loop; keep them prompt. `on_idle` is always called
 synchronously on that loop, even when bounded delivery is enabled, so the
 callback must also stay prompt. A heartbeat reports silence, not a deadlock,
 and does not alter the deadline or exit status.
+
+For structured observations, register a hook with
+`cuprum.idle_observation.observe_idle` around the command or pipeline. Each
+heartbeat supplies a frozen `IdleEvent` with the observation scope, elapsed
+total and idle seconds, and an execution ID for single commands. Pipeline
+events have no execution ID because one aggregate heartbeat watches output from
+several stages. The hook runs synchronously on the run's event loop and must
+return promptly. A blocking hook can delay stream reads, timeout handling and
+cancellation. Hand slow exports off to a bounded queue without waiting for
+space. Ordinary exceptions, an explicitly raised `asyncio.CancelledError` and
+invalid return values are isolated from the command. As with the synchronous
+heartbeat diagnostic, `KeyboardInterrupt` and `SystemExit` retain their
+process-level behaviour. The existing `on_idle` callback continues to receive
+its two elapsed values and replaces the text renderer. Registering a structured
+observer does not replace either `on_idle` or the built-in renderer.
+
+`cuprum.adapters.idle.IdleMetricsHook` records a heartbeat counter with only
+the bounded command or pipeline scope label. `IdleTracingHook` adds the event
+to a caller-owned span. Both adapters use the same failure-isolated channel.
+
+A failed observer retires for the run. The `cuprum.idle` logger attempts one
+warning with `cuprum_action=idle_observer_disabled`, `cuprum_scope`, a bounded
+`cuprum_error_type` category and, for commands, `cuprum_exec_id`. There is no
+disablement counter because the collector itself may have failed. For owned
+handles, register around the first wait or stop, when the watchdog starts.
+
+Observers receive the heartbeat before the notification attempt. If `on_idle`
+raises an ordinary exception or returns a value other than `None`, the watchdog
+stops for that run. A synchronous diagnostic write failure has the same effect.
+The current observation still counts and no later events follow. A failed
+observer alone leaves the watchdog running.
 
 To move the built-in heartbeat write off the loop, opt in to bounded delivery
 through `RunOutputOptions`:
@@ -1000,9 +1205,11 @@ Byte-exact results carry `captures` too, with the same records and meaning as
 in text mode, and `BytesPipelineResult.captures` reads the final stage exactly
 as its `stdout` does. A byte payload cannot say on its own whether a policy
 shortened it, moved it to a file, or failed to retain it, so the records are
-how a `run_bytes()` caller learns any of that. A bounded byte capture returns
-the retained bytes and reports the discarded count, and a spilled byte capture
-returns the bytes read back from its file.
+how a `run_bytes()` caller learns any of that. This separation of payload from
+record describes results the library returns: a result a caller builds by hand
+may omit its `captures` records whatever its payloads are. A bounded byte
+capture returns the retained bytes and reports the discarded count, and a
+spilled byte capture returns the bytes read back from its file.
 
 Text remains the default, and the mode is explicit: `run()` never returns bytes
 and `run_bytes()` never returns text, so a mismatch is a bug rather than a
@@ -1030,8 +1237,10 @@ That replacement is scoped to byte mode. `ExecutionContext.errors` keeps its
 meaning everywhere else: a text-mode run with `errors="strict"` still raises
 `UnicodeDecodeError` from line observation and from echo on undecodable bytes.
 A byte-exact run instead returns the child's own bytes for the caller to
-validate — the run cannot both promise bytes nobody decoded and let a decode
-decide its outcome.
+validate. The capture cannot both promise bytes nobody decoded and let decoding
+decide its outcome — though two narrow paths still decode, as
+[Decoding captured output](#decoding-captured-output) records: an encoded
+`StdinInput(text=...)` payload, and a bounded echo that truncates a line.
 
 For a pipeline, the same rule applies to each stage: only the final stage's
 stdout is captured, interior stdout feeds the next stage and is reported as
@@ -1542,7 +1751,27 @@ _Table 5: Where each `subprocess` argument goes in Cuprum._
 
 Note the environment row: `subprocess` replaces the child's environment with
 `env=`, whereas Cuprum layers `ExecutionContext.env` over the parent's unless
-`EnvMode.REPLACE` (from `cuprum.context`) asks for a replacement.
+`EnvMode.REPLACE` (from `cuprum.context`) asks for a replacement. "Replacement"
+means nothing is _inherited_ — not the parent's environment and not an outer
+overlay — while the supplied mapping is applied. The child may still add its
+own variables, and a platform interpreter does. See
+[Choose how a child environment is composed](#choose-how-a-child-environment-is-composed).
+
+The `text=True` row hides a second difference. `subprocess` decodes with
+`locale.getencoding()` (or UTF-8 under UTF-8 Mode) and `errors="strict"`, so an
+undecodable byte raises `UnicodeDecodeError`; Cuprum decodes as UTF-8 with
+`errors="replace"`, so the same byte becomes `U+FFFD`. A migrated caller that
+relied on the exception keeps the codec it already had and names
+`errors="strict"` — `ExecutionContext(encoding="utf-8", errors="strict")` for
+UTF-8 output, another codec where the child writes one; see
+[Decoding captured output](#decoding-captured-output).
+
+A third difference is a capability rather than a default. `subprocess.run()`
+leaves the child in the caller's session and process group, so it keeps the
+controlling terminal and — when that group is the terminal's foreground group —
+receives terminal signals. Cuprum's default `ProcessGroupPolicy.INHERIT` does
+the same; opting into `OWN_GROUP` for descendant reclamation gives that up. See
+[Choose between descendant reclamation and the terminal](#choose-between-descendant-reclamation-and-the-terminal).
 
 Note also the inherited-stdout row. `StdioTarget.inherit()` passes the child's
 stream straight to the parent's own descriptor, as `stdout=None` does, so
@@ -1559,28 +1788,31 @@ upgrading from Cuprum 0.1 should also read the
 
 ## Troubleshoot a run
 
-| Symptom                                                    | Check                                                                                                                     |
-| ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
-| `ImportError` or `AttributeError` for a name in this guide | An older Cuprum may be installed; see [Install Cuprum](#install-cuprum).                                                  |
-| `UnknownProgramError`                                      | Register the exact program in the builder's catalogue, or in the active `scoped(catalogue=...)`.                          |
-| `ForbiddenProgramError`                                    | Inspect the active scope and parent allowlist; see [Two enforcement points](#two-enforcement-points).                     |
-| `TypeError` while building a command                       | The message names the problem: an unsupported value type, `None`, or a reserved execution option.                         |
-| `FileNotFoundError`                                        | Confirm the executable path or inherited `PATH`.                                                                          |
-| `ExecutableResolutionError`                                | An executable-binding resolver failed; its own exception is chained as `__cause__`. Import it from `cuprum`.              |
-| `TimeoutExpired`                                           | Set an appropriate deadline; inspect the child for slow or blocked work.                                                  |
-| `ValueError` naming a redirected stream                    | See the rejected combinations in [Send a stream to a file](#send-a-stream-to-a-file-or-the-parent).                       |
-| `StdinSourceError`                                         | The stdin producer failed; its own exception is chained as `__cause__`.                                                   |
-| `ConsumerCancelledError`                                   | An output consumer ended cancelled before end of stream; inspect `.stream`, and do not treat it as your own cancellation. |
-| `RedactionError`                                           | A redaction rule failed; nothing was exported unredacted. Check the rule it names.                                        |
-| `RunningEventLoopError`                                    | A `*_sync()` method was called from a coroutine; await `run()` or `run_bytes()` there instead.                            |
-| `LiveStreamError`                                          | A live byte reader's drain failed; the original error is chained as `__cause__`.                                          |
-| `SignalAfterExitError`                                     | The child has already exited; treat the recorded outcome as the command's ending.                                         |
-| `UnsupportedSignalError`                                   | Use `terminate()` or `kill()`, which use the platform's own signals.                                                      |
-| Non-zero `exit_code`                                       | Use captured stderr and the tool's documented exit codes.                                                                 |
-| No visible output                                          | Capture is silent by default; pass `RunOutputOptions(echo=True)` or read `result.stdout`.                                 |
-| No heartbeat                                               | Supply a positive `idle_after`; output activity resets its clock.                                                         |
-| Descendant processes outlive a timeout                     | Opt in to [process-group ownership](#reclaim-a-descendant-with-process-group-ownership) on POSIX.                         |
-| No native speed-up                                         | The optional extension may be unavailable or this operation may use Python.                                               |
+| Symptom                                                     | Check                                                                                                                                                                           |
+| ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ImportError` or `AttributeError` for a name in this guide  | An older Cuprum may be installed; see [Install Cuprum](#install-cuprum).                                                                                                        |
+| `UnknownProgramError`                                       | Register the exact program in the builder's catalogue, or in the active `scoped(catalogue=...)`.                                                                                |
+| `ForbiddenProgramError`                                     | Inspect the active scope and parent allowlist; see [Two enforcement points](#two-enforcement-points).                                                                           |
+| `TypeError` while building a command                        | The message names the problem: an unsupported value type, `None`, or a reserved execution option.                                                                               |
+| `FileNotFoundError`                                         | Confirm the executable path or inherited `PATH`.                                                                                                                                |
+| `ExecutableResolutionError`                                 | An executable-binding resolver failed; its own exception is chained as `__cause__`. Import it from `cuprum`.                                                                    |
+| `TimeoutExpired`                                            | Set an appropriate deadline; inspect the child for slow or blocked work.                                                                                                        |
+| `ValueError` naming a redirected stream                     | See the rejected combinations in [Send a stream to a file](#send-a-stream-to-a-file-or-the-parent).                                                                             |
+| `StdinSourceError`                                          | The stdin producer failed; its own exception is chained as `__cause__`.                                                                                                         |
+| `ConsumerCancelledError`                                    | An output consumer ended cancelled before end of stream; inspect `.stream`, and do not treat it as caller cancellation.                                                         |
+| `RedactionError`                                            | A redaction rule failed; nothing was exported unredacted. Check the rule it names.                                                                                              |
+| `RunningEventLoopError`                                     | A `*_sync()` method was called from a coroutine; await `run()` or `run_bytes()` there instead.                                                                                  |
+| `LiveStreamError`                                           | A live byte reader's drain failed; the original error is chained as `__cause__`.                                                                                                |
+| `SignalAfterExitError`                                      | The child has already exited; treat the recorded outcome as the command's ending.                                                                                               |
+| `UnsupportedSignalError`                                    | Use `terminate()` or `kill()`, which use the platform's own signals.                                                                                                            |
+| Non-zero `exit_code`                                        | Use captured stderr and the tool's documented exit codes.                                                                                                                       |
+| No visible output                                           | Capture is silent by default; pass `RunOutputOptions(echo=True)` or read `result.stdout`.                                                                                       |
+| No heartbeat                                                | Supply a positive `idle_after`; output activity resets its clock.                                                                                                               |
+| Descendant processes outlive a timeout                      | Opt in to [process-group ownership](#reclaim-a-descendant-with-process-group-ownership) on POSIX.                                                                               |
+| Child cannot open `/dev/tty`, or misses a terminal `SIGINT` | It runs under `OWN_GROUP`, which leads a new session — or the caller has no controlling terminal; see [the trade-off](#choose-between-descendant-reclamation-and-the-terminal). |
+| An undecodable byte became `U+FFFD` rather than raising     | Capture replaces by default; see [Decoding captured output](#decoding-captured-output).                                                                                         |
+| A replacement child still sees `LC_CTYPE`                   | The interpreter added it at start-up; see [Choose how a child environment is composed](#choose-how-a-child-environment-is-composed).                                            |
+| No native speed-up                                          | The optional extension may be unavailable or this operation may use Python.                                                                                                     |
 
 _Table 6: First checks for common execution outcomes._
 
@@ -2481,11 +2713,12 @@ process. `wait_eof()` waits for this stream's terminal state and returns it;
 `at_eof` reports whether that state is `EOF`; `closure` reports the terminal
 state or `None` while the reader is live; `capacity_waiting` reports whether
 the drain is parked waiting for this reader to make room. `aclose()` closes one
-reader without stopping the child, the other stream, or the capture.
-`capacity_waiting` is diagnostic only: a full queue is not by itself proof of
-backpressure, because a read can end exactly at the bound, whereas the flag is
-true only while a `put` is parked with no space. It clears when the consumer
-frees space, not when the notified producer resumes.
+reader without stopping the child, the other stream, or the capture; it
+discards anything that reader had queued, and keeps a terminal state that was
+already published. `capacity_waiting` is diagnostic only: a full queue is not
+by itself proof of backpressure, because a read can end exactly at the bound,
+whereas the flag is true only while a `put` is parked with no space. It clears
+when the consumer frees space, not when the notified producer resumes.
 
 `StreamClosure` has four members:
 
@@ -2496,11 +2729,16 @@ frees space, not when the notified producer resumes.
   clean end. Bytes that did not fit the queue afterwards exist only in the
   run's capture, and nowhere at all when that stream's capture is off.
 - `FAILED` — the drain or the supervisor failed. Iteration and `wait_eof()`
-  raise `LiveStreamError`, chained to the original cause.
+  raise `LiveStreamError`, chained to the original cause, except that iteration
+  calls started after `aclose()` has closed the reader stop normally. A call
+  already waiting for a chunk when the failure is published raises, as
+  `wait_eof()` does.
 
-Normal terminal states drain queued chunks before iteration stops. `FAILED`
-outranks pending chunks, so a protocol consumer sees the failure rather than a
-silently shortened stream.
+`EOF` and `TRUNCATED_BY_SETTLEMENT` drain queued chunks before iteration stops.
+`READER_CLOSED` discards them, as does closing the reader after another
+terminal state is published, which keeps that state — so read what is wanted
+before closing. `FAILED` outranks pending chunks, so a protocol consumer sees
+the failure rather than a silently shortened stream.
 
 A stream ends when every handle to its pipe is closed, not when the Python
 stream object is. `sys.stdout.close()` in a Python child leaves descriptor 1
@@ -2570,6 +2808,107 @@ or teardown call on that handle; cancelling some other task, or cancelling the
 task that merely stored the handle, does not settle it. `signal()` does not
 settle it. Keep the handle owned by an `async with` block, or call one of those
 methods, so every exit path still stops and reaps the child.
+
+#### Bound the teardown's wait for a live byte handle
+
+Leaving the `async with` block stops the child, reaps it, and settles the run,
+and by default the block waits for all three however long they take. On POSIX
+the grace between `SIGTERM` and `SIGKILL` is bounded, but the reap that follows
+is not: a child the kernel is holding in uninterruptible sleep receives
+`SIGKILL` only when its kernel wait finishes, so the reaper waits that long
+too. On Windows both stop operations use `TerminateProcess` rather than sending
+`SIGTERM` and `SIGKILL`: the first stop is already forced, so `cancel_grace` is
+a wait _after_ it rather than a delay before it, and the wait for the child to
+be reaped is likewise unbounded.
+
+A caller that owns one generation of a child at a time can bound its own part
+of that wait with `ExecutionContext.teardown_timeout`. The bound covers the
+caller that sets it only: a later `terminate()` or `kill()` on the same handle
+queues behind the same stop lock and can stay blocked for as long as the
+outstanding reap, so the bound does not make a handle's control operations
+prompt while a child is in uninterruptible sleep. The example sets a ceiling
+generous enough for a cooperative child, so the block settles exactly as it
+would without the option:
+
+<!-- tested-example: bounded-teardown -->
+
+```python
+import asyncio
+import sys
+
+from cuprum import ExecutionContext, Program, ProgramCatalogue, sh
+
+catalogue = ProgramCatalogue.from_programs(sys.executable, name="bounded-teardown")
+python = sh.make(Program(sys.executable), catalogue=catalogue)
+
+
+async def run_one_generation() -> None:
+    """Start a child, then leave the block under a caller-facing ceiling."""
+    context = ExecutionContext(cancel_grace=1.0, teardown_timeout=5.0)
+    async with await python("-c", "import time; time.sleep(30)").start_bytes(
+        context=context
+    ) as handle:
+        assert handle.result is None, "nothing settles while the block runs"
+    # A cooperative child exits well inside the ceiling, so the block waited
+    # for the reap and the outcome is already recorded. POSIX reports the
+    # signal; Windows ends the child with a status of 1.
+    expected = {1} if sys.platform == "win32" else {-15, -9}
+    result = await handle.wait()
+    assert result.exit_code in expected, result.exit_code
+
+
+asyncio.run(run_one_generation())
+```
+
+The pathological case it exists for cannot be published as a runnable example,
+because it needs a child the kernel holds in uninterruptible sleep:
+
+- `uninterruptible-child`:
+  a `D`-state child receives `SIGKILL` only when its kernel wait finishes, and
+  no unprivileged test can put a child into that state, so the handoff is
+  demonstrated by the gated child doubles in
+  `cuprum/unittests/test_byte_teardown_bound.py` rather than here. The shape is
+  the example above with a bound smaller than the reap: the block returns, the
+  overrun appears as the `reap` event, and `wait()` reports the settlement when
+  the child is finally reaped.
+
+When the bound expires, three things happen rather than one. The caller
+proceeds. The same stop, reap, and settlement keep running under a task Cuprum
+retains, so the child is still reaped and no waiter is leaked. And the overrun
+is reported, once, on the `teardown_error` observe event with
+`operation="reap"`, alongside a `cuprum.lifecycle` log record naming the same
+child and bound.
+
+The trade is the one fact the caller no longer receives: a failure discovered
+after the handoff is reported on those two channels rather than raised from the
+block. That is why the option is opt-in. With the field left `None` — the
+default — the block waits for the teardown and raises its failure exactly as
+before, and `RunningCommand` (`start()`) ignores the field entirely.
+
+The bound is the caller's alone. It does not shorten `cancel_grace`: if the
+child is still unsettled when the grace expires, the `SIGKILL` is sent after it
+however small the bound, and a child that does not act on that signal keeps
+running. On POSIX those are `SIGTERM` then `SIGKILL`; on Windows both stop
+operations use `TerminateProcess`, so the grace elapsing is what decides
+escalation there too. It does not bound the child, and it does not replace
+`wait(timeout=...)`, which bounds one caller's wait for the outcome. A
+cancellation a caller absorbed while waiting still reaches it, so an enclosing
+timeout or task group sees the request it made.
+
+Two limitations are worth stating plainly. First, the bound is the caller's
+only: `asyncio.run()` cancels every task still pending when it closes the loop
+and then _waits_ for those cancellations, and a cancelled supervised task
+re-enters its own shielded, unbounded wait, so **program shutdown can block
+until the child is reaped**. A log record names an abandoned teardown only if
+the task reaches completion, which a reap that never finishes does not. This
+wait already exists on the default path — a caller that awaited teardown
+indefinitely has the same exposure — and the bound does not remove it. A
+program that must guarantee the reap should await the handle's `wait()` before
+its loop ends.
+
+Second, a later `terminate()` or `kill()` on the same handle queues behind the
+stop lock, which the supervised stop still holds while it waits for that
+unbounded reap, so a second control call can stay blocked even with a bound set.
 
 A `StdinStream` producer that fails while the handle is merely held also
 requests an immediate stop, so the child cannot stay blocked on input nobody
@@ -3164,16 +3503,119 @@ say — is rejected with `TypeError` naming the type supplied, rather than being
 stored as a resolver that only fails much later, at spawn time, against a
 resolver the caller never supplied.
 
-A relative binding needs a directory to be meaningful, and which directory it
-gets depends on the execution. When `ExecutionContext.cwd` is set, the binding
-is anchored there and `resolved_path` reports the anchored file. When no
-directory is supplied, the binding is passed through unchanged and the platform
-resolves it: a bare name is looked up on `PATH`, and a relative path with a
-separator is taken as relative to the process's own directory. The bound
+A binding selects its executable in one of two namespaces, and the spelling the
+caller writes chooses which. An **explicit path** — anything with a directory
+component, such as `./tool` or `bin/tool`, or an absolute path — names a file
+that is executed directly and is **never** looked up on `PATH`. A **bare name**
+like `tool` is an intentional platform lookup, and with no execution directory
+it may be found on `PATH`.
+
+The distinction is preserved through validation and normalization. A relative
+`"./tool"` keeps its `./`; only redundant separators and `.` segments are
+collapsed. So `executable_path("./tool", allow_relative=True)` returns
+`"./tool"`, and it still means an explicit path when it is reused to build
+another binding. Rejected as a _directory spelling_, rather than collapsed to a
+searchable bare name, are `"."`, `"./"` and a trailing separator such as
+`"tool/"`, because running a directory or searching for `tool` is not what the
+caller meant.
+
+Which directory an explicit relative path is anchored at depends on the
+execution. When `ExecutionContext.cwd` is set, the path is anchored there once
+and `resolved_path` reports the anchored file. When no directory is supplied,
+the explicit path is passed through with its separator intact, so the child
+resolves it against the directory it inherits and never on `PATH`. The bound
 directory is also the one the event reports, so `ExecEvent.cwd` (and its
 `cuprum_cwd` and `cuprum.cwd` projections) carries the directory the caller
-configured, normalized as a `Path`, not an anchored form. Prefer an absolute
-binding when the same file must run regardless of where the execution starts.
+configured, normalized as a `Path`, not an anchored form.
+
+Placing a file named `tool` in the working directory and a _different_ one on
+`PATH` is the arrangement the semantics above protect against. The example
+below binds `./tool` and checks that the working-directory file is the one that
+ran, that its absolute path is reported, and that changing `PATH` does not
+change the selection:
+
+<!-- tested-example: executable-binding-explicit-path -->
+
+```python
+import os
+import stat
+import tempfile
+from pathlib import Path
+
+from cuprum import (
+    ExecutionContext,
+    Program,
+    ProgramCatalogue,
+    RunOutputOptions,
+    ScopeConfig,
+    bind_executable,
+    scoped,
+    sh,
+)
+
+SCRIPT = "#!/bin/sh\nprintf '%s\\n' \"$0\"\n"
+
+
+def _write_tool(directory: Path) -> Path:
+    """Create an executable named *tool* that prints its own path."""
+    tool = directory / "tool"
+    tool.write_text(SCRIPT, encoding="utf-8")
+    tool.chmod(tool.stat().st_mode | stat.S_IXUSR)
+    return tool
+
+
+TOOL = Program("tool")
+catalogue = ProgramCatalogue.from_programs(TOOL, name="explicit-path")
+
+with tempfile.TemporaryDirectory() as scratch:
+    workdir = Path(scratch, "work")
+    pathdir = Path(scratch, "path")
+    workdir.mkdir()
+    pathdir.mkdir()
+    local = _write_tool(workdir)
+    # A same-named decoy earlier on PATH would win if "./tool" became a lookup.
+    _write_tool(pathdir)
+
+    context = ExecutionContext(
+        cwd=str(workdir),
+        env={"PATH": os.pathsep.join([str(pathdir), os.environ["PATH"]])},
+    )
+    with (
+        scoped(ScopeConfig(allowlist=frozenset([TOOL]))),
+        bind_executable(TOOL, "./tool", allow_relative=True),
+    ):
+        result = sh.make(TOOL, catalogue=catalogue)().run_sync(
+            output=RunOutputOptions(capture=True, echo=False),
+            context=context,
+        )
+
+    assert result.resolved_path == str(local), "the explicit path was anchored"
+    assert (result.stdout or "").strip() == str(local), "the local file ran"
+```
+
+An intentional bare name stays a lookup, and an explicit `cwd` anchors a bare
+name under it rather than leaving it to `PATH`:
+
+<!-- tested-example: executable-binding-bare-name -->
+
+```python
+from cuprum import Program
+from cuprum.executable_binding import executable_binding
+
+TOOL = Program("tool")
+
+absolute = executable_binding(TOOL, "/opt/tools/tool")
+assert absolute.path == "/opt/tools/tool", "an absolute path is stored as written"
+
+bare = executable_binding(TOOL, "tool", allow_relative=True)
+assert bare.path == "tool", "a bare name stays a name, for the platform to find"
+
+explicit = executable_binding(TOOL, "./tool", allow_relative=True)
+assert explicit.path == "./tool", "an explicit path keeps its directory marker"
+```
+
+Prefer an absolute binding when the same file must run regardless of where the
+execution starts.
 
 A resolver must return a `str`. Returning anything else is rejected, because
 `None` is reserved to mean "no binding"; a resolver returning it silently runs
@@ -3215,14 +3657,75 @@ with (
     assert (result.stdout or "").strip() == sys.executable, "the child agrees"
 ```
 
-Path validation is advisory, not a guarantee. Construction rejects an empty
-path, a relative path unless `allow_relative=True`, and a path containing NUL or
-`..` segments, raising `InvalidExecutableBindingError` (a `ValueError`, from
-`cuprum.executable_binding`) that names the program and the path. The file may
-still be replaced between that check and the `exec`. Keeping the bound path
+Path validation is advisory, not a guarantee, and it is also purely syntactic.
+Construction rejects an empty path, a relative path unless
+`allow_relative=True`, a path containing NUL or `..` segments, and a directory
+spelling such as `"."` or `"tool/"`, raising `InvalidExecutableBindingError`,
+which names the program, quotes the path, and carries a classified `reason`; its
+`path` keeps the exact original spelling. The exception is a `ValueError`, and
+it is importable from `cuprum`, from `cuprum.executable_binding`, and from
+`cuprum.executable_paths`, all the same object. Construction never consults the
+filesystem, so a binding may be registered before the file it names exists; the
+file is only required when a command actually executes. The file may still be
+replaced between the advisory check and the `exec`. Keeping the bound path
 unwritable to the executing user, and read-only where binaries must not change,
 is the operator's responsibility; see
 [§5.1.2 of the design document](cuprum-design.md#512-executable-bindings).
+
+Which failure a caller sees depends on _when_ it happens, and the timing is
+part of the contract:
+
+- **Registration** — `bind_executable(...)` and `executable_binding(...)`
+  validate the spelling immediately and raise `InvalidExecutableBindingError`
+  for a bad one. A misspelt binding therefore fails where it is written, not
+  when a command later runs.
+- **Execution, resolution** — a lazy resolver runs once per execution at spawn
+  time; whatever it raises, or a non-`str` result, is reported as
+  `ExecutableResolutionError` naming the logical program and chaining the
+  original exception as `__cause__`.
+- **Execution, launch** — an explicit target that is absent, is a directory, or
+  is not executable fails through the operating system's own launch error
+  (`FileNotFoundError` or `PermissionError`), with no fallback to the
+  catalogued name or to a same-named executable elsewhere.
+
+Binding selection happens at execution, not at build: a command built before a
+scope is entered still picks up the binding when it runs inside that scope, and
+a nested scope overrides and then restores the outer binding. Catching the
+registration failure before starting a cooperating child stops a failed binding
+from stranding a consumer that waits for a process that never began:
+
+<!-- tested-example: executable-binding-registration-timing -->
+
+```python
+from cuprum import InvalidExecutableBindingError, Program, bind_executable
+
+TOOL = Program("tool")
+started: list[str] = []
+
+try:
+    with bind_executable(TOOL, "bin/tool"):
+        started.append("publisher")  # never reached: no allow_relative
+except InvalidExecutableBindingError:
+    started.append("refused")
+
+assert started == ["refused"], "a refused binding must not start a publisher"
+```
+
+A path-like object may already have discarded its spelling — `Path("./tool")`
+typically exposes `"tool"` through `os.fspath`. Cuprum cannot recover a marker
+the object dropped, so such a value is an intentional bare name at this
+boundary. Pass `"./tool"` as a `str` (or an absolute path) to request
+local-path intent explicitly, and because normalizing an input twice cannot
+restore a lost directory marker, do so at the point the value is created.
+
+Separator handling is host-native rather than a blanket replacement. On POSIX a
+backslash is an ordinary filename character, so a spelling that uses only
+backslashes and has no drive-letter prefix — including a backslash UNC such as
+`\\server\share` — is a single bare name on this host, exactly as the
+filesystem would treat it. It is then anchored against the working directory
+rather than handed to `PATH`, so it fails closed. A forward-slash UNC
+(`//server/share/tool`), a drive-letter spelling, and a POSIX absolute path are
+all explicit paths and never become lookups.
 
 A program can also fail to reach the point of starting a child for two reasons
 that have nothing to do with a binding: the catalogue does not list it, or the
@@ -3301,6 +3804,22 @@ environment, applies only its mapping, and discards every outer overlay. Use the
 `UNSET` singleton as a value to remove a variable from a composed child
 environment.
 
+"Empty" describes what the child _inherits_, not what it ends up with: no
+variable from the live `os.environ` and no outer overlay reaches it, and the
+mapping passed with the context is then applied. An empty mapping therefore
+does not guarantee an empty child environment, because the child can add
+variables itself before its own code runs. A platform interpreter is the case
+that matters: on glibc, CPython's legacy-locale coercion (PEP 538) _may_ set
+`LC_CTYPE` to a UTF-8 locale such as `C.UTF-8` before running a program, so a
+Python child started under `REPLACE` can report a variable no overlay supplied.
+The coercion is conditional: it needs an available target locale, and an
+`LC_ALL=C` in the mapping, or `PYTHONCOERCECLOCALE=0`, prevents it. `UNSET`
+cannot remove it: the variable does not exist at spawn time, so there is
+nothing to unset. `PYTHONCOERCECLOCALE=0` stops that locale addition and
+nothing else — other child code can still export `PWD`, `SHLVL`, or anything of
+its own. Read the child's environment when it must contain only what was
+supplied, rather than assuming it equals the mapping.
+
 <!-- tested-example: env-modes -->
 
 ```python
@@ -3314,17 +3833,77 @@ catalogue = ProgramCatalogue.from_programs(sys.executable, name="env-modes")
 python = sh.make(Program(sys.executable), catalogue=catalogue)
 show = "-c", "import os; print(os.getenv('CUPRUM_DEMO'), os.getenv('CUPRUM_KEEP'))"
 
+# Save the original value, so the example leaves os.environ as it found it.
+missing = object()
+saved = os.environ.get("CUPRUM_KEEP", missing)
 os.environ["CUPRUM_KEEP"] = "kept"
-with env({"CUPRUM_DEMO": "overlaid"}, CUPRUM_DEMO="won"):
-    assert python(*show).run_sync().stdout == "won kept\n"
-with env({"CUPRUM_DEMO": UNSET, "CUPRUM_KEEP": UNSET}):
-    assert python(*show).run_sync().stdout == "None None\n"
-with env({"CUPRUM_DEMO": "only"}, mode=EnvMode.REPLACE):
-    assert python(*show).run_sync().stdout == "only None\n"
+try:
+    with env({"CUPRUM_DEMO": "overlaid"}, CUPRUM_DEMO="won"):
+        assert python(*show).run_sync().stdout == "won kept\n"
+    with env({"CUPRUM_DEMO": UNSET, "CUPRUM_KEEP": UNSET}):
+        assert python(*show).run_sync().stdout == "None None\n"
+    with env({"CUPRUM_DEMO": "only"}, mode=EnvMode.REPLACE):
+        assert python(*show).run_sync().stdout == "only None\n"
+finally:
+    if saved is missing:
+        del os.environ["CUPRUM_KEEP"]
+    else:
+        os.environ["CUPRUM_KEEP"] = saved
+```
+
+<!-- tested-example: replace-locale-coercion -->
+
+```python
+import os
+import sys
+
+from cuprum import ExecutionContext, Program, ProgramCatalogue, sh
+from cuprum.context import EnvMode, UNSET
+
+catalogue = ProgramCatalogue.from_programs(sys.executable, name="replace-env")
+python = sh.make(Program(sys.executable), catalogue=catalogue)
+show = "-c", "import os; print(' '.join(sorted(os.environ)))"
+missing = object()
+saved = os.environ.get("CUPRUM_PARENT_ONLY", missing)
+os.environ["CUPRUM_PARENT_ONLY"] = "leaked"
+
+
+def child_keys(*overlay_maps: dict[str, str]) -> list[str]:
+    overlay = {key: value for mapping in overlay_maps for key, value in mapping.items()}
+    context = ExecutionContext(env=overlay, env_mode=EnvMode.REPLACE)
+    return python(*show).run_sync(context=context).stdout.split()
+
+
+supplied = {"CUPRUM_CHILD": "1"}
+try:
+    # REPLACE keeps the parent's variables out and the supplied mapping in.
+    keys = child_keys(supplied)
+    assert "CUPRUM_PARENT_ONLY" not in keys, "REPLACE keeps the parent out"
+    assert "CUPRUM_CHILD" in keys, "REPLACE keeps the supplied mapping"
+
+    # With the interpreter's locale coercion disabled, no locale variable
+    # appears.
+    assert "LC_CTYPE" not in child_keys(supplied, {"PYTHONCOERCECLOCALE": "0"}), (
+        "a coercion-free interpreter adds no locale variable"
+    )
+
+    # Where the interpreter did coerce, the variable it added is outside the
+    # mapping, so an UNSET for it has nothing to remove.
+    if "LC_CTYPE" in keys:
+        assert "LC_CTYPE" in child_keys(supplied, {"LC_CTYPE": UNSET}), (
+            "UNSET cannot remove a variable that does not exist at spawn time"
+        )
+finally:
+    if saved is missing:
+        del os.environ["CUPRUM_PARENT_ONLY"]
+    else:
+        os.environ["CUPRUM_PARENT_ONLY"] = saved
 ```
 
 The last case shows a replacement policy discarding the inherited
-`CUPRUM_KEEP`, while `os.environ` itself is never mutated.
+`CUPRUM_KEEP`. Cuprum never mutates `os.environ`; the examples set a variable
+to demonstrate inheritance and restore it afterwards, including when an
+assertion fails.
 
 Precedence, from lowest to highest, is:
 
@@ -3875,7 +4454,9 @@ not read through. It covers three areas:
 - **Deadlines and teardown:**
   - [Timeouts](#timeouts), including
     [where a timeout comes from](#where-a-timeout-comes-from).
-  - [Process groups](#reclaim-a-descendant-with-process-group-ownership).
+  - [Process groups](#reclaim-a-descendant-with-process-group-ownership),
+    including [the choice between descendant reclamation and the
+    terminal](#choose-between-descendant-reclamation-and-the-terminal).
   - The [cleanup](#cleanup-diagnostics), [timeout](#timeout-diagnostics), and
     [startup reclaim](#startup-reclaim-diagnostics) diagnostics.
 - **Events and adapters:**
@@ -3899,16 +4480,23 @@ enforced. When a timeout expires, Cuprum terminates the subprocess, waits for
 `TerminateProcess` on Windows), and raises `TimeoutExpired` (mirroring
 `subprocess.TimeoutExpired`).
 
-Any output already captured before the timeout fired is preserved on the
-exception: `exc.output` / `exc.stderr` hold the partial stdout/stderr (or
-`None` when `capture=False`), so callers can inspect what the command produced
-before it was killed.
+What reached the exception depends on each stream's capture policy, exactly as
+it would on a completed result; a bounded policy may also have discarded part
+of what the child wrote. `TimeoutExpired.output` and `.stderr` are
+`str | bytes | None`: text in text mode, the child's bytes in byte-exact mode,
+and `None` when the stream was not captured or a `FileBackedCapture` spilled it
+to a file that mode did not read back. A text-mode spill therefore reports
+`None`, while a byte-mode spill reports the bytes unless the read-back failed.
+A stream captured in memory that produced nothing before the deadline reports
+the empty value, `""` or `b""`, never `None`.
 
-Under `capture=True` those attributes are always strings, never `None`: a
-stream that produced nothing before the deadline reports the empty string.
-`TimeoutExpired.output` and `.stderr` remain `str | bytes | None`: they may be
-partial, are `None` when capture was disabled, and are bytes for byte-exact
-runs.
+A pipeline reports `stderr` differently. It joins the captured stderr of the
+stages that had already settled, in stage order, and the stage that was stopped
+by the deadline contributes whatever its drain had returned: in a measured
+case, a stopped second stage's stderr was absent while the first stage's was
+present. A captured pipeline `stderr` is the empty value for the pipeline's
+mode — `""` in text mode, `b""` in byte-exact mode — when no stage left any
+payload, and `None` only when that stream was not captured.
 
 Once the process has died, Cuprum gives its readers a brief, fixed window to
 observe end of file (EOF). A reader that is still waiting when the window
@@ -4156,15 +4744,6 @@ still waiting on a pipe is cancelled rather than awaited to end of file; the
 descendant is not signalled, though, and goes on running with the pipe it
 inherited.
 
-Session leadership also detaches the child from the controlling terminal, and
-that trade-off is worth stating because it is not obvious from the name.
-`INHERIT` leaves the child in the caller's session, so a terminal interrupt
-(`SIGINT`) or `SIGHUP` reaches the child and its descendants; under `OWN_GROUP`
-they do not arrive from the terminal at all, and the run is reachable only
-through Cuprum's own teardown. An abrupt parent death can therefore leave the
-group running where `INHERIT` would have let the terminal end it. A child that
-needs a terminal — one that opens `/dev/tty`, or that prompts — cannot get one.
-
 The guarantee is bounded, and the bound is a property of the kernel rather than
 of this option: a descendant that calls `setsid()` or `setpgid()` leaves the
 group deliberately, and no non-privileged mechanism can contain it. Ancestors
@@ -4184,6 +4763,116 @@ child stays in the caller's group, and the documented limitation applies in the
 other direction too: signalling that group reaches the caller's own process and
 its siblings. Ownership is what makes the group signal safe, which is why it is
 not the default.
+
+#### Choose between descendant reclamation and the terminal
+
+Ownership and session leadership are the same switch, and in this release there
+is no way to have one without the other. `OWN_GROUP` is implemented by passing
+`start_new_session=True` to the spawn, so the child leads a new POSIX session
+as well as a new process group; `INHERIT` does neither. A caller that needs the
+caller's session preserved — as `subprocess.run` leaves it — therefore cannot
+also ask Cuprum to reclaim descendants. Table 11 gives the two outcomes, and
+the choice is made once per run, before the child starts. Its `INHERIT` column
+inherits the caller's position rather than granting one: a caller with no
+controlling terminal, or outside the terminal's foreground process group,
+passes that state on unchanged.
+
+| Behaviour                                     | `INHERIT` (default)              | `OWN_GROUP`                       |
+| --------------------------------------------- | -------------------------------- | --------------------------------- |
+| Child's session                               | The caller's                     | A new one, led by the child       |
+| Child's process group                         | The caller's                     | A new one, led by the child       |
+| `os.getsid(0) == os.getpid()` in the child    | False                            | True                              |
+| Opens `/dev/tty` (a controlling terminal)     | Only if the caller has one       | Not initially; it may acquire one |
+| Terminal `SIGINT` reaches child (from caller) | Only if the caller is foreground | No                                |
+| Terminal hang-up reaches child (from caller)  | Only if the caller is foreground | No                                |
+| Teardown reclaims a descendant in the group   | No                               | Yes                               |
+
+_Table 11: What `ProcessGroupPolicy` changes, beyond which processes teardown
+signals._
+
+Terminal-generated signals are the least obvious rows, and the two signals do
+not travel the same way. A terminal `SIGINT` goes to the foreground process
+group of the terminal's session; under `INHERIT` the child is normally in that
+group and receives it with the caller, while a caller that is not in the
+foreground group neither receives it nor passes it on.
+
+A hang-up is different. The terminal sends `SIGHUP` to the _session leader_,
+not to the foreground group, and it is the leader's termination that then
+signals the foreground group. Sharing a session therefore does not deliver it
+on its own: a child in a background process group is not the foreground group,
+so the kernel's second step passes it by. A shell that forwards the signal can
+still deliver it, but that is the shell's behaviour rather than the kernel's. A
+leader that ignores the hang-up leaves the group unsignalled as well, which is
+again the leader's behaviour rather than a property of the policy.
+
+Under `OWN_GROUP` the child is in a different session, which inherits no
+controlling terminal, so neither terminal signal reaches it. The run still ends
+normally when the child exits, and anything that can signal the child's process
+group directly still can; what is lost is the terminal as a way to end it,
+which leaves Cuprum's own teardown and the child's deadline as the
+terminal-free paths. An abrupt parent death can therefore leave an owning group
+running where `INHERIT` would have let the terminal end it.
+
+The prohibition is about the initial state rather than a permanent one. The
+child does not inherit the caller's controlling terminal, so a child that asks
+for one — by opening `/dev/tty`, or by a job-control operation such as
+`tcsetpgrp` — gets nothing at start-up. A session leader may later acquire an
+_unused_ terminal with `TIOCSCTTY`, after which both `/dev/tty` and terminal
+signals are available to it. Prompts are a third case and need none of this:
+`setsid` removes the controlling-terminal relationship, not the descriptors a
+child was given, so a child whose stdin and stdout are explicitly inherited with
+`StdioTarget.inherit()` can read from and write to the caller's terminal and
+prompt on it throughout.
+
+The session change is observable directly. This example reads the child's
+session identifier under both policies. Off POSIX, it checks only `INHERIT`;
+`OWN_GROUP` is refused before a child starts there:
+
+<!-- tested-example: own-group-session-change -->
+
+```python
+import os
+import sys
+
+from cuprum import ExecutionContext, ProcessGroupPolicy, Program, ProgramCatalogue, sh
+
+catalogue = ProgramCatalogue.from_programs(sys.executable, name="session-change")
+python = sh.make(Program(sys.executable), catalogue=catalogue)
+
+if os.name != "posix":
+    # os.getsid and os.getpgrp are Unix-only, so the POSIX probe cannot run
+    # here; OWN_GROUP is refused before a child starts, so INHERIT is the only
+    # policy and there is no session change to observe.
+    portable = "-c", "import sys; print(sys.stdin is not None)"
+    assert python(*portable).run_sync().stdout == "True\n", (
+        "a default run still works where process groups do not exist"
+    )
+else:
+    probe = (
+        "-c",
+        "import os; print(os.getsid(0) == os.getpid(), os.getpgrp() == os.getpid())",
+    )
+    owned = ExecutionContext(process_group=ProcessGroupPolicy.OWN_GROUP)
+    inherited = python(*probe).run_sync()
+    owned_result = python(*probe).run_sync(context=owned)
+    assert inherited.stdout == "False False\n", "INHERIT keeps the caller's session"
+    assert owned_result.stdout == "True True\n", (
+        "OWN_GROUP leads a new session and group"
+    )
+```
+
+**What a launcher should do.** Cuprum offers no policy that owns the group
+without calling `setsid`, so a downstream that must preserve the caller's
+session has two honest options: keep `INHERIT` and accept that a timed-out
+descendant outlives the run, or take `OWN_GROUP` and accept that the child
+loses the controlling terminal. If the first is unacceptable and the second
+changes observable behaviour, the descendant reclamation has to come from
+outside Cuprum — a supervisor, a cgroup, or a container — which is the same
+conclusion the bounded guarantee below reaches for descendants that leave the
+group. Recording the coupling here is deliberate: it is a limit of this release
+rather than a property of POSIX, because `setpgid(0, 0)` would create a group
+without a session. Cuprum does not use it, and a caller should not assume a
+future release will choose differently without a documented decision.
 
 #### Cleanup diagnostics
 
@@ -4299,9 +4988,15 @@ that carry the same bounded category:
 `operation` is one of `terminate`, `task_settle`, `stdin_close`,
 `output_discard`, `transport_close`, or `capture_cleanup`, so an operator can
 tell a child that could not be stopped from a descriptor or spill file that
-could not be released. Only the error's class name is recorded, never its
-message, so a path or command payload does not reach a log. Reporting is
-best-effort: a handler that raises cannot replace the error the caller is
+could not be released. A live byte handle's teardown that outlived its
+`ExecutionContext.teardown_timeout` reports `operation="reap"` instead. That
+label names the teardown overrun rather than any particular step: the bound
+covers the stop and the settlement together, so a child already reaped while
+the settlement still waits on its capture may raise it. Read it as "the caller
+stopped waiting here", not as "the child is unreaped" — the `settled` event
+reports how the run actually ended. Only the error's class name is recorded,
+never its message, so a path or command payload does not reach a log. Reporting
+is best-effort: a handler that raises cannot replace the error the caller is
 already unwinding, and the steps after the failed one still run.
 
 ### Structured execution events
@@ -4665,18 +5360,20 @@ The hook collects:
   the bounded `operation` naming the cleanup step that failed, alongside the
   `program` and `project` labels every metric carries. `drain` counts a
   stream-consumer drain that could not finish on a run that was handed back to
-  its caller. The remaining values — `terminate`, `task_settle`, `stdin_close`,
+  its caller, and `reap` counts a live byte handle's teardown that outlived its
+  `ExecutionContext.teardown_timeout` and continued under supervision. The
+  remaining values — `terminate`, `task_settle`, `stdin_close`,
   `output_discard`, `transport_close`, and `capture_cleanup` — each count one
   step of the reclaim that runs when a child's startup fails after its spawn,
   and only the routes that implement that reclaim emit them. A `teardown_error`
   event naming any other operation is counted as `unknown`, so a hand-built
   event cannot shatter the series. If you previously summed this counter
   expecting drain failures alone, filter on `operation="drain"`: a sum over
-  every operation also includes reclaim failures. Grouping by `operation` gives
-  the breakdown. Treat the label set as a compatibility surface: a release may
-  add an operation, so a collector, dashboard, or alert that enumerates these
-  values should tolerate an unfamiliar one rather than drop the sample or fail
-  the scrape
+  every operation also includes each reclaim step and the `reap` overruns.
+  Grouping by `operation` gives the breakdown. Treat the label set as a
+  compatibility surface: a release may add an operation, so a collector,
+  dashboard, or alert that enumerates these values should tolerate an
+  unfamiliar one rather than drop the sample or fail the scrape
 - `cuprum_capture_eof_grace_expired_total`: Counter of capturing drains that
   reach the fixed EOF-grace limit with readers still pending
 - `cuprum_pipeline_fail_fast_total`: Counter incremented once per pipeline torn
@@ -5139,7 +5836,7 @@ aggregate fields, and nothing else:
 | `operation_count`  | `int`   | Completed operations in the group.                               |
 | `duration_seconds` | `float` | Sum of monotonic operation durations, in seconds, for the group. |
 
-_Table 11: Aggregate fields of each `stream_telemetry` group._
+_Table 12: Aggregate fields of each `stream_telemetry` group._
 
 The telemetry observes only the pure-Python drain and pipeline-transfer paths. A
 `pipeline_transfer` group may therefore be absent when the Rust backend
@@ -5198,7 +5895,7 @@ values:
 | `duplicate_fds_unavailable` | the worker's copy of a transport descriptor could not be opened or duplicated — for example, it had closed, or the process ran out of descriptors |
 | `platform_unsupported`      | Windows Proactor pipes use overlapped handles that synchronous Rust I/O cannot safely use                                                         |
 
-_Table 12: Reasons an inter-stage hop declines the Rust pump._
+_Table 13: Reasons an inter-stage hop declines the Rust pump._
 
 These records sit at `DEBUG` rather than `WARNING` because a fall-back is a
 routing decision, not a fault; on platforms where the fast path does not apply,
@@ -5420,7 +6117,7 @@ assert all(name.startswith("cuprum_rust_pump_") for name in pump_counters)
 | `cuprum_rust_pump_handoff_total`               | `outcome` | a Rust writer-resource hand-off outcome was reached              |
 | `cuprum_rust_pump_held_pairs`                  | none      | a hand-off acquired or released the pair held across a drain     |
 
-_Table 13: Metrics emitted by `PumpMetricsHook`._
+_Table 14: Metrics emitted by `PumpMetricsHook`._
 
 `cuprum_rust_pump_held_pairs` is a gauge rather than a counter: it is set to
 the number of descriptor pairs currently held across pending buffered drains. A
@@ -5506,8 +6203,8 @@ raw-handle rejection exposed by the Python shim. `outcome` is the only label on
 this counter. Descriptor numbers, Windows handle values, errno values,
 exception types, exception messages, and tracebacks never become metric labels.
 
-The `reason` label takes exactly the values in Table 12, plus `unknown`, and
-nothing else. Table 12's values are published as the `RustPumpDeclineReason`
+The `reason` label takes exactly the values in Table 13, plus `unknown`, and
+nothing else. Table 13's values are published as the `RustPumpDeclineReason`
 enum and `unknown` as `cuprum.adapters.pump_metrics.UNKNOWN_DECLINE_REASON`, so
 a dashboard can enumerate the series it will see:
 

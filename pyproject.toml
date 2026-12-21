@@ -952,12 +952,11 @@ members = [
 ]
 reason = "Two modules importing the four names of the stream-event vocabulary. The shared block is the vocabulary's public surface, which both must bind to their own module."
 
-[[tool.duplication_gate.allow]]
-members = [
-    "cuprum/__init__.py",
-    "cuprum/adapters/line_stream_metrics.py",
-]
-reason = "The package's public surface and an adapter's import of the same four line-stream names. The re-export is the package's documented purpose."
+# The former `cuprum/__init__.py ~ cuprum/adapters/line_stream_metrics.py`
+# exception is gone: the package facade no longer imports the four
+# `line_stream_events` names at run time (they are resolved lazily and named
+# only under `TYPE_CHECKING`), so the shared runtime import block it covered no
+# longer exists.
 
 [[tool.duplication_gate.allow]]
 members = [

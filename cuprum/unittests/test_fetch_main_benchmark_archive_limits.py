@@ -7,12 +7,15 @@ limit across members, a member-count limit, and cleanup of partial outputs.
 
 from __future__ import annotations
 
-import errno
 import typing as typ
 import zipfile
 
 import pytest
 
+import benchmarks._archive_fs as archive_fs
+from benchmarks._archive_stream import (
+    stream_member_to_disk as _real_stream_member_to_disk,
+)
 from benchmarks._artefact_archive import ArchiveLimits, extract_artefact_archive
 from cuprum.unittests._artefact_archive_support import (
     _PreflightRejection,
@@ -29,6 +32,18 @@ from cuprum.unittests._artefact_archive_support import (
 
 if typ.TYPE_CHECKING:
     import pathlib as pth
+
+    from benchmarks._archive_limits import ExpansionBudget
+
+# Every case drives the public extractor, which refuses a host without
+# anchored directory operations before it validates anything. A host that
+# cannot extract cannot distinguish these ceilings, so the whole module is
+# gated; the fail-closed regression lives in
+# `test_fetch_main_benchmark_archive_root_creation`.
+pytestmark = pytest.mark.skipif(
+    not archive_fs.operations_available(),
+    reason="artefact extraction requires anchored directory operations",
+)
 
 
 def test_extract_rejects_member_declaring_more_than_member_budget(
@@ -135,7 +150,9 @@ def test_extract_rejects_high_ratio_member_before_decompression(
             ),
         )
 
-    assert not published_names(output_dir), "no output should be written"
+    assert not output_dir.exists(), (
+        "the declared-size rejection must precede output creation"
+    )
 
 
 @pytest.mark.parametrize(
@@ -164,16 +181,37 @@ def test_extract_rejects_compression_without_a_bounded_read(
 
 
 def test_extract_removes_partial_outputs_after_a_write_failure(
+    monkeypatch: pytest.MonkeyPatch,
     tmp_path: pth.Path,
 ) -> None:
-    """A member colliding with an existing directory fails and cleans up."""
-    archive_bytes = _zip_bytes({
-        "nested": b"not-a-directory",
-        "nested/child.json": b'{"child": true}',
-    })
+    """A staging failure after an earlier member removes every staged file."""
     output_dir = tmp_path / "output"
+    output_dir.mkdir()
+    existing = output_dir / "first.json"
+    existing.write_text("keep", encoding="utf-8")
+    archive_bytes = _zip_bytes({
+        "first.json": b'{"first": true}',
+        "second.json": b'{"second": true}',
+    })
 
-    with pytest.raises(FileExistsError) as excinfo:
+    def fail_second(
+        compressed: memoryview,
+        member: zipfile.ZipInfo,
+        sink: typ.BinaryIO,
+        budget: ExpansionBudget,
+    ) -> None:
+        """Fail the second member after the first was staged."""
+        if member.filename == "second.json":
+            msg = "simulated write failure"
+            raise OSError(msg)
+        _real_stream_member_to_disk(compressed, member, sink, budget)
+
+    monkeypatch.setattr(
+        "benchmarks._artefact_archive.stream_member_to_disk",
+        fail_second,
+    )
+
+    with pytest.raises(OSError, match="simulated write failure"):
         extract_artefact_archive(
             archive_bytes=archive_bytes,
             output_dir=output_dir,
@@ -184,12 +222,11 @@ def test_extract_removes_partial_outputs_after_a_write_failure(
             ),
         )
 
-    assert excinfo.value.errno == errno.EEXIST, (
-        "the staging path must collide with the earlier file member"
+    assert existing.read_text(encoding="utf-8") == "keep", (
+        "a failed archive must leave the existing destination unchanged"
     )
-
-    assert not published_names(output_dir), (
-        "cleanup must remove the written child and the blocking directory"
+    assert published_names(output_dir) == ["first.json"], (
+        "cleanup must remove the staging directory and every staged payload"
     )
 
 
@@ -259,14 +296,14 @@ def test_staging_cleanup_failure_is_reported(
     output_dir = tmp_path / "output"
     output_dir.mkdir()
 
-    def fail_rmtree(*_args: object, **_kwargs: object) -> None:
+    def fail_remove(_descriptor: int, _owned: object) -> None:
         """Fail the staging cleanup."""
         msg = "busy"
         raise OSError(msg)
 
     monkeypatch.setattr(
-        "benchmarks._artefact_archive._remove_staging_directory",
-        fail_rmtree,
+        "benchmarks._artefact_staging.remove_owned_entries",
+        fail_remove,
     )
 
     with pytest.raises(OSError, match="busy"):
@@ -285,29 +322,41 @@ def test_staging_cleanup_failure_preserves_the_extraction_error(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: pth.Path,
 ) -> None:
-    """A cleanup failure after rejected extraction reports both failures."""
+    """A cleanup failure after staging fails reports both failures."""
     output_dir = tmp_path / "output"
 
-    def fail_rmtree(*_args: object, **_kwargs: object) -> None:
+    def fail_stream(
+        _compressed: memoryview,
+        _member: zipfile.ZipInfo,
+        _sink: typ.BinaryIO,
+        _budget: ExpansionBudget,
+    ) -> None:
+        """Fail while streaming the member into staging."""
+        msg = "simulated write failure"
+        raise OSError(msg)
+
+    def fail_remove(_descriptor: int, _owned: object) -> None:
         """Fail the staging cleanup."""
         msg = "busy"
         raise OSError(msg)
 
     monkeypatch.setattr(
-        "benchmarks._artefact_archive._remove_staging_directory",
-        fail_rmtree,
+        "benchmarks._artefact_archive.stream_member_to_disk",
+        fail_stream,
+    )
+    monkeypatch.setattr(
+        "benchmarks._artefact_staging.remove_owned_entries",
+        fail_remove,
     )
 
-    with pytest.raises(OSError, match="busy") as excinfo:
+    with pytest.raises(OSError, match="simulated write failure") as excinfo:
         extract_artefact_archive(
-            archive_bytes=_zip_bytes({"../escape.json": b"{}"}),
+            archive_bytes=_zip_bytes({"baseline.json": b"{}"}),
             output_dir=output_dir,
             limits=_limits(),
         )
 
-    assert isinstance(excinfo.value.__cause__, ValueError), (
-        "the cleanup failure must preserve the extraction error as its cause"
-    )
-    assert "archive member path" in str(excinfo.value.__cause__), (
-        "the preserved cause should identify the rejected member path"
+    notes = getattr(excinfo.value, "__notes__", ())
+    assert any("staging files could not be removed" in note for note in notes), (
+        "the cleanup failure must be reported as a note on the primary error"
     )

@@ -1198,34 +1198,36 @@ workflow) and reports each defect, and
 `tests/test_ci_test_coverage_overlap.py::test_the_coverage_thread_budget_is_the_billed_vcpu_count`
 enforces the rule for both workflows.
 
-The coverage gate's pytest stays serial, with no parallel batches.
-`PYTEST_WORKERS` defaults to `0` and the coverage action runs with
-`pytest-workers: ''`, because the batches compile and reuse the same Cargo
-target directory and xdist workers would contend on one build lock rather than
-overlap. `PYTEST_PURE_WORKERS` does not reach the coverage action. Three
-batches that build nothing are the exception, and only on the
-`make test-python` path: the `cuprum/unittests` batch (waiting on timeouts and
-child processes), the `tests/test_ci_*` workflow contracts and the
-`tests/behaviour` modules run there with `PYTEST_PURE_WORKERS` (default `4`) and
-`--dist $(PYTEST_PURE_DIST)` (default `loadfile`, which keeps each module's
-fixtures on one worker). Measured on the same two cores: the unit batch took
-561 s serial, 268 s under `-n 2 loadfile` (`load` 281 s, `worksteal` 261 s with
-one timing-sensitive failure) and 148 s under `-n 4 loadfile` (the one
-timing-sensitive `rusage` assertion it exposed now spins the child past a
-scheduler tick); the workflow contracts took 123 s serial, 66 s at two workers
-and 72 s at four; the first behaviour batch 58 s and 32 s at two. Four workers
-win on the unit batch because it waits on timeouts and children rather than the
-CPU, and the contracts gain nothing past two, so four is a compromise that
-never loses by more than about ten percent. The `scripts/tests` batches gained
-nothing and stay serial. `-n auto` is rejected for the coverage configuration:
-it reads the host's core count, not the two cores that job is billed for. The
-hosted matrix is the exception: `.github/workflows/ci.yml` sets
-`PYTEST_WORKERS=auto` for the supported non-pure batches and grouped modules,
-after `make develop` has built once. The pure batches keep their own worker
-count there. `tests/test_ci_pure_batch_routing_contract.py` drives the
-`test-python` recipe with a stubbed `uv` and asserts the recorded worker count
-and `--dist` option for each batch, including the `PYTEST_PURE_WORKERS=0`
-opt-out.
+The coverage gate's pytest runs on two xdist workers, one per billed vCPU.
+`PYTEST_WORKERS` still defaults to `0` for `make test-python`, and the coverage
+action runs with `pytest-workers: '2'` and `PYTEST_ADDOPTS=--dist loadgroup`.
+The extension is not built before that run, because `test_pipeline.py` aborts
+with it installed, so the modules that compile it carry the
+`distribution-artefacts` `xdist_group` marker and share one worker rather than
+contending on one build lock, or racing over `rust/target/maturin/` (#799).
+`PYTEST_PURE_WORKERS` does not reach the coverage action. Three batches that
+build nothing are the exception, and only on the `make test-python` path: the
+`cuprum/unittests` batch (waiting on timeouts and child processes), the
+`tests/test_ci_*` workflow contracts and the `tests/behaviour` modules run
+there with `PYTEST_PURE_WORKERS` (default `4`) and `--dist $(PYTEST_PURE_DIST)`
+(default `loadfile`, which keeps each module's fixtures on one worker).
+Measured on the same two cores: the unit batch took 561 s serial, 268 s under
+`-n 2 loadfile` (`load` 281 s, `worksteal` 261 s with one timing-sensitive
+failure) and 148 s under `-n 4 loadfile` (the one timing-sensitive `rusage`
+assertion it exposed now spins the child past a scheduler tick); the workflow
+contracts took 123 s serial, 66 s at two workers and 72 s at four; the first
+behaviour batch 58 s and 32 s at two. Four workers win on the unit batch
+because it waits on timeouts and children rather than the CPU, and the
+contracts gain nothing past two, so four is a compromise that never loses by
+more than about ten percent. The `scripts/tests` batches gained nothing and
+stay serial. `-n auto` is rejected for the coverage configuration: it reads the
+host's core count, not the two cores that job is billed for. The hosted matrix
+is the exception: `.github/workflows/ci.yml` sets `PYTEST_WORKERS=auto` for the
+supported non-pure batches and grouped modules, after `make develop` has built
+once. The pure batches keep their own worker count there.
+`tests/test_ci_pure_batch_routing_contract.py` drives the `test-python` recipe
+with a stubbed `uv` and asserts the recorded worker count and `--dist` option
+for each batch, including the `PYTEST_PURE_WORKERS=0` opt-out.
 
 Three of the `cuprum/unittests` modules build when the Rust toolchain is
 present, and they are the exception to that exception: they run in one serial
@@ -2753,6 +2755,84 @@ reaches the detector; `test_settled_hook_dispatch.py` covers terminal dispatch,
 and `tests/behaviour/test_observe_hook_dispatch_behaviour.py` carries the
 scenario-level contract.
 
+### Proving event parity across hooks and output modes
+
+The per-line event optimizations of roadmap items 5.2.1 and 5.2.2 promised that
+nothing observable changed. Checking each one in its own corner does not test
+that promise across the combinations a caller can choose: a defect that set
+`env=None` on every line event once passed the whole suite. The
+[event-parity suite](repository-layout.md#event-parity-harness) closes that gap
+by running a matrix of real children and judging every line event against one
+specification.
+
+A *cell* is one (subject, hook kind, output mode) triple. The core matrix is
+the full Cartesian product of four hook kinds (`sync`, `async`, `awaitable`,
+`mixed`), eight output modes (capture, echo, and a caller line callback, each
+on or off), and three subjects (a command, a two-stage pipeline, and
+`SafeCmd.lines()`): 96 cells. Sixteen more items cover byte mode and
+overlapping concurrent runs. Each item spawns real children, so a cell that
+passes proves the behaviour of the production path, not of a double.
+
+The specification is a set of rules in `tests/helpers/event_parity/`, each
+returning the violations it found and the number of items it examined. A rule
+must examine at least one item exactly where `applies` says it has content, so
+a rule that silently stopped examining its subject is caught rather than
+reporting a clean run over nothing. The rules consult the tree under test —
+`dataclasses.fields(ExecEvent)` and the members of `ExecPhase` — so one checker
+judges every revision without branching on which it is:
+
+- **field**: every line event equals its own stage's `start` event outside
+  `phase`, `line`, and `timestamp`. `start` is built by the generic `emit`,
+  which neither optimization changed, so it is a trustworthy reference; the
+  field set is read off `ExecEvent`, so a field added later is covered without
+  editing a list.
+- **literal**: the fixed fields carry the workload's own literals — programme,
+  argv, cwd, env, project, capture mode, tags, and pid — and each child's
+  witness file proves it really ran in that directory under that environment.
+  This is the only rule that sees a tag the emitter and `emit` got wrong
+  together.
+- **lines**: each hook's lines are the literal lines, once each, in order; each
+  stage emits one `plan`, `start`, `exit`, and `settled`. Because the awaitable
+  hook parks past `exit`, this is also the waiting check.
+- **time**: each event's timestamp is a distinct fresh reading of the injected
+  wall clock, strictly increasing within a (stage, stream), and the k-th
+  emission carries the k-th reading taken after the per-stage spawn reads. That
+  last relation ties an event to the reading its own emission took, in the
+  order the hooks observed the emissions; it fixes no order between stdout and
+  stderr, which Cuprum does not guarantee. The separate monotonic clock lets a
+  line stamped from the wrong clock be named as such.
+- **hook**: a mixed cell's two hooks receive the same event objects.
+- **order**: with a synchronous hook and a callback, each line reaches the hook
+  then the callback.
+- **mode**: capture, echo, and the callback each leave their own trace, present
+  exactly when the mode was on.
+
+A failing cell prints a short report naming the cell, rule, field, event,
+expected value, and actual value. To read a failure, start at the `field`: a
+`field` rule failure means the emitter dropped or changed a value its stage's
+`start` carries; a `literal` failure means a value disagrees with the workload;
+a `lines` or `time` failure means the lines themselves diverged. Each rule has
+a seeded fault that must be rejected, which is what makes a passing run
+evidence.
+
+To add a hook kind or mode, extend the enums in `matrix.py`; the product grows
+and `INV-COVER` fails until the new cells exist. A new field the workload can
+populate needs a table row in `field_rules.py` and a seeded fault in
+`faults.py`; a field only the emitter drops is covered by the `field` rule
+without any edit. The historical validation (roadmap item 5.2.3) ran the same
+harness against the trees before and after each optimization, judged each
+optimization within its own pair of single-commit trees, and is recorded in
+[the design document][event-parity-design] and
+`docs/execplans/5-2-3-combinatorial-event-parity-suite.md`. It ran three times
+as the checker was repaired, and the passes are not interchangeable: the first
+compared each line event with its stage's `start` event and checked the
+literals for every field but `env_mode`, whose literal it had no row for; it
+covered line semantics and which clock readings occur, and read the stage tags
+from the event under test rather than checking them. The second added the
+`env_mode` literal, the independent attribution, T4, and T5; only the third
+added T6, so the reading-sequence relation rests on that pass alone. All three
+passes found zero violations.
+
 Stream pumping continues to drain the upstream reader after
 `_write_to_stream_writer` reports `_WriteOutcome.CLOSED`. `_pump_stream` closes
 the writer in a `finally` block, so writer cleanup runs after success,
@@ -4205,13 +4285,50 @@ invocations. Each invocation must receive its own reader.
 The idle heartbeat is run-owned rather than stream-owned: exactly one watchdog
 exists per run, never one per stream and never a task per chunk.
 `_build_idle_monitor` returns `None` when idle reporting is off, so a disabled
-run creates no task and no timer. When enabled it is armed once after the first
-successful spawn and settled exactly once through `_stop_idle_monitor`, the
-idempotent stop/cancel/await that every exit path shares, with the shielded
-cleanup path as the backstop; a timeout, a cancellation, a callback failure,
-and a partial pipeline spawn all leave no task behind. The watchdog is a second
-owner of the run's lifetime, not of the child's: it observes silence and never
-terminates a process or extends a timeout.
+run creates no task and no timer. When enabled it is armed once, as described
+below, and settled exactly once through `_stop_idle_monitor`, the idempotent
+stop/cancel/await that every exit path shares, with the shielded cleanup path
+as the backstop; a timeout, a cancellation, a callback failure, and a partial
+pipeline spawn all leave no task behind. The watchdog is a second owner of the
+run's lifetime, not of the child's: it observes silence and never terminates a
+process or extends a timeout.
+
+Structured observers are independent of the existing notification. The
+`_IdleMonitor.launch` path snapshots registrations from
+`cuprum.idle_observation` when the monitor is armed. Owned command handles arm
+at settlement, on the first `wait()` or stop. Line streams arm when iteration
+begins and ordinary run paths arm on their first successful spawn. Every due
+tick sends one `IdleEvent` to the snapshot before calling `notify`. An ordinary
+exception, a synchronously raised `asyncio.CancelledError` or an invalid return
+retires only that observer for the run. These failures leave the child result
+and timeout and cancellation cleanup unchanged. `KeyboardInterrupt` and
+`SystemExit` retain their process-level behaviour.
+
+### Structured idle-observation channel
+
+Register a prompt synchronous hook with `observe_idle` to receive each frozen
+`IdleEvent`. Detach its `IdleRegistration` in the same context and in reverse
+registration order. Once armed, `_IdleObservers` retains its own snapshot.
+Registration alone does not start a heartbeat. `RunOutputOptions.idle_after`
+continues to control whether a watchdog is created. `ExecPhase` and
+`MetricsHook` remain unchanged and retain their existing fail-propagating
+contract.
+
+Register `IdleMetricsHook` and `IdleTracingHook` through the same channel. The
+metrics adapter increments `cuprum_idle_heartbeats_total` with only the closed
+`scope` label (`command` or `pipeline`). The tracing adapter adds a
+`cuprum.idle` span event with the fixed attributes `cuprum.scope`,
+`cuprum.elapsed_total`, and `cuprum.elapsed_idle`, plus `cuprum.exec_id` only
+for a single command. Neither adapter adds an unbounded metric label or
+arbitrary event payload. Pipeline observations omit an execution ID because the
+parent reads aggregate several stages. If an observer fails, one sanitized
+warning on `cuprum.idle` carries `cuprum_action="idle_observer_disabled"`,
+`cuprum_scope`, `cuprum_error_type`, and `cuprum_exec_id` when available. It
+does not include exception text, traceback, or observer identity, and there is
+no disabled-observer metric counter. See
+[ADR-039](adrs/adr-0039-isolate-structured-idle-observation.md) and
+[Cuprum design §7.4](cuprum-design.md#74-tee-and-output-observation) for the
+decision and detailed contract.
 
 ### Startup abandonment after a post-spawn failure
 
@@ -4834,14 +4951,85 @@ so an archive member cannot claim it, including through lexical normalization,
 resolved symlink aliases, and Windows case, trailing-character,
 alternate-stream, and short-name aliases.
 
-Transactional publication (backups, rollback, recovery manifests) and
-concurrent path containment are tracked as follow-up work in
-[#785](https://github.com/leynos/cuprum/issues/785) and
-[#787](https://github.com/leynos/cuprum/issues/787).
+Publication requires anchored directory operations: `dir_fd`, `O_DIRECTORY`, and
+`O_NOFOLLOW`. A platform without them — Windows among them — fails before
+creating the output directory, because CPython implements `dir_fd` only on
+POSIX. The Windows `LockFileEx` branch in `benchmarks/_artefact_lock.py`
+remains the lock's own contract for callers that hold it directly; artefact
+extraction itself is POSIX-only. A symlink the caller supplies as the
+destination is the caller's choice, so the path is resolved once before any
+containment check; a link loop is rejected. From that point the resolved output
+root must be symlink-free: the output root is created one component at a time
+below a verified parent, so a symlink swapped in before a `mkdir` is rejected
+rather than followed. The created root's descriptor is held across lock
+acquisition: the lock opens a fresh readable descriptor (`flock` requires one)
+and rejects it unless its identity matches the prepared root, so the locked
+root is the directory this extraction created rather than one that replaced it
+at the path. All existing destinations are preflighted before the first
+replacement, and each is checked again immediately before its rename; the
+pinned root is revalidated before every member-parent creation, and the
+member's parent is rewalked by path and compared with the descriptor about to
+receive the rename. Components are created and opened relative to their parent,
+symlinked components and non-regular destinations (symlinks, FIFOs, sockets,
+devices, and directories) are refused, and the final replacement uses `rename`
+with both directory descriptors. Staging cleanup removes only the entries the
+extraction created. The output root path is rewalked from the filesystem root
+without following links before each replacement. The lexical layout policy
+rejects escaping names, duplicate or case-insensitively colliding names,
+differing directory spellings, file-versus-directory prefix collisions, members
+that claim the reserved lock entry, and components Windows would fold through
+trailing dots or spaces, drive qualifiers, or alternate data streams, before
+any member is written.
+
+Content validation finishes before publication starts. A publication error can
+still leave earlier files replaced. Directory descriptors prevent symlink
+redirection, but they cannot prevent a verified directory from being moved
+after the last check or a file from being replaced after publication.
+
+#### Concurrency guarantee
+
+*Normative.* Publication is contained against a non-cooperating writer that
+replaces a path component with a symlink, substitutes a destination, or plants
+a special file, **as observed by the recheck that runs before each rename**.
+
+*Limit.* Each recheck and the operation it guards are separate system calls, so
+a writer acting in the interval after the last recheck can still land a member
+in a directory that has moved, or replace a leaf between the leaf check and the
+rename. Closing that interval needs a containment primitive the filesystem does
+not offer; the guarantee is therefore stated over changes the recheck can
+observe.
+
+*Excluded.* A writer that already has write access inside the private staging
+directory is outside the guarantee: POSIX cannot atomically create-and-open a
+directory, so a writer could race creation and the extractor's first `open`.
+
+#### Cleanup guarantee
+
+*Normative.* Cleanup removes only the entries this extraction created. A
+directory whose ownership cannot be established is left in place; an unlink
+failure after successful publication propagates rather than reporting success;
+on the failure path a cleanup error is attached as a note to the primary error.
+
+*Limit.* The identity comparison and the removal are separate calls, so cleanup
+does not guarantee the entry is still the same directory when it is removed; a
+writer that swaps in an empty directory between them can have that directory
+removed. Payload basenames are unlinked by name, so the unlink can remove
+whatever now carries the basename. Cleanup is best effort and staged files can
+remain after a cleanup that could not complete.
+
+#### Archive extraction contracts
+
+Transactional publication (backups, rollback, recovery manifests) is tracked as
+follow-up work in [#785](https://github.com/leynos/cuprum/issues/785).
 
 The [repository layout](repository-layout.md) records module ownership and path
-responsibilities for these components. The behavioural contracts that matter
-when changing extraction are:
+responsibilities for these components. Directory records are validated, not
+just header-checked: a directory record's payload is streamed through the same
+size, CRC, and expansion checks as a file payload and charged to the same
+budget, but it is discarded rather than written. A corrupt directory record
+therefore rejects the archive before any valid sibling is published.
+
+The behavioural contracts that matter when changing extraction are:
 
 - `ArchiveLimits` bounds each member, the whole archive, and the member count;
   `ExpansionBudget` charges those counters while the streaming reader runs.
@@ -4858,11 +5046,28 @@ when changing extraction are:
 - A genuine archive-level ZIP64 end record and locator are distinguished from
   locator-shaped central file comments. A verified locator signature inside a
   comment is neutralized before `ZipFile` reads the archive.
-- Member paths are contained under the output root, and the lock filename is
-  reserved on every platform.
-- Staged members are published only after every member validates.
-  Transactional backups and rollback are tracked in
+- Raw member names are validated before any output I/O: NULs, backslashes,
+  absolute paths, parent traversal, Windows-equivalent spellings, duplicate
+  names, differing directory spellings, file-versus-directory prefixes, and the
+  reserved lock entry are rejected.
+- Every descriptor walk uses `O_NOFOLLOW`; payload files are created
+  exclusively under generated basenames and recorded only after creation
+  succeeds; and cleanup removes only the recorded entries relative to the
+  pinned staging descriptor. The [repository layout](repository-layout.md)
+  names the modules that perform these operations.
+- Staged members are published only after every member validates, through
+  verified directory descriptors, after an all-target preflight. Transactional
+  backups and rollback are tracked in
   [#785](https://github.com/leynos/cuprum/issues/785).
+- `extract_artefact_archive` takes a `token_factory` (`TokenFactory`) that
+  supplies the generated staging and payload basenames. The only production
+  default is `secrets.token_hex`, supplied at the composition root; tests
+  inject a deterministic source instead of reading randomness a second way. The
+  returned value must be a single path component, and a member may not claim
+  the staging prefix `.artefact-` under any case folding.
+- The archive and artefact modules and their responsibilities are recorded in
+  the [repository layout](repository-layout.md).
+
 - `benchmarks/_github_http.py` — authenticated GitHub request construction,
   bounded response reads, retries, and cross-origin redirect policy for
   benchmark baseline discovery and downloads. `_load_bounded_response_bytes`
@@ -5484,6 +5689,26 @@ Run the hyperfine end-to-end throughput benchmarks, which write
 ```bash
 make benchmark-e2e
 ```
+
+Measure the fixed cost a process pays to import Cuprum, which the throughput
+harnesses deliberately amortize away:
+
+```bash
+make benchmark-import
+```
+
+It writes `dist/benchmarks/import-time.json` and prints the same summary table.
+Each sample runs in a fresh interpreter started with `-P`, `-S` and a cleared
+environment, so a developer's editable install cannot shadow the tree under
+test. The repeat count is `IMPORT_TIME_REPEAT` (default 20), and every raw
+sample is retained in the document rather than only the summary, because the
+minimum is the figure to quote on a loaded host and a reader may want to
+recompute it. Pass `--compare <root>` twice to interleave two import roots —
+directories that *contain* a `cuprum` package, such as two `git archive`
+extractions — so a drifting load biases each equally. The harness asserts no
+threshold: it produces the numbers, and a human decides whether a delta is
+worth a code change. See [the facade's measured cost][facade-import-cost] for
+what the measurements showed and the follow-up they justify.
 
 Generate a dry-run plan without executing hyperfine:
 
@@ -7021,15 +7246,9 @@ make boundary-faults
 `make boundary-faults` requires the verification harnesses to detect deliberate
 faults.
 
-The external-source symlink test uses `COMPILE_TIMEOUT_SECONDS` for its real
-Cargo check and `CARGO_METADATA_TIMEOUT_SECONDS` for each of its two metadata
-calls. Its `SYMLINK_COMPILE_TEST_TIMEOUT_SECONDS` marker must exceed their
-combined subprocess budget. The previously recorded 181-second cold build was
-measured with `CARGO_BUILD_JOBS=1` outside the new resource contract; treat it
-as historical, not as a current execution-budget measurement. The test leaves
-parallelism to its caller.
-`test_real_compile_test_timeout_exceeds_compile_budget` enforces the timeout
-ordering. See
+The external-source symlink test builds nothing. It keeps two real Cargo
+metadata calls, each bounded by `CARGO_METADATA_TIMEOUT_SECONDS`, and records
+the boundary verifier's compile call through a seam. See
 [Boundary harness compile tier](coverage-timeout-tiers.md#boundary-harness-compile-tier).
 
 CI installs the checksum-verified prebuilt tools through the shared
@@ -10358,9 +10577,10 @@ boundary in `cuprum/_pipeline_spawn.py`, which starts the stages and tears down
 a partial spawn; `cuprum/_process_lifecycle.py` keeps termination and the shared
 `_shielded_cleanup` primitive, while `cuprum/_process_signal.py` owns the two
 decisions teardown makes about a single process — what a signal is delivered
-to, and what a completed teardown waits for. The two idle-heartbeat modules,
-`cuprum/_idle_heartbeat.py` and `cuprum/_idle_diagnostic.py`, are private to
-the same seam. See [Cuprum design](cuprum-design.md) §8.1.5 and
+to, and what a completed teardown waits for. Keep the public observer API
+separate from private heartbeat timing and rendering. The
+[repository layout](repository-layout.md#idle-heartbeat-modules) records the
+dependency direction. See [Cuprum design](cuprum-design.md) §8.1.5 and
 [ADR-007](adrs/adr-0007-subprocess-execution-module-boundaries.md) for the
 accepted rationale and compatibility constraints.
 
@@ -10441,8 +10661,7 @@ escalation — is `_process_lifecycle`'s; deciding *what* the signal reaches
 (`signal_target_or_report`, which lives in `_group_teardown` and is called from
 `_process_signal`), and what a completed teardown waits for (`_settlement`,
 `_terminate_process_with_wait`, `_settle_after_escalation`), belongs in
-`_process_signal`. The idle heartbeat's timing belongs in `_idle_heartbeat` and
-its rendering and write-failure policy in `_idle_diagnostic`.
+`_process_signal`.
 
 The public `cuprum.sh` package has its own split, and `stdio` is the one module
 there with a sibling rules module rather than an adapter. All three are
@@ -11250,6 +11469,21 @@ raises what it owes rather than returning it, because every caller either
 raises it or leaves it to the caller above, and a returned exception invites
 one to be dropped.
 
+`_settle_teardown_bounded` in the same module adds a caller-facing ceiling to
+that rule for a live byte handle. It runs `_settle_teardown` inside one task
+and awaits it through `asyncio.wait` against a single absolute deadline, so a
+cancellation absorbed while waiting cannot renew the budget and the shield's
+guarantee becomes a supervision rather than a wait with no end. When the
+deadline expires the task is handed to `cuprum/_teardown_supervisor.py`, which
+retains it in a module-level strong reference set — the loop's own reference to
+a task is weak, so an unretained task could be collected mid-reap — attaches a
+done callback that retrieves the outcome and logs it, and reports the handoff
+once with `operation="reap"`. The reuse is deliberate: the bounded and
+unbounded paths must arbitrate identically, and only the unbounded path's
+docstring needs to state the rule twice. One rule for anyone editing this area:
+do not add a second reaper, and do not cancel the settlement to bound a caller.
+The settlement is the only thing that reaps the child.
+
 Callers routed through `_shielded_cleanup` now include
 `_await_teardown_shielded`; the timeout, cancellation, and stdin-failure
 cleanup paths in `_run_subprocess_with_streams`
@@ -11893,3 +12127,68 @@ change what the lint reports). CI installs the same pinned versions with the
 `install-yaml-lint` action of `leynos/shared-actions` before it runs
 `make lint`. The `YAMLLINT` and `ACTIONLINT` variables name the commands when
 they are not on `PATH`.
+
+## Package-root import cost and lazy re-exports
+
+`import cuprum` is a fixed cost every one-shot caller pays, so
+`cuprum/__init__.py` resolves its public names on first access rather than
+importing them eagerly. Each name is served by a module-level `__getattr__`
+(PEP 562) that imports its defining module once, caches the object in the
+package globals, and raises `AttributeError` for a name the package does not
+publish. The name-to-module table lives in `cuprum/_exports.py`, which imports
+nothing, so the package facade is still only docstrings, imports and the two
+PEP 562 hooks.
+
+Keep these facts in step when adding a public name:
+
+- **One source of truth is still the public surface.** `cuprum/_exports.py`
+  declares each name and its module in `EXPORT_GROUPS`, the submodules in
+  `SUBMODULES`, and `__all__` lists the union.
+  `cuprum/unittests/test_public_api_lazy_exports.py` asserts that the three
+  agree, that every re-export is the defining module's object *by identity*,
+  and that every submodule resolves to the module itself.
+- **Static analysis needs the `TYPE_CHECKING` block.** The runtime imports are
+  deferred, so the same names must be re-declared under
+  `if typ.TYPE_CHECKING:`. A name added to `__all__` and the export table but
+  omitted there is invisible to `ty`, `pyright` and IDE completion, with no
+  runtime symptom; the same test module compares the block against `__all__`.
+- **Submodules are not re-exports.** `cuprum.sh` is published by importing
+  `cuprum.sh`, not by reading a `sh` attribute from it. A submodule therefore
+  belongs in `SUBMODULES`; resolving it as a re-export reads an attribute the
+  module never has.
+
+### What the facade does and does not save
+
+The measured attribution for [issue 823][issue-823] is the reason the change is
+scoped to the facade. On CPython 3.13, interleaved on the same host:
+
+| import                                             | beta3 modules | candidate modules | beta3 min | candidate min |
+| -------------------------------------------------- | ------------- | ----------------- | --------- | ------------- |
+| `import cuprum`                                    | 221           | 2                 | 183.8 ms  | 6.5 ms        |
+| `from cuprum import Program, ProgramCatalogue, sh` | 221           | 210               | 164.2 ms  | 156.6 ms      |
+
+The first row is the bare import and nothing else. Reaching a name resolves it
+through `__getattr__`, which imports the module that defines it, so the saving
+depends on which name is touched: `cuprum.Program` costs 3 modules and about 7
+ms, while `cuprum.ProgramCatalogue` costs 6 modules and about 19 ms because it
+pulls in `cuprum.catalogue`. Those two timings were taken on CPython 3.15.2
+free-threaded, not the 3.13.13 the table above uses, so compare the module
+counts with the table and not the milliseconds. The 2-module figure is
+therefore the floor a caller that imports the package without using it pays,
+not the cost of any particular use.
+
+The second row is the honest limit: importing `cuprum.sh` still loads the run
+path's own closure, so a one-shot caller that builds and runs a command does
+not benefit. The growth between beta2 and beta3 is in that closure — 148
+modules with an empty package facade in beta2, 209 in beta3 — and removing it
+would mean restructuring `cuprum.sh`'s import graph (the `SafeCmd` mixin bases
+and the ordinary internal imports listed in
+[the issue's ExecPlan][execplan-823]), not deferring the facade.
+`benchmarks/import_time_benchmark.py` measures the before/after reproducibly;
+the raw records are under `docs/profiling/issue-823-import-time/`, including
+`candidate-statement-paths.json`, which holds one sample set per access path.
+
+[execplan-823]: execplans/issue-823-investigate-import-time-cost-growth-between-beta2-and-beta3.md
+[facade-import-cost]: #package-root-import-cost-and-lazy-re-exports
+[issue-823]: https://github.com/leynos/cuprum/issues/823
+[event-parity-design]: cuprum-design.md#813-structured-execution-events-observe-hooks

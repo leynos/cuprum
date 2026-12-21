@@ -158,7 +158,7 @@ jobs:
           # setup-uv exports UV_PYTHON=3.13, but the installer requires 3.14.
           UV_PYTHON: '3.14'
         with:
-          prover-tools-sha: 1f79c67e98ba0587c5c1ce9e5060f5864b6ce27e
+          prover-tools-sha: b7e3c3e1b42f74b0b4742367f2972f813f66d69c
           tools: verus
           runner-image: ubuntu2404
           verus-install-dir: ${{ github.workspace }}/.cache/boundary-verus
@@ -258,7 +258,7 @@ jobs:
           # setup-uv exports UV_PYTHON=3.13, but the installer requires 3.14.
           UV_PYTHON: '3.14'
         with:
-          prover-tools-sha: 1f79c67e98ba0587c5c1ce9e5060f5864b6ce27e
+          prover-tools-sha: b7e3c3e1b42f74b0b4742367f2972f813f66d69c
           tools: kani
           runner-image: ubuntu2404
           kani-install-dir: ${{ github.workspace }}/.cache/boundary-kani/bin
@@ -280,7 +280,7 @@ jobs:
           # setup-uv exports UV_PYTHON=3.13, but the installer requires 3.14.
           UV_PYTHON: '3.14'
         with:
-          prover-tools-sha: 1f79c67e98ba0587c5c1ce9e5060f5864b6ce27e
+          prover-tools-sha: b7e3c3e1b42f74b0b4742367f2972f813f66d69c
           tools: verus
           runner-image: ubuntu2404
           verus-install-dir: ${{ github.workspace }}/.cache/boundary-verus

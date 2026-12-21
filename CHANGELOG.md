@@ -8,6 +8,14 @@ _Applications upgrading from 0.2.0-beta3 should follow
 <!-- markdownlint-disable-next-line MD024 -->
 ### Added
 
+- **Structured idle observation:** Register synchronous observers with
+  `cuprum.idle_observation.observe_idle` to receive immutable `IdleEvent`
+  records for due heartbeats. The `IdleMetricsHook` and `IdleTracingHook`
+  adapters project those events to metrics and tracing while keeping observer
+  failures separate from command results. See the
+  [migration guide](docs/v0-2-0-migration-guide.md#structured-idle-observation)
+  and [#424](https://github.com/leynos/cuprum/issues/424).
+
 - **Head-bounded capture policy:** `RunOutputOptions` accepts
   `HeadBoundedCapture(max_bytes=N)`, the head-keeping mirror of
   `BoundedCapture`. It retains the first `N` bytes of a stream, reads on past
@@ -67,6 +75,20 @@ _Applications upgrading from 0.2.0-beta3 should follow
   it, with unchanged object identity. No behaviour changes
   ([#827](https://github.com/leynos/cuprum/issues/827)).
 
+- **Bounded, supervised teardown for `start_bytes()`:**
+  `ExecutionContext.teardown_timeout` bounds the caller's wait for a live byte
+  handle's `async with` teardown. The grace between `SIGTERM` and `SIGKILL` was
+  already bounded, but the reap that follows it had no ceiling, so a child the
+  kernel held in uninterruptible sleep kept its reaper — and the caller —
+  waiting. When the bound expires the stop, reap, and settlement continue under
+  a task Cuprum retains and the overrun is reported on the `teardown_error`
+  observe event with `operation="reap"`: the caller proceeds, the child is
+  still reaped, and no waiter is leaked. The default is `None`, which keeps
+  today's wait-through-cleanup contract; `start()` handles ignore the field. A
+  teardown failure discovered after the handoff is reported on that event and
+  the `cuprum.lifecycle` log record rather than being raised
+  ([#832](https://github.com/leynos/cuprum/issues/832)).
+
 <!-- markdownlint-disable-next-line MD024 -->
 ### Changed
 
@@ -90,6 +112,36 @@ _Applications upgrading from 0.2.0-beta3 should follow
   presence-only guarantee of `CapturedResult` and `require_captured()`,
   including bounded captures
   ([#820](https://github.com/leynos/cuprum/issues/820)).
+
+- **Stated capture-decoding defaults and the `subprocess` contrast:** the users'
+  guide gains a "Decoding captured output" section stating that capture decodes
+  as UTF-8 with `errors="replace"`, and contrasting that with
+  `subprocess.run(..., text=True)`, which uses `locale.getencoding()` (or UTF-8
+  under UTF-8 Mode) with `errors="strict"`. A caller migrating a call that
+  relied on `UnicodeDecodeError` now has a documented way to keep that
+  contract, and an executed example that observes all three outcomes. The
+  migration section and troubleshooting table point at it
+  ([#829](https://github.com/leynos/cuprum/issues/829)).
+
+- **A precise account of `EnvMode.REPLACE`:** "empty environment" is now
+  explained as _nothing inherited_ — no parent variable and no outer overlay,
+  with the supplied mapping then applied — rather than as an environment the
+  child starts with. The section states that a platform interpreter may add
+  variables of its own — CPython's PEP 538 coercion sets `LC_CTYPE` on glibc —
+  and that `UNSET` cannot remove a variable that does not exist at spawn time.
+  An executed example shows both halves
+  ([#829](https://github.com/leynos/cuprum/issues/829)).
+
+- **`OWN_GROUP` and terminal coupling stated as a choice:** a new
+  "Choose between descendant reclamation and the terminal" subsection records
+  that `ProcessGroupPolicy.OWN_GROUP` implies `start_new_session=True`, so the
+  child leads a new session and does not inherit the caller's controlling
+  terminal: `/dev/tty` and terminal `SIGINT` and `SIGHUP` are unavailable
+  unless it later acquires one. It gives both honest options for a launcher and
+  states that ownership without a new session is a separate capability this
+  release does not offer. An executed example reads `os.getsid(0)` under both
+  policies, and [ADR-021](docs/adrs/adr-0021-process-group-ownership.md) gains
+  an addendum ([#829](https://github.com/leynos/cuprum/issues/829)).
 <!-- markdownlint-disable-next-line MD024 -->
 ### Fixed
 
@@ -105,6 +157,44 @@ _Applications upgrading from 0.2.0-beta3 should follow
   ([#821](https://github.com/leynos/cuprum/issues/821)). The preparation
   before the start is sampled — the catalogue checks and before hooks — remains
   outside the budget.
+
+- **An explicit relative executable path can no longer become a `PATH`
+  lookup:** `bind_executable(PROG, "./tool", allow_relative=True)` was
+  documented as selecting `./tool` in the run's working directory, but
+  normalization turned `"./tool"` into the bare name `"tool"`, which the
+  operating system resolved on `PATH`. With no execution directory it could
+  therefore run a different, `PATH`-installed executable of the same name. The
+  explicit-path/bare-name distinction now survives normalization and resolution:
+  `executable_path("./tool", allow_relative=True)` returns `"./tool"`, an
+  explicit relative path is anchored at the execution directory (or resolved
+  against the inherited one, never `PATH`) and an absent, directory, or
+  non-executable target fails through the ordinary launch error with no
+  fallback. Directory spellings (`"."`, `"tool/"`) are refused rather than
+  collapsed to a searchable name, and `InvalidExecutableBindingError` is now
+  exported from the package root beside `bind_executable`
+  ([#831](https://github.com/leynos/cuprum/issues/831)). Applications that
+  relied on `"./name"` falling back to `PATH` must opt into an intentional
+  bare-name lookup by binding `"name"` instead; see
+  [Upgrading from 0.2.0-beta3](docs/v0-2-0-migration-guide.md#upgrading-from-020-beta3).
+
+- **Public docstrings no longer promise behaviour the code does not have:**
+  two claims were wrong, and both were reproduced verbatim by Sphinx-generated
+  references, so they reached readers who never opened the users' guide.
+  `ByteStreamReader` described iteration as draining queued chunks for `EOF`,
+  `READER_CLOSED`, and `TRUNCATED_BY_SETTLEMENT` alike, but `aclose()` discards
+  the queue: it publishes `READER_CLOSED` unless a closure was already
+  published, and either way anything still queued is gone. `StreamClosure`
+  repeated that claim, and its description is now amended in
+  [ADR-032](docs/adrs/adr-0032-owned-live-byte-streams.md).
+  `BytesCommandResult.stdout` described `None` as meaning only that capture was
+  disabled, while a spilled `FileBackedCapture` whose read-back fails also
+  reports `None`, with the `captures` records (`storage_failed`) the only way
+  to tell the two apart. `CommandResult.stdout`/`stderr`,
+  `PipelineResult.stdout`, `BytesPipelineResult.stdout`,
+  `TimeoutExpired.stdout`, and `StreamOutput.value` carried the same incomplete
+  description, and in text mode every spill reports `None` because no read-back
+  is attempted. The users' guide, design document, and live-reader unit test
+  are corrected with them ([#834](https://github.com/leynos/cuprum/issues/834)).
 
 ## [0.2.0-beta3] - 2026-12-13
 

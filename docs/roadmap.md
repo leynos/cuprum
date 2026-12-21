@@ -7,6 +7,43 @@ done.
 
 ## Unreleased
 
+- [x] Document capture decoding defaults, `REPLACE` locale coercion, and the
+  `OWN_GROUP` terminal coupling (issue `#829`): the users' guide states that
+  capture decodes as UTF-8 with `errors="replace"` and contrasts it with
+  `subprocess.run(..., text=True)`; explains `EnvMode.REPLACE` as excluding
+  every inherited variable while still applying the supplied mapping, and notes
+  that a platform interpreter may add locale variables at start-up; and records
+  that `ProcessGroupPolicy.OWN_GROUP` implies `start_new_session=True`, so it
+  cannot provide descendant reclamation and the caller's controlling-terminal
+  relationship together; an external supervisor or control group can supply the
+  reclamation while the child keeps the caller's session. The decision is
+  recorded in
+  [ADR-036](adrs/adr-0036-session-leadership-inseparable-from-process-group-ownership.md),
+  which amends [ADR-021](adrs/adr-0021-process-group-ownership.md).
+  - [x] State the default codec and error handler beside capture, with the
+    `subprocess` contrast and an executed example of all three outcomes.
+  - [x] Scope the word "empty" for `REPLACE`, including what `UNSET` cannot
+    remove, and prove both halves with an executed example.
+  - [x] State the session-leadership coupling as a capability choice, with the
+    observable `os.getsid(0)` difference and the two honest options for a
+    downstream launcher.
+  - [x] Gate each clause with a documentation contract test, so a later rewrite
+    cannot silently drop it.
+- [x] Bounded, supervised teardown for `start_bytes()` (issue `#832`):
+  `ExecutionContext.teardown_timeout` bounds the caller's wait for a live byte
+  handle's `async with` teardown, and the stop, reap, and settlement continue
+  under a supervised task when it expires. The decision is recorded in
+  [ADR-037](adrs/adr-0037-bound-a-live-byte-handles-teardown-for-its-caller.md).
+  - [x] Add the opt-in context field, appended last and validated on
+    construction.
+  - [x] Implement the supervised teardown, reusing the existing stop and
+    settlement arbitration rather than restating it.
+  - [x] Report the overrun on the `teardown_error` event with the bounded
+    `reap` operation, and keep the default path untouched.
+  - [x] Prove the caller's wait is bounded while the child is still supervised,
+    with gated doubles rather than a kernel-level stall.
+  - [x] Document the contract, the trade, and the option's interaction with the
+    reserved builder keywords.
 - [x] Default standalone command stdin to end-of-file (issue `#819`): a
   standalone command that supplies neither a stdin source nor an explicit
   `RunOutputOptions.stdin` target hands its child `devnull`, so it reads zero
@@ -126,10 +163,14 @@ Focus: Provide pipeline execution, richer events, and concurrency helpers.
 - [x] 2.1.1. Implement `Pipeline` composition via the `|` operator with
   streaming between stages and backpressure handling; expose exit metadata per
   stage.
-- [x] 2.1.2. Define and implement failure policy (fail fast, terminate every
-  other still-running stage, surface the stage that failed first in completion
-  order — ties within one `asyncio.wait` batch broken by ascending stage index)
-  and cover with tests for early-, middle-, and late-stage errors.
+- [x] 2.1.2. Report the first non-zero exit in completion order, breaking
+  ties within one `asyncio.wait` batch by ascending stage index. Trigger
+  fail-fast termination of other eligible stages only when the first failure
+  precedes the final position. Cover early, middle and final failures with
+  tests.
+
+These completed tasks cover command-only chains. [Section 17][flow-plan]
+proposes typed host stages alongside that contract.
 
 ### 2.2. Structured events and telemetry
 
@@ -438,15 +479,23 @@ become opt-in. See tee-hotpath-profiling-baseline-2026-06-12.md §5 (Table 4).
     its message arguments and `extra` mapping for every scheduled task even
     when debug logging is disabled. Measuring that cost and, if worthwhile,
     guarding it is a separate change.
-- [ ] 5.2.3. Add a combinatorial event-parity suite proving the optimized path
-      is
-  behaviour-preserving across the hook-type and stream-mode matrix.
+- [x] 5.2.3. Add a combinatorial event-parity suite proving the optimized path
+  is behaviour-preserving across the hook-type and stream-mode matrix.
   - Requires 5.2.1 and 5.2.2.
   - Cover sync and async hooks crossed with capture, echo, and line-callback
     modes.
   - Success: emitted event payloads (programme, argv, cwd, env, pid, line, and
     timestamp semantics) are equivalent before and after the optimization for
     every combination in the matrix.
+  - Outcome: `tests/helpers/event_parity/` runs the full product of four hook
+    kinds, eight output modes, and three subjects (96 cells) plus 16 byte-mode
+    and concurrent items, each one real run judged against one specification.
+    Each optimization was validated within its own pair of single-commit trees
+    on Python 3.12 and 3.14 with zero violations and matching examined counts;
+    the five emitter-field faults (programme, argv, cwd, env, pid) are rejected
+    in every non-silent cell of both post-optimization trees. See the
+    [developers' guide][event-parity-guide] and the completed execution plan
+    `docs/execplans/5-2-3-combinatorial-event-parity-suite.md`.
 
 ## 6. Trustworthy, accelerated capture-only consume (issues `#90`, `#127`)
 
@@ -683,6 +732,9 @@ defers. See adrs/adr-0002-additional-rust-components.md Proposals 4 and 5
   - Requires 8.3.1.
   - Success: the decision and its rationale (likely continued deferral) are
     recorded in adrs/adr-0002-additional-rust-components.md.
+
+[Section 17][flow-plan] can reuse eligible native pumps without waiting for
+full native orchestration.
 
 ### 8.4. Isolate unsafe Rust in audited boundary crates
 
@@ -1493,3 +1545,160 @@ changing how unrelated streams are treated.
     survive a real closed pipe while an unguarded control reproduces 120. The
     users' guide, design document §7.4, and developers' guide record the
     ordering rules and limits.
+
+## 17. Heterogeneous typed pipelines
+
+[Issue #818](https://github.com/leynos/cuprum/issues/818) tracks
+[RFC 0003][flow-rfc] and [design §8.2.2][flow-design]. Target §17.1 and the
+joint record and collector increment for v0.3.0. [RFC 0004][flow-contract] and
+[§18][flow-output-plan] under [#835][flow-shared] own shared contracts and
+joint issues. Section 17 owns execution and its qualification. The RFC
+completes no runtime task and adds no gate to
+[beta3](https://github.com/leynos/cuprum/issues/763).
+
+### 17.1. Deliver a bounded linear chain
+
+- [ ] 17.1.1. [#862][flow-862] Prove a private byte path from an async
+  source through a real command and host filter to a sink
+  ([component algebra][flow-algebra]).
+  - Requires RFC review, §2.1 and agreement with
+    [18.1.1][flow-857] on byte credit,
+    closure and outcome vocabulary. Reuse [ADR-032][flow-live] drainage and
+    [#445](https://github.com/leynos/cuprum/issues/445) writer ordering.
+  - Success requires exact ordered delivery, a measurable stop in pulls
+    under exhausted credit, concurrent stderr progress and zero stage starts on
+    invalid joins or denied commands. Run under an external watchdog.
+- [ ] 17.1.2. [#863][flow-863] Settle mixed runs and report fail-fast decisions
+  ([stopping and settlement][flow-stop]).
+  - Requires 17.1.1 and the shared outcomes from [18.1.1][flow-857].
+    Reuse [#437](https://github.com/leynos/cuprum/issues/437)
+    control. Consult [#809](https://github.com/leynos/cuprum/issues/809)
+    for synchronous polling and
+    [#810](https://github.com/leynos/cuprum/issues/810)
+    for new containment policies only if those capabilities are requested.
+  - Success requires stable first failure across generated completion
+    orders, one terminal observation per stage and no leaked task, child
+    or descriptor after partial start, host faults, early EOF, blocked
+    writes, timeout and repeated cancellation.
+- [ ] 17.1.3. [#864][flow-864] Expose typed joins and explicit line conversion
+  ([proposed design][flow-algebra]).
+  - Requires 17.1.2 and the conversion kernel from [18.2.2][flow-859].
+  - Success requires positive and negative typing fixtures, runtime
+    rejection for untyped misuse, exact split UTF-8 and newline cases,
+    and passing command–filter–command and host-only scenarios. Publish
+    usage and opt-in migration guidance with the API.
+- [ ] 17.1.4. [#865][flow-865] Qualify command segments for release
+  ([verification and decision gates][flow-checks]).
+  - Requires 17.1.3 followed by [18.3.1][flow-860] and the mandatory
+    delivery scenarios of [18.3.2][flow-861]. Keep §8.3 independent.
+    Require the shared capture taps from [#861][flow-861] in v0.3.0.
+    Prove bounded retention and failed storage cannot truncate mandatory
+    delivery. Repeat file cases after [18.2.1][flow-858].
+  - The joint scenarios must deliver nominal records to a collector,
+    distinguish a present count or sink `None` from unavailable results,
+    and withhold values after early closure or late failure.
+  - Success requires unchanged
+    [#444](https://github.com/leynos/cuprum/issues/444)
+    byte and text contracts, output options and events, equivalent Python
+    and eligible native results, and paired command-only measurements
+    within pre-agreed baseline tolerances. Withhold promotion if ownership,
+    parity or overhead remains unresolved.
+
+### 17.2. Evaluate extensions after the core
+
+Each candidate requires 17.1.4 and a separate release decision. Defer these
+until the core establishes the resource costs in [RFC 0003][flow-rfc].
+
+- [ ] 17.2.1. Add explicit iterable and file adapters only where cancellation
+  tests prove bounded cooperative shutdown and exactly-once owned close.
+- [ ] 17.2.2. Add an explicit lossless byte tee for multiple mandatory
+  consumers. A slow branch must backpressure the chain and all branches must
+  receive identical bytes regardless of the core capture limits
+  ([#443](https://github.com/leynos/cuprum/issues/443)). Require measured
+  benefit before adding native specialization. Defer arbitrary object storage
+  and tee pending resource accounting and replay rules.
+
+[flow-shared]: https://github.com/leynos/cuprum/issues/835
+[flow-plan]: #17-heterogeneous-typed-pipelines
+[flow-rfc]: rfcs/rfc-0003-heterogeneous-typed-pipelines.md
+[flow-design]: cuprum-design.md#822-heterogeneous-typed-pipelines-proposed
+[flow-live]: adrs/adr-0032-owned-live-byte-streams.md
+[flow-algebra]: rfcs/rfc-0003-heterogeneous-typed-pipelines.md#component-algebra
+[flow-stop]: rfcs/rfc-0003-heterogeneous-typed-pipelines.md#stopping-and-settlement
+[flow-checks]: rfcs/rfc-0003-heterogeneous-typed-pipelines.md#verification-and-decision-gates
+[flow-857]: https://github.com/leynos/cuprum/issues/857
+[flow-858]: https://github.com/leynos/cuprum/issues/858
+[flow-859]: https://github.com/leynos/cuprum/issues/859
+[flow-860]: https://github.com/leynos/cuprum/issues/860
+[flow-861]: https://github.com/leynos/cuprum/issues/861
+[flow-862]: https://github.com/leynos/cuprum/issues/862
+[flow-863]: https://github.com/leynos/cuprum/issues/863
+[flow-864]: https://github.com/leynos/cuprum/issues/864
+[flow-865]: https://github.com/leynos/cuprum/issues/865
+[flow-contract]: https://github.com/leynos/cuprum/blob/59b161c22d49bfc207481e27ea096d1b99b5021e/docs/rfcs/rfc-0004-typed-stream-output-and-result-contracts.md
+[flow-output-plan]: https://github.com/leynos/cuprum/blob/59b161c22d49bfc207481e27ea096d1b99b5021e/docs/roadmap.md#18-typed-output-and-settlement
+
+## 18. Typed output and settlement
+
+For v0.3.0, let callers parse exact output, read partial diagnostics and trust
+a typed sink result. [RFC 0004][output-rfc] and [design §6.1.5b][output-design]
+propose separate capture and delivery contracts over one drain.
+[#835][output-issue] delivers the proposal only. [Section 17][output-peer]
+belongs to [#818][output-composition]. Agree shared signatures, credit, closure
+and outcome tags before either byte slice. Record accepted changes in new ADRs.
+Keep v0.2.0 independent.
+
+### 18.1. Parse one command without mistaking a tail for a result
+
+- [ ] 18.1.1. Add scoped inline output and outcomes ([#857][output-slice])
+  over [#820][output-views] and §14. Prove strict parsing, exact bytes and
+  partial timeout diagnostics with real children. Reject the design if zero
+  drops can masquerade as EOF or legacy result selection changes.
+
+### 18.2. Read the same data across storage and representation boundaries
+
+After 18.1.1, run these independently. Require their combined file and inline
+parity fixtures before the v0.3.0 release.
+
+- [ ] 18.2.1. Deliver scoped spill, transfer and bounded replay
+  ([#858][output-files]). Inject storage faults and cancellation. Require
+  readable verified prefixes, explicit overflow and no leaked handles.
+- [ ] 18.2.2. Deliver incremental projections ([#859][output-conversion]).
+  Check split marks, newlines and cut characters against the reference decode.
+  Agree the framing profile with [§17.1.3][output-joins]
+  ([#864][output-join-issue]) before exposing lines.
+
+### 18.3. Trust a summary only after delivery
+
+- [ ] 18.3.1. After [§17.1.3][output-joins], expose nominal record adapters and
+      collectors
+  ([#860][output-records]). Require typed summaries, invalid join rejection and
+  distinct empty, failed and abandoned reductions.
+- [ ] 18.3.2. Integrate taps and prove [joint acceptance][output-joint-tests]
+  ([#861][output-joint]) after 18.2.2 and 18.3.1. Hold the sink across child
+  exit, verify exact delivery and clean repeated cancellation, and publish
+  paired measurements. Repeat file cases after 18.2.1. Feed
+  [§17.1.4][output-qualify] ([#865][output-qualify-issue]) independently of
+  storage only if delivery credit, parity and baseline-derived tolerances hold.
+
+Each issue ships its public contract tests, users' guide examples and migration
+guidance. Keep arbitrary object storage and general tee outside the core until
+replay and resource accounting are demonstrated.
+
+[output-rfc]: rfcs/rfc-0004-typed-stream-output-and-result-contracts.md
+[output-design]: cuprum-design.md#615b-typed-output-and-settlement-proposed
+[output-issue]: https://github.com/leynos/cuprum/issues/835
+[output-peer]: https://github.com/leynos/cuprum/blob/419fa8050b59d9b49bfbf3f858effb3b1612cb63/docs/roadmap.md#17-heterogeneous-typed-pipelines
+[output-composition]: https://github.com/leynos/cuprum/issues/818
+[output-views]: https://github.com/leynos/cuprum/issues/820
+[output-slice]: https://github.com/leynos/cuprum/issues/857
+[output-files]: https://github.com/leynos/cuprum/issues/858
+[output-conversion]: https://github.com/leynos/cuprum/issues/859
+[output-records]: https://github.com/leynos/cuprum/issues/860
+[output-joint]: https://github.com/leynos/cuprum/issues/861
+[output-joint-tests]: rfcs/rfc-0004-typed-stream-output-and-result-contracts.md#joint-acceptance-scenarios
+[output-join-issue]: https://github.com/leynos/cuprum/issues/864
+[output-qualify-issue]: https://github.com/leynos/cuprum/issues/865
+[output-joins]: https://github.com/leynos/cuprum/blob/419fa8050b59d9b49bfbf3f858effb3b1612cb63/docs/roadmap.md#L1538-L1544
+[output-qualify]: https://github.com/leynos/cuprum/blob/419fa8050b59d9b49bfbf3f858effb3b1612cb63/docs/roadmap.md#L1545-L1560
+[event-parity-guide]: developers-guide.md#proving-event-parity-across-hooks-and-output-modes

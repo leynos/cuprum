@@ -15,7 +15,6 @@ from tests.helpers.ci_runners import (
     ROOT,
     UBICLOUD_LABEL,
     UBICLOUD_VCPUS,
-    step_inputs,
     steps,
     workflow_document,
     workflow_env,
@@ -160,29 +159,3 @@ def test_python_suites_never_ask_for_unbounded_workers() -> None:
     sources.append(MAKEFILE.read_text(encoding="utf-8"))
     for source in sources:
         assert "-n auto" not in source, "xdist worker counts must be explicit"
-
-
-def test_the_python_suite_stays_serial() -> None:
-    """Keep pytest serial while its batches contend on one Cargo target."""
-    makefile = MAKEFILE.read_text(encoding="utf-8")
-    assert re.search(r"^PYTEST_WORKERS \?= 0$", makefile, re.MULTILINE), (
-        "PYTEST_WORKERS must default to 0; the batches compile and reuse the "
-        "same Rust artefacts, so xdist workers would contend on one build lock"
-    )
-    for workflow_name, job_name in (("ci.yml", "coverage"),):
-        coverage_step = next(
-            step
-            for step in steps(workflow_name, job_name)
-            if str(step.get("uses", "")).startswith(
-                "leynos/shared-actions/.github/actions/generate-coverage@"
-            )
-        )
-        inputs = step_inputs(coverage_step, f"{workflow_name}:{job_name} inputs")
-        workers = inputs.get("pytest-workers")
-        assert isinstance(workers, str), (
-            f"{workflow_name}:{job_name} coverage must declare pytest-workers"
-        )
-        assert not workers, (
-            f"{workflow_name}:{job_name} coverage must run pytest serially, "
-            f"got {workers!r}"
-        )

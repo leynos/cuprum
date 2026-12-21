@@ -23,13 +23,20 @@ behind a monotonicity assumption.
 from __future__ import annotations
 
 import dataclasses as dc
+import types
 import typing as typ
+from pathlib import Path
 
 from hypothesis import example
 from hypothesis import strategies as st
 
 from cuprum._line_callbacks import _compose_line_callbacks, _LineEmissionContext
 from cuprum._pipeline_types import _ExecutionHooks, _StageObservation
+from cuprum.unittests.test_line_event_emission_metadata_props import (
+    _DEFAULT_METADATA,
+    _Metadata,
+    _metadata,
+)
 from cuprum.unittests.test_line_event_emission_support import (
     _fields,
     _NullCmd,
@@ -41,6 +48,13 @@ if typ.TYPE_CHECKING:
 
     from cuprum.events import ExecEvent, ExecId
     from cuprum.lines import LineStreamName
+
+# The populated metadata these properties carry. Distinct from the shared
+# fixture's values so a test that accidentally reads the wrong observation
+# cannot pass by coincidence.
+_PROP_CWD = Path("/prop/workdir")
+_PROP_ENV = types.MappingProxyType({"PARITY": "prop"})
+_PROP_RESOLVED_PATH = "/prop/bin/program"
 
 
 class _PropCmd(_NullCmd):
@@ -93,6 +107,8 @@ class _EmissionCase:
         The process identifier the emitter binds, or ``None``.
     argv:
         The command argv the observation reports.
+    metadata:
+        The hoisted metadata the observation carries.
 
     """
 
@@ -101,6 +117,7 @@ class _EmissionCase:
     stream: LineStreamName
     pid: int | None
     argv: tuple[str, ...]
+    metadata: _Metadata = _DEFAULT_METADATA
 
 
 # Lines are Unicode and may repeat or be empty; the callback must not care.
@@ -141,6 +158,7 @@ def _emission_case(draw: st.DrawFn, *, min_lines: int = 1) -> _EmissionCase:
         stream=draw(_PHASES),
         pid=draw(_PIDS),
         argv=draw(_ARGS),
+        metadata=draw(_metadata()),
     )
 
 
@@ -215,6 +233,19 @@ _EXAMPLE_BACKWARDS = example(
         argv=("arg one", ""),
     ),
 )
+# A fixed partial-metadata shape: cwd present, env absent. This is the
+# combination a conditional partial hoist gets wrong, and stating it by hand
+# keeps the reach independent of what the generated strategy happens to draw.
+_EXAMPLE_PARTIAL_METADATA = example(
+    case=_EmissionCase(
+        lines=("only",),
+        timestamps=(1.0,),
+        stream="stdout",
+        pid=1,
+        argv=(),
+        metadata=dc.replace(_DEFAULT_METADATA, env=None),
+    ),
+)
 _EXAMPLE_TWO_STREAMS = example(
     case=_InterleavedCase(
         out_lines=("only",),
@@ -225,30 +256,55 @@ _EXAMPLE_TWO_STREAMS = example(
 )
 
 
+@dc.dataclass(frozen=True, slots=True)
+class _Subject:
+    """The command, clock, and recorder one observation is built around.
+
+    Bundling them keeps ``_observation`` to a single positional argument as the
+    case metadata grew its own optional parameters.
+    """
+
+    cmd: _PropCmd
+    clock: cabc.Callable[[], float]
+    captured: list[ExecEvent]
+
+
 def _observation(
-    cmd: _PropCmd,
-    clock: cabc.Callable[[], float],
-    captured: list[ExecEvent],
+    subject: _Subject,
     *,
     exec_id: ExecId | None = None,
+    metadata: _Metadata = _DEFAULT_METADATA,
 ) -> _StageObservation:
-    """Build an observation whose single observe hook retains events."""
+    """Build an observation whose single observe hook retains events.
+
+    ``metadata`` is populated by default so a case that says nothing about the
+    hoisted fields still compares real values; the generated cases draw their
+    own, including deliberate absences.
+
+    Returns
+    -------
+    _StageObservation
+        An observation carrying ``metadata`` and retaining into ``subject.captured``.
+    """
     hooks = _ExecutionHooks(
         before_hooks=(),
         after_hooks=(),
-        observe_hooks=(captured.append,),
+        observe_hooks=(subject.captured.append,),
     )
     kwargs: dict[str, object] = {}
     if exec_id is not None:
         kwargs["exec_id"] = exec_id
     return _StageObservation(
-        cmd=typ.cast("typ.Any", cmd),
+        cmd=typ.cast("typ.Any", subject.cmd),
         hooks=hooks,
         tags={"project": "prop-project"},
-        cwd=None,
-        env_overlay=None,
+        cwd=metadata.cwd,
+        env_overlay=typ.cast("typ.Any", metadata.env),
         pending_tasks=[],
-        wall_clock=clock,
+        wall_clock=subject.clock,
+        env_mode=metadata.env_mode,
+        resolved_path=metadata.resolved_path,
+        capture_mode=metadata.capture_mode,
         **typ.cast("typ.Any", kwargs),
     )
 

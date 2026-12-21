@@ -12,6 +12,7 @@ import typing as typ
 
 import pytest
 
+import benchmarks._archive_fs as archive_fs
 from benchmarks._artefact_archive import extract_artefact_archive
 from benchmarks._artefact_lock import LOCK_FILENAME
 from cuprum.unittests._artefact_archive_support import (
@@ -26,6 +27,11 @@ from cuprum.unittests._artefact_archive_support import (
 
 if typ.TYPE_CHECKING:
     import pathlib as pth
+
+pytestmark = pytest.mark.skipif(
+    not archive_fs.operations_available(),
+    reason="artefact publication requires anchored directory operations",
+)
 
 
 def _assert_reserved_rejected(tmp_path: pth.Path, archive_bytes: bytes) -> None:
@@ -72,10 +78,18 @@ def test_extract_rejects_a_member_below_the_lock_directory(
 
 
 def test_extract_rejects_a_normalized_lock_member(tmp_path: pth.Path) -> None:
-    """A member that normalizes to the lock file is rejected."""
-    _assert_reserved_rejected(
-        tmp_path,
-        _zip_bytes({f"nested/../{LOCK_FILENAME}": b"{}"}),
+    """A lock-named member with parent traversal is rejected lexically."""
+    output_dir = tmp_path / "output"
+
+    with pytest.raises(ValueError, match="escapes output directory"):
+        extract_artefact_archive(
+            archive_bytes=_zip_bytes({f"nested/../{LOCK_FILENAME}": b"{}"}),
+            output_dir=output_dir,
+            limits=_limits(),
+        )
+
+    assert not output_dir.exists(), (
+        "lexical traversal rejection must precede output creation"
     )
 
 
@@ -147,4 +161,47 @@ def test_extract_rejects_a_symlink_alias_of_the_lock_path(
     assert alias.is_symlink(), "the rejected alias must remain in place"
     assert alias.readlink() == output_dir / LOCK_FILENAME, (
         "the alias must still point at the lock path"
+    )
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink")
+def test_extract_rejects_the_reserved_name_when_it_resolves_outside(
+    tmp_path: pth.Path,
+) -> None:
+    """The lexical reservation check does not depend on resolution."""
+    output_dir = tmp_path / "output"
+    output_dir.mkdir()
+    outside = tmp_path / "outside.json"
+    outside.write_text("keep", encoding="utf-8")
+    reserved = output_dir / LOCK_FILENAME
+    reserved.symlink_to(outside)
+
+    with pytest.raises(ValueError, match="reserved artefact lock path"):
+        extract_artefact_archive(
+            archive_bytes=_zip_bytes({LOCK_FILENAME: b"{}"}),
+            output_dir=output_dir,
+            limits=_limits(),
+        )
+
+    assert reserved.is_symlink(), "the reserved symlink must remain in place"
+    assert outside.read_text(encoding="utf-8") == "keep", (
+        "nothing may be written through the reserved symlink"
+    )
+
+
+def test_reserved_name_rejection_precedes_output_creation(
+    tmp_path: pth.Path,
+) -> None:
+    """A reserved-name archive is rejected before the output root exists."""
+    output_dir = tmp_path / "output"
+
+    with pytest.raises(ValueError, match="reserved artefact lock path"):
+        extract_artefact_archive(
+            archive_bytes=_zip_bytes({LOCK_FILENAME: b"{}"}),
+            output_dir=output_dir,
+            limits=_limits(),
+        )
+
+    assert not output_dir.exists(), (
+        "the lexical reservation check must precede output directory creation"
     )

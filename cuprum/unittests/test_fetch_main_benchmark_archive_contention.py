@@ -15,6 +15,7 @@ import typing as typ
 
 import pytest
 
+import benchmarks._archive_fs as archive_fs
 from benchmarks._artefact_lock import output_directory_lock
 from cuprum.unittests._artefact_archive_support import zip_bytes
 from cuprum.unittests._artefact_lock_support import (
@@ -182,6 +183,10 @@ def test_independent_directories_do_not_contend(tmp_path: pth.Path) -> None:
 
 
 @pytest.mark.timeout(60)
+@pytest.mark.skipif(
+    not archive_fs.operations_available(),
+    reason="the real extraction needs anchored directory operations",
+)
 def test_extraction_publishes_only_after_release(tmp_path: pth.Path) -> None:
     """A real extraction writes nothing until the held output lock is free."""
     output_root = tmp_path / "output"

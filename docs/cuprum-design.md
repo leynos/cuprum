@@ -335,20 +335,65 @@ would be a discovery cost with no behavioural payoff. Importing all three from
 The definition remains in `cuprum.executable_binding`, which stays importable,
 so neither import path loses identity.
 
+##### Path intent and the resolution namespace
+
+An executable string is selected in one of two namespaces, and the spelling
+chooses which. An **explicit path** — anything carrying a directory component
+(`./tool`, `bin/tool`) or an absolute path — names a file the operating system
+executes directly; it is never looked up on `PATH`. A **bare name** (`tool`) is
+an intentional platform lookup. This distinction is an invariant of the
+feature, not an incidental detail: a binding is an intentional mapping from a
+logical catalogue identity to an executable, so accidental substitution by a
+same-named `PATH` executable is as unacceptable as the resolver-returns-`None`
+substitution the module already refuses.
+
+The invariant is established where the intent is still legible — in the raw
+string, before any lossy `pathlib` normalization, since
+`PurePath("./tool").as_posix()` is `"tool"`.
+`executable_path("./tool", allow_relative=True)` therefore returns `"./tool"`,
+and the intent-preserving normalizer in `cuprum.executable_intent` re-attaches a
+`./` prefix to any explicit relative path whose normalized form lost its
+directory component. A bare name is left bare. Directory spellings — `"."`,
+`"./"`, and a trailing separator such as `"tool/"` — are refused with a
+classified rejection rather than collapsed to a searchable bare name.
+
+`resolve_binding` then preserves the namespace at the spawn boundary. An
+absolute path is returned unchanged. An explicit relative path is anchored at
+the execution directory when one is supplied, and otherwise returned verbatim:
+its separator is what stops the operating system from treating it as a bare
+name, so the child resolves it against its inherited directory and never on
+`PATH`. A bare name keeps its existing contract — anchored at a supplied
+directory, and otherwise handed to the platform, including on `PATH`. A foreign
+drive-letter spelling on a POSIX host carries no POSIX separator, so it is
+anchored against the working directory rather than passed through, which makes
+the lookup fail closed instead of finding an unrelated executable. A `cwd` of
+`"."` would compose an explicit path down to a bare name the same way; the
+helper keeps the explicit spelling instead, so the invariant holds even off the
+execution path, which always supplies an absolute anchor.
+
+The pure resolver is deliberately not made absolute for a relative execution
+directory: its documented contract is a verbatim join, the execution path
+already supplies an absolute `_execution_cwd`, and splitting the two keeps the
+single-anchoring guarantee falsifiable on its own. A path-like input is defined
+by the representation it actually exposes through `os.fspath`; `Path("./tool")`
+has already discarded the marker, so it is an intentional bare name at this
+boundary, and a caller requests local-path intent by passing the `"./tool"`
+`str` or an absolute path.
+
 ##### Resolution and its limits
 
 Validation of an `ExecutablePath` is **advisory**. Construction is purely
 syntactic: it checks the shape of the string (it is non-empty, absolute unless
-`allow_relative=True`, and carries no NUL or `..` segment) and consults the
-filesystem not at all, so a path may be validated and bound before the file it
-names exists. The optional filesystem probe is separate and opt-in: callers
-that want an early warning invoke `advisory_path_rejection`, which reports an
-obviously unusable path via an existence check, a regular-file test, and an
-`os.access` execute-bit probe. That probe is itself partial, skipping bare
-names (whose `PATH` resolution Cuprum does not replicate) and the whole check
-on Windows, where the execute bit is not part of a file's identity. No step,
-alone or combined with the other, guarantees that the file executed later is
-the file inspected:
+`allow_relative=True`, carries no NUL or `..` segment, and names a file rather
+than a directory) and consults the filesystem not at all, so a path may be
+validated and bound before the file it names exists. The optional filesystem
+probe is separate and opt-in: callers that want an early warning invoke
+`advisory_path_rejection`, which reports an obviously unusable path via an
+existence check, a regular-file test, and an `os.access` execute-bit probe.
+That probe is itself partial, skipping bare names (whose `PATH` resolution
+Cuprum does not replicate) and the whole check on Windows, where the execute
+bit is not part of a file's identity. No step, alone or combined with the
+other, guarantees that the file executed later is the file inspected:
 
 - the path may be replaced, renamed, or re-pointed by a symlink between the
   check and the `exec`, a time-of-check-to-time-of-use (TOCTOU) window that no
@@ -624,13 +669,13 @@ reflects that capture may be disabled by the options value.
 Similar shape to `SafeCmd`, but constructed from raw argv. Only created through
 `cuprum.unsafe` or deliberate adapters.
 
-#### 6.1.4 `Pipeline[Out]`
+#### 6.1.4 `Pipeline`
 
 Represents a pipeline of commands connected via stdin/stdout:
 
 ```python
-class Pipeline(Generic[Out]):
-    parts: tuple[SafeCmd[Any], ...]
+class Pipeline:
+    parts: tuple[SafeCmd, ...]
 
     async def run(
         self,
@@ -656,8 +701,8 @@ emit a `DeprecationWarning`. Supplying both `output=RunOutputOptions(...)` and
 legacy `capture` / `echo` flags in the same call raises `ValueError`, because
 the intended output behaviour would be ambiguous.
 
-For the public design, the exact generic parameters are kept simple: we do
-**not** attempt to encode full pipeline structure at the type level.
+The shipped class is non-generic. Section 8.2.2 proposes typed joins on a
+separate surface.
 
 #### 6.1.5 `PipelineResult`
 
@@ -686,13 +731,18 @@ class PipelineResult:
 Contract notes:
 
 - When output capture is enabled (`RunOutputOptions(capture=True)`, the
-  default), the final stage stdout and every stage's stderr are strings;
-  `PipelineResult.stdout` contains the final stage stdout.
+  default), the final stage stdout and every stage's stderr are strings unless a
+  `FileBackedCapture` spilled that stream to a file; a spilled text stream is
+  `None`, because text mode never reads a spill back. `PipelineResult.stdout`
+  contains the final stage stdout.
 - Interior stage stdout is still `None` because it is sent directly to the next
-  process. `require_captured()` succeeds on the final stage and raises
-  `ValueError` for an interior stage.
+  process. `require_captured()` succeeds on the final stage only when both of
+  its text payloads are present, and raises `ValueError` for an interior stage
+  and for a final stage whose text stream spilled to a file.
 - When capture is disabled (`RunOutputOptions(capture=False)`),
-  `PipelineResult.stdout` is `None`.
+  `PipelineResult.stdout` is `None`. The same field is `None` when the final
+  stage's stdout was spilled to a file; on a library-produced pipeline the
+  final stage's `captures` record tells the two apart.
 - `captures` reports the final stage's records: its stdout and its stderr.
   Interior stdout is relayed to the next stage rather than captured, so it has
   no record anywhere; an interior stage's stderr, when that stage captures it,
@@ -702,9 +752,8 @@ Contract notes:
   neither stream. A caller reading only `PipelineResult.captures` sees the
   final stage alone. The policy for a stream therefore bounds what the *result*
   keeps and never what a stage hands downstream.
-- When a stage exits non-zero, Cuprum terminates the remaining pipeline stages
-  and sets `PipelineResult.failure_index` to the stage that triggered
-  termination.
+- `PipelineResult.failure_index` records the first observed non-zero exit,
+  even when no termination follows. Section 8.2 describes the ordering rule.
 
 `TimeoutExpired.output` and `stderr` remain `str | bytes | None` and may
 contain partial output. A timeout can stop a child before its streams have been
@@ -777,11 +826,58 @@ The contract is deliberately narrow.
   union of the two result families reaches one `OutputStreams[str]` through
   `as_text`; no cast, `Any`, or widened field is required of the caller.
 
-The comprehensive stream, retention, storage, and outcome model is planned for
-v0.3.0 in [#835](https://github.com/leynos/cuprum/issues/835), coordinating with
-[#818](https://github.com/leynos/cuprum/issues/818). That design gives these
-views a coherent evolution path without making the limited v0.2.0 repair wait
-for heterogeneous pipeline execution.
+#### 6.1.5b Typed output and settlement (proposed)
+
+[RFC 0004][output-contract] proposes the following v0.3.0 boundary. Section
+6.1.5a remains the shipped inline contract. The accepted capture and
+owned-reader decisions remain in force. [Roadmap §18][output-plan] requires
+explicit decision records before changing those guarantees.
+
+A command produces ordered byte chunks per pipe. A single pump forwards
+mandatory data under credit, retains raw bytes under a separate policy and
+offers optional presentation independently. A bounded suffix is suitable for
+diagnostics even when parsing the entire output would fail. A spill changes the
+backing store for both text and byte consumers. Only an explicit read
+materializes it. Borrowers replay within the owning scope or transfer a file
+before exit.
+
+For example, inside an async function with a permitted `SafeCmd` named `cmd`,
+this proposed operation checks both execution and capture before parsing. The
+read enforces independent byte and character limits.
+
+```python
+from cuprum import output
+
+async with output.open_run(
+    cmd, stdout=output.full(), stderr=output.tail(max_bytes=4096)
+) as run:
+    report = await run.run()
+    stage = report.final
+    assert isinstance(stage, output.ProcessOutcome)
+    if not report.ok:
+        raise RuntimeError(report.failure_index)
+    projection = await stage.stdout.aread_text(max_bytes=128, max_chars=32)
+    count = int(projection.text)
+```
+
+[Heterogeneous composition][output-flow] uses the same stream facts. A
+`Source[bytes]` can feed a `Filter[bytes, str]` that frames strict UTF-8 lines.
+A parser can then produce records. A `Collector[Record, Summary]` closes the
+chain to `Flow[Summary]`. The [worked examples][output-cases] show the explicit
+inverse serializer and a command-only migration path. No pipe accepts Python
+objects directly.
+
+The terminal acknowledgement drives completion alongside both EOFs, reaping and
+task cleanup. A child exit cannot authorize truncating a mandatory queue. Keep
+the existing owned handle's release behaviour for observation. A
+`Settlement[Summary]` reports process and host dispositions separately. Only
+complete successful delivery publishes `Value(summary)`. A deadline raises with
+partial evidence even if diagnostics decode cleanly.
+
+[output-contract]: rfcs/rfc-0004-typed-stream-output-and-result-contracts.md
+[output-plan]: roadmap.md#18-typed-output-and-settlement
+[output-flow]: https://github.com/leynos/cuprum/pull/856
+[output-cases]: rfcs/rfc-0004-typed-stream-output-and-result-contracts.md#7-public-contract-examples
 
 #### 6.1.6 Byte-exact results
 
@@ -796,7 +892,9 @@ class BytesCommandResult:
     argv: tuple[str, ...]
     exit_code: int
     pid: int
-    stdout: bytes | None  # captured bytes, b"" when empty, None when uncaptured
+    # Captured bytes; b"" when captured and empty, and None when the stream was
+    # not captured or a spilling FileBackedCapture could not be read back.
+    stdout: bytes | None
     stderr: bytes | None
 
 
@@ -834,8 +932,13 @@ capture. The invariants that follow from that:
 
 - Captured output is the child's bytes untouched; invalid UTF-8 and embedded
   NUL survive the round trip.
-- A captured but empty stream is `b""`, and `None` still means capture was
-  disabled — the same distinction text mode draws with `""` and `None`.
+- A captured but empty stream is `b""`. `None` means the stream was not
+  captured, or a spilled `FileBackedCapture` could not be read back; on a
+  library-produced result the stream's `captures` record reports
+  `storage_failed` and the two are told apart there, while a caller-built
+  result may omit records regardless of payload. Text mode draws the same
+  `""`/`None` distinction, widened by the fact that it never reads a spill
+  back, so every spilled stream reports `None`.
 - Timeout and cancellation partial output is byte-preserving: the bytes read
   before the deadline are returned rather than decoded under a possibly wrong
   encoding.
@@ -1079,8 +1182,8 @@ classDiagram
 
 *Figure 3: Relationships among the typed command core types.*
 
-Under the hood, this produces a `Pipeline[str]` instance, starts all component
-processes concurrently, and streams data between them.
+Composition produces a non-generic `Pipeline`. Running it starts the component
+processes and streams data between them.
 
 ##### Design decisions
 
@@ -1089,12 +1192,9 @@ processes concurrently, and streams data between them.
 - Only the final stage's stdout is captured. Intermediate stage stdout is
   streamed into the next stage and represented as `None` on its stage result.
 - `echo=True` tees the final stage stdout and all stage stderr streams.
-- Pipelines apply fail-fast semantics: the first stage to exit non-zero
-  terminates every other still-running stage — upstream producers and
-  downstream consumers alike — unless it is the final stage, in which case
-  nothing is left running to terminate. A single-stage pipeline terminates
-  nothing for the same reason. The failing stage is surfaced via
-  `result.failure` / `result.failure_index`.
+- The first observed non-zero exit determines `result.failure` and
+  `result.failure_index`. Only a non-final first failure triggers fail-fast
+  termination of other eligible stages in a command-only pipeline.
 
 #### 6.2.4 Context manipulation and allowlists
 
@@ -2009,14 +2109,43 @@ fields as `None` in that configuration.
 Another reason the parent reads a child's stream is idle reporting: when
 `idle_after` is set, a run-owned heartbeat emits one keepalive line for every
 interval in which no monitored stream produces output, and any non-empty read
-resets the timer. The line reports the absence of observed output — it is not a
-deadlock or CPU diagnosis, it never terminates a child, and it never extends a
-timeout. For a single command, either stream resets it; for a pipeline only the
-final stage's stdout and every stage's stderr do, never an inter-stage
-transfer, hence the label `pipeline output idle`. The line goes to the parent's
-stderr sink, resolved at emission time, so it never enters capture, echo, line
-observers, or the activity tracker. An `on_idle` callback is synchronous and
-replaces the built-in renderer rather than joining it.
+resets the timer. The line reports the absence of observed output and never
+terminates a child or extends a timeout. For a single command, either stream
+resets it. A pipeline observes the final stage's stdout and every stage's
+stderr, while inter-stage transfers do not reset it. The pipeline label is
+`pipeline output idle`. The line goes to the parent's stderr sink, resolved at
+emission time, so it never enters capture, echo, line observers, or the
+activity tracker. An `on_idle` callback is synchronous and replaces the
+built-in renderer rather than joining it.
+
+Structured idle observation follows the proposed design in
+[ADR-039](adrs/adr-0039-isolate-structured-idle-observation.md). The dedicated
+context-local channel in `cuprum.idle_observation` exposes
+`observe_idle(hook)`, which registers a synchronous hook for the current
+context and returns a token-backed registration that can be used as a context
+manager or detached in last-in-first-out order. A monitor captures the current
+registrations when its watchdog starts. Each due tick delivers one frozen
+`IdleEvent` to those hooks before the existing diagnostic or `on_idle`
+callback. The event records `scope` (`command` or `pipeline`), `elapsed_total`
+and `elapsed_idle` in seconds, and an optional `exec_id`. Single-command events
+carry that command's existing execution ID. Aggregate pipeline events omit it
+because their parent-side reads span several stages. The channel has no
+process-ID field and its durations describe the parent's monotonic observations.
+
+Hooks run synchronously on the run's event loop and must return promptly. An
+`Exception`, an explicitly raised `asyncio.CancelledError`, or a non-`None`
+return disables that hook for the rest of this run and produces one sanitized
+warning under `cuprum.idle`. A returned native coroutine is closed. The other
+hooks and command continue. There is no observer task to add to timeout or
+cancellation cleanup. `ExecPhase` and `MetricsHook` retain their existing
+closed, fail-propagating contract. `SystemExit` and `KeyboardInterrupt` retain
+their normal process-level behaviour.
+
+The metrics adapter increments `cuprum_idle_heartbeats_total`, labelled only by
+the closed `scope` value. The tracing adapter adds a `cuprum.idle` event to a
+caller-owned span with scope, the two elapsed durations, and `exec_id` when
+present. Adapter errors follow the channel's observer-failure policy. These
+adapters make no process or argument values metric labels.
 
 For screen readers: The following flowchart shows how per-stream echo
 resolution and fd gating flow from `RunOutputOptions` to the stream consumers.
@@ -2151,13 +2280,24 @@ Implementation notes (current state):
   without child-resource accounting return `None` for all three resource
   fields. Pipeline-stage resource fields are always `None` because concurrent
   reaping cannot be attributed to individual stages.
-- Output streams are decoded as UTF-8 with replacement for undecodable bytes to
-  avoid runtime errors while keeping observability.
+- Output streams are decoded as UTF-8 with `errors="replace"` for undecodable
+  bytes to avoid runtime errors while keeping observability. Both are
+  `ExecutionContext` defaults (`_DEFAULT_ENCODING`, `_DEFAULT_ERROR_HANDLING`),
+  so a caller can name another codec or handler per run. The pair deliberately
+  differs from `subprocess.run(..., text=True)`, which uses
+  `locale.getencoding()` (UTF-8 under UTF-8 Mode) and `errors="strict"`; a
+  caller migrating a call that relied on `UnicodeDecodeError` names the strict
+  handler explicitly, and a caller that needs the child's bytes uses byte mode
+  instead.
 - Environment overrides are supplied via an `ExecutionContext` and composed
   without mutating global state. The base they compose over depends on the
   active `EnvMode`: `INHERIT` and `OVERLAY` merge the overrides on top of
   `os.environ`, while `REPLACE` starts from an empty environment and keeps only
-  what the overlays supply.
+  what the overlays supply. "Empty" is a statement about what Cuprum renders,
+  not a promise about what the child observes: the child's own start-up may add
+  variables, and CPython's PEP 538 locale coercion sets `LC_CTYPE` in a child
+  on a glibc host even when the rendered environment was empty. That variable
+  is outside the composition, so `UNSET` cannot remove it.
 - Cancellation sends `terminate`, waits 0.5s, and escalates to `kill` to ensure
   child processes are not left running.
 
@@ -2400,6 +2540,50 @@ implemented with the following decisions:
   decide whether a result is scheduled: static classification cannot see a
   lambda or a decorated wrapper that returns a coroutine, so it could at best
   select a fast path, never establish correctness.
+
+**The optimizations are proved equivalent, not merely asserted.** Roadmap item
+5.2.3 adds a combinatorial event-parity suite in `tests/helpers/event_parity/`
+that runs a matrix of real children — the full product of four hook kinds,
+eight output modes, and three subjects, plus byte mode and concurrent runs —
+and judges every line event against one specification: that it equals its
+stage's `start` event outside the line fields, carries the workload's literals,
+arrives once in order, and is stamped with its own fresh reading of the
+injected wall clock. The reading relation is checked in sequence, not only as a
+set: the k-th emission must carry the k-th reading the injected clock took
+after the per-stage spawn reads are removed, so two events that exchange their
+readings are rejected even though every reading is still a fresh, distinct one
+that the result's `started_at` accounts for. Each optimization was judged
+within its own pair of single-commit trees (`7b86b904`/`71aaf3ebe` for 5.2.1,
+`4419c7c6`/`c0e871fc5` for 5.2.2): both trees satisfy the clauses their runs
+checked, in every cell, so by that determination each pair emits the same
+values for the fields the item names. Which clauses those were is part of the
+result, and the pairs were re-run three times as the checker was repaired. The
+first pass compared every line event with its stage's `start` event and checked
+the literals for all fields but `env_mode`, whose literal it had no row for; it
+covered the line semantics and which clock readings occur, but not their
+multiplicities, because its time rule compared the readings as a set. It also
+copied the pipeline stage tags from the event it was judging, so it establishes
+nothing about those tags. The second added the `env_mode` literal, the
+independent tag expectation and attribution, T4 as a multiset, and T5 on `at`,
+plus the exact witnesses. The third, and only the third, added the
+reading-sequence relation (T6) described above, together with the iterator,
+raw-byte, and pinned-backend checks. So the sequence relation is established by
+the third pass alone, and the earlier passes' identical figures show that the
+stricter checker found nothing the looser ones missed — they do not extend what
+the looser ones proved. The timestamp clause is the one relation that is not a
+per-field literal: it ties each event to the reading taken for that emission in
+the order the hooks observed the events, so two trees emit the same timestamp
+for the same emitted event. It does not order stdout against stderr — Cuprum
+does not guarantee that — so a named line on each stream may carry either
+reading depending on which stream the run drained first; both are the correct
+reading of the emission that delivered it. The wall-clock invariant carries a
+per-child term as well as a per-event one, because `wall_clock_started_at` is
+read once when a child is spawned, over and above the once-per-event reading a
+line takes. `SafeCmd.lines()` is the exception: it takes no spawn-time
+wall-clock reading, and its result reports `started_at` as `0.0` (execution
+plan Decision D13; tracked as issue #846). The full commands, counts, and
+results are in [the developers' guide][event-parity-guide] and the completed
+execution plan `docs/execplans/5-2-3-combinatorial-event-parity-suite.md`.
 
 ### 8.1.4 Timeouts
 
@@ -3103,14 +3287,14 @@ or a stopped one.*
 
 ### 8.2 Pipelines and Structured Concurrency
 
-For pipelines, Cuprum must:
+For command-only pipelines, Cuprum must:
 
 - spawn all component processes;
 - connect stdout of each process to stdin of the next using pipes;
 - run I/O loops that shuttle data between processes without deadlocking (e.g.
   non‑blocking reads/writes, backpressure awareness);
-- coordinate completion: a pipeline finishes when the last process exits;
-  intermediate failures must be handled according to defined policy.
+- coordinate completion across all process waits and stream settlement,
+  applying the failure policy even if the last stage has already exited.
 
 Using `TaskGroup` (where available) or an equivalent pattern, Cuprum treats the
 pipeline as a **single structured task**: entering the context starts all
@@ -3175,14 +3359,11 @@ file-level CodeScene `Low Cohesion` finding; see the
 [ADR-007](adrs/adr-0007-subprocess-execution-module-boundaries.md) addendum of
 2026-09-19.
 
-Error propagation policy (to be finalized, but roughly):
-
-- Pipelines fail fast: once any stage exits non-zero, Cuprum terminates every
-  other still-running stage — upstream as well as downstream — leaving the
-  failed stage to report its own exit.
-- The overall pipeline result surfaces the stage that triggered termination
-  via `PipelineResult.failure` / `PipelineResult.failure_index`, alongside the
-  per-stage results for diagnostics.
+For command-only pipelines, `PipelineResult.failure` and
+`PipelineResult.failure_index` identify the first observed non-zero exit. If
+that stage precedes the final position, Cuprum terminates other eligible stages
+upstream and downstream. A final-stage first failure remains visible without
+triggering fail-fast termination.
 
 For screen readers: The following sequence diagram shows how fail-fast
 termination selects which stages to stop.
@@ -3255,8 +3436,9 @@ target rather than the definition. New code imports it from
   over a lower-indexed stage that fails later.
 - `should_terminate_others(completed_idx)` is the query. It inspects state
   without changing it, so it is repeatable, and answers `True` only when the
-  completion is the latched first failure *and* is not the final stage — a
-  failing final stage has nothing left to stop.
+  completion is the latched first failure and its position precedes the final
+  stage. This positional guard says nothing about whether an upstream writer is
+  still running.
 
 Completion order governs, but it cannot separate stages that settle together.
 `asyncio.wait` returns the settled tasks as an unordered set, so
@@ -3307,6 +3489,109 @@ ordering transition are not edited by accident together. The logging lives with
 the runtime concerns for the same reason the clock read does: the command and
 query must stay free of side effects to remain symbolically verifiable. The
 developers' guide documents the fields and the verification commands.
+
+#### 8.2.2 Heterogeneous typed pipelines (proposed)
+
+[RFC 0003](rfcs/rfc-0003-heterogeneous-typed-pipelines.md) proposes a v0.3.0
+extension for [#818](https://github.com/leynos/cuprum/issues/818). Today
+`SafeCmd | SafeCmd` yields the command-only `Pipeline` of §6.1.4. Keep its flat
+command tuple, output rules, byte and text results, errors, events, native
+dispatch and synchronous entry points. No migration is needed. The following
+names describe the proposal only.
+
+A `Source[T]` joined to a `Filter[T, U]` produces a `Source[U]`. Joining a
+matching `Sink[U]` closes the chain into `Flow[None]` for per-item effects. A
+`Collector[U, R]` instead reduces the iterator to one value and closes the
+chain into `Flow[R]`. Neither terminal can feed another stage. Check invariant
+port classes and framing before execution and validate items at delivery for
+untyped callers.
+
+Awaiting `Flow[R].run()` returns the shared `Settlement[R]` on ordinary
+completion. A successful sink has a present `None`. A successful collector has
+a present reduction result, even for an empty stream. Publish neither on early
+return, failed delivery or late process failure. Keep the tagged value separate
+from retained output and per-stage status.
+
+For example, given two safe commands, a byte source, a strict UTF-8 line
+decoder, a line selector and matching terminal consumers, the proposed
+compositions read as follows.
+
+```python
+await (data | flow.command(first) | lines | select | store_lines).run()
+await (flow.start(first) | rewrite_bytes | flow.command(second) | store_bytes).run()
+await (data | lines | select | store_lines).run()
+```
+
+`start` supplies immediate EOF. `command` takes bytes from its predecessor.
+Only stdout feeds the next stage. Decode across chunk boundaries, cap the
+pending frame and flush a final unterminated line. Require explicit encoding
+and framing to return to bytes. Use `bytes`, `TextChunk` for decoded pieces and
+`str` for lines, then admit nominal records and collectors in the joint v0.3.0
+increment. A record requires an explicit serializer to cross a process
+boundary. For example, `records | flow.collect(Entry, count)` closes a
+`Source[Entry]` into a `Flow[int]` when `count` asynchronously consumes the
+iterator and returns its length.
+
+[RFC 0004][flow-contract] and [roadmap §18][flow-output-plan] under
+[#835](https://github.com/leynos/cuprum/issues/835) own representation,
+storage, outcome types, record adapters, collectors and the joint contract
+scenarios. Section 17 owns command adapters, composition, execution and
+qualification. Use the shared closure contract in the first byte slice and the
+shared framing contract for line joins. Arbitrary object retention and tee
+remain deferred.
+
+The following lifecycle shows where the single owner joins successful and
+interrupted runs. Each acquisition enters its rollback set immediately.
+
+```plaintext
+validate every stage -> acquire downstream first -> release demand
+                              |                         |
+                         partial start           EOF on each edge
+                              |                   or interruption
+                              v                         |
+                         stop and unwind <--------------+ on failure
+                              |                         |
+                              +-> join tasks and reap <-+ on success
+                                          |
+                                settle and report
+```
+
+Apply §8.2.1 preflight to every expanded command before starting any stage.
+Preserve scoped allowlists, validation, explicit argv and execution context.
+Host callbacks run with the caller's privileges outside command policy. Only
+cooperative tasks qualify. Blocking code needs a separate process if the caller
+requires enforceable interruption.
+
+Reserve finite credit before each pull. Writer drain or consumption releases
+it. Bound chunks separately from item counts and application-owned memory. Keep
+one drain per stream, including concurrent stderr drainage. Share reads with
+capture and echo. A lossless tee waits for all consumers. Presentation sinks
+and optional telemetry cannot take data ownership. Reuse eligible native pumps
+between commands without a second reader. Unlike a live reader in §13.11, a
+successful join must deliver every accepted item before settling.
+
+Reuse the completion ordering but drop the final-position guard for mixed
+execution. A failing sink or collector must wake blocked writers and stop
+upstream work even though it occupies the last position.
+
+On early closure wake writers, stop the upstream prefix, drain the suffix and
+report incomplete delivery. Extend completion ordering to host failures and
+non-zero exits, keeping the first observed failure and resolving batch ties by
+stage index. On failure, timeout or cancellation, close inputs, cancel tasks,
+terminate remaining children and join all owned work. Repeated cancellation
+rejoins one shielded cleanup under a shared teardown budget. Report overruns
+and retain ownership until joined. Uncooperative Python code can outlive that
+budget.
+
+Keep actual exits and terminal process events distinct from stage outcomes.
+Identify host work by position and kind, with success, failure, cancellation,
+timeout, abandonment or early closure and no synthetic process fields. Emit
+redacted terminal observations even for skipped positions. The
+[roadmap](roadmap.md#17-heterogeneous-typed-pipelines) gates these changes on
+real-child delivery, teardown, compatibility and performance evidence.
+
+[flow-contract]: https://github.com/leynos/cuprum/blob/59b161c22d49bfc207481e27ea096d1b99b5021e/docs/rfcs/rfc-0004-typed-stream-output-and-result-contracts.md
+[flow-output-plan]: https://github.com/leynos/cuprum/blob/59b161c22d49bfc207481e27ea096d1b99b5021e/docs/roadmap.md#18-typed-output-and-settlement
 
 ### 8.3 Parallel Execution (non‑pipeline)
 
@@ -6034,6 +6319,23 @@ retains both PGID-reuse windows described in
 [ADR-021](adrs/adr-0021-process-group-ownership.md), and remains unavailable on
 Windows.
 
+Ownership and session leadership are one decision in this release because
+`_ownership_spawn_kwargs` maps `OWN_GROUP` to `start_new_session=True` and to
+nothing else. The child therefore leads a new POSIX session and inherits no
+controlling terminal: `/dev/tty` and terminal signals are unavailable until it
+acquires one with `TIOCSCTTY`, and neither `SIGINT` (sent to the foreground
+process group) nor a hang-up's `SIGHUP` (sent to the session leader) reaches
+anything it owns. A descendant reclamation the caller wants without that
+detachment is not expressible through the policy; `setpgid(0, 0)` would create
+a group without a session, and is deliberately unused. The users' guide states
+the trade-off as a capability choice, and
+[ADR-021](adrs/adr-0021-process-group-ownership.md) records that the coupling
+was accepted with the option rather than reviewed as a separate decision.
+
+[Proposed ADR-038](adrs/adr-0038-containment-and-workload-lifetime-boundaries.md)
+explains how a future held launch would let a caller verify placement before
+execution and account for surviving work independently of command settlement.
+
 ### 13.11 Owned live byte-stream handle
 
 `SafeCmd.start()` keeps a child alive but exposes its output only after the run
@@ -6116,11 +6418,15 @@ reader; queued items are discarded and later live chunks are dropped from the
 reader while capture continues. `TRUNCATED_BY_SETTLEMENT` means settlement
 began before the reader reached a clean end. `FAILED` means the drain or the
 supervisor failed, and both iteration and `wait_eof()` raise `LiveStreamError`,
-chained to the original cause.
+chained to the original cause — except that iteration calls started after
+`aclose()` has closed the reader stop normally. A call already waiting for a
+chunk when the failure is published raises, as `wait_eof()` does.
 
-Normal terminal statuses drain queued items before iteration stops. `FAILED`
-takes precedence over pending items: a protocol consumer must see the failure
-rather than a silently shortened stream. The first terminal state is final, so
+`EOF` and `TRUNCATED_BY_SETTLEMENT` drain queued items before iteration stops.
+`READER_CLOSED` discards them, as does closing the reader after another
+terminal status is published, which keeps that status. `FAILED` takes
+precedence over pending items: a protocol consumer must see the failure rather
+than a silently shortened stream. The first terminal state is final, so
 `FAILED` is published only when it is the first state reached; a later failure
 is retained for settlement and never rewrites a reader's closure.
 
@@ -6238,6 +6544,41 @@ reconciliation or the transport release. No task is abandoned: the two drains,
 the stdin writer, and the settlement task are either awaited, cancelled and
 gathered, or reclaimed by the attachment failure path.
 
+#### 13.11.5a A bounded, supervised teardown
+
+The shielded teardown above has no ceiling, and for the reap that is not an
+oversight: a child the kernel holds in uninterruptible sleep receives `SIGKILL`
+only when its kernel wait finishes, so no bound on the child exists to apply.
+What can be bounded is the caller's part of the wait, and
+`ExecutionContext.teardown_timeout` does exactly that for a live byte handle.
+The decision and its alternatives are recorded in
+[ADR-037](adrs/adr-0037-bound-a-live-byte-handles-teardown-for-its-caller.md).
+
+The bounded path is `_settle_teardown_bounded` in
+`cuprum/_process_handle/settle.py`. It runs `_settle_teardown` — the same two
+shielded steps and the same `_arbitrate` rule — inside one task, and awaits
+that task through `asyncio.wait` against a single absolute deadline. One task
+and not two, because a bound expiring between the stop and the settle would
+skip the settle; one deadline and not one per turn, because a cancellation that
+arrives and resumes must not renew the budget. `asyncio.wait` is the primitive
+because it returns a pending set without cancelling it, which is what makes the
+wait a supervision rather than a cancellation.
+
+When the deadline expires, `cuprum/_teardown_supervisor.py` takes ownership: it
+retains the task in a module-level strong reference set — the event loop holds
+only a weak reference, so an unretained task could be collected mid-reap — and
+attaches a done callback that retrieves the outcome and records how the
+teardown ended on the `cuprum.lifecycle` logger. The handoff itself is reported
+once on the `teardown_error` observe event with `operation="reap"`, which is a
+member of the bounded operation set the metrics adapter labels from.
+
+Two properties follow from reusing `_settle_teardown` rather than restating it.
+The bounded and unbounded paths cannot drift apart in their arbitration, and
+the child is reaped by the same task the unbounded path awaits, so the handoff
+changes who waits and not who reaps. The default path is untouched: with the
+field left `None`, `RunningBytesCommand.__aexit__` delegates to the shared base
+and nothing in this section runs.
+
 #### 13.11.6 Module boundaries
 
 - `cuprum/byte_streams.py` owns the public vocabulary: `ByteChunk`,
@@ -6268,3 +6609,5 @@ lifecycle the two public handles share, so neither reimplements a stop, a
 signal, or the shielded teardown. `cuprum._streams` and
 `cuprum._subprocess_streams` re-export the moved names, so the existing import
 paths and test seams keep working.
+
+[event-parity-guide]: developers-guide.md#proving-event-parity-across-hooks-and-output-modes

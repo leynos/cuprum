@@ -221,6 +221,9 @@ PYTEST_TARGETS ?= cuprum/unittests/test_*.py \
   tests/test_ci_*.py \
   tests/test_distribution_artefacts.py \
   tests/test_distribution_build.py \
+  tests/test_import_time_benchmark.py \
+  tests/test_import_time_child_process.py \
+  tests/test_import_time_cli.py \
   tests/test_macos_lifecycle_manifest.py \
   tests/test_native_sdist.py \
   tests/test_native_pipeline_hand_off_support.py \
@@ -495,7 +498,7 @@ MDLINT_CHECK_COMMAND = unset FORCE_COLOR; $(LOCAL_TOOL_ENV) xargs -0 -r $(MDLINT
         modern-stable-test modern-stable-doc modern-stable-doctest modern-stable-check \
         modern-stable-develop modern-stable-extension modern-stable \
         modern-stable-warning-controls test-modern-stable-contract \
-        benchmark-micro benchmark-e2e delivery-bench \
+        benchmark-micro benchmark-e2e benchmark-import delivery-bench \
         test-boundary-parity $(TOOLS) $(VENV_TOOLS) test-workflow-contracts
 # Serialize the lint hierarchy. Each aggregate target lists its leaves as plain
 # prerequisites, so a caller's `-f` override file is honoured directly by the
@@ -1019,6 +1022,16 @@ benchmark-e2e: build uv ## Run hyperfine end-to-end throughput benchmark
 	mkdir -p dist/benchmarks
 	$(UV_RUN_ENV) $(GUARDED_UV) run python benchmarks/pipeline_throughput.py \
 	  --output dist/benchmarks/pipeline-throughput.json
+
+# Import time is a fixed per-process cost the throughput ratchet amortizes
+# away, so it needs its own driver. The repeat count is measurement protocol,
+# not a threshold: the target records samples rather than asserting them.
+IMPORT_TIME_REPEAT ?= 20
+benchmark-import: build uv ## Measure fresh-process import-time cost
+	mkdir -p dist/benchmarks
+	$(UV_RUN_ENV) $(GUARDED_UV) run python -m benchmarks.import_time_benchmark \
+	  --repeat $(IMPORT_TIME_REPEAT) \
+	  --output dist/benchmarks/import-time.json
 
 help: ## Show available targets
 	@grep -E '^[a-zA-Z_-]+:.*?##' $(MAKEFILE_LIST) | \

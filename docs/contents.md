@@ -205,6 +205,20 @@ and the content boundary.
   decision to take one exclusive lock per worktree for every active project
   environment operation, covering direct Make gates and repository-owned
   workflow entrypoints.
+- [ADR-036: Session leadership is inseparable from process-group
+  ownership][adr-036] - accepted decision that `OWN_GROUP` changes the child's
+  session as well as its process group, amending ADR-021, and that owning a
+  group without a new session is a separate future capability.
+- [ADR-037: Bound a live byte handle's teardown for its caller][adr-037] -
+  accepted decision to add `ExecutionContext.teardown_timeout`, which releases
+  the caller at the bound while the same stop, reap, and settlement continue
+  under a retained task and report the overrun as a `reap` teardown event.
+- [ADR-038: Containment and workload lifetime boundaries][adr-038] - proposed
+  division of responsibility between held launch and caller-owned workload
+  accounting.
+- [ADR-039: Isolate structured idle observation][adr-039] - proposed design
+  for context-local structured heartbeat events and failure-isolated metrics
+  and tracing adapters.
 
 ## Requests for comments
 
@@ -215,6 +229,10 @@ and the content boundary.
   vocabulary for presence flags, option values, repeated options, and separated
   positional operands, plus a guard against keyword flags landing after a `--`
   separator.
+- [RFC 0003: Heterogeneous typed pipelines][rfc-0003] - proposed typed joins,
+  ownership and settlement for local commands and host stages.
+- [RFC 0004: Typed stream, output and result contracts][rfc-0004] - proposed
+  v0.3.0 retention, conversion and settlement for commands and mixed pipelines.
 
 ## Planning and validation references
 
@@ -239,6 +257,15 @@ and the content boundary.
     - implementation and validation for roadmap item 5.2.2. The per-line
       `inspect.isawaitable` call is removed, with the evidence under
       `profiling/5-2-2-observe-hook-dispatch/`.
+  - [Combinatorial event-parity plan][execplan-5-2-3] - implementation and
+    validation for roadmap item 5.2.3: a hook-type and output-mode matrix
+    checked by one event specification and run against both pairs of historical
+    trees, before and after items 5.2.1 and 5.2.2.
+  - [Bounded teardown plan][execplan-832] - implementation and validation for
+    issue #832's opt-in, caller-facing bound on a live byte handle's teardown.
+  - [Import-time cost plan][execplan-823] - attribution of the beta2-to-beta3
+    import regression and the lazy package-root facade it justified, with the
+    measured evidence under `profiling/issue-823-import-time/`.
 - [Tee hot-path profiling baseline (2026-06-12)][tee-baseline] - measured
   hotspot verdicts from the tee profiling harness, gating ADR-002 Phase 2.
 - [Tee hot-path read-size sweep (2026-08-29)][tee-read-size-sweep] - the
@@ -259,6 +286,10 @@ and the content boundary.
 - [5.2.2 observe-hook-dispatch profile evidence](profiling/5-2-2-observe-hook-dispatch/README.md)
   - the six matched captures, the ABBA unprofiled pairs, and the census,
   classifier, and worker result documents the report's numbers come from.
+- [Issue 823 import-time evidence](profiling/issue-823-import-time/README.md) -
+  the interleaved beta2/beta3 and beta3/candidate sample records, the
+  `-X importtime` profiles, and the per-tree module sets the attribution rests
+  on.
 - [Rust boundary verification and unsafe inventory][rust-boundary-verification]
   - unsafe inventory, crate contracts, verifier evidence, and trusted
   assumptions for the native stream boundaries.
@@ -298,8 +329,15 @@ and the content boundary.
 [adr-032]: adrs/adr-0032-owned-live-byte-streams.md
 [adr-033]: adrs/adr-0033-owned-handle-lifetime-budget.md
 [adr-034]: adrs/adr-0034-default-standalone-command-stdin-to-end-of-file.md
+[execplan-5-2-3]: execplans/5-2-3-combinatorial-event-parity-suite.md
 [execplan-777]: execplans/issue-777-audition-validated-integer-crates-at-the-buffersize-boundary.md
+[execplan-832]: execplans/issue-832-offer-a-bounded-supervised-teardown-for-start-bytes.md
 [adr-035]: adrs/adr-0035-serialize-worktree-project-environment-access.md
+[adr-036]: adrs/adr-0036-session-leadership-inseparable-from-process-group-ownership.md
+[adr-037]: adrs/adr-0037-bound-a-live-byte-handles-teardown-for-its-caller.md
+[adr-038]: adrs/adr-0038-containment-and-workload-lifetime-boundaries.md
+[adr-039]: adrs/adr-0039-isolate-structured-idle-observation.md
+[execplan-823]: execplans/issue-823-investigate-import-time-cost-growth-between-beta2-and-beta3.md
 [local-validation]: local-validation-of-github-actions-with-act-and-pytest.md
 [migration-020]: v0-2-0-migration-guide.md
 [rstest-bdd-guide]: rstest-bdd-users-guide.md
@@ -314,3 +352,5 @@ and the content boundary.
 [tee-read-size-sweep]: tee-hotpath-read-size-sweep-2026-08-29.md
 [rfc-0001]: rfcs/rfc-0001-execution-interception.md
 [rfc-0002]: rfcs/rfc-0002-command-composition-helpers.md
+[rfc-0003]: rfcs/rfc-0003-heterogeneous-typed-pipelines.md
+[rfc-0004]: rfcs/rfc-0004-typed-stream-output-and-result-contracts.md

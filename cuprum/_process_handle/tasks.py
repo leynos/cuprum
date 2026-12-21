@@ -291,7 +291,7 @@ def _launch_idle_monitor(execution: _SubprocessExecution) -> None:
     as the child's silence.
     """
     if execution.idle is not None:
-        execution.idle.launch()
+        execution.idle.launch(exec_id=execution.observation.exec_id)
 
 
 async def _attach_run_tasks(

@@ -27,6 +27,7 @@ from cuprum._reclaim_reporting import (
     _ReclaimOperation,
     _report_reclaim_failure,
 )
+from cuprum._teardown_supervisor import _REAP_OPERATION
 from cuprum.capture_policy import FileBackedCapture
 from cuprum.unittests._adapter_test_support import capturing_logger
 from cuprum.unittests._startup_abandon_support import _execution
@@ -218,15 +219,21 @@ def test_the_bounded_operation_set_agrees_with_the_reclaim_type() -> None:
     The metrics adapter bounds its ``operation`` label by
     ``_TEARDOWN_OPERATIONS``. A category added to one and not the other would
     either fold a real fault into ``unknown`` or admit a value the type forbids,
-    and neither would fail any behavioural case. ``drain`` is the timeout
-    reporter's own category and is deliberately not part of the reclaim type,
-    so it is added here rather than expected there.
+    and neither would fail any behavioural case. ``drain`` and ``reap`` are the
+    two categories that are not reclaim steps, so they are added here rather
+    than expected of the reclaim type: ``drain`` is the timeout reporter's, and
+    ``reap`` is the teardown supervisor's, and each is named by the module that
+    emits it.
     """
     alias = typ.cast("typ.Any", _ReclaimOperation).__value__
     reclaim_categories = frozenset(typ.get_args(alias))
 
     assert reclaim_categories, "the reclaim type must declare its categories"
-    assert reclaim_categories | {"drain"} == _TEARDOWN_OPERATIONS, (
-        "the exported operation set must match the reclaim type plus drain, got "
-        f"{sorted(_TEARDOWN_OPERATIONS)!r}"
+    assert reclaim_categories | {"drain", "reap"} == _TEARDOWN_OPERATIONS, (
+        "the exported operation set must match the reclaim type plus drain and "
+        f"reap, got {sorted(_TEARDOWN_OPERATIONS)!r}"
+    )
+    assert _REAP_OPERATION in _TEARDOWN_OPERATIONS, (
+        "the teardown supervisor's operation must be inside the bounded label "
+        f"set, got {_REAP_OPERATION!r}"
     )

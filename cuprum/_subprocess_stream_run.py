@@ -308,7 +308,7 @@ async def _run_subprocess_with_streams(
             # Armed here, once the child is running: the catalogue checks and
             # the before hooks that preceded this spawn are the parent's work,
             # not the child's silence.
-            execution.idle.launch()
+            execution.idle.launch(exec_id=execution.observation.exec_id)
         # The spawn context is a value snapshot, not an ownership hand-off: the
         # run keeps retaining the same collector tuple on _RunTaskOwnership so
         # its single reconciliation point settles them exactly once. The helper

@@ -1,0 +1,574 @@
+{
+  "repeat": 20,
+  "timeout_s": 120.0,
+  "statements": [
+    "import cuprum",
+    "from cuprum import Program",
+    "from cuprum import ProgramCatalogue",
+    "from cuprum import Program, ProgramCatalogue, sh",
+    "import cuprum.sh"
+  ],
+  "interpreter": "3.15.2 free-threading build (main, Nov 11 2026, 00:19:22) [Clang 23.1.3 ]",
+  "measurements": [
+    {
+      "label": "2742c97f-b260-45c8-8156-e6a0efa99697",
+      "root": "/home/leynos/.lody/repos/github---leynos---cuprum/worktrees/2742c97f-b260-45c8-8156-e6a0efa99697",
+      "statement": "import cuprum",
+      "min_import_ms": 6.587028,
+      "median_import_ms": 7.423379000000001,
+      "min_total_ms": 17.63696002960205,
+      "median_total_ms": 19.53928279876709,
+      "modules": 2,
+      "samples": [
+        {
+          "import_ms": 59.627177,
+          "total_ms": 81.11588382720947,
+          "modules": 2
+        },
+        {
+          "import_ms": 7.894976,
+          "total_ms": 20.38918972015381,
+          "modules": 2
+        },
+        {
+          "import_ms": 7.817014,
+          "total_ms": 19.671009063720703,
+          "modules": 2
+        },
+        {
+          "import_ms": 6.78761,
+          "total_ms": 18.117926597595215,
+          "modules": 2
+        },
+        {
+          "import_ms": 7.498151,
+          "total_ms": 20.40608024597168,
+          "modules": 2
+        },
+        {
+          "import_ms": 8.150199,
+          "total_ms": 20.57641315460205,
+          "modules": 2
+        },
+        {
+          "import_ms": 8.342413,
+          "total_ms": 21.622368812561035,
+          "modules": 2
+        },
+        {
+          "import_ms": 7.689203,
+          "total_ms": 19.821002960205078,
+          "modules": 2
+        },
+        {
+          "import_ms": 7.001453,
+          "total_ms": 18.75526523590088,
+          "modules": 2
+        },
+        {
+          "import_ms": 7.645452,
+          "total_ms": 19.407556533813477,
+          "modules": 2
+        },
+        {
+          "import_ms": 7.978157,
+          "total_ms": 19.797492027282715,
+          "modules": 2
+        },
+        {
+          "import_ms": 6.893811,
+          "total_ms": 18.29932975769043,
+          "modules": 2
+        },
+        {
+          "import_ms": 7.348607,
+          "total_ms": 19.053279876708984,
+          "modules": 2
+        },
+        {
+          "import_ms": 8.354953,
+          "total_ms": 21.865811347961426,
+          "modules": 2
+        },
+        {
+          "import_ms": 6.652578,
+          "total_ms": 17.63696002960205,
+          "modules": 2
+        },
+        {
+          "import_ms": 6.838609,
+          "total_ms": 17.763280868530273,
+          "modules": 2
+        },
+        {
+          "import_ms": 6.958612,
+          "total_ms": 20.805545806884766,
+          "modules": 2
+        },
+        {
+          "import_ms": 6.587028,
+          "total_ms": 17.78654193878174,
+          "modules": 2
+        },
+        {
+          "import_ms": 6.607478,
+          "total_ms": 18.531652450561523,
+          "modules": 2
+        },
+        {
+          "import_ms": 6.645278,
+          "total_ms": 18.12975788116455,
+          "modules": 2
+        }
+      ]
+    },
+    {
+      "label": "2742c97f-b260-45c8-8156-e6a0efa99697",
+      "root": "/home/leynos/.lody/repos/github---leynos---cuprum/worktrees/2742c97f-b260-45c8-8156-e6a0efa99697",
+      "statement": "from cuprum import Program",
+      "min_import_ms": 6.611528,
+      "median_import_ms": 7.448065,
+      "min_total_ms": 17.527228355407715,
+      "median_total_ms": 20.32436466217041,
+      "modules": 3,
+      "samples": [
+        {
+          "import_ms": 8.705299,
+          "total_ms": 20.524832725524902,
+          "modules": 3
+        },
+        {
+          "import_ms": 7.576112,
+          "total_ms": 18.974968910217285,
+          "modules": 3
+        },
+        {
+          "import_ms": 8.429973,
+          "total_ms": 20.123896598815918,
+          "modules": 3
+        },
+        {
+          "import_ms": 8.116059,
+          "total_ms": 21.215042114257812,
+          "modules": 3
+        },
+        {
+          "import_ms": 6.77947,
+          "total_ms": 18.486371994018555,
+          "modules": 3
+        },
+        {
+          "import_ms": 7.274138,
+          "total_ms": 19.707221031188965,
+          "modules": 3
+        },
+        {
+          "import_ms": 9.224146,
+          "total_ms": 21.60775852203369,
+          "modules": 3
+        },
+        {
+          "import_ms": 6.948932,
+          "total_ms": 21.448885917663574,
+          "modules": 3
+        },
+        {
+          "import_ms": 7.35072,
+          "total_ms": 18.844517707824707,
+          "modules": 3
+        },
+        {
+          "import_ms": 6.611528,
+          "total_ms": 17.527228355407715,
+          "modules": 3
+        },
+        {
+          "import_ms": 8.330443,
+          "total_ms": 20.699355125427246,
+          "modules": 3
+        },
+        {
+          "import_ms": 7.136025,
+          "total_ms": 22.68646240234375,
+          "modules": 3
+        },
+        {
+          "import_ms": 7.361209,
+          "total_ms": 19.969043731689453,
+          "modules": 3
+        },
+        {
+          "import_ms": 8.038649,
+          "total_ms": 21.041109085083008,
+          "modules": 3
+        },
+        {
+          "import_ms": 7.260577,
+          "total_ms": 19.443145751953125,
+          "modules": 3
+        },
+        {
+          "import_ms": 7.534921,
+          "total_ms": 21.49978733062744,
+          "modules": 3
+        },
+        {
+          "import_ms": 6.975812,
+          "total_ms": 18.557512283325195,
+          "modules": 3
+        },
+        {
+          "import_ms": 8.042458,
+          "total_ms": 20.770795822143555,
+          "modules": 3
+        },
+        {
+          "import_ms": 6.918771,
+          "total_ms": 19.437175750732422,
+          "modules": 3
+        },
+        {
+          "import_ms": 8.597277,
+          "total_ms": 21.797151565551758,
+          "modules": 3
+        }
+      ]
+    },
+    {
+      "label": "2742c97f-b260-45c8-8156-e6a0efa99697",
+      "root": "/home/leynos/.lody/repos/github---leynos---cuprum/worktrees/2742c97f-b260-45c8-8156-e6a0efa99697",
+      "statement": "from cuprum import ProgramCatalogue",
+      "min_import_ms": 19.179353,
+      "median_import_ms": 22.608738000000002,
+      "min_total_ms": 32.735941886901855,
+      "median_total_ms": 38.42447566986084,
+      "modules": 6,
+      "samples": [
+        {
+          "import_ms": 118.676737,
+          "total_ms": 135.66036701202393,
+          "modules": 6
+        },
+        {
+          "import_ms": 21.68624,
+          "total_ms": 36.91150379180908,
+          "modules": 6
+        },
+        {
+          "import_ms": 26.604062,
+          "total_ms": 42.248372077941895,
+          "modules": 6
+        },
+        {
+          "import_ms": 25.659058,
+          "total_ms": 40.54811668395996,
+          "modules": 6
+        },
+        {
+          "import_ms": 22.675374,
+          "total_ms": 40.781609535217285,
+          "modules": 6
+        },
+        {
+          "import_ms": 23.682329,
+          "total_ms": 41.38405895233154,
+          "modules": 6
+        },
+        {
+          "import_ms": 19.977794,
+          "total_ms": 35.149356842041016,
+          "modules": 6
+        },
+        {
+          "import_ms": 21.77533,
+          "total_ms": 37.534772872924805,
+          "modules": 6
+        },
+        {
+          "import_ms": 23.691669,
+          "total_ms": 47.50019931793213,
+          "modules": 6
+        },
+        {
+          "import_ms": 19.507728,
+          "total_ms": 33.8602294921875,
+          "modules": 6
+        },
+        {
+          "import_ms": 24.028334,
+          "total_ms": 39.58156204223633,
+          "modules": 6
+        },
+        {
+          "import_ms": 19.179353,
+          "total_ms": 32.735941886901855,
+          "modules": 6
+        },
+        {
+          "import_ms": 20.738925,
+          "total_ms": 35.258429527282715,
+          "modules": 6
+        },
+        {
+          "import_ms": 24.000033,
+          "total_ms": 38.46125602722168,
+          "modules": 6
+        },
+        {
+          "import_ms": 22.542102,
+          "total_ms": 38.63599872589111,
+          "modules": 6
+        },
+        {
+          "import_ms": 21.443476,
+          "total_ms": 36.06333923339844,
+          "modules": 6
+        },
+        {
+          "import_ms": 20.674494,
+          "total_ms": 34.759521484375,
+          "modules": 6
+        },
+        {
+          "import_ms": 19.475346,
+          "total_ms": 33.074767112731934,
+          "modules": 6
+        },
+        {
+          "import_ms": 23.687209,
+          "total_ms": 38.3876953125,
+          "modules": 6
+        },
+        {
+          "import_ms": 23.132531,
+          "total_ms": 38.52876663208008,
+          "modules": 6
+        }
+      ]
+    },
+    {
+      "label": "2742c97f-b260-45c8-8156-e6a0efa99697",
+      "root": "/home/leynos/.lody/repos/github---leynos---cuprum/worktrees/2742c97f-b260-45c8-8156-e6a0efa99697",
+      "statement": "from cuprum import Program, ProgramCatalogue, sh",
+      "min_import_ms": 176.184954,
+      "median_import_ms": 189.929236,
+      "min_total_ms": 215.70379447937012,
+      "median_total_ms": 234.41872596740723,
+      "modules": 216,
+      "samples": [
+        {
+          "import_ms": 769.113661,
+          "total_ms": 822.8037805557251,
+          "modules": 216
+        },
+        {
+          "import_ms": 193.864244,
+          "total_ms": 244.98638534545898,
+          "modules": 216
+        },
+        {
+          "import_ms": 189.908266,
+          "total_ms": 244.11485290527344,
+          "modules": 216
+        },
+        {
+          "import_ms": 201.868642,
+          "total_ms": 248.42841625213623,
+          "modules": 216
+        },
+        {
+          "import_ms": 182.091871,
+          "total_ms": 233.4932565689087,
+          "modules": 216
+        },
+        {
+          "import_ms": 184.272923,
+          "total_ms": 228.6030044555664,
+          "modules": 216
+        },
+        {
+          "import_ms": 178.610799,
+          "total_ms": 215.70379447937012,
+          "modules": 216
+        },
+        {
+          "import_ms": 188.443844,
+          "total_ms": 235.27003383636475,
+          "modules": 216
+        },
+        {
+          "import_ms": 191.163095,
+          "total_ms": 242.92819595336914,
+          "modules": 216
+        },
+        {
+          "import_ms": 197.539228,
+          "total_ms": 244.7969036102295,
+          "modules": 216
+        },
+        {
+          "import_ms": 205.359583,
+          "total_ms": 249.6394748687744,
+          "modules": 216
+        },
+        {
+          "import_ms": 189.950206,
+          "total_ms": 233.5674180984497,
+          "modules": 216
+        },
+        {
+          "import_ms": 189.438258,
+          "total_ms": 230.96065044403076,
+          "modules": 216
+        },
+        {
+          "import_ms": 182.839422,
+          "total_ms": 227.06983280181885,
+          "modules": 216
+        },
+        {
+          "import_ms": 178.67387,
+          "total_ms": 218.00128936767578,
+          "modules": 216
+        },
+        {
+          "import_ms": 176.184954,
+          "total_ms": 216.2159833908081,
+          "modules": 216
+        },
+        {
+          "import_ms": 183.800926,
+          "total_ms": 229.71501064300537,
+          "modules": 216
+        },
+        {
+          "import_ms": 190.731938,
+          "total_ms": 232.75367546081543,
+          "modules": 216
+        },
+        {
+          "import_ms": 198.600833,
+          "total_ms": 250.6667604446411,
+          "modules": 216
+        },
+        {
+          "import_ms": 208.621351,
+          "total_ms": 272.3195171356201,
+          "modules": 216
+        }
+      ]
+    },
+    {
+      "label": "2742c97f-b260-45c8-8156-e6a0efa99697",
+      "root": "/home/leynos/.lody/repos/github---leynos---cuprum/worktrees/2742c97f-b260-45c8-8156-e6a0efa99697",
+      "statement": "import cuprum.sh",
+      "min_import_ms": 178.183743,
+      "median_import_ms": 195.4132015,
+      "min_total_ms": 223.87429428100586,
+      "median_total_ms": 250.41379117965698,
+      "modules": 216,
+      "samples": [
+        {
+          "import_ms": 194.423142,
+          "total_ms": 245.54837322235107,
+          "modules": 216
+        },
+        {
+          "import_ms": 195.719061,
+          "total_ms": 250.00986003875732,
+          "modules": 216
+        },
+        {
+          "import_ms": 205.021507,
+          "total_ms": 264.5151243209839,
+          "modules": 216
+        },
+        {
+          "import_ms": 195.107342,
+          "total_ms": 238.020432472229,
+          "modules": 216
+        },
+        {
+          "import_ms": 178.183743,
+          "total_ms": 223.87429428100586,
+          "modules": 216
+        },
+        {
+          "import_ms": 192.636486,
+          "total_ms": 254.157151222229,
+          "modules": 216
+        },
+        {
+          "import_ms": 226.89275,
+          "total_ms": 275.4096336364746,
+          "modules": 216
+        },
+        {
+          "import_ms": 181.099316,
+          "total_ms": 224.91270923614502,
+          "modules": 216
+        },
+        {
+          "import_ms": 181.980058,
+          "total_ms": 242.9651861190796,
+          "modules": 216
+        },
+        {
+          "import_ms": 185.309808,
+          "total_ms": 247.00995540618896,
+          "modules": 216
+        },
+        {
+          "import_ms": 210.821033,
+          "total_ms": 257.90176582336426,
+          "modules": 216
+        },
+        {
+          "import_ms": 185.360478,
+          "total_ms": 238.68704319000244,
+          "modules": 216
+        },
+        {
+          "import_ms": 193.341997,
+          "total_ms": 240.03729343414307,
+          "modules": 216
+        },
+        {
+          "import_ms": 198.36266,
+          "total_ms": 250.81772232055664,
+          "modules": 216
+        },
+        {
+          "import_ms": 201.291854,
+          "total_ms": 264.98164081573486,
+          "modules": 216
+        },
+        {
+          "import_ms": 210.423257,
+          "total_ms": 261.7668123245239,
+          "modules": 216
+        },
+        {
+          "import_ms": 222.978262,
+          "total_ms": 294.87014961242676,
+          "modules": 216
+        },
+        {
+          "import_ms": 300.459622,
+          "total_ms": 355.0401859283447,
+          "modules": 216
+        },
+        {
+          "import_ms": 190.18531,
+          "total_ms": 238.2824478149414,
+          "modules": 216
+        },
+        {
+          "import_ms": 208.411948,
+          "total_ms": 256.49305534362793,
+          "modules": 216
+        }
+      ]
+    }
+  ]
+}

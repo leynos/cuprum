@@ -26,9 +26,14 @@ class StreamClosure(enum.StrEnum):
     """How one live stream ended, once it has ended.
 
     A reader reports ``None`` while it is live and exactly one member once its
-    terminal state is published. Normal terminal states drain any queued items
-    before iteration stops; :attr:`FAILED` takes precedence over pending items
-    and is raised as :class:`~cuprum.sh.LiveStreamError` instead.
+    terminal state is published. ``EOF`` and ``TRUNCATED_BY_SETTLEMENT`` drain
+    any queued items before iteration stops. ``READER_CLOSED`` discards them,
+    as does closing the reader after another terminal state is published,
+    which keeps that state; :attr:`FAILED` takes precedence over pending items
+    and is raised as :class:`~cuprum.sh.LiveStreamError` instead. Closing a
+    ``FAILED`` reader keeps the closure: iteration calls started after the
+    close stop normally, a call already waiting for a chunk raises
+    ``LiveStreamError``, and ``wait_eof()`` still raises.
 
     Attributes
     ----------
@@ -44,7 +49,10 @@ class StreamClosure(enum.StrEnum):
         when capture is enabled for that stream.
     FAILED:
         The drain or the supervisor failed. Iteration and ``wait_eof()`` raise
-        a chained ``LiveStreamError``.
+        a chained ``LiveStreamError``, except that iteration calls started
+        after ``aclose()`` closed the reader stop normally. A call already
+        waiting for a chunk when the failure is published raises, as
+        ``wait_eof()`` does.
 
     Examples
     --------

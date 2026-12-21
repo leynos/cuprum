@@ -9,8 +9,15 @@ observation factory, and the two recorders the cost tests use.
 ``_make_observation`` builds the observation the composed callback is driven
 against. It deliberately mirrors the real populated shape: the observation
 class gives ``exec_id`` a default factory, so this helper passes it only when a
-case pins a token, and the metadata fields stay ``None`` exactly as a
-non-observed run leaves them.
+case pins a token.
+
+The five hoisted metadata fields — ``cwd``, ``env_overlay``, ``env_mode``,
+``resolved_path``, and ``capture_mode`` — carry real values rather than their
+``None`` defaults. A fixture that left them ``None`` made the parity comparison
+``None == None`` for every one of them, so a production change that emptied a
+field would have passed the whole suite. ``_make_bare_observation`` keeps the
+absent shape available as an explicit, named case for the tests that are about
+the absence of an observer rather than the payload.
 
 ``_record_event_details`` patches ``_EventDetails.__init__`` so it catches every
 construction regardless of how the calling module bound the name, and
@@ -22,10 +29,22 @@ passing vacuously once nothing on the per-line path constructs the payload.
 from __future__ import annotations
 
 import dataclasses as dc
+import types
 import typing as typ
+from pathlib import Path
 
 from cuprum._pipeline_types import _ExecutionHooks, _StageObservation
-from cuprum.events import ExecEvent, ExecHook, ExecId
+from cuprum.context.env_overlay import EnvMode
+from cuprum.events import CaptureMode, ExecEvent, ExecHook, ExecId
+
+# The populated metadata every observation this module builds carries. They are
+# module constants rather than per-call literals so a test can name the value it
+# expects without restating the fixture, and so the five fields that EP-M1 is
+# about are visible in one place.
+_OBSERVED_CWD = Path("/observed/workdir")
+_OBSERVED_ENV = types.MappingProxyType({"PARITY": "observed"})
+_OBSERVED_RESOLVED_PATH = "/observed/bin/program"
+_OBSERVED_CAPTURE_MODE = CaptureMode.BYTES
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
@@ -131,6 +150,9 @@ def _make_observation(
     extends with each scheduled async-hook task. A caller reads it back through
     ``observation.pending_tasks`` to see what a hook failure preserved.
 
+    Every metadata field a line event can carry is populated, matching a real
+    run: this is the shape the parity comparisons are meaningful against.
+
     Returns
     -------
     _StageObservation
@@ -148,11 +170,46 @@ def _make_observation(
         cmd=typ.cast("SafeCmd", _NullCmd() if cmd is None else cmd),
         hooks=hooks,
         tags={"project": "test-project"},
+        cwd=_OBSERVED_CWD,
+        env_overlay=_OBSERVED_ENV,
+        pending_tasks=[],
+        wall_clock=(lambda: 1234.5) if clock is None else clock,
+        env_mode=EnvMode.REPLACE,
+        resolved_path=_OBSERVED_RESOLVED_PATH,
+        capture_mode=_OBSERVED_CAPTURE_MODE,
+        **typ.cast("typ.Any", kwargs),
+    )
+
+
+def _make_bare_observation(
+    observe_hooks: tuple[ExecHook, ...] = (),
+    *,
+    clock: cabc.Callable[[], float] | None = None,
+) -> _StageObservation:
+    """Build an observation whose hoisted metadata is absent.
+
+    This is the explicit *absent* case EP-M1 asks to keep: a hand-built
+    observation with no working directory, environment, or executable binding.
+    A line event built from it must report ``None`` for each of those fields
+    rather than substituting a value.
+
+    Returns
+    -------
+    _StageObservation
+        An observation whose hoisted metadata fields are all absent.
+    """
+    return _StageObservation(
+        cmd=typ.cast("SafeCmd", _NullCmd()),
+        hooks=_ExecutionHooks(
+            before_hooks=(),
+            after_hooks=(),
+            observe_hooks=observe_hooks,
+        ),
+        tags={},
         cwd=None,
         env_overlay=None,
         pending_tasks=[],
-        wall_clock=(lambda: 1234.5) if clock is None else clock,
-        **typ.cast("typ.Any", kwargs),
+        wall_clock=(lambda: 0.0) if clock is None else clock,
     )
 
 

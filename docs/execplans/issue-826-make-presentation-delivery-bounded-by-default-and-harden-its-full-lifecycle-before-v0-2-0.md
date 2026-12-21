@@ -72,7 +72,11 @@ and operating-system reaping remain outside hard timing guarantees.
   type checking, the full test suite, Markdown and Mermaid checks passed.
   CodeRabbit requested an amendment index and status link for ADR-0013. Added
   both in the documentation follow-up.
-- [ ] M2. Transfer lifecycle ownership and verify races.
+- [x] M2. Transfer lifecycle ownership and verify races.
+  At `a40967dd6`, 176 focused tests and all repository gates passed. For the
+  CodeRabbit question, injected expiry at the second opening budget check on
+  command and pipeline text and byte runs, both handles and line streams. All
+  seven prevented spawn, finalized once and released the worker.
 - [ ] M3. Check model, correspondence and negative controls in CI.
 - [ ] M4. Select defaults, migrate and verify adoption.
 

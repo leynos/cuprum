@@ -103,3 +103,40 @@ def test_the_source_sweep_refuses_a_directory_it_cannot_sweep(
             pass
     with pytest.raises(AssertionError, match=r"workflow directory|holds no workflow"):
         workflow_sources(target)
+
+
+def test_a_caller_editing_a_parsed_workflow_does_not_change_the_next_read(
+    tmp_path: Path,
+) -> None:
+    """The parse is cached, so each read must hand out its own copy."""
+    workflow = tmp_path / "ci.yml"
+    workflow.write_text("jobs:\n  build: {}\n", encoding="utf-8")
+    first = read_workflow(workflow)
+    typ.cast("dict[str, object]", first["jobs"])["extra"] = {}
+    assert read_workflow(workflow) == {"jobs": {"build": {}}}, (
+        "an edit to one read must not leak into the next"
+    )
+
+
+def test_a_rewritten_workflow_is_read_again(tmp_path: Path) -> None:
+    """The cache is keyed on the text, so an edited file is never served stale."""
+    workflow = tmp_path / "ci.yml"
+    workflow.write_text("jobs:\n  build: {}\n", encoding="utf-8")
+    assert read_workflow(workflow) == {"jobs": {"build": {}}}, (
+        "the first read must see the first content"
+    )
+    workflow.write_text("jobs:\n  test: {}\n", encoding="utf-8")
+    assert read_workflow(workflow) == {"jobs": {"test": {}}}, (
+        "the rewritten content must replace the cached parse"
+    )
+
+
+def test_a_failed_parse_is_not_served_from_the_cache(tmp_path: Path) -> None:
+    """A file that turns invalid fails again on every read, naming the file."""
+    workflow = tmp_path / "ci.yml"
+    workflow.write_text("jobs: {}\n", encoding="utf-8")
+    read_workflow(workflow)
+    workflow.write_text("jobs: [unclosed\n", encoding="utf-8")
+    for _ in range(2):
+        with pytest.raises(AssertionError, match=r"ci\.yml is not valid YAML"):
+            read_workflow(workflow)
