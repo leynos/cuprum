@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import logging
+import sys
 import typing as typ
 
 from cuprum._fail_open_logging import _emit_record
@@ -124,8 +125,25 @@ def _report_shutdown_failure(
     })
 
 
+async def _join_legacy_executor(loop: asyncio.BaseEventLoop) -> None:
+    """Bound the await that precedes the timed join on early Python 3.12."""
+    deadline = asyncio.timeout(_EXECUTOR_SETTLE_S)
+    try:
+        async with deadline:
+            # These releases join in finally, even on cancellation. The await
+            # has already spent the allowance, so the join must be non-blocking.
+            await loop.shutdown_default_executor(timeout=0)
+    except TimeoutError:
+        if not deadline.expired():
+            raise
+        _report_executor_expiry()
+
+
 async def _shutdown_executor(loop: asyncio.BaseEventLoop) -> None:
     """Bound executor joining while preserving a pending command outcome."""
+    if sys.version_info[:3] < (3, 12, 3):
+        await _join_legacy_executor(loop)
+        return
     try:
         await loop.shutdown_default_executor(timeout=_EXECUTOR_SETTLE_S)
     except RuntimeWarning as error:
@@ -144,12 +162,17 @@ async def _shutdown_executor(loop: asyncio.BaseEventLoop) -> None:
         )
         if str(error) not in messages:
             raise
-        _emit_record(
-            _LOGGER,
-            logging.WARNING,
-            ("synchronous callback executor shutdown allowance expired", ()),
-            extra={"cuprum_executor_allowance_s": _EXECUTOR_SETTLE_S},
-        )
+        _report_executor_expiry()
+
+
+def _report_executor_expiry() -> None:
+    """Keep the deadline visible even when the caller promotes warnings."""
+    _emit_record(
+        _LOGGER,
+        logging.WARNING,
+        ("synchronous callback executor shutdown allowance expired", ()),
+        extra={"cuprum_executor_allowance_s": _EXECUTOR_SETTLE_S},
+    )
 
 
 def _run_with_sync_callbacks[T](

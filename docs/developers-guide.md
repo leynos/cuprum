@@ -10708,6 +10708,11 @@ only for awaitable hook results. It checks for reader cancellation before
 invoking another hook. Keep this policy out of shared drain settlement, where
 an asynchronous caller owns the event loop.
 
+On Python 3.12.0 to 3.12.2, `_join_legacy_executor` bounds the await before the
+executor join. Those versions apply the join timeout only after the await
+finishes. Passing zero to the final join keeps shutdown within the same
+allowance. Later versions enforce the timeout on the await themselves.
+
 During shutdown, `_retrieve_callback` owns late callback failures.
 `_report_shutdown_failure` reports failures from other tasks to the loop
 exception handler. A nested task can propagate the same exception object to its

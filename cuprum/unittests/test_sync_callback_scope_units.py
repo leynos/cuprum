@@ -197,6 +197,7 @@ def test_shutdown_executor_uses_timeout_and_fails_open_on_log_error() -> None:
         shutdown = mock.AsyncMock(side_effect=RuntimeWarning(message))
         with (
             mock.patch.object(loop, "shutdown_default_executor", shutdown),
+            mock.patch.object(_sync_callbacks, "sys", version_info=(3, 12, 3)),
             mock.patch.object(
                 _sync_callbacks._LOGGER,
                 "log",
@@ -228,6 +229,36 @@ def test_shutdown_executor_propagates_an_unrelated_runtime_warning() -> None:
             await _sync_callbacks._shutdown_executor(
                 typ.cast("asyncio.BaseEventLoop", loop)
             )
-        shutdown.assert_awaited_once_with(timeout=_sync_callbacks._EXECUTOR_SETTLE_S)
+        shutdown.assert_awaited_once()
 
     asyncio.run(drive())
+
+
+def test_legacy_executor_bounds_the_wait_before_the_join(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A join timeout alone cannot release a caller waiting on an early loop."""
+
+    async def drive() -> None:
+        """Model the pre-3.12.3 executor waiting before its final join."""
+        loop = asyncio.get_running_loop()
+        release = asyncio.Event()
+
+        async def wait_before_join(**_options: float) -> None:
+            """Block until cancellation reaches the executor."""
+            await release.wait()
+
+        shutdown = mock.AsyncMock(side_effect=wait_before_join)
+        with mock.patch.object(loop, "shutdown_default_executor", shutdown):
+            await asyncio.wait_for(
+                _sync_callbacks._join_legacy_executor(
+                    typ.cast("asyncio.BaseEventLoop", loop)
+                ),
+                timeout=2.0,
+            )
+        shutdown.assert_awaited_once_with(timeout=0)
+
+    asyncio.run(drive())
+    assert "executor shutdown allowance expired" in caplog.text, (
+        "the legacy shutdown deadline must be observable"
+    )
