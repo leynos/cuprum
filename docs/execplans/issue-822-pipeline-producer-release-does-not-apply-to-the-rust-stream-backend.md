@@ -264,13 +264,15 @@ is introduced.
 **Discovery: test-owned descriptor hand-off needs an explicit opt-in.** When
 the mutable dispatch hooks were replaced by `_PumpStreamDispatchDependencies`,
 the old automatic permission for a closing reader (any non-`None`
-`raw_fd_extractor`) became the explicit `permit_closing_reader` flag. The
-synthetic native-pump behaviour support must set it: with a fast-exiting
-producer such as `echo`, the reader transport can already be closing when the
-hop hands off, so without the opt-in the hop declines and the cancellation
-scenario never starts its native worker. The telemetry cancellation behaviour
-test exposed this; the synthetic support and the closing-reader tests now pin
-both the permitted and the default-declined cases.
+`raw_fd_extractor`) became the explicit `permit_closing_reader` flag; a later
+review round moved that exception out of production entirely (see the final
+repair note). The synthetic native-pump behaviour support still needs the
+permission: with a fast-exiting producer such as `echo`, the reader transport
+can already be closing when the hop hands off, so without the test-owned
+permission the hop declines and the cancellation scenario never starts its
+native worker. The telemetry cancellation behaviour test exposed this; the
+synthetic support now wraps `_pause_reader_transport` in its own context and
+the closing-reader tests pin the default-declined case.
 
 **Discovery: which read end releases the producer.** The producer's next write
 fails only when *every* read end of its stdout pipe is closed. The native
@@ -640,3 +642,32 @@ their lifecycle assertions, and the Kani module documentation now states
 symbolic `u64` saturation, the `advance_with` guard, and the visibility-only
 scope of the compile-fail doctests. The exact accepted head's gates and
 per-harness Kani report are recorded in the PR evidence.
+
+The next assessment round found one remaining documentation inconsistency:
+`pump_machine.rs` and `lib.rs` still implied that the transition type or module
+privacy alone made a write-after-close transition impossible, and `lib.rs`
+named the test-only `advance` wrapper as the transition constructor. Those
+comments, together with the design and developers' guide passages they
+summarize, now state that the guard in `advance_with` enforces the precondition
+and constructs the transition only for a permitted iteration, and that the
+compile-fail doctests pin external visibility only and do not constrain code
+inside the module. No runtime behaviour changed.
+
+The final review round addressed CodeRabbit review `6429290159` and its failed
+Unit Architecture pre-merge check. `_PumpStreamDispatchDependencies` now holds
+only the production raw-descriptor extractor and Python fallback pump:
+`on_rust_fd_path_attempt`, `force_fd_extraction_failure`, and
+`permit_closing_reader` were removed along with the production
+`_permit_test_owned_descriptor_handoff` helper. Tests override dispatch through
+test-owned extractors and backends, and
+`tests/behaviour/_synthetic_native_pump_support.py` scopes its closing-reader
+permission by wrapping `_pause_reader_transport`. A new synthetic-path
+regression replaces the deleted hand-off seam module. The cancellation and
+cleanup test helpers duplicate fixture descriptors before transferring them to
+`_RustPumpState`, and `_pump_execution_support.py` settles the worker task in a
+`finally` block while preserving the normal-path `CancelledError`. The
+cancellation test executor now sets `idle_limit=0`, the concurrent-hand-off
+release checks for `_RustHopResult.TRANSFERRED` directly, and the developers'
+guide stopping rule includes downstream closure under `StopAtClose`. Focused
+tests covering dispatch, cancellation, cleanup, hand-off concurrency, metrics,
+spans, and the synthetic native path passed before the full candidate gate run.

@@ -10,6 +10,35 @@ if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
 
+def duplicate_state_fds(reader_fd: int, writer_fd: int) -> tuple[int, int]:
+    """Duplicate fixture-owned descriptors for completion-owned pump state.
+
+    Parameters
+    ----------
+    reader_fd : int
+        Fixture-owned reader descriptor.
+    writer_fd : int
+        Fixture-owned writer descriptor.
+
+    Returns
+    -------
+    tuple[int, int]
+        Duplicated reader and writer descriptors that the pump state closes.
+
+    Raises
+    ------
+    OSError
+        If either descriptor cannot be duplicated.
+    """
+    state_reader_fd = os.dup(reader_fd)
+    try:
+        state_writer_fd = os.dup(writer_fd)
+    except OSError:
+        os.close(state_reader_fd)
+        raise
+    return state_reader_fd, state_writer_fd
+
+
 @contextlib.contextmanager
 def owned_fds() -> cabc.Iterator[tuple[int, int]]:
     """Yield a private pipe's descriptors, closing both on exit.

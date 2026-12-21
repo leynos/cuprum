@@ -5416,16 +5416,19 @@ otherwise drains or stops without calling it at all. So
 `pump_stream_files_readwrite` and the property tests cannot disagree about that
 rule — neither one gets to decide it.
 
-The precondition is then encoded in the type system rather than re-checked. A
-private `Transition` (`Wrote`/`Eof`) is constructed only by `advance_with`, so
-"wrote a chunk after the writer latched closed" is not a representable state
-and the internal `step` needs no defensive `writer_open` check — a second check
-would only mask a caller that got it wrong. Because that argument rests on
-`Transition` and `step` remaining module-private, a compile-fail doctest for
-each, on the `mod pump_machine` declaration in `cuprum-streams/src/lib.rs`,
-holds the boundary: each fails if its item is widened, even to `pub(crate)`.
-Compile-time contracts are doctests and ordinary test code rather than
-`trybuild` cases, so that none is compiled by a nested build inside a timed test
+The precondition is then enforced by the guard in `advance_with` rather than
+re-checked in `step`. That function constructs the private `Transition`
+(`Wrote`/`Eof`) and never builds `Transition::Wrote` for a zero-length read or
+a writer that has already latched closed, so the internal `step` needs no
+defensive `writer_open` check — a second check would only mask a caller that
+got it wrong. Keeping `Transition` and `step` module-private prevents external
+code from bypassing that guard; a compile-fail doctest for each, on the
+`mod pump_machine` declaration in `cuprum-streams/src/lib.rs`, pins that
+external boundary and fails if its item is widened, even to `pub(crate)`. The
+doctests do not constrain code inside the module, so the guarantee is the guard
+in `advance_with`, not type-level impossibility. Compile-time contracts are
+doctests and ordinary test code rather than `trybuild` cases, so that none is
+compiled by a nested build inside a timed test
 ([ADR-027](adrs/adr-0027-compile-contracts-in-the-build-graph.md)).
 
 `io_utils::classify_write` is the adapter between the two halves. It collapses
@@ -5449,10 +5452,10 @@ so the assertions establish monotonicity, not an exact mathematical total beyond
 `u64::MAX`, and write counts are not related to the read length. The draining
 harness assumes a non-zero read where it asserts `Continue`, because a
 zero-length read is end of input and is covered by the separate EOF harness.
-The compile-fail doctests pin the module privacy that makes those proofs
-meaningful, not the transfer behaviour itself. These are bounded results: they
-do not prove unbounded iteration, eventual EOF while draining, descriptor
-cleanup, error classification, scheduling, or producer termination.
+The compile-fail doctests pin external visibility of the transition boundary,
+not the transfer behaviour itself. These are bounded results: they do not prove
+unbounded iteration, eventual EOF while draining, descriptor cleanup, error
+classification, scheduling, or producer termination.
 
 Kani's scope stops at that pure state machine. The Linux `splice` path in
 `splice/mod.rs` shares the `TransferMode` and `PumpSummary` contract but has

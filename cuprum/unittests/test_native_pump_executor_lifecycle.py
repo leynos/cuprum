@@ -181,12 +181,20 @@ def _enable_rust_raw_fd_path(
     sync_run: _SyncPipelineRun,
     backend: PipelinePumpBackend,
 ) -> None:
-    """Inject the Rust-path observer and enable backend selection."""
+    """Inject the Rust-path extractor and enable backend selection."""
+
+    def extract_raw_fd(
+        stream: asyncio.StreamReader | asyncio.StreamWriter | None,
+    ) -> int | None:
+        """Record descriptor extraction and delegate to the production path."""
+        sync_run.rust_attempts.append(None)
+        return _pipeline_stream_fds._extract_stream_fd(stream)
+
     install_pump_dispatch_overrides(
         monkeypatch,
         pipeline_backend=backend,
         dependencies=_PumpStreamDispatchDependencies(
-            on_rust_fd_path_attempt=lambda: sync_run.rust_attempts.append(None),
+            raw_fd_extractor=extract_raw_fd,
         ),
     )
     set_rust_availability_for_testing(is_available=True)
@@ -289,8 +297,8 @@ def test_sync_pipeline_timeout_returns_before_late_native_worker_settles(
             "the two-stage pipeline must start the Rust raw-FD pump"
         )
         _assert_sync_timeout_returned(caller, sync_run, started_at)
-        assert sync_run.rust_attempts == [None], (
-            "the pipeline must take the Rust raw-FD path"
+        assert len(sync_run.rust_attempts) == 2, (
+            "the pipeline must extract both raw descriptors for the Rust path"
         )
         assert create_pipe_tasks.call_args is not None, (
             "the pipeline must create its inter-stage pump tasks"

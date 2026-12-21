@@ -1,9 +1,9 @@
 """Explicit dependency values for inter-stage stream dispatch.
 
-Dispatch must be able to reach a raw descriptor extractor, a Python fallback
-pump, and optional routing observers without depending on mutable module state.
-Callers construct one immutable dependency record at the edge (or in a test)
-and pass it down to the dispatch helpers. The production defaults live on
+Dispatch must be able to reach a raw descriptor extractor and a Python fallback
+pump without depending on mutable module state. Callers construct one
+immutable dependency record at the edge (or in a test) and pass it down to the
+dispatch helpers. The production defaults live on
 :class:`_PumpStreamDispatchDependencies`; tests supply only the values their
 scenario needs.
 
@@ -25,7 +25,7 @@ from cuprum._pipeline_pump_entry import (
     PipelinePumpBackend,
     resolve_pipeline_pump_backend,
 )
-from cuprum._pipeline_stream_fds import _extract_stream_fd, _ReaderPause
+from cuprum._pipeline_stream_fds import _extract_stream_fd
 from cuprum._streams_pump import _pump_stream
 
 if typ.TYPE_CHECKING:
@@ -47,7 +47,6 @@ if typ.TYPE_CHECKING:
 type _RawFdExtractor = cabc.Callable[
     [asyncio.StreamReader | asyncio.StreamWriter | None], int | None
 ]
-type _RustFdPathObserver = cabc.Callable[[], None]
 
 
 @dc.dataclass(frozen=True, slots=True)
@@ -56,9 +55,6 @@ class _PumpStreamDispatchDependencies:
 
     raw_fd_extractor: _RawFdExtractor = _extract_stream_fd
     python_pump: _PythonPump = _pump_stream
-    on_rust_fd_path_attempt: _RustFdPathObserver | None = None
-    force_fd_extraction_failure: bool = False
-    permit_closing_reader: bool = False
 
 
 @dc.dataclass(frozen=True, slots=True)
@@ -143,34 +139,9 @@ def _with_pipeline_backend(
     return dc.replace(dispatch, pipeline_backend=pipeline_backend)
 
 
-def _permit_test_owned_descriptor_handoff(
-    reader_pause: _ReaderPause,
-    *,
-    permit_closing_reader: bool,
-) -> _ReaderPause:
-    """Overrule a closing-reader decline when the caller supplies descriptors.
-
-    Callers that lend descriptors out of band, such as the synthetic native
-    pump test support, no longer invalidate the hand-off when a reader whose
-    transport is already closing. A real hand-off derives the worker
-    descriptor from the transport's descriptor and keeps the decline.
-
-    Returns
-    -------
-    _ReaderPause
-        A permitted verdict for a closing reader under the seam, or
-        ``reader_pause`` unchanged.
-    """
-    if reader_pause.closing_transport and permit_closing_reader:
-        # Nothing was paused, so the permitted verdict carries no resume.
-        return _ReaderPause()
-    return reader_pause
-
-
 __all__ = [
     "_PumpStreamDispatchDependencies",
     "_PumpStreamDispatchPlan",
-    "_permit_test_owned_descriptor_handoff",
     "_resolve_dispatch_backend",
     "_with_pipeline_backend",
     "make_pump_dispatch_plan",

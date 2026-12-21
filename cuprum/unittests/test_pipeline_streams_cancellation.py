@@ -29,6 +29,7 @@ from cuprum import (
 from cuprum.pump_events import RustPumpHandoffOutcome
 from cuprum.pump_observation import observe_pump
 from cuprum.unittests._pump_backend_test_helpers import fake_pump_backend
+from cuprum.unittests._pump_fd_test_support import duplicate_state_fds
 
 if typ.TYPE_CHECKING:
     from cuprum._pipeline_pump_entry import PipelinePumpBackend
@@ -76,7 +77,7 @@ def _isolate_native_pump_runtime(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         _pipeline_native_pump_runtime._DEFAULT_NATIVE_PUMP_RUNTIME,
         "executor",
-        _pipeline_native_pump_runtime._PooledNativePumpExecutor(),
+        _pipeline_native_pump_runtime._PooledNativePumpExecutor(idle_limit=0),
     )
     monkeypatch.setattr(
         _pipeline_native_pump_runtime._DEFAULT_NATIVE_PUMP_RUNTIME,
@@ -94,9 +95,10 @@ async def _cancel_mid_transfer(
     """Start a pipeline pump, cancel it mid-transfer, then release its worker."""
     reader_fd, writer_fd = os.pipe()
     try:
+        state_reader_fd, state_writer_fd = duplicate_state_fds(reader_fd, writer_fd)
         state = _pipeline_stream_native_cleanup._RustPumpState(
-            reader_fd=reader_fd,
-            writer_fd=writer_fd,
+            reader_fd=state_reader_fd,
+            writer_fd=state_writer_fd,
             blocking_mode_guard=typ.cast(
                 "_pipeline_stream_fds._BlockingModeGuard",
                 _RecordingGuard(context.events),

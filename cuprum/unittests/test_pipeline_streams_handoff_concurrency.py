@@ -293,7 +293,9 @@ class ConcurrentHandoffMachine(RuleBasedStateMachine):
         task = self._task_of(act)
         act.gate.set()
         if not act.drain_fails:
-            assert await task, "the native pump must carry a completed hop"
+            assert await task is _pipeline_streams._RustHopResult.TRANSFERRED, (
+                "the native pump must carry a completed hop"
+            )
             return
         with pytest.raises(RuntimeError, match="buffered drain failed"):
             await task

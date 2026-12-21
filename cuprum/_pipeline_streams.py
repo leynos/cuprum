@@ -32,9 +32,6 @@ import typing as typ
 from cuprum import _pipeline_stream_cleanup_observation as _pump_obs
 from cuprum._backend import StreamBackend, get_stream_backend
 from cuprum._pipeline_dispatch_hooks import (
-    _permit_test_owned_descriptor_handoff as _permit_test_owned_descriptor_handoff,
-)
-from cuprum._pipeline_dispatch_hooks import (
     _PumpStreamDispatchPlan,
     _resolve_dispatch_backend,
     _with_pipeline_backend,
@@ -155,10 +152,6 @@ async def _pump_over_raw_fds(
     # failure cannot strand descriptors, changed modes, or a paused reader.
     pipeline_backend = _resolve_dispatch_backend(dispatch)
     reader_pause = _pause_reader_transport(reader)
-    reader_pause = _permit_test_owned_descriptor_handoff(
-        reader_pause,
-        permit_closing_reader=dispatch.dependencies.permit_closing_reader,
-    )
     if not reader_pause.may_hand_off:
         _log_rust_pump_declined(
             reader_pause.decline_reason or RustPumpDeclineReason.READER_PAUSE_FAILED,
@@ -273,12 +266,6 @@ async def _try_rust_pump(
         return _RustHopResult.DECLINED
 
     dependencies = dispatch.dependencies
-    if dependencies.on_rust_fd_path_attempt is not None:
-        dependencies.on_rust_fd_path_attempt()
-
-    if dependencies.force_fd_extraction_failure:
-        return _RustHopResult.DECLINED
-
     extractor = dependencies.raw_fd_extractor
     reader_fd = extractor(reader)
     writer_fd = extractor(writer)

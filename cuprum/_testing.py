@@ -68,9 +68,9 @@ def install_pump_dispatch_overrides(
 
     Production defers the pipeline backend probe until a hop actually needs
     the Rust pipeline pump, so Python dispatch never imports the native
-    extension. Tests that need a synthetic descriptor extractor, observer, or
-    fallback pump pass the explicit values here, so no mutable production seam
-    is consulted.
+    extension. Tests that need a synthetic descriptor extractor or fallback
+    pump pass the explicit values here, so no mutable production seam is
+    consulted.
 
     Parameters
     ----------
@@ -135,10 +135,15 @@ def force_python_pump_fallback(
         call_counter["calls"] += 1
         await _pump_stream(reader, writer, read_size=read_size)
 
+    def no_raw_fd(
+        _stream: asyncio.StreamReader | asyncio.StreamWriter | None,
+    ) -> None:
+        """Report no raw descriptor so dispatch falls back to Python."""
+
     install_pump_dispatch_overrides(
         monkeypatch,
         dependencies=_PumpStreamDispatchDependencies(
-            force_fd_extraction_failure=True,
+            raw_fd_extractor=no_raw_fd,
             python_pump=counted_pump,
         ),
     )

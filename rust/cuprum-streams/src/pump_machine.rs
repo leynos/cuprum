@@ -21,15 +21,18 @@
 //! would keep the read end of the upstream pipe open indefinitely, which is
 //! exactly the hold that keeps a still-writing producer alive.
 
-/// What one loop iteration did, in a form that cannot express an impossible
-/// combination.
+/// What one loop iteration did.
 ///
 /// The previous API took a read event and an `Option<WriteEvent>`
 /// independently, so a caller could pass a write for an EOF read, or a write
 /// performed after the writer had latched closed. Both were silently ignored,
 /// which left the precondition living in a doc comment and in whatever each
-/// caller happened to do. Here those states are not representable, and
-/// [`advance_with`] never constructs one for a read it must not write.
+/// caller happened to do. [`advance_with`] enforces that precondition in one
+/// place: it passes [`Transition::Eof`] for a zero-length read and never calls
+/// the write closure or constructs [`Transition::Wrote`] for a writer that has
+/// already latched closed. The two-variant type does not by itself prevent
+/// code inside this module from constructing `Wrote` for a forbidden
+/// iteration; the guard in `advance_with` is what enforces the precondition.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Transition {
     /// A chunk was read while the writer was open, and this write resulted.
@@ -231,18 +234,21 @@ const fn closed_writer_flow(mode: TransferMode) -> Flow {
 
 /// Apply one transition to the state and report whether the loop continues.
 ///
-/// There is deliberately no `writer_open` check here: [`Transition::Wrote`]
-/// can only exist for a chunk read while the writer was open, because
-/// [`advance_with`] constructs it only from a permitted write outcome. The precondition is enforced
-/// once, where the decision is made, rather than re-checked defensively at the point
-/// of use — a second check would silently mask a caller that got it wrong.
+/// There is deliberately no `writer_open` check here: the guard in
+/// [`advance_with`] never constructs [`Transition::Wrote`] for a zero-length
+/// read or an already latched-closed writer, so the precondition is enforced
+/// once, where the decision is made, rather than re-checked defensively at the
+/// point of use — a second check here would silently mask a caller that got it
+/// wrong.
 ///
-/// "Only constructor" holds only while [`Transition`] and this function stay
-/// private to the module, so that claim is pinned by the doctests on the
-/// `mod pump_machine` declaration in `lib.rs`: it includes this file as a
-/// child module and shows the compiler refusing an attempt to build a
-/// transition and apply it from the parent. Widening either item, even to
-/// `pub(crate)`, makes its doctest fail.
+/// Keeping [`Transition`] and this function private to the module prevents
+/// external code from constructing a transition or applying one directly. The
+/// compile-fail doctests on the `mod pump_machine` declaration in `lib.rs` pin
+/// that external visibility only: they include this file as a child module and
+/// show the compiler refusing such access from the parent. Widening either
+/// item, even to `pub(crate)`, makes its doctest fail. They do not constrain
+/// code inside this module, so the guarantees here are properties of the guard
+/// in `advance_with` and its callers, not type-level impossibility.
 const fn step(state: &mut PumpState, transition: Transition) -> Flow {
     match transition {
         Transition::Eof => Flow::Stop,

@@ -20,7 +20,7 @@ from cuprum import (
 )
 from cuprum._pipeline_stream_fds import RUST_PUMP_TEARDOWN_FAILED_ACTION
 from cuprum.unittests._pump_backend_test_helpers import fake_pump_backend
-from cuprum.unittests._pump_fd_test_support import owned_fds
+from cuprum.unittests._pump_fd_test_support import duplicate_state_fds, owned_fds
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
@@ -60,9 +60,10 @@ async def _cancel_pump_with_failing_restore(
     task: asyncio.Task[bool] | None = None
     try:
         with owned_fds() as (reader_fd, writer_fd):
+            state_reader_fd, state_writer_fd = duplicate_state_fds(reader_fd, writer_fd)
             pump_state = _pipeline_stream_native_cleanup._RustPumpState(
-                reader_fd=reader_fd,
-                writer_fd=writer_fd,
+                reader_fd=state_reader_fd,
+                writer_fd=state_writer_fd,
                 blocking_mode_guard=typ.cast(
                     "_pipeline_stream_fds._BlockingModeGuard",
                     _FailingRestoreGuard(),

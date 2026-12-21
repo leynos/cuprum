@@ -59,12 +59,7 @@ def _missing_capability_dependencies(
         calls["python_pump"] += 1
         await asyncio.sleep(0)
 
-    def on_rust_fd_path_attempt() -> None:
-        """Record that extraction was reached before the capability veto."""
-        calls["rust_fd_path_attempts"] += 1
-
     return _PumpStreamDispatchDependencies(
-        on_rust_fd_path_attempt=on_rust_fd_path_attempt,
         raw_fd_extractor=extract,
         python_pump=fake_pump,
     )
@@ -101,7 +96,7 @@ def test_dispatch_declines_missing_pipeline_capability_before_handoff(
         lambda: True,
     )
     set_rust_availability_for_testing(is_available=True)
-    calls = {"python_pump": 0, "rust_fd_path_attempts": 0, "extractions": 0}
+    calls = {"python_pump": 0, "extractions": 0}
     events: list[PumpEvent] = []
     dependencies = _missing_capability_dependencies(calls)
     _forbid_native_handoff(monkeypatch)
@@ -120,7 +115,6 @@ def test_dispatch_declines_missing_pipeline_capability_before_handoff(
 
     assert calls == {
         "python_pump": 1,
-        "rust_fd_path_attempts": 1,
         "extractions": 2,
     }, f"unexpected capability-fallback dispatch work: {calls!r}"
     assert events == [

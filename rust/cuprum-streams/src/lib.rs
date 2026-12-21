@@ -33,15 +33,18 @@ mod ownership_tests;
 
 /// The pump machine's transition boundary.
 ///
-/// [`pump_machine`]'s `step` omits a `writer_open` check because a
-/// `Transition::Wrote` can only exist for a chunk read while the writer was
-/// open: `advance` is its only constructor. That holds only while `Transition`
-/// and `step` stay private to the module, so these doctests pin it. Each
-/// includes the module source as a child module, so the probe sits in the
-/// module's parent — exactly the relationship this crate root has with
-/// `pump_machine`, and exactly where a future caller would sit. The doctests
-/// live here rather than in `pump_machine.rs` because a file cannot include
-/// itself as a module.
+/// [`pump_machine`]'s `step` omits a `writer_open` check because
+/// `advance_with` is the guard that enforces the precondition: it never
+/// constructs `Transition::Wrote` for a zero-length read or a writer that has
+/// already latched closed. (`advance` is a test-only wrapper that calls
+/// `advance_with`.) Keeping `Transition` and `step` private to the module
+/// prevents external code from constructing or applying a transition directly,
+/// and these doctests pin that external visibility only; they do not constrain
+/// code inside the module. Each includes the module source as a child module,
+/// so the probe sits in the module's parent — exactly the relationship this
+/// crate root has with `pump_machine`, and exactly where a future caller would
+/// sit. The doctests live here rather than in `pump_machine.rs` because a file
+/// cannot include itself as a module.
 ///
 /// The positive control shows the parent can reach the `pub(crate)` items, so
 /// the include itself resolves:
