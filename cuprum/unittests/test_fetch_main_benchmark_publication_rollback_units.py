@@ -61,6 +61,7 @@ def _restore_pass(
         state=state,
         output_root=destination.parent,
         output_fd=parent_fd,
+        token_factory=lambda _length: "rollback-token",
         backup_signatures=backup_signatures or {},
         published_parents={destination.parent: identity(parent_fd)},
         backup_parents={destination: identity(parent_fd)},
@@ -292,6 +293,7 @@ def _run_rollback_with_racing_writer(
                 state=state,
                 output_root=tmp_path,
                 output_fd=output_fd,
+                token_factory=lambda _length: "rollback-token",
                 backup_signatures=(
                     {destination: backup_signature} if with_backup else {}
                 ),

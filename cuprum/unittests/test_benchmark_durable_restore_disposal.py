@@ -33,6 +33,7 @@ def _context(
         output_root_fd=output_fd,
         output_root_identity=identity(output_fd),
         cause=OSError("publication failed"),
+        token_factory=lambda _length: "durable-disposal-token",
     )
 
 
@@ -123,11 +124,14 @@ def test_clean_recovery_retries_transient_durable_disposal_failure(
 
 
 @ANCHORED_ONLY
+@pytest.mark.parametrize("interrupt_last", [False, True])
 def test_disposal_pass_keeps_earlier_failures_and_continues_after_os_error(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: pth.Path,
+    *,
+    interrupt_last: bool,
 ) -> None:
-    """False and raised errors remain visible while later backups are attempted."""
+    """Completed disposal diagnostics survive both success and interruption."""
     output_root = tmp_path / "output"
     staging_dir = tmp_path / "staging"
     output_root.mkdir()
@@ -136,7 +140,7 @@ def test_disposal_pass_keeps_earlier_failures_and_continues_after_os_error(
     backups = [output_root / f"{name}.backup" for name in ("a", "b", "c")]
     record = _PublishRecord(backups=dict(zip(destinations, backups, strict=True)))
     state = _RollbackState(
-        failures=[OSError("another restore failed")],
+        failures=[] if interrupt_last else [OSError("another restore failed")],
         restored=set(destinations),
         synced={output_root},
     )
@@ -154,6 +158,8 @@ def test_disposal_pass_keeps_earlier_failures_and_continues_after_os_error(
             return False
         if backup == backups[1]:
             raise backup_error
+        if interrupt_last:
+            raise KeyboardInterrupt
         return True
 
     monkeypatch.setattr(durability, "_sync_rollback_directories", lambda *_: None)
@@ -173,9 +179,15 @@ def test_disposal_pass_keeps_earlier_failures_and_continues_after_os_error(
     assert str(backups[1]) in report, "the raised-error backup path must be reported"
     assert "backup permission denied" in report, "the original OS error must survive"
     assert "unlink refused" in report, "the original error notes must survive"
-    assert destinations[2] not in record.backups, (
-        "the later successful backup is cleared"
-    )
+    if interrupt_last:
+        assert "KeyboardInterrupt" in report, "the interruption must be reported"
+        assert record.backups[destinations[2]] == backups[2], (
+            "the interrupted backup disposal must retain its tracking"
+        )
+    else:
+        assert destinations[2] not in record.backups, (
+            "the later successful backup is cleared"
+        )
     assert record.backups[destinations[0]] == backups[0], (
         "the refused backup stays tracked"
     )

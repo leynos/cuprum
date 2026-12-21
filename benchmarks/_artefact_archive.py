@@ -64,7 +64,7 @@ if typ.TYPE_CHECKING:
     import collections.abc as cabc
     import pathlib as pth
 
-type TokenFactory = cabc.Callable[[int], str]  # basename source, n hex chars
+type TokenFactory = cabc.Callable[[int], str]  # shared source; n is token size
 
 __all__ = ["RollbackIncompleteError", "extract_artefact_archive"]
 
@@ -299,9 +299,10 @@ def extract_artefact_archive(
     limits : ArchiveLimits
         Expanded-size and member-count ceilings enforced during extraction.
     token_factory : collections.abc.Callable[[int], str]
-        Source of the generated staging and payload basenames. The default at
-        the composition root is ``secrets.token_hex``; inject a deterministic
-        source in tests instead of reading randomness a second way.
+        Shared source for generated staging, payload, backup, restore, and
+        manifest basenames. The default at the composition root is
+        ``secrets.token_hex``; inject a deterministic source in tests instead
+        of reading randomness a second way.
 
     Returns
     -------

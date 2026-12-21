@@ -201,6 +201,7 @@ def _manifest_target(context: _RecoveryContext) -> ManifestTarget:
         output_root=context.output_root,
         output_fd=context.output_root_fd,
         output_identity=context.output_root_identity,
+        token_factory=context.token_factory,
     )
 
 

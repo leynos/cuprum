@@ -1,7 +1,8 @@
 """Generated sibling basenames for benchmark artefact publication.
 
-Backups and restore temporaries receive random single-component basenames so
-they cannot collide with planned destinations or another writer's entries.
+Backups, restore temporaries, and manifest temporaries receive random
+single-component basenames so they cannot collide with planned destinations
+or another writer's entries.
 """
 
 from __future__ import annotations
@@ -12,7 +13,7 @@ import typing as typ
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
-#: Source of generated sibling basenames; *n* is the requested hex length.
+#: Source of generated sibling basenames; *n* is the requested token size.
 type TokenFactory = cabc.Callable[[int], str]
 
 

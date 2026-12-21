@@ -17,7 +17,9 @@ pytestmark = ANCHORED_ONLY
 
 def _target(root: pth.Path, root_fd: int) -> ManifestTarget:
     """Build the pinned manifest target for *root_fd*."""
-    return ManifestTarget(root, root_fd, identity(root_fd))
+    return ManifestTarget(
+        root, root_fd, identity(root_fd), lambda _length: "manifest-token"
+    )
 
 
 def test_backup_inspection_rejects_replaced_ancestor(

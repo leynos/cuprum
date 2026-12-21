@@ -15,6 +15,7 @@ import stat
 import typing as typ
 
 if typ.TYPE_CHECKING:
+    import collections.abc as cabc
     import pathlib as pth
 
 
@@ -111,6 +112,8 @@ class _RecoveryContext:
         Device and inode identity *output_root_fd* must still report.
     cause : BaseException
         The failure that aborted publication.
+    token_factory : collections.abc.Callable[[int], str]
+        Shared source for backup, restore, and manifest temporary names.
     """
 
     staging_dir: pth.Path
@@ -119,6 +122,7 @@ class _RecoveryContext:
     output_root_fd: int
     output_root_identity: tuple[int, int]
     cause: BaseException
+    token_factory: cabc.Callable[[int], str]
 
 
 def _record_unique_identity(

@@ -67,6 +67,7 @@ def _sync_scenario(
             output_root_fd=output_fd,
             output_root_identity=rollback_sync.identity(output_fd),
             cause=RuntimeError("publication failed"),
+            token_factory=lambda _length: "rollback-token",
         )
         state = _RollbackState(changed={conflicting_destination, unrelated_destination})
         yield record, state, context, conflicting_destination, unrelated_destination

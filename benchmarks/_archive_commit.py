@@ -322,6 +322,7 @@ def commit_outputs(
         output_root=target.output_root,
         output_fd=target.output_fd,
         output_identity=root_identity,
+        token_factory=publication.token_factory,
     )
     publisher = _publisher(
         target=target,

@@ -10,15 +10,11 @@ from __future__ import annotations
 
 import dataclasses as dc
 import os
-import secrets
 import typing as typ
 
 from benchmarks._archive_durability import finalize_recovery
 from benchmarks._archive_exclusive import _open_exclusive_at
-from benchmarks._archive_fs import (
-    closing_descriptor,
-    identity,
-)
+from benchmarks._archive_fs import closing_descriptor, identity
 from benchmarks._archive_ownership import (
     _classify_ownership,
     _discard_restore_temporary,
@@ -59,6 +55,7 @@ if typ.TYPE_CHECKING:
     import collections.abc as cabc
     import pathlib as pth
 
+    #: Shared source for backup, restore-temporary, and manifest names.
     type TokenFactory = cabc.Callable[[int], str]
 
 
@@ -72,7 +69,7 @@ class _RollbackPass:
     state: _RollbackState
     output_root: pth.Path
     output_fd: int
-    token_factory: TokenFactory = secrets.token_hex
+    token_factory: TokenFactory
     backup_signatures: cabc.Mapping[pth.Path, _FileSignature] = dc.field(
         default_factory=dict
     )
@@ -351,7 +348,7 @@ def recover_publication(
     record: _PublishRecord,
     *,
     context: _RecoveryContext,
-    token_factory: TokenFactory = secrets.token_hex,
+    token_factory: TokenFactory | None = None,
 ) -> None:
     """Roll back publication, retaining staging when recovery is incomplete.
 
@@ -363,8 +360,10 @@ def recover_publication(
     context : _RecoveryContext
         The staging tree, output root, and originating failure to report
         against.
-    token_factory : TokenFactory
-        Source of generated restore-temporary basenames.
+    token_factory : TokenFactory or None
+        Optional override for generated restore-temporary and recovery-manifest
+        names. When omitted, recovery uses the source already carried by
+        *context*.
 
     Raises
     ------
@@ -372,6 +371,8 @@ def recover_publication(
         If any destination could not be settled, or an interruption stopped
         recovery. Staging and the manifests that describe it are retained.
     """  # ruff: ignore[docstring-extraneous-exception] - raised by raise_incomplete.
+    if token_factory is not None:
+        context = dc.replace(context, token_factory=token_factory)
     state = _RollbackState()
     rollback = _RollbackPass(
         published=record.published,
@@ -380,7 +381,7 @@ def recover_publication(
         state=state,
         output_root=context.output_root,
         output_fd=context.output_root_fd,
-        token_factory=token_factory,
+        token_factory=context.token_factory,
         backup_signatures=record.backup_signatures,
         published_parents=record.published_parents,
         backup_parents=record.backup_parents,

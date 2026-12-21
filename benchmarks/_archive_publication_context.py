@@ -8,7 +8,6 @@ these helpers build the recovery context handed to rollback.
 from __future__ import annotations
 
 import dataclasses as dc
-import secrets
 import typing as typ
 
 from benchmarks._archive_state import _RecoveryContext
@@ -20,7 +19,8 @@ if typ.TYPE_CHECKING:
     from benchmarks._archive_publication import PublicationTarget
     from benchmarks._archive_state import _PublishRecord
 
-#: Source of generated backup and restore basenames; *n* is the hex length.
+#: Source for generated staging, payload, backup, restore, and manifest names;
+#: *n* is the requested token size.
 type TokenFactory = cabc.Callable[[int], str]
 
 
@@ -41,7 +41,8 @@ class Publication:
         Borrowed descriptor for the pinned staging directory; manifest
         operations run relative to it.
     token_factory : collections.abc.Callable[[int], str]
-        Source of generated backup and restore sibling basenames.
+        Shared source for generated staging, payload, backup, restore, and
+        manifest names.
     on_retired : collections.abc.Callable[[str], None] or None
         Called with each payload basename after its rename succeeds.
     on_manifest_created : collections.abc.Callable[[tuple[int, int]], None] or None
@@ -53,7 +54,7 @@ class Publication:
     record: _PublishRecord
     staging_dir: pth.Path
     staging_fd: int
-    token_factory: TokenFactory = secrets.token_hex
+    token_factory: TokenFactory
     on_retired: cabc.Callable[[str], None] | None = None
     on_manifest_created: cabc.Callable[[tuple[int, int]], None] | None = None
 
@@ -72,4 +73,5 @@ def _recovery_context(
         output_root_fd=target.output_fd,
         output_root_identity=root_identity,
         cause=cause,
+        token_factory=publication.token_factory,
     )

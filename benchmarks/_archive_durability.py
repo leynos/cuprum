@@ -62,7 +62,7 @@ def _discard_durable_restores(
     *,
     output_fd: int,
     output_root: pth.Path,
-) -> dict[pth.Path, tuple[pth.Path, Exception | None]]:
+) -> cabc.Iterator[tuple[pth.Path, pth.Path, Exception | None]]:
     """Discard the backups of restores whose directory sync has returned.
 
     This runs as its own step after the sync pass, so the sync records only
@@ -71,13 +71,13 @@ def _discard_durable_restores(
     only durable copy; an interrupted sync pass therefore keeps every backup
     whose durability was never established.
 
-    Returns
-    -------
-    dict[pathlib.Path, tuple[pathlib.Path, Exception or None]]
-        Backups whose disposal failed and remain tracked in *record*, with an
-        ordinary disposal error when one was raised.
+    Yields
+    ------
+    tuple[pathlib.Path, pathlib.Path, Exception or None]
+        Failed destination, retained backup, and any ordinary disposal error.
+        Each failure is yielded before attempting the next backup, so a later
+        interruption cannot discard a completed disposal diagnostic.
     """
-    failed: dict[pth.Path, tuple[pth.Path, Exception | None]] = {}
     for destination in sorted(d for d in state.restored if d.parent in state.synced):
         backup = record.backups.get(destination)
         if backup is None:
@@ -91,14 +91,13 @@ def _discard_durable_restores(
                 output_root=output_root,
             )
         except (OSError, ValueError) as error:
-            failed[destination] = (backup, error)
+            yield destination, backup, error
             continue
         if removed:
             _forget_backup(record, destination)
             state.restored.discard(destination)
         else:
-            failed[destination] = (backup, None)
-    return failed
+            yield destination, backup, None
 
 
 def discard_settled_backups(
@@ -193,17 +192,20 @@ def _discard_after_sync(
     state: _RollbackState,
     context: _RecoveryContext,
 ) -> None:
-    """Discard durable backups, recording any interruption or failure."""
+    """Discard durable backups while retaining diagnostics across interruptions."""
+    failed: dict[pth.Path, tuple[pth.Path, Exception | None]] = {}
     try:
-        failed = _discard_durable_restores(
+        for destination, backup, error in _discard_durable_restores(
             record,
             state,
             output_fd=context.output_root_fd,
             output_root=context.output_root,
-        )
-        _record_early_disposal_failures(state, failed)
+        ):
+            failed[destination] = (backup, error)
     except BaseException as exc:  # ruff: ignore[blind-except] - interruptions must retain staging.
         state.failures.append(exc)
+    finally:
+        _record_early_disposal_failures(state, failed)
 
 
 def _backup_cleanup_failure(

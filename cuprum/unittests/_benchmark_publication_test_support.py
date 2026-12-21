@@ -37,6 +37,34 @@ def parent_descriptor(directory: pth.Path) -> cabc.Generator[int, None, None]:
         yield descriptor
 
 
+def capture_manifest_replacements(
+    monkeypatch: pytest.MonkeyPatch,
+) -> list[tuple[str, str]]:
+    """Record atomic source and destination names for recovery manifests."""
+    replacements: list[tuple[str, str]] = []
+    real_replace = os.replace
+
+    def capture(
+        source: str,
+        destination: str,
+        *,
+        src_dir_fd: int | None = None,
+        dst_dir_fd: int | None = None,
+    ) -> None:
+        """Record manifest renames before delegating the real operation."""
+        if destination in {"manifest.json", "unresolved.json"}:
+            replacements.append((source, destination))
+        real_replace(
+            source,
+            destination,
+            src_dir_fd=src_dir_fd,
+            dst_dir_fd=dst_dir_fd,
+        )
+
+    monkeypatch.setattr("benchmarks._archive_manifests.os.replace", capture)
+    return replacements
+
+
 def write_a_and_signature(
     directory: pth.Path,
 ) -> tuple[pth.Path, _FileSignature]:

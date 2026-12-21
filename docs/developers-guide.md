@@ -5116,6 +5116,8 @@ pinned root, and is a no-op on Windows. Restore temporaries are verified before
 installation. Created directories are removed only while their identities are
 unchanged and they are empty. Cleanup continues through independent removal and
 sync failures, then reports incomplete recovery while retaining staging.
+Disposal failures already collected remain in that report if a later disposal
+is interrupted.
 
 - The transaction's generated properties live in
   `cuprum/unittests/test_fetch_main_benchmark_publication_properties.py` and
@@ -5219,11 +5221,12 @@ The behavioural contracts that matter when changing extraction are:
   operations use; the lifecycle module owns the normal exit, the retained tree
   after an incomplete rollback, and the descriptor close.
 - `extract_artefact_archive` takes a `token_factory` (`TokenFactory`) that
-  supplies the generated staging and payload basenames. The only production
-  default is `secrets.token_hex`, supplied at the composition root; tests
-  inject a deterministic source instead of reading randomness a second way. The
-  returned value must be a single path component, and a member may not claim
-  the staging prefix `.artefact-` under any case folding.
+  supplies generated staging, payload, backup, restore-temporary, and manifest
+  basenames. The only production default is `secrets.token_hex`, supplied at
+  the composition root; tests inject a deterministic source instead of reading
+  randomness a second way. The returned value must be a single path component,
+  and a member may not claim the staging prefix `.artefact-` under any case
+  folding.
 - The archive and artefact modules and their responsibilities are recorded in
   the [repository layout](repository-layout.md).
 - `benchmarks/_github_http.py` — authenticated GitHub request construction,

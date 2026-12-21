@@ -17,12 +17,12 @@ import dataclasses as dc
 import errno
 import json
 import os
-import secrets
 import stat
 import typing as typ
 
 from benchmarks._archive_fs import closing_descriptor, identity
 from benchmarks._archive_manifest_directory import _MANIFEST_NAME, _UNRESOLVED_NAME
+from benchmarks._archive_naming import TokenFactory, random_sibling_name
 from benchmarks._archive_state import _signature_of
 from benchmarks._archive_sync import _sync_directory_descriptor
 from benchmarks._archive_walk import open_existing_parent
@@ -47,11 +47,14 @@ class ManifestTarget:
         syncs this descriptor rather than reopening the root by path.
     output_identity : tuple[int, int]
         Device and inode identity *output_fd* must still report.
+    token_factory : TokenFactory
+        Transaction-scoped source for validated manifest temporary names.
     """
 
     output_root: pth.Path
     output_fd: int
     output_identity: tuple[int, int]
+    token_factory: TokenFactory
 
 
 @dc.dataclass(frozen=True, slots=True)
@@ -110,9 +113,14 @@ def _write_json(
     manifest_fd: int,
     name: str,
     payload: cabc.Mapping[str, object],
+    *,
+    token_factory: TokenFactory,
 ) -> None:
-    """Write *payload* to *name* below *manifest_fd* through a durable sibling."""
-    candidate = f".{name}.{secrets.token_hex(8)}"
+    """Write *payload* through a validated, durable sibling name."""
+    candidate = random_sibling_name(
+        f".{name}",
+        token_factory=token_factory,
+    )
     owned_name: str | None = None
     try:
         descriptor = os.open(
@@ -188,12 +196,10 @@ def write_backup_manifest(
     staging_fd: int,
     target: ManifestTarget,
 ) -> None:
-    """Record where each recovery backup lives beside its destination.
+    """Record each destination-local recovery backup.
 
-    The manifest directory must already exist, because creating it is part of
-    preparing the staging tree rather than of writing the record. Recovery
-    rewrites the same file with the backups that remain, so one writer serves
-    both the initial record and the refresh.
+    The manifest directory must exist before writing. Recovery refreshes the
+    record with the backups that remain.
 
     Parameters
     ----------
@@ -204,19 +210,21 @@ def write_backup_manifest(
     staging_fd : int
         Borrowed, readable descriptor for the staging directory.
     target : ManifestTarget
-        Pinned output root descriptor and identity; destinations are recorded
-        relative to its path and durability syncs its descriptor.
+        Pinned output-root descriptor, identity, and transaction token source;
+        destinations are relative to its path and durability syncs the descriptor.
 
     Raises
     ------
     OSError
-        If the manifest cannot be written, the output root identity changed,
-        or a sync fails.
+        If writing, root validation, or a sync fails.
+    ValueError
+        If the token factory returns a suffix that is not one path component.
     """  # ruff: ignore[docstring-extraneous-exception] - delegated write raises OSError.
     _write_json(
         manifest_fd,
         _MANIFEST_NAME,
         _manifest_entries(backups, output_root=target.output_root),
+        token_factory=target.token_factory,
     )
     _sync_manifest_chain(manifest_fd, staging_fd, target)
 
@@ -364,21 +372,27 @@ def write_unresolved_manifest(
     staging_fd : int
         Borrowed, readable descriptor for the staging directory.
     target : ManifestTarget
-        Pinned output root descriptor and identity used for the durability
-        sync.
+        Pinned output-root descriptor, identity, and transaction token source
+        for durability sync and temporary naming.
     outputs : UnresolvedDestinations
         The removal, unknown-ownership, and pending destination sets.
 
     Raises
     ------
     OSError
-        If the manifest cannot be written, the output root identity changed,
-        or a sync fails.
+        If writing, root validation, or a sync fails.
+    ValueError
+        If the token factory returns a suffix that is not one path component.
     """  # ruff: ignore[docstring-extraneous-exception] - delegated write raises OSError.
     manifest = {
         "removals": sorted(str(destination) for destination in outputs.removals),
         "unknown": sorted(str(destination) for destination in outputs.unknown),
         "pending": sorted(str(destination) for destination in outputs.pending),
     }
-    _write_json(manifest_fd, _UNRESOLVED_NAME, manifest)
+    _write_json(
+        manifest_fd,
+        _UNRESOLVED_NAME,
+        manifest,
+        token_factory=target.token_factory,
+    )
     _sync_manifest_chain(manifest_fd, staging_fd, target)

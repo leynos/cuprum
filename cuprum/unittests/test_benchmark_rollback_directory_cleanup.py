@@ -33,6 +33,7 @@ def _cleanup_context(output_root: pth.Path, output_fd: int) -> _RecoveryContext:
         output_root_fd=output_fd,
         output_root_identity=identity(output_fd),
         cause=OSError("publication failed"),
+        token_factory=lambda _length: "rollback-token",
     )
 
 

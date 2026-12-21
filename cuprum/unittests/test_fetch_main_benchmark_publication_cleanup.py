@@ -209,6 +209,7 @@ def test_manifest_write_is_atomic_and_removes_its_temporary(
                     output_root=tmp_path,
                     output_fd=output_fd,
                     output_identity=identity(output_fd),
+                    token_factory=lambda _length: "manifest-token",
                 )
 
                 def fail_replace(
@@ -261,6 +262,7 @@ def test_manifest_write_syncs_the_parent_directory(
                     output_root=tmp_path,
                     output_fd=output_fd,
                     output_identity=identity(output_fd),
+                    token_factory=lambda _length: "manifest-token",
                 )
                 events: list[str] = []
 
