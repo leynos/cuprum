@@ -1610,5 +1610,5 @@ routing from the process handle. Supervised teardown preserves a published
 writer failure and retrieves the outcome of an abandoned settlement. The drain
 tests now verify that their observation double receives an actual abandonment
 event before relying on negative checks. Fixture cleanup retains worker handles
-because PID reuse within a clock tick can defeat a start-time check. Full
-validation of the combined changes and renewed assessments are pending.
+because PID reuse within a clock tick can defeat a start-time check. The
+combined changes passed all six local gates. Renewed assessments are pending.

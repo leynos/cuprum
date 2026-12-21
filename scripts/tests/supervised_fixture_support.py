@@ -257,11 +257,12 @@ def collect_output(
     Raises
     ------
     AssertionError
-        If output remains open past the collection deadline or the process
-        has no recorded status.
+        If the first collection times out but cleanup succeeds, or the
+        process has no recorded status.
     subprocess.TimeoutExpired
-        If the process is still holding its output pipes after the bounded
-        cleanup retry.
+        If the cleanup retry expires before the fixture exits or its output
+        pipes close. A worker can inherit those pipes and keep them open
+        after the fixture exits.
     """  # ruff: ignore[docstring-extraneous-exception] - the retry's communicate call may propagate TimeoutExpired.
     try:
         stdout, stderr = process.communicate(timeout=5.0)
