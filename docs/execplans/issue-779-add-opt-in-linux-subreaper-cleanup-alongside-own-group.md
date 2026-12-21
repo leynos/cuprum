@@ -168,7 +168,7 @@ A new logger channel records:
   command exists);
 - `cuprum.supervised_cleanup_incomplete` when the supervisor's own budget
   expires, a signal is refused, or a child cannot be reaped, naming bounded
-  counts and the survivor identifiers;
+  counts and the detected survivor identifiers;
 - `cuprum.supervised_cleanup_allowance_expired` when the library's wait for the
   supervisor expires and the supervisor is force-killed.
 
@@ -201,10 +201,13 @@ Invariants:
   and `wait4` resource usage, not the supervisor's.
 - I2: Every signal cleanup sends targets an unreaped direct child of the
   supervisor, so identity reuse cannot redirect it.
-- I3: The supervisor reaps every child it kills and never reaps a non-child.
-- I4: An ordinary command exit stops surviving descendants before the run
-  returns, or reports them as incomplete cleanup when the allowance expires
-  first; inherited pipes reach EOF unless a survivor is reported.
+- I3: The supervisor reaps its children within the cleanup budget and never
+  reaps a non-child. It reports failed reaps and budget exhaustion.
+- I4: On ordinary command exit the supervisor stops descendants within its
+  subtree and reports detected survivors as incomplete cleanup. Inherited pipes
+  reach EOF once all writers close. A descendant reparented outside the subtree
+  can escape detection and retain a writer, so silence from cleanup diagnostics
+  guarantees neither reaping nor EOF.
 - I5: Timeout and cancellation still raise `TimeoutExpired` / `CancelledError`
   after shielded cleanup completes.
 - I6: `INHERIT`, `OWN_GROUP`, and detached launch are unchanged.
@@ -253,7 +256,7 @@ differs; injected-double tests assert the double was actually called.
 - A descendant that is ptraced by an external tracer can be reparented outside
   the supervisor. Documented as out of reach.
 - Deeply nested detached chains need several kill/reap rounds. The forced
-  budget bounds them and reports survivors.
+  budget bounds them and reports detected survivors.
 
 ## Progress
 
