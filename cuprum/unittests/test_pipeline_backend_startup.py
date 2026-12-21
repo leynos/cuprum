@@ -33,7 +33,12 @@ def test_missing_backend_with_eof_reader(backend: str, expected: str) -> None:
     )
 
 
+@pytest.mark.parametrize("timeout", [None, 6.0])
+@pytest.mark.parametrize("as_bytes", [False, True], ids=["text", "bytes"])
 def test_missing_backend_never_spawns_stages(
+    timeout: float | None,
+    *,
+    as_bytes: bool,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Backend resolution fails within startup before any subprocess is created."""
@@ -46,9 +51,10 @@ def test_missing_backend_never_spawns_stages(
     )
     spawn = mock.AsyncMock()
     monkeypatch.setattr(_pipeline_internals, "_spawn_pipeline_processes", spawn)
+    run = pipeline.run_bytes_sync if as_bytes else pipeline.run_sync
     with (
         scoped(ScopeConfig(allowlist=frozenset([environment.program]))),
         pytest.raises(ImportError, match="CUPRUM_STREAM_BACKEND"),
     ):
-        pipeline.run_sync()
+        run(timeout=timeout)
     spawn.assert_not_awaited()

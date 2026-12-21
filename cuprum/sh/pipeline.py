@@ -172,6 +172,8 @@ class Pipeline:
             If ``output`` is combined with deprecated flags, or if it names a
             ``stdin``/``stdout``/``stderr`` target, which pipeline stages do
             not honour.
+        ImportError
+            If Rust is forced but unavailable. No pipeline stage starts.
         PermissionError
             If a pipeline command is not allowed by the active scope.
         TimeoutError
@@ -239,6 +241,8 @@ class Pipeline:
             If ``output`` is combined with deprecated flags, or if it names a
             ``stdin``/``stdout``/``stderr`` target, which pipeline stages do
             not honour.
+        ImportError
+            If Rust is forced but unavailable. No pipeline stage starts.
         PermissionError
             If a pipeline command is not allowed by the active scope.
         TimeoutError
@@ -295,6 +299,8 @@ class Pipeline:
         ------
         ValueError
             If ``output.on_line`` is set.
+        ImportError
+            If Rust is forced but unavailable. No pipeline stage starts.
         PermissionError
             If a pipeline command is not allowed by the active scope.
         TimeoutError
@@ -361,6 +367,8 @@ class Pipeline:
             error names :meth:`run_bytes` as the asynchronous alternative.
         ValueError
             If ``output.on_line`` is set.
+        ImportError
+            If Rust is forced but unavailable. No pipeline stage starts.
         PermissionError
             If a pipeline command is not allowed by the active scope.
         TimeoutError

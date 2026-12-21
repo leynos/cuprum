@@ -5599,27 +5599,15 @@ Most applications should leave the backend on `auto`. The
   logger, whose `resolved_backend` field names the pathway.
 - `python`: forces the pure Python pathway, for example when debugging or
   reproducing an issue from a pure Python installation.
-- `rust`: requires the native extension. When it is absent, the hop's own task
-  raises `ImportError` rather than substituting the whole pathway. Even when it
-  is present, the extension selects the Rust backend but an individual hop can
-  still decline and run on the Python pump, with no error reaching the caller,
-  as described below. For the absent-extension case, whether the error reaches
-  the caller depends on the pipeline's shape. The error stops the hop before it
-  closes that pipe, and the failing hop does not cancel the stages around it:
-  the run waits for every stage to exit, and only then reports the hop's
-  `ImportError`. An upstream stage that keeps writing can therefore fill the
-  unread pipe, and a normal downstream stage that reads until end of input
-  never receives it, so either may hold the run open — no stage has to
-  misbehave for this. With a `timeout=` such a run can end in `TimeoutExpired`,
-  while `cuprum._backend` logs only that Rust was requested and is unavailable,
-  not the `ImportError`; without one it may not end at all. Give every pipeline
-  that a test runs with `rust` a deadline, and catch `TimeoutExpired` as well as
-  `ImportError` around it.
+- `rust`: requires the native extension. If it is unavailable, the pipeline
+  raises `ImportError` before starting any stage. This also applies when the
+  downstream command reads until end of input and the pipeline has no deadline.
+  If the extension is available, an individual hop can still decline the native
+  handoff and use the Python pump.
 
 Set `CUPRUM_STREAM_BACKEND` before first backend resolution in the process.
-Cuprum resolves the backend once and caches it, so later changes have no
-effect. Resolution is lazy: it happens at the first inter-stage pipeline hop,
-not when `cuprum` is imported.
+Cuprum resolves the backend during pipeline startup and caches the choice for
+the process. Importing `cuprum` alone does not select a backend.
 
 The backend applies only to inter-stage pipeline pumping. The Rust pathway runs
 outside the global interpreter lock (GIL) on a dedicated worker pool that
@@ -5757,10 +5745,9 @@ status and recorded backend rather than assuming the run took the path the
 value names.
 
 Setting the variable with `monkeypatch.setenv` inside a running test is not
-enough once a hop has resolved the backend: the cached answer wins. The cache
-is process-wide, so one resolved hop fixes the backend for every later test in
-that interpreter. A fixture that sets the variable before the process's first
-pipeline still takes effect, because resolution is lazy.
+enough once a pipeline has resolved the backend. The cached choice applies to
+every later test in that interpreter. A fixture that sets the variable before
+the process's first pipeline still takes effect, because resolution is lazy.
 
 There is no public in-process reset. Cuprum's own tests use a private
 `cuprum._testing` seam, but it is not supported API, and it does not override
@@ -6297,16 +6284,10 @@ the extension is not installed, instead of silently using the fallback. Check
 the installation with `is_rust_available()`, or set `CUPRUM_STREAM_BACKEND` to
 `auto` to fall back to the Python pathway automatically.
 
-The error is raised in the failing hop's task, after the stages have started,
-and it stops that hop before it closes the pipe. A failed hop does not cancel
-the stages around it: the run waits for every stage to exit before it reports.
-An upstream stage that keeps writing can therefore fill the unread pipe, and a
-normal downstream stage that reads until end of input never receives it — no
-stage has to misbehave for the run to hang. With a `timeout=` such a run can
-end in `TimeoutExpired`; the `cuprum._backend` log then records that Rust was
-requested and is unavailable alongside a structured warning event, but not the
-`ImportError` itself. Without a deadline the run may not end at all. Give such
-a pipeline a deadline, and handle `TimeoutExpired` alongside `ImportError`.
+Cuprum logs a warning on `cuprum._backend` and raises the error before any
+stage starts. Catch `ImportError` around the run without setting a pipeline
+deadline. A declined native handoff after successful backend selection uses the
+Python pump instead.
 
 #### Hops use the Python fallback on Windows
 
