@@ -3842,9 +3842,11 @@ design decisions guide these adapters:
   event fields, not labels. The group-teardown counter adds the closed
   `GroupTeardownOutcome` category as an `outcome` label — bounded by
   construction, so a teardown left holding a process is countable without the
-  pid, which would shatter the series. It and the `cuprum_group_settle_seconds`
-  histogram are built by `_group_teardown_operations` rather than the
-  unit-counter path, so the metric name keeps one definition. The
+  pid, which would shatter the series. `_group_teardown_operations` builds that
+  counter and chooses the duration series. Group waits retain
+  `cuprum_group_settle_seconds`. Supervised cleanup uses
+  `cuprum_supervised_cleanup_seconds` so the two populations stay separate
+  without changing the registered labels on an existing histogram. The
   standard-stream-error counter carries the bounded `error_category` label,
   because the boundary that failed — not the exception class, which several
   boundaries share — is what an operator filters on. The resource-measurement

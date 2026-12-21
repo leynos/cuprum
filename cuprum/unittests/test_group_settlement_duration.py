@@ -308,8 +308,7 @@ def _assert_the_duration_is_the_wait_measured(call: tuple[object, ...]) -> None:
     assert duration_labels == {
         "program": "echo",
         "project": "unknown",
-        "outcome": "settlement_timeout",
     }, (
-        "the duration must carry the same low-cardinality labels as the counter, "
+        "the group duration must keep its original program and project labels, "
         f"and no pid; got {duration_labels!r}"
     )

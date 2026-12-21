@@ -3,7 +3,7 @@
 Both contract-verification scripts check the same thing: a supervised run that
 is handed *our* stdout and stderr descriptors really writes into them, and its
 descendants keep writing into them while cleanup runs. That check needs the
-process's own descriptors redirected to a pipe for the duration of one run, and
+process's own descriptors redirected to separate files for one run, and
 redirected back however the run ends — including when the run raises.
 
 It lives here rather than in either script because the two scripts are separate
@@ -16,7 +16,9 @@ caller supplies the run as a thunk.
 
 from __future__ import annotations
 
+import contextlib
 import os
+import tempfile
 import typing as typ
 
 if typ.TYPE_CHECKING:
@@ -25,54 +27,77 @@ if typ.TYPE_CHECKING:
     from cuprum import ExecutionContext
 
 
-def run_with_inherited_output(run: cabc.Callable[[], typ.Any]) -> tuple[typ.Any, str]:
-    """Run *run* with stdout and stderr redirected into a pipe, and read it back.
+@contextlib.contextmanager
+def _redirect_descriptor(source: int, target: int) -> cabc.Iterator[None]:
+    """Restore one descriptor even when a later acquisition or the run fails."""
+    saved = os.dup(target)
+    try:
+        os.dup2(source, target)
+        yield
+    finally:
+        try:
+            os.dup2(saved, target)
+        finally:
+            os.close(saved)
 
-    Both real descriptors are saved, redirected to one pipe, and restored in a
-    ``finally`` that also closes the pipe's write end, so a failure inside
-    *run* leaves the process's descriptors as it found them. Every descriptor
-    is closed by the frame that acquired it, so a run that raises releases the
-    read end too rather than leaking it with the exception.
+
+def run_with_inherited_output[T](run: cabc.Callable[[], T]) -> tuple[T, str, str]:
+    """Run with separate inherited files, then return both complete transcripts.
+
+    Temporary files preserve stream identity without pipe capacity or EOF waits:
+    a surviving descendant cannot prevent this probe from reporting its result.
+    Nested acquisition frames restore both descriptors if setup or the run fails.
 
     Parameters
     ----------
-    run:
+    run : collections.abc.Callable[[], T]
         A zero-argument callable that performs the supervised run and returns
         its result. It must not touch the process's descriptors itself.
 
     Returns
     -------
-    tuple[typing.Any, str]
-        Whatever *run* returned, and everything written to the inherited
-        descriptors, decoded as UTF-8 with replacement.
+    tuple[T, str, str]
+        The callable's result, stdout, and stderr, decoded as UTF-8 with
+        replacement.
     """
-    read_fd, write_fd = os.pipe()
-    try:
-        # Each descriptor is guarded by the frame that acquires it, so a failure
-        # partway through the setup releases only what actually exists. The
-        # read end is closed by the outer frame: the read happens after the
-        # redirection is undone, and a run that raises must not leak it.
-        saved_out = os.dup(1)
-        try:
-            saved_err = os.dup(2)
-            try:
-                os.dup2(write_fd, 1)
-                os.dup2(write_fd, 2)
-                os.close(write_fd)
-                write_fd = -1
-                result = run()
-            finally:
-                os.dup2(saved_out, 1)
-                os.dup2(saved_err, 2)
-                os.close(saved_err)
-        finally:
-            os.close(saved_out)
-        data = os.read(read_fd, 65536).decode("utf-8", "replace")
-        return result, data
-    finally:
-        os.close(read_fd)
-        if write_fd >= 0:
-            os.close(write_fd)
+    with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
+        with (
+            _redirect_descriptor(stdout.fileno(), 1),
+            _redirect_descriptor(stderr.fileno(), 2),
+        ):
+            result = run()
+        stdout.seek(0)
+        stderr.seek(0)
+        return (
+            result,
+            stdout.read().decode("utf-8", "replace"),
+            stderr.read().decode("utf-8", "replace"),
+        )
+
+
+def require_inherited_output(stdout: str, stderr: str) -> None:
+    """Require the coverage markers on their own inherited streams.
+
+    Parameters
+    ----------
+    stdout : str
+        Transcript read from the caller's stdout descriptor.
+    stderr : str
+        Transcript read from the caller's stderr descriptor.
+
+    Raises
+    ------
+    SystemExit
+        If either marker is missing or appears on the other stream.
+    """  # ruff: ignore[docstring-extraneous-exception] - require raises SystemExit.
+    require(
+        condition="coverage: 87.5%" in stdout and "coverage-note" not in stdout,
+        message=f"inherited stdout was misrouted: {stdout!r}",
+    )
+    require(
+        condition="coverage-note" in stderr and "coverage: 87.5%" not in stderr,
+        message=f"inherited stderr was misrouted: {stderr!r}",
+    )
 
 
 def supervised_context(
@@ -168,6 +193,7 @@ __all__ = [
     "is_running",
     "require",
     "require_dead",
+    "require_inherited_output",
     "run_with_inherited_output",
     "supervised_context",
 ]

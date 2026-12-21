@@ -26,7 +26,10 @@ from supervised_contract_inherit import (
 from supervised_contract_inherit import (
     require as _require,
 )
-from supervised_contract_inherit import run_with_inherited_output
+from supervised_contract_inherit import (
+    require_inherited_output,
+    run_with_inherited_output,
+)
 from supervised_contract_inherit import supervised_context as _context
 
 # Sibling import: the workflow runs this file by path, so `scripts/` is
@@ -58,8 +61,8 @@ def _python_command() -> SafeCmdBuilder:
 
 def _check_inherited(python: SafeCmdBuilder, env: dict[str, str]) -> None:
     """Verify direct descriptor inheritance for stdout and stderr."""
-    result, data = run_with_inherited_output(
-        lambda: python("-c", _CHILD).run_sync(
+    result, stdout, stderr = run_with_inherited_output(
+        lambda: python("-I", "-S", "-c", _CHILD).run_sync(
             context=_context(env=env),
             output=RunOutputOptions(
                 capture=False,
@@ -69,11 +72,11 @@ def _check_inherited(python: SafeCmdBuilder, env: dict[str, str]) -> None:
         )
     )
 
-    _require(condition=result.exit_code == 0, message=f"inherit run failed: {result!r}")
     _require(
-        condition="coverage: 87.5%" in data and "coverage-note" in data,
-        message=f"inherited descriptors lost output: {data!r}",
+        condition=result.exit_code == 0,
+        message=f"inherit run failed: {result!r} stdout={stdout!r} stderr={stderr!r}",
     )
+    require_inherited_output(stdout, stderr)
 
 
 def _case_env(root: Path, case: str, fmt: str = "json") -> dict[str, str]:
@@ -98,7 +101,7 @@ def _check_report_format(python: SafeCmdBuilder, root: Path, fmt: str) -> None:
     env = _case_env(root, f"format-{fmt}", fmt)
     report = Path(env["GC_COVERAGE_OUTPUT"])
     started = time.time()
-    result = python("-c", _CHILD).run_sync(
+    result = python("-I", "-S", "-c", _CHILD).run_sync(
         context=_context(env=env),
         output=RunOutputOptions(capture=True),
     )
@@ -133,7 +136,7 @@ def _check_stale_and_missing(python: SafeCmdBuilder, root: Path) -> None:
     stale_env = _case_env(root, "stale")
     stale_env["GC_COVERAGE_OUTPUT"] = str(stale)
     stale_env["WRITE_REPORT"] = "0"
-    result = python("-c", _CHILD).run_sync(
+    result = python("-I", "-S", "-c", _CHILD).run_sync(
         context=_context(env=stale_env),
         output=RunOutputOptions(capture=True),
     )
@@ -147,7 +150,7 @@ def _check_stale_and_missing(python: SafeCmdBuilder, root: Path) -> None:
     stale.unlink()
     fresh_env = _case_env(root, "stale-removed")
     fresh_env["GC_COVERAGE_OUTPUT"] = str(stale)
-    result = python("-c", _CHILD).run_sync(
+    result = python("-I", "-S", "-c", _CHILD).run_sync(
         context=_context(env=fresh_env),
         output=RunOutputOptions(capture=True),
     )
@@ -161,7 +164,7 @@ def _check_stale_and_missing(python: SafeCmdBuilder, root: Path) -> None:
     missing_env = _case_env(root, "missing")
     missing_env["GC_COVERAGE_OUTPUT"] = str(missing)
     missing_env["WRITE_REPORT"] = "0"
-    result = python("-c", _CHILD).run_sync(
+    result = python("-I", "-S", "-c", _CHILD).run_sync(
         context=_context(env=missing_env),
         output=RunOutputOptions(capture=True),
     )
@@ -180,7 +183,7 @@ def _check_signal_status(python: SafeCmdBuilder, root: Path) -> None:
     """Verify a signal death reaches the caller and maps to 128 plus it."""
     env = _case_env(root, "signal")
     env["CHILD_SIGNAL"] = "1"
-    result = python("-c", _CHILD).run_sync(
+    result = python("-I", "-S", "-c", _CHILD).run_sync(
         context=_context(env=env),
         output=RunOutputOptions(capture=True),
     )
@@ -202,7 +205,7 @@ def _check_success(
     report: Path,
 ) -> None:
     """Run the success case and verify output, status, and report."""
-    result = python("-c", _CHILD).run_sync(
+    result = python("-I", "-S", "-c", _CHILD).run_sync(
         context=_context(env=env),
         output=RunOutputOptions(capture=True),
     )
@@ -234,7 +237,7 @@ def _check_echoed(python: SafeCmdBuilder, env: dict[str, str]) -> None:
         contextlib.redirect_stdout(stdout),
         contextlib.redirect_stderr(stderr),
     ):
-        result = python("-c", _CHILD).run_sync(
+        result = python("-I", "-S", "-c", _CHILD).run_sync(
             context=_context(env=env),
             output=RunOutputOptions(capture=True, echo=True),
         )
@@ -254,7 +257,7 @@ def _check_failure(python: SafeCmdBuilder, env: dict[str, str]) -> None:
     """Run the failure case and verify the exit mapping."""
     failing = dict(env)
     failing["CHILD_STATUS"] = "7"
-    result = python("-c", _CHILD).run_sync(
+    result = python("-I", "-S", "-c", _CHILD).run_sync(
         context=_context(env=failing),
         output=RunOutputOptions(capture=True),
     )
@@ -273,7 +276,7 @@ def _check_timeout(
     sleeping = dict(env)
     sleeping["CHILD_SLEEP"] = "1"
     try:
-        python("-c", _CHILD).run_sync(
+        python("-I", "-S", "-c", _CHILD).run_sync(
             context=_context(env=sleeping, timeout=2.0),
             output=RunOutputOptions(capture=True),
         )

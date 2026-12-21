@@ -1602,6 +1602,11 @@ a descendant reparented outside the supervisor's subtree is out of reach. See
 [Reclaim a descendant that leaves the group][ug-reclaim]. Ancestors and
 siblings are outside either policy for the same reason.
 
+Existing group-wait dashboards can keep querying `cuprum_group_settle_seconds`
+with `program` and `project`. To observe incomplete supervised cleanup, register
+`cuprum_supervised_cleanup_seconds` with those same labels. The
+`cuprum_group_teardowns_total` counter distinguishes outcomes.
+
 `OWN_GROUP` is rejected with `ValueError` at spawn on Windows, which has no
 POSIX process groups. The nearest equivalent, a Job Object, cannot be assigned
 atomically with process creation, so containment there could begin only after

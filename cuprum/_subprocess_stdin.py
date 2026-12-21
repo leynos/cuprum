@@ -128,13 +128,8 @@ async def _write_stdin(
 ) -> None:
     """Write caller-provided stdin bytes and close the pipe.
 
-    *stdin_data* is always real ``bytes``: the only caller is
-    :func:`_spawn_stdin_writer`, which starts no writer at all when the child
-    reads end-of-file or inherits, and routes a producer to the streaming
-    writer instead. Two plans reach this writer with an empty payload: an
-    explicit ``StdioTarget.pipe()`` with no source, and an explicitly supplied
-    empty ``StdinInput``. Both write nothing and close, which is the child-side
-    view each request describes.
+    Both an empty payload and an explicit pipe without a source reach this
+    writer as empty bytes. Closing the pipe gives the child end-of-file.
 
     A failure escaping the write — the observation is caller code — is
     published to *log* before the close begins, because that close can stay
@@ -145,7 +140,10 @@ async def _write_stdin(
         _LOGGER.debug("stdin_writer_skipped pid=%s reason=no_pipe", process.pid)
         return
     _LOGGER.debug(
-        "stdin_writer_write_start pid=%s bytes=%s", process.pid, len(stdin_data)
+        "stdin_writer_write_start pid=%s bytes=%s",
+        process.pid,
+        len(stdin_data),
+        extra={"cuprum_pid": process.pid, "cuprum_stdin_bytes": len(stdin_data)},
     )
     try:
         try:
@@ -301,6 +299,7 @@ def _spawn_payload_writer(
         "stdin_writer_task_start pid=%s bytes=%s",
         process.pid,
         len(payload),
+        extra={"cuprum_pid": process.pid, "cuprum_stdin_bytes": len(payload)},
     )
     return asyncio.create_task(
         _write_stdin(process, payload, context.observation, context.log)

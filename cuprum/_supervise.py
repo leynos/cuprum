@@ -1,6 +1,6 @@
 """Executable shim for the per-run Linux supervisor.
 
-The host runs this file by path, with ``-P``, in a fresh interpreter. The shim
+The host runs this file by path, with ``-I -S``, in a fresh interpreter. The shim
 registers a stub ``cuprum`` package whose search path is this directory and
 then imports ``cuprum._supervisor_runtime``. Registering the stub before the
 import is what keeps ``cuprum/__init__.py`` from running: the supervisor needs

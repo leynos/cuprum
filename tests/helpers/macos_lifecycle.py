@@ -99,6 +99,17 @@ TARGETS: typ.Final[tuple[str, ...]] = (
     "cuprum/unittests/test_stream_late_eof_contracts.py",
     "cuprum/unittests/test_stream_abandonment_contracts.py",
     "cuprum/unittests/test_stream_allowance_contracts.py",
+    "cuprum/unittests/test_stream_allowance_expiry_contracts.py",
+    "cuprum/unittests/test_stream_allowance_abandonment_contracts.py",
+    "cuprum/unittests/test_stream_allowance_capture_contracts.py",
+    "cuprum/unittests/test_stream_capture_abandonment_contracts.py",
+    "cuprum/unittests/test_stream_reconciliation_capture_contracts.py",
+    "cuprum/unittests/test_stream_stdin_reclaim_contracts.py",
+    "cuprum/unittests/test_supervisor_communicate_shim_contracts.py",
+    "cuprum/unittests/test_supervisor_reclaim_channel_deadlines.py",
+    "cuprum/unittests/test_supervisor_startup_reclaim_contracts.py",
+    "cuprum/unittests/test_supervisor_teardown_deadline_contracts.py",
+    "cuprum/unittests/test_supervisor_teardown_remaining_allowance_contracts.py",
 )
 
 _PROBE_MODULE = "cuprum/unittests/test_process_exit_probe.py"
@@ -109,7 +120,7 @@ _DETACHED_LIFECYCLE_MODULE = "cuprum/unittests/test_detached_launch_lifecycle.py
 _POLICY_MODULE = "cuprum/unittests/test_process_group_policy.py"
 _DESCRIPTOR_MODULE = "cuprum/unittests/test_supervisor_descriptor_contracts.py"
 _RAW_CLEANUP_MODULE = "cuprum/unittests/test_supervisor_raw_cleanup_contracts.py"
-_SPAWN_MODULE = "cuprum/unittests/test_supervisor_spawn_contracts.py"
+_SPAWN_MODULE = "cuprum/unittests/test_supervisor_startup_reclaim_contracts.py"
 
 _NO_PROCFS = (
     "Darwin has no Linux procfs, so this route parameter skips by "
