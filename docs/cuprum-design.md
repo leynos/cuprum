@@ -4227,7 +4227,10 @@ hook suppresses cancellation. The reader still awaits each hook before
 delivering the next line. At shutdown the loop allows outstanding tasks 250 ms
 in total to respond to cancellation. It reports unfinished work before closing.
 An unbounded join here would undo the reader's cancellation and prevent the
-caller from receiving `TimeoutExpired`.
+caller from receiving `TimeoutExpired`. The default executor has a separate 250
+ms shutdown allowance because cancelling a task does not stop work already
+running in a thread. A cancelled reader skips new hook calls during
+finalization so it can return any captured partial line.
 
 Each line stream also carries a settlement event. Teardown sets it before
 cancelling readers, so a publisher parked on a full queue can stop trying to

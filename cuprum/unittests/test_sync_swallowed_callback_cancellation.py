@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import os
-import signal
-import subprocess  # ruff: ignore[suspicious-subprocess-import] - isolate the fixed timeout probe.
-import sys
-from pathlib import Path
+import typing as typ
 
 import pytest
+
+from cuprum.unittests._sync_callback_probe_support import run_isolated_sync_probe
+
+if typ.TYPE_CHECKING:
+    from pathlib import Path
 
 _DRIVER = """
 import asyncio
@@ -37,11 +39,10 @@ command = sh.make(program, catalogue=catalogue)(
 
 async def parked_callback(_event):
     callback_path.write_text("called", encoding="ascii")
-    awaitable = parked_forever()
     if nested_task:
-        await asyncio.create_task(awaitable)
+        await asyncio.gather(*(parked_forever() for _ in range(3)))
     else:
-        await awaitable
+        await parked_forever()
 
 async def parked_forever():
     while True:
@@ -86,44 +87,34 @@ def test_run_sync_delivers_timeout_when_on_line_suppresses_cancellation(
     nested_task: bool,
 ) -> None:
     """A parked async callback cannot prevent timeout delivery or child reaping."""
-    project_root = Path(__file__).parents[2]
     pid_path = tmp_path / "child.pid"
     callback_path = tmp_path / "callback-called"
     cancelled_path = tmp_path / "callback-cancelled"
-    environment = os.environ.copy()
-    current_pythonpath = environment.get("PYTHONPATH", "")
-    environment["PYTHONPATH"] = os.pathsep.join(
-        part for part in (str(project_root), current_pythonpath) if part
-    )
-    with subprocess.Popen(  # ruff: ignore[subprocess-without-shell-equals-true] - fixed interpreter and literal probe.
+    result = run_isolated_sync_probe(
+        _DRIVER,
         [
-            sys.executable,
-            "-c",
-            _DRIVER,
             str(pid_path),
             str(callback_path),
             str(cancelled_path),
             "nested" if nested_task else "direct",
         ],
-        env=environment,
-        start_new_session=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-    ) as process:
-        try:
-            stdout, stderr = process.communicate(timeout=7.0)
-        except subprocess.TimeoutExpired:
-            os.killpg(process.pid, signal.SIGKILL)
-            stdout, stderr = process.communicate(timeout=2.0)
-            pytest.fail(
-                "run_sync did not deliver TimeoutExpired within the external "
-                f"deadline; stdout={stdout!r}; stderr={stderr!r}"
-            )
-
-    assert process.returncode == 0, (
+    )
+    stdout, stderr = result.stdout, result.stderr
+    assert result.returncode == 0, (
         "the isolated run_sync probe must pass its timeout, callback and "
         f"reaping checks; stdout={stdout!r}; stderr={stderr!r}"
+    )
+    warning_prefix = "synchronous line callback shutdown abandoned pending tasks count="
+    assert stderr.count(warning_prefix) == 1, (
+        "an uncooperative callback must produce one bounded shutdown warning; "
+        f"stderr={stderr!r}"
+    )
+    warning = next(line for line in stderr.splitlines() if warning_prefix in line)
+    pending_count = int(warning.rsplit("count=", 1)[1])
+    expected_pending = 3 if nested_task else 1
+    assert pending_count >= expected_pending, (
+        "the warning must report stubborn callback tasks; "
+        f"warning={warning!r}; expected_at_least={expected_pending}"
     )
     assert "timeout delivered and child reaped" in stdout, (
         "the isolated probe must confirm timeout delivery and child reaping; "

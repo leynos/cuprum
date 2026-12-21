@@ -20,6 +20,7 @@ if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
 _CALLBACK_SETTLE_S = 0.25
+_EXECUTOR_SETTLE_S = 0.25
 _LOGGER = logging.getLogger(__name__)
 _CALLBACK_TASKS: contextvars.ContextVar[set[asyncio.Future[None]] | None] = (
     contextvars.ContextVar("cuprum_sync_callbacks", default=None)
@@ -67,14 +68,18 @@ def _retrieve_callback(callback: asyncio.Future[None]) -> None:
     tasks = _CALLBACK_TASKS.get()
     if tasks is not None:
         tasks.discard(callback)
-    if not callback.cancelled():
-        error = callback.exception()
-        if error is not None:
-            callback.get_loop().call_exception_handler({
-                "message": "line callback failed after reader cancellation",
-                "exception": error,
-                "future": callback,
-            })
+    error = _settled_failure(callback)
+    if error is not None:
+        callback.get_loop().call_exception_handler({
+            "message": "line callback failed after reader cancellation",
+            "exception": error,
+            "future": callback,
+        })
+
+
+def _settled_failure[T](future: asyncio.Future[T]) -> BaseException | None:
+    """Read an available failure without raising cancellation during shutdown."""
+    return future.exception() if future.done() and not future.cancelled() else None
 
 
 async def _shutdown_callbacks() -> None:
@@ -88,14 +93,8 @@ async def _shutdown_callbacks() -> None:
     if not pending:
         return
     done, pending = await asyncio.wait(pending, timeout=_CALLBACK_SETTLE_S)
-    loop = asyncio.get_running_loop()
     for task in done - callbacks:
-        if not task.cancelled() and (error := task.exception()) is not None:
-            loop.call_exception_handler({
-                "message": "unhandled exception during synchronous callback shutdown",
-                "exception": error,
-                "task": task,
-            })
+        _report_shutdown_failure(task, callbacks)
     if pending:
         _emit_record(
             _LOGGER,
@@ -105,6 +104,51 @@ async def _shutdown_callbacks() -> None:
                 (len(pending),),
             ),
             extra={},
+        )
+
+
+def _report_shutdown_failure(
+    task: asyncio.Future[object],
+    callbacks: set[asyncio.Future[None]],
+) -> None:
+    """Report an unowned failure once, leaving callback failures to their owner."""
+    error = _settled_failure(task)
+    if error is None or any(
+        _settled_failure(callback) is error for callback in callbacks
+    ):
+        return
+    task.get_loop().call_exception_handler({
+        "message": "unhandled exception during synchronous callback shutdown",
+        "exception": error,
+        "task": task,
+    })
+
+
+async def _shutdown_executor(loop: asyncio.BaseEventLoop) -> None:
+    """Bound executor joining while preserving a pending command outcome."""
+    try:
+        await loop.shutdown_default_executor(timeout=_EXECUTOR_SETTLE_S)
+    except RuntimeWarning as error:
+        # CPython warns before its non-waiting executor shutdown. If warning
+        # policy raises that warning, loop.close() still performs the release.
+        # Only this known diagnostic defers to the pending command outcome.
+        messages = (
+            (
+                "The executor did not finishing joining its threads "
+                f"within {_EXECUTOR_SETTLE_S} seconds."
+            ),
+            (
+                "The executor did not finish joining its threads "
+                f"within {_EXECUTOR_SETTLE_S} seconds."
+            ),
+        )
+        if str(error) not in messages:
+            raise
+        _emit_record(
+            _LOGGER,
+            logging.WARNING,
+            ("synchronous callback executor shutdown allowance expired", ()),
+            extra={"cuprum_executor_allowance_s": _EXECUTOR_SETTLE_S},
         )
 
 
@@ -122,8 +166,16 @@ def _run_with_sync_callbacks[T](
         try:
             loop.run_until_complete(_shutdown_callbacks())
             loop.run_until_complete(loop.shutdown_asyncgens())
-            loop.run_until_complete(loop.shutdown_default_executor())
+            # The standard runner loop supports this public timeout on Python
+            # 3.12 and later. AbstractEventLoop still omits that parameter in
+            # some type stubs, so name the concrete standard loop contract.
+            loop.run_until_complete(
+                _shutdown_executor(typ.cast("asyncio.BaseEventLoop", loop))
+            )
         finally:
-            loop.close()
-            asyncio.set_event_loop(None)
-            _CALLBACK_TASKS.reset(token)
+            try:
+                loop.close()
+            finally:
+                tasks.clear()
+                asyncio.set_event_loop(None)
+                _CALLBACK_TASKS.reset(token)

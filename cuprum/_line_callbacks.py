@@ -22,7 +22,6 @@ the read loop and, through it, the child's pipe.
 
 from __future__ import annotations
 
-import asyncio
 import dataclasses as dc
 import typing as typ
 
@@ -215,7 +214,9 @@ def _invoke_on_line(
     if context.on_line is None:
         return None
     if _sync_callback_cancelled():
-        raise asyncio.CancelledError
+        # The reader may already have finalized a preserving capture. Skip
+        # new hooks without cancelling the return of those captured bytes.
+        return None
     outcome = context.on_line(
         _stamp_line(line, context=context) if event is None else event
     )
